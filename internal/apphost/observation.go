@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,24 @@ import (
 
 	"wechat-bot/internal/workspacefs"
 )
+
+var observationWorksNextSummary = regexp.MustCompile(`^next:(entry_not_ready|wheel_dispatch_failed|no_next_response) m[0-9]{1,4}/r[0-9]{1,4}/w[0-9]{1,4}/q[0-9]{1,4}/f[0-9]{1,4}/a[0-9]{1,4}$`)
+
+// ObservationWorksNextFailure carries only a validated stage and bounded
+// counts through the observer's otherwise generic error normalization.
+type ObservationWorksNextFailure struct{ summary string }
+
+func (e *ObservationWorksNextFailure) Error() string {
+	return ErrObservationDouyinWorksNextUnavailable.Error() + "（" + e.summary + "）"
+}
+func (e *ObservationWorksNextFailure) Unwrap() error { return ErrObservationDouyinWorksNextUnavailable }
+
+func NewObservationWorksNextFailure(summary string) error {
+	if !observationWorksNextSummary.MatchString(summary) {
+		return ErrObservationDouyinWorksNextUnavailable
+	}
+	return &ObservationWorksNextFailure{summary: summary}
+}
 
 // ObservationField separates source evidence. A title, body, comments, audio,
 // and playback range have different meanings and are never merged implicitly.
@@ -434,6 +453,12 @@ func (o *Observer) Read(ctx context.Context, in ObservationInput) (ObservationRe
 			ErrObservationCredentialExpired, ErrObservationCapabilityDenied,
 		} {
 			if errors.Is(err, known) {
+				if known == ErrObservationDouyinWorksNextUnavailable {
+					var detail *ObservationWorksNextFailure
+					if errors.As(err, &detail) {
+						return ObservationResult{}, detail
+					}
+				}
 				return ObservationResult{}, known
 			}
 		}

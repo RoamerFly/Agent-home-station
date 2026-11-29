@@ -143,7 +143,7 @@ func (p *localDouyinWebObservation) readCreatorWorks(ctx context.Context, access
 		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksResponseUnverified
 	case errors.Is(err, stationbrowser.ErrCreatorWorksNextUnavailable):
 		if summary := stationbrowser.CreatorWorksNextSummary(err); summary != "" {
-			return apphost.ObservationPage{}, fmt.Errorf("%w（%s）", apphost.ErrObservationDouyinWorksNextUnavailable, summary)
+			return apphost.ObservationPage{}, apphost.NewObservationWorksNextFailure(summary)
 		}
 		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksNextUnavailable
 	case err != nil:
