@@ -187,7 +187,7 @@ func (m *localDouyinWebLogin) commentLikeCatalog(ctx context.Context, fish, owne
 
 func (m *localDouyinWebLogin) autoCommentLikeStatus(ctx context.Context, fish, owner string) (localDouyinAutoCommentLikeStatus, error) {
 	status := localDouyinAutoCommentLikeStatus{CatalogState: "unknown", CoverageState: "unsupported", Works: map[string]localDouyinAutoCommentLikeCounts{},
-		Uncovered: []localDouyinAutoCommentLikeUncovered{}, Reason: "仅覆盖已核对的公开视频作品评论；其他作品及未能完整读取的回复不计为完成",
+		Uncovered: []localDouyinAutoCommentLikeUncovered{},
 		Auto: localDouyinLikeAutoStatus{State: "off"}, Batch: localDouyinLikeBatchStatus{State: "idle", DelayMinMS: 1800, DelayMaxMS: 4200}}
 	catalog, record, reason, err := m.commentLikeCatalog(ctx, fish, owner, false)
 	status.Revision, status.CatalogState = record.Revision, catalog.Coverage.State

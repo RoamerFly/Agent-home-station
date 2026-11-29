@@ -697,8 +697,16 @@ func (m *localDouyinWebLogin) executionRoundReadScope(owner *websession.Store, w
 		return "", nil, false
 	}
 	record, _, err := m.noticeState(identity.FishID)
-	if err != nil || record.NoticeAccount == "" {
-		websession.Fail(w, http.StatusForbidden, "请先绑定并启用当前抖音互动通知账号")
+	if err != nil {
+		if errors.Is(err, errLocalDouyinNoticeGrant) {
+			websession.Fail(w, http.StatusForbidden, "抖音网页连接不可用，请到账号与服务检查")
+		} else {
+			localDouyinNoticeFailure(w, err)
+		}
+		return "", nil, false
+	}
+	if record.NoticeAccount == "" {
+		websession.Fail(w, http.StatusForbidden, "请在「活动 → 互动任务」绑定当前抖音账号")
 		return "", nil, false
 	}
 	current := func() error {
