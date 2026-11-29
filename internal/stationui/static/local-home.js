@@ -18,6 +18,7 @@
   const initializeButton = $("#initialize-button"), accessButton = $("#access-button");
   const settingsAccessButton = $("#settings-access-button"), chatStream = $("#chat-stream");
   let messageClearTimer = 0;
+  let chatHistoryBusy = false;
 
   function showMessage(text, kind = "") {
     window.clearTimeout(messageClearTimer);
@@ -92,7 +93,7 @@
     if (view === "chat" && state.home?.initialized && !document.hidden) { void loadChat(true); void loadRecentMemory(); }
   }
   function newChatView() {
-    return { items: [], nextCursor: "", hasMore: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), submittedScopes: new Map(), draftFiles: [], modelChoices: [], link: null, poll: 0 };
+    return { items: [], nextCursor: "", hasMore: false, olderLoaded: false, initialLoaded: false, initialLatestPending: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), submittedScopes: new Map(), draftAppID: "", draftFiles: [], modelChoices: [], link: null, poll: 0 };
   }
   function newAppView() {
     return { loading: false, installing: "", catalog: null, registered: null, personas: new Map(), connections: new Map(), accountStatuses: new Map(), setupBusy: false, provisionKey: "", logins: new Map(), selectedLogin: "", loginTimer: 0, workerDrafts: new Map(), historyDrafts: new Map(), attachmentDrafts: new Map(), autoImagesDrafts: new Map(), stationImageVisionDrafts: new Map(), stationVideoVisionDrafts: new Map(), stationLocalAudioDrafts: new Map(), autoVideosDrafts: new Map(), mediaReplyDrafts: new Map(), groupMuteDrafts: new Map(), groupRuleDrafts: new Map(), workDrafts: new Map(), resumeDrafts: new Map(), editWorker: "",
@@ -5786,7 +5787,7 @@
     const input = $("#chat-input");
     const existing = Boolean(input.value.trim());
     input.value = existing ? `${input.value.trimEnd()}\n\n${raw.trim()}` : raw.trim();
-    if (!existing) $("#chat-douyin-role").checked = true;
+    if (!existing) state.chat.draftAppID = "douyin";
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
     showMessage("请求已放入聊天输入框，请核对后手动发送。", "success");
@@ -9009,8 +9010,14 @@
     }
     bubble.append(downloads);
   }
-  function renderChat() {
+  function updateJumpLatest() {
+    const distance = chatStream.scrollHeight - chatStream.clientHeight - chatStream.scrollTop;
+    $("#chat-jump-latest").hidden = !state.chat.items.length || distance <= 48;
+  }
+  function renderChat(scroll = {}) {
     const previousScroll = chatStream.scrollTop;
+    const previousHeight = chatStream.scrollHeight;
+    const wasAtLatest = previousHeight - chatStream.clientHeight - previousScroll <= 48;
     chatStream.replaceChildren();
     if (!state.chat.items.length) {
       const empty = document.createElement("div"), title = document.createElement("strong"), hint = document.createElement("span");
@@ -9060,7 +9067,8 @@
     $("#chat-memory-link").hidden = !state.chat.link;
     $("#chat-memory-link-label").textContent = state.chat.link ? `已关联${state.chat.link.time ? " · " + state.chat.link.time : "此回复"}，发送时核对资料授权` : "";
     chatStream.setAttribute("aria-busy", String(state.chat.loading || state.chat.busy || state.chat.pending.size > 0));
-    chatStream.scrollTop = previousScroll;
+    chatStream.scrollTop = scroll.toLatest ? chatStream.scrollHeight : scroll.olderAnchor ? scroll.olderAnchor.top + chatStream.scrollHeight - scroll.olderAnchor.height : wasAtLatest ? chatStream.scrollHeight : previousScroll;
+    updateJumpLatest();
   }
   function mergeItems(incoming, replace) {
     const mapped = replace ? new Map() : new Map(state.chat.items.map((item) => [item.id || `${item.role}/${item.time}/${item.text}`, item]));
@@ -9076,9 +9084,15 @@
       const query = new URLSearchParams({ limit: "40" }); if (!replace && current.nextCursor) query.set("cursor", current.nextCursor);
       const data = await request(`/api/local/chat?${query.toString()}`);
       if (current !== state.chat) return;
-      mergeItems(Array.isArray(data.items) ? data.items : [], replace); state.chat.nextCursor = data.next_cursor || ""; state.chat.hasMore = Boolean(data.has_more);
-      if (replace) current.memoryLinks.clear();
+      const incoming = Array.isArray(data.items) ? data.items : [];
+      const serverCleared = replace && !incoming.length && !data.has_more && !data.busy;
+      mergeItems(incoming, serverCleared);
+      if (serverCleared) current.olderLoaded = false;
+      if (!replace || !current.olderLoaded) { current.nextCursor = data.next_cursor || ""; current.hasMore = Boolean(data.has_more); }
+      if (!replace) current.olderLoaded = true;
+      if (serverCleared) current.memoryLinks.clear();
       for (const id of data.memory_link_requests || []) current.memoryLinks.add(id);
+      if (!current.initialLoaded) { current.initialLoaded = true; current.initialLatestPending = true; }
       state.chat.busy = Boolean(data.busy);
       current.retry = 0;
       current.backgroundPending = data.background_pending === true;
@@ -9091,7 +9105,11 @@
       if (error.status !== 404) showMessage(error.message, "warn");
     } finally {
       if (current === state.chat) {
-        current.loading = false; renderChat();
+        current.loading = false;
+        const olderAnchor = replace ? null : { top: chatStream.scrollTop, height: chatStream.scrollHeight };
+        const toLatest = current.initialLatestPending && activeView === "chat" && !document.hidden;
+        renderChat({ olderAnchor, toLatest });
+        if (toLatest) current.initialLatestPending = false;
         if (current.refreshRequested && activeView === "chat" && !document.hidden) void loadChat(true);
         else schedulePoll();
       }
@@ -9102,6 +9120,38 @@
     window.clearTimeout(current.poll); current.poll = 0;
     if (!state.home?.initialized || activeView !== "chat" || document.hidden || !(current.busy || current.pending.size || current.backgroundPending)) return;
     current.poll = window.setTimeout(() => { if (current === state.chat) void loadChat(true); }, current.retry || 1600);
+  }
+  async function runChatHistoryAction(action) {
+    if (chatHistoryBusy) return;
+    chatHistoryBusy = true;
+    const feedback = $("#chat-history-feedback");
+    const buttons = [$("#chat-clear-button"), $("#chat-compress-button")];
+    buttons.forEach((button) => { button.disabled = true; });
+    feedback.textContent = action === "clear" ? "正在清空本机聊天记录…" : "正在压缩本机聊天上下文…";
+    try {
+      const result = await request(`/api/local/chat/${action}`, { method: "POST", body: "{}" });
+      if (action === "clear") {
+        const previous = state.chat;
+        window.clearTimeout(previous.poll);
+        for (const requestID of previous.submittedAttachments.keys()) releaseSubmittedAttachments(requestID);
+        state.chat = newChatView();
+        state.chat.draftFiles = previous.draftFiles;
+        state.chat.modelChoices = previous.modelChoices;
+        state.chat.draftAppID = previous.draftAppID;
+        renderChat();
+        feedback.textContent = `已清空 ${Number(result.cleared_messages) || 0} 条本机聊天消息。${result.warning || ""}`;
+        void loadRecentMemory();
+      } else {
+        feedback.textContent = result.changed
+          ? `已压缩 ${Number(result.compressed_now) || 0} 条历史消息，最近 ${Number(result.recent_remaining) || 0} 条保留在上下文中。${Number(result.remaining_eligible) > 0 ? "仍有较早消息，可继续压缩。" : ""}${result.warning || ""}`
+          : "当前没有需要压缩的聊天历史。";
+      }
+    } catch (error) {
+      feedback.textContent = error.message || "操作未完成，请稍后重试。";
+    } finally {
+      chatHistoryBusy = false;
+      buttons.forEach((button) => { button.disabled = false; });
+    }
   }
   function newRequestID() { return window.crypto && typeof window.crypto.randomUUID === "function" ? window.crypto.randomUUID() : `local-${Date.now()}-${Math.random().toString(16).slice(2)}`; }
   function chatMessageOptions() {
@@ -9119,14 +9169,14 @@
     if (!chatConfigured()) { setActiveView("settings"); showMessage("先保存可用的聊天模型，再发送消息。", "warn"); return; }
     const continuation = current.submittedLinks.get(requestID) || (fresh ? current.link?.id || "" : "");
     if (continuation) current.submittedLinks.set(requestID, continuation);
-    const appID = current.submittedScopes.get(requestID) || (fresh && $("#chat-douyin-role").checked ? "douyin" : "");
+    const appID = current.submittedScopes.get(requestID) || (fresh ? current.draftAppID : "");
     if (appID) current.submittedScopes.set(requestID, appID);
     if (fresh) {
       current.link = null;
       current.draftFiles = [];
       renderChatDraftAttachments();
       $("#chat-input").value = "";
-      $("#chat-douyin-role").checked = false;
+      current.draftAppID = "";
     }
     current.submittedAttachments.set(requestID, attachments);
     const modelSelection = current.submittedOptions.get(requestID) || chatMessageOptions();
@@ -9421,6 +9471,10 @@
   $("#chat-form").addEventListener("submit", (event) => { event.preventDefault(); sendMessage($("#chat-input").value); });
   $("#chat-memory-link-cancel").addEventListener("click", () => { state.chat.link = null; renderChat(); $("#chat-input").focus(); });
   $("#load-older-button").addEventListener("click", () => loadChat(false));
+  $("#chat-jump-latest").addEventListener("click", () => { chatStream.scrollTop = chatStream.scrollHeight; updateJumpLatest(); });
+  chatStream.addEventListener("scroll", updateJumpLatest, { passive: true });
+  $("#chat-compress-button").addEventListener("click", () => void runChatHistoryAction("compress"));
+  $("#chat-clear-button").addEventListener("click", () => void runChatHistoryAction("clear"));
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { window.clearTimeout(state.chat.poll); state.chat.poll = 0; window.clearTimeout(liveSafety.timer); }
     else {

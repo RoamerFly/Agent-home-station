@@ -79,13 +79,14 @@
                     <strong>先设置聊天模型</strong>
                     <span>保存后就能在这里开始对话。</span>
                   </div>
+                  <button id="load-older-button" class="text-action load-older" type="button" hidden>查看更早的聊天</button>
                   <div id="chat-stream" class="chat-stream" aria-live="polite" aria-busy="false">
                     <div id="chat-empty" class="chat-empty">
                       <strong>从一句话开始</strong>
                       <span>大肥鱼会在这里记下这段对话。</span>
                     </div>
                   </div>
-                  <button id="load-older-button" class="text-action load-older" type="button" hidden>查看更早的聊天</button>
+                  <button id="chat-jump-latest" class="chat-jump-latest" type="button" aria-label="返回最新消息" title="返回最新消息" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v15m-7-7 7 7 7-7"/></svg></button>
                   <form id="chat-form" class="composer">
                     <div id="chat-memory-link" class="chat-memory-link" hidden role="status">
                       <span id="chat-memory-link-label"></span>
@@ -101,7 +102,6 @@
                         <label class="composer-model" for="chat-model"><span>模型</span><input id="chat-model" list="chat-model-options" type="text" autocomplete="off" spellcheck="false" aria-label="本轮使用的模型名称"><datalist id="chat-model-options"></datalist></label>
                         <button id="chat-model-refresh" class="button compact quiet composer-model-refresh" type="button" title="从当前服务商获取模型列表">获取模型</button>
                         <span class="composer-thought-controls"><label class="composer-thinking" for="chat-thinking"><input id="chat-thinking" type="checkbox"><span>深度思考</span></label><label class="composer-effort" for="chat-reasoning"><span>程度</span><select id="chat-reasoning" aria-label="本轮思考程度"><option value="low">低</option><option value="high">高</option><option value="max">最高</option></select></label></span>
-                        <label class="composer-thinking composer-app-role" for="chat-douyin-role" title="仅本条请求叠加抖音应用内角色；主角色与权限保持优先"><input id="chat-douyin-role" type="checkbox"><span>使用抖音应用内角色</span></label>
                         <span id="chat-thinking-note" class="composer-thinking-note" hidden>当前服务不提供思考调节</span>
                       </div>
                       <button id="chat-send" class="button primary" type="submit">发送</button>
@@ -110,7 +110,7 @@
                     <span class="composer-drop-hint" aria-hidden="true">松开即可添加文件</span>
                   </form>
                 </div>
-                <aside class="chat-aside" aria-label="角色与近期记忆">
+                <aside class="chat-aside" aria-label="角色、近期记忆与聊天操作">
                   <div class="chat-character">
                     <img src="/assets/whale-girl-cutout.webp" alt="">
                     <strong>大肥鱼</strong>
@@ -119,6 +119,11 @@
                     <h4 id="recent-memory-title">最近记忆</h4>
                     <div id="recent-memory-items"></div>
                     <button id="open-memory-button" class="button compact primary" type="button">打开记忆宫殿</button>
+                  </section>
+                  <section class="chat-history-actions" aria-label="本机聊天记录操作">
+                    <button id="chat-compress-button" class="button compact secondary" type="button">手动压缩</button>
+                    <button id="chat-clear-button" class="button compact secondary" type="button">清空聊天记录</button>
+                    <p id="chat-history-feedback" role="status" aria-live="polite"></p>
                   </section>
                 </aside>
               </div>
