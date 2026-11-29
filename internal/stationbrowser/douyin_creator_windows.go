@@ -37,6 +37,81 @@ func OpenDouyinCreatorWorksLogin(ctx context.Context, profile string) (*LoginWin
 	return openDouyinLogin(ctx, profile, douyinCreatorManage, true)
 }
 
+// VerifyCreatorWorks checks the creator page in this still-open login window.
+// The profile lock remains owned by the window, so a separate silent reader
+// cannot provide this proof until after confirmation has already closed it.
+func (w *LoginWindow) VerifyCreatorWorks(ctx context.Context) (DouyinCreatorWorksPage, error) {
+	if w == nil || !w.Active() || w.session == nil || w.pageSession == "" || w.target != douyinCreatorManage {
+		return DouyinCreatorWorksPage{}, ErrCreatorWorksUnavailable
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, DouyinCreatorWorksTimeout(0))
+	defer cancel()
+	return verifyCreatorWorksInLogin(checkCtx, w.session, w.pageSession, w.target)
+}
+
+// Observe a fresh, same-origin work_list response from the visible window's
+// own page. This never copies cookies or makes a direct API request.
+func verifyCreatorWorksInLogin(ctx context.Context, session readerSession, id, target string) (DouyinCreatorWorksPage, error) {
+	var empty DouyinCreatorWorksPage
+	for _, call := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"Network.enable", map[string]any{"maxPostDataSize": 1, "maxResourceBufferSize": 12 << 20, "maxTotalBufferSize": 24 << 20}},
+		{"Network.setCacheDisabled", map[string]any{"cacheDisabled": true}},
+		{"Network.setBypassServiceWorker", map[string]any{"bypass": true}},
+	} {
+		if err := session.Call(ctx, id, call.method, call.params, nil); err != nil {
+			return empty, ErrCreatorWorksUnavailable
+		}
+	}
+	listener := newCreatorReceiptListener(target, id)
+	listener.readWorks = true
+	listener.start(ctx, session)
+	defer listener.stop()
+	var nav struct {
+		ErrorText  string `json:"errorText"`
+		IsDownload bool   `json:"isDownload"`
+	}
+	if err := session.Call(ctx, id, "Page.navigate", map[string]any{"url": target}, &nav); err != nil || nav.ErrorText != "" || nav.IsDownload {
+		return empty, ErrCreatorWorksUnavailable
+	}
+	var serial uint64
+	for {
+		page, nextSerial, parseErr := listener.worksResult()
+		if nextSerial == serial {
+			if err := creatorWait(ctx); err != nil {
+				return empty, errors.Join(ErrCreatorWorksListNotObserved, err)
+			}
+			continue
+		}
+		serial = nextSerial
+		if errors.Is(parseErr, ErrCreatorWorksAccessRejected) {
+			// Session restoration may yield a second response on this page.
+			// Wait briefly for that natural response before reporting code 8.
+			until := time.Now().Add(4 * time.Second)
+			for time.Now().Before(until) {
+				if _, later, _ := listener.worksResult(); later != serial {
+					break
+				}
+				if err := creatorWait(ctx); err != nil {
+					return empty, errors.Join(parseErr, err)
+				}
+			}
+			if _, later, _ := listener.worksResult(); later != serial {
+				continue
+			}
+		}
+		if parseErr != nil {
+			return empty, parseErr
+		}
+		if page.Account == "" || len(page.PageIDs) == 0 {
+			return empty, ErrCreatorWorksUnavailable
+		}
+		return page, nil
+	}
+}
+
 func ContinueDouyinPublication(ctx context.Context, profile string, in CreatorPublicationRequest, authorize func() error) (CreatorPublicationResult, error) {
 	if in.Submitted {
 		return QueryDouyinPublication(ctx, profile, in.RemoteID, authorize)
@@ -78,8 +153,16 @@ func readDouyinCreatorWorks(ctx context.Context, profile, target string, input D
 	}
 	ctx, cancel := context.WithTimeout(ctx, DouyinCreatorWorksTimeout(input.Page))
 	defer cancel()
-	_, err := runDouyinCreator(ctx, profile, target, CreatorPublicationRequest{Submitted: true, worksRequest: &input, worksPage: &page}, authorize, fixture)
-	return page, err
+	for attempt := 0; attempt < 3; attempt++ {
+		page = DouyinCreatorWorksPage{}
+		_, err := runDouyinCreator(ctx, profile, target, CreatorPublicationRequest{Submitted: true, worksRequest: &input, worksPage: &page}, authorize, fixture)
+		if !errors.Is(err, ErrCreatorWorksAccessRejected) || attempt == 2 || ctx.Err() != nil {
+			return page, err
+		}
+		// A new target also creates a new execution world. Reusing the old
+		// page after navigation would leave its isolated world invalid.
+	}
+	return page, ErrCreatorWorksAccessRejected
 }
 
 func runDouyinCreator(ctx context.Context, profile, target string, in CreatorPublicationRequest, authorize func() error, fixture bool) (CreatorPublicationResult, error) {
@@ -461,6 +544,26 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 			continue
 		}
 		serial = nextSerial
+		if errors.Is(parseErr, ErrCreatorWorksAccessRejected) {
+			// The creator SPA may issue another work-list request as it finishes
+			// restoring its session. Accept only a later response observed in this
+			// same page; a persistent rejection remains a rejection.
+			until := time.Now().Add(4 * time.Second)
+			for time.Now().Before(until) {
+				if err := authorize(); err != nil {
+					return err
+				}
+				if _, later, _ := listener.worksResult(); later != serial {
+					break
+				}
+				if err := creatorWait(ctx); err != nil {
+					return errors.Join(parseErr, err)
+				}
+			}
+			if _, later, _ := listener.worksResult(); later != serial {
+				continue
+			}
+		}
 		if parseErr != nil {
 			return parseErr
 		}

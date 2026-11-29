@@ -117,6 +117,7 @@ type localDouyinWebRecord struct {
 
 type localDouyinLoginWindow interface {
 	Active() bool
+	VerifyCreatorWorks(context.Context) (stationbrowser.DouyinCreatorWorksPage, error)
 	Close(context.Context) error
 }
 
@@ -670,10 +671,6 @@ func (m *localDouyinWebLogin) apply(ctx context.Context, fish string, in *localD
 			return fail(503, "互动通知工具授权未保存，请重新读取后核对")
 		}
 	case "begin_creator", "begin_creator_works":
-		view := m.view(record)
-		if in.Action == "begin_creator" && !record.PublishEnabled || in.Action == "begin_creator_works" && !record.WorksEnabled || view.State != "saved" || view.AttemptID != "" || !view.Available {
-			return fail(409, "请先完成网页登录并开启对应的本人作品读取或发布权限")
-		}
 		if m.window != nil && m.window.Active() {
 			return fail(409, "登录窗口已打开，请先完成或取消本次登录")
 		}
@@ -682,6 +679,18 @@ func (m *localDouyinWebLogin) apply(ctx context.Context, fish string, in *localD
 			m.cancel = nil
 		}
 		m.window, m.attempt, m.attemptKind, m.fish = nil, "", "", ""
+		view := m.view(record)
+		// A previous creator attempt already revoked the old grants. Allow the
+		// owner to reopen that same private profile after cancel/expiry, without
+		// silently restoring any permission or requiring an ordinary login first.
+		retryWorks := in.Action == "begin_creator_works" && in.ApproveProfile &&
+			record.Profile != "" && record.ConfirmedAt == "" && view.State == "unconfirmed" && view.Reason == ""
+		firstWorks := in.Action == "begin_creator_works" && view.State == "saved" &&
+			(record.WorksEnabled || in.ApproveProfile)
+		publish := in.Action == "begin_creator" && view.State == "saved" && record.PublishEnabled
+		if !view.Available || !retryWorks && !firstWorks && !publish {
+			return fail(409, "请先完成网页登录并开启对应的本人作品读取或发布权限")
+		}
 		profile := filepath.Join(dir, record.Profile)
 		probe, err := lockLocalDouyinWebProfile(profile)
 		if err != nil {
@@ -913,6 +922,24 @@ func (m *localDouyinWebLogin) apply(ctx context.Context, fish string, in *localD
 	case "confirm", "cancel":
 		if in.AttemptID == "" || in.AttemptID != m.attempt || m.window == nil || m.fish != fish {
 			return fail(409, "本次登录已结束或服务已重启，请重新打开登录窗口")
+		}
+		if in.Action == "confirm" && m.attemptKind == "creator_works" {
+			page, verifyErr := m.window.VerifyCreatorWorks(ctx)
+			if verifyErr == nil && (page.Account == "" || len(page.PageIDs) == 0) {
+				verifyErr = stationbrowser.ErrCreatorWorksUnavailable
+			}
+			if err := verifyErr; err != nil {
+				message := "尚未从当前创作者窗口核实本人作品；请在窗口中登录并刷新作品管理页后重试确认"
+				switch {
+				case errors.Is(err, stationbrowser.ErrCreatorWorksAccessRejected):
+					message = "当前窗口的创作者作品列表返回平台状态码 8；请在窗口核对登录后重试确认"
+				case errors.Is(err, stationbrowser.ErrCreatorWorksOwnerUnverified):
+					message = "作品列表缺少可核对的作者 UID；请在当前窗口刷新作品管理页后重试确认"
+				case errors.Is(err, stationbrowser.ErrCreatorWorksListNotObserved):
+					message = "当前窗口尚未返回作品列表；请确认创作者账号已登录并刷新作品管理页后重试确认"
+				}
+				return fail(409, message)
+			}
 		}
 		closeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		err = m.window.Close(closeCtx)

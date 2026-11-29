@@ -2103,6 +2103,12 @@
         begin.type = "button"; begin.disabled = busy || !available;
         begin.addEventListener("click", () => { void updateDouyinWebLogin(current, "begin", {}); }); actions.append(begin);
       }
+      if (!value.paused && value.state === "unconfirmed" && !value.attempt_id && (!section || section === "account" || section === "browse")) {
+        const creator = appElement("button", "重新打开创作者登录窗口", "button compact secondary");
+        creator.type = "button"; creator.disabled = busy || !available;
+        creator.addEventListener("click", () => { void updateDouyinWebLogin(current, "begin_creator_works"); });
+        actions.append(creator);
+      }
       if (value.attempt_id) {
         const confirm = appElement("button", web.applying === "confirm" ? "正在保存…" : "我已完成登录，保存", "button compact primary");
         confirm.type = "button"; confirm.disabled = busy;
@@ -2134,11 +2140,10 @@
           const worksLabel = appElement("label", "", "switch-row");
           worksLabel.append(works, appElement("span", "允许读取本人作品"));
           readActions.append(worksLabel);
+          const creatorWorksLogin = memoryButton("登录创作者中心以读取本人作品", "button compact quiet", () => void updateDouyinWebLogin(current, "begin_creator_works"));
+          creatorWorksLogin.disabled = busy || !available;
+          readActions.append(creatorWorksLogin);
           if (works.checked) {
-            const creator = memoryButton("登录创作者中心以读取本人作品", "button compact quiet", () => void updateDouyinWebLogin(current, "begin_creator_works"));
-            creator.disabled = busy || !available;
-            creator.title = "重新核对账号时撤销旧授权，保存登录后可重新开启";
-            readActions.append(creator);
             const images = document.createElement("input");
             images.type = "checkbox";
             images.checked = value.images_enabled === true;
@@ -4984,7 +4989,8 @@
       summary.textContent = webValue?.works_enabled !== true ? "本人作品目录尚未同步 · 点击“同步全部作品”即可读取" :
         retained + " · " + status + (coverage.pages ? " · 已核对 " + coverage.pages + " 页" : "");
       syncButton.disabled = busy;
-      loginRecovery.hidden = view.douyinWorksCreatorAccessRequired !== true;
+      loginRecovery.hidden = view.douyinWorksCreatorAccessRequired !== true &&
+        !(webValue?.state === "unconfirmed" && !webValue?.attempt_id);
       syncButton.textContent = busy ? "正在同步…" : "同步全部作品";
       syncButton.title = !canSync ? "点击核对网页登录状态并查看不能同步的原因" :
         webValue?.works_enabled === true ? "重新核对创作者中心的全部作品" : "点击后同时允许读取本人作品并同步目录";

@@ -91,10 +91,61 @@ loading=true;fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=
 	}
 }
 
+func TestCreatorWorksRetriesTemporaryAccessRejection(t *testing.T) {
+	if !Available() {
+		t.Skip("Edge unavailable")
+	}
+	_, work := syntheticCreatorWork(t)
+	work["author"] = map[string]string{"uid": "123456789012345678"}
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/creator-micro/content/manage":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><script>fetch('/janus/douyin/creator/pc/work_list?status=0&count=12')</script>`))
+		case "/janus/douyin/creator/pc/work_list":
+			w.Header().Set("Content-Type", "application/json")
+			if calls.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"status_code":8}`))
+			} else {
+				_ = json.NewEncoder(w).Encode(map[string]any{"status_code": 0, "has_more": false, "aweme_list": []any{work}})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	page, err := readDouyinCreatorWorks(t.Context(), filepath.Join(t.TempDir(), "profile"),
+		server.URL+"/creator-micro/content/manage", DouyinCreatorWorksRequest{}, func() error { return nil }, true)
+	if err != nil || len(page.Works) != 1 || calls.Load() != 2 {
+		t.Fatalf("retry returned %d works, err=%v, list calls=%d", len(page.Works), err, calls.Load())
+	}
+}
+
 type creatorWorksAdvanceFixture struct {
 	listener *creatorReceiptListener
 	next     DouyinCreatorWorksPage
 	advanced bool
+}
+
+func TestCreatorWorksAcceptsLaterResponseAfterTemporaryRejection(t *testing.T) {
+	listener := &creatorReceiptListener{worksSerial: 1, worksError: ErrCreatorWorksAccessRejected}
+	fixture := &creatorWorksAdvanceFixture{listener: listener, advanced: true}
+	want := DouyinCreatorWorksPage{Account: "synthetic-account", PageKey: "first", PageIDs: []string{"100"}, Works: []DouyinCreatorWork{{ID: "100"}}, CoverageKnown: true}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		listener.mu.Lock()
+		listener.worksPage, listener.worksError = want, nil
+		listener.worksSerial++
+		listener.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var got DouyinCreatorWorksPage
+	in := CreatorPublicationRequest{Submitted: true, worksRequest: &DouyinCreatorWorksRequest{}, worksPage: &got}
+	if err := awaitCreatorWorks(ctx, fixture, "session", 1, DouyinCreatorManageURL, in, func() error { return nil }, listener); err != nil || got.PageKey != want.PageKey {
+		t.Fatalf("later works = %+v, err = %v", got, err)
+	}
 }
 
 func (f *creatorWorksAdvanceFixture) Call(_ context.Context, _, method string, params any, result any) error {

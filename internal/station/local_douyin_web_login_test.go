@@ -19,11 +19,20 @@ import (
 const localDouyinWebRoute = "/api/local/apps/douyin/web-login"
 
 type syntheticDouyinLoginWindow struct {
-	active   atomic.Bool
-	closeErr error
+	active      atomic.Bool
+	closeErr    error
+	verifyErr   error
+	verifyCalls int
 }
 
 func (w *syntheticDouyinLoginWindow) Active() bool { return w.active.Load() }
+func (w *syntheticDouyinLoginWindow) VerifyCreatorWorks(context.Context) (stationbrowser.DouyinCreatorWorksPage, error) {
+	w.verifyCalls++
+	if w.verifyErr != nil {
+		return stationbrowser.DouyinCreatorWorksPage{}, w.verifyErr
+	}
+	return stationbrowser.DouyinCreatorWorksPage{Account: "synthetic-owner", PageIDs: []string{"7391234567890123456"}}, nil
+}
 func (w *syntheticDouyinLoginWindow) Close(context.Context) error {
 	w.active.Store(false)
 	return w.closeErr
@@ -98,9 +107,51 @@ func TestLocalDouyinCreatorWorksLoginRequiresManualVerification(t *testing.T) {
 	_, view = f.request("POST", localDouyinWebRoute,
 		map[string]any{"action": "confirm", "revision": view["revision"], "attempt_id": view["attempt_id"]}, true)
 	code, view := f.request("POST", localDouyinWebRoute,
+		map[string]any{"action": "set_works", "revision": view["revision"], "allow_works": false}, true)
+	if code != http.StatusOK || view["works_enabled"] != false {
+		t.Fatalf("disable old works grant: %d %v", code, view)
+	}
+	code, view = f.request("POST", localDouyinWebRoute,
 		map[string]any{"action": "begin_creator_works", "revision": view["revision"], "approve_profile": true}, true)
 	if code != 200 || view["attempt_kind"] != "creator_works" || view["attempt_id"] == nil {
 		t.Fatalf("creator works login kind: %d %v", code, view)
+	}
+	w := m.window.(*syntheticDouyinLoginWindow)
+	w.verifyErr = stationbrowser.ErrCreatorWorksAccessRejected
+	attempt := view["attempt_id"]
+	code, failed := f.request("POST", localDouyinWebRoute,
+		map[string]any{"action": "confirm", "revision": view["revision"], "attempt_id": attempt}, true)
+	_, stillOpen := f.request("GET", localDouyinWebRoute, nil, false)
+	if code != http.StatusConflict || !strings.Contains(failed["error"].(string), "状态码 8") ||
+		stillOpen["attempt_id"] != attempt || stillOpen["state"] != "login_open" || !w.Active() || m.window != w || w.verifyCalls != 1 {
+		t.Fatalf("rejected creator works login should remain retryable: %d %v", code, failed)
+	}
+	w.verifyErr = nil
+	code, confirmed := f.request("POST", localDouyinWebRoute,
+		map[string]any{"action": "confirm", "revision": stillOpen["revision"], "attempt_id": attempt}, true)
+	if code != http.StatusOK || confirmed["state"] != "saved" || confirmed["works_enabled"] != true || m.window != nil || w.verifyCalls != 2 {
+		t.Fatalf("verified creator works login was not saved: %d %v", code, confirmed)
+	}
+	code, reopened := f.request("POST", localDouyinWebRoute,
+		map[string]any{"action": "begin_creator_works", "revision": confirmed["revision"], "approve_profile": true}, true)
+	if code != http.StatusOK {
+		t.Fatalf("begin another creator attempt: %d %v", code, reopened)
+	}
+	code, unconfirmed := f.request("POST", localDouyinWebRoute,
+		map[string]any{"action": "cancel", "revision": reopened["revision"], "attempt_id": reopened["attempt_id"]}, true)
+	if code != http.StatusOK || unconfirmed["state"] != "unconfirmed" || unconfirmed["works_enabled"] != false {
+		t.Fatalf("cancel should keep grants revoked: %d %v", code, unconfirmed)
+	}
+	code, retry := f.request("POST", localDouyinWebRoute,
+		map[string]any{"action": "begin_creator_works", "revision": unconfirmed["revision"], "approve_profile": true}, true)
+	if code != http.StatusOK || retry["state"] != "login_open" || retry["attempt_kind"] != "creator_works" {
+		t.Fatalf("unconfirmed creator profile must be reopenable: %d %v", code, retry)
+	}
+	m.window.(*syntheticDouyinLoginWindow).active.Store(false)
+	code, retryAfterExit := f.request("POST", localDouyinWebRoute,
+		map[string]any{"action": "begin_creator_works", "revision": retry["revision"], "approve_profile": true}, true)
+	if code != http.StatusOK || retryAfterExit["state"] != "login_open" || retryAfterExit["attempt_id"] == retry["attempt_id"] {
+		t.Fatalf("closed creator window must be reopenable: %d %v", code, retryAfterExit)
 	}
 }
 
