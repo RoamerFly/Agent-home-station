@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -26,6 +27,28 @@ var (
 )
 
 const creatorWorksResponseMax = 8 << 20
+
+// creatorWorksNextFailure carries only bounded counts and a fixed reason.
+// It deliberately excludes URLs, query values, IDs, response bodies and DOM text.
+type creatorWorksNextFailure struct {
+	reason                        string
+	managed, scrollable, wheels   int
+	requests, filtered, responses int
+}
+
+func (e *creatorWorksNextFailure) Error() string { return ErrCreatorWorksNextUnavailable.Error() }
+func (e *creatorWorksNextFailure) Unwrap() error { return ErrCreatorWorksNextUnavailable }
+
+// CreatorWorksNextSummary is safe to show beside a failed sync. The fixed
+// reason identifies the stage; all numbers are counts from this browser run.
+func CreatorWorksNextSummary(err error) string {
+	var detail *creatorWorksNextFailure
+	if !errors.As(err, &detail) {
+		return ""
+	}
+	return fmt.Sprintf("next:%s m%d/r%d/w%d/q%d/f%d/a%d", detail.reason,
+		detail.managed, detail.scrollable, detail.wheels, detail.requests, detail.filtered, detail.responses)
+}
 
 type DouyinCreatorWork struct {
 	ID, Title, Caption, CreatedAt, Visibility string

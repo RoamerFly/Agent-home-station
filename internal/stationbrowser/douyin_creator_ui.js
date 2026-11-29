@@ -41,13 +41,14 @@
     const area = managed.length ? managedArea :
       choose(loading) || choose(cards) || (deepestMain.length === 1 ? deepestMain[0] : null) ||
       (scrollables.length === 1 ? scrollables[0] : null);
-    if (!area) return { clicked: false };
+    if (!area) return { clicked: false, managedCount: managed.length, scrollableCount: readyManaged.length };
     const rect = area.getBoundingClientRect();
     const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
     const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
-    if (right - left < 20 || bottom - top < 20) return { clicked: false };
+    if (right - left < 20 || bottom - top < 20) return { clicked: false, managedCount: managed.length, scrollableCount: readyManaged.length };
     return { wheel: true, wheelX: (left + right) / 2, wheelY: (top + bottom) / 2,
-      wheelDelta: Math.max(area.clientHeight, Math.min(area.scrollHeight, 10000)) };
+      wheelDelta: Math.max(area.clientHeight, Math.min(area.scrollHeight, 10000)),
+      managedCount: managed.length, scrollableCount: readyManaged.length };
   }
   if (input.action === "query") {
     if (!location.pathname.startsWith("/creator-micro/content/manage")) return { invalid: true };

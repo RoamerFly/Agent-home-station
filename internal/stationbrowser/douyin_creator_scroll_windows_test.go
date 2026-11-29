@@ -258,6 +258,23 @@ func TestCreatorWorksDistinguishesFirstAndNextMissingResponses(t *testing.T) {
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("missing page %d = %v, want %v", tc.page, err, tc.want)
 			}
+			if tc.page == 1 && !strings.HasPrefix(CreatorWorksNextSummary(err), "next:no_next_response ") {
+				t.Fatalf("missing next-response diagnostic: %q", CreatorWorksNextSummary(err))
+			}
 		})
+	}
+}
+
+func TestCreatorWorksNextDiagnosticSummaryUsesFixedReasonAndCounts(t *testing.T) {
+	for _, reason := range []string{"entry_not_ready", "wheel_dispatch_failed", "no_next_response"} {
+		err := &creatorWorksNextFailure{reason: reason, managed: 1, scrollable: 0, wheels: 2,
+			requests: 3, filtered: 2, responses: 1}
+		want := "next:" + reason + " m1/r0/w2/q3/f2/a1"
+		if !errors.Is(err, ErrCreatorWorksNextUnavailable) || CreatorWorksNextSummary(err) != want {
+			t.Fatalf("diagnostic = %q, want %q", CreatorWorksNextSummary(err), want)
+		}
+	}
+	if CreatorWorksNextSummary(ErrCreatorWorksNextUnavailable) != "" {
+		t.Fatal("plain error unexpectedly has diagnostic detail")
 	}
 }
