@@ -37,6 +37,9 @@ type DouyinCreatorWork struct {
 	// Images contains the ordered image candidates from the creator
 	// response. These CDN URLs are private to the host.
 	Images []string
+	// CoverURLs are freshly observed thumbnail candidates. They are used only
+	// for a bounded local download and must never be stored in the catalog.
+	CoverURLs []string
 }
 
 type creatorWorksStatus struct {
@@ -59,6 +62,7 @@ type creatorWorksRecord struct {
 	Created     int64           `json:"create_time"`
 	Duration    int64           `json:"duration"`
 	Video       json.RawMessage `json:"video"`
+	Cover       json.RawMessage `json:"cover"`
 	Images      []struct {
 		URLs []string `json:"url_list"`
 	} `json:"images"`
@@ -68,6 +72,63 @@ type creatorWorksRecord struct {
 	AuthorUID json.RawMessage     `json:"author_uid"`
 	AuthorID  json.RawMessage     `json:"author_user_id"`
 	Status    *creatorWorksStatus `json:"status"`
+}
+
+func creatorWorksCoverCandidates(records ...*creatorWorksRecord) []string {
+	urls := make([]string, 0, 4)
+	appendURLs := func(candidates []string) {
+		for _, candidate := range candidates {
+			if !validDouyinCreatorImageURL(candidate) {
+				continue
+			}
+			found := false
+			for _, saved := range urls {
+				if saved == candidate {
+					found = true
+					break
+				}
+			}
+			if !found && len(urls) < 4 {
+				urls = append(urls, candidate)
+			}
+		}
+	}
+	appendCover := func(raw json.RawMessage) {
+		if len(raw) == 0 || string(raw) == "null" {
+			return
+		}
+		var image struct {
+			URL  string   `json:"url"`
+			URLs []string `json:"url_list"`
+		}
+		if json.Unmarshal(raw, &image) == nil {
+			appendURLs(image.URLs)
+			appendURLs([]string{image.URL})
+			return
+		}
+		var single string
+		if json.Unmarshal(raw, &single) == nil {
+			appendURLs([]string{single})
+		}
+	}
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		appendCover(record.Cover)
+		var video struct {
+			Cover       json.RawMessage `json:"cover"`
+			OriginCover json.RawMessage `json:"origin_cover"`
+		}
+		if json.Unmarshal(record.Video, &video) == nil {
+			appendCover(video.Cover)
+			appendCover(video.OriginCover)
+		}
+		if len(record.Images) > 0 {
+			appendURLs(record.Images[0].URLs)
+		}
+	}
+	return urls
 }
 
 func creatorWorksIdentifier(values ...json.RawMessage) (string, bool) {
@@ -319,6 +380,7 @@ func creatorWorksPage(raw []byte) (DouyinCreatorWorksPage, error) {
 		}
 		work := DouyinCreatorWork{ID: id, Title: title, Caption: caption, CreatedAt: created,
 			Visibility: visibility, ReviewStatus: reviewStatus, Reviewing: reviewing, Video: videoConfirmed}
+		work.CoverURLs = creatorWorksCoverCandidates(item, aweme)
 		if visibility == "公开" && !work.Reviewing && !videoConfirmed {
 			images := metadata.Images
 			if len(images) == 0 && aweme != nil {

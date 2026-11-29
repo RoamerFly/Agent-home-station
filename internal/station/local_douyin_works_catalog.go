@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sync"
 	"time"
 
 	"wechat-bot/internal/apphost"
@@ -35,6 +37,12 @@ CREATE TABLE IF NOT EXISTS staging_works (
   published_at TEXT NOT NULL, visibility TEXT NOT NULL,
   review_status TEXT NOT NULL, media_type TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS covers (
+  id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS staging_covers (
+  id TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS catalog_active (
   id INTEGER PRIMARY KEY CHECK(id=1), pages INTEGER NOT NULL, updated_at TEXT NOT NULL
 );`
@@ -47,6 +55,7 @@ type localDouyinCatalogWork struct {
 	Visibility     string `json:"visibility"`
 	ReviewStatus   string `json:"review_status"`
 	MediaType      string `json:"media_type"`
+	CoverURL       string `json:"cover_url,omitempty"`
 	VisualSummary  string `json:"visual_summary,omitempty"`
 	ImageSummary   string `json:"image_summary,omitempty"`
 	VisualCoverage string `json:"visual_coverage,omitempty"`
@@ -59,7 +68,9 @@ type localDouyinCatalogWork struct {
 type localDouyinCatalogCoverage struct {
 	State            string `json:"state"`
 	Loaded           int    `json:"loaded"`
+	CoverLoaded      int    `json:"cover_loaded"`
 	Pages            int    `json:"pages"`
+	NextPage         int    `json:"next_page"`
 	UpdatedAt        string `json:"updated_at"`
 	HasMore          *bool  `json:"has_more"`
 	PreviousComplete bool   `json:"previous_complete,omitempty"`
@@ -70,6 +81,69 @@ type localDouyinCatalogResponse struct {
 	AccountID string                     `json:"account_id"`
 	Works     []localDouyinCatalogWork   `json:"works"`
 	Coverage  localDouyinCatalogCoverage `json:"coverage"`
+}
+
+var douyinCatalogWorkID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+
+// Only complete, type-checked image bytes are cached. CDN URLs and login
+// credentials never enter the catalog, and an unavailable cover cannot stop
+// the creator work list from advancing.
+func (m *localDouyinWebLogin) readCatalogCovers(ctx context.Context, a localDouyinWebAccess, account string, first bool, rows []stationbrowser.DouyinCreatorWork) map[string]stationbrowser.DouyinWebMedia {
+	result := make(map[string]stationbrowser.DouyinWebMedia)
+	identity, err := m.home.identity.Read()
+	if err != nil || identity.LocalOwner == nil || identity.FishID != a.record.FishID {
+		return result
+	}
+	cached := make(map[string]bool)
+	if catalog, _, err := m.readWorksCatalog(ctx, a.record.FishID, identity.LocalOwner.ID); err == nil && catalog.AccountID == account &&
+		(!first || catalog.Coverage.State == "complete" || catalog.Coverage.PreviousComplete) {
+		for _, work := range catalog.Works {
+			cached[work.ID] = work.CoverURL != ""
+		}
+	}
+	budgetCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	var mu sync.Mutex
+	var workers sync.WaitGroup
+	sem := make(chan struct{}, 3)
+	authorize := func() error {
+		if !m.worksCatalogStillAuthorized(a.record.FishID, identity.LocalOwner.ID, a.record, account) {
+			return apphost.ErrObservationForbidden
+		}
+		return nil
+	}
+	for _, work := range rows {
+		if len(work.CoverURLs) == 0 || !douyinCatalogWorkID.MatchString(work.ID) || cached[work.ID] {
+			continue
+		}
+		workers.Add(1)
+		go func(work stationbrowser.DouyinCreatorWork) {
+			defer workers.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-budgetCtx.Done():
+				return
+			}
+			coverCtx, cancel := context.WithTimeout(budgetCtx, 8*time.Second)
+			defer cancel()
+			for _, candidate := range work.CoverURLs {
+				images, err := stationbrowser.ReadDouyinCreatorImages(coverCtx, []string{candidate}, authorize)
+				if err != nil || len(images) != 1 {
+					if coverCtx.Err() != nil || errors.Is(err, apphost.ErrObservationForbidden) {
+						return
+					}
+					continue
+				}
+				mu.Lock()
+				result[work.ID] = images[0]
+				mu.Unlock()
+				return
+			}
+		}(work)
+	}
+	workers.Wait()
+	return result
 }
 
 func douyinWorksCatalogGrant(r localDouyinWebRecord) string {
@@ -151,6 +225,8 @@ func douyinCatalogMediaType(work stationbrowser.DouyinCreatorWork) string {
 // observation grant are rechecked. The same login mutex serializes owner
 // revocation, catalog writes, and local catalog reads.
 func (m *localDouyinWebLogin) captureWorksCatalog(ctx context.Context, a localDouyinWebAccess, cursor localCreatorWorksCursor, page stationbrowser.DouyinCreatorWorksPage, rows []stationbrowser.DouyinCreatorWork, end int) error {
+	first := cursor.Request.Page == 0 && cursor.Offset == 0
+	covers := m.readCatalogCovers(ctx, a, page.Account, first, rows)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	identity, err := m.home.identity.Read()
@@ -177,7 +253,6 @@ func (m *localDouyinWebLogin) captureWorksCatalog(ctx context.Context, a localDo
 		return apphost.ErrObservationWebStorageUnavailable
 	}
 	defer tx.Rollback()
-	first := cursor.Request.Page == 0 && cursor.Offset == 0
 	grant := douyinWorksCatalogGrant(current)
 	var savedOwner, savedProfile, savedGrant, savedAccount string
 	var pages, nextPage, nextOffset int
@@ -191,6 +266,9 @@ func (m *localDouyinWebLogin) captureWorksCatalog(ctx context.Context, a localDo
 		if _, err = tx.ExecContext(ctx, "DELETE FROM staging_works"); err != nil {
 			return apphost.ErrObservationWebStorageUnavailable
 		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM staging_covers"); err != nil {
+			return apphost.ErrObservationWebStorageUnavailable
+		}
 		if savedOwner != identity.LocalOwner.ID || savedProfile != a.connection.AccountID || savedGrant != grant || savedAccount != page.Account {
 			if _, err = tx.ExecContext(ctx, "DELETE FROM works"); err != nil {
 				return apphost.ErrObservationWebStorageUnavailable
@@ -198,6 +276,11 @@ func (m *localDouyinWebLogin) captureWorksCatalog(ctx context.Context, a localDo
 			if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_active"); err != nil {
 				return apphost.ErrObservationWebStorageUnavailable
 			}
+			if _, err = tx.ExecContext(ctx, "DELETE FROM covers"); err != nil {
+				return apphost.ErrObservationWebStorageUnavailable
+			}
+		} else if _, err = tx.ExecContext(ctx, "INSERT INTO staging_covers(id,mime,data) SELECT id,mime,data FROM covers"); err != nil {
+			return apphost.ErrObservationWebStorageUnavailable
 		}
 		pages = 0
 	} else if err != nil || savedOwner != identity.LocalOwner.ID || savedProfile != a.connection.AccountID || savedGrant != grant || savedAccount != page.Account || nextPage != cursor.Request.Page || nextOffset != cursor.Offset {
@@ -209,6 +292,12 @@ VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,descrip
 published_at=excluded.published_at,visibility=excluded.visibility,review_status=excluded.review_status,media_type=excluded.media_type`,
 			work.ID, work.Title, work.Caption, work.CreatedAt, work.Visibility, douyinCatalogReviewStatus(work), douyinCatalogMediaType(work)); err != nil {
 			return apphost.ErrObservationWebStorageUnavailable
+		}
+		if cover, ok := covers[work.ID]; ok {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO staging_covers(id,mime,data) VALUES(?,?,?)
+ON CONFLICT(id) DO UPDATE SET mime=excluded.mime,data=excluded.data`, work.ID, cover.ContentType, cover.Data); err != nil {
+				return apphost.ErrObservationWebStorageUnavailable
+			}
 		}
 	}
 	if pages < cursor.Request.Page+1 {
@@ -233,6 +322,9 @@ published_at=excluded.published_at,visibility=excluded.visibility,review_status=
 	}
 	if state == "complete" {
 		nextPage, nextOffset = -1, -1
+		if _, err = tx.ExecContext(ctx, "DELETE FROM staging_covers WHERE id NOT IN (SELECT id FROM staging_works)"); err != nil {
+			return apphost.ErrObservationWebStorageUnavailable
+		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM works"); err != nil {
 			return apphost.ErrObservationWebStorageUnavailable
 		}
@@ -241,6 +333,15 @@ SELECT id,title,description,published_at,visibility,review_status,media_type FRO
 			return apphost.ErrObservationWebStorageUnavailable
 		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM staging_works"); err != nil {
+			return apphost.ErrObservationWebStorageUnavailable
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM covers"); err != nil {
+			return apphost.ErrObservationWebStorageUnavailable
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO covers(id,mime,data) SELECT id,mime,data FROM staging_covers"); err != nil {
+			return apphost.ErrObservationWebStorageUnavailable
+		}
+		if _, err = tx.ExecContext(ctx, "DELETE FROM staging_covers"); err != nil {
 			return apphost.ErrObservationWebStorageUnavailable
 		}
 	}
@@ -292,8 +393,8 @@ func (m *localDouyinWebLogin) readWorksCatalog(ctx context.Context, fish, owner 
 	var savedOwner, savedProfile, savedGrant string
 	var hasMore sql.NullBool
 	a := (&localDouyinWebObservation{home: m.home}).access(fish, owner, record, localDouyinWebView{})
-	err = db.QueryRowContext(ctx, "SELECT owner,profile,grant,account,state,has_more,pages,updated_at FROM catalog WHERE id=1").Scan(
-		&savedOwner, &savedProfile, &savedGrant, &result.AccountID, &result.Coverage.State, &hasMore, &result.Coverage.Pages, &result.Coverage.UpdatedAt)
+	err = db.QueryRowContext(ctx, "SELECT owner,profile,grant,account,state,has_more,pages,next_page,updated_at FROM catalog WHERE id=1").Scan(
+		&savedOwner, &savedProfile, &savedGrant, &result.AccountID, &result.Coverage.State, &hasMore, &result.Coverage.Pages, &result.Coverage.NextPage, &result.Coverage.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return localDouyinCatalogResponse{Works: []localDouyinCatalogWork{}, Coverage: localDouyinCatalogCoverage{State: "unknown"}}, record, nil
 	}
@@ -338,6 +439,43 @@ func (m *localDouyinWebLogin) readWorksCatalog(ctx context.Context, fish, owner 
 	if rows.Err() != nil {
 		return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
 	}
+	if err = rows.Close(); err != nil {
+		return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
+	}
+	coverTable := "staging_covers"
+	if rowsTable == "works" {
+		coverTable = "covers"
+	}
+	var exists string
+	err = db.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", coverTable).Scan(&exists)
+	if err == nil {
+		coverRows, queryErr := db.QueryContext(ctx, "SELECT id FROM "+coverTable+" WHERE id IN (SELECT id FROM "+rowsTable+")")
+		if queryErr != nil {
+			return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
+		}
+		covered := make(map[string]bool)
+		for coverRows.Next() {
+			var id string
+			if coverRows.Scan(&id) != nil {
+				coverRows.Close()
+				return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
+			}
+			covered[id] = true
+		}
+		queryErr = coverRows.Err()
+		coverRows.Close()
+		if queryErr != nil {
+			return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
+		}
+		for i := range result.Works {
+			if covered[result.Works[i].ID] {
+				result.Works[i].CoverURL = "/api/local/apps/douyin/works/cover/" + result.Works[i].ID
+				result.Coverage.CoverLoaded++
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
+	}
 	result.Coverage.Loaded = len(result.Works)
 	return result, record, nil
 }
@@ -363,6 +501,61 @@ func (m *localDouyinWebLogin) worksCatalogStillAuthorized(fish, owner string, re
 }
 
 func (m *localDouyinWebLogin) worksCatalogRoutes(owner *websession.Store, mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/local/apps/douyin/works/cover/{id}", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		id := r.PathValue("id")
+		if !douyinCatalogWorkID.MatchString(id) {
+			http.NotFound(w, r)
+			return
+		}
+		identity, err := m.home.identity.Read()
+		if err != nil || identity.LocalOwner == nil || !fishidentity.ValidFishID(identity.FishID) {
+			websession.Fail(w, http.StatusForbidden, "本人作品封面当前不可读")
+			return
+		}
+		catalog, record, err := m.readWorksCatalog(r.Context(), identity.FishID, identity.LocalOwner.ID)
+		if err != nil {
+			websession.Fail(w, http.StatusForbidden, "本人作品封面当前不可读")
+			return
+		}
+		found := false
+		for _, work := range catalog.Works {
+			if work.ID == id && work.CoverURL != "" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		coversTable := "staging_covers"
+		if catalog.Coverage.State == "complete" || catalog.Coverage.PreviousComplete {
+			coversTable = "covers"
+		}
+		db, err := openDouyinWorksCatalog(r.Context(), m.home, identity.FishID, false)
+		if err != nil {
+			websession.Fail(w, http.StatusServiceUnavailable, "本人作品封面暂不可读")
+			return
+		}
+		var mime string
+		var data []byte
+		err = db.QueryRowContext(r.Context(), "SELECT mime,data FROM "+coversTable+" WHERE id=?", id).Scan(&mime, &data)
+		db.Close()
+		if err != nil || len(data) == 0 || len(data) > 2<<20 ||
+			(mime != "image/jpeg" && mime != "image/png" && mime != "image/webp") {
+			http.NotFound(w, r)
+			return
+		}
+		if !m.worksCatalogStillAuthorized(identity.FishID, identity.LocalOwner.ID, record, catalog.AccountID) {
+			websession.Fail(w, http.StatusForbidden, "本人作品封面授权已变化")
+			return
+		}
+		w.Header().Set("Content-Type", mime)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}))
 	mux.HandleFunc("GET /api/local/apps/douyin/works", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		identity, err := m.home.identity.Read()

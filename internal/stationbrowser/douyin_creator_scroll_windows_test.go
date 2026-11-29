@@ -123,9 +123,11 @@ func TestCreatorWorksRetriesTemporaryAccessRejection(t *testing.T) {
 }
 
 type creatorWorksAdvanceFixture struct {
-	listener *creatorReceiptListener
-	next     DouyinCreatorWorksPage
-	advanced bool
+	listener       *creatorReceiptListener
+	first          DouyinCreatorWorksPage
+	next           DouyinCreatorWorksPage
+	duplicateFirst bool
+	advanced       bool
 }
 
 func TestCreatorWorksAcceptsLaterResponseAfterTemporaryRejection(t *testing.T) {
@@ -154,10 +156,10 @@ func (f *creatorWorksAdvanceFixture) Call(_ context.Context, _, method string, p
 		expression, _ := input["expression"].(string)
 		clicked := strings.Contains(expression, `"works-next"`)
 		if clicked && !f.advanced {
-			f.listener.mu.Lock()
-			f.listener.worksPage, f.listener.worksError = f.next, nil
-			f.listener.worksSerial++
-			f.listener.mu.Unlock()
+			if f.duplicateFirst {
+				f.listener.recordWorksResult(f.first, nil)
+			}
+			f.listener.recordWorksResult(f.next, nil)
 			f.advanced = true
 		}
 		putReaderResult(result, map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{"clicked": clicked}}})
@@ -166,6 +168,38 @@ func (f *creatorWorksAdvanceFixture) Call(_ context.Context, _, method string, p
 }
 func (f *creatorWorksAdvanceFixture) Events() <-chan cdpEvent { return nil }
 func (f *creatorWorksAdvanceFixture) Close() error            { return nil }
+
+func TestCreatorWorksSkipsRepeatedFirstPageBeforeNextResponse(t *testing.T) {
+	const account = "synthetic-account"
+	first := DouyinCreatorWorksPage{Account: account, PageKey: "first", PageIDs: []string{"100"}, MaxCursor: "10", HasMore: true, CoverageKnown: true}
+	next := DouyinCreatorWorksPage{Account: account, PageKey: "second", PageIDs: []string{"101"}, MaxCursor: "9", CoverageKnown: true}
+	listener := &creatorReceiptListener{worksPage: first, worksSerial: 1}
+	fixture := &creatorWorksAdvanceFixture{listener: listener, first: first, next: next, duplicateFirst: true}
+	var output DouyinCreatorWorksPage
+	in := CreatorPublicationRequest{Submitted: true, worksRequest: &DouyinCreatorWorksRequest{
+		Page: 1, PreviousAccount: account, PreviousPageKey: first.PageKey,
+	}, worksPage: &output}
+	if err := awaitCreatorWorks(t.Context(), fixture, "session", 1, DouyinCreatorManageURL, in,
+		func() error { return nil }, listener); err != nil || output.PageKey != next.PageKey {
+		t.Fatalf("next page = %+v, err = %v", output, err)
+	}
+}
+
+func TestCreatorWorksKeepsSuccessiveResponseOrder(t *testing.T) {
+	listener := &creatorReceiptListener{}
+	first := DouyinCreatorWorksPage{PageKey: "first"}
+	second := DouyinCreatorWorksPage{PageKey: "second"}
+	listener.recordWorksResult(first, nil)
+	listener.recordWorksResult(second, nil)
+	page, serial, err := listener.worksResultAfter(0)
+	if err != nil || serial != 1 || page.PageKey != first.PageKey {
+		t.Fatalf("first response = %q, serial = %d, err = %v", page.PageKey, serial, err)
+	}
+	page, serial, err = listener.worksResultAfter(serial)
+	if err != nil || serial != 2 || page.PageKey != second.PageKey {
+		t.Fatalf("second response = %q, serial = %d, err = %v", page.PageKey, serial, err)
+	}
+}
 
 func TestCreatorWorksRejectsOverlappingPageAndStalledCursor(t *testing.T) {
 	const account = "synthetic-account"
