@@ -53,16 +53,17 @@ func TestCreatorWorksNativeScrollLoadsNextResponse(t *testing.T) {
 		switch r.URL.Path {
 		case "/creator-micro/content/manage":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write([]byte(`<!doctype html><main style="width:500px;height:180px;overflow-y:auto"><div style="height:600px">无关的滚动区域</div></main>
-<div class="manage-v2-list-synthetic"><div id="works" class="list-scroll-synthetic" style="width:500px;height:180px;overflow-y:auto">
-<section id="cards"></section><div class="load-more-synthetic"><div>加载中…</div></div></div></div><script>
-const list=document.querySelector('#works'), cards=document.querySelector('#cards');
+			_, _ = w.Write([]byte(`<!doctype html><main style="width:500px;height:180px;overflow-y:auto"><div style="height:600px">无关的滚动区域</div></main><script>
 fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=first').then(()=>setTimeout(()=>{
+const wrapper=document.createElement('div'); wrapper.className='manage-v2-list-synthetic';
+wrapper.innerHTML='<div id="works" class="list-scroll-synthetic" style="width:500px;height:180px;overflow-y:auto"><section id="cards"></section><div class="load-more-synthetic"><div>加载中…</div></div></div>';
+document.body.append(wrapper);
+const list=document.querySelector('#works'), cards=document.querySelector('#cards');
 for(let i=0;i<12;i++){const card=document.createElement('div');card.style.height='60px';card.textContent='合成作品 '+i;cards.append(card)}
-},1500));
 let loading=false;
 list.addEventListener('wheel',event=>{if(loading||event.deltaY<=0||list.scrollHeight<=list.clientHeight+1)return;
 loading=true;fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=second')});
+},1500));
 </script>`))
 		case "/janus/douyin/creator/pc/work_list":
 			w.Header().Set("Content-Type", "application/json")

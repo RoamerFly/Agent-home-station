@@ -529,12 +529,14 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 	var serial uint64
 	owner := request.PreviousAccount
 	var lastNextState creatorPageState
+	var beforeNext creatorWorksNetworkCounts
 	wheelDispatches := 0
 	nextFailure := func(reason string) error {
 		counts := listener.worksNetworkCounts()
 		return &creatorWorksNextFailure{reason: reason, managed: lastNextState.ManagedCount,
 			scrollable: lastNextState.ScrollableCount, wheels: wheelDispatches,
-			requests: counts.requests, filtered: counts.filtered, responses: counts.responses}
+			requests: counts.requests - beforeNext.requests, filtered: counts.filtered - beforeNext.filtered,
+			responses: counts.responses - beforeNext.responses}
 	}
 	for position := 0; ; {
 		if err := authorize(); err != nil {
@@ -620,6 +622,7 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 		if page.CoverageKnown && !page.HasMore {
 			return ErrCreatorWorksChanged
 		}
+		beforeNext = listener.worksNetworkCounts()
 		availableUntil := time.Now().Add(10 * time.Second)
 		for {
 			if err := authorize(); err != nil {
@@ -634,6 +637,7 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 				if err := authorize(); err != nil {
 					return err
 				}
+				beforeNext = listener.worksNetworkCounts()
 				wheelDispatches++
 				if session.Call(ctx, id, "Input.dispatchMouseEvent", map[string]any{
 					"type": "mouseWheel", "x": state.WheelX, "y": state.WheelY,
@@ -644,6 +648,7 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 				break
 			}
 			if state.Clicked {
+				beforeNext = listener.worksNetworkCounts()
 				break
 			}
 			if time.Now().After(availableUntil) {
