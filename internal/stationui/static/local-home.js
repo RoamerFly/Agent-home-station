@@ -6121,7 +6121,7 @@
       case "persona": {
         const page = appElement("section", "", "app-layer douyin-persona-page");
         page.append(appElement("h4", "抖音应用内角色设定"),
-          appElement("p", "此设定叠加在工作站主角色之上，只用于明确选择抖音范围的聊天请求。与主角色冲突时以主角色为准；不改变账号授权、工具权限或可读取的资料。主聊天输入框可为每条请求选择是否使用。", "app-scope-note"),
+          appElement("p", "此设定叠加在工作站主角色之上，用于从抖音工作台带入主聊天的创作请求。与主角色冲突时以主角色为准；不改变账号授权、工具权限或可读取的资料。工作站普通聊天不使用此设定。", "app-scope-note"),
           appPersonaRow(record));
         controls.push(page);
         break;
