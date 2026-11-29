@@ -1642,21 +1642,6 @@ body.is-home-ready.standalone-workbench #app-configuration {
 .is-home-ready .douyin-workbench-skin .douyin-workbench-activity h4,
 .is-home-ready .douyin-workbench-skin .douyin-workbench-activity p { margin:0; }
 .is-home-ready .douyin-workbench-skin .douyin-workbench-activity .button { min-height:44px; }
-.is-home-ready .douyin-workbench-skin .douyin-workbench-routes {
-  display:flex; flex-wrap:wrap; gap:var(--s-2);
-}
-.is-home-ready .douyin-workbench-skin .douyin-workbench-routes .button { min-height:40px; }
-.is-home-ready .douyin-workbench-skin .douyin-workbench-features h4 { margin:0 0 var(--s-3); }
-.is-home-ready .douyin-workbench-skin .douyin-workbench-feature-grid {
-  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:var(--s-2);
-}
-.is-home-ready .douyin-workbench-skin .douyin-workbench-feature {
-  align-content:start; gap:var(--s-2); padding:var(--s-3);
-}
-.is-home-ready .douyin-workbench-skin .douyin-workbench-feature h4 { margin:0; }
-.is-home-ready .douyin-workbench-skin .douyin-workbench-feature .button {
-  grid-column:1 / -1; justify-self:start; min-height:40px;
-}
 .is-home-ready .douyin-workbench-skin .douyin-read-choice {
   display:grid; flex:1 1 270px; min-width:0; max-width:360px; gap:var(--s-2);
   padding:var(--s-2); border:1px solid var(--border); border-radius:var(--r-sm);
@@ -1700,9 +1685,6 @@ body.is-home-ready.standalone-workbench #app-configuration {
   display:grid; gap:var(--s-3); max-width:1180px; min-width:0; overflow-wrap:anywhere;
 }
 .is-home-ready .douyin-workbench-skin .douyin-rounds > .app-scope-note { margin:0; }
-.is-home-ready .douyin-workbench-skin .douyin-round-rule {
-  padding:var(--s-3); border-inline-start:3px solid var(--warning); border-radius:var(--r-sm);
-}
 .is-home-ready .douyin-workbench-skin .douyin-round-filters { gap:var(--s-3); }
 .is-home-ready .douyin-workbench-skin .douyin-round-filters label { min-width:0; }
 .is-home-ready .douyin-workbench-skin .douyin-round-filters input[type=date] { width:190px; max-width:100%; }
@@ -2290,20 +2272,49 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   color: var(--text);
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 7px 14px;
   border-color: var(--border);
+  border-radius: 9px;
   background: var(--surface);
   color: var(--text);
+  font-size: var(--fs-caption);
   box-shadow: none;
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button):hover {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button):not(:disabled):hover {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .primary {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).primary {
   border-color: var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).primary:not(:disabled):hover {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  color: var(--on-accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).quiet:not(:disabled):hover {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .publication-actions {
+  gap: 8px 10px;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .douyin-rounds {
   max-width: none;
@@ -2342,13 +2353,14 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   }
 }
 
-/* Douyin content keeps one width and rhythm across overview, activity, and account pages. */
+/* The body reserves a Windows scrollbar gutter; align the header and cards to
+   the same visible content track, including its right edge. */
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body {
-  padding-inline: max(3px, calc((100% - 1280px) / 2));
-  scrollbar-gutter: auto;
+  padding-inline: 0;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .app-dialog-header {
-  padding-inline: max(12px, calc((100% - 1280px) / 2));
+  margin-inline-end: 16px;
+  padding-inline: 14px;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body > .app-evidence {
   grid-template-columns: repeat(3, max-content minmax(0, 1fr));
@@ -2366,10 +2378,10 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   box-shadow: none;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .douyin-workbench-overview {
-  grid-template-columns: minmax(0, 1fr) minmax(320px, .85fr);
-  grid-template-areas: "account activity" "routes activity";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "account" "activity";
   align-items: start;
-  gap: 12px 16px;
+  gap: 12px;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .douyin-workbench-account {
   grid-area: account;
@@ -2385,10 +2397,6 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   padding: 0;
   border: 0;
   background: transparent;
-}
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .douyin-workbench-routes {
-  grid-area: routes;
-  align-self: end;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body > .configuration-connection {
   display: flex;
@@ -2410,23 +2418,63 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   min-height: 38px;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .switch-row {
-  grid-template-columns: minmax(0, 1fr) 40px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
   align-items: center;
+  gap: 12px;
   width: 100%;
   min-height: 50px;
   padding-block: 8px;
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .switch-row > span {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .douyin-web-media-label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 50px;
+  padding-block: 8px;
+  border-top: 1px solid var(--border);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > span {
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
   text-align: left;
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .switch-row > input[type="checkbox"] {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"] {
   grid-column: 2;
   grid-row: 1;
   justify-self: end;
+  appearance: none;
+  display: block;
+  width: 44px;
+  height: 26px;
+  min-width: 44px;
+  min-height: 26px;
   margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: radial-gradient(circle at 12px 50%, var(--surface) 0 9px, transparent 9.5px) var(--border-strong);
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: radial-gradient(circle at calc(100% - 12px) 50%, var(--surface) 0 9px, transparent 9.5px) var(--accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label):has(input:disabled) {
+  color: var(--text-muted);
+  cursor: default;
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"]:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .memory-detail-section {
   gap: 8px;
@@ -2451,12 +2499,6 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .douyin-round-filters .button {
   justify-self: start;
-}
-@media (max-width: 1150px) {
-  body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .douyin-workbench-overview {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "account" "activity" "routes";
-  }
 }
 @media (max-width: 1100px) {
   body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .app-dialog-header,
@@ -2547,12 +2589,6 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   .douyin-like-progress { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin[data-section="browse"] #app-configuration-body {
-  padding-inline: clamp(12px, 1.8vw, 32px);
-}
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin[data-section="browse"] .app-dialog-header {
-  padding-inline: clamp(12px, 1.8vw, 32px);
-}
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body > .douyin-published-works {
   width: 100%;
   max-width: none;
@@ -2637,9 +2673,6 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
 }
 .douyin-works-empty strong { color: var(--text); font-size: var(--fs-title); }
 .douyin-works-empty p { margin: 0; }
-.douyin-works-options { min-width: 0; color: var(--text-muted); font-size: var(--fs-caption); }
-.douyin-works-options summary { min-height: 38px; padding: 8px 4px; cursor: pointer; }
-.douyin-works-options .douyin-works-visual-choice { display: flex; margin-top: 8px; }
 .douyin-login-strip {
   display: flex;
   align-items: center;
@@ -2653,9 +2686,6 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
 .douyin-comment-like-hub { display: grid; gap: 14px; min-width: 0; }
 .douyin-comment-like-hub > .app-layer { padding: 0; }
 .douyin-comment-like-hub > .app-layer + .app-layer { padding-top: 14px; }
-.douyin-interaction-help { padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--r-md); color: var(--text-muted); }
-.douyin-interaction-help summary { cursor: pointer; color: var(--text); font-weight: var(--fw-strong); }
-.douyin-interaction-help p { margin: 10px 0 0; }
 @media (max-width: 620px) {
   .douyin-login-strip { align-items: flex-start; flex-direction: column; }
   .is-home-ready .douyin-workbench-skin .douyin-work-cover { min-height: 120px; }
