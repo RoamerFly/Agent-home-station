@@ -4992,7 +4992,8 @@
         " 件；本轮已核对 " + (coverage.sync_loaded || 0) + " 件" :
         coverage.state === "complete" || coverage.pages ? "已保存 " + works.length + " 件本人作品" : "作品数量待核对";
       summary.textContent = webValue?.works_enabled !== true ? "本人作品目录尚未同步 · 点击“同步全部作品”即可读取" :
-        retained + " · " + status + (coverage.pages ? " · 已核对 " + coverage.pages + " 页" : "");
+        retained + " · " + status + (coverage.pages ? " · 已核对 " + coverage.pages + " 页" : "") +
+        (works.length ? " · 封面已同步 " + (coverage.cover_loaded || 0) + "/" + works.length : "");
       syncButton.disabled = busy;
       loginRecovery.hidden = view.douyinWorksCreatorAccessRequired !== true &&
         !(webValue?.state === "unconfirmed" && !webValue?.attempt_id);
@@ -5010,10 +5011,23 @@
       for (const work of works) {
         const card = appElement("article", "", "douyin-work-card");
         const cover = appElement("div", "", "douyin-work-cover");
-        cover.setAttribute("role", "img");
-        cover.setAttribute("aria-label", `${work.media_type === "video" ? "视频" : work.media_type === "images" ? "图文" : "作品"}封面尚未同步`);
-        cover.append(appElement("span", work.media_type === "video" ? "视频作品" : work.media_type === "images" ? "图文作品" : "本人作品", "douyin-work-cover-type"),
-          appElement("span", "封面尚未同步", "douyin-work-cover-label"));
+        const coverLabel = appElement("span", "封面尚未同步", "douyin-work-cover-label");
+        const localCover = typeof work.cover_url === "string" &&
+          /^\/api\/local\/apps\/douyin\/works\/cover\/[1-9][0-9]{0,19}$/.test(work.cover_url) ? work.cover_url : "";
+        if (localCover) {
+          const image = document.createElement("img");
+          image.src = localCover;
+          image.alt = (work.title || "本人作品") + "的封面";
+          image.loading = "lazy";
+          image.decoding = "async";
+          image.addEventListener("load", () => { cover.classList.add("has-image"); coverLabel.hidden = true; });
+          image.addEventListener("error", () => { cover.classList.remove("has-image"); coverLabel.hidden = false; image.remove(); });
+          cover.append(image);
+        } else {
+          cover.setAttribute("role", "img");
+          cover.setAttribute("aria-label", "封面尚未同步");
+        }
+        cover.append(appElement("span", work.media_type === "video" ? "视频作品" : work.media_type === "images" ? "图文作品" : "本人作品", "douyin-work-cover-type"), coverLabel);
         card.append(cover);
         const top = appElement("div", "", "douyin-work-card-top");
         top.append(appElement("strong", work.title || "作品 " + work.id));
@@ -5125,6 +5139,7 @@
       busy = true; render();
       feedback.textContent = "正在核对网页登录状态…";
       let pages = 0, mediaFailures = 0, grantedWorks = false;
+      let currentPage = refresh ? 0 : Math.max(0, Number(catalog.coverage?.next_page ?? catalog.coverage?.pages) || 0);
       try {
         const web = apps.douyinWebLogin;
         const previous = web.value;
@@ -5152,7 +5167,9 @@
           grantedWorks = true;
         }
         for (;;) {
-          feedback.textContent = "正在核对创作者作品第 " + (pages + 1) + " 页…";
+          currentPage = refresh && pages === 0 ? 0 :
+            Math.max(0, Number(catalog.coverage?.next_page ?? catalog.coverage?.pages) || 0);
+          feedback.textContent = "正在核对创作者作品第 " + (currentPage + 1) + " 页…";
           const result = await request("/api/local/apps/observation", { method: "POST", signal: controller.signal,
             body: JSON.stringify({ app_id: "douyin", connection_id: "web-page-text", content_id: "account-works",
               field: "account_works", refresh: refresh && pages === 0, limit: 20 }) });
@@ -5181,6 +5198,7 @@
           }
           if (result.complete) {
             feedback.textContent = "同步完成，已核对 " + (catalog.works?.length || 0) + " 件作品" +
+              "、封面 " + (catalog.coverage?.cover_loaded || 0) + " 件" +
               (mediaFailures ? "；" + mediaFailures + " 件画面读取失败，可在作品卡片重试。" : "。") +
               "画面语义以作品卡片中已保存的记录为准。";
             break;
@@ -5196,7 +5214,7 @@
             "保留上次完整目录 " + (catalog.works?.length || 0) + " 件，本轮已核对 " +
               (catalog.coverage.sync_loaded || 0) + " 件" :
             "本轮已核对 " + (catalog.works?.length || 0) + " 件") +
-            "；同步在第 " + (pages + 1) + " 页暂停：" + error.message;
+            "；同步在第 " + (currentPage + 1) + " 页暂停：" + error.message;
         }
       } finally {
         if (active(controller)) {

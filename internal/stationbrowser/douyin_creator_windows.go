@@ -78,7 +78,7 @@ func verifyCreatorWorksInLogin(ctx context.Context, session readerSession, id, t
 	}
 	var serial uint64
 	for {
-		page, nextSerial, parseErr := listener.worksResult()
+		page, nextSerial, parseErr := listener.worksResultAfter(serial)
 		if nextSerial == serial {
 			if err := creatorWait(ctx); err != nil {
 				return empty, errors.Join(ErrCreatorWorksListNotObserved, err)
@@ -91,14 +91,14 @@ func verifyCreatorWorksInLogin(ctx context.Context, session readerSession, id, t
 			// Wait briefly for that natural response before reporting code 8.
 			until := time.Now().Add(4 * time.Second)
 			for time.Now().Before(until) {
-				if _, later, _ := listener.worksResult(); later != serial {
+				if _, later, _ := listener.worksResultAfter(serial); later != serial {
 					break
 				}
 				if err := creatorWait(ctx); err != nil {
 					return empty, errors.Join(parseErr, err)
 				}
 			}
-			if _, later, _ := listener.worksResult(); later != serial {
+			if _, later, _ := listener.worksResultAfter(serial); later != serial {
 				continue
 			}
 		}
@@ -248,6 +248,9 @@ type creatorPageState struct {
 	PreviewCount                                                                                                                                                int
 	PinMatches                                                                                                                                                  bool
 	PreviewState                                                                                                                                                string
+	Wheel                                                                                                                                                       bool
+	WheelX, WheelY, WheelDelta                                                                                                                                  float64
+	ManagedCount, ScrollableCount                                                                                                                               int
 }
 
 func creatorPage(ctx context.Context, session readerSession, id string, world int64, target, action string, in CreatorPublicationRequest) (creatorPageState, error) {
@@ -525,11 +528,21 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 	seenCursors := map[string]bool{}
 	var serial uint64
 	owner := request.PreviousAccount
+	var lastNextState creatorPageState
+	var beforeNext creatorWorksNetworkCounts
+	wheelDispatches := 0
+	nextFailure := func(reason string) error {
+		counts := listener.worksNetworkCounts()
+		return &creatorWorksNextFailure{reason: reason, managed: lastNextState.ManagedCount,
+			scrollable: lastNextState.ScrollableCount, wheels: wheelDispatches,
+			requests: counts.requests - beforeNext.requests, filtered: counts.filtered - beforeNext.filtered,
+			responses: counts.responses - beforeNext.responses}
+	}
 	for position := 0; ; {
 		if err := authorize(); err != nil {
 			return err
 		}
-		page, nextSerial, parseErr := listener.worksResult()
+		page, nextSerial, parseErr := listener.worksResultAfter(serial)
 		if nextSerial == serial {
 			// A sign-in redirect can prevent the first work response entirely.
 			if _, err := creatorPage(ctx, session, id, world, target, "works-check", in); err != nil {
@@ -537,7 +550,7 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 			}
 			if err := creatorWait(ctx); err != nil {
 				if position > 0 {
-					return errors.Join(ErrCreatorWorksNextUnavailable, err)
+					return errors.Join(nextFailure("no_next_response"), err)
 				}
 				return errors.Join(ErrCreatorWorksListNotObserved, err)
 			}
@@ -553,14 +566,14 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 				if err := authorize(); err != nil {
 					return err
 				}
-				if _, later, _ := listener.worksResult(); later != serial {
+				if _, later, _ := listener.worksResultAfter(serial); later != serial {
 					break
 				}
 				if err := creatorWait(ctx); err != nil {
 					return errors.Join(parseErr, err)
 				}
 			}
-			if _, later, _ := listener.worksResult(); later != serial {
+			if _, later, _ := listener.worksResultAfter(serial); later != serial {
 				continue
 			}
 		}
@@ -575,7 +588,10 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 			return errors.Join(ErrCreatorWorksChanged, ErrCreatorWorksAccountChanged)
 		}
 		if seen[page.PageKey] {
-			return ErrCreatorWorksChanged
+			// The SPA can finish a second request for the already accepted page
+			// after the next-page control was clicked. It is not page progress.
+			// Keep waiting for a distinct response under the same deadline.
+			continue
 		}
 		for _, workID := range page.PageIDs {
 			if seenIDs[workID] {
@@ -606,7 +622,8 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 		if page.CoverageKnown && !page.HasMore {
 			return ErrCreatorWorksChanged
 		}
-		availableUntil := time.Now().Add(2 * time.Second)
+		beforeNext = listener.worksNetworkCounts()
+		availableUntil := time.Now().Add(10 * time.Second)
 		for {
 			if err := authorize(); err != nil {
 				return err
@@ -615,11 +632,27 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 			if err != nil {
 				return err
 			}
+			lastNextState = state
+			if state.Wheel {
+				if err := authorize(); err != nil {
+					return err
+				}
+				beforeNext = listener.worksNetworkCounts()
+				wheelDispatches++
+				if session.Call(ctx, id, "Input.dispatchMouseEvent", map[string]any{
+					"type": "mouseWheel", "x": state.WheelX, "y": state.WheelY,
+					"deltaX": 0, "deltaY": state.WheelDelta,
+				}, nil) != nil {
+					return nextFailure("wheel_dispatch_failed")
+				}
+				break
+			}
 			if state.Clicked {
+				beforeNext = listener.worksNetworkCounts()
 				break
 			}
 			if time.Now().After(availableUntil) {
-				return ErrCreatorWorksNextUnavailable
+				return nextFailure("entry_not_ready")
 			}
 			if err := creatorWait(ctx); err != nil {
 				return err
@@ -681,6 +714,16 @@ type creatorReceiptListener struct {
 	worksPage       DouyinCreatorWorksPage
 	worksSerial     uint64
 	worksError      error
+	worksEvents     []creatorWorksSnapshot
+	worksCounts     creatorWorksNetworkCounts
+}
+
+type creatorWorksNetworkCounts struct{ requests, filtered, responses int }
+
+type creatorWorksSnapshot struct {
+	page   DouyinCreatorWorksPage
+	serial uint64
+	err    error
 }
 
 func newCreatorReceiptListener(target, session string) *creatorReceiptListener {
@@ -693,16 +736,32 @@ func (l *creatorReceiptListener) listResult() (CreatorPublicationResult, bool) {
 	defer l.mu.Unlock()
 	return l.listReceipt, l.listLoaded
 }
-func (l *creatorReceiptListener) worksResult() (DouyinCreatorWorksPage, uint64, error) {
+func (l *creatorReceiptListener) worksResultAfter(serial uint64) (DouyinCreatorWorksPage, uint64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	for len(l.worksEvents) > 0 && l.worksEvents[0].serial <= serial {
+		l.worksEvents = l.worksEvents[1:]
+	}
+	if len(l.worksEvents) > 0 {
+		next := l.worksEvents[0]
+		return next.page, next.serial, next.err
+	}
 	return l.worksPage, l.worksSerial, l.worksError
 }
-func (l *creatorReceiptListener) failWorksResponse(err error) {
+func (l *creatorReceiptListener) recordWorksResult(page DouyinCreatorWorksPage, err error) {
 	l.mu.Lock()
-	l.worksPage, l.worksError = DouyinCreatorWorksPage{}, err
+	l.worksPage, l.worksError = page, err
 	l.worksSerial++
+	l.worksEvents = append(l.worksEvents, creatorWorksSnapshot{page: page, serial: l.worksSerial, err: err})
 	l.mu.Unlock()
+}
+func (l *creatorReceiptListener) worksNetworkCounts() creatorWorksNetworkCounts {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.worksCounts
+}
+func (l *creatorReceiptListener) failWorksResponse(err error) {
+	l.recordWorksResult(DouyinCreatorWorksPage{}, err)
 }
 func (l *creatorReceiptListener) manageEndpoint(raw string) bool {
 	u, err := url.Parse(raw)
@@ -771,6 +830,16 @@ func (l *creatorReceiptListener) start(parent context.Context, session readerSes
 						delete(requests, p.RequestID)
 						delete(accepted, p.RequestID)
 						delete(manage, p.RequestID)
+						if l.readWorks {
+							l.mu.Lock()
+							if l.manageEndpoint(p.Request.URL) {
+								l.worksCounts.requests++
+							}
+							if p.Request.Method == "GET" && l.worksListEndpoint(p.Request.URL) {
+								l.worksCounts.filtered++
+							}
+							l.mu.Unlock()
+						}
 						manageRequest := (l.query != nil || l.knownID != "") && l.manageEndpoint(p.Request.URL) && (p.Request.Method == "GET" || p.Request.Method == "POST")
 						if l.readWorks {
 							manageRequest = p.Request.Method == "GET" && l.worksListEndpoint(p.Request.URL)
@@ -798,6 +867,11 @@ func (l *creatorReceiptListener) start(parent context.Context, session readerSes
 					manageResponse := manage[p.RequestID] && l.manageEndpoint(p.Response.URL)
 					if l.readWorks {
 						manageResponse = manage[p.RequestID] && l.worksListEndpoint(p.Response.URL)
+						if manageResponse {
+							l.mu.Lock()
+							l.worksCounts.responses++
+							l.mu.Unlock()
+						}
 					}
 					if l.endpoint(p.Response.URL) || manageResponse {
 						if p.Response.Status == 200 && !p.Response.FromServiceWorker {
@@ -867,10 +941,7 @@ func (l *creatorReceiptListener) start(parent context.Context, session readerSes
 						if err != nil && !errors.Is(err, ErrCreatorWorksResponseTooLarge) && !errors.Is(err, ErrCreatorWorksOwnerUnverified) && !errors.Is(err, ErrCreatorWorksAccessRejected) {
 							err = ErrCreatorWorksResponseUnverified
 						}
-						l.mu.Lock()
-						l.worksPage, l.worksError = page, err
-						l.worksSerial++
-						l.mu.Unlock()
+						l.recordWorksResult(page, err)
 						continue
 					}
 					if isManage {

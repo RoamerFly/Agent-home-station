@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -27,6 +28,28 @@ var (
 
 const creatorWorksResponseMax = 8 << 20
 
+// creatorWorksNextFailure carries only bounded counts and a fixed reason.
+// It deliberately excludes URLs, query values, IDs, response bodies and DOM text.
+type creatorWorksNextFailure struct {
+	reason                        string
+	managed, scrollable, wheels   int
+	requests, filtered, responses int
+}
+
+func (e *creatorWorksNextFailure) Error() string { return ErrCreatorWorksNextUnavailable.Error() }
+func (e *creatorWorksNextFailure) Unwrap() error { return ErrCreatorWorksNextUnavailable }
+
+// CreatorWorksNextSummary is safe to show beside a failed sync. The fixed
+// reason identifies the stage; all numbers are counts from this browser run.
+func CreatorWorksNextSummary(err error) string {
+	var detail *creatorWorksNextFailure
+	if !errors.As(err, &detail) {
+		return ""
+	}
+	return fmt.Sprintf("next:%s m%d/r%d/w%d/q%d/f%d/a%d", detail.reason,
+		detail.managed, detail.scrollable, detail.wheels, detail.requests, detail.filtered, detail.responses)
+}
+
 type DouyinCreatorWork struct {
 	ID, Title, Caption, CreatedAt, Visibility string
 	// ReviewStatus is unknown when the response omits the moderation or
@@ -37,6 +60,9 @@ type DouyinCreatorWork struct {
 	// Images contains the ordered image candidates from the creator
 	// response. These CDN URLs are private to the host.
 	Images []string
+	// CoverURLs are freshly observed thumbnail candidates. They are used only
+	// for a bounded local download and must never be stored in the catalog.
+	CoverURLs []string
 }
 
 type creatorWorksStatus struct {
@@ -59,6 +85,7 @@ type creatorWorksRecord struct {
 	Created     int64           `json:"create_time"`
 	Duration    int64           `json:"duration"`
 	Video       json.RawMessage `json:"video"`
+	Cover       json.RawMessage `json:"cover"`
 	Images      []struct {
 		URLs []string `json:"url_list"`
 	} `json:"images"`
@@ -68,6 +95,63 @@ type creatorWorksRecord struct {
 	AuthorUID json.RawMessage     `json:"author_uid"`
 	AuthorID  json.RawMessage     `json:"author_user_id"`
 	Status    *creatorWorksStatus `json:"status"`
+}
+
+func creatorWorksCoverCandidates(records ...*creatorWorksRecord) []string {
+	urls := make([]string, 0, 4)
+	appendURLs := func(candidates []string) {
+		for _, candidate := range candidates {
+			if !validDouyinCreatorImageURL(candidate) {
+				continue
+			}
+			found := false
+			for _, saved := range urls {
+				if saved == candidate {
+					found = true
+					break
+				}
+			}
+			if !found && len(urls) < 4 {
+				urls = append(urls, candidate)
+			}
+		}
+	}
+	appendCover := func(raw json.RawMessage) {
+		if len(raw) == 0 || string(raw) == "null" {
+			return
+		}
+		var image struct {
+			URL  string   `json:"url"`
+			URLs []string `json:"url_list"`
+		}
+		if json.Unmarshal(raw, &image) == nil {
+			appendURLs(image.URLs)
+			appendURLs([]string{image.URL})
+			return
+		}
+		var single string
+		if json.Unmarshal(raw, &single) == nil {
+			appendURLs([]string{single})
+		}
+	}
+	for _, record := range records {
+		if record == nil {
+			continue
+		}
+		appendCover(record.Cover)
+		var video struct {
+			Cover       json.RawMessage `json:"cover"`
+			OriginCover json.RawMessage `json:"origin_cover"`
+		}
+		if json.Unmarshal(record.Video, &video) == nil {
+			appendCover(video.Cover)
+			appendCover(video.OriginCover)
+		}
+		if len(record.Images) > 0 {
+			appendURLs(record.Images[0].URLs)
+		}
+	}
+	return urls
 }
 
 func creatorWorksIdentifier(values ...json.RawMessage) (string, bool) {
@@ -319,6 +403,7 @@ func creatorWorksPage(raw []byte) (DouyinCreatorWorksPage, error) {
 		}
 		work := DouyinCreatorWork{ID: id, Title: title, Caption: caption, CreatedAt: created,
 			Visibility: visibility, ReviewStatus: reviewStatus, Reviewing: reviewing, Video: videoConfirmed}
+		work.CoverURLs = creatorWorksCoverCandidates(item, aweme)
 		if visibility == "公开" && !work.Reviewing && !videoConfirmed {
 			images := metadata.Images
 			if len(images) == 0 && aweme != nil {

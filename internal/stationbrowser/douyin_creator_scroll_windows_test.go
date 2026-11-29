@@ -53,14 +53,17 @@ func TestCreatorWorksNativeScrollLoadsNextResponse(t *testing.T) {
 		switch r.URL.Path {
 		case "/creator-micro/content/manage":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write([]byte(`<!doctype html><main id="works" style="width:500px;height:180px;overflow-y:auto">
-<section id="cards"></section><span>加载中…</span></main><script>
+			_, _ = w.Write([]byte(`<!doctype html><main style="width:500px;height:180px;overflow-y:auto"><div style="height:600px">无关的滚动区域</div></main><script>
+fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=first').then(()=>setTimeout(()=>{
+const wrapper=document.createElement('div'); wrapper.className='manage-v2-list-synthetic';
+wrapper.innerHTML='<div id="works" class="list-scroll-synthetic" style="width:500px;height:180px;overflow-y:auto"><section id="cards"></section><div class="load-more-synthetic"><div>加载中…</div></div></div>';
+document.body.append(wrapper);
 const list=document.querySelector('#works'), cards=document.querySelector('#cards');
-for(let i=0;i<12;i++){const card=document.createElement('article');card.style.height='60px';card.textContent='合成作品 '+i;cards.append(card)}
-fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=first');
+for(let i=0;i<12;i++){const card=document.createElement('div');card.style.height='60px';card.textContent='合成作品 '+i;cards.append(card)}
 let loading=false;
-list.addEventListener('scroll',()=>{if(loading||list.scrollTop+list.clientHeight<list.scrollHeight-2)return;
+list.addEventListener('wheel',event=>{if(loading||event.deltaY<=0||list.scrollHeight<=list.clientHeight+1)return;
 loading=true;fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=second')});
+},1500));
 </script>`))
 		case "/janus/douyin/creator/pc/work_list":
 			w.Header().Set("Content-Type", "application/json")
@@ -123,9 +126,11 @@ func TestCreatorWorksRetriesTemporaryAccessRejection(t *testing.T) {
 }
 
 type creatorWorksAdvanceFixture struct {
-	listener *creatorReceiptListener
-	next     DouyinCreatorWorksPage
-	advanced bool
+	listener       *creatorReceiptListener
+	first          DouyinCreatorWorksPage
+	next           DouyinCreatorWorksPage
+	duplicateFirst bool
+	advanced       bool
 }
 
 func TestCreatorWorksAcceptsLaterResponseAfterTemporaryRejection(t *testing.T) {
@@ -154,10 +159,10 @@ func (f *creatorWorksAdvanceFixture) Call(_ context.Context, _, method string, p
 		expression, _ := input["expression"].(string)
 		clicked := strings.Contains(expression, `"works-next"`)
 		if clicked && !f.advanced {
-			f.listener.mu.Lock()
-			f.listener.worksPage, f.listener.worksError = f.next, nil
-			f.listener.worksSerial++
-			f.listener.mu.Unlock()
+			if f.duplicateFirst {
+				f.listener.recordWorksResult(f.first, nil)
+			}
+			f.listener.recordWorksResult(f.next, nil)
 			f.advanced = true
 		}
 		putReaderResult(result, map[string]any{"result": map[string]any{"type": "object", "value": map[string]any{"clicked": clicked}}})
@@ -166,6 +171,38 @@ func (f *creatorWorksAdvanceFixture) Call(_ context.Context, _, method string, p
 }
 func (f *creatorWorksAdvanceFixture) Events() <-chan cdpEvent { return nil }
 func (f *creatorWorksAdvanceFixture) Close() error            { return nil }
+
+func TestCreatorWorksSkipsRepeatedFirstPageBeforeNextResponse(t *testing.T) {
+	const account = "synthetic-account"
+	first := DouyinCreatorWorksPage{Account: account, PageKey: "first", PageIDs: []string{"100"}, MaxCursor: "10", HasMore: true, CoverageKnown: true}
+	next := DouyinCreatorWorksPage{Account: account, PageKey: "second", PageIDs: []string{"101"}, MaxCursor: "9", CoverageKnown: true}
+	listener := &creatorReceiptListener{worksPage: first, worksSerial: 1}
+	fixture := &creatorWorksAdvanceFixture{listener: listener, first: first, next: next, duplicateFirst: true}
+	var output DouyinCreatorWorksPage
+	in := CreatorPublicationRequest{Submitted: true, worksRequest: &DouyinCreatorWorksRequest{
+		Page: 1, PreviousAccount: account, PreviousPageKey: first.PageKey,
+	}, worksPage: &output}
+	if err := awaitCreatorWorks(t.Context(), fixture, "session", 1, DouyinCreatorManageURL, in,
+		func() error { return nil }, listener); err != nil || output.PageKey != next.PageKey {
+		t.Fatalf("next page = %+v, err = %v", output, err)
+	}
+}
+
+func TestCreatorWorksKeepsSuccessiveResponseOrder(t *testing.T) {
+	listener := &creatorReceiptListener{}
+	first := DouyinCreatorWorksPage{PageKey: "first"}
+	second := DouyinCreatorWorksPage{PageKey: "second"}
+	listener.recordWorksResult(first, nil)
+	listener.recordWorksResult(second, nil)
+	page, serial, err := listener.worksResultAfter(0)
+	if err != nil || serial != 1 || page.PageKey != first.PageKey {
+		t.Fatalf("first response = %q, serial = %d, err = %v", page.PageKey, serial, err)
+	}
+	page, serial, err = listener.worksResultAfter(serial)
+	if err != nil || serial != 2 || page.PageKey != second.PageKey {
+		t.Fatalf("second response = %q, serial = %d, err = %v", page.PageKey, serial, err)
+	}
+}
 
 func TestCreatorWorksRejectsOverlappingPageAndStalledCursor(t *testing.T) {
 	const account = "synthetic-account"
@@ -222,6 +259,23 @@ func TestCreatorWorksDistinguishesFirstAndNextMissingResponses(t *testing.T) {
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("missing page %d = %v, want %v", tc.page, err, tc.want)
 			}
+			if tc.page == 1 && !strings.HasPrefix(CreatorWorksNextSummary(err), "next:no_next_response ") {
+				t.Fatalf("missing next-response diagnostic: %q", CreatorWorksNextSummary(err))
+			}
 		})
+	}
+}
+
+func TestCreatorWorksNextDiagnosticSummaryUsesFixedReasonAndCounts(t *testing.T) {
+	for _, reason := range []string{"entry_not_ready", "wheel_dispatch_failed", "no_next_response"} {
+		err := &creatorWorksNextFailure{reason: reason, managed: 1, scrollable: 0, wheels: 2,
+			requests: 3, filtered: 2, responses: 1}
+		want := "next:" + reason + " m1/r0/w2/q3/f2/a1"
+		if !errors.Is(err, ErrCreatorWorksNextUnavailable) || CreatorWorksNextSummary(err) != want {
+			t.Fatalf("diagnostic = %q, want %q", CreatorWorksNextSummary(err), want)
+		}
+	}
+	if CreatorWorksNextSummary(ErrCreatorWorksNextUnavailable) != "" {
+		t.Fatal("plain error unexpectedly has diagnostic detail")
 	}
 }

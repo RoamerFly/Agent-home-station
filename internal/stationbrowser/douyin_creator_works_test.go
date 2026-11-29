@@ -107,3 +107,22 @@ func TestCreatorWorksOnlyExcludesExplicitDeletedOrProhibited(t *testing.T) {
 		}
 	}
 }
+
+func TestCreatorWorksExtractsOwnerBoundCoverCandidates(t *testing.T) {
+	const id = "7391234567890123456"
+	const thumbnail = "https://p3.douyinpic.com/synthetic/cover.jpeg?signature=short-lived"
+	raw, err := json.Marshal(map[string]any{"status_code": 0, "has_more": false, "items": []any{
+		map[string]any{"id": id, "author_user_id": "123456789012345678", "duration": 1000,
+			"status": map[string]any{"aweme_id": id, "is_private": true, "private_status": 1,
+				"in_reviewing": false, "is_delete": false, "is_prohibited": false},
+			"video": map[string]any{"cover": map[string]any{"url_list": []string{"https://evil.example/cover.png", thumbnail, thumbnail}}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := creatorWorksPage(raw)
+	if err != nil || len(page.Works) != 1 || page.Works[0].Visibility != "仅自己可见" ||
+		len(page.Works[0].CoverURLs) != 1 || page.Works[0].CoverURLs[0] != thumbnail || len(page.Works[0].Images) != 0 {
+		t.Fatalf("private cover was not isolated from public image evidence: %+v %v", page, err)
+	}
+}

@@ -2,6 +2,8 @@ package station
 
 import (
 	"context"
+	"encoding/base64"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -73,6 +75,38 @@ func TestLocalDouyinCreatorWorksSeparateGrantListDetailsAndRevocation(t *testing
 		len(catalog["works"].([]any)) != 1 || catalog["works"].([]any)[0].(map[string]any)["description"] != "私密正文只在详细读取返回" {
 		t.Fatalf("private creator catalog first page: %d %v", code, catalog)
 	}
+	identity, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDouyinWorksCatalog(t.Context(), f.handler.home, identity.FishID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coverBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/7s8AAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("INSERT INTO staging_covers(id,mime,data) VALUES(?,?,?)", "7391234567890123456", "image/png", coverBytes); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	code, catalog = f.request(http.MethodGet, "/api/local/apps/douyin/works", nil, false)
+	coverURL, _ := catalog["works"].([]any)[0].(map[string]any)["cover_url"].(string)
+	if code != 200 || coverURL != "/api/local/apps/douyin/works/cover/7391234567890123456" ||
+		catalog["coverage"].(map[string]any)["cover_loaded"] != float64(1) {
+		t.Fatalf("local cover absent: %d %v", code, catalog)
+	}
+	response, err := f.client.Get(f.server.URL + coverURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != 200 || response.Header.Get("Content-Type") != "image/png" ||
+		string(served) != string(coverBytes) {
+		t.Fatalf("owner cover route: %d %s %v", response.StatusCode, response.Header.Get("Content-Type"), err)
+	}
 	row := result["chunks"].([]any)[0].(map[string]any)
 	if strings.Contains(row["text"].(string), "私密正文") {
 		t.Fatal("list exposed detailed body")
@@ -129,6 +163,9 @@ func TestLocalDouyinCreatorWorksSeparateGrantListDetailsAndRevocation(t *testing
 	}
 	if code, _ := f.request(http.MethodGet, "/api/local/apps/douyin/works", nil, false); code != http.StatusForbidden {
 		t.Fatalf("revoked creator catalog was readable: %d", code)
+	}
+	if code, _ := f.request(http.MethodGet, coverURL, nil, false); code != http.StatusForbidden {
+		t.Fatalf("revoked creator cover was readable: %d", code)
 	}
 	detail["field"] = "page_text"
 	if code, _ := f.request("POST", path, detail, true); code != 403 {
