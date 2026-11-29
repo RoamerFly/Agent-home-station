@@ -115,7 +115,7 @@
       douyinInteractions: { page: null, cursors: [0], reading: false, readID: 0, epoch: 0, pending: new Map(), error: "", notice: "", actionError: false } };
   }
   function newWorksView() {
-    return { items: [], nextCursor: "", hasMore: false, loading: false, application: "all", status: "active", query: "", filterKey: "", generation: 0, controller: null, selected: "", focusedItem: null, focusID: "" };
+    return { items: [], nextCursor: "", hasMore: false, loading: false, application: "all", status: "active", category: "works", query: "", filterKey: "", generation: 0, controller: null, selected: "", focusedItem: null, focusID: "", selectedIDs: new Set(), batchBusy: false };
   }
   function newProjectToolsView() {
     return { loading: false, applying: "", tools: [], panel: "public", catalogPanel: "public", appToolsLoading: false, aliyunBalance: null, vision: { loading: false, saving: false, generation: 0, server: null, draft: null, apiKey: "", clearKey: false, approved: false, error: "", notice: "" }, comfyDeployment: newDeploymentState(), yueDeployment: newDeploymentState(), obsDeployment: { generation: 0, loading: false, saving: false, readable: false, server: null, archivePath: "", approved: false, needsRefresh: false, error: "", notice: "" }, obsPreview: { loading: false, applying: false, polling: false, starting: false, stopping: false, timer: 0, generation: 0, configured: false, port: 4455, configRevision: 0, active: false, enabled: false, scene: "", observedAt: "", imageURL: "", error: "" } };
@@ -1545,6 +1545,18 @@
   function workTitle(item) {
     return item?.display_title || item?.name || item?.path || "未命名作品";
   }
+  function workCategoryLabel(category) {
+    return ({ works: "成品", templates: "模板", temp: "临时文件" })[category] || "文件";
+  }
+  function syncWorksCategory() {
+    for (const button of $("#works-categories").querySelectorAll("[data-category]")) {
+      const active = button.dataset.category === works.category;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    $("#works-description").textContent = ({ works: "浏览大肥鱼在各应用工作空间完成的作品。", templates: "工作流、配置模板和可复用资料集中在这里。", temp: "一次性文件放在各应用工作目录的 Temp 中，可多选清理。" })[works.category];
+    $("#works-batch").hidden = works.category !== "temp" || works.status !== "active";
+  }
   function workLocation(item) {
     return item?.source === "snapshot" ? "已登记成品" : item?.path || "";
   }
@@ -1567,7 +1579,8 @@
     button.disabled = true;
     try {
       const value = await request(`/api/local/works/${encodeURIComponent(item.id)}/trash`, { method: "POST", body: JSON.stringify({ expected_version: item.version }) });
-      workActionNotice(`${item.name || "作品"}已移至待删除。`, false, value.item?.can_restore ? value.item : null);
+      workActionNotice(`${item.name || "文件"}已移至待删除。`, false, value.item?.can_restore ? value.item : null);
+      works.selectedIDs.delete(item.id);
       if (works.selected === item.id) renderWorkPreview(null);
       await loadWorks();
     } catch (error) { workActionNotice(error.message || "移至待删除失败，请重试。", true); button.disabled = false; }
@@ -1576,7 +1589,7 @@
     button.disabled = true;
     try {
       await request(`/api/local/works/${encodeURIComponent(item.id)}/reveal`, { method: "POST" });
-      workActionNotice(`${item.name || "作品"}已在文件夹中选中。`);
+      workActionNotice(`${item.name || "文件"}已在文件夹中选中。`);
     } catch (error) {
       workActionNotice(error.message || "打开所在文件夹失败，请重试。", true);
     } finally { button.disabled = false; }
@@ -1589,10 +1602,12 @@
     works.focusID = id;
     works.focusedItem = null;
     works.selected = "";
-    works.application = "all"; works.status = "active"; works.query = "";
+    works.selectedIDs.clear();
+    works.application = "all"; works.status = "active"; works.category = "works"; works.query = "";
     $("#works-application").value = "all";
     $("#works-status-filter").value = "active";
     $("#works-query").value = "";
+    syncWorksCategory();
     setActiveView("works");
     $("#works-tab").focus();
     $("#works-action").hidden = true;
@@ -1673,6 +1688,57 @@
       row.querySelector(".works-item-select")?.setAttribute("aria-pressed", String(selected));
     }
   }
+  function batchEligibleWorks() {
+    if (works.category !== "temp" || works.status !== "active") return [];
+    return works.items.filter(item => item.category === "temp" && item.can_trash && item.version);
+  }
+  function syncWorkBatchSelection() {
+    syncWorksCategory();
+    const eligible = batchEligibleWorks();
+    const available = new Set(eligible.map(item => item.id));
+    for (const id of works.selectedIDs) if (!available.has(id)) works.selectedIDs.delete(id);
+    const count = works.selectedIDs.size;
+    const selectAll = $("#works-select-all");
+    selectAll.disabled = works.batchBusy || !eligible.length;
+    selectAll.checked = Boolean(eligible.length && count === eligible.length);
+    selectAll.indeterminate = count > 0 && count < eligible.length;
+    $("#works-selected-count").textContent = `已选 ${count} 项${works.hasMore ? "（仅含已显示）" : ""}`;
+    $("#works-batch-trash").disabled = works.batchBusy || !count;
+    $("#works-batch-trash").textContent = works.batchBusy ? "正在清理…" : "清理所选";
+    for (const row of $("#works-list").querySelectorAll(".works-item")) {
+      const checkbox = row.querySelector(".works-item-check input");
+      if (checkbox) checkbox.checked = works.selectedIDs.has(row.dataset.workId);
+    }
+  }
+  async function batchTrashWorks() {
+    if (works.batchBusy) return;
+    const selected = batchEligibleWorks().filter(item => works.selectedIDs.has(item.id));
+    if (!selected.length) return;
+    works.batchBusy = true;
+    syncWorkBatchSelection();
+    const moved = [], failed = [];
+    try {
+      for (let offset = 0; offset < selected.length; offset += 1000) {
+        const chunk = selected.slice(offset, offset + 1000);
+        try {
+          const result = await request("/api/local/works/batch-trash", { method: "POST", body: JSON.stringify({ items: chunk.map(item => ({ id: item.id, expected_version: item.version })) }) });
+          moved.push(...(Array.isArray(result.moved) ? result.moved : []));
+          failed.push(...(Array.isArray(result.failed) ? result.failed : []));
+        } catch (error) {
+          failed.push(...selected.slice(offset).map(item => ({ id: item.id, error: error.message || "请求失败" })));
+          break;
+        }
+      }
+      works.selectedIDs = new Set(failed.map(item => item.id));
+      if (moved.some(item => item.id === works.selected)) renderWorkPreview(null);
+      const summary = `已将 ${moved.length} 项临时文件移至待删除${failed.length ? `，${failed.length} 项未完成：${failed[0].error || "请刷新后重试"}` : "。"}`;
+      workActionNotice(summary, failed.length > 0);
+      await loadWorks();
+    } finally {
+      works.batchBusy = false;
+      syncWorkBatchSelection();
+    }
+  }
   function selectWork(item) {
     works.focusID = "";
     renderWorkPreview(item);
@@ -1683,7 +1749,7 @@
     works.selected = item?.id || "";
     content.classList.toggle("has-preview", Boolean(item));
     if (!item) {
-      host.append(appElement("p", "选择左侧作品查看详情。", "works-preview-empty"));
+      host.append(appElement("p", "选择左侧文件查看详情。", "works-preview-empty"));
       syncWorkSelection();
       return;
     }
@@ -1694,11 +1760,11 @@
       actions.append(edit);
     }
     if (works.status === "active" && item.can_reveal) {
-      const reveal = memoryButton("打开成品目录", "button compact secondary", () => void revealWork(item, reveal));
+      const reveal = memoryButton(item.category === "works" ? "打开成品目录" : "打开所在目录", "button compact secondary", () => void revealWork(item, reveal));
       actions.append(reveal);
     }
     if (works.status === "active" && item.can_trash) {
-      const trash = memoryButton("删除作品", "button compact quiet", () => void trashWork(item, trash));
+      const trash = memoryButton(item.category === "temp" ? "清理文件" : "删除作品", "button compact quiet", () => void trashWork(item, trash));
       actions.append(trash);
     }
     if (item.can_restore) actions.append(memoryButton("恢复作品", "button compact secondary", () => void restoreWork(item)));
@@ -1727,17 +1793,29 @@
       media.src = url;
       host.append(media, failure);
     } else {
-      host.append(appElement("p", item.can_restore ? "此作品在待删除中，恢复后即可查看。" : "此格式暂不支持站内预览，可下载后查看。", "works-preview-empty"));
+      host.append(appElement("p", item.can_restore ? "此文件在待删除中，恢复后即可查看。" : "此格式暂不支持站内预览，可打开所在目录查看。", "works-preview-empty"));
     }
     syncWorkSelection();
   }
   function renderWorks() {
     const host = $("#works-list");
     host.replaceChildren();
-    if (!works.items.length && !works.loading) host.append(appElement("p", works.status === "trash" ? "待删除中没有作品。" : "这个范围内还没有可显示的作品。", "apps-empty"));
+    if (!works.items.length && !works.loading) host.append(appElement("p", works.status === "trash" ? `待删除中没有${workCategoryLabel(works.category)}。` : `这个范围内还没有${workCategoryLabel(works.category)}。`, "apps-empty"));
     for (const item of works.items) {
       const row = appElement("article", "", "works-item"), detail = appElement("div", ""), actions = appElement("div", "", "works-item-actions");
       row.dataset.workId = item.id;
+      if (works.category === "temp" && works.status === "active" && item.category === "temp" && item.can_trash && item.version) {
+        const label = appElement("label", "", "works-item-check"), checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = works.selectedIDs.has(item.id);
+        checkbox.setAttribute("aria-label", `选择${workTitle(item)}进行清理`);
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked) works.selectedIDs.add(item.id);
+          else works.selectedIDs.delete(item.id);
+          syncWorkBatchSelection();
+        });
+        label.append(checkbox); row.append(label); row.classList.add("has-batch-selection");
+      }
       const meta = [workSource(item.application), workLocation(item), workSize(item.bytes), workDate(item.modified_at)].filter(Boolean).join(" · ");
       const title = appElement("h3", ""), select = memoryButton(workTitle(item), "works-item-select", () => selectWork(item));
       select.setAttribute("aria-label", `查看${workTitle(item)}`);
@@ -1771,6 +1849,7 @@
     $("#works-more").hidden = !works.hasMore;
     $("#works-more").disabled = works.loading;
     syncWorkSelection();
+    syncWorkBatchSelection();
   }
   async function loadWorks(append = false) {
     if (activeView !== "works" || append && !works.hasMore) return;
@@ -1778,7 +1857,7 @@
     const controller = new AbortController(), generation = ++works.generation;
     works.controller = controller; works.loading = true;
     if (!append) {
-      const filterKey = JSON.stringify([works.application, works.status, works.query]);
+      const filterKey = JSON.stringify([works.application, works.status, works.category, works.query]);
       if (works.filterKey !== filterKey) { works.items = []; renderWorkPreview(null); }
       works.filterKey = filterKey;
       works.nextCursor = ""; works.hasMore = false;
@@ -1786,7 +1865,7 @@
     $("#works-status").textContent = append ? "正在加载更多作品…" : "正在读取作品…";
     renderWorks();
     try {
-      const params = new URLSearchParams({ application: works.application, status: works.status, q: works.query, limit: "40" });
+      const params = new URLSearchParams({ application: works.application, status: works.status, category: works.category, q: works.query, limit: "40" });
       if (append && works.nextCursor) params.set("cursor", works.nextCursor);
       const value = await request(`/api/local/works?${params}`, { signal: controller.signal });
       if (generation !== works.generation || activeView !== "works") return;
@@ -1796,7 +1875,7 @@
       works.nextCursor = value.next_cursor || "";
       works.hasMore = value.has_more === true;
       if (works.selected) renderWorkPreview(works.items.find(item => item.id === works.selected) || null);
-      $("#works-status").textContent = `已显示 ${works.items.length} 件作品${works.hasMore ? "，可继续加载" : ""}。`;
+      $("#works-status").textContent = `已显示 ${works.items.length} 件${workCategoryLabel(works.category)}${works.hasMore ? "，可继续加载" : ""}。`;
     } catch (error) {
       if (generation !== works.generation || error.name === "AbortError") return;
       $("#works-status").textContent = error.message || "作品列表暂时无法读取。";
@@ -1808,11 +1887,36 @@
     event.preventDefault();
     works.focusedItem = null;
     works.focusID = "";
+    works.selectedIDs.clear();
     works.application = $("#works-application").value;
     works.status = $("#works-status-filter").value;
     works.query = $("#works-query").value.trim();
     void loadWorks();
   });
+  $("#works-categories").addEventListener("click", event => {
+    const button = event.target.closest("[data-category]");
+    if (!button || !$("#works-categories").contains(button) || button.dataset.category === works.category) return;
+    works.category = button.dataset.category;
+    works.status = "active";
+    works.application = "all";
+    works.query = "";
+    works.focusedItem = null;
+    works.focusID = "";
+    works.selectedIDs.clear();
+    $("#works-status-filter").value = "active";
+    $("#works-application").value = "all";
+    $("#works-query").value = "";
+    syncWorksCategory();
+    void loadWorks();
+  });
+  $("#works-select-all").addEventListener("change", event => {
+    for (const item of batchEligibleWorks()) {
+      if (event.target.checked) works.selectedIDs.add(item.id);
+      else works.selectedIDs.delete(item.id);
+    }
+    syncWorkBatchSelection();
+  });
+  $("#works-batch-trash").addEventListener("click", () => void batchTrashWorks());
   $("#works-more").addEventListener("click", () => void loadWorks(true));
   async function runWorkerAction(id, method, action, body) {
     const current = apps;

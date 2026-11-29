@@ -51,7 +51,10 @@ func (s *localProjectTools) comfySetup(ctx context.Context, fish string) (localC
 	if err != nil {
 		return deployment, nil, err
 	}
-	custom := filepath.Join(home, "workflows", "comfyui")
+	custom, err := localComfyPersonalTemplateRoot(ctx, home)
+	if err != nil {
+		return deployment, nil, err
+	}
 	if err := localComfyInstallStarters(custom); err != nil {
 		return deployment, nil, err
 	}
@@ -105,7 +108,7 @@ func (t *localToolSet) localComfyTools(ctx context.Context) []mcptools.Tool {
 }
 
 func localComfyWorkflowTool() mcptools.Tool {
-	return mcptools.NewTool(localComfyListTool, "列出可用 ComfyUI 工作流及参数。新图写入 home/workflows/comfyui，再用 project_comfy_register 登记。", `{"type":"object","additionalProperties":false}`)
+	return mcptools.NewTool(localComfyListTool, "列出可用 ComfyUI 工作流及参数。新图写入 home/templates/comfyui，再用 project_comfy_register 登记。", `{"type":"object","additionalProperties":false}`)
 }
 
 func localComfyModelTool() mcptools.Tool {
@@ -193,8 +196,12 @@ func (t *localToolSet) callLocalComfy(ctx context.Context, name string, raw json
 		if err != nil {
 			return "", err
 		}
+		personal, err := localComfyPersonalTemplateRoot(ctx, home)
+		if err != nil {
+			return "", err
+		}
 		return localProcessJSON(map[string]any{"workflows": localComfyWorkflowViews(e.workflows),
-			"personal_workflow_directory": filepath.Join(home, "workflows", "comfyui"),
+			"personal_workflow_directory": personal,
 			"personal_registry_format":    "registry.json: {schema_version:1,comfyui_version:<version>,workflows:[{id,label,graph:<filename.json>,sha256:<graph bytes SHA-256>,save_node:<node ID>,parameters:[{id,label,kind,node,input,minimum?,maximum?,max_length?,enum?}]}]}. Use server_write to create graph and registry in personal_workflow_directory, then call project_comfy_workflows again. Existing job outputs are unchanged."})
 	}
 	return e.start(ctx, raw)

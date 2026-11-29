@@ -163,20 +163,30 @@
 
             <section id="works-view" class="works-view" role="tabpanel" aria-labelledby="works-tab" hidden>
               <header class="chat-heading-row works-heading">
-                <div><h3 id="works-title">作品大全</h3><p>浏览大肥鱼的家与各应用工作空间中的作品。</p></div>
+                <div><h3 id="works-title">作品大全</h3><p id="works-description">浏览大肥鱼在各应用工作空间完成的作品。</p></div>
               </header>
+              <div id="works-categories" class="works-categories" role="group" aria-label="文件类别">
+                <button class="works-category is-active" type="button" data-category="works" aria-pressed="true">成品</button>
+                <button class="works-category" type="button" data-category="templates" aria-pressed="false">模板目录</button>
+                <button class="works-category" type="button" data-category="temp" aria-pressed="false">临时文件</button>
+              </div>
               <form id="works-filter-form" class="works-toolbar" role="search">
                 <label>状态
-                  <select id="works-status-filter"><option value="active">当前作品</option><option value="trash">待删除</option></select>
+                  <select id="works-status-filter"><option value="active">当前文件</option><option value="trash">待删除</option></select>
                 </label>
                 <label>来源
-                  <select id="works-application"><option value="all">全部作品</option><option value="home">大肥鱼的家</option><option value="wechat">微信</option><option value="douyin">抖音</option><option value="bilibili">哔哩哔哩</option></select>
+                  <select id="works-application"><option value="all">全部来源</option><option value="home">大肥鱼的家</option><option value="wechat">微信</option><option value="douyin">抖音</option><option value="bilibili">哔哩哔哩</option></select>
                 </label>
-                <label>搜索作品
+                <label>搜索文件
                   <input id="works-query" type="search" placeholder="文件名或路径" autocomplete="off">
                 </label>
                 <button class="button compact primary" type="submit">查询</button>
               </form>
+              <div id="works-batch" class="works-batch" hidden>
+                <label><input id="works-select-all" type="checkbox">全选已显示</label>
+                <span id="works-selected-count">已选 0 项</span>
+                <button id="works-batch-trash" class="button compact secondary" type="button" disabled>清理所选</button>
+              </div>
               <p id="works-status" class="works-status" role="status" aria-live="polite"></p>
               <div id="works-action" class="works-action" role="status" aria-live="polite" hidden></div>
               <div class="works-content">

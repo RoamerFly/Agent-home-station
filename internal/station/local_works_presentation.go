@@ -96,7 +96,7 @@ func (s *localArtifactStore) artifactDisplayTitle(a localArtifact, recordedAt ti
 func (s *localArtifactStore) artifactWorkItem(a localArtifact, info os.FileInfo) localWorkItem {
 	id := "artifact-" + a.ID
 	mimeType, preview := workMIME(a.Name)
-	item := localWorkItem{ID: id, Application: "home", Name: a.Name,
+	item := localWorkItem{ID: id, Application: "home", Category: "works", Name: a.Name,
 		DisplayTitle: s.artifactDisplayTitle(a, info.ModTime()), Path: "已登记成品/" + a.Name,
 		Source: "snapshot", Bytes: a.Bytes, ModifiedAt: info.ModTime().UTC().Format("2006-01-02T15:04:05.000000000Z"),
 		MIME: mimeType, Previewable: preview, DownloadURL: "/api/local/works/" + id + "/download", CanReveal: true}

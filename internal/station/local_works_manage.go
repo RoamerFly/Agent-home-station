@@ -175,14 +175,26 @@ func (s *localArtifactStore) trashWork(w http.ResponseWriter, r *http.Request) {
 	}
 	s.worksMu.Lock()
 	defer s.worksMu.Unlock()
+	item, err := s.trashWorkOne(access, grant, ref, in.ExpectedVersion)
+	if err != nil {
+		websession.Fail(w, 409, "移至待删除未完成："+err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	websession.Respond(w, 200, map[string]any{"trashed": true, "item": item})
+}
+
+// Caller holds worksMu. Single and batch cleanup share the same version
+// check and recoverable move.
+func (s *localArtifactStore) trashWorkOne(access *localWorkspaceAccess, grant localWorkspaceGrant, ref localWorkRef, expectedVersion string) (localWorkItem, error) {
 	var item localWorkItem
-	err = access.withCurrentWriteGrant(grant, func() error {
+	err := access.withCurrentWriteGrant(grant, func() error {
 		root, info, e := s.editableWork(ref, grant)
 		if e != nil {
 			return e
 		}
 		defer root.Close()
-		if workFileVersion(ref.app, ref.rel, info) != in.ExpectedVersion {
+		if workFileVersion(ref.app, ref.rel, info) != expectedVersion {
 			return errors.New("作品已变化，请刷新后重试")
 		}
 		trash, e := workspacefs.EnsureDirectory(root, ".works-trash")
@@ -234,20 +246,85 @@ func (s *localArtifactStore) trashWork(w http.ResponseWriter, r *http.Request) {
 		item = trashWorkItem(ref.app, token, record, linked)
 		return nil
 	})
-	if err != nil {
-		websession.Fail(w, 409, "移至待删除未完成："+err.Error())
+	return item, err
+}
+
+// Batch cleanup is restricted to files intentionally kept in an application's
+// top-level Temp directory. Each successful move remains individually
+// recoverable through the normal works trash view.
+func (s *localArtifactStore) batchTrashTempWorks(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Items []struct {
+			ID              string `json:"id"`
+			ExpectedVersion string `json:"expected_version"`
+		} `json:"items"`
+	}
+	if !websession.Decode(w, r, &input) {
 		return
 	}
+	if len(input.Items) == 0 || len(input.Items) > 1000 {
+		websession.Fail(w, 400, "请选择 1 至 1000 个临时文件；更多文件可分批清理")
+		return
+	}
+	access := &localWorkspaceAccess{home: s.home}
+	grant, err := access.resolve()
+	if err != nil {
+		websession.Fail(w, 403, "家目录授权不可用")
+		return
+	}
+	moved := make([]map[string]string, 0, len(input.Items))
+	failed := make([]map[string]string, 0)
+	seen := map[string]bool{}
+	apps := s.workApplications()
+	s.worksMu.Lock()
+	defer s.worksMu.Unlock()
+	for _, candidate := range input.Items {
+		if err := r.Context().Err(); err != nil {
+			failed = append(failed, map[string]string{"id": candidate.ID, "error": "请求已取消，请刷新列表"})
+			continue
+		}
+		ref, ok := parseWorkID(candidate.ID)
+		if !ok || ref.kind != "file" || !slices.Contains(apps, ref.app) || candidate.ExpectedVersion == "" || seen[candidate.ID] {
+			failed = append(failed, map[string]string{"id": candidate.ID, "error": "临时文件标识或版本无效"})
+			continue
+		}
+		seen[candidate.ID] = true
+		category, _ := workCategory(ref.app, ref.rel)
+		if category != "temp" {
+			failed = append(failed, map[string]string{"id": candidate.ID, "error": "只能批量清理 Temp 目录中的文件"})
+			continue
+		}
+		if _, err := s.trashWorkOne(access, grant, ref, candidate.ExpectedVersion); err != nil {
+			failed = append(failed, map[string]string{"id": candidate.ID, "error": err.Error()})
+			continue
+		}
+		moved = append(moved, map[string]string{"id": candidate.ID})
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	websession.Respond(w, 200, map[string]any{"trashed": true, "item": item})
+	websession.Respond(w, 200, map[string]any{"moved": moved, "failed": failed})
 }
 
 func trashWorkItem(app, token string, record localWorkTrashRecord, info os.FileInfo) localWorkItem {
 	id := workID("trash", app, token)
 	mimeType, _ := workMIME(record.Name)
-	return localWorkItem{ID: id, Application: app, Name: record.Name, Path: app + "/.works-trash/" + record.Name,
+	category := trashRecordCategory(app, record.Original)
+	return localWorkItem{ID: id, Application: app, Category: category, Name: record.Name, Path: app + "/.works-trash/" + record.Name,
 		OriginalPath: app + "/" + record.Original, Source: "trash", Bytes: info.Size(), ModifiedAt: record.MovedAt,
 		MIME: mimeType, CanRestore: true, RestoreURL: "/api/local/works/" + id + "/restore"}
+}
+
+func trashRecordCategory(app, original string) string {
+	category, _ := workCategory(app, original)
+	if category != "" {
+		return category
+	}
+	// Before catalogue separation, every works/ file could be moved to trash.
+	// Retain access to those existing recovery records even if the active file
+	// would now be hidden from the finished-works catalogue.
+	if validWorkRelative(original) && strings.HasPrefix(strings.ToLower(original), "works/") {
+		return "works"
+	}
+	return ""
 }
 
 func (s *localArtifactStore) readTrash(root *os.Root, app, token string, grant localWorkspaceGrant) (localWorkTrashRecord, os.FileInfo, error) {
@@ -264,8 +341,7 @@ func (s *localArtifactStore) readTrash(root *os.Root, app, token string, grant l
 	if err != nil || len(raw) >= 4096 || json.Unmarshal(raw, &record) != nil || record.Application != app || record.Fish != grant.FishID || record.Owner != grant.OwnerID || record.Name != path.Base(record.Original) {
 		return localWorkTrashRecord{}, nil, os.ErrNotExist
 	}
-	_, manage := classifiedWork(app, record.Original)
-	if !manage {
+	if trashRecordCategory(app, record.Original) == "" {
 		return localWorkTrashRecord{}, nil, os.ErrNotExist
 	}
 	data, err := workspacefs.OpenRegular(root, filepath.FromSlash(".works-trash/"+token+".data"))

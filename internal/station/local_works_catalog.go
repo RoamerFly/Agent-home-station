@@ -27,6 +27,7 @@ import (
 type localWorkItem struct {
 	ID           string `json:"id"`
 	Application  string `json:"application"`
+	Category     string `json:"category"`
 	Name         string `json:"name"`
 	DisplayTitle string `json:"display_title,omitempty"`
 	Path         string `json:"path"`
@@ -48,6 +49,7 @@ type localWorkItem struct {
 
 type localWorksCursor struct {
 	Application string `json:"application"`
+	Category    string `json:"category"`
 	Query       string `json:"q"`
 	Status      string `json:"status"`
 	ModifiedAt  string `json:"modified_at"`
@@ -98,7 +100,7 @@ func validWorkRelative(rel string) bool {
 	}
 	parts := strings.Split(rel, "/")
 	for i, part := range parts {
-		if part == "" || part == "." || part == ".." || hiddenWorkName(part) || i < len(parts)-1 && hiddenWorkDirectory(part) {
+		if part == "" || part == "." || part == ".." || hiddenWorkName(part) || i < len(parts)-1 && hiddenWorkDirectory(part) && !(i == 0 && strings.EqualFold(part, "temp")) {
 			return false
 		}
 	}
@@ -124,20 +126,48 @@ func hiddenWorkDirectory(name string) bool {
 	}, lower)
 }
 
-func classifiedWork(app, rel string) (visible, manageable bool) {
+func workCategory(app, rel string) (category string, manageable bool) {
 	if !validWorkRelative(rel) {
-		return false, false
+		return "", false
 	}
-	if strings.HasPrefix(rel, "works/") {
-		return true, true
+	lower := strings.ToLower(rel)
+	if strings.HasPrefix(lower, "temp/") {
+		return "temp", true
 	}
-	if app == "home" && (strings.HasPrefix(rel, "projects/") || strings.HasPrefix(rel, "workflows/")) {
-		return true, false
+	if app == "home" {
+		if strings.HasPrefix(lower, "templates/") {
+			return "templates", false
+		}
+		if strings.HasPrefix(lower, "workflows/") {
+			return "templates", false
+		}
+		if strings.HasPrefix(lower, "projects/") {
+			return "", false
+		}
+	}
+	if strings.HasPrefix(lower, "works/") {
+		// Notes used to make a work are supporting files, not finished works.
+		name := strings.ToLower(path.Base(rel))
+		if name == "recipe.md" || name == "readme.md" || strings.HasSuffix(name, ".log") || strings.HasPrefix(name, "preview") || strings.HasPrefix(lower, "works/music-experiments/") {
+			return "", false
+		}
+		parts := strings.Split(lower, "/")
+		for _, part := range parts[1 : len(parts)-1] {
+			if slices.Contains([]string{"frames", "preview", "preview_h3"}, part) {
+				return "", false
+			}
+		}
+		return "works", true
 	}
 	if toolFileKind(filepath.FromSlash(rel)) == "产物" {
-		return true, true
+		return "works", true
 	}
-	return false, false
+	return "", false
+}
+
+func classifiedWork(app, rel string) (visible, manageable bool) {
+	category, manageable := workCategory(app, rel)
+	return category != "", manageable
 }
 
 func workMIME(name string) (string, bool) {
@@ -180,8 +210,8 @@ func workFileVersion(app, rel string, info os.FileInfo) string {
 func workFileItem(app, rel string, info os.FileInfo) localWorkItem {
 	id := workID("file", app, rel)
 	mimeType, preview := workMIME(path.Base(rel))
-	_, manage := classifiedWork(app, rel)
-	item := localWorkItem{ID: id, Application: app, Name: path.Base(rel), Path: app + "/" + rel,
+	category, manage := workCategory(app, rel)
+	item := localWorkItem{ID: id, Application: app, Category: category, Name: path.Base(rel), Path: app + "/" + rel,
 		Source: "workspace", Bytes: info.Size(), ModifiedAt: info.ModTime().UTC().Format("2006-01-02T15:04:05.000000000Z"),
 		MIME: mimeType, Version: workFileVersion(app, rel, info), Previewable: preview,
 		DownloadURL: "/api/local/works/" + id + "/download", CanRename: manage, CanTrash: manage, CanReveal: true}
@@ -236,8 +266,15 @@ func (s *localArtifactStore) walkWorkFiles(ctx context.Context, app string, appR
 			child = rel + "/" + name
 		}
 		if info.IsDir() {
-			if hiddenWorkDirectory(name) {
+			if hiddenWorkDirectory(name) && !(rel == "." && strings.EqualFold(name, "temp")) {
 				continue
+			}
+			if app == "home" && rel == "workflows" && name == "comfyui" {
+				// Keep the rollback copy on disk but show only the verified new
+				// personal template tree after migration.
+				if _, err := loadLocalComfyWorkflows(filepath.Join(s.home.root, "home", "templates", "comfyui")); err == nil {
+					continue
+				}
 			}
 			if err := s.walkWorkFiles(ctx, app, appRoot, child, add); err != nil && !os.IsNotExist(err) {
 				return err
@@ -504,6 +541,14 @@ func (s *localArtifactStore) listWorks(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, 400, "作品状态无效")
 		return
 	}
+	category := params.Get("category")
+	if category == "" {
+		category = "works"
+	}
+	if !slices.Contains([]string{"works", "templates", "temp", "all"}, category) {
+		websession.Fail(w, 400, "请选择作品、模板或临时文件")
+		return
+	}
 	query := strings.ToLower(strings.TrimSpace(params.Get("q")))
 	if len(query) > 200 {
 		websession.Fail(w, 400, "搜索词过长")
@@ -520,7 +565,7 @@ func (s *localArtifactStore) listWorks(w http.ResponseWriter, r *http.Request) {
 	var cursor localWorksCursor
 	if raw := params.Get("cursor"); raw != "" {
 		decoded, e := base64.RawURLEncoding.DecodeString(raw)
-		if e != nil || len(decoded) > 4096 || json.Unmarshal(decoded, &cursor) != nil || cursor.Application != app || cursor.Query != query || cursor.Status != status || cursor.ID == "" {
+		if e != nil || len(decoded) > 4096 || json.Unmarshal(decoded, &cursor) != nil || cursor.Application != app || cursor.Category != category || cursor.Query != query || cursor.Status != status || cursor.ID == "" {
 			websession.Fail(w, 400, "作品分页游标无效，请重新读取首页")
 			return
 		}
@@ -543,7 +588,7 @@ func (s *localArtifactStore) listWorks(w http.ResponseWriter, r *http.Request) {
 	}
 	filtered := items[:0]
 	for _, item := range items {
-		if query == "" || strings.Contains(strings.ToLower(item.DisplayTitle+" "+item.Name+" "+item.Path), query) {
+		if (category == "all" || category == item.Category) && (query == "" || strings.Contains(strings.ToLower(item.DisplayTitle+" "+item.Name+" "+item.Path), query)) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -565,7 +610,7 @@ func (s *localArtifactStore) listWorks(w http.ResponseWriter, r *http.Request) {
 	next := ""
 	if end < len(items) && len(page) > 0 {
 		last := page[len(page)-1]
-		raw, _ := json.Marshal(localWorksCursor{Application: app, Query: query, Status: status, ModifiedAt: last.ModifiedAt, ID: last.ID})
+		raw, _ := json.Marshal(localWorksCursor{Application: app, Category: category, Query: query, Status: status, ModifiedAt: last.ModifiedAt, ID: last.ID})
 		next = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -574,6 +619,7 @@ func (s *localArtifactStore) listWorks(w http.ResponseWriter, r *http.Request) {
 
 func (s *localArtifactStore) worksRoutes(owner *websession.Store, mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/local/works", owner.Protect(s.listWorks))
+	mux.HandleFunc("POST /api/local/works/batch-trash", owner.Protect(s.batchTrashTempWorks))
 	mux.HandleFunc("GET /api/local/works/{id}", owner.Protect(s.getWork))
 	mux.HandleFunc("GET /api/local/works/{id}/preview", owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.serveWork(w, r, true) }))
 	mux.HandleFunc("GET /api/local/works/{id}/download", owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.serveWork(w, r, false) }))

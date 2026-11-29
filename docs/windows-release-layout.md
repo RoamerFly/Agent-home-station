@@ -7,7 +7,7 @@
 - env：工作站自身的 Python、Windows Agent 运行器和媒体依赖；公共工具需要的运行环境以各自工具包中的入口为准。
 - data/applications：应用登录、记忆、会话规则、回合、应用任务和媒体记录。
 - data/publictools：工具配置、登记、任务、产物索引；catalog 存单一工作站工具登记和按内容摘要保存的安装版本。摘要目录是版本/完整性索引，不是多个大肥鱼。
-- data/workspaces：大肥鱼的唯一工作区根；按应用分为 home、wechat、douyin、bilibili 等目录，内部资料由 Agent 自行整理。个人 ComfyUI 工作流在 `home/workflows/comfyui`。
+- data/workspaces：大肥鱼的唯一工作区根；按应用分为 home、wechat、douyin、bilibili 等目录，内部资料由 Agent 自行整理。`home/works` 放成品，`home/templates` 放可复用模板，`home/Temp` 放过程草稿与日志。个人 ComfyUI 工作流在 `home/templates/comfyui`；旧 `home/workflows/comfyui` 校验复制后保留供回滚，模板列表只显示新目录。
 - data/main_setting：工作站身份、管理密码、主记忆、日志、浏览器登录资料和桌面服务。
 - data/tools：工具各自的运行状态和私有配置；`data/publictools` 存公共登记与目录索引，两个目录用途不同。
 - data/resources：共享的音乐素材；`comfyui/workflows` 保存工作流图和登记，`comfyui/custom_nodes` 保存自定义节点。`data/voices` 保存声线模型；`data/artifacts/work-*` 保存不可变的受管产物原件与记录，`data/artifacts/标题` 保存独立展示标题，`data/artifacts/成品展示` 按需保存供资源管理器直接打开的带扩展名副本。展示副本不计入作品大全的新作品。
