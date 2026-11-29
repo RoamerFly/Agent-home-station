@@ -28,6 +28,7 @@ type localWorkItem struct {
 	ID           string `json:"id"`
 	Application  string `json:"application"`
 	Name         string `json:"name"`
+	DisplayTitle string `json:"display_title,omitempty"`
 	Path         string `json:"path"`
 	Source       string `json:"source"`
 	Bytes        int64  `json:"bytes"`
@@ -336,15 +337,7 @@ func (s *localArtifactStore) registeredWorks(ctx context.Context) ([]localWorkIt
 		if err != nil {
 			continue
 		}
-		id := "artifact-" + a.ID
-		mimeType, preview := workMIME(a.Name)
-		item := localWorkItem{ID: id, Application: "home", Name: a.Name, Path: "已登记成品/" + a.Name,
-			Source: "snapshot", Bytes: a.Bytes, ModifiedAt: info.ModTime().UTC().Format("2006-01-02T15:04:05.000000000Z"),
-			MIME: mimeType, Previewable: preview, DownloadURL: "/api/local/works/" + id + "/download", CanReveal: true}
-		if preview {
-			item.PreviewURL = "/api/local/works/" + id + "/preview"
-		}
-		items = append(items, item)
+		items = append(items, s.artifactWorkItem(a, info))
 	}
 	return items, nil
 }
@@ -449,13 +442,13 @@ func (s *localArtifactStore) revealWork(w http.ResponseWriter, r *http.Request) 
 			websession.Fail(w, 404, "已登记作品不存在或来源已变化")
 			return
 		}
-		file, err := s.open(r.Context(), a, func() bool { _, allowed := s.access(a); return allowed })
+		s.worksMu.Lock()
+		selected, err = s.artifactRevealPath(r.Context(), a)
+		s.worksMu.Unlock()
 		if err != nil {
-			websession.Fail(w, 404, "作品不可读取或已变化")
+			websession.Fail(w, 409, "成品目录未打开："+err.Error())
 			return
 		}
-		file.Close()
-		selected = filepath.Join(s.home.dataDir, "artifacts", a.ID, "original")
 	} else {
 		grant, err := (&localWorkspaceAccess{home: s.home}).resolve()
 		if err != nil {
@@ -550,7 +543,7 @@ func (s *localArtifactStore) listWorks(w http.ResponseWriter, r *http.Request) {
 	}
 	filtered := items[:0]
 	for _, item := range items {
-		if query == "" || strings.Contains(strings.ToLower(item.Name+" "+item.Path), query) {
+		if query == "" || strings.Contains(strings.ToLower(item.DisplayTitle+" "+item.Name+" "+item.Path), query) {
 			filtered = append(filtered, item)
 		}
 	}
@@ -581,9 +574,11 @@ func (s *localArtifactStore) listWorks(w http.ResponseWriter, r *http.Request) {
 
 func (s *localArtifactStore) worksRoutes(owner *websession.Store, mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/local/works", owner.Protect(s.listWorks))
+	mux.HandleFunc("GET /api/local/works/{id}", owner.Protect(s.getWork))
 	mux.HandleFunc("GET /api/local/works/{id}/preview", owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.serveWork(w, r, true) }))
 	mux.HandleFunc("GET /api/local/works/{id}/download", owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.serveWork(w, r, false) }))
 	mux.HandleFunc("POST /api/local/works/{id}/reveal", owner.Protect(s.revealWork))
+	mux.HandleFunc("PUT /api/local/works/{id}/title", owner.Protect(s.putArtifactTitle))
 	mux.HandleFunc("PATCH /api/local/works/{id}", owner.Protect(s.renameWork))
 	mux.HandleFunc("POST /api/local/works/{id}/trash", owner.Protect(s.trashWork))
 	mux.HandleFunc("POST /api/local/works/{id}/restore", owner.Protect(s.restoreWork))

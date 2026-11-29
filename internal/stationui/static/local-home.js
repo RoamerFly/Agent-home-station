@@ -115,7 +115,7 @@
       douyinInteractions: { page: null, cursors: [0], reading: false, readID: 0, epoch: 0, pending: new Map(), error: "", notice: "", actionError: false } };
   }
   function newWorksView() {
-    return { items: [], nextCursor: "", hasMore: false, loading: false, application: "all", status: "active", query: "", filterKey: "", generation: 0, controller: null, selected: "" };
+    return { items: [], nextCursor: "", hasMore: false, loading: false, application: "all", status: "active", query: "", filterKey: "", generation: 0, controller: null, selected: "", focusedItem: null, focusID: "" };
   }
   function newProjectToolsView() {
     return { loading: false, applying: "", tools: [], panel: "public", catalogPanel: "public", appToolsLoading: false, aliyunBalance: null, vision: { loading: false, saving: false, generation: 0, server: null, draft: null, apiKey: "", clearKey: false, approved: false, error: "", notice: "" }, comfyDeployment: newDeploymentState(), yueDeployment: newDeploymentState(), obsDeployment: { generation: 0, loading: false, saving: false, readable: false, server: null, archivePath: "", approved: false, needsRefresh: false, error: "", notice: "" }, obsPreview: { loading: false, applying: false, polling: false, starting: false, stopping: false, timer: 0, generation: 0, configured: false, port: 4455, configRevision: 0, active: false, enabled: false, scene: "", observedAt: "", imageURL: "", error: "" } };
@@ -1542,6 +1542,12 @@
   function workSource(value) {
     return ({ home: "大肥鱼的家", wechat: "微信", douyin: "抖音", bilibili: "哔哩哔哩" })[value] || value || "其他来源";
   }
+  function workTitle(item) {
+    return item?.display_title || item?.name || item?.path || "未命名作品";
+  }
+  function workLocation(item) {
+    return item?.source === "snapshot" ? "已登记成品" : item?.path || "";
+  }
   function workActionNotice(text, error = false, undo = null) {
     const host = $("#works-action");
     host.replaceChildren(document.createTextNode(text));
@@ -1575,6 +1581,39 @@
       workActionNotice(error.message || "打开所在文件夹失败，请重试。", true);
     } finally { button.disabled = false; }
   }
+  function focusWorkRow(id) {
+    const row = Array.from($("#works-list").querySelectorAll(".works-item")).find(node => node.dataset.workId === id);
+    row?.scrollIntoView({ block: "nearest" });
+  }
+  async function openWorkInCatalog(id) {
+    works.focusID = id;
+    works.focusedItem = null;
+    works.selected = "";
+    works.application = "all"; works.status = "active"; works.query = "";
+    $("#works-application").value = "all";
+    $("#works-status-filter").value = "active";
+    $("#works-query").value = "";
+    setActiveView("works");
+    $("#works-tab").focus();
+    $("#works-action").hidden = true;
+    try {
+      const result = await request(`/api/local/works/${encodeURIComponent(id)}`);
+      if (activeView !== "works" || works.focusID !== id) return;
+      const item = result.item;
+      if (!item || item.id !== id) throw new Error("这件作品暂时无法查看。");
+      works.focusedItem = item;
+      const index = works.items.findIndex(existing => existing.id === id);
+      if (index < 0) works.items.unshift(item);
+      else works.items[index] = item;
+      renderWorks();
+      renderWorkPreview(item);
+      focusWorkRow(id);
+    } catch (error) {
+      if (activeView === "works" && works.focusID === id) {
+        workActionNotice(error.message || "无法打开这件作品，请刷新后重试。", true);
+      }
+    }
+  }
   function editWorkName(item, detail, button) {
     if (detail.querySelector(".works-rename")) return;
     const form = appElement("form", "", "works-rename"), input = document.createElement("input");
@@ -1599,12 +1638,44 @@
       }
     });
   }
+  function editWorkTitle(item, detail, button) {
+    if (detail.querySelector(".works-rename")) return;
+    const form = appElement("form", "", "works-rename"), input = document.createElement("input");
+    input.type = "text"; input.required = true; input.maxLength = 120; input.value = item.display_title || item.name || "";
+    input.setAttribute("aria-label", `${workTitle(item)}的展示标题`);
+    const save = appElement("button", "保存标题", "button compact primary"); save.type = "submit";
+    const cancel = memoryButton("取消", "button compact quiet", () => { form.remove(); button.hidden = false; button.focus(); });
+    form.append(input, save, cancel); detail.append(form); button.hidden = true; input.focus(); input.select();
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const title = input.value.trim();
+      if (!title) return;
+      save.disabled = true; cancel.disabled = true;
+      try {
+        const result = await request(`/api/local/works/${encodeURIComponent(item.id)}/title`, { method: "PUT", body: JSON.stringify({ title }) });
+        if (result.item) {
+          works.items = works.items.map(existing => existing.id === item.id ? result.item : existing);
+          if (works.focusedItem?.id === item.id) works.focusedItem = result.item;
+          if (works.selected === item.id) renderWorkPreview(result.item);
+        }
+        workActionNotice("作品标题已更新。");
+        await loadWorks();
+      } catch (error) {
+        workActionNotice(error.message || "标题保存失败，请重试。", true);
+        save.disabled = false; cancel.disabled = false;
+      }
+    });
+  }
   function syncWorkSelection() {
     for (const row of $("#works-list").querySelectorAll(".works-item")) {
       const selected = Boolean(works.selected && row.dataset.workId === works.selected);
       row.classList.toggle("is-selected", selected);
       row.querySelector(".works-item-select")?.setAttribute("aria-pressed", String(selected));
     }
+  }
+  function selectWork(item) {
+    works.focusID = "";
+    renderWorkPreview(item);
   }
   function renderWorkPreview(item) {
     const host = $("#works-preview"), content = $("#works-view .works-content");
@@ -1616,10 +1687,14 @@
       syncWorkSelection();
       return;
     }
-    host.append(appElement("h4", item.name || "作品详情"), appElement("p", [workSource(item.application), item.path, workSize(item.bytes), workDate(item.modified_at)].filter(Boolean).join(" · "), "works-preview-meta"));
+    host.append(appElement("h4", workTitle(item)), appElement("p", [workSource(item.application), workLocation(item), item.display_title && item.display_title !== item.name ? `原文件：${item.name}` : "", workSize(item.bytes), workDate(item.modified_at)].filter(Boolean).join(" · "), "works-preview-meta"));
     const actions = appElement("div", "", "works-preview-actions");
+    if (works.status === "active" && item.id.startsWith("artifact-")) {
+      const edit = memoryButton("编辑标题", "button compact secondary", () => editWorkTitle(item, host, edit));
+      actions.append(edit);
+    }
     if (works.status === "active" && item.can_reveal) {
-      const reveal = memoryButton("打开所在文件夹", "button compact secondary", () => void revealWork(item, reveal));
+      const reveal = memoryButton("打开成品目录", "button compact secondary", () => void revealWork(item, reveal));
       actions.append(reveal);
     }
     if (works.status === "active" && item.can_trash) {
@@ -1627,7 +1702,7 @@
       actions.append(trash);
     }
     if (item.can_restore) actions.append(memoryButton("恢复作品", "button compact secondary", () => void restoreWork(item)));
-    const downloadURL = workURL(item.download_url);
+    const downloadURL = item.id.startsWith("artifact-") ? "" : workURL(item.download_url);
     if (downloadURL) {
       const download = appElement("a", "下载作品", "button compact secondary");
       download.href = downloadURL; download.setAttribute("download", item.name || "");
@@ -1663,12 +1738,12 @@
     for (const item of works.items) {
       const row = appElement("article", "", "works-item"), detail = appElement("div", ""), actions = appElement("div", "", "works-item-actions");
       row.dataset.workId = item.id;
-      const meta = [workSource(item.application), item.path, workSize(item.bytes), workDate(item.modified_at)].filter(Boolean).join(" · ");
-      const title = appElement("h3", ""), select = memoryButton(item.name || item.path || "未命名作品", "works-item-select", () => renderWorkPreview(item));
-      select.setAttribute("aria-label", `查看${item.name || "作品"}`);
+      const meta = [workSource(item.application), workLocation(item), workSize(item.bytes), workDate(item.modified_at)].filter(Boolean).join(" · ");
+      const title = appElement("h3", ""), select = memoryButton(workTitle(item), "works-item-select", () => selectWork(item));
+      select.setAttribute("aria-label", `查看${workTitle(item)}`);
       title.append(select); detail.append(title, appElement("p", meta));
-      row.addEventListener("click", event => { if (!event.target.closest("button, a, input, select")) renderWorkPreview(item); });
-      const downloadURL = workURL(item.download_url);
+      row.addEventListener("click", event => { if (!event.target.closest("button, a, input, select")) selectWork(item); });
+      const downloadURL = item.id.startsWith("artifact-") ? "" : workURL(item.download_url);
       if (downloadURL) {
         const download = appElement("a", "下载", "button compact secondary");
         download.href = downloadURL; download.setAttribute("download", item.name || "");
@@ -1677,6 +1752,10 @@
       if (works.status === "active" && item.can_rename) {
         const rename = memoryButton("重命名", "button compact secondary", () => editWorkName(item, detail, rename));
         rename.setAttribute("aria-label", `重命名${item.name || "作品"}`); actions.append(rename);
+      }
+      if (works.status === "active" && item.id.startsWith("artifact-")) {
+        const edit = memoryButton("编辑标题", "button compact secondary", () => editWorkTitle(item, detail, edit));
+        edit.setAttribute("aria-label", `编辑${workTitle(item)}的展示标题`); actions.append(edit);
       }
       if (works.status === "active" && item.can_trash) {
         const trash = memoryButton("移至待删除", "button compact quiet", () => void trashWork(item, trash));
@@ -1713,6 +1792,7 @@
       if (generation !== works.generation || activeView !== "works") return;
       if (!Array.isArray(value.items)) throw new Error("作品列表返回不完整，请重试。");
       works.items = append ? works.items.concat(value.items) : value.items;
+      if (works.focusedItem && !works.items.some(item => item.id === works.focusedItem.id)) works.items.unshift(works.focusedItem);
       works.nextCursor = value.next_cursor || "";
       works.hasMore = value.has_more === true;
       if (works.selected) renderWorkPreview(works.items.find(item => item.id === works.selected) || null);
@@ -1726,6 +1806,8 @@
   }
   $("#works-filter-form").addEventListener("submit", event => {
     event.preventDefault();
+    works.focusedItem = null;
+    works.focusID = "";
     works.application = $("#works-application").value;
     works.status = $("#works-status-filter").value;
     works.query = $("#works-query").value.trim();
@@ -9019,14 +9101,19 @@
     if (!identifiers.size) return;
     const actions = appElement("div", "", "artifact-folder-actions");
     for (const identifier of identifiers) {
+      const id = "artifact-" + identifier;
+      const preview = memoryButton("在作品大全预览", "artifact-folder-action", () => void openWorkInCatalog(id));
+      preview.setAttribute("aria-label", `在作品大全预览成品 ${identifier.slice(0, 13)}`);
+      actions.append(preview);
       const button = memoryButton("打开成品目录", "artifact-folder-action", async () => {
         button.disabled = true;
         try {
-          await request(`/api/local/works/${encodeURIComponent("artifact-" + identifier)}/reveal`, { method: "POST" });
+          await request(`/api/local/works/${encodeURIComponent(id)}/reveal`, { method: "POST" });
           showMessage("已在成品目录中选中该文件。", "success");
         } catch (error) { showMessage(error.message || "成品目录暂时无法打开。", "warn"); }
         finally { button.disabled = false; }
       });
+      button.setAttribute("aria-label", `打开成品 ${identifier.slice(0, 13)} 的目录`);
       actions.append(button);
     }
     bubble.append(actions);

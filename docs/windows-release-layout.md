@@ -10,7 +10,7 @@
 - data/workspaces：大肥鱼的唯一工作区根；按应用分为 home、wechat、douyin、bilibili 等目录，内部资料由 Agent 自行整理。个人 ComfyUI 工作流在 `home/workflows/comfyui`。
 - data/main_setting：工作站身份、管理密码、主记忆、日志、浏览器登录资料和桌面服务。
 - data/tools：工具各自的运行状态和私有配置；`data/publictools` 存公共登记与目录索引，两个目录用途不同。
-- data/resources：共享的音乐素材；`comfyui/workflows` 保存工作流图和登记，`comfyui/custom_nodes` 保存自定义节点。`data/voices` 保存声线模型；`data/artifacts` 保存受管产物。
+- data/resources：共享的音乐素材；`comfyui/workflows` 保存工作流图和登记，`comfyui/custom_nodes` 保存自定义节点。`data/voices` 保存声线模型；`data/artifacts/work-*` 保存不可变的受管产物原件与记录，`data/artifacts/标题` 保存独立展示标题，`data/artifacts/成品展示` 按需保存供资源管理器直接打开的带扩展名副本。展示副本不计入作品大全的新作品。
 
 `applications` 与 `data/applications` 分别是应用程序和应用状态；`publictools` 与 `data/publictools` 分别是工具程序和工具登记。各工具自带的 Python/CUDA 运行环境有相同文件，但按各自入口独立运行，不能按哈希相同直接去重。`data/publictools/obs-preview/config` 是指向 `data/tools/obs-preview/config` 的目录联接，并未存第二份配置。
 
