@@ -1958,6 +1958,10 @@
     if ((action === "confirm" || action === "cancel") && !value.attempt_id) return;
     const generation = ++web.generation;
     window.clearTimeout(web.poll); web.poll = 0;
+    // A status poll from the previous generation can still be in flight.
+    // Its finally block will not run for this generation, so release its
+    // loading flag before the action takes over.
+    web.loading = false;
     web.applying = action; web.error = "";
     renderApps();
     const body = { action, revision: value.revision };
