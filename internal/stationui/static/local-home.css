@@ -631,9 +631,10 @@ p.publication-authorization-note,
 .obs-preview-image { display: block; width: min(100%, 38rem); aspect-ratio: 16 / 9; border: 1px solid var(--border); border-radius: var(--r-sm); object-fit: contain; background: var(--bg-sunken); }
 .obs-preview-status { display: grid; gap: var(--s-1); overflow-wrap: anywhere; }
 .obs-preview-inputs { margin: 0; padding-inline-start: 1.2rem; }
-.artifact-downloads { display: flex; flex-wrap: wrap; gap: var(--s-1); margin-top: var(--s-2); }
-.artifact-download { color: var(--accent-deep); font-size: var(--fs-caption); font-weight: var(--fw-regular); text-decoration: underline; text-underline-offset: .2em; }
-.artifact-download:hover, .artifact-download:focus-visible { text-decoration: underline; }
+.artifact-folder-actions { display: flex; flex-wrap: wrap; gap: var(--s-1); margin-top: var(--s-2); }
+.artifact-folder-action { padding: 0; border: 0; background: transparent; color: var(--accent-deep); font-size: var(--fs-caption); font-weight: var(--fw-regular); text-decoration: underline; text-underline-offset: .2em; cursor: pointer; }
+.artifact-folder-action:hover, .artifact-folder-action:focus-visible { text-decoration: underline; }
+.artifact-folder-action:disabled { opacity: .55; cursor: wait; }
 
 .model-setup-note { display: grid; gap: var(--s-1); padding: var(--s-3) var(--s-4); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-raised); }
 .model-setup-note strong { font-size: var(--fs-title); }

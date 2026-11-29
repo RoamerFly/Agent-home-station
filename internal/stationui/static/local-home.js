@@ -9014,19 +9014,22 @@
     body.className = "bubble-text"; body.textContent = failure.text; body.hidden = !failure.text;
     bubble.append(meta, body); appendChatAttachments(bubble, failure.attachments); chatStream.append(bubble);
   }
-  function appendArtifactDownloads(bubble, text) {
+  function appendArtifactFolderActions(bubble, text) {
     const identifiers = new Set(String(text || "").match(/\bwork-[a-f0-9]{64}\b/g) || []);
     if (!identifiers.size) return;
-    const downloads = appElement("div", "", "artifact-downloads");
+    const actions = appElement("div", "", "artifact-folder-actions");
     for (const identifier of identifiers) {
-      const link = document.createElement("a");
-      link.className = "artifact-download";
-      link.textContent = "下载已登记成品";
-      link.href = "/api/local/artifacts/" + encodeURIComponent(identifier) + "/download";
-      link.setAttribute("download", "");
-      downloads.append(link);
+      const button = memoryButton("打开成品目录", "artifact-folder-action", async () => {
+        button.disabled = true;
+        try {
+          await request(`/api/local/works/${encodeURIComponent("artifact-" + identifier)}/reveal`, { method: "POST" });
+          showMessage("已在成品目录中选中该文件。", "success");
+        } catch (error) { showMessage(error.message || "成品目录暂时无法打开。", "warn"); }
+        finally { button.disabled = false; }
+      });
+      actions.append(button);
     }
-    bubble.append(downloads);
+    bubble.append(actions);
   }
   function updateJumpLatest() {
     const distance = chatStream.scrollHeight - chatStream.clientHeight - chatStream.scrollTop;
@@ -9065,7 +9068,7 @@
       }
       const text = itemText(item), body = document.createElement("p"); body.className = "bubble-text"; body.textContent = text; body.hidden = !text; bubble.append(meta, body);
       appendChatAttachments(bubble, item.attachments);
-      if (assistant) appendArtifactDownloads(bubble, text);
+      if (assistant) appendArtifactFolderActions(bubble, text);
       if (!assistant && (state.chat.failed.has(item.request_id) || item.request_id === recoveryID)) {
         const failure = state.chat.failed.get(item.request_id) || { message: "未收到回复。" }, line = document.createElement("div"), detail = document.createElement("span"), retry = document.createElement("button");
         line.className = "bubble-failure"; detail.textContent = failure.message; retry.type = "button"; retry.className = "text-action"; retry.textContent = "重试";
