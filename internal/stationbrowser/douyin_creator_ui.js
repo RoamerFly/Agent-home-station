@@ -33,9 +33,13 @@
     const deepestMain = mainAreas.filter(e => !mainAreas.some(other => other !== e && e.contains(other)));
     const managed = [...document.querySelectorAll('[class*="manage-v2-list-"] [class*="list-scroll-"]')].filter(e =>
       visible(e) && e.clientWidth >= 320 && e.clientHeight >= 150 && /^(auto|scroll)$/u.test(getComputedStyle(e).overflowY));
-    const managedLoading = managed.filter(e => e.querySelector('[class*="load-more-"]'));
-    const managedArea = managedLoading.length === 1 ? managedLoading[0] : managed.length === 1 ? managed[0] : null;
-    const area = managedArea || choose(loading) || choose(cards) || (deepestMain.length === 1 ? deepestMain[0] : null) ||
+    // The first response can precede React's card render. While the owned
+    // list exists but has no scroll range, do not wheel an unrelated main.
+    const readyManaged = managed.filter(e => e.scrollHeight > e.clientHeight + 1);
+    const managedLoading = readyManaged.filter(e => e.querySelector('[class*="load-more-"]'));
+    const managedArea = managedLoading.length === 1 ? managedLoading[0] : readyManaged.length === 1 ? readyManaged[0] : null;
+    const area = managed.length ? managedArea :
+      choose(loading) || choose(cards) || (deepestMain.length === 1 ? deepestMain[0] : null) ||
       (scrollables.length === 1 ? scrollables[0] : null);
     if (!area) return { clicked: false };
     const rect = area.getBoundingClientRect();

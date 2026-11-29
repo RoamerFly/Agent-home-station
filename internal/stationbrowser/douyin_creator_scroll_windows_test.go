@@ -57,10 +57,11 @@ func TestCreatorWorksNativeScrollLoadsNextResponse(t *testing.T) {
 <div class="manage-v2-list-synthetic"><div id="works" class="list-scroll-synthetic" style="width:500px;height:180px;overflow-y:auto">
 <section id="cards"></section><div class="load-more-synthetic"><div>加载中…</div></div></div></div><script>
 const list=document.querySelector('#works'), cards=document.querySelector('#cards');
+fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=first').then(()=>setTimeout(()=>{
 for(let i=0;i<12;i++){const card=document.createElement('div');card.style.height='60px';card.textContent='合成作品 '+i;cards.append(card)}
-fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=first');
+},1500));
 let loading=false;
-list.addEventListener('wheel',event=>{if(loading||event.deltaY<=0)return;
+list.addEventListener('wheel',event=>{if(loading||event.deltaY<=0||list.scrollHeight<=list.clientHeight+1)return;
 loading=true;fetch('/janus/douyin/creator/pc/work_list?status=0&count=12&cursor=second')});
 </script>`))
 		case "/janus/douyin/creator/pc/work_list":
