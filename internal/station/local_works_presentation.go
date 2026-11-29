@@ -227,7 +227,11 @@ func artifactPresentationFilename(a localArtifact, title string) string {
 	if stem == "" {
 		stem = "成品"
 	}
-	return stem + "-" + strings.TrimPrefix(a.ID, "work-")[:8] + ext
+	shortID := strings.TrimPrefix(a.ID, "work-")[:8]
+	if strings.HasSuffix(stem, " "+shortID) || strings.HasSuffix(stem, "-"+shortID) {
+		return stem + ext
+	}
+	return stem + "-" + shortID + ext
 }
 
 func artifactFileMatches(ctx context.Context, file *os.File, a localArtifact) bool {

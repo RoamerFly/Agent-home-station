@@ -59,6 +59,9 @@ func TestRegisteredWorkRevealKeepsImmutableOriginalAndUsesPlayableName(t *testin
 	if err != nil || filepath.Ext(selected) != ".mp4" || !strings.Contains(selected, "成品展示") {
 		t.Fatalf("display reveal: %q %v", selected, err)
 	}
+	if strings.Count(filepath.Base(selected), strings.TrimPrefix(a.ID, "work-")[:8]) != 1 {
+		t.Fatalf("display filename repeats its identifier: %q", selected)
+	}
 	copyBytes, err := os.ReadFile(selected)
 	if err != nil || !bytes.Equal(copyBytes, content) {
 		t.Fatalf("display bytes: %v %v", copyBytes, err)
