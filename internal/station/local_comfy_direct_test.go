@@ -1,6 +1,7 @@
 package station
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,13 +13,15 @@ import (
 )
 
 func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
-	f := localComfyFixture(t)
+	f, registration := comfyDeploymentFixture(t)
+	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, result)
+	}
 	record, err := f.handler.home.identity.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
-	writeLocalComfyChatWorkflow(t, root)
+	root := registration.Workflows
 	backend := &syntheticLocalComfy{root: root, fish: record.FishID}
 	setUpLocalComfyChat(t, f, backend)
 	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
@@ -61,6 +64,24 @@ func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 	code, catalog := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-workflows-1", "action": "workflows"}, true)
 	if code != http.StatusOK || !strings.Contains(fmt.Sprint(catalog["result"]), "Offline smoke") {
 		t.Fatalf("direct workflows: %d %#v", code, catalog)
+	}
+	fileArgs := map[string]any{"action": "write", "root": "home", "path": "Temp/comfy-self-repair.json", "content": `{"model":"actual-file.safetensors"}`}
+	code, written := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-file-write-1", "action": "files", "arguments": fileArgs}, true)
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(written["result"]), "sha256") {
+		t.Fatalf("direct file write: %d %#v", code, written)
+	}
+	code, read := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-file-read-1", "action": "files", "arguments": map[string]any{"action": "read", "root": "home", "path": "Temp/comfy-self-repair.json"}}, true)
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(read["result"]), "actual-file.safetensors") {
+		t.Fatalf("direct file read: %d %#v", code, read)
+	}
+	var starter localComfyWorkflowRegistry
+	rawStarter, _ := localComfyStarters.ReadFile("comfy_starters/registry.json")
+	if err := json.Unmarshal(rawStarter, &starter); err != nil {
+		t.Fatal(err)
+	}
+	code, registered := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-register-1", "action": "register", "arguments": starter.Workflows[0]}, true)
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(registered["result"]), "registered") {
+		t.Fatalf("direct workflow registration: %d %#v", code, registered)
 	}
 	if backend.submits != 1 {
 		t.Fatal("read-only calls re-submitted job")

@@ -360,6 +360,7 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		OwnMini         bool                       `json:"own_mini"`
 		FishHome        bool                       `json:"fish_home"`
 		DurationSeconds float64                    `json:"duration_seconds"`
+		Arguments       json.RawMessage            `json:"arguments"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -378,7 +379,11 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if in.Offset < 0 || in.Limit < 0 || len(in.Category) > 32 {
 			return "", toolInputError("station_comfy_arguments_invalid")
 		}
-		instruction = fmt.Sprintf("只调用本机 project_comfy_models，参数 category=%q, offset=%d, limit=%d。返回模型名称和下一页位置，不发送微信。", in.Category, in.Offset, in.Limit)
+		in.Arguments, _ = json.Marshal(map[string]any{"category": in.Category, "offset": in.Offset, "limit": in.Limit})
+	case "files", "register":
+		if len(in.Arguments) == 0 || !json.Valid(in.Arguments) {
+			return "", toolInputError("station_comfy_arguments_invalid")
+		}
 	case "author":
 		if strings.TrimSpace(in.Goal) == "" || len(in.Goal) > 4000 {
 			return "", toolInputError("station_comfy_goal_required")
@@ -567,9 +572,17 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return "", err
 	}
-	if in.Action == "run" || in.Action == "job" || in.Action == "workflows" {
+	if in.Action == "run" || in.Action == "job" || in.Action == "workflows" || in.Action == "models" || in.Action == "files" || in.Action == "register" {
 		requestID := "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw))
-		if in.Action != "run" && !(in.Action == "job" && in.JobAction == "cancel") {
+		readOnlyFile := false
+		if in.Action == "files" {
+			var file struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(in.Arguments, &file)
+			readOnlyFile = file.Action == "list" || file.Action == "read"
+		}
+		if in.Action == "workflows" || in.Action == "models" || readOnlyFile || (in.Action == "job" && in.JobAction != "cancel") {
 			// Status and catalog are read-only snapshots. A later poll must
 			// observe new state instead of replaying the first result.
 			requestID = "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw), fmt.Sprint(time.Now().UnixNano()))
@@ -581,6 +594,9 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if in.Action == "job" {
 			request["job_id"] = in.JobID
 			request["job_action"] = in.JobAction
+		}
+		if in.Action == "models" || in.Action == "files" || in.Action == "register" {
+			request["arguments"] = in.Arguments
 		}
 		data, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/action", request)
 		if err != nil {

@@ -249,7 +249,7 @@ func (c *Client) Submit(ctx context.Context, p Prepared) error {
 		return ErrSubmissionUnknown
 	}
 	if status == http.StatusBadRequest && response.Error.Type != "" && response.ID == "" {
-		return ErrRejected
+		return parsePromptRejection(body)
 	}
 	if status != http.StatusOK || response.ID != p.ref.ID || response.Error.Type != "" {
 		return ErrSubmissionUnknown

@@ -31,6 +31,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		JobID      string                     `json:"job_id"`
 		JobAction  string                     `json:"job_action"`
 		Title      string                     `json:"title"`
+		Arguments  json.RawMessage            `json:"arguments"`
 	}
 	if !websession.Decode(w, r, &request) {
 		return
@@ -48,6 +49,20 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tool, args = localComfyListTool, json.RawMessage(`{}`)
+	case "models", "files", "register":
+		if request.WorkflowID != "" || request.JobID != "" || request.Title != "" || len(request.Inputs) != 0 || len(request.Arguments) == 0 {
+			websession.Fail(w, http.StatusBadRequest, "ComfyUI 文件或模型参数无效")
+			return
+		}
+		switch request.Action {
+		case "models":
+			tool = localComfyModelsTool
+		case "files":
+			tool = localComfyFilesTool
+		case "register":
+			tool = localComfyRegisterTool
+		}
+		args = request.Arguments
 	case "run":
 		if request.WorkflowID == "" || request.JobID != "" {
 			websession.Fail(w, http.StatusBadRequest, "请指定 ComfyUI 工作流")

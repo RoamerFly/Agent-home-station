@@ -280,6 +280,10 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		view := comfyJobView(job)
 		if startErr != nil && job.State == "pending" {
 			view["reason"], view["next_step"] = localComfyStartupFailure(startErr)
+		} else if errors.Is(startErr, comfyui.ErrRejected) {
+			view["reason"] = "workflow_validation_failed"
+			view["validation"] = startErr.Error()
+			view["next_step"] = "用 project_comfy_models 和 project_comfy_files 查看实际模型文件与工作流；修正文件名后用 project_comfy_register 更新登记，再提交新作业。"
 		}
 		value, err := localProcessJSON(view)
 		return value, "registered", err

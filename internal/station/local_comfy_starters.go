@@ -14,12 +14,7 @@ import (
 //go:embed comfy_starters/registry.json comfy_starters/image/*.json comfy_starters/video/*.json
 var localComfyStarters embed.FS
 
-// The first published H3 image-to-video starter used a reference-video node.
-// That node treats the picture as a visual reference, not as the first frame.
-// Migrate only the exact shipped graph; a user-edited graph remains theirs.
-const oldH3ImageToVideoSHA = "3a9c40671db56920fd0e0cc98b2816d4f39f08ce34463690fc05e30e92928314"
-
-// Install new templates once per home. Existing user graphs and records win.
+// Install and refresh unchanged bundled templates. User-edited graphs win.
 func localComfyInstallStarters(root string) error {
 	raw, err := localComfyStarters.ReadFile("comfy_starters/registry.json")
 	if err != nil {
@@ -94,6 +89,25 @@ func localComfyInstallStarters(root string) error {
 		registry.Workflows = append(registry.Workflows, item)
 		changed = true
 	}
+	for i, item := range registry.Workflows {
+		if seen[item.ID] == 0 {
+			continue
+		}
+		// These two older personal H3 recipes were registered outside the
+		// bundled catalog. Refresh only a graph whose bytes still match its
+		// registry entry; an edited personal graph remains the owner's work.
+		if item.ID != "h3-image-reference-to-video" && item.ID != "h3-image-to-video-singularity" {
+			continue
+		}
+		updated, err := localComfyMigrateLegacyH3(root, item)
+		if err != nil {
+			return err
+		}
+		if updated.SHA256 != item.SHA256 {
+			registry.Workflows[i] = updated
+			changed = true
+		}
+	}
 	if !changed {
 		return nil
 	}
@@ -109,9 +123,59 @@ func localComfyInstallStarters(root string) error {
 	return os.Rename(tmp, target)
 }
 
+func localComfyMigrateLegacyH3(root string, item localComfyWorkflowRecord) (localComfyWorkflowRecord, error) {
+	if !localComfyGraphName(item.Graph) {
+		return item, nil
+	}
+	path := filepath.Join(root, filepath.FromSlash(item.Graph))
+	current, err := localComfyReadRegular(path, localComfyWorkflowMaxJSON)
+	if err != nil {
+		return item, nil
+	}
+	aliases := map[string]string{
+		"Minimax-h3_Singularity_ref2va_v2_pruned_int8-参考视频模型.safetensors": "Minimax-h3_Singularity_ref2va_v2_pruned_int8-参考视频模型-内审未知.safetensors",
+		"qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors":                    "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-文本理解-不独立审查.safetensors",
+		"minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码.safetensors":  "minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码-不独立审查.safetensors",
+		"minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码.safetensors":          "minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码-不独立审查.safetensors",
+	}
+	if localComfyDigest(current) != item.SHA256 {
+		old := string(current)
+		for before, after := range aliases {
+			old = strings.ReplaceAll(old, after, before)
+		}
+		if localComfyDigest([]byte(old)) == item.SHA256 {
+			item.SHA256 = localComfyDigest(current)
+		}
+		return item, nil
+	}
+	updated := string(current)
+	for old, next := range aliases {
+		updated = strings.ReplaceAll(updated, old, next)
+	}
+	if updated == string(current) {
+		return item, nil
+	}
+	next := item
+	next.SHA256 = localComfyDigest([]byte(updated))
+	tmp := path + ".new.json"
+	if err := os.WriteFile(tmp, []byte(updated), 0600); err != nil {
+		return item, err
+	}
+	defer os.Remove(tmp)
+	validation := next
+	validation.Graph = filepath.ToSlash(filepath.Join(filepath.Dir(item.Graph), filepath.Base(tmp)))
+	// Validate the exact bytes before promoting them into the live registry.
+	if _, err := localComfyBuildWorkflow(root, comfyui.ReferenceVersion, validation); err != nil {
+		return item, err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return item, err
+	}
+	return next, nil
+}
+
 func localComfyMigrateStarter(root string, previous, next localComfyWorkflowRecord) (bool, error) {
-	if previous.ID != "h3-image-to-video" || previous.Graph != "video/h3-image-to-video.json" ||
-		previous.SHA256 != oldH3ImageToVideoSHA || next.ID != previous.ID || next.Graph != previous.Graph {
+	if next.ID != previous.ID || next.Graph != previous.Graph || previous.SHA256 == next.SHA256 {
 		return false, nil
 	}
 	path := filepath.Join(root, filepath.FromSlash(previous.Graph))
@@ -124,15 +188,15 @@ func localComfyMigrateStarter(root string, previous, next localComfyWorkflowReco
 		return false, err
 	}
 	digest := localComfyDigest(current)
-	if digest != oldH3ImageToVideoSHA && digest != next.SHA256 {
+	if digest != previous.SHA256 && digest != next.SHA256 {
 		return false, nil
 	}
-	if digest == oldH3ImageToVideoSHA {
+	if digest == previous.SHA256 {
 		updated, err := localComfyStarters.ReadFile("comfy_starters/" + next.Graph)
 		if err != nil || localComfyDigest(updated) != next.SHA256 {
 			return false, errors.New("ComfyUI 图生视频模板校验失败")
 		}
-		file, err := os.CreateTemp(filepath.Dir(path), "h3-image-to-video-migrate-*.json")
+		file, err := os.CreateTemp(filepath.Dir(path), "comfy-starter-migrate-*.json")
 		if err != nil {
 			return false, err
 		}
@@ -146,7 +210,7 @@ func localComfyMigrateStarter(root string, previous, next localComfyWorkflowReco
 			return false, err
 		}
 		validation := next
-		validation.Graph = filepath.ToSlash(filepath.Join("video", filepath.Base(tmp)))
+		validation.Graph = filepath.ToSlash(filepath.Join(filepath.Dir(next.Graph), filepath.Base(tmp)))
 		if _, err := localComfyBuildWorkflow(root, comfyui.ReferenceVersion, validation); err != nil {
 			return false, err
 		}

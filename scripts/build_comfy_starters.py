@@ -9,10 +9,10 @@ OUT = Path(__file__).resolve().parents[1] / "internal/station/comfy_starters"
 QWEN = "qwen_image_2.1_int8_convrot.safetensors"
 QWEN_CLIP = "qwen3vl_8b_int8_convrot-文本编码器-提示理解.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16-解码VAE-图像解码.safetensors"
-H3 = "Minimax-h3_Singularity_ref2va_v2_pruned_int8-参考视频模型.safetensors"
-H3_CLIP = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
-H3_VAE = "minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码.safetensors"
-H3_AUDIO = "minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码.safetensors"
+H3 = "minimax_h3_ref2va_pruned_int8_convrot-迁移版-参考视频-内审未知.safetensors"
+H3_CLIP = "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-文本理解-不独立审查.safetensors"
+H3_VAE = "minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码-不独立审查.safetensors"
+H3_AUDIO = "minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码-不独立审查.safetensors"
 
 
 def node(kind, **inputs):
@@ -65,8 +65,11 @@ def qwen_graph(mode):
 
 
 def h3_graph(mode, image_count=0):
+    model = "minimax_h3_fl2va_pruned_int8_convrot-迁移版-文图生视频-内审未知.safetensors" if mode == "image-video" else H3
+    if mode == "image-reference":
+        model = "Minimax-h3_Singularity_ref2va_v2_pruned_int8-参考视频模型-内审未知.safetensors"
     g = {
-        "1": node("UNETLoader", unet_name=H3, weight_dtype="default"),
+        "1": node("UNETLoader", unet_name=model, weight_dtype="default"),
         "2": node("CLIPLoader", clip_name=H3_CLIP, type="minimax", device="default"),
         "3": node("VAELoader", vae_name=H3_VAE),
         "4": node("VAELoader", vae_name=H3_AUDIO),
@@ -81,6 +84,8 @@ def h3_graph(mode, image_count=0):
         "13": node("CreateVideo", images=link(11), audio=link(12), fps=24),
         "14": node("SaveVideo", video=link(13), filename_prefix="minimax-h3", format="mp4", codec={"codec": "h264"}),
     }
+    if mode == "image-video":
+        g["5"] = node("MiniMaxH3ImageToVideo", clip=link(2), vae=link(3), prompt="A cinematic scene with coherent movement and natural sound", width=768, height=768, length=124)
     params = [parameter("prompt", "视频描述，可用 <Picture 1> 和 <Video 1>", "string", 5, "prompt", max_length=8192),
               parameter("width", "宽度", "integer", 5, "width", minimum=256, maximum=1344),
               parameter("height", "高度", "integer", 5, "height", minimum=256, maximum=1344),
@@ -90,8 +95,11 @@ def h3_graph(mode, image_count=0):
     for i in range(image_count):
         nid = 20 + i
         g[str(nid)] = node("LoadImage", image=f"reference-{i+1}.png")
-        g["5"]["inputs"][f"ref_images.ref_image_{i}"] = link(nid)
-        params.append(parameter(f"input_image_{i+1}", f"参考图 {i+1}", "image", nid, "image", required=True))
+        if mode == "image-video":
+            g["5"]["inputs"]["first_frame"] = link(nid)
+        else:
+            g["5"]["inputs"][f"ref_images.ref_image_{i}"] = link(nid)
+        params.append(parameter(f"input_image_{i+1}", f"角色参考图 {i+1}" if mode == "image-reference" else f"参考图 {i+1}", "image", nid, "image", required=True))
     if mode in ("reference-video", "universal-single", "universal-multi"):
         g["30"] = node("LoadVideo", file="reference.mp4")
         g["31"] = node("GetVideoComponents", video=link(30))
@@ -108,6 +116,7 @@ def build():
         ("image", "qwen21-mask-inpaint-hq", "蒙版修复 · Qwen Image 2.1", *qwen_graph("mask-inpaint")),
         ("video", "h3-text-to-video", "文生视频 · MiniMax H3", *h3_graph("text-video")),
         ("video", "h3-image-to-video", "图生视频 · MiniMax H3", *h3_graph("image-video", 1)),
+        ("video", "h3-image-reference-to-video", "单图角色参考生视频 · MiniMax H3", *h3_graph("image-reference", 1)),
         ("video", "h3-reference-video", "参考视频生视频 · MiniMax H3", *h3_graph("reference-video")),
         ("video", "h3-universal-single", "全能参考 · 单图加视频", *h3_graph("universal-single", 1)),
         ("video", "h3-universal-multi", "全能参考 · 多图加视频", *h3_graph("universal-multi", 3)),
