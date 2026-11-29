@@ -2269,20 +2269,49 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   color: var(--text);
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 7px 14px;
   border-color: var(--border);
+  border-radius: 9px;
   background: var(--surface);
   color: var(--text);
+  font-size: var(--fs-caption);
   box-shadow: none;
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button):hover {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button):not(:disabled):hover {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .primary {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).primary {
   border-color: var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).primary:not(:disabled):hover {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  color: var(--on-accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(button, a.button).quiet:not(:disabled):hover {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .publication-actions {
+  gap: 8px 10px;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .douyin-rounds {
   max-width: none;
@@ -2321,13 +2350,12 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   }
 }
 
-/* Douyin content keeps one width and rhythm across overview, activity, and account pages. */
+/* Keep every Douyin section aligned with the same full-width content edge. */
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body {
-  padding-inline: max(3px, calc((100% - 1280px) / 2));
-  scrollbar-gutter: auto;
+  padding-inline: clamp(12px, 1.8vw, 32px);
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .app-dialog-header {
-  padding-inline: max(12px, calc((100% - 1280px) / 2));
+  padding-inline: clamp(12px, 1.8vw, 32px);
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body > .app-evidence {
   grid-template-columns: repeat(3, max-content minmax(0, 1fr));
@@ -2389,23 +2417,63 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   min-height: 38px;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .switch-row {
-  grid-template-columns: minmax(0, 1fr) 40px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
   align-items: center;
+  gap: 12px;
   width: 100%;
   min-height: 50px;
   padding-block: 8px;
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .switch-row > span {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .douyin-web-media-label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 50px;
+  padding-block: 8px;
+  border-top: 1px solid var(--border);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > span {
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
   text-align: left;
 }
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .switch-row > input[type="checkbox"] {
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"] {
   grid-column: 2;
   grid-row: 1;
   justify-self: end;
+  appearance: none;
+  display: block;
+  width: 44px;
+  height: 26px;
+  min-width: 44px;
+  min-height: 26px;
   margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: radial-gradient(circle at 12px 50%, var(--surface) 0 9px, transparent 9.5px) var(--border-strong);
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: radial-gradient(circle at calc(100% - 12px) 50%, var(--surface) 0 9px, transparent 9.5px) var(--accent);
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label):has(input:disabled) {
+  color: var(--text-muted);
+  cursor: default;
+}
+body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body :is(.switch-row, .douyin-web-media-label) > input[type="checkbox"]:disabled {
+  opacity: .55;
+  cursor: not-allowed;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body .memory-detail-section {
   gap: 8px;
@@ -2526,12 +2594,6 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   .douyin-like-progress { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin[data-section="browse"] #app-configuration-body {
-  padding-inline: clamp(12px, 1.8vw, 32px);
-}
-body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin[data-section="browse"] .app-dialog-header {
-  padding-inline: clamp(12px, 1.8vw, 32px);
-}
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body > .douyin-published-works {
   width: 100%;
   max-width: none;

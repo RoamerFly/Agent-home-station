@@ -2097,10 +2097,13 @@
     } else if (value) {
       if (value.paused || (value.state === "saved" && !value.attempt_id)) {
         const action = value.paused ? "resume" : "pause";
-        const toggle = appElement("button", value.paused ? "开启抖音应用" : "关闭抖音应用", "button compact secondary");
-        toggle.type = "button"; toggle.disabled = busy;
-        toggle.addEventListener("click", () => { void updateDouyinWebLogin(current, action); });
-        actions.append(toggle);
+        const appEnabled = document.createElement("input");
+        appEnabled.type = "checkbox"; appEnabled.checked = !value.paused; appEnabled.disabled = busy;
+        appEnabled.setAttribute("role", "switch");
+        appEnabled.addEventListener("change", () => { void updateDouyinWebLogin(current, action); });
+        const appEnabledLabel = appElement("label", "", "switch-row");
+        appEnabledLabel.append(appEnabled, appElement("span", "启用抖音应用"));
+        actions.append(appEnabledLabel);
       }
       if (!value.paused && (!value.attempt_id || value.state === "saved")) {
         const begin = appElement("button", web.applying === "begin" ? "正在打开…" : value.state === "saved" ? "重新打开登录窗口" : "接入抖音账号", "button compact primary");
@@ -2181,16 +2184,19 @@
         );
         publishActions.append(publishLabel, creator);
         const readEnabled = douyinWebReadEnabled(value);
-        const read = appElement("button", web.applying === "set_read" ? "正在保存…" : readEnabled ? "停止网页读取" : "允许读取首页文字", "button compact quiet");
-        read.type = "button";
+        const read = document.createElement("input");
+        read.type = "checkbox"; read.checked = readEnabled;
         read.disabled = busy || (!readEnabled && !available);
-        read.addEventListener("click", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: !readEnabled }); });
+        read.setAttribute("role", "switch");
+        read.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: read.checked }); });
+        const readLabel = appElement("label", "", "switch-row");
+        readLabel.append(read, appElement("span", web.applying === "set_read" ? "正在保存网页读取许可…" : "允许读取首页文字"));
         const readNote = appElement("p", readEnabled ? "已允许读取实际网页文字。" : "可由主人单独允许读取首页网页文字。", "publication-authorization-note");
         readNote.append(readEnabled && douyinWebReadScope(value) === "home_and_videos"
           ? " 视频页文字不等于音轨或完整观看，也不授予点赞、评论或发布权限。"
           : " 不代表完整观看视频，也不授予点赞、评论或发布权限。");
         if (!section || section === "browse") detail.append(readNote);
-        readActions.append(read);
+        readActions.append(readLabel);
         if (readEnabled) {
           const scope = document.createElement("select");
           scope.className = "douyin-web-read-scope";
@@ -2209,7 +2215,7 @@
             playback.checked = douyinWebPlaybackEnabled(value);
             playback.disabled = busy || (!playback.checked && !available);
             playback.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowPlayback: playback.checked }); });
-            playbackLabel.append(playback, document.createTextNode("允许静音观察视频播放"));
+            playbackLabel.append(playback, appElement("span", "允许静音观察视频播放"));
             readActions.append(playbackLabel);
             const audioLabel = appElement("label", "", "douyin-web-media-label douyin-web-audio-label");
             const audio = document.createElement("input");
@@ -2217,7 +2223,7 @@
             audio.checked = douyinWebAudioEnabled(value);
             audio.disabled = busy || (!audio.checked && !available);
             audio.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowAudio: audio.checked }); });
-            audioLabel.append(audio, document.createTextNode("允许本机转写视频音轨"));
+            audioLabel.append(audio, appElement("span", "允许本机转写视频音轨"));
             readActions.append(audioLabel);
             const visualLabel = appElement("label", "", "douyin-web-media-label douyin-web-visual-label");
             const visual = document.createElement("input");
@@ -2225,7 +2231,7 @@
             visual.checked = douyinWebVisualEnabled(value);
             visual.disabled = busy || (!visual.checked && (!available || value.visual_ready !== true));
             visual.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowVisual: visual.checked }); });
-            visualLabel.append(visual, document.createTextNode("允许本机分析视频画面"));
+            visualLabel.append(visual, appElement("span", "允许本机分析视频画面"));
             readActions.append(visualLabel);
             const commentsLabel = appElement("label", "", "douyin-web-media-label douyin-web-comments-label");
             const comments = document.createElement("input");
@@ -2233,7 +2239,7 @@
             comments.checked = douyinWebCommentsEnabled(value);
             comments.disabled = busy || (!comments.checked && !available);
             comments.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowComments: comments.checked }); });
-            commentsLabel.append(comments, document.createTextNode("允许读取视频评论"));
+            commentsLabel.append(comments, appElement("span", "允许读取视频评论"));
             readActions.append(commentsLabel);
             const likesLabel = appElement("label", "", "douyin-web-media-label douyin-web-likes-label");
             const likes = document.createElement("input");
@@ -2242,7 +2248,7 @@
             likes.disabled = busy || (!likes.checked && !available);
             likes.setAttribute("aria-label", "允许视频点赞任务");
             likes.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_interactions", { allowLikes: likes.checked }); });
-            likesLabel.append(likes, document.createTextNode(web.applying === "set_interactions" ? "正在保存互动许可…" : "允许视频点赞任务"));
+            likesLabel.append(likes, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "允许视频点赞任务"));
             interactionActions.append(likesLabel);
             const repliesLabel = appElement("label", "", "douyin-web-media-label douyin-web-replies-label");
             const replies = document.createElement("input");
@@ -2251,7 +2257,7 @@
             replies.disabled = busy || (!replies.checked && (!available || !douyinWebCommentsEnabled(value)));
             replies.setAttribute("aria-label", "保留回复评论许可，当前暂停发送");
             replies.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_interactions", { allowReplies: replies.checked }); });
-            repliesLabel.append(replies, document.createTextNode(web.applying === "set_interactions" ? "正在保存互动许可…" : "保留回复许可（当前暂停发送）"));
+            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "保留回复许可（当前暂停发送）"));
             interactionActions.append(repliesLabel);
             const interactionNote = douyinWebCommentsEnabled(value)
               ? "视频点赞任务需要首页及视频页文字读取；回复许可还依赖视频评论读取。通知到目标评论及直接父评论尚未核实，当前暂停回复发送。"
