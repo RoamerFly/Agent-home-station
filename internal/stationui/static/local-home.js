@@ -92,7 +92,7 @@
     if (view === "chat" && state.home?.initialized && !document.hidden) { void loadChat(true); void loadRecentMemory(); }
   }
   function newChatView() {
-    return { items: [], nextCursor: "", hasMore: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), submittedScopes: new Map(), draftFiles: [], modelChoices: [], link: null, poll: 0 };
+    return { items: [], nextCursor: "", hasMore: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), submittedScopes: new Map(), draftAppID: "", draftFiles: [], modelChoices: [], link: null, poll: 0 };
   }
   function newAppView() {
     return { loading: false, installing: "", catalog: null, registered: null, personas: new Map(), connections: new Map(), accountStatuses: new Map(), setupBusy: false, provisionKey: "", logins: new Map(), selectedLogin: "", loginTimer: 0, workerDrafts: new Map(), historyDrafts: new Map(), attachmentDrafts: new Map(), autoImagesDrafts: new Map(), stationImageVisionDrafts: new Map(), stationVideoVisionDrafts: new Map(), stationLocalAudioDrafts: new Map(), autoVideosDrafts: new Map(), mediaReplyDrafts: new Map(), groupMuteDrafts: new Map(), groupRuleDrafts: new Map(), workDrafts: new Map(), resumeDrafts: new Map(), editWorker: "",
@@ -5790,7 +5790,7 @@
     const input = $("#chat-input");
     const existing = Boolean(input.value.trim());
     input.value = existing ? `${input.value.trimEnd()}\n\n${raw.trim()}` : raw.trim();
-    if (!existing) $("#chat-douyin-role").checked = true;
+    if (!existing) state.chat.draftAppID = "douyin";
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
     showMessage("请求已放入聊天输入框，请核对后手动发送。", "success");
@@ -5914,7 +5914,7 @@
       case "persona": {
         const page = appElement("section", "", "app-layer douyin-persona-page");
         page.append(appElement("h4", "抖音应用内角色设定"),
-          appElement("p", "叠加于主角色，仅在聊天中选择抖音角色时生效。", "app-scope-note"),
+          appElement("p", "叠加于主角色，适用于抖音工作台带入的任务。", "app-scope-note"),
           appPersonaRow(record));
         controls.push(page);
         break;
@@ -9107,14 +9107,14 @@
     if (!chatConfigured()) { setActiveView("settings"); showMessage("先保存可用的聊天模型，再发送消息。", "warn"); return; }
     const continuation = current.submittedLinks.get(requestID) || (fresh ? current.link?.id || "" : "");
     if (continuation) current.submittedLinks.set(requestID, continuation);
-    const appID = current.submittedScopes.get(requestID) || (fresh && $("#chat-douyin-role").checked ? "douyin" : "");
+    const appID = current.submittedScopes.get(requestID) || (fresh ? current.draftAppID : "");
     if (appID) current.submittedScopes.set(requestID, appID);
     if (fresh) {
       current.link = null;
       current.draftFiles = [];
       renderChatDraftAttachments();
       $("#chat-input").value = "";
-      $("#chat-douyin-role").checked = false;
+      current.draftAppID = "";
     }
     current.submittedAttachments.set(requestID, attachments);
     const modelSelection = current.submittedOptions.get(requestID) || chatMessageOptions();
