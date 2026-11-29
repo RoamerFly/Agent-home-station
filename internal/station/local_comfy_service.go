@@ -728,6 +728,10 @@ func (c *localComfyLeasedClient) Status(ctx context.Context, ref comfyui.JobRef)
 	return status, err
 }
 
+func (c *localComfyLeasedClient) Progress(ctx context.Context, ref comfyui.JobRef) (comfyui.JobProgress, error) {
+	return c.client.Progress(ctx, ref)
+}
+
 func (c *localComfyLeasedClient) VideoStatus(ctx context.Context, ref comfyui.JobRef) (comfyui.VideoStatus, error) {
 	status, err := c.client.VideoStatus(ctx, ref)
 	if err == nil {
