@@ -248,6 +248,8 @@ type creatorPageState struct {
 	PreviewCount                                                                                                                                                int
 	PinMatches                                                                                                                                                  bool
 	PreviewState                                                                                                                                                string
+	Wheel                                                                                                                                                       bool
+	WheelX, WheelY, WheelDelta                                                                                                                                  float64
 }
 
 func creatorPage(ctx context.Context, session readerSession, id string, world int64, target, action string, in CreatorPublicationRequest) (creatorPageState, error) {
@@ -609,7 +611,7 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 		if page.CoverageKnown && !page.HasMore {
 			return ErrCreatorWorksChanged
 		}
-		availableUntil := time.Now().Add(2 * time.Second)
+		availableUntil := time.Now().Add(10 * time.Second)
 		for {
 			if err := authorize(); err != nil {
 				return err
@@ -617,6 +619,18 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 			state, err := creatorPage(ctx, session, id, world, target, "works-next", in)
 			if err != nil {
 				return err
+			}
+			if state.Wheel {
+				if err := authorize(); err != nil {
+					return err
+				}
+				if session.Call(ctx, id, "Input.dispatchMouseEvent", map[string]any{
+					"type": "mouseWheel", "x": state.WheelX, "y": state.WheelY,
+					"deltaX": 0, "deltaY": state.WheelDelta,
+				}, nil) != nil {
+					return ErrCreatorWorksNextUnavailable
+				}
+				break
 			}
 			if state.Clicked {
 				break

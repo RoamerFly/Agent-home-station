@@ -11,11 +11,10 @@
     const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(e =>
       visible(e) && !e.disabled && e.getAttribute("aria-disabled") !== "true" &&
       [e.getAttribute("aria-label"), e.getAttribute("title"), e.textContent.trim()].includes("下一页"));
-    if (buttons.length > 1) return { clicked: false };
     if (buttons.length === 1) { buttons[0].click(); return { clicked: true }; }
-    // The current management page may use native infinite scrolling. Only
-    // scroll its one visible work-list area; the page itself issues the next
-    // signed work_list request. No request URL or credential is constructed.
+    // The management list uses a nested overflow container. Identify that
+    // container before the generic fallback, then let CDP send a native wheel
+    // to it. Assigning scrollTop alone does not reliably trigger its loader.
     const main = [...document.querySelectorAll('main,[role="main"]')].filter(visible);
     const loading = [...document.querySelectorAll('span,p,small,div')].filter(e =>
       e.children.length === 0 && visible(e) && (main.length !== 1 || main[0].contains(e)) &&
@@ -32,19 +31,19 @@
     };
     const mainAreas = main.length === 1 ? scrollables.filter(e => e.contains(main[0]) || main[0].contains(e)) : [];
     const deepestMain = mainAreas.filter(e => !mainAreas.some(other => other !== e && e.contains(other)));
-    const area = choose(loading) || choose(cards) || (deepestMain.length === 1 ? deepestMain[0] : null) ||
+    const managed = [...document.querySelectorAll('[class*="manage-v2-list-"] [class*="list-scroll-"]')].filter(e =>
+      visible(e) && e.clientWidth >= 320 && e.clientHeight >= 150 && /^(auto|scroll)$/u.test(getComputedStyle(e).overflowY));
+    const managedLoading = managed.filter(e => e.querySelector('[class*="load-more-"]'));
+    const managedArea = managedLoading.length === 1 ? managedLoading[0] : managed.length === 1 ? managed[0] : null;
+    const area = managedArea || choose(loading) || choose(cards) || (deepestMain.length === 1 ? deepestMain[0] : null) ||
       (scrollables.length === 1 ? scrollables[0] : null);
     if (!area) return { clicked: false };
-    const before = area.scrollTop, end = area.scrollHeight - area.clientHeight;
-    if (end > before + 1) {
-      area.scrollTop = end;
-      if (area.scrollTop > before + 1) {
-        return { clicked: true };
-      }
-    }
-    // The native loader may already be visible and in flight. Wait for its
-    // response once; the caller has a bounded deadline and page-key checks.
-    return { clicked: loading.some(e => area.contains(e)) };
+    const rect = area.getBoundingClientRect();
+    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    if (right - left < 20 || bottom - top < 20) return { clicked: false };
+    return { wheel: true, wheelX: (left + right) / 2, wheelY: (top + bottom) / 2,
+      wheelDelta: Math.max(area.clientHeight, Math.min(area.scrollHeight, 10000)) };
   }
   if (input.action === "query") {
     if (!location.pathname.startsWith("/creator-micro/content/manage")) return { invalid: true };
