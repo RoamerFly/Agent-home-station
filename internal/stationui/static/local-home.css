@@ -2350,12 +2350,14 @@ body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin
   }
 }
 
-/* Keep every Douyin section aligned with the same full-width content edge. */
+/* The body reserves a Windows scrollbar gutter; align the header and cards to
+   the same visible content track, including its right edge. */
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body {
-  padding-inline: clamp(12px, 1.8vw, 32px);
+  padding-inline: 0;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin .app-dialog-header {
-  padding-inline: clamp(12px, 1.8vw, 32px);
+  margin-inline-end: 16px;
+  padding-inline: 14px;
 }
 body.is-home-ready.standalone-workbench #app-configuration.douyin-workbench-skin #app-configuration-body > .app-evidence {
   grid-template-columns: repeat(3, max-content minmax(0, 1fr));
