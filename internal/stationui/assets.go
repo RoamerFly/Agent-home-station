@@ -23,6 +23,8 @@ type asset struct {
 }
 
 var routes = map[string]asset{
+	"/assets/publication-review.js":           {file: "publication-review.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/publication-review.css":          {file: "publication-review.css", contentType: "text/css; charset=utf-8"},
 	"/assets/creator-workbench-generation.js": {file: "creator-workbench-generation.js", contentType: "application/javascript; charset=utf-8"},
 	"/workbench/douyin":                       {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
 	"/workbench/bilibili":                     {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
@@ -42,7 +44,7 @@ var routes = map[string]asset{
 	"/assets/tide-atlas.webp":        {file: "tide-atlas.webp", contentType: "image/webp"},
 }
 
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: https://archive.biliimg.com https://ua.hdslb.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 // Register mounts the station's public shell. It intentionally includes only
 // static assets; all state-changing station endpoints remain in the host.

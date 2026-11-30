@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Agent-home-station · 大肥鱼的家</title>
   <link rel="stylesheet" href="/assets/local-home.css">
+  <link rel="stylesheet" href="/assets/publication-review.css">
 </head>
 <body class="local-home-page">
   <main class="home-shell">
@@ -71,7 +72,10 @@
                   <h3 id="chat-heading">和大肥鱼聊聊</h3>
                   <p id="chat-presence" hidden></p>
                 </div>
-                <button id="open-settings-button" class="button compact secondary" type="button" hidden>设置模型</button>
+                <div class="settings-actions">
+                  <button id="chat-publication-review" class="button compact secondary" type="button">发布审核</button>
+                  <button id="open-settings-button" class="button compact secondary" type="button" hidden>设置模型</button>
+                </div>
               </div>
               <div class="chat-layout">
                 <div class="chat-glass">
@@ -395,6 +399,7 @@
   </dialog>
   <script src="/assets/wechat/rounds.js"></script>
   <script src="/assets/bilibili-workbench.js"></script>
+  <script src="/assets/publication-review.js"></script>
   <script src="/assets/local-home.js"></script>
 </body>
 </html>

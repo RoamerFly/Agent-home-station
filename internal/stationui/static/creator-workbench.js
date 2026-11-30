@@ -89,9 +89,9 @@
       page: "overview", workTab: "public", works: [], workLoaded: false, workComplete: false,
       workID: "", query: "", account: null, chat: [], chatCursor: "", chatBusy: false, chatDraft: "", chatRequest: null,
       day: dateKey.format(Date.now()), workFilter: "", statusFilter: "", groups: [], expanded: "", automation: null,
-      publications: [], targets: [], publicationTotalKnown: false, profile: null, global: "",
+      publications: [], publicationTotalKnown: false, profile: null, global: "",
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
-      category: "", tags: "", copyright: "1", originalSource: "", visibility: "private", accountPage: false,
+      accountPage: false,
       workMedia: new Map(), busy: new Set(), errors: new Map()
     };
 
@@ -141,6 +141,7 @@
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }
     });
+    const reviewer = window.createPublicationReview({ request, onChange: loadPublications });
     const rail = element("aside", "cw-rail", element("div", "cw-brand", logo, element("span", "", "大肥鱼的家")), nav);
     const navButtons = new Map();
     for (const [page, label, glyph] of pages) {
@@ -343,7 +344,6 @@
         ]);
         state.publications = [...(result.tasks?.items || []), ...(local.tasks?.items || [])]
           .sort((a, b) => timestamp(b.updated_at) - timestamp(a.updated_at));
-        state.targets = (result.targets || []).filter((item) => item.app_id === app);
         state.publicationTotalKnown = !result.tasks?.has_more && !local.tasks?.has_more;
       });
     }
@@ -372,7 +372,7 @@
         state.chatRequest = null;
         if (state.chatDraft.trim() === normalized) state.chatDraft = "";
       });
-      await loadChat();
+      await Promise.all([loadChat(), loadPublications()]);
     }
     function overview() {
       const strip = element("div", "cw-panel cw-strip",
@@ -380,11 +380,11 @@
         element("div", "", element("strong", "", "工作站与应用设定"), element("small", "", title + " · 应用内角色优先")),
         element("div", "cw-strip-connection", connection()));
       const openRounds = state.groups.filter((group) => roundState(group) === "pending").length;
-      const draftCount = state.publications.filter((job) => job.state === "draft").length;
+      const draftCount = state.publications.filter((job) => job.available_actions?.includes("review")).length;
       for (const [label, count] of [
         ["公开作品", state.workLoaded ? state.works.length + (state.workComplete ? "" : "+") : "—"],
         ["待处理回合", state.roundsLoaded ? openRounds : "—"],
-        ["待发布草稿", state.publicationTotalKnown ? draftCount : "—"]
+        ["待审核作品", state.publicationTotalKnown ? draftCount : "—"]
       ]) strip.append(element("div", "cw-stat", element("span", "", label), element("b", "", String(count))));
       const avatar = element("img", "cw-avatar");
       avatar.src = "/assets/whale-girl-cutout.webp";
@@ -403,6 +403,13 @@
             catch (reason) { error("chat-history", reason); render(); }
           });
           bubble.append(reveal);
+        }
+        if (item.role === "assistant") {
+          for (const task of state.publications) {
+            if (task.available_actions?.includes("review") && item.text.includes(task.job_id)) {
+              bubble.append(button("审核作品", "", () => void reviewer.open(app, task.job_id)));
+            }
+          }
         }
         log.append(bubble);
       }
@@ -428,7 +435,8 @@
       composer.addEventListener("submit", (event) => { event.preventDefault(); void sendChat(input.value); });
       composer.append(input, action);
       const conversation = element("section", "cw-panel cw-chat",
-        element("div", "cw-chat-head", avatar, element("div", "", element("h2", "", "大肥鱼"), element("p", "muted", "创作协作 · 评论互动 · 发布协助")), connection()),
+        element("div", "cw-chat-head", avatar, element("div", "", element("h2", "", "大肥鱼"), element("p", "muted", "创作协作 · 评论互动 · 发布协助")), connection(),
+          button("发布审核" + (draftCount ? " " + draftCount : ""), "quiet", () => void reviewer.list(app))),
         log, message("chat-history"), message("chat-send"), composer);
       const activity = element("section", "cw-panel cw-activity",
         element("div", "cw-titleline", element("h3", "", "最近动态"), button("查看全部 ›", "quiet", () => showPage("works"))));
@@ -608,29 +616,15 @@
         state.materials = items;
       });
     }
-    async function saveDraft(publish = false) {
+    async function saveDraft(openReview = false) {
       await run("draft", async () => {
         if (!state.draftTitle.trim() || !state.material) throw new Error("请填写标题，并选择一个已登记的视频成品。");
-        const target = state.targets.find((value) => value.app_id === app);
-        const local = state.visibility === "local" || state.visibility === "private" && (!douyin || !target);
-        if (publish && local) throw new Error("当前可见范围仅支持保存本机草稿。");
-        if (!target && !local) throw new Error("请先启用发布授权，或选择仅存本机。");
-        const options = local ? undefined : douyin ? { visibility: state.visibility } : {
-          category_id: Number(state.category), tags: state.tags.split(/[,，]/).map((value) => value.trim()).filter(Boolean),
-          copyright: Number(state.copyright), source: state.originalSource
-        };
-        if (!douyin && !local && (!Number.isSafeInteger(options.category_id) || options.category_id <= 0 || !options.tags.length || options.copyright === 2 && !options.source.trim())) {
-          throw new Error("请填写 B 站分区编号、标签，以及转载时的作品出处。");
-        }
         const draft = await sendJSON(publicationsURL + "/creator-draft", {
-          app_id: app, connection_id: local ? "" : target.connection_id, title: state.draftTitle.trim(), body: state.draftBody.trim(),
-          artifact_ids: [state.material], platform_options: options
+          app_id: app, title: state.draftTitle.trim(), body: state.draftBody.trim(), artifact_ids: [state.material]
         });
         state.draftJob = draft;
-        state.publications = [draft, ...state.publications.filter((item) => item.job_id !== draft.job_id)];
-        if (publish && draft.state === "draft") await updatePublication(draft, "submit");
-        else await loadPublications();
-        if (state.draftJob?.job_id === draft.job_id) state.draftJob = state.publications.find((item) => item.job_id === draft.job_id) || state.draftJob;
+        await loadPublications();
+        if (openReview) await reviewer.open(app, draft.job_id);
       });
     }
     async function updatePublication(job, action) {
@@ -669,40 +663,21 @@
         element("div", "", element("h4", "", "添加素材"), element("div", "cw-tools",
           element("label", "", "视频成品", materials), button("读取作品大全", "quiet", () => void queryMaterials())),
         preview, chosen ? element("small", "", chosen.path) : null));
-      const visibility = select(douyin
-        ? [state.targets.length ? ["private", "仅自己可见"] : ["private", "私密验收 · 仅存本机"], ["public", "公开"], ["friends", "好友可见"], ["local", "仅存本机"]]
-        : [["private", "仅存本机"], ["public", "公开投稿"]], state.visibility, (value) => {
-        state.visibility = value; state.draftJob = null; render();
-      });
-      form.append(element("label", "", "可见范围", visibility));
-      if (!douyin && state.visibility === "public") {
-        const [categoryField, category] = editableDraft("category", "发布分区编号");
-        category.type = "number"; category.min = "1";
-        const [tags] = editableDraft("tags", "标签（以逗号分隔）");
-        const copyright = select([["1", "原创"], ["2", "转载"]], state.copyright, (value) => {
-          state.copyright = value; state.draftJob = null; render();
-        });
-        form.append(categoryField, tags, element("label", "", "版权", copyright));
-        if (state.copyright === "2") form.append(editableDraft("originalSource", "转载出处")[0]);
-      }
       const save = button("保存草稿", "", null);
       save.type = "submit";
-      const publishLabel = { public: "公开投稿", private: "仅自己可见发布", friends: "好友可见发布" }[state.visibility];
-      const publish = button(publishLabel || "发布作品", "primary", () => {
+      const review = button("审核发布参数", "primary", () => {
         if (form.reportValidity()) void saveDraft(true);
       });
-      publish.disabled = !state.targets.length || state.visibility === "local" || (!douyin && state.visibility !== "public") ||
-        !state.material || state.busy.has("draft") || !!state.draftJob && state.draftJob.state !== "draft";
+      review.disabled = !state.material || state.busy.has("draft");
       save.disabled = state.busy.has("draft");
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveDraft(); });
       form.append(message("materials"), message("draft"),
-        state.targets.length ? null : button("管理发布授权", "quiet", openAccount),
-        !douyin && state.visibility === "private" ? element("small", "", "B 站开放平台视频投稿接口没有私密选项。") : null,
-        state.draftJob ? element("small", "", publicationLabel(state.draftJob)) : null,
-        element("div", "cw-tools cw-draft-actions", save, publish));
+        state.draftJob ? element("small", "", "草稿已保存") : null,
+        element("div", "cw-tools cw-draft-actions", save, review));
       return form;
     }
     function publicationLabel(job) {
+      if (job.available_actions?.includes("review")) return "待审核";
       return publicationStates[job.state] || job.diagnostic || job.state;
     }
     function queue() {
@@ -713,9 +688,12 @@
           element("time", "", prettyTime(job.updated_at)),
           job.remote_id ? element("small", "", "平台作品编号 " + job.remote_id) : null);
         const actions = element("div", "cw-tools");
-        const labels = { status: "查看状态", submit: "发布", resume: "继续发布", cancel: "取消" };
+        const labels = { status: "查看状态", review: "审核作品", resume: "继续发布", cancel: "取消" };
         for (const action of job.available_actions || []) {
-          if (labels[action]) actions.append(button(labels[action], action === "submit" ? "primary" : "quiet", () => void publicationAction(job, action)));
+          if (labels[action]) actions.append(button(labels[action], action === "review" ? "primary" : "quiet", () => {
+            if (action === "review") void reviewer.open(app, job.job_id);
+            else void publicationAction(job, action);
+          }));
         }
         row.append(actions); list.append(row);
       }
@@ -740,7 +718,6 @@
       search.addEventListener("input", () => { state.query = search.value; render(); });
       const newWork = button("新建作品", "primary", () => {
         state.draftTitle = state.draftBody = state.material = ""; state.draftJob = null;
-        state.visibility = douyin && !state.targets.length ? "local" : "private";
         state.workTab = "drafts";
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();

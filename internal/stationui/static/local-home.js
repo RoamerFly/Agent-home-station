@@ -6515,7 +6515,12 @@
     posting: ["投稿结果待核对", "平台尚未返回原投稿的稿件编号。"],
     part_pending: ["分片结果待核对", "有一个分片没有回执，后续上传已暂停。"],
   };
-  const publicationActions = { submit: "提交投稿", resume: "继续任务", status: "查询状态", cancel: "停止后续" };
+  const publicationActions = { review: "审核作品", resume: "继续任务", status: "查询状态", cancel: "停止后续" };
+  const publicationReview = window.createPublicationReview({ request, onChange: (updated) => {
+    const app = updated.target?.app_id;
+    if (app) return loadPublicationWork(apps, app, publicationWork(apps, app).cursors);
+  } });
+  $("#chat-publication-review").addEventListener("click", () => void publicationReview.list());
   function publicationStatus(task) {
     if (task.state === "failed" && task.progress?.stage === "rejected") return ["未提交成功", "本次发布已被拒绝。"];
     const normal = publicationStates[task.state] || publicationStates.awaiting_receipt;
@@ -7012,12 +7017,12 @@
       if (!available.includes(action)) continue;
       if (appID === "douyin" && douyinIsDetached(current) && action !== "cancel") continue;
       if (action === "resume" && task.progress?.stage === "part_pending") continue;
-      const button = appElement("button", label, `button compact ${action === "submit" ? "primary" : "quiet"}`);
+      const button = appElement("button", label, `button compact ${action === "review" ? "primary" : "quiet"}`);
       button.type = "button";
       button.dataset.action = action;
       // Cancellation remains possible while an upload request is running.
       button.disabled = Boolean(pending?.has(action) || (pending?.size && action !== "cancel"));
-      button.addEventListener("click", () => applyPublicationAction(current, task, action, appID));
+      button.addEventListener("click", () => action === "review" ? publicationReview.open(appID, task.job_id) : applyPublicationAction(current, task, action, appID));
       buttons.append(button);
     }
     if (appID === "bilibili" && available.includes("reconcile") && task.state === "awaiting_receipt" && task.progress?.stage === "posting" && !task.remote_id) {

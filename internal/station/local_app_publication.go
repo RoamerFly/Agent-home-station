@@ -18,8 +18,8 @@ import (
 const localPublicationToolName = "app_publish"
 
 func localPublicationTool() mcptools.Tool {
-	return mcptools.NewTool(localPublicationToolName, "管理创作草稿与应用发布。targets 列连接；draft 保存 artifact_ids，可选 project_artifact_id，不选应用则保存本机。B 站单视频发布填分区、标签及版权；抖音单 MP4/WebM 发布填 title、body 和 visibility。submit 提交原 job_id；status/resume/cancel/list 管理原任务。",
-		`{"type":"object","properties":{"action":{"type":"string","enum":["targets","draft","list","submit","resume","status","cancel"]},"app_id":{"type":"string"},"connection_id":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"project_artifact_id":{"type":"string"},"artifact_ids":{"type":"array","items":{"type":"string"}},"platform_options":{"oneOf":[{"type":"object","properties":{"category_id":{"type":"integer","minimum":1},"tags":{"type":"array","items":{"type":"string"}},"copyright":{"type":"integer","enum":[1,2],"description":"1 为原创，2 为转载"},"no_reprint":{"type":"boolean"},"source":{"type":"string","description":"转载出处"}},"required":["category_id","tags","copyright"],"additionalProperties":false},{"type":"object","properties":{"visibility":{"type":"string","enum":["public","private","friends"]}},"required":["visibility"],"additionalProperties":false}]},"job_id":{"type":"string"},"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["action"],"additionalProperties":false}`)
+	return mcptools.NewTool(localPublicationToolName, "制作后用 draft 送审已登记的 artifact_ids，填写 app_id、title、body 和发布参数。targets 查询投稿连接；未授权时省略 connection_id，草稿仍会出现在该工作台。抖音填写 visibility、可选简介话题；B 站填写分区、标签、版权和可选封面。把 job_id 告知主人，由主人在发布审核中确认投稿。status 查询原任务。",
+		`{"type":"object","properties":{"action":{"type":"string","enum":["targets","draft","list","submit","resume","status","cancel"]},"app_id":{"type":"string"},"connection_id":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"project_artifact_id":{"type":"string"},"artifact_ids":{"type":"array","items":{"type":"string"}},"platform_options":{"oneOf":[{"type":"object","properties":{"category_id":{"type":"integer","minimum":1},"tags":{"type":"array","items":{"type":"string"}},"copyright":{"type":"integer","enum":[1,2],"description":"1 为原创，2 为转载"},"no_reprint":{"type":"boolean"},"source":{"type":"string","description":"转载出处"},"cover_url":{"type":"string","description":"B站封面上传接口返回的地址"}},"required":["category_id","tags","copyright"],"additionalProperties":false},{"type":"object","properties":{"visibility":{"type":"string","enum":["public","private","friends"]},"tags":{"type":"array","items":{"type":"string"}}},"required":["visibility"],"additionalProperties":false}]},"job_id":{"type":"string"},"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["action"],"additionalProperties":false}`)
 }
 
 type localPublicationInput struct {
@@ -46,7 +46,7 @@ func (h *localChatService) publicationHost() (*apphost.Publisher, pluginhost.Inv
 	if err != nil {
 		return nil, actor, err
 	}
-	publisher := apphost.NewPublisher(h.applications, host.store, h.validatePublication, h.openPublicationArtifact)
+	publisher := apphost.NewPublisher(h.applications, host.store, h.validatePublication, h.openPublicationArtifact).RequireOwnerReview()
 	return publisher.WithRecoveryGuard(func(ctx context.Context, job pluginhost.Job, draft apphost.PublicationDraft) error {
 		return h.validatePublication(ctx, job, apphost.PublicationDraft{Origin: draft.Origin})
 	}), actor, nil
@@ -88,7 +88,8 @@ func (t *localToolSet) callPublication(ctx context.Context, raw json.RawMessage)
 		}
 		out, err = publisher.Action(ctx, actor, in.JobID, in.Action)
 	case "draft":
-		if in.JobID != "" || (in.AppID == "") != (in.ConnectionID == "") {
+		if in.JobID != "" || in.AppID == "" && in.ConnectionID != "" ||
+			in.ConnectionID == "" && in.AppID != "" && in.AppID != "douyin" && in.AppID != "bilibili" {
 			return "", errors.New("保存新草稿时，请同时提供应用和连接编号，或都留空保存到本机")
 		}
 		if t.inspectOnly {
@@ -105,11 +106,13 @@ func (t *localToolSet) callPublication(ctx context.Context, raw json.RawMessage)
 		origin := t.publicationOrigin(source)
 		encodedOrigin, _ := json.Marshal(origin)
 		draft := apphost.PublicationDraft{Title: in.Title, Body: in.Body, Options: in.Options, Origin: encodedOrigin}
-		if in.AppID != "" || in.ConnectionID != "" {
+		if in.ConnectionID != "" {
 			draft.Target, err = publisher.ResolveTarget(ctx, in.AppID, in.ConnectionID)
 			if err != nil {
 				return "", err
 			}
+		} else {
+			draft.CreatorApp = in.AppID
 		}
 		for _, id := range in.ArtifactIDs {
 			a, readErr := t.access.home.artifacts.read(id)
@@ -145,6 +148,8 @@ func (t *localToolSet) callPublication(ctx context.Context, raw json.RawMessage)
 
 func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.ServeMux) {
 	h.douyinPublicationReviewRoutes(s, mux)
+	mux.HandleFunc("GET /api/local/publications/review", s.Protect(h.creatorPublicationReview))
+	mux.HandleFunc("POST /api/local/publications/review", s.Protect(h.creatorPublicationReview))
 	handler := s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		publisher, actor, err := h.publicationHost()
@@ -249,6 +254,8 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 
 func localPublicationFailure(err error) (int, string) {
 	switch {
+	case errors.Is(err, apphost.ErrPublicationReviewRequired):
+		return http.StatusForbidden, "请在工作台打开发布审核，由主人确认后投稿"
 	case errors.Is(err, apphost.ErrPublicationReconciliationInput):
 		return http.StatusBadRequest, "请检查稿件编号、页码或页大小"
 	case errors.Is(err, apphost.ErrPublicationReconciliationRead):
