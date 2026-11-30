@@ -59,6 +59,8 @@ type localDouyinAutoCommentLikeInput struct {
 	WorkID        string `json:"work_id"`
 	Cursor        string `json:"cursor,omitempty"`
 	RootCommentID string `json:"root_comment_id,omitempty"`
+	targetComment string
+	beforeWrite   func() error
 }
 
 type localDouyinAutoCommentLikeCounts struct {
@@ -188,7 +190,7 @@ func (m *localDouyinWebLogin) commentLikeCatalog(ctx context.Context, fish, owne
 func (m *localDouyinWebLogin) autoCommentLikeStatus(ctx context.Context, fish, owner string) (localDouyinAutoCommentLikeStatus, error) {
 	status := localDouyinAutoCommentLikeStatus{CatalogState: "unknown", CoverageState: "unsupported", Works: map[string]localDouyinAutoCommentLikeCounts{},
 		Uncovered: []localDouyinAutoCommentLikeUncovered{},
-		Auto: localDouyinLikeAutoStatus{State: "off"}, Batch: localDouyinLikeBatchStatus{State: "idle", DelayMinMS: 1800, DelayMaxMS: 4200}}
+		Auto:      localDouyinLikeAutoStatus{State: "off"}, Batch: localDouyinLikeBatchStatus{State: "idle", DelayMinMS: 1800, DelayMaxMS: 4200}}
 	catalog, record, reason, err := m.commentLikeCatalog(ctx, fish, owner, false)
 	status.Revision, status.CatalogState = record.Revision, catalog.Coverage.State
 	status.Enabled = record.AutoCommentLikesEnabled
@@ -261,7 +263,7 @@ WHERE owner=? AND profile=? AND grant=? AND account=? GROUP BY work_id,state`, o
 }
 
 func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owner string, input localDouyinAutoCommentLikeInput) (localDouyinAutoCommentLikeStatus, int, error) {
-	requireAuto := input.Action == "auto" || input.Action == "baseline"
+	requireAuto := input.Action == "auto" || input.Action == "baseline" || input.Action == "creator_auto"
 	status, err := m.autoCommentLikeStatus(ctx, fish, owner)
 	if err != nil {
 		return status, http.StatusServiceUnavailable, err
@@ -294,6 +296,11 @@ func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owne
 	a := (&localDouyinWebObservation{home: m.home}).access(fish, owner, record, localDouyinWebView{})
 	var db *sql.DB
 	authorize := func() error {
+		if input.beforeWrite != nil {
+			if err := input.beforeWrite(); err != nil {
+				return err
+			}
+		}
 		current, saved, _, err := m.commentLikeCatalog(ctx, fish, owner, requireAuto)
 		if err != nil || saved != record || current.AccountID != catalog.AccountID ||
 			!m.worksCatalogStillAuthorized(fish, owner, record, catalog.AccountID) {
@@ -365,6 +372,9 @@ func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owne
 		if err := authorize(); err != nil {
 			return status, http.StatusConflict, err
 		}
+		if input.targetComment != "" && comment.ID != input.targetComment {
+			continue
+		}
 		status.Seen++
 		if input.Action == "baseline" {
 			if err := insertDouyinAutoSeen(ctx, db, owner, a.connection.AccountID, douyinWorksCatalogGrant(record), catalog.AccountID, record.Revision, input.WorkID, comment.ID); err != nil {
@@ -427,7 +437,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, owner, a.connection.AccountID, douyinWorksCata
 			intentInserted = true
 			return nil
 		}
-		if input.Action == "batch" || input.Action == "auto" {
+		if input.Action == "batch" || input.Action == "auto" || input.Action == "creator_auto" {
 			m.mu.Lock()
 			pause := m.commentLikePause
 			m.mu.Unlock()

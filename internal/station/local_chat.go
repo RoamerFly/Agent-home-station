@@ -22,6 +22,7 @@ import (
 )
 
 type localChatService struct {
+	creator      *creatorAutomation
 	home         *localHomeService
 	models       *localModelStore
 	mu           sync.Mutex

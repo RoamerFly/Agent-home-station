@@ -57,6 +57,7 @@ type localHomeService struct {
 	projectTools  *localProjectTools
 	windows       *agenthost.WindowsConfig
 	douyinWeb     *localDouyinWebLogin
+	biliWorkbench *biliWorkbench
 }
 
 // NewLocalHomeHandler provides the first application-independent station

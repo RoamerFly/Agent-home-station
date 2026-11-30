@@ -1,0 +1,182 @@
+package station
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+func biliCommentID(row map[string]any, field string) string {
+	if value := biliString(row[field+"_str"]); value != "" {
+		return value
+	}
+	return biliString(row[field])
+}
+
+func biliCommentAuthor(row map[string]any) string {
+	if value := biliString(row["mid"]); value != "" {
+		return value
+	}
+	return biliString(biliMap(row["member"])["mid"])
+}
+
+func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work biliOwnContent, rootID string) (map[string]any, []map[string]any, error) {
+	var root map[string]any
+	rows := []map[string]any{}
+	seen := map[string]bool{}
+	for page := 1; ; page++ {
+		q := url.Values{"oid": {work.OID}, "type": {work.Type}, "root": {rootID}, "pn": {strconv.Itoa(page)}, "ps": {"20"}}
+		data, err := b.api(ctx, "/x/v2/reply/reply", q, cookie, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		root = biliMap(data["root"])
+		if biliCommentID(root, "rpid") != rootID || biliString(root["oid"]) != work.OID ||
+			biliString(root["type"]) != work.Type || biliString(root["root"]) != "0" {
+			return nil, nil, errors.New("主评论与该视频不匹配")
+		}
+		pageRows, _ := data["replies"].([]any)
+		before := len(rows)
+		for _, value := range pageRows {
+			item := biliMap(value)
+			id := biliCommentID(item, "rpid")
+			if !biliInteger.MatchString(id) || seen[id] || biliCommentID(item, "root") != rootID ||
+				biliString(item["oid"]) != work.OID || biliString(item["type"]) != work.Type {
+				continue
+			}
+			seen[id] = true
+			rows = append(rows, item)
+		}
+		count, _ := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
+		if len(pageRows) < 20 || count > 0 && page*20 >= count {
+			return root, rows, nil
+		}
+		if before == len(rows) {
+			return nil, nil, errors.New("B 站评论楼层分页未前进")
+		}
+	}
+}
+
+func biliEvent(work, id, root string, row map[string]any) creatorComment {
+	when, _ := strconv.ParseInt(biliString(row["ctime"]), 10, 64)
+	value := creatorComment{
+		Work: work, ID: id, Root: root, Text: strings.TrimSpace(biliString(biliMap(row["content"])["message"])),
+		Author: biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true, CanReply: true,
+	}
+	if biliString(row["action"]) == "1" {
+		value.Like = "accepted"
+	}
+	return value
+}
+
+func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid string, item biliWorkItem) ([]creatorComment, error) {
+	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: item.BVID}, cookie, mid)
+	if err != nil {
+		return nil, err
+	}
+	if !biliInteger.MatchString(work.OID) {
+		return nil, errors.New("B 站视频评论编号不可用")
+	}
+	events := []creatorComment{}
+	seen := map[string]bool{}
+	for page := 1; ; page++ {
+		query := url.Values{"oid": {work.OID}, "type": {work.Type}, "pn": {strconv.Itoa(page)}, "ps": {"30"}, "sort": {"2"}}
+		data, err := b.api(ctx, "/x/v2/reply", query, cookie, false)
+		if err != nil {
+			return events, err
+		}
+		rows, _ := data["replies"].([]any)
+		known := len(seen)
+		for _, value := range rows {
+			row := biliMap(value)
+			root := biliCommentID(row, "rpid")
+			if !biliInteger.MatchString(root) || seen[root] || biliString(row["oid"]) != work.OID ||
+				biliString(row["type"]) != work.Type || biliCommentID(row, "root") != "0" {
+				continue
+			}
+			seen[root] = true
+			childCount, _ := strconv.Atoi(biliString(row["rcount"]))
+			var children []map[string]any
+			if childCount > 0 {
+				_, children, err = b.creatorThread(ctx, cookie, work, root)
+				if err != nil {
+					return events, err
+				}
+			}
+			mine := map[string]bool{}
+			replied := map[string]bool{}
+			for _, child := range children {
+				if biliCommentAuthor(child) == mid {
+					mine[biliCommentID(child, "rpid")] = true
+					replied[biliCommentID(child, "parent")] = true
+				}
+			}
+			if author := biliCommentAuthor(row); biliInteger.MatchString(author) && author != mid {
+				event := biliEvent(item.BVID, root, root, row)
+				if replied[root] || replied["0"] {
+					event.Reply = "accepted"
+				}
+				if event.Text != "" {
+					events = append(events, event)
+				}
+			}
+			for _, child := range children {
+				id, parent, author := biliCommentID(child, "rpid"), biliCommentID(child, "parent"), biliCommentAuthor(child)
+				if !mine[parent] || !biliInteger.MatchString(author) || author == mid || id == parent {
+					continue
+				}
+				event := biliEvent(item.BVID, id, root, child)
+				if replied[id] {
+					event.Reply = "accepted"
+				}
+				if event.Text != "" {
+					events = append(events, event)
+				}
+			}
+		}
+		count, _ := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
+		if len(rows) < 30 || count > 0 && page*30 >= count {
+			return events, nil
+		}
+		if len(seen) == known {
+			return events, fmt.Errorf("B 站作品 %s 评论分页未前进", item.BVID)
+		}
+	}
+}
+
+func (b *biliWorkbench) verifyCreatorComment(ctx context.Context, cookie, mid string, work biliOwnContent, in biliWorkbenchInput) (bool, error) {
+	root, children, err := b.creatorThread(ctx, cookie, work, in.Root)
+	if err != nil {
+		return false, err
+	}
+	target := in.Target
+	if target == "" {
+		target = in.Root
+	}
+	author := biliCommentAuthor(root)
+	if target != in.Root {
+		byID := make(map[string]map[string]any, len(children))
+		for _, child := range children {
+			byID[biliCommentID(child, "rpid")] = child
+		}
+		row := byID[target]
+		parent := biliCommentID(row, "parent")
+		if parent == target || row == nil || biliCommentAuthor(byID[parent]) != mid {
+			return false, errors.New("该回复没有指向本账号的直接子评论")
+		}
+		author = biliCommentAuthor(row)
+	}
+	if !biliInteger.MatchString(author) || author == mid {
+		return false, errors.New("目标评论作者不可核对或为本账号")
+	}
+	for _, child := range children {
+		parent := biliCommentID(child, "parent")
+		if biliCommentAuthor(child) == mid && (parent == target || parent == "0" && target == in.Root) {
+			return in.Action == "reply", nil
+		}
+	}
+	return false, nil
+}

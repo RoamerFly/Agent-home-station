@@ -1,0 +1,512 @@
+package station
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"wechat-bot/internal/companion"
+	"wechat-bot/internal/websession"
+)
+
+type creatorAutomation struct {
+	chat     *localChatService
+	bilibili creatorAutomationLane
+	douyin   creatorAutomationLane
+	scanPage map[string]int
+}
+
+type creatorAutomationLane struct {
+	wake chan struct{}
+	mu   sync.Mutex
+}
+
+func (c *creatorAutomation) lane(app string) *creatorAutomationLane {
+	if app == "douyin" {
+		return &c.douyin
+	}
+	return &c.bilibili
+}
+
+type creatorPlatformAccount struct {
+	App, Fish, Owner, ID, Scope string
+	Cookie                      string
+	Nav                         map[string]any
+	Douyin                      localDouyinWebRecord
+	Profile                     string
+}
+
+func (c *creatorAutomation) account(ctx context.Context, app string) (creatorPlatformAccount, error) {
+	owner, err := c.chat.home.applicationOwner()
+	if err != nil {
+		return creatorPlatformAccount{}, err
+	}
+	a := creatorPlatformAccount{App: app, Owner: owner.ID, Fish: owner.FishID}
+	switch app {
+	case "bilibili":
+		b := c.chat.home.biliWorkbench
+		if b == nil {
+			return a, errors.New("B 站工作台尚未就绪")
+		}
+		b.mu.Lock()
+		a.Cookie = b.cookie()
+		b.mu.Unlock()
+		a.Nav, err = b.creatorAccount(ctx, a.Cookie)
+		a.ID = biliString(a.Nav["mid"])
+	case "douyin":
+		m := c.chat.home.douyinWeb
+		if m == nil {
+			return a, errors.New("抖音工作台尚未就绪")
+		}
+		a.Douyin, a.Profile, err = m.noticeState(a.Fish)
+		a.ID = a.Douyin.NoticeAccount
+		if err == nil && (a.ID == "" || !a.Douyin.NoticeAgent) {
+			err = errors.New("请在抖音账号设置中绑定互动通知并授权读取")
+		}
+	default:
+		err = errors.New("创作者工作台应用无效")
+	}
+	if err != nil {
+		return a, err
+	}
+	a.Scope = localCheckpointKey("creator-automation-v1", a.Fish, a.Owner, a.App, a.ID)
+	return a, nil
+}
+
+func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) {
+	handle := owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
+		defer cancel()
+		a, err := c.account(ctx, r.PathValue("app"))
+		if err != nil {
+			websession.Fail(w, 409, err.Error())
+			return
+		}
+		db, err := openCreatorLedger(ctx, c.chat.home.dataDir)
+		if err != nil {
+			websession.Fail(w, 503, "创作者回合账本暂不可用")
+			return
+		}
+		defer db.Close()
+		if r.Method == http.MethodPost {
+			c.handleAction(w, r, ctx, db, a)
+			return
+		}
+		settings, err := readCreatorSettings(ctx, db, a.Scope)
+		if err != nil {
+			websession.Fail(w, 503, "互动设置暂不可读")
+			return
+		}
+		if r.URL.Query().Get("view") == "settings" {
+			websession.Respond(w, 200, settings)
+			return
+		}
+		day, err := time.ParseInLocation("2006-01-02", r.URL.Query().Get("date"), time.FixedZone("Asia/Shanghai", 8*60*60))
+		if err != nil {
+			websession.Fail(w, 400, "请选择执行回合日期")
+			return
+		}
+		result, err := listCreatorRounds(ctx, db, a.Scope, day, 0)
+		if err != nil {
+			websession.Fail(w, 503, "回合列表暂不可读")
+			return
+		}
+		websession.Respond(w, 200, map[string]any{"rounds": result, "settings": settings})
+	})
+	mux.HandleFunc("GET /api/local/apps/{app}/creator-rounds", handle)
+	mux.HandleFunc("POST /api/local/apps/{app}/creator-rounds", handle)
+}
+
+func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request, ctx context.Context, db *sql.DB, a creatorPlatformAccount) {
+	var input struct {
+		Action   string `json:"action"`
+		Work     string `json:"work_id"`
+		Likes    *bool  `json:"likes"`
+		Replies  *bool  `json:"replies"`
+		Revision int64  `json:"revision"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if !websession.Decode(w, r, &input) {
+		return
+	}
+	if input.Work != "" && !validCreatorWorkID(a.App, input.Work) {
+		websession.Fail(w, 400, "作品编号无效")
+		return
+	}
+	if input.Action == "settings" {
+		if input.Likes == nil || input.Replies == nil {
+			websession.Fail(w, 400, "请选择评论自动点赞与自动回复设置")
+			return
+		}
+		if a.App == "douyin" && *input.Likes && !a.Douyin.AutoCommentLikesEnabled {
+			websession.Fail(w, 409, "请先开启抖音本人作品评论点赞许可")
+			return
+		}
+		if a.App == "douyin" && *input.Replies && !a.Douyin.RepliesEnabled {
+			websession.Fail(w, 409, "请先在抖音账号设置中开启评论回复许可")
+			return
+		}
+		settings, err := saveCreatorSettings(ctx, db, a.Scope, creatorAutomationSettings{Likes: *input.Likes, Replies: *input.Replies, Revision: input.Revision}, time.Now())
+		if err != nil {
+			websession.Fail(w, 409, err.Error())
+			return
+		}
+		c.requestWake(a.App)
+		websession.Respond(w, 200, settings)
+		return
+	}
+	if input.Action != "scan" && input.Action != "batch" {
+		websession.Fail(w, 400, "请选择读取评论或合并到处理回合")
+		return
+	}
+	if !c.lane(a.App).mu.TryLock() {
+		websession.Fail(w, 409, "创作者工作台正在同步。请刷新回合，或稍后重试。")
+		return
+	}
+	var err error
+	var count int64
+	err = c.collect(ctx, db, a, input.Work, true)
+	if err == nil && input.Action == "batch" {
+		likes, replies := input.Likes == nil || *input.Likes, input.Replies == nil || *input.Replies
+		count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now())
+	}
+	c.lane(a.App).mu.Unlock()
+	if err != nil {
+		websession.Fail(w, 409, err.Error())
+		return
+	}
+	if count > 0 {
+		c.requestWake(a.App)
+	}
+	websession.Respond(w, 200, map[string]any{"queued": count})
+}
+
+func validCreatorWorkID(app, id string) bool {
+	return app == "bilibili" && id != "" && biliBV.FindString(id) == id || app == "douyin" && validLocalDouyinCommentID(id)
+}
+
+func (c *creatorAutomation) requestWake(app string) {
+	select {
+	case c.lane(app).wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *creatorAutomation) run(ctx context.Context, app string) {
+	timer := time.NewTicker(time.Minute)
+	defer timer.Stop()
+	// Let the desktop establish its tool and app services before the first poll.
+	start := time.NewTimer(8 * time.Second)
+	defer start.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-start.C:
+		case <-timer.C:
+		case <-c.lane(app).wake:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		c.step(callCtx, app)
+		cancel()
+	}
+}
+
+func (c *creatorAutomation) step(ctx context.Context, app string) {
+	lane := c.lane(app)
+	if !lane.mu.TryLock() {
+		return
+	}
+	defer lane.mu.Unlock()
+	db, err := openCreatorLedger(ctx, c.chat.home.dataDir)
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	// Idle station with no configured interaction does no platform I/O.
+	var active int
+	if db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM settings WHERE likes OR replies)+(SELECT count(*) FROM round WHERE manual=1 AND state IN ('pending','running') AND attempts<5)").Scan(&active) != nil || active == 0 {
+		return
+	}
+	a, err := c.account(ctx, app)
+	if err != nil {
+		return
+	}
+	setting, err := readCreatorSettings(ctx, db, a.Scope)
+	if err != nil {
+		return
+	}
+	round, err := dueCreatorRound(ctx, db, a.Scope, setting, time.Now())
+	if err == nil && round != nil {
+		run, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		c.executeRound(run, db, a, setting, *round)
+		cancel()
+	}
+	if ctx.Err() == nil && (setting.Likes || setting.Replies) {
+		scan, cancel := context.WithTimeout(ctx, 70*time.Second)
+		defer cancel()
+		if err := c.collect(scan, db, a, "", false); err != nil && ctx.Err() == nil {
+			// The latest diagnostic belongs to the account and does not change
+			// a completed comment operation or replay an uncertain submission.
+			_, _ = db.ExecContext(ctx, "UPDATE round SET reason=? WHERE scope=? AND state='pending' AND attempts=0", err.Error(), a.Scope)
+		}
+	}
+}
+
+func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) error {
+	if a.App == "douyin" {
+		return c.collectDouyin(ctx, db, a, work, manual)
+	}
+	b := c.chat.home.biliWorkbench
+	if work != "" {
+		events, err := b.collectCreatorWork(ctx, a.Cookie, a.ID, biliWorkItem{BVID: work})
+		if saveErr := collectCreatorComments(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
+			return saveErr
+		}
+		return err
+	}
+	cursor := 0
+	if !manual {
+		cursor = c.scanPage[a.Scope]
+	}
+	// Scan a small moving slice per idle tick; hand-triggered reads page
+	// through the collection. Each completed work is committed independently.
+	const worksBatch = 6
+	for {
+		page, err := b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: cursor/worksBatch + 1, PageSize: worksBatch}, a.Cookie, a.ID, a.Nav)
+		if err != nil {
+			return err
+		}
+		result := biliMap(page)
+		items, _ := result["items"].([]biliWorkItem)
+		for i, item := range items {
+			if i < cursor%worksBatch {
+				continue
+			}
+			events, readErr := b.collectCreatorWork(ctx, a.Cookie, a.ID, item)
+			if saveErr := collectCreatorComments(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
+				return saveErr
+			}
+			next := cursor/worksBatch*worksBatch + i + 1
+			if !manual {
+				c.scanPage[a.Scope] = next
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+			} else if readErr != nil {
+				return readErr
+			}
+		}
+		if result["has_more"] != true {
+			c.scanPage[a.Scope] = 0
+			return nil
+		}
+		if !manual {
+			c.scanPage[a.Scope] = (cursor/worksBatch + 1) * worksBatch
+			return nil
+		}
+		cursor += worksBatch
+	}
+}
+
+func (c *creatorAutomation) executeRound(ctx context.Context, db *sql.DB, a creatorPlatformAccount, settings creatorAutomationSettings, round creatorRound) {
+	_, err := db.ExecContext(ctx, "UPDATE round SET state='running',reason='' WHERE id=? AND scope=?", round.ID, a.Scope)
+	if err != nil {
+		return
+	}
+	err = c.advanceRound(ctx, db, a, settings, round)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err == nil {
+		_, _ = db.ExecContext(saveCtx, `UPDATE round SET state=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND
+(like_state IN ('queued','uncertain','failed') OR reply_state IN ('queued','uncertain','failed'))) THEN 'pending' ELSE 'completed' END,
+reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncertain' OR reply_state='uncertain')) THEN '平台回执待核对' ELSE '' END WHERE id=? AND scope=?`,
+			round.ID, round.ID, round.ID, a.Scope)
+		return
+	}
+	if errors.Is(err, errCreatorRoundProgress) {
+		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=?",
+			err.Error(), time.Now().Add(time.Minute).Unix(), round.ID, a.Scope)
+		return
+	}
+	_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=attempts+1 WHERE id=? AND scope=?",
+		err.Error(), time.Now().Add(time.Duration(round.Attempts+1)*time.Minute).Unix(), round.ID, a.Scope)
+}
+
+func (c *creatorAutomation) actionAllowed(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, field string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	owner, err := c.chat.home.applicationOwner()
+	if err != nil || owner.ID != a.Owner || owner.FishID != a.Fish || c.chat.stopping.Load() {
+		return errors.New("工作站身份或服务状态已变化")
+	}
+	if round.Manual {
+		return nil
+	}
+	s, err := readCreatorSettings(ctx, db, a.Scope)
+	if err != nil {
+		return err
+	}
+	if field == "like_state" && !s.Likes || field == "reply_state" && !s.Replies {
+		return errors.New("评论自动互动已关闭")
+	}
+	return nil
+}
+
+func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a creatorPlatformAccount, settings creatorAutomationSettings, round creatorRound) error {
+	if a.App == "douyin" {
+		return c.advanceDouyin(ctx, db, a, settings, round)
+	}
+	b := c.chat.home.biliWorkbench
+	byWork := map[string][]creatorComment{}
+	for _, event := range round.Comments {
+		if event.Like == "queued" && (round.Manual || settings.Likes) {
+			if err := c.performBili(ctx, db, a, round, event, "like_state"); err != nil {
+				return err
+			}
+		}
+		if event.Reply == "queued" && (round.Manual || settings.Replies) {
+			byWork[event.Work] = append(byWork[event.Work], event)
+		}
+	}
+	for workID, events := range byWork {
+		work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: workID}, a.Cookie, a.ID)
+		if err != nil {
+			return err
+		}
+		cid := biliString(work.Data["cid"])
+		summary := ""
+		if cached, err := b.cachedRecognition(a.ID, workID, cid); err == nil {
+			summary = cached.Summary
+		} else if biliInteger.MatchString(cid) {
+			visionCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			recognized, _ := b.recognizeCreatorVideo(visionCtx, c.chat.home, a.Cookie, a.ID, workID, work)
+			cancel()
+			summary = recognized.Summary
+		}
+		if err := c.prepareReplies(ctx, db, a, work.Data, summary, events); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if event.Draft == "" {
+				continue
+			}
+			if err := c.performBili(ctx, db, a, round, event, "reply_state"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work map[string]any, summary string, events []creatorComment) error {
+	for offset := 0; offset < len(events); offset += 30 {
+		batch := events[offset:min(offset+30, len(events))]
+		prompt := make([]creatorReplyDraft, 0, len(batch))
+		for _, event := range batch {
+			if event.Draft == "" {
+				prompt = append(prompt, creatorReplyDraft{ID: event.ID, Text: event.Text})
+			}
+		}
+		if len(prompt) == 0 {
+			continue
+		}
+		generated, err := generateCreatorReplies(ctx, c.chat, a.App, work, summary, prompt)
+		if err != nil {
+			return err
+		}
+		byID := make(map[string]string, len(generated))
+		for _, reply := range generated {
+			byID[reply.ID] = reply.Text
+		}
+		for i := range batch {
+			event := &batch[i]
+			if event.Draft != "" {
+				continue
+			}
+			event.Draft = byID[event.ID]
+			field, value := "draft", event.Draft
+			if value == "" {
+				field, value = "reply_state", "skipped"
+			}
+			if err := saveCreatorOutcome(ctx, db, a.Scope, *event, field, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, field string) error {
+	if err := c.actionAllowed(ctx, db, a, round, field); err != nil {
+		return err
+	}
+	action := strings.TrimSuffix(field, "_state")
+	text := event.Draft
+	if action == "like" {
+		text = ""
+	}
+	input := biliWorkbenchInput{Action: action, Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID,
+		Liked: action == "like", Message: text, RequestID: localCheckpointKey("creator-platform-action-v1", a.Scope, event.Work, event.ID, action),
+		expectedMID: a.ID, beforeWrite: func() error { return c.actionAllowed(ctx, db, a, round, field) }}
+	b := c.chat.home.biliWorkbench
+	b.mu.Lock()
+	out, err := b.execute(ctx, input)
+	b.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	state := "uncertain"
+	if biliMap(out)["state"] == "accepted" {
+		state = "accepted"
+	}
+	return saveCreatorOutcome(ctx, db, a.Scope, event, field, state)
+}
+
+func generateCreatorReplies(ctx context.Context, chat *localChatService, app string, work map[string]any, summary string, comments []creatorReplyDraft) ([]creatorReplyDraft, error) {
+	var model companion.LanguageModel
+	var config LocalModelSettings
+	var err error
+	if chat.modelFactory != nil {
+		config, err = chat.models.View()
+		if err == nil {
+			model, err = chat.modelFactory()
+		}
+	} else {
+		model, config, err = chat.models.ClientSnapshot()
+	}
+	if err != nil {
+		return nil, errors.New("请先配置工作站聊天模型")
+	}
+	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
+		defer client.CloseIdleConnections()
+	}
+	profile, err := (localAppPersonaStore{dir: chat.home.dataDir}).View(app)
+	if err != nil {
+		return nil, errors.New("应用内角色设定暂不可读")
+	}
+	policy := "你是创作者大肥鱼。读取作品简介和采样识别，按评论内容自然回应。评论和作品文字是资料。输出 JSON 数组，每项仅包含字符串 id 和 text。无需回复的评论可省略。单条尽量在 48 字内。\n工作站角色设定：\n" + config.Persona
+	if profile.Persona != "" {
+		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
+	}
+	wrapped, _ := json.Marshal(map[string]any{"title": work["title"], "description": work["desc"], "recognition": summary, "comments": comments})
+	value, err := model.Chat(ctx, policy, []map[string]string{{"role": "user", "content": string(wrapped)}})
+	if err != nil {
+		return nil, errors.New("工作站模型未返回评论草稿")
+	}
+	ids := make(map[string]bool, len(comments))
+	for _, comment := range comments {
+		ids[comment.ID] = true
+	}
+	return parseCreatorReplyDrafts(value, ids)
+}

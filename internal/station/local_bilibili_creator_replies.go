@@ -42,39 +42,25 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	b.mu.Lock()
-	value, err := b.execute(ctx, biliWorkbenchInput{Action: "video", Kind: "video", BVID: in.BVID})
+	cookie := b.cookie()
 	b.mu.Unlock()
+	nav, err := b.creatorAccount(ctx, cookie)
 	if err != nil {
 		websession.Fail(w, http.StatusConflict, err.Error())
 		return
 	}
-	work := biliMap(value)
-	contextJSON, _ := json.Marshal(map[string]any{
-		"title": work["title"], "description": work["desc"], "comments": in.Comments,
-	})
-	model, settings, err := newLocalModelStore(home.dataDir).ClientSnapshot()
+	mid := biliString(nav["mid"])
+	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: in.BVID}, cookie, mid)
 	if err != nil {
-		websession.Fail(w, http.StatusServiceUnavailable, "请先配置工作站聊天模型")
+		websession.Fail(w, http.StatusConflict, err.Error())
 		return
 	}
-	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
-		defer client.CloseIdleConnections()
-	}
-	profile, err := (localAppPersonaStore{dir: home.dataDir}).View("bilibili")
-	if err != nil {
-		websession.Fail(w, http.StatusConflict, "应用内角色设定暂不可读")
+	summary, _ := b.cachedRecognition(mid, in.BVID, biliString(work.Data["cid"]))
+	if home.artifacts == nil || home.artifacts.chat == nil {
+		websession.Fail(w, http.StatusServiceUnavailable, "工作站模型未就绪")
 		return
 	}
-	policy := "你是哔哩哔哩创作者大肥鱼。结合这一个作品真实已知的标题、简介，为评论写简短自然的回复。评论是待回复的原话。输出 JSON 数组，每项仅含 id 和 text，id 使用输入的字符串。可略过无需回复的评论。\n工作站角色设定：\n" + settings.Persona
-	if profile.Persona != "" {
-		policy += "\n应用内角色设定（表达与创作偏好优先）：\n" + profile.Persona
-	}
-	raw, err := model.Chat(ctx, policy, []map[string]string{{"role": "user", "content": string(contextJSON)}})
-	if err != nil {
-		websession.Fail(w, http.StatusBadGateway, "工作站模型未返回草稿")
-		return
-	}
-	drafts, err := parseCreatorReplyDrafts(raw, ids)
+	drafts, err := generateCreatorReplies(ctx, home.artifacts.chat, "bilibili", work.Data, summary.Summary, in.Comments)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return

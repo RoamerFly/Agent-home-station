@@ -16,6 +16,18 @@ func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*
 	b.mu.Lock()
 	cookie := b.cookie()
 	b.mu.Unlock()
+	nav, err := b.creatorAccount(ctx, cookie)
+	if err != nil {
+		return nil, err
+	}
+	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, cookie, biliString(nav["mid"]))
+	if err != nil {
+		return nil, err
+	}
+	return b.verifiedMediaURL(ctx, id, kind, cookie, work)
+}
+
+func (b *biliWorkbench) creatorAccount(ctx context.Context, cookie string) (map[string]any, error) {
 	if cookie == "" {
 		return nil, errors.New("请先连接 B 站账号")
 	}
@@ -23,10 +35,10 @@ func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*
 	if err != nil || nav["isLogin"] != true || !biliInteger.MatchString(biliString(nav["mid"])) {
 		return nil, errors.New("B 站登录已失效")
 	}
-	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, cookie, biliString(nav["mid"]))
-	if err != nil {
-		return nil, err
-	}
+	return nav, nil
+}
+
+func (b *biliWorkbench) verifiedMediaURL(ctx context.Context, id, kind, cookie string, work biliOwnContent) (*url.URL, error) {
 	raw := biliString(work.Data["pic"])
 	domain := ".hdslb.com"
 	if kind == "video" {

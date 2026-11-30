@@ -2433,7 +2433,7 @@
             replies.disabled = busy || (!replies.checked && (!available || !douyinWebCommentsEnabled(value)));
             replies.setAttribute("aria-label", "保留回复评论许可，当前暂停发送");
             replies.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_interactions", { allowReplies: replies.checked }); });
-            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "保留回复许可（当前暂停发送）"));
+            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "允许按作品与评论关系提交回复"));
             interactionActions.append(repliesLabel);
             if ((!section || section === "browse") && value.visual_ready !== true) detail.append(appElement("p", "画面分析需先启用媒体理解工具。", "publication-authorization-note"));
           }

@@ -1,0 +1,323 @@
+package station
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"wechat-bot/internal/workspacefs"
+)
+
+const creatorRoundWindow = 30 * time.Minute
+
+type creatorAutomationSettings struct {
+	Likes      bool  `json:"likes"`
+	Replies    bool  `json:"replies"`
+	Revision   int64 `json:"revision"`
+	LikeSince  int64 `json:"-"`
+	ReplySince int64 `json:"-"`
+}
+
+type creatorComment struct {
+	Work      string `json:"work_id"`
+	ID        string `json:"id"`
+	Root      string `json:"root,omitempty"`
+	Text      string `json:"text"`
+	Author    string `json:"author"`
+	Time      int64  `json:"time"`
+	Seen      int64  `json:"seen"`
+	Like      string `json:"like"`
+	Reply     string `json:"reply"`
+	Draft     string `json:"draft,omitempty"`
+	Operation string `json:"-"`
+	CanLike   bool   `json:"-"`
+	CanReply  bool   `json:"-"`
+}
+
+type creatorRound struct {
+	ID       string           `json:"id"`
+	Work     string           `json:"work_id"`
+	Start    int64            `json:"start"`
+	Due      int64            `json:"due"`
+	Manual   bool             `json:"manual"`
+	State    string           `json:"state"`
+	Reason   string           `json:"reason,omitempty"`
+	Attempts int              `json:"-"`
+	Comments []creatorComment `json:"comments"`
+}
+
+const creatorLedgerSchema = `
+CREATE TABLE IF NOT EXISTS settings(
+ scope TEXT PRIMARY KEY, likes BOOLEAN NOT NULL, replies BOOLEAN NOT NULL, revision INTEGER NOT NULL, like_since INTEGER NOT NULL, reply_since INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS round(
+ id TEXT PRIMARY KEY, scope TEXT NOT NULL, work TEXT NOT NULL, start INTEGER NOT NULL, due INTEGER NOT NULL,
+ manual BOOLEAN NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', next INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS creator_round_work ON round(scope,work,start);
+CREATE INDEX IF NOT EXISTS creator_round_due ON round(scope,state,due,next);
+CREATE TABLE IF NOT EXISTS event(
+ scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, root TEXT NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL,
+ time INTEGER NOT NULL, seen INTEGER NOT NULL, round TEXT NOT NULL, like_state TEXT NOT NULL, reply_state TEXT NOT NULL,
+ draft TEXT NOT NULL DEFAULT '', operation TEXT NOT NULL DEFAULT '', can_like BOOLEAN NOT NULL, can_reply BOOLEAN NOT NULL,
+ PRIMARY KEY(scope,work,id)
+);
+CREATE INDEX IF NOT EXISTS creator_event_round ON event(round,seen,id);
+CREATE TABLE IF NOT EXISTS work_stage(
+ round TEXT NOT NULL, work TEXT NOT NULL, day TEXT NOT NULL, content TEXT NOT NULL, updated INTEGER NOT NULL,
+ PRIMARY KEY(round,work,day)
+);
+`
+
+func openCreatorLedger(ctx context.Context, dataDir string) (*sql.DB, error) {
+	dir := filepath.Join(stationApplicationsDir(dataDir), "creator-workbench")
+	root, err := workspacefs.EnsurePath(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	const name = "rounds.sqlite"
+	info, err := root.Lstat(name)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if info != nil && !info.Mode().IsRegular() {
+		return nil, errors.New("创作者回合账本文件类型无效")
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, name))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;"+creatorLedgerSchema); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+type creatorSettingsReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readCreatorSettings(ctx context.Context, db creatorSettingsReader, scope string) (creatorAutomationSettings, error) {
+	var value creatorAutomationSettings
+	err := db.QueryRowContext(ctx, "SELECT likes,replies,revision,like_since,reply_since FROM settings WHERE scope=?", scope).
+		Scan(&value.Likes, &value.Replies, &value.Revision, &value.LikeSince, &value.ReplySince)
+	if errors.Is(err, sql.ErrNoRows) {
+		return value, nil
+	}
+	return value, err
+}
+
+func saveCreatorSettings(ctx context.Context, db *sql.DB, scope string, next creatorAutomationSettings, now time.Time) (creatorAutomationSettings, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return next, err
+	}
+	defer tx.Rollback()
+	old, err := readCreatorSettings(ctx, tx, scope)
+	if err != nil {
+		return next, err
+	}
+	if old.Revision != next.Revision {
+		return next, errors.New("互动设置已变化，请刷新")
+	}
+	next.Revision++
+	next.LikeSince, next.ReplySince = old.LikeSince, old.ReplySince
+	if !old.Likes && next.Likes {
+		next.LikeSince = now.Unix()
+	}
+	if !old.Replies && next.Replies {
+		next.ReplySince = now.Unix()
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO settings(scope,likes,replies,revision,like_since,reply_since) VALUES(?,?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET likes=excluded.likes,replies=excluded.replies,revision=excluded.revision,like_since=excluded.like_since,reply_since=excluded.reply_since", scope, next.Likes, next.Replies, next.Revision, next.LikeSince, next.ReplySince)
+	if err != nil {
+		return next, err
+	}
+	return next, tx.Commit()
+}
+
+func collectCreatorComments(ctx context.Context, db *sql.DB, scope string, events []creatorComment, now time.Time) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	setting, err := readCreatorSettings(ctx, tx, scope)
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		if event.ID == "" || event.Work == "" {
+			continue
+		}
+		var existing string
+		err := tx.QueryRowContext(ctx, "SELECT id FROM event WHERE scope=? AND work=? AND id=?", scope, event.Work, event.ID).Scan(&existing)
+		if err == nil {
+			if event.Like == "accepted" || event.Reply == "accepted" {
+				_, err = tx.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN ? THEN 'accepted' ELSE like_state END,reply_state=CASE WHEN ? THEN 'accepted' ELSE reply_state END WHERE scope=? AND work=? AND id=?",
+					event.Like == "accepted", event.Reply == "accepted", scope, event.Work, event.ID)
+				if err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		seen := event.Seen
+		if seen == 0 {
+			seen = now.Unix()
+		}
+		var round string
+		err = tx.QueryRowContext(ctx, "SELECT id FROM round WHERE scope=? AND work=? AND manual=0 AND start<=? AND due>? AND state='pending' ORDER BY start DESC LIMIT 1", scope, event.Work, seen, seen).Scan(&round)
+		if errors.Is(err, sql.ErrNoRows) {
+			round = localCheckpointKey("creator-window-v1", scope, event.Work, event.ID)
+			_, err = tx.ExecContext(ctx, "INSERT INTO round(id,scope,work,start,due,manual,state) VALUES(?,?,?,?,?,0,'pending')",
+				round, scope, event.Work, seen, seen+int64(creatorRoundWindow/time.Second))
+		}
+		if err != nil {
+			return err
+		}
+		like, reply := "off", "off"
+		if event.CanLike && setting.Likes && setting.LikeSince > 0 && event.Time >= setting.LikeSince {
+			like = "queued"
+		}
+		if event.CanReply && setting.Replies && setting.ReplySince > 0 && event.Time >= setting.ReplySince {
+			reply = "queued"
+		}
+		if event.Like == "accepted" {
+			like = "accepted"
+		}
+		if event.Reply == "accepted" {
+			reply = "accepted"
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO event(scope,work,id,root,text,author,time,seen,round,like_state,reply_state,can_like,can_reply) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			scope, event.Work, event.ID, event.Root, event.Text, event.Author, event.Time, seen, round, like, reply, event.CanLike, event.CanReply)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func listCreatorRounds(ctx context.Context, db *sql.DB, scope string, day time.Time, before int64) ([]creatorRound, error) {
+	if _, err := db.ExecContext(ctx, `UPDATE round SET state='completed',reason='' WHERE scope=? AND state IN ('pending','running') AND due<=?
+AND NOT EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND
+(like_state IN ('queued','uncertain','failed') OR reply_state IN ('queued','uncertain','failed')))`, scope, time.Now().Unix()); err != nil {
+		return nil, err
+	}
+	const fields = "id,work,start,due,manual,state,reason,attempts"
+	rows, err := db.QueryContext(ctx, "SELECT "+fields+" FROM round WHERE scope=? AND start>=? AND start<? AND (?=0 OR start<?) ORDER BY start DESC,id LIMIT 200",
+		scope, day.Unix(), day.AddDate(0, 0, 1).Unix(), before, before)
+	if err != nil {
+		return nil, err
+	}
+	result, err := readCreatorRoundRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	for i := range result {
+		if err := creatorRoundComments(ctx, db, scope, &result[i]); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func readCreatorRoundRows(rows *sql.Rows) ([]creatorRound, error) {
+	defer rows.Close()
+	result := []creatorRound{}
+	for rows.Next() {
+		var row creatorRound
+		if err := rows.Scan(&row.ID, &row.Work, &row.Start, &row.Due, &row.Manual, &row.State, &row.Reason, &row.Attempts); err != nil {
+			return nil, err
+		}
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
+func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result *creatorRound) error {
+	rows, err := db.QueryContext(ctx, "SELECT work,id,root,text,author,time,seen,like_state,reply_state,draft,operation,can_like,can_reply FROM event WHERE scope=? AND round=? ORDER BY seen,id", scope, result.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	result.Comments = []creatorComment{}
+	for rows.Next() {
+		var event creatorComment
+		if err := rows.Scan(&event.Work, &event.ID, &event.Root, &event.Text, &event.Author, &event.Time, &event.Seen,
+			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply); err != nil {
+			return err
+		}
+		result.Comments = append(result.Comments, event)
+	}
+	return rows.Err()
+}
+
+func dueCreatorRound(ctx context.Context, db *sql.DB, scope string, setting creatorAutomationSettings, now time.Time) (*creatorRound, error) {
+	rows, err := db.QueryContext(ctx, `SELECT r.id,r.work,r.start,r.due,r.manual,r.state,r.reason,r.attempts FROM round r
+WHERE r.scope=? AND r.state IN ('running','pending') AND r.due<=? AND r.next<=? AND r.attempts<5
+AND EXISTS(SELECT 1 FROM event e WHERE e.round=r.id AND ((e.like_state='queued' AND (r.manual OR ?)) OR (e.reply_state='queued' AND (r.manual OR ?))))
+ORDER BY r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), setting.Likes, setting.Replies)
+	if err != nil {
+		return nil, err
+	}
+	list, err := readCreatorRoundRows(rows)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	row := &list[0]
+	return row, creatorRoundComments(ctx, db, scope, row)
+}
+
+func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string, likes, replies bool, now time.Time) (int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id := localCheckpointKey("creator-manual-v1", scope, work, now.UnixNano())
+	res, err := tx.ExecContext(ctx, `UPDATE event SET round=?,like_state=CASE WHEN ? AND can_like AND like_state='off' THEN 'queued' ELSE like_state END,
+reply_state=CASE WHEN ? AND can_reply AND reply_state='off' THEN 'queued' ELSE reply_state END
+WHERE scope=? AND (?='' OR work=?) AND operation='' AND (round IN (SELECT id FROM round WHERE state<>'running')) AND
+((? AND can_like AND like_state IN ('off','queued') AND reply_state<>'accepted') OR (? AND can_reply AND reply_state IN ('off','queued')))`,
+		id, likes, replies, scope, work, work, likes, replies)
+	if err != nil {
+		return 0, err
+	}
+	count, err := res.RowsAffected()
+	if err != nil || count == 0 {
+		return count, err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO round(id,scope,work,start,due,manual,state) VALUES(?,?,?,?,?,1,'pending')", id, scope, work, now.Unix(), now.Unix()); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM round WHERE scope=? AND NOT EXISTS (SELECT 1 FROM event WHERE event.round=round.id)", scope); err != nil {
+		return 0, err
+	}
+	return count, tx.Commit()
+}
+
+func skipCreatorComment(ctx context.Context, db *sql.DB, scope string, event creatorComment) error {
+	_, err := db.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN like_state='queued' THEN 'skipped' ELSE like_state END,reply_state=CASE WHEN reply_state='queued' THEN 'skipped' ELSE reply_state END WHERE scope=? AND work=? AND id=?",
+		scope, event.Work, event.ID)
+	return err
+}
+
+func saveCreatorOutcome(ctx context.Context, db *sql.DB, scope string, event creatorComment, field, state string) error {
+	switch field {
+	case "like_state", "reply_state", "draft", "operation":
+	default:
+		return errors.New("unknown creator outcome")
+	}
+	_, err := db.ExecContext(ctx, fmt.Sprintf("UPDATE event SET %s=? WHERE scope=? AND work=? AND id=?", field), state, scope, event.Work, event.ID)
+	return err
+}

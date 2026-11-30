@@ -36,6 +36,7 @@ var biliRequestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *http.ServeMux) {
 	b := &biliWorkbench{dir: filepath.Join(h.dataDir, "applications", "bilibili", "workbench"), client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	h.biliWorkbench = b
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		record, err := h.identity.Read()
@@ -63,6 +64,7 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		}
 		websession.Respond(w, 200, out)
 	}))
+	b.recognitionRoutes(s, mux, h)
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/media/{id}/{kind}", s.Protect(b.serveCreatorMedia))
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/reply-drafts", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		b.draftCreatorReplies(w, r, h)
@@ -82,20 +84,23 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 }
 
 type biliWorkbenchInput struct {
-	Action    string `json:"action"`
-	Kind      string `json:"kind"`
-	DynamicID string `json:"dynamic_id"`
-	Cursor    string `json:"cursor"`
-	Keyword   string `json:"keyword"`
-	LoginID   string `json:"login_id"`
-	Cookie    string `json:"cookie"`
-	BVID      string `json:"bvid"`
-	Root      string `json:"root"`
-	Message   string `json:"message"`
-	RequestID string `json:"request_id"`
-	Page      int    `json:"page"`
-	PageSize  int    `json:"page_size"`
-	Liked     bool   `json:"liked"`
+	Action      string `json:"action"`
+	Kind        string `json:"kind"`
+	DynamicID   string `json:"dynamic_id"`
+	Cursor      string `json:"cursor"`
+	Keyword     string `json:"keyword"`
+	LoginID     string `json:"login_id"`
+	Cookie      string `json:"cookie"`
+	BVID        string `json:"bvid"`
+	Root        string `json:"root"`
+	Target      string `json:"target,omitempty"`
+	Message     string `json:"message"`
+	RequestID   string `json:"request_id"`
+	Page        int    `json:"page"`
+	PageSize    int    `json:"page_size"`
+	Liked       bool   `json:"liked"`
+	expectedMID string
+	beforeWrite func() error
 }
 
 func biliCookieValue(cookie, name string) string {
@@ -246,6 +251,9 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if nav["isLogin"] != true || !biliInteger.MatchString(mid) {
 		return nil, errors.New("B站登录已失效，请重新连接账号")
 	}
+	if in.expectedMID != "" && in.expectedMID != mid {
+		return nil, errors.New("B 站账号已变化")
+	}
 	if in.Kind == "" {
 		in.Kind = "video"
 	}
@@ -270,7 +278,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		if !biliRequestID.MatchString(in.RequestID) {
 			return nil, errors.New("写操作需要稳定请求编号")
 		}
-		if !biliInteger.MatchString(in.Root) {
+		if !biliInteger.MatchString(in.Root) || in.Target != "" && (!biliInteger.MatchString(in.Target) || in.Kind != "video") {
 			return nil, errors.New("请选择自己作品下的主评论")
 		}
 		if in.Action == "reply" && (strings.TrimSpace(in.Message) == "" || len(in.Message) > 12000) {
@@ -303,7 +311,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		if err := hostfile.WritePrivate(path, raw); err != nil {
 			return nil, err
 		}
-		data, err := b.write(ctx, in, content, cookie)
+		data, err := b.write(ctx, in, content, cookie, mid)
 		if err != nil {
 			pending["error"] = err.Error()
 		} else {
@@ -341,7 +349,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	return biliWire(data), err
 }
 
-func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, content biliOwnContent, cookie string) (map[string]any, error) {
+func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, content biliOwnContent, cookie, mid string) (map[string]any, error) {
 	csrf := biliCookieValue(cookie, "bili_jct")
 	if csrf == "" {
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
@@ -356,10 +364,28 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	if biliString(root["rpid"]) != in.Root || biliString(root["oid"]) != content.OID || biliString(root["type"]) != content.Type || biliString(root["root"]) != "0" {
 		return nil, errors.New("主评论与该视频不匹配")
 	}
+	target := in.Root
+	if in.Target != "" || in.expectedMID != "" {
+		already, err := b.verifyCreatorComment(ctx, cookie, mid, content, in)
+		if err != nil {
+			return nil, err
+		}
+		if already {
+			return map[string]any{"already_replied": true}, nil
+		}
+		if in.Target != "" {
+			target = in.Target
+		}
+	}
+	if in.beforeWrite != nil {
+		if err := in.beforeWrite(); err != nil {
+			return nil, err
+		}
+	}
 	q.Set("oid", content.OID)
 	q.Set("type", content.Type)
 	if in.Action == "like" {
-		q.Set("rpid", in.Root)
+		q.Set("rpid", target)
 		q.Set("action", "0")
 		if in.Liked {
 			q.Set("action", "1")
@@ -367,7 +393,7 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		return b.api(ctx, "/x/v2/reply/action", q, cookie, true)
 	}
 	q.Set("root", in.Root)
-	q.Set("parent", in.Root)
+	q.Set("parent", target)
 	q.Set("message", strings.TrimSpace(in.Message))
 	q.Set("plat", "1")
 	return b.api(ctx, "/x/v2/reply/add", q, cookie, true)

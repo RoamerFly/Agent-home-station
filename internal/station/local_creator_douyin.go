@@ -1,0 +1,583 @@
+package station
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	douyinapp "wechat-bot/connected-apps/douyin/adapter"
+	"wechat-bot/internal/apphost"
+	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/stationbrowser"
+)
+
+var errCreatorRoundProgress = errors.New("正在补齐作品识别记录")
+
+func (c *creatorAutomation) douyinCheck(ctx context.Context, a creatorPlatformAccount) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	owner, err := c.chat.home.applicationOwner()
+	if err != nil || owner.ID != a.Owner || owner.FishID != a.Fish || c.chat.stopping.Load() {
+		return errLocalDouyinNoticeGrant
+	}
+	m := c.chat.home.douyinWeb
+	record, profile, err := m.noticeProfile(a.Fish, a.Douyin.Revision)
+	if err != nil || record != a.Douyin || profile != a.Profile || !record.NoticeAgent {
+		return errLocalDouyinNoticeGrant
+	}
+	return nil
+}
+
+func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) error {
+	m := c.chat.home.douyinWeb
+	if err := c.douyinCheck(ctx, a); err != nil {
+		return err
+	}
+	check := func() error { return c.douyinCheck(ctx, a) }
+	pages := 2
+	if manual {
+		pages = stationbrowser.MaxDouyinNoticePages
+	}
+	request := stationbrowser.DouyinNoticeRequest{Account: a.ID, AllowMarkRead: true, Pages: pages}
+	page, err := m.readNotice(ctx, a.Profile, request, check)
+	if err != nil {
+		if errors.Is(err, stationbrowser.ErrDouyinNoticeAccountChanged) && check() == nil {
+			return errors.Join(err, m.revokeChangedNoticeAccount(ctx, a.Douyin))
+		}
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if page.Account != a.ID {
+		return errors.Join(stationbrowser.ErrDouyinNoticeAccountChanged, m.revokeChangedNoticeAccount(ctx, a.Douyin))
+	}
+	if err := m.captureExecutionRounds(ctx, a.Fish, a.Owner, a.Douyin, page); err != nil {
+		return err
+	}
+	scope := localDouyinExecutionScope(a.Fish, a.Owner, a.Douyin)
+	events := []creatorComment{}
+	for _, item := range page.Items {
+		if !validLocalDouyinCommentID(item.ID) || !validLocalDouyinCommentID(item.WorkID) || work != "" && item.WorkID != work {
+			continue
+		}
+		evidence, found, err := m.readExecutionNotice(ctx, scope, item.ID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		_, _, ok := douyinRoundRelationCandidates(evidence.round)
+		if !ok || !validDouyinNoticeAccount(evidence.creatorAccount) {
+			continue
+		}
+		observed, _ := time.Parse(time.RFC3339Nano, evidence.round.ObservedAt)
+		seen := int64(0)
+		if !observed.IsZero() {
+			seen = observed.Unix()
+		}
+		events = append(events, creatorComment{Work: item.WorkID, ID: item.ID, Time: item.CreatedAt, Seen: seen,
+			Author: "抖音互动通知", CanLike: true, CanReply: true})
+	}
+	return collectCreatorComments(ctx, db, a.Scope, events, time.Now())
+}
+
+type verifiedCreatorDouyinReply struct {
+	Event    creatorComment
+	Evidence localDouyinExecutionNoticeEvidence
+	Input    localDouyinRoundsInput
+	Relation localDouyinRoundRelationResult
+	Source   string
+}
+
+func creatorNoticeRelationInput(evidence localDouyinExecutionNoticeEvidence) (localDouyinRoundsInput, []stationbrowser.DouyinNoticeCandidate, string, bool) {
+	candidates, source, valid := douyinRoundRelationCandidates(evidence.round)
+	in := localDouyinRoundsInput{Date: evidence.observedDate, NoticeID: evidence.round.NoticeID, WorkID: evidence.round.WorkID}
+	if !valid {
+		return in, nil, "", false
+	}
+	for _, candidate := range candidates {
+		if validDouyinRoundRelationTargetPath(candidate.Path) {
+			if in.TargetID != "" && in.TargetID != candidate.ID {
+				return in, nil, "", false
+			}
+			if in.TargetID == "" || candidate.Path == "comment.comment.cid" {
+				in.TargetID, in.TargetPath = candidate.ID, candidate.Path
+			}
+		} else if validDouyinRoundRelationRootPath(candidate.Path) && validLocalDouyinCommentID(candidate.ID) {
+			if in.RootID != "" && in.RootID != candidate.ID {
+				return in, nil, "", false
+			}
+			in.RootID, in.RootPath = candidate.ID, candidate.Path
+		}
+	}
+	return in, candidates, source, validLocalDouyinCommentID(in.TargetID)
+}
+
+func (c *creatorAutomation) creatorDouyinToolSet(a creatorPlatformAccount, auth func(context.Context) error) *localToolSet {
+	return &localToolSet{
+		publications: c.chat, observations: c.chat.observations, douyinMemoryRequested: true,
+		access:             &localWorkspaceAccess{home: c.chat.home, fishID: a.Fish, ownerID: a.Owner},
+		douyinMemoryOrigin: auth, creatorNoticeOrigin: auth,
+	}
+}
+
+func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a creatorPlatformAccount, setting creatorAutomationSettings, round creatorRound) error {
+
+	m := c.chat.home.douyinWeb
+	scope := localDouyinExecutionScope(a.Fish, a.Owner, a.Douyin)
+	check := func(guardCtx context.Context) error {
+		if err := c.douyinCheck(guardCtx, a); err != nil {
+			return err
+		}
+		return nil
+	}
+	set := c.creatorDouyinToolSet(a, check)
+	notice := localDouyinNoticeProof{record: a.Douyin, profile: a.Profile}
+	byWork := map[string][]creatorComment{}
+	for _, event := range round.Comments {
+		if event.Like == "queued" && (round.Manual || setting.Likes) || event.Reply == "queued" && (round.Manual || setting.Replies) {
+			byWork[event.Work] = append(byWork[event.Work], event)
+		}
+	}
+	for work, events := range byWork {
+		verified := []verifiedCreatorDouyinReply{}
+		var deferred error
+		for _, event := range events {
+			// A persisted job is checked directly so the input transcript and
+			// target proofs need not be loaded again after an uncertain send.
+			wantReply := event.Reply == "queued" && (round.Manual || setting.Replies)
+			if wantReply && !a.Douyin.RepliesEnabled {
+				deferred = errors.New("抖音评论回复许可已关闭")
+				wantReply = false
+			}
+			if wantReply && event.Operation != "" {
+				if err := c.continueCreatorDouyinJob(ctx, db, a, event, false); err != nil {
+					deferred = err
+				}
+				continue
+			}
+			evidence, found, err := m.readExecutionNotice(ctx, scope, event.ID)
+			if err != nil {
+				return err
+			}
+			if !found || evidence.round.WorkID != work {
+				if err := skipCreatorComment(ctx, db, a.Scope, event); err != nil {
+					return err
+				}
+				continue
+			}
+			in, candidates, source, ok := creatorNoticeRelationInput(evidence)
+			if !ok {
+				if err := skipCreatorComment(ctx, db, a.Scope, event); err != nil {
+					return err
+				}
+				continue
+			}
+			relation, _, err := set.readDouyinRoundRelation(ctx, m, a.Douyin, a.Profile, scope, in, notice)
+			if err != nil || relation.State != "observed" {
+				if err == nil {
+					err = fmt.Errorf("抖音评论关系暂未核实：%s", relation.StopReason)
+				}
+				deferred = err
+				continue
+			}
+			policy := localDouyinNoticeReplyProof{NoticeID: event.ID, NoticeType: evidence.round.Type, NoticeWorkID: work,
+				CandidateSource: source, DetailStatus: evidence.round.DetailStatus, TargetPath: in.TargetPath,
+				RootPath: in.RootPath, RootCandidateID: in.RootID, Candidates: candidates, WorkID: work, ContextReady: true,
+				NoticeCreatorAccount: evidence.creatorAccount, WorksCreatorAccount: evidence.creatorAccount,
+				CurrentCreatorAccount: evidence.creatorAccount, Target: localDouyinReplyCommentFromRelation(relation.targetRow)}
+			if source == "notice_detail" {
+				policy.DetailID, policy.DetailWorkID, policy.DetailCID = event.ID, work, in.TargetID
+			}
+			if relation.rootRow != nil {
+				root := localDouyinReplyCommentFromRelation(*relation.rootRow)
+				policy.Root = &root
+			}
+			if relation.parentRow != nil {
+				parent := localDouyinReplyCommentFromRelation(*relation.parentRow)
+				policy.Parent = &parent
+			}
+			if !classifyLocalDouyinNoticeReply(policy).Eligible {
+				if err := skipCreatorComment(ctx, db, a.Scope, event); err != nil {
+					return err
+				}
+				continue
+			}
+			event.Text = relation.Text
+			if _, err := db.ExecContext(ctx, "UPDATE event SET text=? WHERE scope=? AND work=? AND id=?", event.Text, a.Scope, event.Work, event.ID); err != nil {
+				return err
+			}
+			if event.Like == "queued" && (round.Manual || setting.Likes) {
+				if err := c.likeDouyinRoundComment(ctx, db, a, round, event, relation, evidence.creatorAccount); err != nil {
+					deferred = err
+				}
+			}
+			if wantReply {
+				verified = append(verified, verifiedCreatorDouyinReply{Event: event, Evidence: evidence, Input: in, Relation: relation, Source: source})
+			}
+		}
+		if len(verified) == 0 {
+			if deferred != nil {
+				return deferred
+			}
+			continue
+		}
+		if err := c.assembleDouyinRound(ctx, db, a, set, scope, round, verified, notice); err != nil {
+			return err
+		}
+		if deferred != nil {
+			return deferred
+		}
+	}
+	return nil
+}
+
+func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, relation localDouyinRoundRelationResult, creatorAccount string) error {
+	m := c.chat.home.douyinWeb
+	guard := func() error {
+		if err := c.douyinCheck(ctx, a); err != nil {
+			return err
+		}
+		return c.actionAllowed(ctx, ledger, a, round, "like_state")
+	}
+	if err := guard(); err != nil {
+		return err
+	}
+	action, root := "creator_manual", relation.ReplyID
+	if root == "0" {
+		root = ""
+	}
+	if !round.Manual {
+		action = "creator_auto"
+	}
+	input := localDouyinAutoCommentLikeInput{Action: action, Revision: a.Douyin.Revision, WorkID: event.Work,
+		RootCommentID: root, targetComment: relation.CID, beforeWrite: guard}
+	for {
+		view, _, err := m.autoCommentLikeRun(ctx, a.Fish, a.Owner, input)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(view.PageCommentIDs, relation.CID) {
+			db, err := openDouyinAutoCommentLikes(ctx, c.chat.home, a.Fish, false)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			access := (&localDouyinWebObservation{home: c.chat.home}).access(a.Fish, a.Owner, a.Douyin, m.view(a.Douyin))
+			var state string
+			err = db.QueryRowContext(ctx, `SELECT state FROM comment_likes WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_id=?`,
+				a.Owner, access.connection.AccountID, douyinWorksCatalogGrant(a.Douyin), creatorAccount, event.Work, relation.CID).Scan(&state)
+			if err != nil {
+				return err
+			}
+			if state == "applied" {
+				state = "accepted"
+			} else {
+				state = "uncertain"
+			}
+			return saveCreatorOutcome(ctx, ledger, a.Scope, event, "like_state", state)
+		}
+		if view.NextCursor == "" || view.NextCursor == input.Cursor {
+			return errors.New("抖音已验证评论未出现在可点赞的页面中")
+		}
+		input.Cursor = view.NextCursor
+	}
+}
+
+func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB, a creatorPlatformAccount, set *localToolSet, scope string,
+	round creatorRound, verified []verifiedCreatorDouyinReply, notice localDouyinNoticeProof) error {
+	m := c.chat.home.douyinWeb
+	work, day := verified[0].Event.Work, verified[0].Evidence.observedDate
+	// Different first-observation dates can be part of the same 30-minute
+	// window. Ownership evidence is pinned again for each notice when queued.
+	in := localDouyinRoundsInput{Action: "locate", Date: day, WorkID: work, Pages: 5, PageSize: 20}
+	var updated int64
+	err := db.QueryRowContext(ctx, "SELECT content,updated FROM work_stage WHERE round=? AND work=? AND day=?", round.ID, work, day).Scan(&in.ContentID, &updated)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && time.Since(time.Unix(updated, 0)) >= 19*time.Minute {
+		in.ContentID = ""
+	} else if err == nil && in.ContentID == "" {
+		in.Resume = true
+	}
+	if in.ContentID == "" {
+		location, _, err := set.locateDouyinRoundWork(ctx, m, a.Douyin, scope, in, notice)
+		if err != nil {
+			return err
+		}
+		if location.State == "found" && !slices.Contains(location.Fields, apphost.ObservationComments) ||
+			location.State != "found" && (!location.CanResume || location.PagesRead == 0) {
+			return fmt.Errorf("抖音本人作品评论入口暂未核实：%s", location.StopReason)
+		}
+		in.ContentID = location.ContentID
+		if _, err := db.ExecContext(ctx, "INSERT INTO work_stage(round,work,day,content,updated) VALUES(?,?,?,?,?) ON CONFLICT(round,work,day) DO UPDATE SET content=excluded.content,updated=excluded.updated",
+			round.ID, work, day, in.ContentID, time.Now().Unix()); err != nil {
+			return err
+		}
+		if in.ContentID == "" {
+			return errCreatorRoundProgress
+		}
+	}
+	in.AudioPages, in.VisualPages, in.AudioSeconds, in.VisualFrames = 2, 2, 180, 12
+	prepared, _, err := set.prepareDouyinRoundWork(ctx, m, a.Douyin, scope, in, notice)
+	if err != nil {
+		return err
+	}
+	if !prepared.ContextComplete {
+		if prepared.VisualPagesRead+prepared.AudioPagesRead > 0 {
+			return errCreatorRoundProgress
+		}
+		return fmt.Errorf("抖音作品完整音画识别暂不可用：%s", prepared.StopReason)
+	}
+	// Prime the current, account-bound comment entry the same way as the
+	// interactive notice tool. Actual target text comes from exact relation reads.
+	_, err = c.chat.observations.Read(ctx, apphost.ObservationInput{AppID: douyinapp.ID,
+		ConnectionID: douyinapp.WebReadConnectionID, ContentID: in.ContentID, Field: apphost.ObservationComments, Limit: 20})
+	if err != nil {
+		return err
+	}
+	initial, summary, err := c.douyinRoundSummary(ctx, a, scope, day, work)
+	if err != nil {
+		return err
+	}
+	events := make([]creatorComment, 0, len(verified))
+	for _, value := range verified {
+		events = append(events, value.Event)
+	}
+	if err := c.prepareReplies(ctx, db, a, map[string]any{"title": work, "desc": initial.CreatorText}, summary, events); err != nil {
+		return err
+	}
+	for i, event := range events {
+		if event.Draft == "" {
+			continue
+		}
+		value := verified[i]
+		value.Event = event
+		current := initial
+		if value.Evidence.observedDate != day {
+			current, err = m.executionWorkContextPage(ctx, scope, a.Douyin, a.Fish, a.Owner, value.Evidence.observedDate, work, 0, 1, "")
+			if err != nil || current.MediaSHA256 != initial.MediaSHA256 || !current.AudioComplete || !current.VisualComplete {
+				return errors.New("抖音作品跨日识别记录暂未核对")
+			}
+		}
+		if err := c.createCreatorDouyinJob(ctx, db, a, round, in.ContentID, current, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *creatorAutomation) douyinRoundSummary(ctx context.Context, a creatorPlatformAccount, scope, day, work string) (localDouyinExecutionWorkContext, string, error) {
+	m := c.chat.home.douyinWeb
+	var first localDouyinExecutionWorkContext
+	var text strings.Builder
+	cursor := ""
+	for {
+		page, err := m.executionWorkContextPage(ctx, scope, a.Douyin, a.Fish, a.Owner, day, work, 0, 20, cursor)
+		if err != nil {
+			return first, "", err
+		}
+		if page.RestartRequired || page.Ownership != "verified_own_work" || !page.AudioComplete || !page.VisualComplete || page.SnapshotState != "stable" {
+			return first, "", errors.New("抖音作品识别记录变化，请重新读取")
+		}
+		if cursor == "" {
+			first = page
+		}
+		for _, item := range page.MediaPages {
+			// Bound the submitted transcript while preserving ordered coverage
+			// and sampling detail. HQ evidence stays in the existing media cache.
+			if text.Len() < 22000 {
+				fmt.Fprintf(&text, "[%s] %s\n", item.Field, item.Text)
+			}
+		}
+		if page.NextCursor == "" {
+			return first, text.String(), nil
+		}
+		if cursor == page.NextCursor {
+			return first, "", errors.New("抖音作品识别记录续读位置未前进")
+		}
+		cursor = page.NextCursor
+	}
+}
+
+func (c *creatorAutomation) createCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, contentID string,
+	current localDouyinExecutionWorkContext, verified verifiedCreatorDouyinReply) error {
+	m := c.chat.home.douyinWeb
+	accessor := &localDouyinWebObservation{home: c.chat.home}
+	access := accessor.access(a.Fish, a.Owner, a.Douyin, m.view(a.Douyin))
+	target, ok := accessor.creatorCommentTarget(access, contentID)
+	row := verified.Relation.targetRow
+	if !ok || target.videoID != verified.Event.Work || target.creatorAccount != verified.Evidence.creatorAccount {
+		return errors.New("抖音作品评论入口已变化")
+	}
+	host, actor, err := c.chat.interactionHost()
+	if err != nil {
+		return err
+	}
+	destination, err := host.ResolveTarget(ctx, douyinapp.ID, douyinapp.WebReadConnectionID)
+	if err != nil {
+		return err
+	}
+	if err := accessor.saveCommentProof(access, target.videoID, stationbrowser.DouyinComment{ID: row.CID, AuthorID: row.AuthorUID, Text: row.Text}); err != nil {
+		return err
+	}
+	grant, err := (&localWorkspaceAccess{home: c.chat.home, fishID: a.Fish, ownerID: a.Owner}).resolve()
+	if err != nil {
+		return err
+	}
+	actor.Authorization = localCheckpointKey(grant)
+	actor.RequestKey, ok = localDouyinNoticeReplyRequestKey(a.Fish, a.Owner, verified.Evidence.creatorAccount, verified.Event.ID)
+	if !ok {
+		return apphost.ErrInteractionDenied
+	}
+	works, haveWorks := douyinMemorySource(a.Douyin, a.Fish, a.Owner, douyinMemoryWorks)
+	comments, haveComments := douyinMemorySource(a.Douyin, a.Fish, a.Owner, douyinMemoryComments)
+	if !haveWorks || !haveComments {
+		return apphost.ErrInteractionDenied
+	}
+	origin := localDouyinNoticeReplyOrigin{
+		localPublicationOrigin: localPublicationOrigin{Notices: []localPublicationNotice{{AppID: douyinapp.ID, GrantVersion: localNoticeGrantVersion(a.Fish, a.Owner, a.Douyin)}}},
+		CreatorRound:           round.ID, Kind: localDouyinNoticeReplyOriginKind, Version: 1, Date: verified.Evidence.observedDate, NoticeID: verified.Event.ID,
+		WorkID: target.videoID, CreatorAccount: verified.Evidence.creatorAccount, NoticeEvidenceKey: localDouyinNoticeReplyEvidenceKey(verified.Evidence),
+		CandidateSource: verified.Source, TargetPath: verified.Input.TargetPath, TargetID: row.CID, RootPath: verified.Input.RootPath, RootID: verified.Input.RootID,
+		ThreadState: verified.Relation.ThreadState, TargetTextSHA: localDouyinNoticeReplyTextSHA(row.Text), TargetAuthorDigest: localDouyinNoticeReplyTextSHA(row.AuthorUID),
+		MediaSHA: current.MediaSHA256, CreatorKey: localCheckpointKey("douyin-context-creator-v1", current.CreatorText, current.CreatorCoverage, current.CreatorObservedAt),
+		ContextEpoch: current.contextEpoch, ContextGrant: current.contextGrant, WorksScope: works.Scope, CommentsScope: comments.Scope, RecordRevision: a.Douyin.Revision,
+	}
+	if verified.Relation.parentRow != nil {
+		origin.ParentID = verified.Relation.parentRow.CID
+		origin.ParentAuthorDigest = verified.Evidence.creatorAccount
+		if origin.RootID == "" {
+			origin.RootID = verified.Relation.ReplyID
+		}
+	}
+	draft := apphost.InteractionDraft{Target: destination, ContentID: contentID, CommentID: row.CID, Kind: "reply_comment",
+		CommentVersion: origin.TargetTextSHA, Text: verified.Event.Draft}
+	draft.Origin, _ = json.Marshal(origin)
+	project, err := c.chat.projectTools.forFish(a.Fish)
+	if err != nil {
+		return err
+	}
+	event := verified.Event
+	prior, err := project.store.JobByRequest(ctx, "application/"+douyinapp.ID, actor.Thread, "interaction/"+actor.RequestKey)
+	fresh := false
+	if err == nil {
+		var saved struct {
+			Draft apphost.InteractionDraft `json:"draft"`
+		}
+		var priorOrigin localDouyinNoticeReplyOrigin
+		if json.Unmarshal(prior.Arguments, &saved) != nil || json.Unmarshal(saved.Draft.Origin, &priorOrigin) != nil ||
+			priorOrigin.NoticeID != origin.NoticeID || priorOrigin.WorkID != origin.WorkID {
+			return apphost.ErrInteractionConflict
+		}
+		if priorOrigin.CreatorRound != round.ID || saved.Draft.Text != draft.Text {
+			priorView, err := host.Action(ctx, actor, prior.ID, "status")
+			if err == nil && priorView.State == "applied" {
+				if err := saveCreatorOutcome(ctx, db, a.Scope, event, "draft", saved.Draft.Text); err != nil {
+					return err
+				}
+				return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", "accepted")
+			}
+			return errors.New("该抖音评论已有原回复作业，请核对原作业回执")
+		}
+		event.Operation = prior.ID
+	} else if errors.Is(err, sql.ErrNoRows) {
+		view, err := host.Create(ctx, actor, draft)
+		if err != nil {
+			return err
+		}
+		event.Operation, fresh = view.JobID, true
+	} else {
+		return err
+	}
+	if err := saveCreatorOutcome(ctx, db, a.Scope, event, "operation", event.Operation); err != nil {
+		return err
+	}
+	return c.continueCreatorDouyinJob(ctx, db, a, event, fresh)
+}
+
+func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, event creatorComment, fresh bool) error {
+	host, actor, err := c.chat.interactionHost()
+	if err != nil {
+		return err
+	}
+	action := "status"
+	if fresh {
+		action = "submit"
+	}
+	view, err := host.Action(ctx, actor, event.Operation, action)
+	if err != nil {
+		return err
+	}
+	if !fresh {
+		if slices.Contains(view.AvailableActions, "resume") {
+			until, _ := time.Parse(time.RFC3339Nano, view.NextAttemptAt)
+			if until.After(time.Now()) {
+				return errCreatorRoundProgress
+			}
+			view, err = host.Action(ctx, actor, event.Operation, "resume")
+		} else if slices.Contains(view.AvailableActions, "submit") {
+			view, err = host.Action(ctx, actor, event.Operation, "submit")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	state := "uncertain"
+	switch view.State {
+	case "applied", "succeeded", "completed":
+		state = "accepted"
+	case "failed", "cancelled":
+		state = "failed"
+	case "draft", "waiting", "pending", "retry_wait":
+		if view.NextAttemptAt == "" {
+			return fmt.Errorf("抖音回复作业尚未提交：%s", view.Diagnostic)
+		}
+		return errCreatorRoundProgress
+	}
+	if view.NextAttemptAt != "" && slices.Contains(view.AvailableActions, "resume") {
+		return errCreatorRoundProgress
+	}
+	return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", state)
+}
+
+func (c *creatorAutomation) validateDouyinCreatorReply(ctx context.Context, job pluginhost.Job, draft apphost.InteractionDraft, origin localDouyinNoticeReplyOrigin) error {
+	if !localDouyinPublicationHex(origin.CreatorRound) {
+		return apphost.ErrInteractionDenied
+	}
+	owner := job.Context.Requester
+	fish := job.Context.Account
+	grant, err := (&localWorkspaceAccess{home: c.chat.home, fishID: fish, ownerID: owner}).resolve()
+	if err != nil || localCheckpointKey(grant) != job.Context.Authorization {
+		return apphost.ErrInteractionDenied
+	}
+	record, _, err := c.chat.home.douyinWeb.noticeState(fish)
+	if err != nil || record.NoticeAccount == "" {
+		return apphost.ErrInteractionDenied
+	}
+	scope := localCheckpointKey("creator-automation-v1", fish, owner, douyinapp.ID, record.NoticeAccount)
+	db, err := openCreatorLedger(ctx, c.chat.home.dataDir)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var manual bool
+	var state, text string
+	err = db.QueryRowContext(ctx, `SELECT r.manual,r.state,e.draft FROM round r JOIN event e ON e.round=r.id
+WHERE r.scope=? AND r.id=? AND e.work=? AND e.id=? AND e.reply_state='queued'`,
+		scope, origin.CreatorRound, origin.WorkID, origin.NoticeID).Scan(&manual, &state, &text)
+	if err != nil || (state != "running" && state != "pending") || text != draft.Text {
+		return apphost.ErrInteractionDenied
+	}
+	return c.actionAllowed(ctx, db, creatorPlatformAccount{App: douyinapp.ID, Fish: fish, Owner: owner, ID: origin.CreatorAccount, Scope: scope},
+		creatorRound{Manual: manual}, "reply_state")
+}

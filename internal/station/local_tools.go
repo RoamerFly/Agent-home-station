@@ -46,6 +46,7 @@ type localToolSet struct {
 	wechatMemoryPages           map[string]localWechatMemoryPage
 	douyinMemoryRequested       bool
 	douyinMemoryOrigin          func(context.Context) error
+	creatorNoticeOrigin         func(context.Context) error
 	douyinMemoryProofs          map[localDouyinMemoryProof]struct{}
 	douyinMemoryRefs            map[string]localDouyinMemoryReference
 	douyinMemoryPages           map[string]localDouyinMemoryPage

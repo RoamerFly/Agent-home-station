@@ -73,26 +73,6 @@
   const pill = (label, tone = "") => element("span", "cw-pill " + tone, label);
   const blank = (text) => element("p", "cw-empty", text);
 
-  function commentGroups(comments) {
-    const groups = [];
-    const byWork = new Map();
-    const duration = 30 * 60 * 1000;
-    for (const comment of [...comments].sort((a, b) => timestamp(a.observed) - timestamp(b.observed))) {
-      const observed = timestamp(comment.observed);
-      let group = Number.isFinite(observed) ? byWork.get(comment.workID) : null;
-      if (!group || observed >= group.end) {
-        group = {
-          id: comment.workID + ":" + comment.id, workID: comment.workID, start: observed,
-          end: Number.isFinite(observed) ? observed + duration : NaN, comments: []
-        };
-        groups.push(group);
-        if (Number.isFinite(observed)) byWork.set(comment.workID, group);
-      }
-      group.comments.push(comment);
-    }
-    return groups.reverse();
-  }
-
   window.mountCreatorWorkbench = function (root, { app, request, advanced, close }) {
     const douyin = app === "douyin";
     const title = douyin ? "抖音" : "哔哩哔哩";
@@ -104,8 +84,8 @@
     const state = {
       page: "overview", workTab: "public", works: [], workLoaded: false, workComplete: false,
       workID: "", query: "", account: null, chat: [], chatCursor: "", chatBusy: false, chatDraft: "", chatRequest: null,
-      day: dateKey.format(Date.now()), workFilter: "", statusFilter: "", groups: [], expanded: "", manual: null,
-      freshComments: new Map(), publications: [], targets: [], publicationTotalKnown: false, profile: null, global: "",
+      day: dateKey.format(Date.now()), workFilter: "", statusFilter: "", groups: [], expanded: "", automation: null,
+      publications: [], targets: [], publicationTotalKnown: false, profile: null, global: "",
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       category: "", tags: "", copyright: "1", originalSource: "", busy: new Set(), errors: new Map()
     };
@@ -205,19 +185,38 @@
       main.scrollTop = 0;
       render();
       if (page === "overview") void loadChat();
-      if (page === "rounds" && douyin && !state.roundsLoaded) void loadRounds();
-      if (page === "settings" && !state.profile) void loadSettings();
+      if (page === "rounds") void loadRounds();
+      if (page === "settings") {
+        if (!state.profile) void loadSettings();
+        void loadAutomationSettings();
+      }
+      if (page === "works" && !douyin && currentWork()) void loadBiliRecognition(currentWork(), false);
     }
     async function refreshPage() {
       const page = state.page;
       if (page === "overview") await Promise.all([loadAccount(), loadCatalog(), loadChat(), loadPublications()]);
-      if (page === "rounds") await (douyin ? loadRounds() : loadBiliComments(state.workFilter));
+      if (page === "rounds") await loadRounds();
       if (page === "works") await Promise.all([loadCatalog(), loadPublications()]);
-      if (page === "settings") await Promise.all([loadAccount(), loadSettings()]);
+      if (page === "settings") {
+        await Promise.all([loadAccount(), loadSettings()]);
+        await loadAutomationSettings();
+      }
     }
     async function loadAccount() {
       await run("account", async () => {
         state.account = await (douyin ? request(loginURL) : bili("status"));
+      });
+    }
+    async function loadBiliRecognition(work, runRecognition) {
+      if (!runRecognition && work.recognitionChecked) return;
+      const url = appURL + "/workbench/recognition/" + encodeURIComponent(work.id);
+      await run("recognition-" + work.id, async () => {
+        const record = await (runRecognition ? sendJSON(url, {}) : request(url));
+        work.recognitionChecked = true;
+        if (typeof record.summary === "string" && record.summary) {
+          work.summary = record.summary;
+          work.cached = true;
+        }
       });
     }
     function workRecord(item) {
@@ -374,164 +373,63 @@
       return element("div", "cw-page", strip, message("account"), element("div", "cw-overview", conversation, activity));
     }
 
-    function roundState(group) {
-      if (state.busy.has("round-run") && group === state.manual) return "running";
-      const unresolved = group.comments.some((row) => !row.replied && !row.done && !row.omitted);
-      if (!unresolved) return "completed";
-      return "pending";
-    }
+
+    let roundTimer;
     async function loadRounds() {
+      clearTimeout(roundTimer);
+      if (!connected()) return;
       const day = state.day;
       await run("rounds", async () => {
-        const rows = [];
-        const params = new URLSearchParams({ date: day, limit: "1000" });
-        for (;;) {
-          const page = await request(appURL + "/execution-rounds?" + params);
-          rows.push(...(page.rounds || []));
-          if (!page.next_before) break;
-          if (params.get("before") === page.next_before) throw new Error("通知续读没有前进。");
-          params.set("before", page.next_before);
-        }
+        const result = await request(appURL + "/creator-rounds?" + new URLSearchParams({ date: day }));
         if (day !== state.day) return;
-        state.groups = commentGroups(rows.map((row) => ({
-          id: row.notice_id, workID: row.work_id || "", observed: row.observed_at,
-          time: row.created_at, reason: row.reason, text: "", done: row.state === "completed",
-          eligible: row.reply_eligible, detail: row.detail_status
-        })));
+        state.automation = result.settings || state.automation;
+        state.groups = (result.rounds || []).map((group) => ({
+          id: group.id, workID: group.work_id, start: group.start, end: group.due,
+          manual: group.manual, state: group.state, reason: group.reason,
+          comments: (group.comments || []).map((row) => ({
+            id: row.id, workID: row.work_id, author: row.author, text: row.text, time: row.time || row.seen,
+            like: row.like, reply: row.reply, draft: row.draft
+          }))
+        }));
         state.roundsLoaded = true;
+        if (state.page === "rounds" && !document.hidden) {
+          const active = state.groups.some((group) => group.state === "running") || state.automation?.likes || state.automation?.replies;
+          roundTimer = setTimeout(() => { if (state.page === "rounds" && !document.hidden) void loadRounds(); }, active ? 12000 : 25000);
+        }
       });
       if (day !== state.day) void loadRounds();
     }
-    async function loadBiliComments(id, manual = false) {
-      if (douyin || !connected()) return;
-      const selected = id ? state.works.filter((item) => item.id === id) : state.works;
-      if (!selected.length) return;
-      return run("rounds", async () => {
-        const comments = [];
-        for (const work of selected) {
-          const observed = new Date().toISOString();
-          const seen = new Set();
-          for (let page = 1; ; page++) {
-            const result = await bili("comments", { kind: "video", bvid: work.id, page, page_size: 30 });
-            const rows = result.replies || [];
-            const size = seen.size;
-            for (const row of rows) {
-              const id = String(row.rpid_str || row.rpid || "");
-              if (!id || seen.has(id) || String(row.mid || row.member?.mid) === String(state.account.mid)) continue;
-              seen.add(id);
-              const key = work.id + ":" + id;
-              const prev = state.freshComments.get(key);
-              const mine = (row.replies || []).find((child) => String(child.mid || child.member?.mid) === String(state.account.mid));
-              const comment = {
-                ...prev, id, workID: work.id, observed: row.first_observed_at || prev?.observed || observed,
-                time: row.ctime, author: row.member?.uname || "B 站用户", text: row.content?.message || "",
-                liked: prev?.liked || Number(row.action) === 1, replied: prev?.replied || mine?.content?.message || "",
-                needsThread: !mine && Number(row.rcount) > (row.replies?.length || 0)
-              };
-              comments.push(comment);
-              state.freshComments.set(key, comment);
-            }
-            const count = Number(result.page?.count);
-            if (rows.length < 30 || Number.isFinite(count) && page * 30 >= count) break;
-            if (seen.size === size) break;
-          }
-        }
-        state.groups = commentGroups(comments.filter((row) => dateKey.format(timestamp(row.observed)) === state.day));
-        state.roundsLoaded = true;
-        if (manual) {
-          const pending = comments.filter((row) => !row.replied);
-          state.manual = pending.length ? { id: "manual", workID: id, start: Date.now(), end: NaN, comments: pending, manual: true } : null;
-          state.expanded = state.manual?.id || "";
-          if (!pending.length) error("rounds", "本次读取没有待回复的主评论。");
-        }
-      });
-    }
-    async function verifyBiliThread(row) {
-      if (!row.needsThread) return;
-      for (let page = 1; ; page++) {
-        const data = await bili("thread", { kind: "video", bvid: row.workID, root: row.id, page, page_size: 20 });
-        const replies = data.replies || [];
-        const mine = replies.find((child) => String(child.mid || child.member?.mid) === String(state.account.mid));
-        if (mine) { row.replied = mine.content?.message || "已回复"; break; }
-        const count = Number(data.page?.count);
-        if (replies.length < 20 || Number.isFinite(count) && page * 20 >= count) break;
+    async function submitCommentRound(action, likes, replies) {
+      if (action === "batch" && douyin && replies && !state.account?.replies_enabled) {
+        advanced("account");
+        return;
       }
-      row.needsThread = false;
-    }
-    async function interact(row, action, text = "") {
-      if (row.uncertain || action === "reply" && row.replied || action === "like" && row.liked) return;
-      if (action === "reply") {
-        await verifyBiliThread(row);
-        if (row.replied) return;
-      }
-      const operation = JSON.stringify(["creator-workbench", state.account.mid, row.workID, row.id, action, text]);
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(operation));
-      const requestID = Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, "0")).join("");
-      const result = await bili(action, {
-        kind: "video", bvid: row.workID, root: row.id, liked: action === "like", message: text, request_id: requestID
+      await run("round-action", async () => {
+        const value = await sendJSON(appURL + "/creator-rounds", {
+          action, work_id: state.workFilter, likes, replies
+        });
+        const queued = Number(value.queued) || 0;
+        if (action === "scan") state.roundFeedback = "评论已同步。";
+        else state.roundFeedback = queued ? "已排入 " + queued + " 条评论，按平台回执更新。" : "当前范围内没有可处理的评论。";
       });
-      if (result.state !== "accepted") {
-        row.uncertain = true;
-        throw new Error(result.error || "平台回执待确认，请在原作品核对。");
-      }
-      if (action === "like") row.liked = true;
-      else row.replied = text;
+      await loadRounds();
     }
-
-    async function generateReplies(group) {
-      await run("round-run", async () => {
-        const byWork = new Map();
-        for (const row of group.comments) {
-          if (row.uncertain || row.replied || row.draft?.trim() || row.omitted || !row.text.trim()) continue;
-          await verifyBiliThread(row);
-          if (row.replied) continue;
-          if (!byWork.has(row.workID)) byWork.set(row.workID, []);
-          byWork.get(row.workID).push(row);
-        }
-        let count = 0;
-        for (const [bvid, rows] of byWork) {
-          for (let cursor = 0; cursor < rows.length; cursor += 30) {
-            const part = rows.slice(cursor, cursor + 30);
-            const result = await sendJSON(appURL + "/workbench/reply-drafts", {
-              bvid, comments: part.map((row) => ({ id: row.id, text: row.text }))
-            });
-            const drafts = new Map((result.items || []).map((row) => [row.id, row.text]));
-            for (const row of part) {
-              if (drafts.has(row.id)) { row.draft = drafts.get(row.id); count++; }
-              else row.omitted = true;
-            }
-          }
-        }
-        if (!count) state.roundFeedback = "当前回合没有新增草稿。";
-        else state.roundFeedback = "已生成 " + count + " 条回复草稿。";
-      });
-    }
-    async function sendDraftReplies(group) {
-      await run("round-run", async () => {
-        let accepted = 0;
-        const failures = [];
-        for (const row of group.comments) {
-          if (!row.draft?.trim() || row.replied || row.uncertain) continue;
-          try {
-            await interact(row, "reply", row.draft.trim());
-            if (row.replied) accepted++;
-          } catch (reason) {
-            failures.push(reason.message);
-          }
-        }
-        state.roundFeedback = "已确认 " + accepted + " 条回复。";
-        if (failures.length) throw new Error(failures.length + " 条回复未确认 · " + failures[0]);
-      });
+    function roundState(group) {
+      return statusText[group.state] ? group.state : "pending";
     }
 
     function rounds() {
       const content = element("div", "cw-page");
-      const batch = button("一键处理未回复", "primary", () => {
-        if (douyin) advanced("interactions");
-        else void loadBiliComments(state.workFilter, true);
+      const buttons = [
+        ["一键处理未回复", "primary", true, true],
+        ["一键点赞", "", true, false],
+        ["一键回复", "", false, true]
+      ].map(([label, style, likes, replies]) => {
+        const node = button(label, style, () => void submitCommentRound("batch", likes, replies));
+        node.disabled = !connected() || state.busy.has("round-action");
+        return node;
       });
-      batch.disabled = !connected() || state.busy.has("rounds");
-      content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), batch));
+      content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), ...buttons));
       const day = element("input");
       day.type = "date"; day.value = state.day;
       day.addEventListener("change", () => {
@@ -539,31 +437,32 @@
         state.day = day.value;
         state.groups = [];
         state.expanded = "";
-        if (douyin) void loadRounds();
-        else void loadBiliComments(state.workFilter);
+        void loadRounds();
       });
       const byWork = select([["", "全部作品"], ...state.works.map((work) => [work.id, work.title])], state.workFilter, (value) => {
-        state.workFilter = value; render();
-        if (!douyin && value) void loadBiliComments(value);
+        state.workFilter = value;
+        render();
       });
       const byState = select([["", "全部状态"], ...Object.entries(statusText)], state.statusFilter, (value) => { state.statusFilter = value; render(); });
+      const scan = button("同步评论", "quiet", () => void submitCommentRound("scan", false, false));
+      scan.disabled = !connected() || state.busy.has("round-action");
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
-        element("label", "", "状态", byState), element("label", "", "日期", day),
-        button(douyin ? "通知与互动" : "读取评论", "quiet", () => douyin ? advanced("interactions") : void loadBiliComments(state.workFilter))));
+        element("label", "", "状态", byState), element("label", "", "日期", day), scan,
+        douyin ? button("通知与互动设置", "quiet", () => advanced("interactions")) : null));
       const rows = element("div", "cw-round-list", element("div", "cw-round-head",
         ...["作品", "回合时间", "状态", "互动统计"].map((value) => element("span", "", value))));
-      const matches = (group) => (!state.workFilter || group.workID === state.workFilter || group.manual) && (!state.statusFilter || roundState(group) === state.statusFilter);
-      const groups = [...(state.manual ? [state.manual] : []), ...state.groups].filter(matches);
+      const groups = state.groups.filter((group) => (!state.workFilter || group.workID === state.workFilter ||
+        group.manual && group.comments.some((row) => row.workID === state.workFilter)) && (!state.statusFilter || roundState(group) === state.statusFilter));
       for (const group of groups) {
         const work = state.works.find((item) => item.id === group.workID);
         const expanded = state.expanded === group.id;
         const status = roundState(group);
-        const name = work?.title || (group.manual ? "待回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
-        const start = prettyTime(group.start, displayClock);
-        const time = group.manual ? "手动处理" : Number.isFinite(group.end) ? start + "–" + prettyTime(group.end, displayClock) : start;
+        const name = work?.title || (group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
+        const time = group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
-          element("span", "", time), pill(statusText[status], status === "completed" ? "green" : ""), element("span", "", "评论 " + group.comments.length +
-          (douyin ? "" : " · 已点赞 " + group.comments.filter((item) => item.liked).length + " · 已回复 " + group.comments.filter((item) => item.replied).length)));
+          element("span", "", time), pill(statusText[status], status === "completed" ? "green" : ""),
+          element("span", "", "评论 " + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
+            " · 已回复 " + group.comments.filter((item) => item.reply === "accepted").length));
         row.type = "button";
         row.setAttribute("aria-expanded", String(expanded));
         row.addEventListener("click", () => { state.expanded = expanded ? "" : group.id; render(); });
@@ -571,56 +470,25 @@
         if (expanded) rows.append(roundDetail(group, work));
       }
       if (!groups.length) rows.append(blank(state.busy.has("rounds") ? "正在读取评论记录…" : "当前范围内没有执行回合。"));
-      content.append(message("rounds"), message("round-run"), state.roundFeedback ? element("small", "cw-status", state.roundFeedback) : null, rows);
+      content.append(message("rounds"), message("round-action"), state.roundFeedback ? element("small", "cw-status", state.roundFeedback) : null, rows);
       return content;
     }
+
     function roundDetail(group, work) {
+      const likes = group.comments.filter((row) => row.like === "accepted").length;
+      const replies = group.comments.filter((row) => row.reply === "accepted").length;
       const context = element("section", "cw-timeline", element("h3", "", "回合执行"),
-        element("ol", "", element("li", "", work?.cached ? "作品内容 · 已缓存" : "作品内容 · " + (work ? "已匹配" : "待识别")),
-          element("li", "", douyin ? "已保存 " + group.comments.length + " 条互动通知" : "点赞 " + group.comments.filter((row) => row.liked).length + " 条"),
-          !douyin ? element("li", "", "回复 " + group.comments.filter((row) => row.replied).length + " 条") : null));
-      if (work?.summary) context.append(element("p", "muted", work.summary));
-      if (group.manual) context.append(button("点赞待处理评论", "", () => void run("round-run", async () => {
-        const failures = [];
-        for (const row of group.comments) {
-          try { await interact(row, "like"); } catch (problem) { failures.push(problem.message); }
-        }
-        if (failures.length) throw new Error(failures.length + " 条未取得平台确认 · " + failures[0]);
-      })));
-      if (!douyin) {
-        const generate = button("生成回复草稿", "", () => void generateReplies(group));
-        const send = button("一键回复", "primary", () => void sendDraftReplies(group));
-        generate.disabled = state.busy.has("round-run") || !group.comments.some((row) => !row.replied && !row.uncertain && !row.draft && !row.omitted);
-        send.disabled = state.busy.has("round-run") || !group.comments.some((row) => row.draft?.trim() && !row.replied && !row.uncertain);
-        context.append(element("div", "cw-tools cw-round-actions", generate, send));
-      }
-      const comments = element("section", "cw-comments", element("h3", "", douyin ? "已接收互动通知" : "主评论与回复"));
+        element("ol", "", element("li", "", "作品内容 · " + (work?.cached ? "已缓存" : work ? "已匹配" : "待识别")),
+          element("li", "", "已点赞 " + likes + " 条"), element("li", "", "已回复 " + replies + " 条")));
+      if (group.reason) context.append(element("p", "muted", group.reason));
+      const comments = element("section", "cw-comments", element("h3", "", "主评论与对自己的回复"));
       for (const row of group.comments) {
-        const details = element("article", "cw-comment", element("div", "", element("b", "", row.author || (row.eligible ? "可处理评论" : "互动通知")),
-          element("time", "", prettyTime(row.time || row.observed, displayClock))),
-          element("p", "", row.text || row.reason || "通知内容未随记录保存"));
-        if (!douyin && row.replied) details.append(element("p", "cw-message-body", "我 · " + row.replied));
-        if (!douyin && !row.uncertain) {
-          const actions = element("div", "cw-tools");
-          if (!row.liked) actions.append(button("点赞", "quiet", () => void run("round-run", () => interact(row, "like"))));
-          if (!row.replied) {
-            const input = element("textarea");
-            input.rows = 1;
-            input.placeholder = "写回复";
-            input.setAttribute("aria-label", "回复 " + row.author);
-            input.value = row.draft || "";
-            input.addEventListener("input", () => {
-              row.draft = input.value;
-              const batch = context.querySelector(".cw-round-actions .primary");
-              if (batch) batch.disabled = !group.comments.some((item) => item.draft?.trim() && !item.replied && !item.uncertain);
-            });
-            actions.append(input, button("回复", "quiet", () => {
-              if (input.value.trim()) void run("round-run", () => interact(row, "reply", input.value.trim()));
-            }));
-          }
-          if (actions.childElementCount) details.append(actions);
-        }
-        if (row.uncertain) details.append(blank("平台回执待核对"));
+        const details = element("article", "cw-comment", element("div", "", element("b", "", row.author || "互动通知"),
+          element("time", "", prettyTime(row.time, displayClock))),
+          element("p", "", row.text || "通知已收取，评论正文待读取"));
+        if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
+        if (row.like === "uncertain" || row.reply === "uncertain") details.append(blank("平台回执待核对。"));
+        if (row.reply === "failed") details.append(blank("平台未确认回复。"));
         comments.append(details);
       }
       return element("div", "cw-panel cw-round-details", context, comments);
@@ -628,9 +496,7 @@
 
     async function analyzeWork(work) {
       if (!douyin) {
-        state.chatDraft = "请读取这条 B 站作品的视频和音频，整理内容以辅助回复评论，并将识别结果保存到应用工作区。" + "\n" + work.url;
-        showPage("overview");
-        panel.querySelector(".cw-composer textarea")?.focus();
+        await loadBiliRecognition(work, true);
         return;
       }
       await run("recognition", async () => {
@@ -815,10 +681,10 @@
         } else frame.append(cover(work));
         const recognition = element("div", "cw-recognition", element("div", "cw-titleline",
           pill(work.cached ? "✓ 识别已缓存" : "识别记录", work.cached ? "green" : "neutral"),
-          work.cached ? null : button(douyin ? "读取识别记录" : "请大肥鱼识别", "quiet", () => void analyzeWork(work))));
+          work.cached ? null : button(douyin ? "读取识别记录" : "识别视频内容", "quiet", () => void analyzeWork(work))));
         if (work.summary) recognition.append(element("details", "", element("summary", "", "查看识别记录"), element("p", "", work.summary)));
         if (work.desc) recognition.append(element("p", "muted", work.desc));
-        middle.append(frame, recognition, collectionLink(work), message("recognition"));
+        middle.append(frame, recognition, collectionLink(work), message(douyin ? "recognition" : "recognition-" + work.id));
       } else middle.append(element("h3", "", "作品预览"), blank("选择一个公开作品查看。"));
       const draft = element("section", "cw-draft-column", draftEditor());
       content.append(bar, message("publication-list"), element("div", "cw-works", side, middle, draft));
@@ -837,7 +703,16 @@
         if (state.settingsDraft == null) state.settingsDraft = profile.persona || "";
       });
     }
-    async function saveSettings(likes) {
+    async function loadAutomationSettings() {
+      if (!connected() || douyin && (!state.account?.notice_account || !state.account?.notice_agent_enabled)) {
+        state.automation = null;
+        return;
+      }
+      await run("automation", async () => {
+        state.automation = await request(appURL + "/creator-rounds?view=settings");
+      });
+    }
+    async function saveSettings(likes, replies) {
       await run("settings-save", async () => {
         if (!state.profile) throw new Error("请先读取角色设定。");
         state.profile = await sendJSON(appURL + "/persona", { revision: state.profile.revision, persona: state.settingsDraft || "" }, "PUT");
@@ -848,6 +723,12 @@
             await loadAccount();
             throw new Error("角色设定已保存。自动点赞设置未保存：" + reason.message);
           }
+        }
+        if (state.automation && (replies !== !!state.automation.replies || likes !== !!state.automation.likes)) {
+          const autoLikes = douyin ? !!state.account?.auto_comment_likes_enabled : likes;
+          state.automation = await sendJSON(appURL + "/creator-rounds", {
+            action: "settings", revision: state.automation.revision, likes: autoLikes, replies
+          });
         }
         state.settingsSaved = true;
       });
@@ -879,13 +760,15 @@
         state.settingsSaved = false;
         count.textContent = Array.from(appRole.value).length + " / 4000";
       });
-      const [likes, likeControl] = toggle(!!state.account?.auto_comment_likes_enabled, !douyin || !connected(),
-        douyin ? "按已授权的评论范围自动点赞。" : "可在执行回合里批量点赞。", "评论自动点赞");
-      const [replies] = toggle(false, true, "自动回复服务尚未接入。", "评论自动回复");
+      const [likes, likeControl] = toggle(douyin ? !!state.account?.auto_comment_likes_enabled : !!state.automation?.likes,
+        !connected() || !douyin && !state.automation, "处理新收到且符合条件的评论。", "评论自动点赞");
+      const replyReady = connected() && !!state.automation && (!douyin || !!state.account?.replies_enabled);
+      const [replies, replyControl] = toggle(!!state.automation?.replies, !replyReady,
+        replyReady ? "由工作站模型按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");
       const save = button("保存设置", "primary");
       save.type = "submit";
       save.disabled = !state.profile || state.busy.has("settings-save");
-      form.addEventListener("submit", (event) => { event.preventDefault(); void saveSettings(likeControl.checked); });
+      form.addEventListener("submit", (event) => { event.preventDefault(); void saveSettings(likeControl.checked, replyControl.checked); });
       const shared = element("details", "readonly", element("summary", "", state.global ? "查看主角色 Markdown" : "未读取工作站角色设定"),
         element("p", "", state.global));
       form.append(element("h3", "", "角色设定"), element("p", "muted", "工作站设定 + 应用设定 · 应用角色优先"),
@@ -897,7 +780,7 @@
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),
         element("hr"),
         element("div", "cw-tools", save, state.settingsSaved ? pill("✓ 已保存", "green") : null),
-        message("settings"), message("settings-save"), message("account"));
+        message("settings"), message("settings-save"), message("account"), message("automation"));
       const preview = element("aside", "cw-panel cw-persona-preview",
         element("h3", "cw-side-heading", "当前生效的角色顺序"),
         element("ol", "", element("li", "", element("b", "", "应用内角色设定（优先）"), element("p", "", state.profile?.persona?.slice(0, 200) || "沿用工作站角色。")),
@@ -912,7 +795,7 @@
     render();
     void loadAccount().then(() => {
       void loadCatalog();
-      if (douyin && state.account?.notice_account) void loadRounds();
+      if (connected()) void loadRounds();
     });
     void loadChat();
     void loadPublications();
