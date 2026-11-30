@@ -64,12 +64,18 @@ func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID}
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewNRGBA(image.Rect(0, 0, 48, 24))); err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID,
+		image: comfyui.Image{Data: pngBytes.Bytes(), SHA256: localComfyDigest(pngBytes.Bytes()), Width: 48, Height: 24}}
 	setUpLocalComfyChat(t, f, backend)
 	const route = "/api/local/project-tools/comfyui/action"
 	id := "bili-comfy-creation-test"
 	request := map[string]any{"request_id": id, "app_id": "bilibili", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}
-	if code, started := f.request("POST", route, request, true); code != http.StatusOK || backend.submits != 1 {
+	code, started := f.request("POST", route, request, true)
+	if code != http.StatusOK || backend.submits != 1 {
 		t.Fatalf("start: %d %#v submits=%d", code, started, backend.submits)
 	}
 	store, in, err := f.handler.chat.conversation()
@@ -85,6 +91,12 @@ func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
 	}
 	if code, reused := f.request("POST", route, request, true); code != http.StatusOK || reused["reused"] != true || backend.submits != 1 {
 		t.Fatalf("creator replay: %d %#v submits=%d", code, reused, backend.submits)
+	}
+	jobID := started["result"].(map[string]any)["job_id"]
+	backend.state = comfyui.Completed
+	code, final := f.request("POST", route, map[string]any{"request_id": "bili-comfy-creation-status", "app_id": "bilibili", "action": "job", "job_id": jobID}, true)
+	if code != http.StatusOK || final["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
+		t.Fatalf("application output could not be registered: %d %#v fetches=%d", code, final, backend.fetches)
 	}
 }
 

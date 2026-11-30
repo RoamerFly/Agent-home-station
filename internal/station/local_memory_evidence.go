@@ -197,7 +197,7 @@ func (t *localToolSet) checkProjectRequestMemory(ctx context.Context, trace stri
 	if t.publications == nil || t.store == nil || source == nil || trace == "" {
 		return errors.New("项目工具原请求的应用资料无法核对")
 	}
-	in := companion.Input{Channel: companion.LocalChannel, Account: t.access.fishID, Thread: t.localThread(t.access.ownerID),
+	in := companion.Input{Channel: companion.LocalChannel, Account: t.access.fishID, Thread: source.Thread,
 		Sender: t.access.ownerID, TraceID: trace, Source: source, MessageTime: source.OccurredAt}
 	return t.publications.checkRequestMemoryEvidence(ctx, t.store, in)
 }
@@ -220,6 +220,7 @@ func (h *localChatService) artifactMemoryEvidence(ctx context.Context, a localAr
 		}
 		seen[a.ID] = true
 		if a.Source != nil {
+			in.Thread = a.Source.Thread
 			in.TraceID, in.Source, in.MessageTime = a.Request, a.Source, a.Source.OccurredAt
 			proofs, err := h.requestMemoryEvidence(ctx, store, in)
 			if err != nil {
