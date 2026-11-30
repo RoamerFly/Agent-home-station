@@ -327,7 +327,18 @@ func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owne
 	}
 	page, err := readComments(ctx, profile, stationbrowser.DouyinCommentsRequest{VideoID: input.WorkID, RootCommentID: input.RootCommentID, Cursor: input.Cursor, Limit: 20}, authorize)
 	if err != nil {
-		return status, http.StatusServiceUnavailable, errors.New("当前作品评论无法安全读取")
+		switch {
+		case errors.Is(err, stationbrowser.ErrDouyinLoginActive):
+			return status, http.StatusConflict, errors.New("抖音登录窗口正在使用浏览器，请关闭后继续")
+		case errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired):
+			return status, http.StatusConflict, errors.New("抖音网页登录已失效，请重新登录后继续")
+		case errors.Is(err, stationbrowser.ErrDouyinCommentsCursorExpired):
+			return status, http.StatusConflict, errors.New("当前作品评论续页位置已失效，请重新核对")
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+			return status, http.StatusServiceUnavailable, errors.New("当前作品评论读取超时，请继续重试")
+		default:
+			return status, http.StatusServiceUnavailable, errors.New("当前作品评论页未提供可核对的评论证据，请打开该作品确认评论可见后继续")
+		}
 	}
 	if len(page.Comments) > 20 || !page.Complete && (len(page.Comments) == 0 || page.NextCursor != page.Comments[len(page.Comments)-1].ID) ||
 		page.Complete && page.NextCursor != "" {
