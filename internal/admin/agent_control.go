@@ -1054,7 +1054,7 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 			continue
 		}
 		if t.State == "waiting" && !t.ReportOnly && !t.ReminderDue && (ownerContinuation || contains(cfg.Companion.ProactiveThreads, t.Thread)) {
-			if jobID := t.runningComfyJobID(); jobID != "" && access.workspaceExecutionAllowed() {
+			if jobID := t.comfyJobIDToPoll(); jobID != "" && access.workspaceExecutionAllowed() {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				args, _ := json.Marshal(map[string]string{"action": "job", "job_id": jobID, "job_action": "status"})
 				access.trace.TraceID = "task-poll-" + t.ID

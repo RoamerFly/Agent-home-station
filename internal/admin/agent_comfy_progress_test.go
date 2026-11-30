@@ -184,8 +184,31 @@ func TestComfyPollReleasesTerminalOrUnverifiedJobs(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := a.data.Tasks[task.ID]
-		if got.runningComfyJobID() != "" || !got.Next.Equal(now) || got.Actions[len(got.Actions)-1].State != test.state {
+		if got.runningComfyJobID() != "" || got.Actions[len(got.Actions)-1].State != test.state {
 			t.Fatalf("result %s did not release task correctly", test.state)
 		}
+		if test.state == "outcome_unknown" {
+			if got.comfyJobIDToPoll() != "original" || !got.Next.Equal(now.Add(15*time.Second)) {
+				t.Fatalf("uncertain result should schedule a read-only retry: %+v", got)
+			}
+			if err := a.finishComfyPoll(got, "original", json.RawMessage(`{"action":"job","job_id":"original"}`), test.result, nil, got.Next); err != nil {
+				t.Fatal(err)
+			}
+			if paused := a.data.Tasks[task.ID]; paused.State != "needs_review" || !paused.Next.IsZero() {
+				t.Fatalf("second uncertain result kept scheduling: %+v", paused)
+			}
+		} else if !got.Next.Equal(now) {
+			t.Fatalf("verified terminal result did not wake the original task: %+v", got)
+		}
+	}
+}
+
+func TestComfyPollKeepsOriginalJobWhenOtherJobIsInspected(t *testing.T) {
+	task := agentTask{Actions: []taskAction{
+		{Tool: "station_comfy", Arguments: `{"action":"job","job_id":"original"}`, Result: `{"job_id":"original","state":"running","progress_unavailable":"comfy_direct_failed"}`, State: "running"},
+		{Tool: "station_comfy", Arguments: `{"action":"job","job_id":"unrelated"}`, Result: `{"job_id":"unrelated","state":"running"}`, State: "running"},
+	}}
+	if task.runningComfyJobID() != "" || task.comfyJobIDToPoll() != "original" {
+		t.Fatalf("historical or unrelated job was mistaken for the live original: %+v", task.comfyJobReceipt())
 	}
 }

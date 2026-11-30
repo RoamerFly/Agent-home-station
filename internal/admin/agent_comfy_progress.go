@@ -16,11 +16,12 @@ func (t agentTask) waitingForComfyJob() bool {
 }
 
 type comfyPollReceipt struct {
-	JobID               string `json:"job_id"`
-	State               string `json:"state"`
-	Reason              string `json:"reason,omitempty"`
-	BackendState        string `json:"backend_state,omitempty"`
-	ProgressUnavailable string `json:"progress_unavailable,omitempty"`
+	JobID               string        `json:"job_id"`
+	State               string        `json:"state"`
+	Reason              string        `json:"reason,omitempty"`
+	BackendState        string        `json:"backend_state,omitempty"`
+	ProgressUnavailable string        `json:"progress_unavailable,omitempty"`
+	PollInterval        time.Duration `json:"poll_interval_ns,omitempty"`
 }
 
 func (t agentTask) runningComfyJobID() string {
@@ -31,13 +32,23 @@ func (t agentTask) runningComfyJobID() string {
 	return ""
 }
 
+func (t agentTask) comfyJobIDToPoll() string {
+	receipt := t.comfyJobReceipt()
+	// Older builds saved an unverified "running" result. Recheck that job
+	// through the host before handing the task back to the model.
+	if receipt.active() || receipt.State == "running" || receipt.State == "outcome_unknown" || receipt.State == "needs_review" {
+		return receipt.JobID
+	}
+	return ""
+}
+
 func (r comfyPollReceipt) active() bool {
 	return r.ProgressUnavailable == "" && (r.State == "running" || r.State == "queued" || r.State == "finalizing")
 }
 
 func (t agentTask) comfyJobReceipt() comfyPollReceipt {
-	for i := len(t.Actions) - 1; i >= 0; i-- {
-		action := t.Actions[i]
+	var bound comfyPollReceipt
+	for _, action := range t.Actions {
 		if action.Tool != "station_comfy" {
 			continue
 		}
@@ -49,21 +60,23 @@ func (t agentTask) comfyJobReceipt() comfyPollReceipt {
 		if action.ComfyRun {
 			input.Action = "run"
 		} else if json.Unmarshal([]byte(action.Arguments), &input) != nil {
-			return comfyPollReceipt{}
+			continue
 		}
 		if input.Action != "job" && input.Action != "status" && input.Action != "run" {
 			continue
 		}
-		if input.JobAction == "cancel" || !t.CorrectionAt.IsZero() && (!action.At.After(t.CorrectionAt) || !t.CorrectionWorkStartedAt.After(t.CorrectionAt)) {
-			return comfyPollReceipt{}
+		if !t.CorrectionAt.IsZero() && (!action.At.After(t.CorrectionAt) || !t.CorrectionWorkStartedAt.After(t.CorrectionAt)) {
+			continue
 		}
 		var result comfyPollReceipt
 		if json.Unmarshal([]byte(action.Result), &result) != nil || result.JobID == "" || input.JobID != "" && result.JobID != input.JobID || action.State != result.State {
-			return comfyPollReceipt{}
+			continue
 		}
-		return result
+		if input.Action == "run" || bound.JobID == "" || bound.JobID == result.JobID {
+			bound = result
+		}
 	}
-	return comfyPollReceipt{}
+	return bound
 }
 
 func (p *permittedTools) observeComfyJob(action, requestedID string, result json.RawMessage) {
@@ -126,18 +139,27 @@ func (a *agentControl) finishComfyPoll(snapshot agentTask, jobID string, args js
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	t, ok := a.data.Tasks[snapshot.ID]
-	if !ok || t.State != "waiting" || !t.Updated.Equal(snapshot.Updated) || t.runningComfyJobID() != jobID {
+	if !ok || t.State != "waiting" || !t.Updated.Equal(snapshot.Updated) || t.comfyJobIDToPoll() != jobID {
 		return nil
 	}
 	old := copyTask(t)
+	last := old.comfyJobReceipt()
+	delay := t.Next.Sub(t.Updated)
+	if last.PollInterval > 0 {
+		delay = last.PollInterval
+	}
+	if delay <= 0 {
+		delay = time.Minute
+	}
 	var receipt comfyPollReceipt
 	valid := pollErr == nil && json.Unmarshal([]byte(result), &receipt) == nil && receipt.JobID == jobID && receipt.State != ""
 	if valid && receipt.active() {
-		delay := t.Next.Sub(t.Updated)
-		if delay <= 0 {
-			delay = time.Minute
-		}
 		t.Next = now.Add(delay)
+		if last.State == "outcome_unknown" {
+			// Clear the one-shot retry marker after a verified recovery.
+			compact, _ := json.Marshal(receipt)
+			t.Actions = append(t.Actions, taskAction{Tool: "station_comfy", Arguments: string(args), Result: string(compact), State: receipt.State, At: now})
+		}
 	} else {
 		state := receipt.State
 		if !valid {
@@ -146,19 +168,24 @@ func (a *agentControl) finishComfyPoll(snapshot agentTask, jobID string, args js
 			if pollErr != nil {
 				failure = logText(mcptools.FailureDescription(pollErr), 500)
 			}
-			compact, _ := json.Marshal(comfyPollReceipt{JobID: jobID, State: state, Reason: failure})
+			compact, _ := json.Marshal(comfyPollReceipt{JobID: jobID, State: state, Reason: failure, PollInterval: delay})
 			result = string(compact)
 		}
 		entry := taskAction{Tool: "station_comfy", Arguments: string(args), Result: logText(result, 2200), State: state, At: now}
 		t.Actions = append(t.Actions, entry)
-		if len(t.Actions) > 24 {
-			t.Actions = t.Actions[len(t.Actions)-24:]
-		}
 		t.Next = now
-		if valid && receipt.State == "needs_review" && (receipt.Reason == "original_backend_not_running" || receipt.Reason == "original_prompt_not_found") {
+		if !valid && last.State != "outcome_unknown" {
+			t.Next = now.Add(15 * time.Second)
+		} else if !valid || receipt.State == "needs_review" {
 			t.State, t.Next = "needs_review", time.Time{}
-			t.LastResult = "原 ComfyUI 作业已停止自动查询（" + receipt.Reason + "）。"
+			t.LastResult = "原 ComfyUI 作业状态：" + state
+			if valid && receipt.Reason != "" {
+				t.LastResult += "（" + receipt.Reason + "）"
+			}
 		}
+	}
+	if len(t.Actions) > 24 {
+		t.Actions = t.Actions[len(t.Actions)-24:]
 	}
 	t.Updated = now
 	a.data.Tasks[t.ID] = t
