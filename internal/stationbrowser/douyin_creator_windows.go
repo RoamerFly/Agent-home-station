@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,81 @@ func OpenDouyinCreatorLogin(ctx context.Context, profile string) (*LoginWindow, 
 
 func OpenDouyinCreatorWorksLogin(ctx context.Context, profile string) (*LoginWindow, error) {
 	return openDouyinLogin(ctx, profile, douyinCreatorManage, true)
+}
+
+// VerifyCreatorWorks checks the creator page in this still-open login window.
+// The profile lock remains owned by the window, so a separate silent reader
+// cannot provide this proof until after confirmation has already closed it.
+func (w *LoginWindow) VerifyCreatorWorks(ctx context.Context) (DouyinCreatorWorksPage, error) {
+	if w == nil || !w.Active() || w.session == nil || w.pageSession == "" || w.target != douyinCreatorManage {
+		return DouyinCreatorWorksPage{}, ErrCreatorWorksUnavailable
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, DouyinCreatorWorksTimeout(0))
+	defer cancel()
+	return verifyCreatorWorksInLogin(checkCtx, w.session, w.pageSession, w.target)
+}
+
+// Observe a fresh, same-origin work_list response from the visible window's
+// own page. This never copies cookies or makes a direct API request.
+func verifyCreatorWorksInLogin(ctx context.Context, session readerSession, id, target string) (DouyinCreatorWorksPage, error) {
+	var empty DouyinCreatorWorksPage
+	for _, call := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"Network.enable", map[string]any{"maxPostDataSize": 1, "maxResourceBufferSize": 12 << 20, "maxTotalBufferSize": 24 << 20}},
+		{"Network.setCacheDisabled", map[string]any{"cacheDisabled": true}},
+		{"Network.setBypassServiceWorker", map[string]any{"bypass": true}},
+	} {
+		if err := session.Call(ctx, id, call.method, call.params, nil); err != nil {
+			return empty, ErrCreatorWorksUnavailable
+		}
+	}
+	listener := newCreatorReceiptListener(target, id)
+	listener.readWorks = true
+	listener.start(ctx, session)
+	defer listener.stop()
+	var nav struct {
+		ErrorText  string `json:"errorText"`
+		IsDownload bool   `json:"isDownload"`
+	}
+	if err := session.Call(ctx, id, "Page.navigate", map[string]any{"url": target}, &nav); err != nil || nav.ErrorText != "" || nav.IsDownload {
+		return empty, ErrCreatorWorksUnavailable
+	}
+	var serial uint64
+	for {
+		page, nextSerial, parseErr := listener.worksResultAfter(serial)
+		if nextSerial == serial {
+			if err := creatorWait(ctx); err != nil {
+				return empty, errors.Join(ErrCreatorWorksListNotObserved, err)
+			}
+			continue
+		}
+		serial = nextSerial
+		if errors.Is(parseErr, ErrCreatorWorksAccessRejected) {
+			// Session restoration may yield a second response on this page.
+			// Wait briefly for that natural response before reporting code 8.
+			until := time.Now().Add(4 * time.Second)
+			for time.Now().Before(until) {
+				if _, later, _ := listener.worksResultAfter(serial); later != serial {
+					break
+				}
+				if err := creatorWait(ctx); err != nil {
+					return empty, errors.Join(parseErr, err)
+				}
+			}
+			if _, later, _ := listener.worksResultAfter(serial); later != serial {
+				continue
+			}
+		}
+		if parseErr != nil {
+			return empty, parseErr
+		}
+		if page.Account == "" || len(page.PageIDs) == 0 {
+			return empty, ErrCreatorWorksUnavailable
+		}
+		return page, nil
+	}
 }
 
 func ContinueDouyinPublication(ctx context.Context, profile string, in CreatorPublicationRequest, authorize func() error) (CreatorPublicationResult, error) {
@@ -75,10 +151,18 @@ func readDouyinCreatorWorks(ctx context.Context, profile, target string, input D
 	if input.Page < 0 || input.Page > 0 && (input.PreviousAccount == "" || input.PreviousPageKey == "") {
 		return page, ErrCreatorWorksChanged
 	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, DouyinCreatorWorksTimeout(input.Page))
 	defer cancel()
-	_, err := runDouyinCreator(ctx, profile, target, CreatorPublicationRequest{Submitted: true, worksRequest: &input, worksPage: &page}, authorize, fixture)
-	return page, err
+	for attempt := 0; attempt < 3; attempt++ {
+		page = DouyinCreatorWorksPage{}
+		_, err := runDouyinCreator(ctx, profile, target, CreatorPublicationRequest{Submitted: true, worksRequest: &input, worksPage: &page}, authorize, fixture)
+		if !errors.Is(err, ErrCreatorWorksAccessRejected) || attempt == 2 || ctx.Err() != nil {
+			return page, err
+		}
+		// A new target also creates a new execution world. Reusing the old
+		// page after navigation would leave its isolated world invalid.
+	}
+	return page, ErrCreatorWorksAccessRejected
 }
 
 func runDouyinCreator(ctx context.Context, profile, target string, in CreatorPublicationRequest, authorize func() error, fixture bool) (CreatorPublicationResult, error) {
@@ -164,6 +248,9 @@ type creatorPageState struct {
 	PreviewCount                                                                                                                                                int
 	PinMatches                                                                                                                                                  bool
 	PreviewState                                                                                                                                                string
+	Wheel                                                                                                                                                       bool
+	WheelX, WheelY, WheelDelta                                                                                                                                  float64
+	ManagedCount, ScrollableCount                                                                                                                               int
 }
 
 func creatorPage(ctx context.Context, session readerSession, id string, world int64, target, action string, in CreatorPublicationRequest) (creatorPageState, error) {
@@ -217,7 +304,13 @@ func runDouyinCreatorSession(ctx context.Context, session readerSession, target 
 			return result, err
 		}
 	}
-	if err := session.Call(ctx, id, "Network.enable", map[string]any{"maxPostDataSize": 1, "maxResourceBufferSize": 512 << 10, "maxTotalBufferSize": 2 << 20}, nil); err != nil {
+	resourceBuffer, totalBuffer := 512<<10, 2<<20
+	if in.worksRequest != nil {
+		// A single creator work can include many signed media variants. Keep
+		// the capture bounded while allowing richer real work-list pages.
+		resourceBuffer, totalBuffer = 12<<20, 24<<20
+	}
+	if err := session.Call(ctx, id, "Network.enable", map[string]any{"maxPostDataSize": 1, "maxResourceBufferSize": resourceBuffer, "maxTotalBufferSize": totalBuffer}, nil); err != nil {
 		return result, err
 	}
 	if in.worksRequest != nil {
@@ -431,24 +524,63 @@ func runDouyinCreatorSession(ctx context.Context, session readerSession, target 
 func awaitCreatorWorks(ctx context.Context, session readerSession, id string, world int64, target string, in CreatorPublicationRequest, authorize func() error, listener *creatorReceiptListener) error {
 	request := *in.worksRequest
 	seen := map[string]bool{}
+	seenIDs := map[string]bool{}
+	seenCursors := map[string]bool{}
 	var serial uint64
 	owner := request.PreviousAccount
+	var lastNextState creatorPageState
+	var beforeNext creatorWorksNetworkCounts
+	wheelDispatches := 0
+	nextFailure := func(reason string) error {
+		counts := listener.worksNetworkCounts()
+		return &creatorWorksNextFailure{reason: reason, managed: lastNextState.ManagedCount,
+			scrollable: lastNextState.ScrollableCount, wheels: wheelDispatches,
+			requests: counts.requests - beforeNext.requests, filtered: counts.filtered - beforeNext.filtered,
+			responses: counts.responses - beforeNext.responses}
+	}
 	for position := 0; ; {
 		if err := authorize(); err != nil {
 			return err
 		}
-		page, nextSerial, parseErr := listener.worksResult()
+		page, nextSerial, parseErr := listener.worksResultAfter(serial)
 		if nextSerial == serial {
 			// A sign-in redirect can prevent the first work response entirely.
 			if _, err := creatorPage(ctx, session, id, world, target, "works-check", in); err != nil {
 				return err
 			}
 			if err := creatorWait(ctx); err != nil {
-				return errors.Join(ErrCreatorWorksUnavailable, err)
+				if position > 0 {
+					return errors.Join(nextFailure("no_next_response"), err)
+				}
+				return errors.Join(ErrCreatorWorksListNotObserved, err)
 			}
 			continue
 		}
 		serial = nextSerial
+		if errors.Is(parseErr, ErrCreatorWorksAccessRejected) {
+			// The creator SPA may issue another work-list request as it finishes
+			// restoring its session. Accept only a later response observed in this
+			// same page; a persistent rejection remains a rejection.
+			until := time.Now().Add(4 * time.Second)
+			for time.Now().Before(until) {
+				if err := authorize(); err != nil {
+					return err
+				}
+				if _, later, _ := listener.worksResultAfter(serial); later != serial {
+					break
+				}
+				if err := creatorWait(ctx); err != nil {
+					return errors.Join(parseErr, err)
+				}
+			}
+			if _, later, _ := listener.worksResultAfter(serial); later != serial {
+				continue
+			}
+		}
+		if parseErr != nil {
+			return parseErr
+		}
+		page, parseErr = anchorCreatorWorksPage(page, owner, position)
 		if parseErr != nil {
 			return parseErr
 		}
@@ -456,7 +588,22 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 			return errors.Join(ErrCreatorWorksChanged, ErrCreatorWorksAccountChanged)
 		}
 		if seen[page.PageKey] {
-			return ErrCreatorWorksChanged
+			// The SPA can finish a second request for the already accepted page
+			// after the next-page control was clicked. It is not page progress.
+			// Keep waiting for a distinct response under the same deadline.
+			continue
+		}
+		for _, workID := range page.PageIDs {
+			if seenIDs[workID] {
+				return ErrCreatorWorksChanged
+			}
+			seenIDs[workID] = true
+		}
+		if page.HasMore && page.MaxCursor != "" {
+			if seenCursors[page.MaxCursor] {
+				return ErrCreatorWorksChanged
+			}
+			seenCursors[page.MaxCursor] = true
 		}
 		owner, seen[page.PageKey] = page.Account, true
 		if position == request.Page {
@@ -472,10 +619,11 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 		if position == request.Page-1 && request.PreviousPageKey != page.PageKey {
 			return ErrCreatorWorksChanged
 		}
-		if !page.HasMore {
+		if page.CoverageKnown && !page.HasMore {
 			return ErrCreatorWorksChanged
 		}
-		availableUntil := time.Now().Add(2 * time.Second)
+		beforeNext = listener.worksNetworkCounts()
+		availableUntil := time.Now().Add(10 * time.Second)
 		for {
 			if err := authorize(); err != nil {
 				return err
@@ -484,11 +632,27 @@ func awaitCreatorWorks(ctx context.Context, session readerSession, id string, wo
 			if err != nil {
 				return err
 			}
+			lastNextState = state
+			if state.Wheel {
+				if err := authorize(); err != nil {
+					return err
+				}
+				beforeNext = listener.worksNetworkCounts()
+				wheelDispatches++
+				if session.Call(ctx, id, "Input.dispatchMouseEvent", map[string]any{
+					"type": "mouseWheel", "x": state.WheelX, "y": state.WheelY,
+					"deltaX": 0, "deltaY": state.WheelDelta,
+				}, nil) != nil {
+					return nextFailure("wheel_dispatch_failed")
+				}
+				break
+			}
 			if state.Clicked {
+				beforeNext = listener.worksNetworkCounts()
 				break
 			}
 			if time.Now().After(availableUntil) {
-				return ErrCreatorWorksNextUnavailable
+				return nextFailure("entry_not_ready")
 			}
 			if err := creatorWait(ctx); err != nil {
 				return err
@@ -550,6 +714,16 @@ type creatorReceiptListener struct {
 	worksPage       DouyinCreatorWorksPage
 	worksSerial     uint64
 	worksError      error
+	worksEvents     []creatorWorksSnapshot
+	worksCounts     creatorWorksNetworkCounts
+}
+
+type creatorWorksNetworkCounts struct{ requests, filtered, responses int }
+
+type creatorWorksSnapshot struct {
+	page   DouyinCreatorWorksPage
+	serial uint64
+	err    error
 }
 
 func newCreatorReceiptListener(target, session string) *creatorReceiptListener {
@@ -562,14 +736,49 @@ func (l *creatorReceiptListener) listResult() (CreatorPublicationResult, bool) {
 	defer l.mu.Unlock()
 	return l.listReceipt, l.listLoaded
 }
-func (l *creatorReceiptListener) worksResult() (DouyinCreatorWorksPage, uint64, error) {
+func (l *creatorReceiptListener) worksResultAfter(serial uint64) (DouyinCreatorWorksPage, uint64, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	for len(l.worksEvents) > 0 && l.worksEvents[0].serial <= serial {
+		l.worksEvents = l.worksEvents[1:]
+	}
+	if len(l.worksEvents) > 0 {
+		next := l.worksEvents[0]
+		return next.page, next.serial, next.err
+	}
 	return l.worksPage, l.worksSerial, l.worksError
+}
+func (l *creatorReceiptListener) recordWorksResult(page DouyinCreatorWorksPage, err error) {
+	l.mu.Lock()
+	l.worksPage, l.worksError = page, err
+	l.worksSerial++
+	l.worksEvents = append(l.worksEvents, creatorWorksSnapshot{page: page, serial: l.worksSerial, err: err})
+	l.mu.Unlock()
+}
+func (l *creatorReceiptListener) worksNetworkCounts() creatorWorksNetworkCounts {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.worksCounts
+}
+func (l *creatorReceiptListener) failWorksResponse(err error) {
+	l.recordWorksResult(DouyinCreatorWorksPage{}, err)
 }
 func (l *creatorReceiptListener) manageEndpoint(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.User == nil && u.Scheme+"://"+u.Host == l.origin && u.Path == "/janus/douyin/creator/pc/work_list"
+}
+func (l *creatorReceiptListener) worksListEndpoint(raw string) bool {
+	if !l.manageEndpoint(raw) {
+		return false
+	}
+	u, _ := url.Parse(raw)
+	query := u.Query()
+	status, count := query["status"], query["count"]
+	if len(status) != 1 || status[0] != "0" || len(count) != 1 {
+		return false
+	}
+	n, err := strconv.Atoi(count[0])
+	return err == nil && n >= 2
 }
 func (l *creatorReceiptListener) rejection() (int, bool) {
 	l.mu.Lock()
@@ -621,7 +830,21 @@ func (l *creatorReceiptListener) start(parent context.Context, session readerSes
 						delete(requests, p.RequestID)
 						delete(accepted, p.RequestID)
 						delete(manage, p.RequestID)
-						if (l.query != nil || l.knownID != "" || l.readWorks) && l.manageEndpoint(p.Request.URL) && (p.Request.Method == "GET" || p.Request.Method == "POST") {
+						if l.readWorks {
+							l.mu.Lock()
+							if l.manageEndpoint(p.Request.URL) {
+								l.worksCounts.requests++
+							}
+							if p.Request.Method == "GET" && l.worksListEndpoint(p.Request.URL) {
+								l.worksCounts.filtered++
+							}
+							l.mu.Unlock()
+						}
+						manageRequest := (l.query != nil || l.knownID != "") && l.manageEndpoint(p.Request.URL) && (p.Request.Method == "GET" || p.Request.Method == "POST")
+						if l.readWorks {
+							manageRequest = p.Request.Method == "GET" && l.worksListEndpoint(p.Request.URL)
+						}
+						if manageRequest {
 							requests[p.RequestID] = true
 							manage[p.RequestID] = true
 						}
@@ -638,8 +861,24 @@ func (l *creatorReceiptListener) start(parent context.Context, session readerSes
 							FromServiceWorker bool
 						}
 					}
-					if json.Unmarshal(event.Params, &p) == nil && requests[p.RequestID] && p.Response.Status == 200 && !p.Response.FromServiceWorker && (l.endpoint(p.Response.URL) || (manage[p.RequestID] && l.manageEndpoint(p.Response.URL))) {
-						accepted[p.RequestID] = true
+					if json.Unmarshal(event.Params, &p) != nil || !requests[p.RequestID] {
+						continue
+					}
+					manageResponse := manage[p.RequestID] && l.manageEndpoint(p.Response.URL)
+					if l.readWorks {
+						manageResponse = manage[p.RequestID] && l.worksListEndpoint(p.Response.URL)
+						if manageResponse {
+							l.mu.Lock()
+							l.worksCounts.responses++
+							l.mu.Unlock()
+						}
+					}
+					if l.endpoint(p.Response.URL) || manageResponse {
+						if p.Response.Status == 200 && !p.Response.FromServiceWorker {
+							accepted[p.RequestID] = true
+						} else if l.readWorks && manage[p.RequestID] {
+							l.failWorksResponse(ErrCreatorWorksResponseUnverified)
+						}
 					}
 				case "Network.loadingFinished":
 					var p struct {
@@ -653,14 +892,37 @@ func (l *creatorReceiptListener) start(parent context.Context, session readerSes
 					delete(requests, p.RequestID)
 					isManage := manage[p.RequestID]
 					delete(manage, p.RequestID)
-					if p.EncodedDataLength > 256<<10 {
+					maxEncoded := float64(256 << 10)
+					if isManage && l.readWorks {
+						maxEncoded = creatorWorksResponseMax
+					}
+					if p.EncodedDataLength < 0 || p.EncodedDataLength > maxEncoded {
+						if isManage && l.readWorks {
+							cause := ErrCreatorWorksResponseUnverified
+							if p.EncodedDataLength > maxEncoded {
+								cause = ErrCreatorWorksResponseTooLarge
+							}
+							l.failWorksResponse(cause)
+						}
 						continue
 					}
 					var out struct {
 						Body          string
 						Base64Encoded bool
 					}
-					if session.Call(ctx, l.session, "Network.getResponseBody", map[string]any{"requestId": p.RequestID}, &out) != nil || len(out.Body) > 512<<10 {
+					bodyMax := 512 << 10
+					if isManage && l.readWorks {
+						bodyMax = 12 << 20 // base64 expansion of an 8 MiB body
+					}
+					bodyErr := session.Call(ctx, l.session, "Network.getResponseBody", map[string]any{"requestId": p.RequestID}, &out)
+					if bodyErr != nil || len(out.Body) > bodyMax {
+						if isManage && l.readWorks {
+							cause := ErrCreatorWorksResponseUnverified
+							if len(out.Body) > bodyMax {
+								cause = ErrCreatorWorksResponseTooLarge
+							}
+							l.failWorksResponse(cause)
+						}
 						continue
 					}
 					raw := []byte(out.Body)
@@ -668,15 +930,18 @@ func (l *creatorReceiptListener) start(parent context.Context, session readerSes
 						var err error
 						raw, err = base64.StdEncoding.DecodeString(out.Body)
 						if err != nil {
+							if isManage && l.readWorks {
+								l.failWorksResponse(ErrCreatorWorksResponseUnverified)
+							}
 							continue
 						}
 					}
 					if isManage && l.readWorks {
 						page, err := creatorWorksPage(raw)
-						l.mu.Lock()
-						l.worksPage, l.worksError = page, err
-						l.worksSerial++
-						l.mu.Unlock()
+						if err != nil && !errors.Is(err, ErrCreatorWorksResponseTooLarge) && !errors.Is(err, ErrCreatorWorksOwnerUnverified) && !errors.Is(err, ErrCreatorWorksAccessRejected) {
+							err = ErrCreatorWorksResponseUnverified
+						}
+						l.recordWorksResult(page, err)
 						continue
 					}
 					if isManage {

@@ -538,3 +538,26 @@ test('a fail-closed grounding review remains a failed round, never model silence
   assert.equal(rows[0].status, 'failed');
   assert.equal(rows[0].errors, 0, 'legacy records may not have category=error, but must retain failed status');
 });
+
+
+test('cancelled task remains done despite old unsent plan and receipt', () => {
+ const id='a'.repeat(64), trace='process-result-'+id+'-123456.123456789';
+ const rows=[entry(1,{thread_id:'room',message_id:trace,event:'task_execution_waiting',status:'waiting'})];
+ const states={['room\0'+id]:{state:'cancelled',updated:'2026-11-30T10:00:00Z'}};
+ const plans={['room\0'+trace]:{state:'waiting_receipt',index:0,total:1}};
+ const result=project(rows,states,Date.now(),{loaded:true,states:{}},{},plans);
+ assert.equal(result[0].group,'done');assert.equal(result[0].taskID,id);
+});
+
+test('all result kinds merge their attempts under a stable task', () => {
+ for(const kind of ['process','plugin','device','music']) {
+  const id='b'.repeat(64);
+  const rows=[entry(1,{message_id:kind+'-result-'+id+'-123456.123456789',status:'waiting'}),entry(2,{message_id:kind+'-result-'+id+'-123457.123456789',status:'waiting'})];
+  const result=project(rows);assert.equal(result.length,1,kind);assert.equal(result[0].taskID,id);
+ }
+});
+
+test('startup journals without message owners are not pending work',()=>{
+ const result=project([{id:'startup',time:at(1),event:'bot_resumed_saved_cursor',category:'system'}]);
+ assert.equal(result[0].system,true);assert.equal(result[0].group,'done');
+});

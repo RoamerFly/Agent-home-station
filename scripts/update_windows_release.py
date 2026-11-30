@@ -27,6 +27,7 @@ SCRIPTS = Path(__file__).resolve().parent
 EXE = "AgentHomeStation.exe"
 SERVER = Path("data/main_setting/runtime/agent-home-station-server.exe")
 MIGRATION = Path("data/main_setting/registry/migration-manifest.json")
+SOURCE_MANIFEST = Path("applications/wechat/runtime/windows-x64/windows-native-manifest.json")
 PORTS = (8080, 8082, 6174)
 MANUAL_DELETION = Path("E:/待删除")
 BOT_CONSOLE = "http://127.0.0.1:8080"
@@ -49,6 +50,29 @@ def physical(path):
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_source_lineage(release, candidate):
+    """Require a new source build to include the code already in the release."""
+    current_path = release / SOURCE_MANIFEST
+    candidate_path = candidate / SOURCE_MANIFEST
+    if not current_path.is_file() or not candidate_path.is_file():
+        return
+    current = json.loads(current_path.read_text(encoding="utf-8-sig"))
+    incoming = json.loads(candidate_path.read_text(encoding="utf-8-sig"))
+    old = current.get("source_commit", "")
+    new = incoming.get("source_commit", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", old) or not re.fullmatch(r"[0-9a-fA-F]{40}", new):
+        raise ValueError("Release source commit is missing or invalid")
+    if old == new:
+        return
+    check = subprocess.run(["git", "-C", str(SCRIPTS.parent), "merge-base", "--is-ancestor", old, new],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           text=True, check=False)
+    if check.returncode == 1:
+        raise ValueError(f"Candidate source {new} does not include installed source {old}; merge the branches before updating")
+    if check.returncode != 0:
+        raise RuntimeError(f"Unable to verify release source lineage: {check.stderr.strip()}")
 
 
 def check_active_paths(release, sources):
@@ -180,6 +204,87 @@ def listeners():
     return result
 
 
+def port_owner_pids():
+    """Read Windows TCP listener owners without opening or changing a service."""
+    if os.name != "nt":
+        raise RuntimeError("Windows port inspection is required")
+    command = (
+        "$ErrorActionPreference='Stop'; "
+        "@(Get-NetTCPConnection -State Listen "
+        "| Where-Object { $_.LocalPort -in 8080,8082,6174 } "
+        "| Select-Object LocalPort,OwningProcess) | ConvertTo-Json -Compress"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+        capture_output=True, text=True, timeout=10, check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    rows = json.loads(result.stdout.strip() or "[]")
+    if isinstance(rows, dict):
+        rows = [rows]
+    owners = {port: set() for port in PORTS}
+    for row in rows:
+        port, pid = int(row["LocalPort"]), int(row["OwningProcess"])
+        if port in owners and pid > 0:
+            owners[port].add(pid)
+    return owners
+
+
+def process_image_path(pid):
+    """Get the kernel-reported executable path; inaccessible PIDs stay unknown."""
+    kernel = ctypes.WinDLL("Kernel32.dll", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                                  wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        path = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(path))
+        return path.value if kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)) else None
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def describe_port_blockers(release, occupied):
+    """Explain why a stopped launcher cannot safely reclaim running children."""
+    try:
+        owners = port_owner_pids()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        return f"Cannot verify listener ownership for ports {occupied}: {error}. Update not started"
+    runtime = release / "applications/wechat/runtime/windows-x64"
+    fallback = release / ("env/windows-x64" if (release / "env").is_dir() else "runtimes/windows-x64")
+    expected = {
+        8080: (runtime / "wechat-admin.exe", fallback / "wechat-admin.exe"),
+        8082: (release / SERVER,),
+        6174: (runtime / "wx.exe", fallback / "wx.exe"),
+    }
+    details = []
+    for port in sorted(set(occupied) | {port for port, pids in owners.items() if pids}):
+        pids = owners.get(port, set())
+        if not pids:
+            details.append(f"{port}: listener PID unavailable")
+        for pid in sorted(pids):
+            path = process_image_path(pid)
+            known = path is not None and any(
+                os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(item))
+                for item in expected[port]
+            )
+            relation = "this release" if known else "unverified or foreign"
+            details.append(f"{port}: PID {pid}, {relation}, image {path or 'unavailable'}")
+    return (
+        "Workstation listener remains while its launcher is absent; update not started. "
+        + "; ".join(details)
+        + ". The existing release has no external graceful stop for its desktop server. "
+          "Close the owning services through their original owner, then retry; no process was terminated"
+    )
+
+
 def running_release_pids(launcher):
     """Find only processes executing this exact release, not another station copy."""
     if os.name != "nt":
@@ -230,8 +335,9 @@ def stop_release_for_update(release, timeout, on_running=None):
     if len(running) > 1:
         raise RuntimeError("Multiple processes own this release; update not started")
     if not running:
-        if listeners():
-            raise RuntimeError("Workstation ports are in use by another process; update not started")
+        occupied = listeners()
+        if occupied:
+            raise RuntimeError(describe_port_blockers(release, occupied))
         return False
     if on_running is not None:
         on_running()
@@ -414,6 +520,7 @@ def update(args, release, work):
     write_json(work / "candidate-migration.json", candidate_migration)
     if not candidate_migration["ok"]:
         raise ValueError("Candidate migration manifest is invalid")
+    verify_source_lineage(release, candidate)
     files = payload(candidate, release)
     check_active_paths(release, files.values())
     write_json(work / "plan.json", {str(path): digest(physical(source)) for path, source in files.items()})
@@ -425,8 +532,11 @@ def update(args, release, work):
         raise ValueError("Existing release migration manifest is invalid")
     bot_before = None
     if args.keep_stopped:
-        if running_release_pids(release / EXE) or listeners():
-            raise RuntimeError("Stop the workstation before a keep-stopped update")
+        if running_release_pids(release / EXE):
+            raise RuntimeError("Stop the workstation launcher before a keep-stopped update")
+        occupied = listeners()
+        if occupied:
+            raise RuntimeError(describe_port_blockers(release, occupied))
     else:
         def remember_bot_state():
             nonlocal bot_before

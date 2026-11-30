@@ -97,8 +97,10 @@ func (s *Server) stopRound(ctx context.Context, in roundActionRequest, exceptTas
 				return err
 			}
 		}
-		if err := worker.ManuallyCompleteRound(bounded, in.ThreadID, in.MessageID); err != nil && !strings.Contains(err.Error(), "trace_not_found") {
-			return err
+		if in.MessageID != "" {
+			if err := worker.ManuallyCompleteRound(bounded, in.ThreadID, in.MessageID); err != nil && !strings.Contains(err.Error(), "trace_not_found") {
+				return err
+			}
 		}
 	}
 	return nil
@@ -220,6 +222,9 @@ func (s *Server) recordClosedRoundAttempts(in roundActionRequest, reason string)
 		})
 	}
 	for trace := range traces {
+		if trace == "" {
+			continue
+		}
 		s.manager.record(bot.Record{Event: "round_manually_closed", Category: "decision", ThreadID: in.ThreadID,
 			MessageID: trace, Status: "stopped", Reason: reason, Origin: "admin"})
 	}

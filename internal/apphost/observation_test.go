@@ -13,6 +13,7 @@ type observationFixture struct {
 	version string
 	pages   map[string]ObservationPage
 	cursors []string
+	readErr error
 }
 
 func (f *observationFixture) Connections(context.Context) ([]Connection, error) {
@@ -33,11 +34,29 @@ func (f *observationFixture) ReadObservation(_ context.Context, r ObservationReq
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cursors = append(f.cursors, r.Cursor)
+	if f.readErr != nil {
+		return ObservationPage{}, f.readErr
+	}
 	page, ok := f.pages[r.Cursor]
 	if !ok {
 		return ObservationPage{}, errors.New("missing page")
 	}
 	return page, nil
+}
+
+func TestObserverPreservesOnlyValidatedWorksNextDiagnostic(t *testing.T) {
+	f := &observationFixture{allowed: true, version: "v1"}
+	o := NewObserver(observerFixtureRegistry(t, f), t.TempDir())
+	in := ObservationInput{AppID: "offline", ConnectionID: "account", ContentID: "post", Field: ObservationBody}
+	summary := "next:no_next_response m1/r1/w1/q2/f1/a1"
+	f.readErr = NewObservationWorksNextFailure(summary)
+	if _, err := o.Read(t.Context(), in); !errors.Is(err, ErrObservationDouyinWorksNextUnavailable) || err.Error() != ErrObservationDouyinWorksNextUnavailable.Error()+"（"+summary+"）" {
+		t.Fatalf("validated diagnostic lost: %v", err)
+	}
+	f.readErr = NewObservationWorksNextFailure("next:no_next_response private-info")
+	if _, err := o.Read(t.Context(), in); err != ErrObservationDouyinWorksNextUnavailable {
+		t.Fatalf("invalid diagnostic leaked: %v", err)
+	}
 }
 
 func TestObserverCommentsRefreshReadsNewPageWithoutChangingOtherEvidence(t *testing.T) {

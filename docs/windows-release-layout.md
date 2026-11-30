@@ -7,10 +7,10 @@
 - env：工作站自身的 Python、Windows Agent 运行器和媒体依赖；公共工具需要的运行环境以各自工具包中的入口为准。
 - data/applications：应用登录、记忆、会话规则、回合、应用任务和媒体记录。
 - data/publictools：工具配置、登记、任务、产物索引；catalog 存单一工作站工具登记和按内容摘要保存的安装版本。摘要目录是版本/完整性索引，不是多个大肥鱼。
-- data/workspaces：大肥鱼的唯一工作区根；按应用分为 home、wechat、douyin、bilibili 等目录，内部资料由 Agent 自行整理。个人 ComfyUI 工作流在 `home/workflows/comfyui`。
+- data/workspaces：大肥鱼的唯一工作区根；按应用分为 home、wechat、douyin、bilibili 等目录，内部资料由 Agent 自行整理。`home/works` 放成品，`home/templates` 放可复用模板，`home/Temp` 放过程草稿与日志。个人 ComfyUI 工作流在 `home/templates/comfyui`；旧 `home/workflows/comfyui` 校验复制后保留供回滚，模板列表只显示新目录。
 - data/main_setting：工作站身份、管理密码、主记忆、日志、浏览器登录资料和桌面服务。
 - data/tools：工具各自的运行状态和私有配置；`data/publictools` 存公共登记与目录索引，两个目录用途不同。
-- data/resources：共享的音乐素材；`comfyui/workflows` 保存工作流图和登记，`comfyui/custom_nodes` 保存自定义节点。`data/voices` 保存声线模型；`data/artifacts` 保存受管产物。
+- data/resources：共享的音乐素材；`comfyui/workflows` 保存工作流图和登记，`comfyui/custom_nodes` 保存自定义节点。`data/voices` 保存声线模型；`data/artifacts/work-*` 保存不可变的受管产物原件与记录，`data/artifacts/标题` 保存独立展示标题，`data/artifacts/成品展示` 按需保存供资源管理器直接打开的带扩展名副本。展示副本不计入作品大全的新作品。
 
 `applications` 与 `data/applications` 分别是应用程序和应用状态；`publictools` 与 `data/publictools` 分别是工具程序和工具登记。各工具自带的 Python/CUDA 运行环境有相同文件，但按各自入口独立运行，不能按哈希相同直接去重。`data/publictools/obs-preview/config` 是指向 `data/tools/obs-preview/config` 的目录联接，并未存第二份配置。
 
@@ -30,6 +30,8 @@ python -X utf8 scripts/update_windows_release.py --release E:\Agent\agent-home-w
 ~~~
 
 默认构建并校验候选。脚本复用经过清单验证的微信原生运行时并重新编译微信管理端、工作站 EXE 和服务。应用与工具按现有包 ID 更新程序清单所列文件。正式实例退出后，脚本逐文件进行同盘原子替换，更新发行与迁移清单，再启动工作站。健康门槛覆盖两个管理服务、原生就绪和账号在线状态。失败时有序退出候选进程并恢复程序文件及清单。证据和回滚清单留在脚本打印的事务目录。遇到意外断电时，保留锁和事务目录，先核对运行状态与回滚清单。
+
+若启动器已退出但 8080、8082 或 6174 仍有监听，更新脚本会列出 PID、可执行文件路径及其是否属于当前发行包，然后在替换前停止。旧服务端没有可从脚本外部调用的优雅停机入口；脚本不会启动旧启动器来接管，也不会强制结束残留进程。由原实例正常关闭服务后再执行 `--apply`。单独构建候选不影响正在运行的发行包。
 
 回合清理事务备份使用系统临时目录。YuE 中间文件归档在任务状态目录下，LPAC 退出后清理自身的空设备替代文件。音乐成品删除只核对仍处于活动资料目录的相关文件。待删除区中的历史文件由主人手动删除。
 

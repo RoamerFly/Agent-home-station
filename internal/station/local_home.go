@@ -149,6 +149,9 @@ func NewLocalHomeHandlerWithPackageDirectories(dir, workspaceRoot, password, ori
 	if err := home.migrateSingleHome(); err != nil {
 		return nil, err
 	}
+	if err := ensureSharedPersonaDocument(dir); err != nil {
+		return nil, err
+	}
 	home.registerHomeRoutes(auth, mux)
 	chat := newLocalChatService(home)
 	chat.windows = runner
@@ -372,7 +375,7 @@ func (h *localHomeService) ensureDirectory(record fishidentity.Record) error {
 		return errors.New("家目录暂不可用，身份已保留，请检查目录后重试")
 	}
 	defer root.Close()
-	for _, name := range []string{"scratch", "diary", "projects", "works", "Project Tools", "Connected Apps"} {
+	for _, name := range []string{"scratch", "diary", "projects", "works", "templates", "Temp", "Project Tools", "Connected Apps"} {
 		child, err := workspacefs.EnsureDirectory(root, name)
 		if err != nil {
 			return errors.New("家目录准备未完成，身份与已有文件保留")
