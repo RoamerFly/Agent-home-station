@@ -23,10 +23,17 @@ type asset struct {
 }
 
 var routes = map[string]asset{
-	"/assets/bilibili-workbench.js": {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
-	"/":                             {file: "local-home.html", contentType: "text/html; charset=utf-8"},
-	"/assets/local-home.js":         {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
-	"/assets/local-home.css":        {file: "local-home.css", contentType: "text/css; charset=utf-8"},
+	"/assets/harbor.css":                     {file: "harbor.css", contentType: "text/css; charset=utf-8"},
+	"/assets/motion.css":                     {file: "motion.css", contentType: "text/css; charset=utf-8"},
+	"/assets/moments/moments.js":             {file: "moments/moments.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/moments/lib.js":                 {file: "moments/lib.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/moments/liquid-type/moment.js":  {file: "moments/liquid-type/moment.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/moments/liquid-type/moment.css": {file: "moments/liquid-type/moment.css", contentType: "text/css; charset=utf-8"},
+	"/assets/bilibili-workbench.js":          {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/":                                      {file: "local-home.html", contentType: "text/html; charset=utf-8"},
+	"/assets/local-home.js":                  {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/workspace-theme.css":            {file: "workspace-theme.css", contentType: "text/css; charset=utf-8"},
+	"/assets/local-home.css":                 {file: "local-home.css", contentType: "text/css; charset=utf-8"},
 	// The station shell uses the smaller WebP; the PNG stays as the legacy
 	// console's fallback because that page still links to it.
 	"/assets/whale-girl-cutout.webp": {file: "whale-girl-cutout.webp", contentType: "image/webp"},

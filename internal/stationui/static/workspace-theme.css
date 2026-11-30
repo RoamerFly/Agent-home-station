@@ -1,0 +1,57 @@
+/* Shared Windows workbench palette and density. Each shell owns its layout. */
+:root,
+[data-console-theme="light"] {
+  color-scheme: light;
+  --station-canvas: oklch(96.5% .010 251);
+  --station-recess: oklch(93.5% .018 251);
+  --station-paper: oklch(99% .004 251);
+  --station-field: oklch(97.8% .008 251);
+  --station-ink: oklch(27% .043 253);
+  --station-muted: oklch(46% .044 253);
+  --station-line: oklch(88% .022 251);
+  --station-field-line: oklch(68% .037 251);
+  --station-accent: oklch(47% .157 256);
+  --station-accent-hover: oklch(41% .152 256);
+  --station-selection: oklch(93% .032 252);
+  --station-on-accent: oklch(99% .004 251);
+  --station-good: oklch(46% .103 161);
+  --station-warn: oklch(48% .106 70);
+  --station-danger: oklch(49% .168 21);
+}
+:root[data-theme="dark"],
+[data-console-theme="dark"] {
+  color-scheme: dark;
+  --station-canvas: oklch(21% .027 254);
+  --station-recess: oklch(24% .034 254);
+  --station-paper: oklch(27% .036 254);
+  --station-field: oklch(30% .039 254);
+  --station-ink: oklch(94% .012 251);
+  --station-muted: oklch(77% .030 251);
+  --station-line: oklch(37% .043 254);
+  --station-field-line: oklch(60% .052 252);
+  --station-accent: oklch(79% .109 252);
+  --station-accent-hover: oklch(86% .077 252);
+  --station-selection: oklch(34% .062 255);
+  --station-on-accent: oklch(22% .046 254);
+  --station-good: oklch(79% .125 160);
+  --station-warn: oklch(83% .112 82);
+  --station-danger: oklch(78% .126 18);
+}
+
+:root {
+  --station-rail: oklch(26% .047 252);
+  --station-rail-hover: oklch(32% .052 252);
+  --station-rail-selected: oklch(38% .061 252);
+  --station-rail-line: oklch(46% .051 252);
+  --station-rail-ink: oklch(97% .009 251);
+  --station-rail-muted: oklch(83% .028 251);
+  --station-rail-focus: oklch(85% .077 251);
+  --station-font: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", sans-serif;
+  --station-heading-font: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+  --station-caption: .8125rem;
+  --station-title: 1.625rem;
+  --station-radius: 8px;
+  --station-gutter: clamp(12px, 2vw, 28px);
+  --station-control: 38px;
+  --station-nav: 176px;
+}

@@ -10,6 +10,8 @@ func TestConsoleAssetsServeRoundProjectionWithCorrectContentTypes(t *testing.T) 
 	for _, item := range []struct{ path, contentType, marker string }{
 		{"/assets/rounds.js", "text/javascript", "WechatRounds"},
 		{"/assets/save-actions.js", "text/javascript", "WechatSaveActions"},
+		{"/assets/harbor.css", "text/css", ".harbor-journal"},
+		{"/assets/workspace-theme.css", "text/css", "--station-accent"},
 		{"/assets/console.css", "text/css", ".round-summary"},
 		{"/assets/workbench.js", "text/javascript", "WechatWorkbench"},
 		{"/assets/workbench.css", "text/css", ".flow-node"},

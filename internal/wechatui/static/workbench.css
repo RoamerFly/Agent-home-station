@@ -239,3 +239,21 @@ dialog.flow-inspector .key-row button { flex:none; align-self:auto; }
 
 .canvas-active #notice { position:static; width:auto; max-width:none; margin:12px 0 0; padding:10px 14px; font-size:13px; }
 .canvas-active #unsaved-bar { position:static; transform:none; width:auto; max-width:none; margin:12px 0 0; box-shadow:none; }
+
+.content { padding: clamp(8px, 2vw, 20px); }
+.flow-toolbar { gap: 8px; }
+.flow-workspace { background: var(--surface); border-radius: var(--station-radius); }
+.flow-viewport,
+:root[data-theme="dark"] .flow-viewport {
+ background-color: var(--bg);
+ background-image: radial-gradient(var(--field-line) .7px, transparent .8px);
+}
+.console-dialog { max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
+.dialog-body { overscroll-behavior: contain; scroll-padding-block: 12px; }
+@media (max-width: 600px) {
+ .flow-toolbar .flow-name { flex-basis: 100%; max-width: none; }
+ .flow-toolbar select { max-width: 100%; }
+ .flow-controls { left: 8px; max-width: calc(100% - 16px); }
+ .flow-minimap { bottom: 100px; right: 8px; width: 110px; height: 64px; }
+ .console-dialog { padding: 12px; }
+}
