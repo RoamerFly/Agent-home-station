@@ -93,16 +93,32 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 操作无效")
 		return
 	}
+	var pendingView map[string]any
 	if request.Action == "jobs" || request.Action == "job" && request.JobAction == "status" {
 		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID)
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, "ComfyUI 作业查询失败："+comfyDirectReason(err))
 			return
 		}
-		websession.Respond(w, http.StatusOK, map[string]any{"result": view})
-		return
+		// Active progress remains readable without the foreground chat lock.
+		// Terminal backend results enter the normal checkpointed tool path below
+		// so the artifact is registered before the job reports completion.
+		if request.Action == "job" && request.JobAction == "status" {
+			if _, pending := view["persisted_state"]; pending {
+				pendingView = view
+			}
+		}
+		if pendingView == nil {
+			websession.Respond(w, http.StatusOK, map[string]any{"result": view})
+			return
+		}
 	}
 	if !h.tryForegroundTurn(r.Context()) {
+		if pendingView != nil {
+			pendingView["state"] = "running"
+			websession.Respond(w, http.StatusOK, map[string]any{"result": pendingView})
+			return
+		}
 		websession.Fail(w, http.StatusConflict, "当前工作站会话正在处理，请稍后查询原作业")
 		return
 	}

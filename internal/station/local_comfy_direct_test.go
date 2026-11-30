@@ -1,16 +1,54 @@
 package station
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"wechat-bot/internal/comfyui"
 	"wechat-bot/internal/companion"
 )
+
+func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
+	f, registration := comfyDeploymentFixture(t)
+	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, result)
+	}
+	record, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewNRGBA(image.Rect(0, 0, 48, 24))); err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID,
+		image: comfyui.Image{Data: pngBytes.Bytes(), SHA256: localComfyDigest(pngBytes.Bytes()), Width: 48, Height: 24}}
+	setUpLocalComfyChat(t, f, backend)
+	const route = "/api/local/project-tools/comfyui/action"
+	code, started := f.request("POST", route, map[string]any{"request_id": "comfy-complete-run", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}, true)
+	if code != http.StatusOK {
+		t.Fatalf("start: %d %#v", code, started)
+	}
+	jobID, _ := started["result"].(map[string]any)["job_id"].(string)
+	backend.state = comfyui.Completed
+	statusRequest := map[string]any{"request_id": "comfy-complete-status", "action": "job", "job_id": jobID}
+	code, settled := f.request("POST", route, statusRequest, true)
+	if code != http.StatusOK || settled["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
+		t.Fatalf("completed output not published: %d %#v fetches=%d", code, settled, backend.fetches)
+	}
+	code, again := f.request("POST", route, statusRequest, true)
+	if code != http.StatusOK || again["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
+		t.Fatalf("status published twice: %d %#v fetches=%d", code, again, backend.fetches)
+	}
+}
 
 func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 	f, registration := comfyDeploymentFixture(t)
