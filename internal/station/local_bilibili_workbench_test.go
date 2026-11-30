@@ -57,9 +57,9 @@ func TestBiliWorkbenchLoginReplyReplayAndPrecision(t *testing.T) {
 		case "/x/web-interface/nav":
 			payload = `{"code":0,"data":{"isLogin":true,"uname":"测试账号","mid":123}}`
 		case "/x/web-interface/view":
-			payload = `{"code":0,"data":{"aid":42,"bvid":"BV1GJ411x7h7","title":"测试"}}`
+			payload = `{"code":0,"data":{"aid":42,"owner":{"mid":123},"bvid":"BV1GJ411x7h7","title":"测试"}}`
 		case "/x/v2/reply/reply":
-			payload = `{"code":0,"data":{"root":{"rpid":9007199254740993,"oid":42,"root":0}}}`
+			payload = `{"code":0,"data":{"root":{"rpid":9007199254740993,"oid":42,"type":1,"root":0}}}`
 		case "/x/v2/reply/add":
 			posts++
 			_ = r.ParseForm()
@@ -101,7 +101,10 @@ func TestBiliWorkbenchUncertainLikeNeverReplays(t *testing.T) {
 			posts++
 			return nil, context.DeadlineExceeded
 		}
-		payload := `{"code":0,"data":{"aid":42}}`
+		payload := `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		if r.URL.Path == "/x/v2/reply/reply" {
+			payload = `{"code":0,"data":{"root":{"rpid":9007199254740993,"oid":42,"type":1,"root":0}}}`
+		}
 		if r.URL.Path == "/x/web-interface/nav" {
 			payload = `{"code":0,"data":{"isLogin":true,"mid":123}}`
 		}
@@ -111,7 +114,7 @@ func TestBiliWorkbenchUncertainLikeNeverReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := biliWorkbenchInput{Action: "like", BVID: "BV1GJ411x7h7", Liked: true, RequestID: "uncertain"}
+	in := biliWorkbenchInput{Action: "like", BVID: "BV1GJ411x7h7", Liked: true, Root: "9007199254740993", RequestID: "uncertain"}
 	for range 2 {
 		out, err := b.execute(t.Context(), in)
 		if err != nil || out.(map[string]any)["state"] != "unknown" {

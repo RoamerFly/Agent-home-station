@@ -60,6 +60,10 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 
 type biliWorkbenchInput struct {
 	Action    string `json:"action"`
+	Kind      string `json:"kind"`
+	DynamicID string `json:"dynamic_id"`
+	Cursor    string `json:"cursor"`
+	Keyword   string `json:"keyword"`
 	Cookie    string `json:"cookie"`
 	BVID      string `json:"bvid"`
 	Root      string `json:"root"`
@@ -113,7 +117,7 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 	}
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return nil, errors.New("B站连接失败；写操作结果未确认，请先查看平台记录")
+		return nil, errors.New("B站连接失败，请检查连接后重试；若已提交互动，请先核对原操作结果")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -202,21 +206,48 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		}
 		return map[string]any{"logged_in": false}, nil
 	}
-	bvid := biliBV.FindString(in.BVID)
-	if bvid == "" {
-		return nil, errors.New("请提供 BV号或包含BV号的视频链接")
-	}
-	if in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" {
+	if in.Action != "works" && in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" {
 		return nil, errors.New("未知B站操作")
 	}
+	if cookie == "" {
+		return nil, errors.New("请先连接B站账号，读取我的作品")
+	}
+	nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+	if err != nil {
+		return nil, err
+	}
+	mid := biliString(nav["mid"])
+	if nav["isLogin"] != true || !biliInteger.MatchString(mid) {
+		return nil, errors.New("B站登录已失效，请重新连接账号")
+	}
+	if in.Kind == "" {
+		in.Kind = "video"
+	}
+	if in.Kind != "video" && in.Kind != "dynamic" {
+		return nil, errors.New("请选择我的视频或我的动态")
+	}
+	if in.Action == "works" {
+		return b.myWorks(ctx, in, cookie, mid, nav)
+	}
+	content, err := b.ownedContent(ctx, in, cookie, mid)
+	if err != nil {
+		return nil, err
+	}
+	if in.Action == "video" {
+		return biliWire(content.Data), nil
+	}
+	if !biliInteger.MatchString(content.OID) || !biliInteger.MatchString(content.Type) {
+		return nil, errors.New("该作品暂未提供评论区")
+	}
+	bvid := biliBV.FindString(in.BVID)
 	if in.Action == "like" || in.Action == "reply" {
-		if cookie == "" {
-			return nil, errors.New("请先连接B站账号")
-		}
 		if !biliRequestID.MatchString(in.RequestID) {
 			return nil, errors.New("写操作需要稳定请求编号")
 		}
-		if in.Action == "reply" && (!biliInteger.MatchString(in.Root) || strings.TrimSpace(in.Message) == "" || len(in.Message) > 12000) {
+		if !biliInteger.MatchString(in.Root) {
+			return nil, errors.New("请选择自己作品下的主评论")
+		}
+		if in.Action == "reply" && (strings.TrimSpace(in.Message) == "" || len(in.Message) > 12000) {
 			return nil, errors.New("请提供主评论编号和回复正文")
 		}
 		// Claim before any network write. An uncertain submission is never replayed.
@@ -226,7 +257,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		normalized.Cookie = ""
 		normalized.BVID = bvid
 		args, _ := json.Marshal(normalized)
-		fp := sha256.Sum256(append([]byte(biliCookieValue(cookie, "DedeUserID")), args...))
+		fp := sha256.Sum256(append([]byte(mid+"\x00"), args...))
 		fingerprint := hex.EncodeToString(fp[:])
 		if raw, err := os.ReadFile(path); err == nil {
 			var saved map[string]any
@@ -241,12 +272,12 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return nil, err
 		}
-		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "action": in.Action}
+		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "account_mid": mid, "action": in.Action}
 		raw, _ := json.Marshal(pending)
 		if err := hostfile.WritePrivate(path, raw); err != nil {
 			return nil, err
 		}
-		data, err := b.write(ctx, in, bvid, cookie)
+		data, err := b.write(ctx, in, content, cookie)
 		if err != nil {
 			pending["error"] = err.Error()
 		} else {
@@ -259,13 +290,6 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		}
 		return pending, nil
 	}
-	video, err := b.video(ctx, bvid, cookie)
-	if err != nil {
-		return nil, err
-	}
-	if in.Action == "video" {
-		return biliWire(video), nil
-	}
 	if in.Page == 0 {
 		in.Page = 1
 	}
@@ -275,7 +299,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if in.Page < 1 || in.PageSize < 1 || in.PageSize > 30 {
 		return nil, errors.New("页码需大于0；B站评论协议每页1至30条")
 	}
-	q := url.Values{"oid": {biliString(video["aid"])}, "type": {"1"}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "sort": {"2"}}
+	q := url.Values{"oid": {content.OID}, "type": {content.Type}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "sort": {"2"}}
 	path := "/x/v2/reply"
 	if in.Action == "thread" {
 		if !biliInteger.MatchString(in.Root) || in.PageSize > 20 {
@@ -288,36 +312,31 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	return biliWire(data), err
 }
 
-func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, bvid, cookie string) (map[string]any, error) {
-	video, err := b.video(ctx, bvid, cookie)
-	if err != nil {
-		return nil, err
-	}
+func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, content biliOwnContent, cookie string) (map[string]any, error) {
 	csrf := biliCookieValue(cookie, "bili_jct")
 	if csrf == "" {
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
 	}
 	q := url.Values{"csrf": {csrf}, "csrf_token": {csrf}}
-	if in.Action == "like" {
-		q.Set("aid", biliString(video["aid"]))
-		q.Set("bvid", bvid)
-		q.Set("like", "2")
-		if in.Liked {
-			q.Set("like", "1")
-		}
-		return b.api(ctx, "/x/web-interface/archive/like", q, cookie, true)
-	}
 	// Check the root belongs to this video's primary comment thread.
-	thread, err := b.api(ctx, "/x/v2/reply/reply", url.Values{"oid": {biliString(video["aid"])}, "type": {"1"}, "root": {in.Root}, "pn": {"1"}, "ps": {"1"}}, cookie, false)
+	thread, err := b.api(ctx, "/x/v2/reply/reply", url.Values{"oid": {content.OID}, "type": {content.Type}, "root": {in.Root}, "pn": {"1"}, "ps": {"1"}}, cookie, false)
 	if err != nil {
 		return nil, err
 	}
 	root, _ := thread["root"].(map[string]any)
-	if biliString(root["rpid"]) != in.Root || biliString(root["oid"]) != biliString(video["aid"]) || biliString(root["root"]) != "0" {
+	if biliString(root["rpid"]) != in.Root || biliString(root["oid"]) != content.OID || biliString(root["type"]) != content.Type || biliString(root["root"]) != "0" {
 		return nil, errors.New("主评论与该视频不匹配")
 	}
-	q.Set("oid", biliString(video["aid"]))
-	q.Set("type", "1")
+	q.Set("oid", content.OID)
+	q.Set("type", content.Type)
+	if in.Action == "like" {
+		q.Set("rpid", in.Root)
+		q.Set("action", "0")
+		if in.Liked {
+			q.Set("action", "1")
+		}
+		return b.api(ctx, "/x/v2/reply/action", q, cookie, true)
+	}
 	q.Set("root", in.Root)
 	q.Set("parent", in.Root)
 	q.Set("message", strings.TrimSpace(in.Message))

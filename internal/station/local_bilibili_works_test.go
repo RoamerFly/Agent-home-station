@@ -1,0 +1,155 @@
+package station
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const biliOwnNav = `{"code":0,"data":{"isLogin":true,"mid":123,"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`
+
+func ownBiliFixture(t *testing.T, route func(*http.Request) string) *biliWorkbench {
+	t.Helper()
+	b := &biliWorkbench{dir: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(b.dir, "session.json"), []byte(`{"Cookie":"SESSDATA=synthetic; bili_jct=synthetic"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b.client = &http.Client{Transport: biliWorkbenchTransport(func(r *http.Request) (*http.Response, error) {
+		raw := biliOwnNav
+		if r.URL.Path != "/x/web-interface/nav" {
+			raw = route(r)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(raw))}, nil
+	})}
+	return b
+}
+
+func TestBiliWorkbenchOwnListsAndContinuation(t *testing.T) {
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/space/wbi/arc/search":
+			q := r.URL.Query()
+			if q.Get("mid") != "123" || q.Get("pn") != "2" || q.Get("ps") != "50" || q.Get("w_rid") == "" {
+				t.Fatalf("wrong own-video query %v", q)
+			}
+			return `{"code":0,"data":{"page":{"count":120},"list":{"vlist":[{"mid":123,"bvid":"BV1GJ411x7h7","title":"我的视频"},{"mid":999,"bvid":"BV1xx411c7mD","title":"他人的视频"}]}}}`
+		case "/x/polymer/web-dynamic/v1/feed/space":
+			if r.URL.Query().Get("host_mid") != "123" || r.URL.Query().Get("offset") != "previous" {
+				t.Fatal("wrong own dynamic cursor")
+			}
+			return `{"code":0,"data":{"has_more":true,"offset":"next","items":[{"id_str":"9007199254740993","modules":{"module_author":{"mid":123,"pub_ts":1700000000},"module_dynamic":{"desc":{"text":"我的动态"}}}},{"id_str":"9007199254740994","modules":{"module_author":{"mid":999}}}]}}`
+		default:
+			t.Fatalf("unexpected %s", r.URL.Path)
+			return ""
+		}
+	})
+	out, err := b.execute(t.Context(), biliWorkbenchInput{Action: "works", Kind: "video", Page: 2, PageSize: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := out.(map[string]any)
+	if len(page["items"].([]biliWorkItem)) != 1 || page["has_more"] != true || page["page_size"] != 50 {
+		t.Fatalf("video page lost: %v", out)
+	}
+	out, err = b.execute(t.Context(), biliWorkbenchInput{Action: "works", Kind: "dynamic", Cursor: "previous"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page = out.(map[string]any)
+	items := page["items"].([]biliWorkItem)
+	if len(items) != 1 || items[0].DynamicID != "9007199254740993" || page["next_cursor"] != "next" {
+		t.Fatalf("dynamic precision/cursor lost: %v", out)
+	}
+}
+
+func TestBiliWorkbenchOnlyOwnContentAndComments(t *testing.T) {
+	for _, kind := range []string{"video", "dynamic"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, action := range []string{"video", "comments", "like", "reply"} {
+				t.Run(action, func(t *testing.T) {
+					writes := 0
+					b := ownBiliFixture(t, func(r *http.Request) string {
+						if r.Method == "POST" {
+							writes++
+							t.Fatal("foreign work reached write")
+						}
+						if kind == "video" {
+							return `{"code":0,"data":{"aid":42,"owner":{"mid":999}}}`
+						}
+						return `{"code":0,"data":{"item":{"id_str":"9007199254740993","modules":{"module_author":{"mid":999}},"basic":{"comment_id_str":"42","comment_type":17}}}}`
+					})
+					_, err := b.execute(t.Context(), biliWorkbenchInput{Action: action, Kind: kind, BVID: "BV1GJ411x7h7", DynamicID: "9007199254740993", Root: "100", Message: "reply", RequestID: "foreign"})
+					if err == nil || !strings.Contains(err.Error(), "不属于") || writes != 0 {
+						t.Fatalf("foreign access: %v writes=%d", err, writes)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestBiliWorkbenchDynamicCommentLikeTargetsWrapper(t *testing.T) {
+	posts := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/polymer/web-dynamic/v1/detail":
+			return `{"code":0,"data":{"item":{"id_str":"9007199254740993","modules":{"module_author":{"mid":123}},"basic":{"comment_id_str":"9007199254740997","comment_type":17},"orig":{"basic":{"comment_id_str":"42","comment_type":1},"modules":{"module_author":{"mid":999}}}}}}`
+		case "/x/v2/reply/reply":
+			if r.URL.Query().Get("oid") != "9007199254740997" || r.URL.Query().Get("type") != "17" {
+				t.Fatal("read original instead of own wrapper")
+			}
+			return `{"code":0,"data":{"root":{"rpid":9007199254740995,"oid":9007199254740997,"type":17,"root":0}}}`
+		case "/x/v2/reply/action":
+			posts++
+			_ = r.ParseForm()
+			if r.Form.Get("oid") != "9007199254740997" || r.Form.Get("rpid") != "9007199254740995" || r.Form.Get("action") != "1" || r.Form.Get("type") != "17" {
+				t.Fatalf("wrong comment like %v", r.Form)
+			}
+			return `{"code":0,"data":{}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	in := biliWorkbenchInput{Action: "like", Kind: "dynamic", DynamicID: "9007199254740993", Root: "9007199254740995", Liked: true, RequestID: "own-like"}
+	if _, err := b.execute(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.execute(t.Context(), in); err != nil || posts != 1 {
+		t.Fatalf("replayed comment like: %d %v", posts, err)
+	}
+}
+
+func TestBiliWorkbenchWrongCommentNeverPosts(t *testing.T) {
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		if r.Method == "POST" {
+			t.Fatal("mismatched comment posted")
+		}
+		if r.URL.Path == "/x/web-interface/view" {
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		}
+		return `{"code":0,"data":{"root":{"rpid":100,"oid":99,"type":1,"root":0}}}`
+	})
+	out, err := b.execute(t.Context(), biliWorkbenchInput{Action: "like", BVID: "BV1GJ411x7h7", Root: "100", Liked: true, RequestID: "wrong-comment"})
+	if err != nil || !strings.Contains(string(mustBiliJSON(out)), "不匹配") {
+		t.Fatalf("mismatch missing: %v %v", out, err)
+	}
+}
+
+func TestBiliWorkbenchWBISigning(t *testing.T) {
+	nav := map[string]any{"wbi_img": map[string]any{"img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png", "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}
+	q := url.Values{"mid": {"123"}, "keyword": {"a!b'c(d)e*f 中文"}}
+	if err := biliSignSpace(q, nav, 1700000000); err != nil {
+		t.Fatal(err)
+	}
+	expected := md5.Sum([]byte("keyword=abcdef+%E4%B8%AD%E6%96%87&mid=123&wts=1700000000" + "ea1db124af3c7062474693fa704f4ff8"))
+	if q.Get("w_rid") != hex.EncodeToString(expected[:]) {
+		t.Fatalf("WBI signature mismatch: %v", q)
+	}
+}
