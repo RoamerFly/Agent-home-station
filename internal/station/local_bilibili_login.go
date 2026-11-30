@@ -70,7 +70,7 @@ func (b *biliWorkbench) login(ctx context.Context, in biliWorkbenchInput, bindin
 		}
 		target, err := url.Parse(biliString(data["url"]))
 		key := biliString(data["qrcode_key"])
-		if err != nil || target.Scheme != "https" || target.Hostname() != "passport.bilibili.com" || key == "" {
+		if err != nil || target.Scheme != "https" || (target.Hostname() != "passport.bilibili.com" && target.Hostname() != "account.bilibili.com") || key == "" {
 			return nil, errors.New("B站二维码地址无效")
 		}
 		pending.PNG, err = qrcode.Encode(target.String(), qrcode.Medium, 256)

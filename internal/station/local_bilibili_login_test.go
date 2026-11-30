@@ -22,7 +22,7 @@ func TestBiliWorkbenchQRLoginLifecycle(t *testing.T) {
 			if r.URL.Host != "passport.bilibili.com" {
 				t.Fatal("wrong login provider")
 			}
-			raw = `{"code":0,"data":{"url":"https://passport.bilibili.com/h5-app/passport/login/scan?qrcode_key=synthetic-key","qrcode_key":"synthetic-key"}}`
+			raw = `{"code":0,"data":{"url":"https://account.bilibili.com/h5-app/passport/login/scan?qrcode_key=synthetic-key","qrcode_key":"synthetic-key"}}`
 		case "/x/passport-login/web/qrcode/poll":
 			if r.URL.Query().Get("qrcode_key") != "synthetic-key" {
 				t.Fatal("wrong poll identity")
