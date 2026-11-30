@@ -41,6 +41,24 @@ func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 		t.Fatalf("direct run did not return project job: %#v", result)
 	}
 	jobID, _ := view["job_id"].(string)
+	// Read-only status is available while a foreground render or chat turn holds
+	// the conversation lock, and the latest job can be discovered by itself.
+	f.handler.chat.turn.Lock()
+	code, latest := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-latest", "action": "jobs"}, true)
+	if code != http.StatusOK {
+		f.handler.chat.turn.Unlock()
+		t.Fatalf("latest job blocked by chat turn: %d %#v", code, latest)
+	}
+	latestView, _ := latest["result"].(map[string]any)
+	if latestView["job_id"] != jobID {
+		f.handler.chat.turn.Unlock()
+		t.Fatalf("latest job not selected: %#v", latestView)
+	}
+	code, statusWhileBusy := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-status-busy", "action": "job", "job_id": jobID}, true)
+	f.handler.chat.turn.Unlock()
+	if code != http.StatusOK || statusWhileBusy["result"] == nil {
+		t.Fatalf("status blocked by chat turn: %d %#v", code, statusWhileBusy)
+	}
 	code, repeated := f.request("POST", route, request, true)
 	if code != http.StatusOK || repeated["reused"] != true || backend.submits != 1 {
 		t.Fatalf("same request repeated a model or job: %d %#v submits=%d", code, repeated, backend.submits)

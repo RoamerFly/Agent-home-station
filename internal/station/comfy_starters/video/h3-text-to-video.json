@@ -9,7 +9,7 @@
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-文本理解-不独立审查.safetensors",
+      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-视频理解-不独立审查.safetensors",
       "type": "minimax",
       "device": "default"
     }

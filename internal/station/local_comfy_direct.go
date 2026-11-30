@@ -71,8 +71,8 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		tool = localComfyStartTool
 		args, _ = json.Marshal(map[string]any{"workflow_id": request.WorkflowID, "inputs": request.Inputs, "title": request.Title})
 	case "job":
-		if request.JobID == "" || request.WorkflowID != "" || request.Title != "" || len(request.Inputs) != 0 {
-			websession.Fail(w, http.StatusBadRequest, "请指定 ComfyUI 作业编号")
+		if request.WorkflowID != "" || request.Title != "" || len(request.Inputs) != 0 {
+			websession.Fail(w, http.StatusBadRequest, "ComfyUI 作业参数无效")
 			return
 		}
 		if request.JobAction == "" {
@@ -84,8 +84,22 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		}
 		tool = localComfyJobTool
 		args, _ = json.Marshal(map[string]string{"job_id": request.JobID, "action": request.JobAction})
+	case "jobs":
+		if request.JobID != "" || request.WorkflowID != "" || request.Title != "" || len(request.Inputs) != 0 {
+			websession.Fail(w, http.StatusBadRequest, "ComfyUI 作业列表不需要其他参数")
+			return
+		}
 	default:
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 操作无效")
+		return
+	}
+	if request.Action == "jobs" || request.Action == "job" && request.JobAction == "status" {
+		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID)
+		if err != nil {
+			websession.Fail(w, http.StatusConflict, "ComfyUI 作业查询失败："+comfyDirectReason(err))
+			return
+		}
+		websession.Respond(w, http.StatusOK, map[string]any{"result": view})
 		return
 	}
 	if !h.tryForegroundTurn(r.Context()) {

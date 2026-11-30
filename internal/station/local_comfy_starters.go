@@ -134,7 +134,8 @@ func localComfyMigrateLegacyH3(root string, item localComfyWorkflowRecord) (loca
 	}
 	aliases := map[string]string{
 		"Minimax-h3_Singularity_ref2va_v2_pruned_int8-参考视频模型.safetensors": "Minimax-h3_Singularity_ref2va_v2_pruned_int8-参考视频模型-内审未知.safetensors",
-		"qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors":                    "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-文本理解-不独立审查.safetensors",
+		"qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors":                    "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-视频理解-不独立审查.safetensors",
+		"qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-文本理解-不独立审查.safetensors":   "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-视频理解-不独立审查.safetensors",
 		"minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码.safetensors":  "minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码-不独立审查.safetensors",
 		"minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码.safetensors":          "minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码-不独立审查.safetensors",
 	}
