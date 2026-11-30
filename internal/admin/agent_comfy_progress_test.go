@@ -212,3 +212,25 @@ func TestComfyPollKeepsOriginalJobWhenOtherJobIsInspected(t *testing.T) {
 		t.Fatalf("historical or unrelated job was mistaken for the live original: %+v", task.comfyJobReceipt())
 	}
 }
+
+func TestRestartRechecksInterruptedComfyTaskBeforeNextTimer(t *testing.T) {
+	dir := t.TempDir()
+	a, err := newAgentControl(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := agentTask{ID: "original", State: "waiting", Next: time.Now().Add(time.Hour),
+		Actions: []taskAction{{Tool: "station_comfy", Arguments: `{"action":"job","job_id":"original"}`,
+			Result: `{"job_id":"original","state":"needs_review","reason":"original_backend_not_running"}`, State: "needs_review"}}}
+	if err := a.task(task); err != nil {
+		t.Fatal(err)
+	}
+	a, err = newAgentControl(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := a.lookupTask(task.ID, "", "")
+	if got.State != "waiting" || got.Next.After(time.Now()) || got.comfyJobIDToPoll() != "original" {
+		t.Fatalf("restart did not queue the original ID for read-only verification: %+v", got)
+	}
+}

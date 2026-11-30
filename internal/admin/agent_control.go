@@ -394,6 +394,20 @@ func newAgentControl(dir string) (*agentControl, error) {
 			a.data.Tasks[id] = t
 			changed = true
 		}
+		if t.State == "waiting" && t.Reminder == nil && t.ProcessID == "" && t.MusicJob == "" &&
+			t.PluginJob == nil && t.DeviceTask == "" && t.Delivery == nil && len(t.PendingOperations) == 0 {
+			receipt := t.comfyJobReceipt()
+			if receipt.State == "needs_review" || receipt.State == "cancelling" {
+				// Verify interrupted or cancelling renders against the restarted
+				// host instead of preserving a stale model-generated timer.
+				now := time.Now().UTC()
+				if t.Next.After(now) {
+					t.Next = now
+					a.data.Tasks[id] = t
+					changed = true
+				}
+			}
+		}
 	}
 	if changed {
 		if err := a.persist(); err != nil {

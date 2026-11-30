@@ -36,14 +36,15 @@ func (t agentTask) comfyJobIDToPoll() string {
 	receipt := t.comfyJobReceipt()
 	// Older builds saved an unverified "running" result. Recheck that job
 	// through the host before handing the task back to the model.
-	if receipt.active() || receipt.State == "running" || receipt.State == "outcome_unknown" || receipt.State == "needs_review" {
+	if receipt.active() || receipt.State == "running" || receipt.State == "outcome_unknown" || receipt.State == "needs_review" || receipt.State == "cancelling" {
 		return receipt.JobID
 	}
 	return ""
 }
 
 func (r comfyPollReceipt) active() bool {
-	return r.ProgressUnavailable == "" && (r.State == "running" || r.State == "queued" || r.State == "finalizing")
+	return r.ProgressUnavailable == "" && (r.State == "running" || r.State == "queued" || r.State == "finalizing" ||
+		r.State == "cancelling" && (r.BackendState == "in_progress" || r.BackendState == "pending"))
 }
 
 func (t agentTask) comfyJobReceipt() comfyPollReceipt {

@@ -745,6 +745,11 @@ func (c *localComfyLeasedClient) FetchMP4(ctx context.Context, ref comfyui.JobRe
 }
 
 func (c *localComfyLeasedClient) observe(ref comfyui.JobRef, remote comfyui.State) {
+	if remote == comfyui.Unknown {
+		// A lookup after restart can miss an old prompt. Only submission
+		// records can keep a lease for an unconfirmed backend operation.
+		return
+	}
 	state := string(remote)
 	if remote == comfyui.Completed {
 		state = "ready"
