@@ -287,6 +287,9 @@ func (w *stationWechatWorker) updateAgentTask(in companion.Input, state string, 
 			continue
 		}
 		task := &tasks[i]
+		if task.State == "cancelled" {
+			return nil
+		}
 		if delivery != nil {
 			copy := *delivery
 			task.Delivery = &copy
