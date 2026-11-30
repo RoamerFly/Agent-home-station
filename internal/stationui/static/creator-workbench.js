@@ -122,6 +122,25 @@
       back: () => showPage("settings"),
       ui: { element, button, pill }
     });
+    const generation = window.createCreatorWorkbenchGeneration({
+      app, send: sendJSON, ui: { element, button, select },
+      async getWork(id) {
+        const result = await request("/api/local/works/artifact-" + encodeURIComponent(id));
+        const item = result.item;
+        if (!item?.preview_url?.startsWith("/api/local/works/") || !/\.(mp4|webm)$/i.test(item.name)) {
+          throw new Error("生成成片预览暂不可用。");
+        }
+        return { ...item, id };
+      },
+      onUse(work) {
+        if (state.busy.has("draft")) return;
+        state.materials = [work, ...state.materials.filter((item) => item.id !== work.id)];
+        state.material = work.id;
+        state.draftJob = null;
+        render();
+        panel.querySelector("[data-focus-key=draftTitle]")?.focus();
+      }
+    });
     const rail = element("aside", "cw-rail", element("div", "cw-brand", logo, element("span", "", "大肥鱼的家")), nav);
     const navButtons = new Map();
     for (const [page, label, glyph] of pages) {
@@ -198,6 +217,7 @@
         button("关闭工作台", "quiet", close)));
       const content = state.accountPage ? accountPage.node : ({ overview, rounds, works, settings })[state.page]();
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
+      generation.setVisible(state.page === "works" && state.workTab === "drafts");
       const nextLog = panel.querySelector(".cw-chat-log");
       if (nextLog) nextLog.scrollTop = atBottom ? nextLog.scrollHeight : chatScroll;
       if (focusKey) {
@@ -588,11 +608,12 @@
         state.materials = items;
       });
     }
-    async function saveDraft() {
+    async function saveDraft(publish = false) {
       await run("draft", async () => {
         if (!state.draftTitle.trim() || !state.material) throw new Error("请填写标题，并选择一个已登记的视频成品。");
         const target = state.targets.find((value) => value.app_id === app);
         const local = state.visibility === "local" || state.visibility === "private" && (!douyin || !target);
+        if (publish && local) throw new Error("当前可见范围仅支持保存本机草稿。");
         if (!target && !local) throw new Error("请先启用发布授权，或选择仅存本机。");
         const options = local ? undefined : douyin ? { visibility: state.visibility } : {
           category_id: Number(state.category), tags: state.tags.split(/[,，]/).map((value) => value.trim()).filter(Boolean),
@@ -607,17 +628,19 @@
         });
         state.draftJob = draft;
         state.publications = [draft, ...state.publications.filter((item) => item.job_id !== draft.job_id)];
-        await loadPublications();
-        if (state.draftJob === draft) state.draftJob = state.publications.find((item) => item.job_id === draft.job_id) || draft;
+        if (publish && draft.state === "draft") await updatePublication(draft, "submit");
+        else await loadPublications();
+        if (state.draftJob?.job_id === draft.job_id) state.draftJob = state.publications.find((item) => item.job_id === draft.job_id) || state.draftJob;
       });
     }
+    async function updatePublication(job, action) {
+      const updated = await sendJSON(publicationsURL, { action, job_id: job.job_id });
+      if (state.draftJob?.job_id === job.job_id) state.draftJob = updated;
+      state.publications = state.publications.map((item) => item.job_id === job.job_id ? { ...item, ...updated } : item);
+      await loadPublications();
+    }
     async function publicationAction(job, action) {
-      await run("draft", async () => {
-        const updated = await sendJSON(publicationsURL, { action, job_id: job.job_id });
-        if (state.draftJob?.job_id === job.job_id) state.draftJob = updated;
-        state.publications = state.publications.map((item) => item.job_id === job.job_id ? { ...item, ...updated } : item);
-        await loadPublications();
-      });
+      await run("draft", () => updatePublication(job, action));
     }
     function editableDraft(key, label, multiline = false) {
       const input = element(multiline ? "textarea" : "input");
@@ -642,18 +665,13 @@
         preview.preload = "metadata";
         preview.setAttribute("aria-label", "草稿成片预览");
       }
-      const helper = button("请大肥鱼制作", "quiet", () => {
-        state.chatDraft = "请制作一条准备发布到" + title + "的视频，保存到作品大全并登记成品。\n主题：" + state.draftTitle + "\n要求：" + state.draftBody;
-        showPage("overview");
-        panel.querySelector(".cw-composer textarea")?.focus();
-      });
       form.append(element("h3", "", "作品草稿"), titleField, bodyField,
         element("div", "", element("h4", "", "添加素材"), element("div", "cw-tools",
           element("label", "", "视频成品", materials), button("读取作品大全", "quiet", () => void queryMaterials())),
-        preview, chosen ? element("small", "", chosen.path) : null, helper));
+        preview, chosen ? element("small", "", chosen.path) : null));
       const visibility = select(douyin
         ? [state.targets.length ? ["private", "仅自己可见"] : ["private", "私密验收 · 仅存本机"], ["public", "公开"], ["friends", "好友可见"], ["local", "仅存本机"]]
-        : [["private", "私密验收 · 仅存本机"], ["public", "公开"], ["local", "仅存本机"]], state.visibility, (value) => {
+        : [["private", "仅存本机"], ["public", "公开投稿"]], state.visibility, (value) => {
         state.visibility = value; state.draftJob = null; render();
       });
       form.append(element("label", "", "可见范围", visibility));
@@ -669,16 +687,17 @@
       }
       const save = button("保存草稿", "", null);
       save.type = "submit";
-      const publish = button("发布作品", "primary", () => {
-        const job = state.draftJob;
-        if (job?.available_actions?.includes("submit")) void publicationAction(job, "submit");
+      const publishLabel = { public: "公开投稿", private: "仅自己可见发布", friends: "好友可见发布" }[state.visibility];
+      const publish = button(publishLabel || "发布作品", "primary", () => {
+        if (form.reportValidity()) void saveDraft(true);
       });
-      publish.disabled = !state.draftJob?.available_actions?.includes("submit") || state.busy.has("draft");
+      publish.disabled = !state.targets.length || state.visibility === "local" || (!douyin && state.visibility !== "public") ||
+        !state.material || state.busy.has("draft") || !!state.draftJob && state.draftJob.state !== "draft";
       save.disabled = state.busy.has("draft");
-      form.addEventListener("input", () => { publish.disabled = true; });
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveDraft(); });
       form.append(message("materials"), message("draft"),
         state.targets.length ? null : button("管理发布授权", "quiet", openAccount),
+        !douyin && state.visibility === "private" ? element("small", "", "B 站开放平台视频投稿接口没有私密选项。") : null,
         state.draftJob ? element("small", "", publicationLabel(state.draftJob)) : null,
         element("div", "cw-tools cw-draft-actions", save, publish));
       return form;
@@ -722,6 +741,7 @@
       const newWork = button("新建作品", "primary", () => {
         state.draftTitle = state.draftBody = state.material = ""; state.draftJob = null;
         state.visibility = douyin && !state.targets.length ? "local" : "private";
+        state.workTab = "drafts";
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
@@ -743,7 +763,7 @@
       side.append(message("works"), list);
       const middle = element("section", "");
       const work = currentWork();
-      if (state.workTab === "drafts") middle.append(queue());
+      if (state.workTab === "drafts") middle.append(generation.node, queue());
       else if (work) {
         middle.append(element("h2", "", work.title));
         const frame = element("div", "cw-preview");

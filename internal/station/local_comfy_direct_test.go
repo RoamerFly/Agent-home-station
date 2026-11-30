@@ -50,6 +50,39 @@ func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
 	}
 }
 
+func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
+	f, registration := comfyDeploymentFixture(t)
+	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, result)
+	}
+	record, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID}
+	setUpLocalComfyChat(t, f, backend)
+	const route = "/api/local/project-tools/comfyui/action"
+	id := "bili-comfy-creation-test"
+	request := map[string]any{"request_id": id, "app_id": "bilibili", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}
+	if code, started := f.request("POST", route, request, true); code != http.StatusOK || backend.submits != 1 {
+		t.Fatalf("start: %d %#v submits=%d", code, started, backend.submits)
+	}
+	store, in, err := f.handler.chat.conversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := store.LocalConversationRequest(t.Context(), in, id); err != nil || saved != nil {
+		t.Fatalf("creation leaked into main chat: %#v %v", saved, err)
+	}
+	in.Thread = companion.LocalCreatorThread(in.Sender, "bilibili")
+	if saved, err := store.LocalConversationRequest(t.Context(), in, id); err != nil || saved == nil || !saved.Completed {
+		t.Fatalf("creator request missing: %#v %v", saved, err)
+	}
+	if code, reused := f.request("POST", route, request, true); code != http.StatusOK || reused["reused"] != true || backend.submits != 1 {
+		t.Fatalf("creator replay: %d %#v submits=%d", code, reused, backend.submits)
+	}
+}
+
 func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 	f, registration := comfyDeploymentFixture(t)
 	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {

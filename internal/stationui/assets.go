@@ -23,16 +23,17 @@ type asset struct {
 }
 
 var routes = map[string]asset{
-	"/workbench/douyin":                    {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
-	"/workbench/bilibili":                  {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
-	"/assets/creator-workbench-entry.js":   {file: "creator-workbench-entry.js", contentType: "application/javascript; charset=utf-8"},
-	"/assets/creator-workbench-account.js": {file: "creator-workbench-account.js", contentType: "application/javascript; charset=utf-8"},
-	"/assets/creator-workbench.js":         {file: "creator-workbench.js", contentType: "application/javascript; charset=utf-8"},
-	"/assets/creator-workbench.css":        {file: "creator-workbench.css", contentType: "text/css; charset=utf-8"},
-	"/assets/bilibili-workbench.js":        {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
-	"/":                                    {file: "local-home.html", contentType: "text/html; charset=utf-8"},
-	"/assets/local-home.js":                {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
-	"/assets/local-home.css":               {file: "local-home.css", contentType: "text/css; charset=utf-8"},
+	"/assets/creator-workbench-generation.js": {file: "creator-workbench-generation.js", contentType: "application/javascript; charset=utf-8"},
+	"/workbench/douyin":                       {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
+	"/workbench/bilibili":                     {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
+	"/assets/creator-workbench-entry.js":      {file: "creator-workbench-entry.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-account.js":    {file: "creator-workbench-account.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench.js":            {file: "creator-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench.css":           {file: "creator-workbench.css", contentType: "text/css; charset=utf-8"},
+	"/assets/bilibili-workbench.js":           {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/":                                       {file: "local-home.html", contentType: "text/html; charset=utf-8"},
+	"/assets/local-home.js":                   {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/local-home.css":                  {file: "local-home.css", contentType: "text/css; charset=utf-8"},
 	// The station shell uses the smaller WebP; the PNG stays as the legacy
 	// console's fallback because that page still links to it.
 	"/assets/whale-girl-cutout.webp": {file: "whale-girl-cutout.webp", contentType: "image/webp"},
