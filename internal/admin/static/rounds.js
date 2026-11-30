@@ -13,8 +13,8 @@
   const isGroupThread = threadID => typeof threadID === 'string' && threadID.endsWith('@chatroom');
   const taskTraceID = id => /^task-(.+)-\d{8}T\d{6}\.\d{9}$/.exec(id || '')?.[1]
     || /^admin-owner-request-([0-9a-f]{64})$/.exec(id || '')?.[1]
-    || /^music-result-([0-9a-f]{64})-\d{6}\.\d{9}$/.exec(id || '')?.[1] || '';
-  const musicResultID = id => /^music-result-([0-9a-f]{64})-\d{6}\.\d{9}$/.exec(id || '')?.[1] || '';
+    || /^(?:music|process|plugin|device)-result-([0-9a-f]{64})-\d{6}\.\d{9}$/.exec(id || '')?.[1] || '';
+  const musicResultID = id => /^(?:music|process|plugin|device)-result-([0-9a-f]{64})-\d{6}\.\d{9}$/.exec(id || '')?.[1] || '';
   const roundIdentity = id => taskTraceID(id) ? 'task:' + taskTraceID(id)
     : musicResultID(id) ? 'music-result:' + musicResultID(id) : id;
   const messageKey = (item, id = identity(item)) => id && item.thread_id ? JSON.stringify([item.thread_id, roundIdentity(id)]) : '';
@@ -405,7 +405,12 @@
         e.event === 'message_aggregated' && e.status === 'deferred' && inbox.states?.[e.message_id]?.phase === 'received')) {
         round.status = 'queued';
       }
+      // Cancellation is terminal even when historical send evidence is unresolved.
+      // Completion alone still requires delivery evidence above.
+      if (task?.state === 'cancelled' || task?.state === 'stopped') round.status = 'stopped';
       if (round.entries.some(e => e.event === 'round_manually_closed')) round.status = 'completed';
+      // Startup/cursor journal entries have no message owner or action queue.
+      if (round.system && ['received', 'queued'].includes(round.status)) round.status = 'completed';
       round.group = groupByStatus[round.status] || 'pending';
       // Execution rounds have exactly three public lifecycle states. The raw
       // outcome remains available in the timeline for diagnosis.

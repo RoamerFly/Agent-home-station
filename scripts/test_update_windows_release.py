@@ -9,10 +9,40 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from update_windows_release import EXE, MIGRATION, SERVER, BotConsole, Replacement, payload, probe_health, restore_bot_state, stop_release_for_update, update
+from update_windows_release import EXE, MIGRATION, SERVER, SOURCE_MANIFEST, BotConsole, Replacement, describe_port_blockers, payload, probe_health, restore_bot_state, stop_release_for_update, update, verify_source_lineage
 
 
 class UpdateTests(unittest.TestCase):
+    def test_divergent_source_is_rejected_before_stopping_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release, candidate, work = root / "release", root / "candidate", root / "work"
+            for path, commit in ((release, "a" * 40), (candidate, "b" * 40)):
+                manifest = path / SOURCE_MANIFEST
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text(json.dumps({"source_commit": commit}), encoding="utf-8")
+            with (
+                patch("update_windows_release.subprocess.run", return_value=SimpleNamespace(returncode=1)) as git,
+                patch("update_windows_release.check", return_value={}),
+                patch("update_windows_release.validate", return_value={"ok": True}),
+                patch("update_windows_release.stop_release_for_update") as stop,
+            ):
+                with self.assertRaisesRegex(ValueError, "merge the branches"):
+                    update(SimpleNamespace(candidate=candidate, apply=True, keep_stopped=False), release, work)
+            self.assertEqual(git.call_args.args[0][-2:], ["a" * 40, "b" * 40])
+            stop.assert_not_called()
+
+    def test_descendant_source_is_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release, candidate = root / "release", root / "candidate"
+            for path, commit in ((release, "a" * 40), (candidate, "b" * 40)):
+                manifest = path / SOURCE_MANIFEST
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text(json.dumps({"source_commit": commit}), encoding="utf-8")
+            with patch("update_windows_release.subprocess.run", return_value=SimpleNamespace(returncode=0)):
+                verify_source_lineage(release, candidate)
+
     def test_bot_state_uses_local_session_and_csrf_without_persisting_credentials(self):
         release = Path(tempfile.gettempdir()) / "synthetic-release"
 
@@ -133,11 +163,41 @@ class UpdateTests(unittest.TestCase):
             with (
                 patch("update_windows_release.running_release_pids", return_value=[]),
                 patch("update_windows_release.listeners", return_value=[8082]),
+                patch("update_windows_release.port_owner_pids", return_value={8080: set(), 8082: {712}, 6174: set()}),
+                patch("update_windows_release.process_image_path", return_value=r"C:\foreign\agent-home-station-server.exe"),
                 patch("update_windows_release.subprocess.run") as signal,
             ):
-                with self.assertRaisesRegex(RuntimeError, "another process"):
+                with self.assertRaisesRegex(RuntimeError, "unverified or foreign"):
                     stop_release_for_update(Path(directory), 1)
             signal.assert_not_called()
+
+    def test_same_release_orphan_is_identified_but_never_started_or_killed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory)
+            image = str(release / SERVER)
+            with (
+                patch("update_windows_release.running_release_pids", return_value=[]),
+                patch("update_windows_release.listeners", return_value=[8082]),
+                patch("update_windows_release.port_owner_pids", return_value={8080: set(), 8082: {901}, 6174: set()}),
+                patch("update_windows_release.process_image_path", return_value=image),
+                patch("update_windows_release.subprocess.run") as run,
+                patch("update_windows_release.subprocess.Popen") as launch,
+            ):
+                with self.assertRaisesRegex(RuntimeError, r"8082: PID 901, this release"):
+                    stop_release_for_update(release, 1)
+            run.assert_not_called()
+            launch.assert_not_called()
+
+    def test_unverified_listener_owner_blocks_without_service_action(self):
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory)
+            with (
+                patch("update_windows_release.port_owner_pids", side_effect=OSError("inspection unavailable")),
+                patch("update_windows_release.subprocess.run") as run,
+            ):
+                reason = describe_port_blockers(release, [8080, 6174])
+            self.assertIn("Cannot verify listener ownership", reason)
+            run.assert_not_called()
 
     def test_healthy_station_does_not_require_wechat_account_online(self):
         with tempfile.TemporaryDirectory() as directory:

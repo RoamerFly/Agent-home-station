@@ -44,3 +44,20 @@ func TestStationWechatAgentTaskPersistsAndClaimsOwnerCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStationCancelledTaskRejectsLateRetry(t *testing.T) {
+	dir := t.TempDir()
+	w := &stationWechatWorker{dir: dir, runtimeDir: dir}
+	task := stationAgentTaskRecord{Version: 1, ID: "task", Account: "one", Thread: "room", Sender: "owner", Checkpoint: "cancelled", State: "cancelled", Updated: time.Now()}
+	if err := w.writeAgentTasks([]stationAgentTaskRecord{task}); err != nil {
+		t.Fatal(err)
+	}
+	in := companion.Input{TaskID: "task", Account: "one", Thread: "room"}
+	if err := w.updateAgentTask(in, "retrying_model", nil, time.Minute, "late callback"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := w.readAgentTasks()
+	if err != nil || rows[0].State != "cancelled" || !rows[0].Next.IsZero() {
+		t.Fatalf("cancelled task revived: %+v %v", rows, err)
+	}
+}

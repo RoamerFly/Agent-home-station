@@ -45,7 +45,7 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 		tools = append(tools, diagnosticsTool())
 	}
 	if p.workspaceExecutionAllowed() {
-		tools = append(tools, agentTool("station_comfy", "使用 ComfyUI：run 可连同 source_message_id、source_path 或 own_mini 一次提交图生视频，自动上传并填参考图；刚收到的参考图优先用其消息编号。own_mini 指 home/character/大肥鱼-mini可爱版.jpg。h3-image-to-video 用原图作首帧；h3-image-reference-to-video 用 R2V 让角色参与复杂场景。run 可传 duration_seconds，按24帧/秒设置时长。用户明确改用新参考图时，先以 job_action=cancel 取消原 job_id，再用新图片消息编号重新 run；不要发送旧成品。workflows 查看参数，job 查询或取消，attach 暂存微信附件。模型清单与本地路径仅向管理员披露。", `{"type":"object","properties":{"action":{"type":"string","enum":["workflows","models","author","upload","run","job","attach"]},"source_message_id":{"type":"string"},"source_path":{"type":"string"},"own_mini":{"type":"boolean"},"fish_home":{"type":"boolean"},"duration_seconds":{"type":"number","minimum":0.1},"workflow_id":{"type":"string"},"inputs":{"type":"object","additionalProperties":{"type":["string","integer","number","boolean"]}},"job_id":{"type":"string"},"job_action":{"type":"string","enum":["status","cancel"]},"artifact_id":{"type":"string"},"category":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0},"goal":{"type":"string"}},"required":["action"],"additionalProperties":false}`))
+		tools = append(tools, agentTool("station_comfy", "使用 ComfyUI：run 提交工作流；入队失败时用 files 列出实际模型目录和工作流、读取图文件，再用 files/write 修改与 register 更新登记。files/register 的具体参数放 arguments；files 用 root=model_library 查询 F 盘模型，或 root=home、path=templates/comfyui/... 读写工作流，修改已有文件需 expected_sha256。models 查模型，workflows 查工作流参数，status 直接查询最近作业；job 可指定 job_id 查询队列位置、当前节点和采样步数，取消必须指定 job_id；进度百分比只表示当前节点，不代表整段作品，attach 暂存微信附件。run 可用 source_message_id、source_path 或 own_mini 上传参考图，可传 duration_seconds。h3-image-to-video 用原图作首帧；h3-universal-single 可同时传 source_message_id 参考图与 source_video_message_id 参考视频，h3-universal-multi 可上传多张图并传 inputs.input_image_2/3；h3-image-reference-to-video 用角色参考。模型清单与本地路径仅向管理员披露。", `{"type":"object","properties":{"action":{"type":"string","enum":["workflows","models","files","register","author","upload","run","job","status","attach"]},"arguments":{"type":"object","additionalProperties":true},"source_message_id":{"type":"string"},"source_path":{"type":"string"},"source_video_message_id":{"type":"string"},"source_video_path":{"type":"string"},"own_mini":{"type":"boolean"},"fish_home":{"type":"boolean"},"duration_seconds":{"type":"number","minimum":0.1},"workflow_id":{"type":"string"},"inputs":{"type":"object","additionalProperties":{"type":["string","integer","number","boolean"]}},"job_id":{"type":"string"},"job_action":{"type":"string","enum":["status","cancel"]},"artifact_id":{"type":"string"},"category":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0},"goal":{"type":"string"}},"required":["action"],"additionalProperties":false}`))
 	}
 	if p.privileged() || p.workspaceExecutionAllowed() {
 		tools = append(tools, agentTool("music_service_start", "启动本机 YuE/RVC 受管服务；查询 music_service_status 就绪后续办原任务。", `{"type":"object","properties":{},"additionalProperties":false}`))
@@ -648,6 +648,11 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		t, err := m.agent.saveTask(t)
 		if err != nil {
 			return "", err
+		}
+		if t.State == "cancelled" {
+			if err := m.finishTaskCancellation(ctx, t); err != nil {
+				return "", err
+			}
 		}
 		m.record(bot.Record{Event: "agent_task_saved", Category: "decision", ThreadID: p.trace.Thread, Sender: p.trace.Sender, MessageID: p.trace.TraceID, Content: t.Title, Status: t.State, Reason: "persistent_checkpoint_saved", Origin: "agent"})
 		if t.OriginTrace != "" && t.OriginTrace != p.trace.TraceID && t.Thread == p.trace.Thread {

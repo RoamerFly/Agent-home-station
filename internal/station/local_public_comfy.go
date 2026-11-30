@@ -15,8 +15,9 @@ type publicComfySubmission struct {
 }
 
 type publicComfyProduct struct {
-	Images []comfyui.Image
-	Video  comfyui.MP4
+	Images   []comfyui.Image
+	Video    comfyui.MP4
+	Progress comfyui.JobProgress
 }
 
 // publicComfyWorkflows reads the workstation's one installed workflow catalog.
@@ -133,6 +134,13 @@ func (s *localProjectTools) publicComfyStatus(ctx context.Context, fish, jobID s
 	err = s.comfy.Use(ctx, fish, submission.Binding, false, func(client localComfyClient) error {
 		count := 0
 		state, count, err = localComfyOutputStatus(ctx, client, ref, submission.VideoOutput)
+		if err == nil && (state == comfyui.Pending || state == comfyui.Running) {
+			if tracker, ok := client.(interface {
+				Progress(context.Context, comfyui.JobRef) (comfyui.JobProgress, error)
+			}); ok {
+				product.Progress, _ = tracker.Progress(ctx, ref)
+			}
+		}
 		if err != nil || state != comfyui.Completed {
 			return err
 		}

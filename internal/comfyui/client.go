@@ -126,8 +126,10 @@ func prepareSaveWorkflow(raw []byte, approvedSHA256 string, ref JobRef, class, s
 }
 
 type Client struct {
-	base string
-	http *http.Client
+	base          string
+	http          *http.Client
+	dial          func(context.Context, string, string) (net.Conn, error)
+	trackProgress bool
 }
 
 // NewClient connects directly to the host's verified, dedicated IPv4 loopback
@@ -148,7 +150,11 @@ func NewOwnedClient(port uint16, verify func() error) (*Client, error) {
 	if err := verify(); err != nil {
 		return nil, fmt.Errorf("verify ComfyUI listener ownership: %w", err)
 	}
-	return newClient(port, verify)
+	client, err := newClient(port, verify)
+	if err == nil {
+		client.trackProgress = true
+	}
+	return client, err
 }
 
 func newClient(port uint16, verify func() error) (*Client, error) {
@@ -180,6 +186,7 @@ func newClient(port uint16, verify func() error) (*Client, error) {
 	}
 	return &Client{
 		base: "http://127.0.0.1:" + strconv.Itoa(int(port)),
+		dial: dial,
 		http: &http.Client{
 			Transport: transport,
 			Timeout:   30 * time.Second,
@@ -235,6 +242,10 @@ func (c *Client) Submit(ctx context.Context, p Prepared) error {
 	if err := c.Check(ctx); err != nil {
 		return err
 	}
+	stopProgress := func() {}
+	if c.trackProgress {
+		stopProgress = c.watchProgress(ctx, p.ref)
+	}
 	status, body, err := c.request(ctx, http.MethodPost, "/prompt", p.body, maxJSONBytes)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrSubmissionUnknown, err)
@@ -249,7 +260,8 @@ func (c *Client) Submit(ctx context.Context, p Prepared) error {
 		return ErrSubmissionUnknown
 	}
 	if status == http.StatusBadRequest && response.Error.Type != "" && response.ID == "" {
-		return ErrRejected
+		stopProgress()
+		return parsePromptRejection(body)
 	}
 	if status != http.StatusOK || response.ID != p.ref.ID || response.Error.Type != "" {
 		return ErrSubmissionUnknown
@@ -331,13 +343,18 @@ func (c *Client) readJob(ctx context.Context, ref JobRef) (State, json.RawMessag
 		// Some ComfyUI builds leave /api/jobs at in_progress after the
 		// prompt has finished. History is the backend's completed output.
 		if historyState, output, ok := c.completedHistory(ctx, ref); ok {
+			releaseTrackedProgress(ref.ID)
 			return historyState, output, nil
 		}
 		return Running, nil, nil
 	case Pending, Failed, Cancelled:
+		if response.State != Pending {
+			releaseTrackedProgress(ref.ID)
+		}
 		return response.State, nil, nil
 	case Completed:
 		if response.Execution.Completed && response.Execution.Status == "success" {
+			releaseTrackedProgress(ref.ID)
 			return Completed, response.Outputs[ref.SaveNode], nil
 		}
 	}

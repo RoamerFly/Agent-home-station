@@ -183,9 +183,12 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 				if t.State == "completed" {
 					return "", toolInputError("这条提醒已发送，不能取消或撤回")
 				}
-				t.State = "cancelled"
+				t.State, t.Next = "cancelled", time.Time{}
 				t.LastResult = "用户取消，停止尚未提交的提醒；已提交的消息不能保证撤回"
 				if e := m.agent.task(t); e != nil {
+					return "", e
+				}
+				if e := m.finishTaskCancellation(ctx, t); e != nil {
 					return "", e
 				}
 				return encode(map[string]any{"state": t.State, "id": t.ID})

@@ -1523,6 +1523,14 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 			return
 		}
 		if old, ok := s.manager.agent.lookupTask(r.PathValue("id"), s.manager.native.Account(), ""); ok {
+			if old.State == "cancelled" && in.Action == "cancel" {
+				if err := s.manager.finishTaskCancellation(r.Context(), old); err != nil {
+					fail(w, 409, err.Error())
+					return
+				}
+				respond(w, 200, old)
+				return
+			}
 			if s.manager.mobileRetired && old.DeviceTask != "" {
 				fail(w, http.StatusGone, errDeviceServiceRetired.Error())
 				return
@@ -1630,6 +1638,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 						fail(w, 409, err.Error())
 						return
 					}
+					if err := s.manager.finishTaskCancellation(r.Context(), updated); err != nil {
+						fail(w, 409, "任务已取消，执行回合收尾未完成："+err.Error())
+						return
+					}
 					respond(w, 200, updated)
 					return
 				}
@@ -1657,7 +1669,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				t.Next = time.Now()
 				t.Runs = 0
 			} else {
-				t.State = "cancelled"
+				t.State, t.Next = "cancelled", time.Time{}
 				if t.ProcessID != "" {
 					_, _ = s.manager.processes.Status(agentID(t.Account, t.Thread, t.Sender), t.ProcessID, true)
 				}
@@ -1675,6 +1687,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				s.manager.record(bot.Record{Event: "agent_task_corrected", Category: "decision", ThreadID: t.Thread, Sender: t.Sender, MessageID: t.OriginTrace, RelatedMessageID: t.ID, Status: "pending", Reason: "admin_explicit_correction", Origin: "admin"})
 			}
 			if in.Action == "cancel" {
+				if err := s.manager.finishTaskCancellation(r.Context(), t); err != nil {
+					fail(w, 409, "任务已取消，执行回合收尾未完成："+err.Error())
+					return
+				}
 				if err := s.manager.agent.retireSettled(); err != nil {
 					s.manager.log("task_archive_save_failed")
 				}

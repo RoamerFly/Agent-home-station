@@ -45,9 +45,11 @@ func DouyinLoginProfileLockPath(profile string) (string, error) {
 // LoginWindow owns one intentionally narrow, interactive browser process. It
 // exposes neither cookies nor the DevTools transport to application code.
 type LoginWindow struct {
-	session *cdpSession
-	exit    windows.Handle
-	release func()
+	session     *cdpSession
+	pageSession string
+	target      string
+	exit        windows.Handle
+	release     func()
 
 	active   atomic.Bool
 	exited   atomic.Bool
@@ -107,16 +109,18 @@ func openDouyinLogin(ctx context.Context, profile, target string, visible bool) 
 	window.active.Store(true)
 	go window.watchExit()
 
-	if err := configureLoginTarget(ctx, session, target); err != nil {
+	pageSession, err := configureLoginTarget(ctx, session, target)
+	if err != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = window.Close(closeCtx)
 		cancel()
 		return nil, err
 	}
+	window.pageSession, window.target = pageSession, target
 	return window, nil
 }
 
-func configureLoginTarget(ctx context.Context, session *cdpSession, target string) error {
+func configureLoginTarget(ctx context.Context, session *cdpSession, target string) (string, error) {
 	// Edge itself was launched at about:blank. Reusing that page is essential
 	// for --app mode: creating another target here would leave a blank app
 	// window behind and open a second, ordinary tab/window.
@@ -132,7 +136,7 @@ func configureLoginTarget(ctx context.Context, session *cdpSession, target strin
 			} `json:"targetInfos"`
 		}
 		if err := session.Call(ctx, "", "Target.getTargets", nil, &targets); err != nil {
-			return loginCallError(err)
+			return "", loginCallError(err)
 		}
 		for _, info := range targets.TargetInfos {
 			if info.Type == "page" && info.URL == "about:blank" && info.TargetID != "" {
@@ -145,9 +149,9 @@ func configureLoginTarget(ctx context.Context, session *cdpSession, target strin
 		}
 		select {
 		case <-ctx.Done():
-			return loginCallError(ctx.Err())
+			return "", loginCallError(ctx.Err())
 		case <-deadline.C:
-			return ErrBrowserUnavailable
+			return "", ErrBrowserUnavailable
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
@@ -155,22 +159,22 @@ func configureLoginTarget(ctx context.Context, session *cdpSession, target strin
 		SessionID string `json:"sessionId"`
 	}
 	if err := session.Call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true}, &attached); err != nil || attached.SessionID == "" {
-		return loginCallError(err)
+		return "", loginCallError(err)
 	}
 	if err := session.Call(ctx, "", "Browser.setDownloadBehavior", map[string]any{"behavior": "deny", "eventsEnabled": false}, nil); err != nil {
-		return loginCallError(err)
+		return "", loginCallError(err)
 	}
 	if err := session.Call(ctx, attached.SessionID, "Page.enable", map[string]any{}, nil); err != nil {
-		return loginCallError(err)
+		return "", loginCallError(err)
 	}
 	var navigated struct {
 		ErrorText  string `json:"errorText"`
 		IsDownload bool   `json:"isDownload"`
 	}
 	if err := session.Call(ctx, attached.SessionID, "Page.navigate", map[string]any{"url": target}, &navigated); err != nil || navigated.ErrorText != "" || navigated.IsDownload {
-		return loginCallError(err)
+		return "", loginCallError(err)
 	}
-	return nil
+	return attached.SessionID, nil
 }
 
 func loginCallError(err error) error {

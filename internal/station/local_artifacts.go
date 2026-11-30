@@ -25,9 +25,10 @@ import (
 )
 
 type localArtifactStore struct {
-	noteMu sync.Mutex
-	home   *localHomeService
-	chat   *localChatService
+	noteMu  sync.Mutex
+	worksMu sync.Mutex
+	home    *localHomeService
+	chat    *localChatService
 }
 
 type localArtifact struct {
@@ -341,6 +342,7 @@ func (s *localArtifactStore) publishFile(ctx context.Context, in localArtifactIn
 	defer func() {
 		_ = root.Remove(filepath.Join(stage, "original"))
 		_ = root.Remove(filepath.Join(stage, "record.json"))
+		_ = root.Remove(filepath.Join(stage, "source.json"))
 		_ = root.Remove(stage)
 	}()
 	file, err := root.OpenFile(filepath.Join(stage, "original"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -369,6 +371,13 @@ func (s *localArtifactStore) publishFile(ctx context.Context, in localArtifactIn
 	if err := writeLegacyStagedFile(root, filepath.Join(stage, "record.json"), a); err != nil {
 		return localArtifact{}, err
 	}
+	if rel, err := filepath.Rel(grant.Directory, path); err == nil && filepath.IsLocal(rel) && rel != "." {
+		// The source is a hint for Explorer, not part of the immutable ID. A
+		// later reveal reopens it inside the current home and verifies its hash.
+		if err := writeLegacyStagedFile(root, filepath.Join(stage, "source.json"), localArtifactSource{RelativePath: filepath.ToSlash(rel)}); err != nil {
+			return localArtifact{}, err
+		}
+	}
 	if err := access.withCurrentWriteGrant(grant, func() error { return root.Rename(stage, a.ID) }); err != nil {
 		cached, priorErr := read(a.ID)
 		if priorErr != nil || cached.SHA256 != a.SHA256 {
@@ -390,6 +399,7 @@ func (s *localArtifactStore) publishFile(ctx context.Context, in localArtifactIn
 }
 
 func (s *localArtifactStore) routes(owner *websession.Store, mux *http.ServeMux) {
+	s.worksRoutes(owner, mux)
 	mux.HandleFunc("POST /api/local/artifacts", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		var in localArtifactInput
 		if !websession.Decode(w, r, &in) {

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -17,11 +18,23 @@ func continuationTaskID(trace string) string {
 	if strings.HasPrefix(trace, "admin-owner-request-") && len(trace) == len("admin-owner-request-")+64 {
 		return strings.TrimPrefix(trace, "admin-owner-request-")
 	}
-	if strings.HasPrefix(trace, "music-result-") {
-		cut := strings.LastIndexByte(trace, '-')
-		if cut > len("music-result-") && len(trace[len("music-result-"):cut]) == 64 {
-			return trace[len("music-result-"):cut]
+	for _, kind := range []string{"music", "process", "plugin", "device"} {
+		prefix := kind + "-result-"
+		if !strings.HasPrefix(trace, prefix) {
+			continue
 		}
+		cut := strings.LastIndexByte(trace, '-')
+		if cut <= len(prefix) {
+			return ""
+		}
+		id := trace[len(prefix):cut]
+		if _, err := hex.DecodeString(id); err != nil || len(id) != 64 {
+			return ""
+		}
+		if _, err := time.Parse("150405.000000000", trace[cut+1:]); err != nil {
+			return ""
+		}
+		return id
 	}
 	if !strings.HasPrefix(trace, "task-") || len(trace) > 512 {
 		return ""

@@ -31,6 +31,7 @@ type stationWechatComfyJob struct {
 	State                                                 string
 	CancelRequested                                       bool
 	Products                                              []stationWechatComfyProduct
+	Progress                                              comfyui.JobProgress
 }
 
 type stationWechatComfyProduct struct {
@@ -124,6 +125,9 @@ func (t *stationAttachmentTools) writeComfyJob(j stationWechatComfyJob) error {
 
 func (t *stationAttachmentTools) comfyJobView(j stationWechatComfyJob) string {
 	view := map[string]any{"job_id": j.ID, "state": j.State}
+	if (j.State == "pending" || j.State == "queued" || j.State == string(comfyui.Running)) && j.Progress.Available {
+		view["progress"] = j.Progress
+	}
 	if j.State == "completed" && !j.CancelRequested {
 		media := make([]companion.GeneratedMedia, 0, len(j.Products))
 		for i := range j.Products {
@@ -319,6 +323,7 @@ func (t *stationAttachmentTools) callPublicComfyJob(ctx context.Context, raw jso
 		default:
 			j.State = string(state)
 		}
+		j.Progress = product.Progress
 	} else {
 		j.State = "needs_review"
 	}
