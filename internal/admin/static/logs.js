@@ -365,7 +365,8 @@
   lastRenderedMinute=Math.floor(Date.now()/60000);
   const pane=$('#log-list'),position=pane.scrollTop,pageY=window.scrollY;
   const anchor=[...pane.children].find(el=>el.getBoundingClientRect().bottom>pane.getBoundingClientRect().top),anchorID=anchor?.dataset.roundId,offset=anchor?anchor.offsetTop-pane.scrollTop:0;
-  pane.replaceChildren();const all=window.WechatRounds.project(dateReady?dateItems:state.items,dateReady?dateTaskStates:state.taskStates,Date.now(),state.inbox,dateReady?dateSendStates:state.sendStates,dateReady?datePlanStates:state.planStates).filter(r=>dateKey(r.time)===$('#log-date').value),filtered=all.filter(matches);
+  const day=$('#log-date').value;
+  pane.replaceChildren();const all=window.WechatRounds.project(dateReady?dateItems:state.items,dateReady?dateTaskStates:state.taskStates,Date.now(),state.inbox,dateReady?dateSendStates:state.sendStates,dateReady?datePlanStates:state.planStates).filter(r=>dateKey(r.time)===day||dateKey(r.updated)===day),filtered=all.filter(matches);
   $('#log-count').textContent=filtered.length+' 个'+($('#log-view').value==='system'?'系统时段':'执行回合');
   const counts={pending:0,active:0,done:0};for(const round of all)if(!round.system)counts[round.group]++;
   for(const [group,count] of Object.entries(counts))$('#round-'+group).textContent=count;
