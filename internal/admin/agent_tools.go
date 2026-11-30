@@ -649,6 +649,11 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		if err != nil {
 			return "", err
 		}
+		if t.State == "cancelled" {
+			if err := m.finishTaskCancellation(ctx, t); err != nil {
+				return "", err
+			}
+		}
 		m.record(bot.Record{Event: "agent_task_saved", Category: "decision", ThreadID: p.trace.Thread, Sender: p.trace.Sender, MessageID: p.trace.TraceID, Content: t.Title, Status: t.State, Reason: "persistent_checkpoint_saved", Origin: "agent"})
 		if t.OriginTrace != "" && t.OriginTrace != p.trace.TraceID && t.Thread == p.trace.Thread {
 			m.record(bot.Record{Event: "task_followup_attached", Category: "decision", ThreadID: p.trace.Thread, Sender: p.trace.Sender, MessageID: p.trace.TraceID, RelatedMessageID: t.OriginTrace, Status: t.State, Origin: "agent"})
