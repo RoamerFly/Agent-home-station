@@ -1,0 +1,303 @@
+/* The sea belongs to the character and the archive. The working surfaces stay on paper. */
+.harbor-skip {
+  position: fixed;
+  z-index: 100;
+  inset: 12px auto auto 12px;
+  padding: 8px 12px;
+  border-radius: var(--station-radius);
+  background: var(--station-paper);
+  color: var(--station-accent);
+  transform: translateY(calc(-100% - 16px));
+}
+.harbor-skip:focus { transform: none; }
+
+.local-home-page .harbor-page-head {
+  min-height: 76px;
+  padding: 8px 0 16px;
+}
+.local-home-page .harbor-page-head #chat-heading {
+  max-width: none;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--station-heading-font);
+  font-size: clamp(1.625rem, 3.25vw, 2.75rem);
+  line-height: 1.2;
+  letter-spacing: 0;
+}
+.is-home-ready .chat-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(230px, .42fr);
+}
+.is-home-ready .chat-glass:has(.chat-empty) {
+  background: var(--surface);
+}
+.is-home-ready .chat-empty {
+  place-content: center start;
+  align-self: stretch;
+  min-height: clamp(116px, 28dvh, 300px);
+  gap: 6px;
+  padding: clamp(16px, 4vw, 56px);
+  border: 0;
+  text-align: start;
+}
+.is-home-ready .chat-empty strong {
+  color: var(--text);
+  font-family: var(--station-heading-font);
+  font-size: clamp(1.35rem, 2.75vw, 2.4rem);
+  line-height: 1.25;
+}
+.is-home-ready .chat-empty span { font-size: var(--fs-body); }
+.is-home-ready .chat-character.harbor-portrait {
+  border-color: var(--station-rail-line);
+  background:
+    linear-gradient(179deg, oklch(21% .044 250 / 10%), oklch(19% .053 250 / 77%)),
+    url("/assets/night-sea.webp") 23% center / cover,
+    var(--station-rail);
+}
+.harbor-portrait::before {
+  content: "";
+  position: absolute;
+  inset: 12px;
+  border: 1px solid oklch(87% .043 247 / 29%);
+  pointer-events: none;
+}
+.harbor-portrait::after {
+  content: "";
+  position: absolute;
+  inset: 44% 12% 4%;
+  z-index: -1;
+  background: radial-gradient(ellipse at center, oklch(68% .090 233 / 45%), transparent 69%);
+  pointer-events: none;
+}
+.chat-character.harbor-portrait .harbor-character {
+  inset: 7% 8% 6%;
+  width: 84%;
+  height: 87%;
+  object-position: center;
+  filter: drop-shadow(0 10px 12px oklch(16% .04 250 / 60%));
+}
+.is-home-ready .chat-aside .recent-memory { background: transparent; border-color: transparent; }
+.is-home-ready .chat-history-actions { border-color: transparent; background: transparent; padding: 0; }
+.is-home-ready .composer {
+  border-color: color-mix(in oklch, var(--accent) 40%, var(--border-strong));
+  background: var(--surface-raised);
+}
+.is-home-ready .composer:focus-within { border-color: var(--accent); }
+.harbor-composer-label {
+  padding-inline: 8px;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+.is-home-ready .composer:has(.harbor-composer-label) { row-gap: 4px; }
+.is-home-ready .composer textarea { padding-block: 4px 8px; }
+
+.is-home-ready .memory-view { container-type: inline-size; }
+.is-home-ready .memory-canvas {
+  background:
+    linear-gradient(oklch(17% .048 251 / 24%), oklch(20% .058 251 / 62%)),
+    url("/assets/tide-atlas.webp") center / cover,
+    var(--station-rail);
+}
+.memory-canvas .memory-feedback {
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  border-radius: var(--station-radius);
+  background: var(--station-rail);
+  color: var(--station-rail-ink);
+}
+.memory-canvas .memory-anchor { max-width: min(38%, 190px); white-space: normal; text-align: center; }
+.memory-canvas .memory-graph line { stroke: oklch(92% .037 238 / 87%); }
+.memory-canvas .memory-node { border-color: var(--station-rail-line); box-shadow: none; }
+.memory-canvas .memory-node[aria-pressed="true"] { outline: 2px solid var(--station-rail-focus); outline-offset: 2px; }
+.memory-detail .memory-detail-section { background: transparent; border-inline: 0; border-radius: 0; }
+.memory-canvas .memory-row:focus-visible { outline-offset: -2px; }
+@container (max-width: 640px) {
+  .is-home-ready .memory-layout {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+  }
+  .is-home-ready .memory-canvas { flex: 0 0 clamp(344px, 49dvh, 500px); }
+  .is-home-ready .memory-detail { flex: none; }
+}
+
+.is-home-ready .app-directory { container-type: inline-size; }
+.is-home-ready .app-directory .apps-list {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 252px), 1fr));
+  gap: 12px;
+  padding: 4px 4px 10px;
+}
+.is-home-ready .app-directory .app-record {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+.is-home-ready .app-directory .app-card-entry {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "head" "evidence" "version" "footer";
+}
+.is-home-ready .app-directory .app-record-head {
+  padding: 16px;
+  border: 0;
+  gap: 8px;
+}
+.is-home-ready .app-directory .app-card-entry .app-evidence,
+.is-home-ready .app-directory .app-card-entry .app-card-version {
+  margin-inline: 16px;
+  padding-inline: 0;
+}
+.is-home-ready .app-directory .app-card-footer {
+  padding: 12px 16px;
+  color: var(--accent);
+  border-top: 1px solid var(--border);
+}
+.is-home-ready .app-directory .app-power-control {
+  min-width: 0;
+  border-inline-start: 0;
+  border-top: 1px solid var(--border);
+  justify-content: flex-start;
+  padding: 12px 16px;
+  background: var(--surface-raised);
+}
+@container (max-width: 540px) {
+  .is-home-ready .app-directory .apps-list { grid-template-columns: minmax(0, 1fr); }
+}
+
+.standalone-workbench #app-configuration[data-section="overview"] #app-configuration-status { display: none; }
+.standalone-workbench #app-configuration .app-dialog-header h2 { width: fit-content; }
+.standalone-workbench #app-configuration #app-configuration-body > .harbor-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(210px, .75fr);
+  align-items: end;
+  gap: clamp(16px, 4vw, 52px);
+  padding: clamp(18px, 4vw, 56px);
+  color: var(--station-rail-ink);
+  background:
+    linear-gradient(115deg, oklch(23% .054 252 / 96%), oklch(18% .042 253 / 86%)),
+    url("/assets/tide-atlas.webp") center / cover,
+    var(--station-rail);
+  border: 1px solid var(--station-rail-line);
+}
+.harbor-overview-summary { display: grid; justify-items: start; gap: 12px; min-width: 0; }
+.harbor-overview-summary h4 { margin: 0; font-size: clamp(1.5rem, 3.5vw, 2.75rem); line-height: 1.18; }
+.harbor-overview-summary .app-evidence {
+  margin: 0;
+  padding: 12px 0 0;
+  border-color: var(--station-rail-line);
+  color: var(--station-rail-ink);
+}
+.harbor-overview-summary .app-evidence dt { color: var(--station-rail-muted); }
+.harbor-overview-summary .app-evidence dd {
+  color: var(--station-rail-ink);
+  background: var(--station-rail-selected);
+}
+.harbor-overview-actions { display: grid; align-self: end; gap: 8px; min-width: 0; }
+.standalone-workbench #app-configuration #app-configuration-body .harbor-overview-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 44px;
+  gap: 12px;
+  padding: 8px 12px;
+  border-color: var(--station-rail-line);
+  color: var(--station-rail-ink);
+  background: var(--station-rail-hover);
+}
+.standalone-workbench #app-configuration #app-configuration-body .harbor-overview-link:is(:hover, :focus-visible) {
+  color: var(--station-rail-ink);
+  background: var(--station-rail-selected);
+  outline-color: var(--station-rail-focus);
+}
+.harbor-overview .harbor-link-arrow { font-size: 1.15em; flex: none; }
+.harbor-account-summary > :is(h4, p) { margin: 0; }
+.harbor-account-summary > p { margin-top: 8px; }
+
+#overview .harbor-journal {
+  border-color: var(--station-rail-line);
+  background: var(--station-rail);
+  color: var(--station-rail-ink);
+}
+#overview .harbor-journal::after { content: none; }
+#overview .harbor-journal .life-journal-scene { align-self: stretch; border-radius: var(--station-radius); }
+#overview .harbor-journal .life-journal-scene img { opacity: 1; }
+#overview .harbor-journal #life-journal-title {
+  color: var(--station-rail-ink);
+  font-family: var(--station-heading-font);
+  font-size: clamp(1.5rem, 3vw, 2.5rem);
+  letter-spacing: 0;
+  font-weight: 700;
+}
+#overview .harbor-journal :is(.life-journal-intro, .life-journal-status, .life-journal-card .empty) { color: var(--station-rail-muted); }
+#overview .harbor-journal .life-journal-card {
+  background: var(--station-rail-hover);
+  border-color: var(--station-rail-line);
+  border-radius: var(--station-radius);
+}
+#overview .harbor-journal :is(.life-journal-card strong, .life-journal-kicker, .life-journal-actions .quiet) { color: var(--station-rail-ink); }
+#overview .harbor-journal .life-journal-actions .quiet:hover { background: var(--station-rail-selected); }
+#overview .harbor-journal :focus-visible { outline-color: var(--station-rail-focus); }
+
+@keyframes harbor-arrive {
+  from { opacity: .7; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .is-home-ready .harbor-page-head[data-enter] > div,
+  #overview .harbor-journal[data-enter] .life-journal-scene {
+    animation: harbor-arrive 650ms cubic-bezier(.22, 1, .36, 1) both;
+  }
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .harbor-portrait .harbor-character { transition: scale 420ms cubic-bezier(.22, 1, .36, 1); }
+  .harbor-portrait:hover .harbor-character { scale: 1.027; }
+  .is-home-ready .app-directory .app-record { transition: transform 150ms ease-out, border-color 150ms ease-out; }
+  .is-home-ready .app-directory .app-record:hover { transform: translateY(-2px); }
+}
+@media (max-width: 1100px) {
+  .is-home-ready .chat-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .local-home-page .harbor-page-head { min-height: 0; gap: 10px; padding: 8px 0; }
+  .harbor-page-head > div { min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .harbor-page-head > div::before {
+    content: "";
+    flex: 0 0 30px;
+    height: 38px;
+    background: url("/assets/whale-girl-cutout.webp") center / contain no-repeat;
+  }
+  .local-home-page .harbor-page-head #chat-heading { font-size: 1.55rem; }
+  .is-home-ready .chat-empty { min-height: 68px; padding: 10px 6px; }
+  .is-home-ready .chat-empty span { font-size: var(--fs-caption); }
+  .standalone-workbench #app-configuration #app-configuration-body > .harbor-overview { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 510px) {
+  .is-home-ready .chat-history-actions .button { min-height: 44px; }
+  .is-home-ready .chat-history-actions { align-self: start; }
+  .is-home-ready .chat-aside .recent-memory { max-height: none; }
+  .recent-memory #recent-memory-items { max-height: 48px; overflow: auto; }
+  .is-home-ready .recent-memory .button { min-height: 44px; }
+  .memory-canvas .memory-node { width: min(35%, 118px); padding: 5px 6px; }
+}
+@media (max-width: 359px) {
+  .is-home-ready .chat-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .is-home-ready .chat-glass { flex: 0 0 auto; min-height: 290px; }
+  .is-home-ready .chat-stream { max-height: 280px; }
+  .is-home-ready .chat-aside { display: grid; flex: none; }
+  .is-home-ready .chat-aside .recent-memory { max-height: 150px; }
+}
+@media (forced-colors: active) {
+  .is-home-ready .memory-canvas,
+  .is-home-ready .chat-character.harbor-portrait,
+  #overview .harbor-journal {
+    background: Canvas;
+    color: CanvasText;
+  }
+  .memory-canvas .memory-graph line { stroke: CanvasText; }
+}

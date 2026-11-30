@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-type="software">
 <head>
 <meta charset="utf-8">
 <meta content="width=device-width,initial-scale=1" name="viewport">
@@ -7,11 +7,16 @@
 <title>Agent-home-station</title>
 <script src="/assets/theme.js">
 </script>
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<meta name="description" content="管理大肥鱼的微信会话、执行回合与回复流程。">
 <link rel="stylesheet" href="/assets/workspace-theme.css">
 <link href="/assets/app.css" rel="stylesheet">
 <link href="/assets/palace-graph.css" rel="stylesheet">
 <link href="/assets/workbench.css" rel="stylesheet">
 <link href="/assets/console.css" rel="stylesheet">
+<link href="/assets/motion.css" rel="stylesheet">
+<link href="/assets/harbor.css" rel="stylesheet">
 </head>
 <body>
 <svg aria-hidden="true" class="icon-sprite" xmlns="http://www.w3.org/2000/svg">
@@ -330,15 +335,14 @@
 </section>
 <section aria-labelledby="overview-title" class="page active-page" id="overview">
 <h2 class="sr-only" id="overview-title">当前账号总览</h2>
-<section class="life-journal panel" id="life-journal" aria-labelledby="life-journal-title" aria-live="polite">
-<div class="life-journal-scene" aria-hidden="true">
-<img src="/assets/night-sea.webp" alt="">
+<section class="life-journal panel harbor-journal" id="life-journal" data-enter aria-labelledby="life-journal-title" aria-live="polite">
+<div class="life-journal-scene" aria-hidden="true" data-visual>
+<img src="/assets/night-sea.webp" width="1120" height="373" alt="">
 </div>
 <div class="life-journal-copy">
 <div class="section-heading life-journal-heading">
 <div>
-<p class="eyebrow">夜海中的生活手记</p>
-<h2 id="life-journal-title">她最近记下的相处</h2>
+<h2 id="life-journal-title">微信生活手记</h2>
 </div>
 <div class="life-journal-actions">
 <label class="sr-only" for="life-journal-scope">选择会话</label>

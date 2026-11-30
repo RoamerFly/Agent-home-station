@@ -1749,7 +1749,7 @@
     works.selected = item?.id || "";
     content.classList.toggle("has-preview", Boolean(item));
     if (!item) {
-      host.append(appElement("p", "选择左侧文件查看详情。", "works-preview-empty"));
+      host.append(appElement("p", "选择作品后可在这里预览。", "works-preview-empty"));
       syncWorkSelection();
       return;
     }
@@ -2457,7 +2457,7 @@
     copy.append(appElement("strong", title));
     if (!ready && note) copy.append(appElement("p", note));
     if (current.douyinWebLogin.error) copy.append(appElement("p", current.douyinWebLogin.error, "is-warn"));
-    strip.append(copy, memoryButton("账号与授权", "button compact secondary", () => openDouyinWorkbenchSection(view, "account")));
+    strip.append(copy, memoryButton("账号与授权", "button compact secondary", () => openWorkbenchSection(view, "account")));
     return strip;
   }
   function douyinAutoCommentLikesRow(current) {
@@ -3144,6 +3144,7 @@
       open.type = "button"; open.setAttribute("aria-label", "打开" + label + "工作台");
       if (!["wechat", "douyin", "bilibili"].includes(record.id)) open.setAttribute("aria-controls", "app-configuration");
       open.dataset.app = record.id;
+      open.classList.add("btn");
       const foot = appElement("span", "打开工作台  ›", "app-card-footer");
       open.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"), foot); card.append(open);
       const power = appPowerSwitch(record);
@@ -5136,7 +5137,7 @@
     const controls = appElement("div", "", "publication-actions douyin-works-controls");
     const loginRecovery = appElement("div", "", "publication-actions douyin-works-controls");
     const loginButton = memoryButton("打开专属创作者登录窗口", "button compact secondary", () => {
-      openDouyinWorkbenchSection(view, "account");
+      openWorkbenchSection(view, "account");
       void updateDouyinWebLogin(apps, "begin_creator_works");
     });
     loginRecovery.append(appElement("p", "重新登录会重置当前网页授权；确认能看到本人作品后再保存。", "app-scope-note"), loginButton);
@@ -5247,7 +5248,7 @@
             box.append(appElement("span", "部分内容未覆盖", "station-label"));
         }
         if (box) card.append(box);
-        const openInteractions = memoryButton("处理评论", "button compact secondary douyin-work-comment-link", () => openDouyinWorkbenchSection(view, "interactions"));
+        const openInteractions = memoryButton("处理评论", "button compact secondary douyin-work-comment-link", () => openWorkbenchSection(view, "interactions"));
         openInteractions.title = "打开互动任务；批量点赞会处理全部可覆盖作品";
         card.append(openInteractions);
         list.append(card);
@@ -5435,7 +5436,7 @@
     const syncButton = memoryButton("同步全部作品", "button compact primary", () => startSync(true));
     const resumeButton = memoryButton("继续同步", "button compact secondary", () => startSync(false));
     const semanticButton = memoryButton("获取视频语义", "button compact secondary", () => startSync(true, true));
-    const commentsButton = memoryButton("处理作品评论", "button compact secondary", () => openDouyinWorkbenchSection(view, "interactions"));
+    const commentsButton = memoryButton("处理作品评论", "button compact secondary", () => openWorkbenchSection(view, "interactions"));
     controls.append(syncButton, resumeButton, semanticButton, commentsButton);
     panel.append(appElement("h4", "本人作品目录"), controls, feedback, loginRecovery, list);
     render();
@@ -5833,7 +5834,7 @@
     void load();
     return section;
   }
-  function openDouyinWorkbenchSection(view, route) {
+  function openWorkbenchSection(view, route) {
     selectAppConfiguration(view, route);
     if (appConfiguration === view && view.section === route) {
       $("#app-configuration-nav").querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
@@ -6034,6 +6035,31 @@
     row.append(detail);
     return row;
   }
+  function appWorkbenchOverview(view, evidence) {
+    const { record, sections } = view;
+    const isDouyin = record.id === "douyin";
+    const panel = appElement("section", "", "harbor-overview");
+    const summary = appElement("header", "", "harbor-overview-summary");
+    const name = record.name || record.id;
+    const heading = appElement("h4", name + "工作台");
+    summary.append(appMark(record.id, name), heading, appEvidenceRows(evidence));
+    panel.append(summary);
+
+    const actions = appElement("div", "", "harbor-overview-actions");
+    const entries = isDouyin
+      ? [["browse", "查看本人作品"], ["rounds", "打开执行回合"], ["account", "管理账号与授权"]]
+      : [["browse", "查看作品与评论"], ["interactions", "打开批量互动"], ["account", "管理账号与授权"]];
+    for (const [id, label] of entries) {
+      if (!sections.some(section => section.id === id)) continue;
+      const button = memoryButton(label, "button secondary btn harbor-overview-link", () => openWorkbenchSection(view, id));
+      button.append(appElement("span", "↗", "harbor-link-arrow"));
+      button.lastElementChild.setAttribute("aria-hidden", "true");
+      actions.append(button);
+    }
+    panel.append(actions);
+    return panel;
+  }
+
   function renderAppConfiguration() {
     const view = appConfiguration;
     if (!view || !$("#app-configuration").open) return;
@@ -6073,22 +6099,18 @@
     }
     switch (section) {
       case "overview":
-        controls.push(appEvidenceRows(evidence));
-        if (record.id !== "douyin") controls.push(appPersonaRow(record));
-        if (record.id === "douyin") {
-          const [title, description] = douyinWebLoginSummary(apps.douyinWebLogin.value);
-          const overview = appElement("section", "", "app-layer douyin-workbench-overview");
-          const account = appElement("div", "", "douyin-workbench-account");
-          account.append(appElement("h4", title));
-          if (description) account.append(appElement("p", description, "app-scope-note"));
-          const activity = appElement("section", "", "douyin-workbench-activity");
-          activity.append(appElement("h4", "执行回合"));
-          if (view.sections.some((item) => item.id === "rounds")) {
-            activity.append(memoryButton("打开执行回合", "button compact primary", () => openDouyinWorkbenchSection(view, "rounds")));
-          }
-          overview.append(account, activity);
-          controls.splice(1, 0, overview);
-        } else controls.push(appCapabilityRows(evidence, true));
+        if (standaloneWorkbenchApp === record.id) {
+          controls.push(appWorkbenchOverview(view, evidence));
+          if (record.id === "douyin") {
+            const [title, description] = douyinWebLoginSummary(apps.douyinWebLogin.value);
+            const status = appElement("section", "", "harbor-account-summary");
+            status.append(appElement("h4", title));
+            if (description) status.append(appElement("p", description, "app-scope-note"));
+            controls.push(status);
+          } else controls.push(appPersonaRow(record), appCapabilityRows(evidence, true));
+        } else {
+          controls.push(appEvidenceRows(evidence), appPersonaRow(record), appCapabilityRows(evidence, true));
+        }
         if (!view.sections.length && !view.error) controls.push(appElement("p", "正在读取配置分区…", "app-scope-note"));
         break;
       case "account":
@@ -9231,7 +9253,7 @@
     chatStream.replaceChildren();
     if (!state.chat.items.length) {
       const empty = document.createElement("div"), title = document.createElement("strong"), hint = document.createElement("span");
-      empty.className = "chat-empty"; title.textContent = "从一句话开始"; hint.textContent = "大肥鱼会在这里记下这段对话。";
+      empty.className = "chat-empty"; title.textContent = "从一句话开始"; hint.textContent = "可以聊近况，也可以拖入图片或文件。";
       empty.append(title, hint);
       chatStream.append(empty);
     }

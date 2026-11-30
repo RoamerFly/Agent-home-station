@@ -1,22 +1,29 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-type="software">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Agent-home-station · 大肥鱼的家</title>
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <meta name="description" content="在本机和大肥鱼聊天、查看记忆与作品、管理应用。">
   <link rel="stylesheet" href="/assets/workspace-theme.css">
   <link rel="stylesheet" href="/assets/local-home.css">
+  <link rel="stylesheet" href="/assets/motion.css">
+  <link rel="stylesheet" href="/assets/harbor.css">
 </head>
 <body class="local-home-page">
+  <!-- Product stage · existing night-sea art and ocean palette · liquid-type pointer moment. -->
   <main class="home-shell">
+    <a class="harbor-skip" href="#station-content">跳到当前页面</a>
     <section class="home-panel" aria-labelledby="home-title">
       <div class="home-visual">
-        <img class="sea" src="/assets/night-sea.webp" alt="">
+        <img class="sea" src="/assets/night-sea.webp" width="1120" height="373" alt="">
         <div class="sea-wash"></div>
         <div class="orbit orbit-one"></div>
         <div class="orbit orbit-two"></div>
-        <img class="fish" src="/assets/whale-girl-cutout.webp" alt="">
+        <img class="fish" src="/assets/whale-girl-cutout.webp" width="640" height="960" alt="">
         <p class="visual-caption" aria-hidden="true">DAFEIYU / HOME</p>
         <div class="rail-brand" hidden>大肥鱼的家</div>
         <nav id="local-tabs" hidden class="local-tabs" aria-label="本地功能">
@@ -36,7 +43,7 @@
         </nav>
       </div>
 
-      <div class="home-content">
+      <div class="home-content" id="station-content" tabindex="-1">
         <div class="eyebrow"><span class="pulse"></span>成长期 · 第一站</div>
         <h1 id="home-title">给大肥鱼一个家</h1>
         <p class="lead">她会在自己的空间里留下日记、作品和工具。这里由你掌管，身份与私密资料始终由软件隔离保管。</p>
@@ -67,9 +74,9 @@
 
           <section id="local-workspace" class="local-workspace" hidden aria-label="大肥鱼工作台">
             <section id="chat-view" class="chat-view" role="tabpanel" aria-labelledby="chat-tab">
-              <div class="chat-heading-row">
+              <div class="chat-heading-row harbor-page-head" data-enter>
                 <div>
-                  <h3 id="chat-heading">和大肥鱼聊聊</h3>
+                  <h1 id="chat-heading" class="mo-lt__type" data-moment="liquid-type" data-moment-opts='{"strength":0.35,"radius":0.24}'>和大肥鱼聊聊</h1>
                   <p id="chat-presence" hidden></p>
                 </div>
                 <button id="open-settings-button" class="button compact secondary" type="button" hidden>设置模型</button>
@@ -84,7 +91,7 @@
                   <div id="chat-stream" class="chat-stream" aria-live="polite" aria-busy="false">
                     <div id="chat-empty" class="chat-empty">
                       <strong>从一句话开始</strong>
-                      <span>大肥鱼会在这里记下这段对话。</span>
+                      <span>可以聊近况，也可以拖入图片或文件。</span>
                     </div>
                   </div>
                   <button id="chat-jump-latest" class="chat-jump-latest" type="button" aria-label="返回最新消息" title="返回最新消息" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v15m-7-7 7 7 7-7"/></svg></button>
@@ -94,27 +101,26 @@
                       <button id="chat-memory-link-cancel" class="text-action" type="button">取消关联</button>
                     </div>
                     <div id="chat-attachment-list" class="composer-attachments" aria-label="待发送附件" hidden></div>
-                    <label class="sr-only" for="chat-input">对大肥鱼说</label>
+                    <label class="harbor-composer-label" for="chat-input">消息</label>
                     <textarea id="chat-input" rows="2" placeholder="和大肥鱼说点什么…" autocomplete="off"></textarea>
                     <div class="composer-bar">
                       <div class="composer-controls">
-                        <input id="chat-file-input" class="sr-only" type="file" multiple tabindex="-1" aria-label="选择图片或文件">
+                        <input id="chat-file-input" type="file" multiple hidden>
                         <button id="chat-attach" class="button compact secondary composer-attach" type="button" aria-label="添加图片或文件" title="添加图片或文件"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m8 12.5 5.8-5.8a3.5 3.5 0 0 1 5 5l-8.3 8.3a5 5 0 0 1-7.1-7.1l8.5-8.5"/></svg><span>添加文件</span></button>
                         <label class="composer-model" for="chat-model"><span>模型</span><input id="chat-model" list="chat-model-options" type="text" autocomplete="off" spellcheck="false" aria-label="本轮使用的模型名称"><datalist id="chat-model-options"></datalist></label>
                         <button id="chat-model-refresh" class="button compact quiet composer-model-refresh" type="button" title="从当前服务商获取模型列表">获取模型</button>
                         <span class="composer-thought-controls"><label class="composer-thinking" for="chat-thinking"><input id="chat-thinking" type="checkbox"><span>深度思考</span></label><label class="composer-effort" for="chat-reasoning"><span>程度</span><select id="chat-reasoning" aria-label="本轮思考程度"><option value="low">低</option><option value="high">高</option><option value="max">最高</option></select></label></span>
                         <span id="chat-thinking-note" class="composer-thinking-note" hidden>当前服务不提供思考调节</span>
                       </div>
-                      <button id="chat-send" class="button primary" type="submit">发送</button>
+                      <button id="chat-send" class="button primary" type="submit">发送消息</button>
                     </div>
                     <span id="chat-progress" class="chat-progress" role="status"></span>
                     <span class="composer-drop-hint" aria-hidden="true">松开即可添加文件</span>
                   </form>
                 </div>
                 <aside class="chat-aside" aria-label="角色、近期记忆与聊天操作">
-                  <div class="chat-character">
-                    <img src="/assets/whale-girl-cutout.webp" alt="">
-                    <strong>大肥鱼</strong>
+                  <div class="chat-character harbor-portrait" data-visual>
+                    <img class="harbor-character" src="/assets/whale-girl-cutout.webp" width="640" height="960" alt="蓝发鲸鱼娘大肥鱼">
                   </div>
                   <section class="recent-memory" aria-labelledby="recent-memory-title">
                     <h4 id="recent-memory-title">最近记忆</h4>
@@ -192,7 +198,7 @@
               <div id="works-action" class="works-action" role="status" aria-live="polite" hidden></div>
               <div class="works-content">
                 <div id="works-list" class="works-list" aria-busy="false"></div>
-                <section id="works-preview" class="works-preview" aria-label="作品预览"><p class="works-preview-empty">选择左侧作品查看详情。</p></section>
+                <section id="works-preview" class="works-preview" aria-label="作品预览"><p class="works-preview-empty">选择作品后可在这里预览。</p></section>
               </div>
               <div class="works-footer"><button id="works-more" class="button compact secondary" type="button" hidden>加载更多作品</button></div>
             </section>
@@ -397,5 +403,6 @@
   <script src="/assets/wechat/rounds.js"></script>
   <script src="/assets/bilibili-workbench.js"></script>
   <script src="/assets/local-home.js"></script>
+  <script type="module" src="/assets/moments/moments.js"></script>
 </body>
 </html>
