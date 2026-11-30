@@ -342,6 +342,7 @@ func (s *localArtifactStore) publishFile(ctx context.Context, in localArtifactIn
 	defer func() {
 		_ = root.Remove(filepath.Join(stage, "original"))
 		_ = root.Remove(filepath.Join(stage, "record.json"))
+		_ = root.Remove(filepath.Join(stage, "source.json"))
 		_ = root.Remove(stage)
 	}()
 	file, err := root.OpenFile(filepath.Join(stage, "original"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -369,6 +370,13 @@ func (s *localArtifactStore) publishFile(ctx context.Context, in localArtifactIn
 	}
 	if err := writeLegacyStagedFile(root, filepath.Join(stage, "record.json"), a); err != nil {
 		return localArtifact{}, err
+	}
+	if rel, err := filepath.Rel(grant.Directory, path); err == nil && filepath.IsLocal(rel) && rel != "." {
+		// The source is a hint for Explorer, not part of the immutable ID. A
+		// later reveal reopens it inside the current home and verifies its hash.
+		if err := writeLegacyStagedFile(root, filepath.Join(stage, "source.json"), localArtifactSource{RelativePath: filepath.ToSlash(rel)}); err != nil {
+			return localArtifact{}, err
+		}
 	}
 	if err := access.withCurrentWriteGrant(grant, func() error { return root.Rename(stage, a.ID) }); err != nil {
 		cached, priorErr := read(a.ID)

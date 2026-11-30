@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,7 +23,7 @@ func (f localModelFunc) Chat(ctx context.Context, s string, m []map[string]strin
 func localChatFixture(t *testing.T) *localHomeFixture {
 	t.Helper()
 	base := t.TempDir()
-	f := newLocalHomeFixture(t, base+"/host", base+"/workspace")
+	f := newLocalHomeFixture(t, filepath.Join(base, "host"), filepath.Join(base, "workspace"))
 	f.login()
 	if code, _ := f.request("POST", "/api/local/home", map[string]string{"action": "initialize"}, true); code != 200 {
 		t.Fatal(code)

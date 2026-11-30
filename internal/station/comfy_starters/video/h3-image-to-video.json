@@ -2,14 +2,14 @@
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
-      "unet_name": "minimax_h3_fl2va_pruned_int8_convrot-视频扩散-视频生成.safetensors",
+      "unet_name": "minimax_h3_fl2va_pruned_int8_convrot-迁移版-文图生视频-内审未知.safetensors",
       "weight_dtype": "default"
     }
   },
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq-文本编码器-视频理解-不独立审查.safetensors",
       "type": "minimax",
       "device": "default"
     }
@@ -17,13 +17,13 @@
   "3": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码.safetensors"
+      "vae_name": "minimax_h3_video_vae_int8_convrot-解码VAE-视频VAE-视频解码-不独立审查.safetensors"
     }
   },
   "4": {
     "class_type": "VAELoader",
     "inputs": {
-      "vae_name": "minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码.safetensors"
+      "vae_name": "minimax_h3_audio_vae_fp32-解码VAE-视频VAE-视频解码-不独立审查.safetensors"
     }
   },
   "5": {

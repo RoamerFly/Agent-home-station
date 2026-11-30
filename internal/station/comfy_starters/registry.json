@@ -240,7 +240,7 @@
       "id": "h3-text-to-video",
       "label": "文生视频 · MiniMax H3",
       "graph": "video/h3-text-to-video.json",
-      "sha256": "bdea580fc86dc03f115db974296bc7e142c33cebefe77c589f00b603e292be11",
+      "sha256": "3fc0082c3549bad766de7d024e970bd0a32d95f689b9b106fb3424c22d775bf8",
       "save_node": "14",
       "parameters": [
         {
@@ -300,14 +300,14 @@
     },
     {
       "id": "h3-image-to-video",
-      "label": "首帧图生视频 · MiniMax H3",
+      "label": "图生视频 · MiniMax H3",
       "graph": "video/h3-image-to-video.json",
-      "sha256": "67cf4bb3ae8a71f0155a4e37ad856a3785cd5c53161d74e222201b0012a3f9a9",
+      "sha256": "249b1fd1ebdd403f60c3bb900854c3f0cec74ec664af4b6a86c626e57f275432",
       "save_node": "14",
       "parameters": [
         {
           "id": "prompt",
-          "label": "视频描述，首帧来自参考图片",
+          "label": "视频描述，可用 <Picture 1> 和 <Video 1>",
           "kind": "string",
           "node": "5",
           "input": "prompt",
@@ -372,12 +372,12 @@
       "id": "h3-image-reference-to-video",
       "label": "单图角色参考生视频 · MiniMax H3",
       "graph": "video/h3-image-reference-to-video.json",
-      "sha256": "3a9c40671db56920fd0e0cc98b2816d4f39f08ce34463690fc05e30e92928314",
+      "sha256": "3c931db26d97c31dcc342977b35a51e0452f970102c9a9ce058234070f258f5f",
       "save_node": "14",
       "parameters": [
         {
           "id": "prompt",
-          "label": "视频描述，可用 <Picture 1>",
+          "label": "视频描述，可用 <Picture 1> 和 <Video 1>",
           "kind": "string",
           "node": "5",
           "input": "prompt",
@@ -442,7 +442,7 @@
       "id": "h3-reference-video",
       "label": "参考视频生视频 · MiniMax H3",
       "graph": "video/h3-reference-video.json",
-      "sha256": "609b878215e28d83d9f2a6d474a8d311b59c08ac5707e15ba79302b1f5eaa99a",
+      "sha256": "147ac617dab664022558a0c41f63ccb5dd0b7224eedee42e2c5b9f42fb7b0847",
       "save_node": "14",
       "parameters": [
         {
@@ -513,7 +513,7 @@
       "id": "h3-universal-single",
       "label": "全能参考 · 单图加视频",
       "graph": "video/h3-universal-single.json",
-      "sha256": "be01d42a6ac79ed4e240145492939e9b13fd613c5eb891f7522bbc7c5829d289",
+      "sha256": "63a6d7cea03a7dc005e7bfb50ab767ba07314da1554935333c66ada93ec96676",
       "save_node": "14",
       "parameters": [
         {
@@ -592,7 +592,7 @@
       "id": "h3-universal-multi",
       "label": "全能参考 · 多图加视频",
       "graph": "video/h3-universal-multi.json",
-      "sha256": "84277eab6309bcdbde59747aa3d5947c21d36a3eb21216a8fa0632b453a25aa4",
+      "sha256": "83a8233213ae083ffbeb03ecf455529a60f6ae2cdcfce09c6ccff289abcfd209",
       "save_node": "14",
       "parameters": [
         {

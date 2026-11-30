@@ -79,13 +79,14 @@
                     <strong>先设置聊天模型</strong>
                     <span>保存后就能在这里开始对话。</span>
                   </div>
+                  <button id="load-older-button" class="text-action load-older" type="button" hidden>查看更早的聊天</button>
                   <div id="chat-stream" class="chat-stream" aria-live="polite" aria-busy="false">
                     <div id="chat-empty" class="chat-empty">
                       <strong>从一句话开始</strong>
                       <span>大肥鱼会在这里记下这段对话。</span>
                     </div>
                   </div>
-                  <button id="load-older-button" class="text-action load-older" type="button" hidden>查看更早的聊天</button>
+                  <button id="chat-jump-latest" class="chat-jump-latest" type="button" aria-label="返回最新消息" title="返回最新消息" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v15m-7-7 7 7 7-7"/></svg></button>
                   <form id="chat-form" class="composer">
                     <div id="chat-memory-link" class="chat-memory-link" hidden role="status">
                       <span id="chat-memory-link-label"></span>
@@ -109,7 +110,7 @@
                     <span class="composer-drop-hint" aria-hidden="true">松开即可添加文件</span>
                   </form>
                 </div>
-                <aside class="chat-aside" aria-label="角色与近期记忆">
+                <aside class="chat-aside" aria-label="角色、近期记忆与聊天操作">
                   <div class="chat-character">
                     <img src="/assets/whale-girl-cutout.webp" alt="">
                     <strong>大肥鱼</strong>
@@ -118,6 +119,11 @@
                     <h4 id="recent-memory-title">最近记忆</h4>
                     <div id="recent-memory-items"></div>
                     <button id="open-memory-button" class="button compact primary" type="button">打开记忆宫殿</button>
+                  </section>
+                  <section class="chat-history-actions" aria-label="本机聊天记录操作">
+                    <button id="chat-compress-button" class="button compact secondary" type="button">手动压缩</button>
+                    <button id="chat-clear-button" class="button compact secondary" type="button">清空聊天记录</button>
+                    <p id="chat-history-feedback" role="status" aria-live="polite"></p>
                   </section>
                 </aside>
               </div>
@@ -157,20 +163,30 @@
 
             <section id="works-view" class="works-view" role="tabpanel" aria-labelledby="works-tab" hidden>
               <header class="chat-heading-row works-heading">
-                <div><h3 id="works-title">作品大全</h3><p>浏览大肥鱼的家与各应用工作空间中的作品。</p></div>
+                <div><h3 id="works-title">作品大全</h3><p id="works-description">浏览大肥鱼在各应用工作空间完成的作品。</p></div>
               </header>
+              <div id="works-categories" class="works-categories" role="group" aria-label="文件类别">
+                <button class="works-category is-active" type="button" data-category="works" aria-pressed="true">成品</button>
+                <button class="works-category" type="button" data-category="templates" aria-pressed="false">模板目录</button>
+                <button class="works-category" type="button" data-category="temp" aria-pressed="false">临时文件</button>
+              </div>
               <form id="works-filter-form" class="works-toolbar" role="search">
                 <label>状态
-                  <select id="works-status-filter"><option value="active">当前作品</option><option value="trash">待删除</option></select>
+                  <select id="works-status-filter"><option value="active">当前文件</option><option value="trash">待删除</option></select>
                 </label>
                 <label>来源
-                  <select id="works-application"><option value="all">全部作品</option><option value="home">大肥鱼的家</option><option value="wechat">微信</option><option value="douyin">抖音</option><option value="bilibili">哔哩哔哩</option></select>
+                  <select id="works-application"><option value="all">全部来源</option><option value="home">大肥鱼的家</option><option value="wechat">微信</option><option value="douyin">抖音</option><option value="bilibili">哔哩哔哩</option></select>
                 </label>
-                <label>搜索作品
+                <label>搜索文件
                   <input id="works-query" type="search" placeholder="文件名或路径" autocomplete="off">
                 </label>
                 <button class="button compact primary" type="submit">查询</button>
               </form>
+              <div id="works-batch" class="works-batch" hidden>
+                <label><input id="works-select-all" type="checkbox">全选已显示</label>
+                <span id="works-selected-count">已选 0 项</span>
+                <button id="works-batch-trash" class="button compact secondary" type="button" disabled>清理所选</button>
+              </div>
               <p id="works-status" class="works-status" role="status" aria-live="polite"></p>
               <div id="works-action" class="works-action" role="status" aria-live="polite" hidden></div>
               <div class="works-content">
