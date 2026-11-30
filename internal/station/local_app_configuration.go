@@ -50,7 +50,7 @@ func applicationConfigurationRoutes(owner *websession.Store, mux *http.ServeMux,
 		case "douyin":
 			sections = append(sections, appConfigurationSection{"browse", "内容浏览"}, appConfigurationSection{"publications", "作品发布"}, appConfigurationSection{"interactions", "互动任务"}, appConfigurationSection{"live", "直播与本机预览"})
 		case "bilibili":
-			sections = append(sections, appConfigurationSection{"browse", "公开读取"}, appConfigurationSection{"publications", "作品发布"})
+			sections = append(sections, appConfigurationSection{"browse", "视频与评论"}, appConfigurationSection{"interactions", "批量互动"}, appConfigurationSection{"publications", "作品发布"})
 		}
 		sections = append(sections, appConfigurationSection{"source", "资料与版本"})
 		websession.Respond(w, http.StatusOK, map[string]any{

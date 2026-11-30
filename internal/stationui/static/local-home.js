@@ -4711,10 +4711,18 @@
           }
           view.douyinReadPanel ||= douyinReadPanel(view);
           controls.push(douyinWebLoginRow(apps, listing, section), view.douyinReadPanel);
-        } else controls.push(bilibiliPublicRow(record));
+        } else {
+          view.bilibiliPanel ||= window.createBilibiliWorkbench(request);
+          controls.push(view.bilibiliPanel);
+        }
         break;
       case "publications":
       case "interactions":
+        if (record.id === "bilibili" && section === "interactions") {
+          view.bilibiliPanel ||= window.createBilibiliWorkbench(request);
+          controls.push(view.bilibiliPanel);
+          break;
+        }
         if (record.id === "douyin") controls.push(douyinWebLoginRow(apps, listing, section));
         if (record.id === "douyin" && section === "interactions") {
           const login = apps.douyinWebLogin.value;
