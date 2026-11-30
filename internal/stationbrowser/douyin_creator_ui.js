@@ -11,9 +11,23 @@
     const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(e =>
       visible(e) && !e.disabled && e.getAttribute("aria-disabled") !== "true" &&
       [e.getAttribute("aria-label"), e.getAttribute("title"), e.textContent.trim()].includes("下一页"));
-    if (buttons.length !== 1) return { clicked: false };
-    buttons[0].click();
-    return { clicked: true };
+    if (buttons.length === 1) { buttons[0].click(); return { clicked: true }; }
+    // The first account response can arrive before React mounts its work list.
+    // Never wheel a generic page scroller while the owned list is absent.
+    const managedNodes = [...document.querySelectorAll('[class*="manage-v2-list-"] [class*="list-scroll-"]')];
+    const managed = managedNodes.filter(e =>
+      visible(e) && e.clientWidth >= 320 && e.clientHeight >= 150 && /^(auto|scroll)$/u.test(getComputedStyle(e).overflowY));
+    const readyManaged = managed.filter(e => e.scrollHeight > e.clientHeight + 1);
+    const managedLoading = readyManaged.filter(e => e.querySelector('[class*="load-more-"]'));
+    const area = managedLoading.length === 1 ? managedLoading[0] : readyManaged.length === 1 ? readyManaged[0] : null;
+    if (!area) return { clicked: false, managedCount: managedNodes.length, scrollableCount: readyManaged.length };
+    const rect = area.getBoundingClientRect();
+    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    if (right - left < 20 || bottom - top < 20) return { clicked: false, managedCount: managedNodes.length, scrollableCount: readyManaged.length };
+    return { wheel: true, wheelX: (left + right) / 2, wheelY: (top + bottom) / 2,
+      wheelDelta: Math.max(area.clientHeight, Math.min(area.scrollHeight, 10000)),
+      managedCount: managedNodes.length, scrollableCount: readyManaged.length };
   }
   if (input.action === "query") {
     if (!location.pathname.startsWith("/creator-micro/content/manage")) return { invalid: true };

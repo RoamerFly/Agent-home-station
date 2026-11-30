@@ -92,7 +92,7 @@
     if (view === "chat" && state.home?.initialized && !document.hidden) { void loadChat(true); void loadRecentMemory(); }
   }
   function newChatView() {
-    return { items: [], nextCursor: "", hasMore: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), draftFiles: [], modelChoices: [], link: null, poll: 0 };
+    return { items: [], nextCursor: "", hasMore: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), submittedScopes: new Map(), draftAppID: "", draftFiles: [], modelChoices: [], link: null, poll: 0 };
   }
   function newAppView() {
     return { loading: false, installing: "", catalog: null, registered: null, personas: new Map(), connections: new Map(), accountStatuses: new Map(), setupBusy: false, provisionKey: "", logins: new Map(), selectedLogin: "", loginTimer: 0, workerDrafts: new Map(), historyDrafts: new Map(), attachmentDrafts: new Map(), autoImagesDrafts: new Map(), stationImageVisionDrafts: new Map(), stationVideoVisionDrafts: new Map(), stationLocalAudioDrafts: new Map(), autoVideosDrafts: new Map(), mediaReplyDrafts: new Map(), groupMuteDrafts: new Map(), groupRuleDrafts: new Map(), workDrafts: new Map(), resumeDrafts: new Map(), editWorker: "",
@@ -1833,6 +1833,7 @@
       (typeof value.paused === "undefined" || typeof value.paused === "boolean") &&
       (typeof value.detached === "undefined" || typeof value.detached === "boolean") &&
       (typeof value.attempt_id === "undefined" || typeof value.attempt_id === "string") &&
+      (typeof value.attempt_kind === "undefined" || typeof value.attempt_kind === "string") &&
       (typeof value.confirmed_at === "undefined" || typeof value.confirmed_at === "string") &&
       (typeof value.read_enabled === "undefined" || typeof value.read_enabled === "boolean") &&
       (typeof value.read_scope === "undefined" || ["home", "home_and_videos"].includes(value.read_scope)) &&
@@ -1843,6 +1844,7 @@
       (typeof value.images_ready === "undefined" || typeof value.images_ready === "boolean") &&
       (typeof value.comments_enabled === "undefined" || typeof value.comments_enabled === "boolean") &&
       (typeof value.likes_enabled === "undefined" || typeof value.likes_enabled === "boolean") &&
+      (typeof value.auto_comment_likes_enabled === "undefined" || typeof value.auto_comment_likes_enabled === "boolean") &&
       (typeof value.replies_enabled === "undefined" || typeof value.replies_enabled === "boolean") &&
       (typeof value.visual_ready === "undefined" || typeof value.visual_ready === "boolean") &&
       (typeof value.visual_reason === "undefined" || typeof value.visual_reason === "string") &&
@@ -1911,7 +1913,8 @@
       // The owner already signed in inside the owned browser. Close it and
       // save the profile without another click; the attempt id keeps this
       // from repeating.
-      if (value.signed_in && value.attempt_id && value.attempt_id !== web.autoAttempt && !web.applying) {
+      if (value.signed_in && value.attempt_id && value.attempt_kind !== "creator_works" &&
+          value.attempt_id !== web.autoAttempt && !web.applying) {
         web.autoAttempt = value.attempt_id;
         // updateDouyinWebLogin advances the generation, so clear the loading
         // flag before handing over or the poll would stay blocked.
@@ -1932,17 +1935,19 @@
     }
   }
   function douyinWebLoginSummary(value) {
-    if (value?.detached) return ["抖音已撤下", "登录资料、接入版本和历史任务仍保留。重新登记后，可按需恢复网页能力。"];
+    if (value?.detached) return ["抖音已撤下", "重新登记后可使用。"];
     if (value?.paused) {
-      const note = value.state === "unconfigured" ? "开启后可以接入账号并设置授权。" : "登录资料和原有授权已保留。开启后可重新读取、互动和发布。";
+      const note = value.state === "unconfigured" ? "开启后可接入账号。" : "开启后恢复网页功能。";
       return ["抖音应用已关闭", note];
     }
     const states = {
       unconfigured: ["尚未接入抖音账号", "点击“接入抖音账号”打开独立网页窗口；完成登录后返回保存。"],
       login_open: ["网页登录窗口已打开", "请在新窗口完成登录；保存前不会把它当作已登录。"],
       unconfirmed: ["网页登录资料待核对", "资料已保留，重新打开窗口核对登录后再保存。"],
-      saved: ["网页登录资料已保存", "登录状态以网页为准，保存后可用于本软件已支持的抖音功能。"],
+      saved: ["网页登录资料已保存", ""],
     };
+    if (value?.attempt_id && value.attempt_kind === "creator_works")
+      return ["创作者中心登录窗口已打开", "请在窗口里确认能看到本人作品，再点击“我已完成登录，保存”。"];
     if (value?.signed_in && value.attempt_id && value.state === "login_open") return ["已检测到登录", "正在关闭登录窗口并保存资料，请稍候。"];
     if (value?.state === "unconfirmed" && value.attempt_id) return ["等待主人确认", "请确认新窗口已完成登录，再保存资料。"];
     return states[value?.state] || ["网页登录状态暂不可读", "刷新后可重新查看。"];
@@ -1953,6 +1958,10 @@
     if ((action === "confirm" || action === "cancel") && !value.attempt_id) return;
     const generation = ++web.generation;
     window.clearTimeout(web.poll); web.poll = 0;
+    // A status poll from the previous generation can still be in flight.
+    // Its finally block will not run for this generation, so release its
+    // loading flag before the action takes over.
+    web.loading = false;
     web.applying = action; web.error = "";
     renderApps();
     const body = { action, revision: value.revision };
@@ -1977,6 +1986,7 @@
       if (typeof options.allowLikes === "boolean") body.allow_likes = options.allowLikes;
       if (typeof options.allowReplies === "boolean") body.allow_replies = options.allowReplies;
     }
+    if (action === "set_auto_comment_likes") body.allow_auto_comment_likes = options.allowAutoCommentLikes === true;
     let reloadAfterConflict = false;
     try {
       const updated = await request("/api/local/apps/douyin/web-login", { method: "POST", body: JSON.stringify(body) });
@@ -2005,8 +2015,11 @@
       if (action === "set_interactions") {
         feedback = typeof options.allowReplies === "boolean"
           ? (options.allowReplies ? "已允许回复视频评论。" : "已停止回复视频评论。")
-          : (options.allowLikes ? "已允许点赞。" : "已停止点赞。");
+          : (options.allowLikes ? "已允许视频点赞任务。" : "已停止视频点赞任务。");
       }
+      if (action === "set_auto_comment_likes") feedback = updated.auto_comment_likes_enabled
+        ? "已开启自动点赞；正在建立已有评论基线，完成后才开始点赞新评论。基线期间纳入的评论不会补赞。"
+        : "已关闭新评论自动点赞；历史批量任务可单独操作。";
       appFeedback(feedback);
     } catch (error) {
       if (current === apps && web.generation === generation && !appSessionExpired([{ status: "rejected", reason: error }])) {
@@ -2033,8 +2046,9 @@
     const [title, note] = douyinWebLoginSummary(value);
     const row = appElement("section", "", "app-layer publication-layer douyin-web-login");
     const detail = appElement("div", "", "publication-detail");
-    detail.append(appElement("strong", title), appElement("p", note));
-    if (value?.confirmed_at) {
+    detail.append(appElement("strong", title));
+    if (note) detail.append(appElement("p", note));
+    if (section === "account" && value?.confirmed_at) {
       const confirmed = new Date(value.confirmed_at);
       if (Number.isFinite(confirmed.getTime())) detail.append(appElement("p", `最近主人确认：${confirmed.toLocaleString()}`, "publication-reference"));
     }
@@ -2052,8 +2066,7 @@
     const available = value?.available !== false;
     if (section === "account" && value?.state === "saved" && !value.detached) {
       const memory = appElement("div", "", "douyin-memory-grants");
-      memory.append(appElement("strong", "工作站按需记忆"),
-        appElement("p", "授权后留存当前账号后续读到的资料。工作站仅在你提及抖音时按需检索。", "publication-authorization-note"));
+      memory.append(appElement("strong", "工作站按需记忆"));
       const scopes = [
         ["works", "本人作品文字", value.works_enabled],
         ["comments", "本人作品评论", value.works_enabled && value.comments_enabled],
@@ -2084,15 +2097,24 @@
     } else if (value) {
       if (value.paused || (value.state === "saved" && !value.attempt_id)) {
         const action = value.paused ? "resume" : "pause";
-        const toggle = appElement("button", value.paused ? "开启抖音应用" : "关闭抖音应用", "button compact secondary");
-        toggle.type = "button"; toggle.disabled = busy;
-        toggle.addEventListener("click", () => { void updateDouyinWebLogin(current, action); });
-        actions.append(toggle);
+        const appEnabled = document.createElement("input");
+        appEnabled.type = "checkbox"; appEnabled.checked = !value.paused; appEnabled.disabled = busy;
+        appEnabled.setAttribute("role", "switch");
+        appEnabled.addEventListener("change", () => { void updateDouyinWebLogin(current, action); });
+        const appEnabledLabel = appElement("label", "", "switch-row");
+        appEnabledLabel.append(appEnabled, appElement("span", "启用抖音应用"));
+        actions.append(appEnabledLabel);
       }
       if (!value.paused && (!value.attempt_id || value.state === "saved")) {
         const begin = appElement("button", web.applying === "begin" ? "正在打开…" : value.state === "saved" ? "重新打开登录窗口" : "接入抖音账号", "button compact primary");
         begin.type = "button"; begin.disabled = busy || !available;
         begin.addEventListener("click", () => { void updateDouyinWebLogin(current, "begin", {}); }); actions.append(begin);
+      }
+      if (!value.paused && value.state === "unconfirmed" && !value.attempt_id && (!section || section === "account" || section === "browse")) {
+        const creator = appElement("button", "重新打开创作者登录窗口", "button compact secondary");
+        creator.type = "button"; creator.disabled = busy || !available;
+        creator.addEventListener("click", () => { void updateDouyinWebLogin(current, "begin_creator_works"); });
+        actions.append(creator);
       }
       if (value.attempt_id) {
         const confirm = appElement("button", web.applying === "confirm" ? "正在保存…" : "我已完成登录，保存", "button compact primary");
@@ -2125,11 +2147,10 @@
           const worksLabel = appElement("label", "", "switch-row");
           worksLabel.append(works, appElement("span", "允许读取本人作品"));
           readActions.append(worksLabel);
+          const creatorWorksLogin = memoryButton("登录创作者中心以读取本人作品", "button compact quiet", () => void updateDouyinWebLogin(current, "begin_creator_works"));
+          creatorWorksLogin.disabled = busy || !available;
+          readActions.append(creatorWorksLogin);
           if (works.checked) {
-            const creator = memoryButton("登录创作者中心以读取本人作品", "button compact quiet", () => void updateDouyinWebLogin(current, "begin_creator_works"));
-            creator.disabled = busy || !available;
-            creator.title = "重新核对账号时撤销旧授权，保存登录后可重新开启";
-            readActions.append(creator);
             const images = document.createElement("input");
             images.type = "checkbox";
             images.checked = value.images_enabled === true;
@@ -2138,10 +2159,7 @@
             const imagesLabel = appElement("label", "", "switch-row");
             imagesLabel.append(images, appElement("span", "允许分析本人公开图文图片"));
             readActions.append(imagesLabel);
-            const imagesNote = value.images_ready === true
-              ? "按需将选中的公开图文图片交给工作站已配置的视觉服务。"
-              : "请先在项目工具中启用并配置工作站视觉服务。";
-            detail.append(appElement("p", imagesNote, "publication-authorization-note"));
+            if (value.images_ready !== true) detail.append(appElement("p", "图片分析需先启用媒体理解工具。", "publication-authorization-note"));
           }
         }
         const publishEnabled = douyinWebPublishEnabled(value);
@@ -2157,22 +2175,17 @@
         creator.type = "button";
         creator.disabled = busy || !publishEnabled || !available;
         creator.addEventListener("click", () => { void updateDouyinWebLogin(current, "begin_creator", {}); });
-        if (!section || section === "publications") detail.append(
-          appElement("p", publishEnabled ? "已保存普通账号发布许可。" : "普通账号发布许可未开启。", "publication-authorization-note"),
-          appElement("p", "发布许可独立于网页文字读取。每次创作任务都要单独填写可见范围、作品内容和素材；发布回执未知时只核对原任务，不会重复发布。", "publication-authorization-note")
-        );
+        if (!section || section === "publications") detail.append(appElement("p", "每次发布需确认作品与可见范围；结果未知时只核对原任务。", "publication-authorization-note"));
         publishActions.append(publishLabel, creator);
         const readEnabled = douyinWebReadEnabled(value);
-        const read = appElement("button", web.applying === "set_read" ? "正在保存…" : readEnabled ? "停止网页读取" : "允许读取首页文字", "button compact quiet");
-        read.type = "button";
+        const read = document.createElement("input");
+        read.type = "checkbox"; read.checked = readEnabled;
         read.disabled = busy || (!readEnabled && !available);
-        read.addEventListener("click", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: !readEnabled }); });
-        const readNote = appElement("p", readEnabled ? "已允许读取实际网页文字。" : "可由主人单独允许读取首页网页文字。", "publication-authorization-note");
-        readNote.append(readEnabled && douyinWebReadScope(value) === "home_and_videos"
-          ? " 视频页文字不等于音轨或完整观看，也不授予点赞、评论或发布权限。"
-          : " 不代表完整观看视频，也不授予点赞、评论或发布权限。");
-        if (!section || section === "browse") detail.append(readNote);
-        readActions.append(read);
+        read.setAttribute("role", "switch");
+        read.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: read.checked }); });
+        const readLabel = appElement("label", "", "switch-row");
+        readLabel.append(read, appElement("span", web.applying === "set_read" ? "正在保存网页读取许可…" : "允许读取首页文字"));
+        readActions.append(readLabel);
         if (readEnabled) {
           const scope = document.createElement("select");
           scope.className = "douyin-web-read-scope";
@@ -2191,7 +2204,7 @@
             playback.checked = douyinWebPlaybackEnabled(value);
             playback.disabled = busy || (!playback.checked && !available);
             playback.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowPlayback: playback.checked }); });
-            playbackLabel.append(playback, document.createTextNode("允许静音观察视频播放"));
+            playbackLabel.append(playback, appElement("span", "允许静音观察视频播放"));
             readActions.append(playbackLabel);
             const audioLabel = appElement("label", "", "douyin-web-media-label douyin-web-audio-label");
             const audio = document.createElement("input");
@@ -2199,7 +2212,7 @@
             audio.checked = douyinWebAudioEnabled(value);
             audio.disabled = busy || (!audio.checked && !available);
             audio.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowAudio: audio.checked }); });
-            audioLabel.append(audio, document.createTextNode("允许本机转写视频音轨"));
+            audioLabel.append(audio, appElement("span", "允许本机转写视频音轨"));
             readActions.append(audioLabel);
             const visualLabel = appElement("label", "", "douyin-web-media-label douyin-web-visual-label");
             const visual = document.createElement("input");
@@ -2207,7 +2220,7 @@
             visual.checked = douyinWebVisualEnabled(value);
             visual.disabled = busy || (!visual.checked && (!available || value.visual_ready !== true));
             visual.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowVisual: visual.checked }); });
-            visualLabel.append(visual, document.createTextNode("允许本机分析视频画面"));
+            visualLabel.append(visual, appElement("span", "允许本机分析视频画面"));
             readActions.append(visualLabel);
             const commentsLabel = appElement("label", "", "douyin-web-media-label douyin-web-comments-label");
             const comments = document.createElement("input");
@@ -2215,16 +2228,16 @@
             comments.checked = douyinWebCommentsEnabled(value);
             comments.disabled = busy || (!comments.checked && !available);
             comments.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_read", { allowRead: true, readScope: "home_and_videos", explicitReadScope: true, allowComments: comments.checked }); });
-            commentsLabel.append(comments, document.createTextNode("允许读取视频评论"));
+            commentsLabel.append(comments, appElement("span", "允许读取视频评论"));
             readActions.append(commentsLabel);
             const likesLabel = appElement("label", "", "douyin-web-media-label douyin-web-likes-label");
             const likes = document.createElement("input");
             likes.type = "checkbox";
             likes.checked = douyinWebLikesEnabled(value);
             likes.disabled = busy || (!likes.checked && !available);
-            likes.setAttribute("aria-label", "允许点赞");
+            likes.setAttribute("aria-label", "允许视频点赞任务");
             likes.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_interactions", { allowLikes: likes.checked }); });
-            likesLabel.append(likes, document.createTextNode(web.applying === "set_interactions" ? "正在保存互动许可…" : "允许点赞"));
+            likesLabel.append(likes, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "允许视频点赞任务"));
             interactionActions.append(likesLabel);
             const repliesLabel = appElement("label", "", "douyin-web-media-label douyin-web-replies-label");
             const replies = document.createElement("input");
@@ -2233,12 +2246,9 @@
             replies.disabled = busy || (!replies.checked && (!available || !douyinWebCommentsEnabled(value)));
             replies.setAttribute("aria-label", "保留回复评论许可，当前暂停发送");
             replies.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_interactions", { allowReplies: replies.checked }); });
-            repliesLabel.append(replies, document.createTextNode(web.applying === "set_interactions" ? "正在保存互动许可…" : "保留回复许可（当前暂停发送）"));
+            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "保留回复许可（当前暂停发送）"));
             interactionActions.append(repliesLabel);
-            const interactionNote = douyinWebCommentsEnabled(value)
-              ? "点赞需要首页及视频页文字读取；回复许可还依赖视频评论读取。通知到目标评论及直接父评论尚未核实，当前暂停回复发送。"
-              : "点赞需要首页及视频页文字读取；回复许可还需先允许读取视频评论，当前暂停回复发送。";
-            if (!section || ["browse", "interactions"].includes(section)) detail.append(appElement("p", value.visual_ready === true ? `播放、音轨、画面、评论和互动许可分别记录。${interactionNote} 画面分析仅将当前获准视频的实际采样帧交给项目工具中已启用的共享视觉能力处理。` : `${value.visual_reason || "请先在项目工具中启用媒体理解；抖音这里无需重复配置。"} ${interactionNote}`, "publication-authorization-note"));
+            if ((!section || section === "browse") && value.visual_ready !== true) detail.append(appElement("p", "画面分析需先启用媒体理解工具。", "publication-authorization-note"));
           }
         }
       }
@@ -2250,6 +2260,136 @@
     }
     row.append(appElement("h5", "网页登录"), detail);
     return row;
+  }
+  function douyinWorkbenchLoginStrip(current, view) {
+    const value = current.douyinWebLogin.value;
+    const [title, note] = douyinWebLoginSummary(value);
+    const ready = value?.state === "saved" && value?.available === true && !value?.paused && !value?.detached;
+    const strip = appElement("section", "", "douyin-login-strip");
+    const copy = appElement("div", "", "douyin-login-strip-copy");
+    copy.append(appElement("strong", title));
+    if (!ready && note) copy.append(appElement("p", note));
+    if (current.douyinWebLogin.error) copy.append(appElement("p", current.douyinWebLogin.error, "is-warn"));
+    strip.append(copy, memoryButton("账号与授权", "button compact secondary", () => openDouyinWorkbenchSection(view, "account")));
+    return strip;
+  }
+  function douyinAutoCommentLikesRow(current) {
+    const web = current.douyinWebLogin, value = web.value;
+    const enabled = value?.auto_comment_likes_enabled === true;
+    const supported = typeof value?.auto_comment_likes_enabled === "boolean";
+    const ready = value?.state === "saved" && !value?.attempt_id && value?.available === true &&
+      !value?.paused && !value?.detached && value?.works_enabled === true && value?.comments_enabled === true;
+    const row = appElement("section", "", "app-layer douyin-auto-comment-likes");
+    row.append(appElement("h4", "新评论自动点赞"));
+    const label = appElement("label", "", "switch-row");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = enabled;
+    input.disabled = Boolean(web.loading || web.applying) || !supported || (!enabled && !ready);
+    input.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_auto_comment_likes", { allowAutoCommentLikes: input.checked }); });
+    label.append(input, appElement("span", "开启自动点赞"));
+    row.append(label);
+    const note = !supported ? "当前不可启用。" : !ready && !enabled ? "需先登录并允许读取本人作品和评论。" : !enabled ? "开启后先记录现有评论，只点赞后续新评论。" : "";
+    if (note) row.append(appElement("p", note, "app-scope-note"));
+    return row;
+  }
+  function douyinAutoCommentLikesPanel(view) {
+    const panel = appElement("section", "", "app-layer douyin-auto-comment-likes-progress");
+    const summary = appElement("p", "正在读取点赞任务状态…", "app-scope-note");
+    const automatic = appElement("p", "", "app-scope-note");
+    const actions = appElement("div", "", "publication-actions");
+    const feedback = appElement("p", "", "apps-feedback");
+    feedback.setAttribute("role", "status");
+    const progress = appElement("div", "", "douyin-like-progress");
+    const uncoveredNote = appElement("p", "", "app-scope-note");
+    const controller = new AbortController();
+    view.douyinAutoLikeAbort = controller;
+    let status = null, loading = false, mutating = false, poll = 0;
+    const active = () => appConfiguration === view && view.section === "interactions" && panel.isConnected && !controller.signal.aborted;
+    controller.signal.addEventListener("abort", () => window.clearTimeout(poll), { once: true });
+    const amount = (value) => Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
+    const autoLabel = { off: "已关闭", arming: "正在建立基线", active: "运行中" };
+    const batchLabel = { idle: "未开始", running: "运行中", cancelled: "已停止", complete: "已完成", error: "出错，可续办" };
+    function scheduleRefresh() {
+      window.clearTimeout(poll);
+      if (active() && (status?.batch?.state === "running" || status?.auto?.state === "arming" || status?.auto?.state === "active")) {
+        poll = window.setTimeout(() => void refreshStatus(true), status?.batch?.state === "running" ? 2500 : 10000);
+      }
+    }
+    function render() {
+      const batch = status?.batch || {};
+      const state = batch.state || "idle";
+      const ready = status?.catalog_state === "complete" && amount(status?.eligible_works) > 0;
+      start.disabled = loading || mutating || !ready || state === "running";
+      start.textContent = mutating ? "正在提交…" : state === "cancelled" || state === "error" ? "继续批量任务" : "一键点赞全部评论";
+      stop.disabled = loading || mutating || state !== "running";
+      stop.hidden = state !== "running";
+      refresh.disabled = loading || mutating;
+      summary.textContent = !status ? "正在读取点赞任务状态…" : `历史批量：${batchLabel[state] || "待核对"} · 可处理作品 ${amount(status.eligible_works)} 件${!ready && status.reason ? " · " + status.reason : ""}`;
+      const auto = status?.auto || {};
+      automatic.textContent = `新评论自动点赞：${autoLabel[auto.state] || (status?.enabled ? "待核对" : "已关闭")} · 基线 ${amount(auto.baseline_completed_works)}/${amount(auto.baseline_total_works)} 件${auto.last_error ? " · " + auto.last_error : ""}`;
+      const delayMin = amount(batch.delay_min_ms), delayMax = amount(batch.delay_max_ms);
+      const failed = Object.values(status?.works || {}).reduce((total, counts) => total + amount(counts?.failed), 0);
+      progress.replaceChildren(
+        appElement("span", `作品 ${amount(batch.completed_works)}/${amount(batch.total_works)}`, "douyin-like-metric"),
+        appElement("span", `已查看 ${amount(batch.seen)} 条`, "douyin-like-metric"),
+        appElement("span", `已提交 ${amount(batch.submitted)} 次`, "douyin-like-metric"),
+        appElement("span", `结果未知 ${amount(batch.unverified)} 次`, "douyin-like-metric"),
+        appElement("span", `账本失败 ${failed} 条`, "douyin-like-metric")
+      );
+      progress.setAttribute("aria-label", `批量任务进度，作品 ${amount(batch.completed_works)} / ${amount(batch.total_works)}，已查看 ${amount(batch.seen)} 条，已提交 ${amount(batch.submitted)} 次，结果未知 ${amount(batch.unverified)} 次，账本失败 ${failed} 条`);
+      const reasons = new Map();
+      for (const item of Array.isArray(status?.uncovered_works) ? status.uncovered_works : []) {
+        const reason = String(item?.reason || "原因待核对");
+        reasons.set(reason, (reasons.get(reason) || 0) + 1);
+      }
+      const details = [];
+      if (delayMin && delayMax) details.push(`随机间隔 ${(delayMin / 1000).toFixed(1)}–${(delayMax / 1000).toFixed(1)} 秒`);
+      if (batch.work_id) details.push(`当前作品 ${batch.work_id}`);
+      if (batch.root_comment_id) details.push(`当前主楼 ${batch.root_comment_id}`);
+      if (batch.cursor) details.push("已保存续页位置");
+      if (batch.last_error) details.push(`错误：${batch.last_error}`);
+      if (reasons.size) details.push("未覆盖：" + Array.from(reasons, ([reason, count]) => `${reason} ${count} 件`).join("；"));
+      uncoveredNote.textContent = details.join(" · ");
+      uncoveredNote.hidden = !details.length;
+    }
+    async function refreshStatus(silent = false) {
+      if (loading || mutating) return;
+      loading = true; if (!silent) render();
+      try {
+        const nextStatus = await request("/api/local/apps/douyin/auto-comment-likes", { signal: controller.signal });
+        if (!active()) return;
+        if (!nextStatus || typeof nextStatus.enabled !== "boolean" || !nextStatus.batch || !nextStatus.auto) throw new Error("点赞进度返回格式无效。");
+        status = nextStatus;
+        if (!silent) feedback.textContent = "";
+      } catch (error) {
+        if (active() && !appSessionExpired([{ status: "rejected", reason: error }])) feedback.textContent = error.message;
+      } finally { if (active()) { loading = false; render(); scheduleRefresh(); } }
+    }
+    async function changeBatch(action) {
+      if (mutating || loading || !status) return;
+      mutating = true; feedback.textContent = action === "cancel_all" ? "正在停止历史批量任务…" : "正在启动历史批量任务…"; render();
+      try {
+        const next = await request("/api/local/apps/douyin/auto-comment-likes", { method: "POST", signal: controller.signal,
+          body: JSON.stringify({ action }) });
+        if (!active()) return;
+        if (!next || !next.batch || !next.auto) throw new Error("批量任务状态返回格式无效，请刷新核对账本。");
+        status = next;
+        feedback.textContent = action === "cancel_all" ? "正在停止，完成当前操作后保存位置。" : "已启动，进度将自动刷新。";
+      } catch (error) {
+        if (active() && !appSessionExpired([{ status: "rejected", reason: error }])) feedback.textContent = error.message + "；请刷新账本核对状态。";
+      } finally { if (active()) { mutating = false; render(); scheduleRefresh(); } }
+    }
+    const refresh = memoryButton("刷新进度", "button compact secondary", () => void refreshStatus());
+    const start = memoryButton("一键点赞全部评论", "button compact primary", () => void changeBatch("start_all"));
+    const stop = memoryButton("停止批量任务", "button compact secondary", () => void changeBatch("cancel_all"));
+    actions.append(start, stop, refresh);
+    panel.append(appElement("h4", "历史评论批量点赞"),
+      appElement("p", "仅处理已核对公开视频的主评论和可验证子评论。", "app-scope-note"),
+      summary, automatic, actions, progress, uncoveredNote, feedback);
+    render();
+    void refreshStatus();
+    return panel;
   }
   function parseBilibiliVideos(value) {
     const unique = new Set();
@@ -2715,7 +2855,7 @@
           ["视频画面分析", visualStatus, "按批分析确切视频的采样帧；需要已配置的媒体理解工具。", "browse"],
           ["平台互动通知", noticeStatus, "绑定账号后按批手动读取；平台网页可能同时标记已读，Agent 读取另行授权。", "interactions"],
           ["执行回合", noticeStatus, "按本人作品分别查看已保存通知、作品简介和音画证据，并定向核对评论关系。", "rounds"],
-          ["点赞任务", auth(douyinWebLikesEnabled(value)), "从已读视频由主人聊天创建任务，此处管理原任务；真实平台操作尚待验收。", "interactions"],
+          ["视频点赞任务", auth(douyinWebLikesEnabled(value)), "从已读视频由主人聊天创建任务，此处管理原任务；真实平台操作尚待验收。", "interactions"],
           ["评论回复任务", auth(douyinWebRepliesEnabled(value)), "通知限定回复须先在执行回合读完本人作品证据并核对评论关系；创建后在此管理原任务。", "interactions"],
           ["普通账号作品发布", auth(publish), "从已登记成品由主人聊天创建草稿，此处管理原任务；公开发布尚待验收。", "publications"],
           ["工作站按需记忆", auth(memoryScopes.length > 0), memoryScopes.length ? `已允许 ${memoryScopes.length} 类抖音资料按需留存与检索；各类来源单独授权。` : "可分别授权本人作品、评论和互动通知的按需留存与检索。", "account"],
@@ -2891,10 +3031,12 @@
   function selectAppConfiguration(view, section) {
     if (appConfiguration !== view || !view.sections.some((item) => item.id === section)) return;
     view.douyinReadAbort?.abort();
+    view.douyinWorksAbort?.abort();
     view.douyinNoticeAbort?.abort();
     view.douyinRoundsAbort?.abort();
+    view.douyinAutoLikeAbort?.abort();
     view.surfAbort?.abort();
-    view.archivePanel = null; view.surfPanel = null; view.ownerPanel = null; view.memoryGrantPanel = null; view.crossMemoryPanel = null; view.crossMemoryRefresh = null; view.stationMemoryPanel = null; view.stationMemoryRefresh = null; view.douyinMemoryPanel = null; view.douyinMemoryRefresh = null; view.douyinReadPanel = null; view.douyinNoticePanel = null;
+    view.archivePanel = null; view.surfPanel = null; view.ownerPanel = null; view.memoryGrantPanel = null; view.crossMemoryPanel = null; view.crossMemoryRefresh = null; view.stationMemoryPanel = null; view.stationMemoryRefresh = null; view.douyinMemoryPanel = null; view.douyinMemoryRefresh = null; view.douyinReadPanel = null; view.douyinWorksPanel = null; view.douyinNoticePanel = null; view.douyinAutoLikePanel = null;
     stopAppConfigurationReads();
     view.section = section;
     if (view.record.id === "douyin") {
@@ -3742,8 +3884,7 @@
   function douyinExecutionRoundsPanel(view) {
     const panel = appElement("section", "", "configuration-rounds douyin-rounds");
     panel.setAttribute("aria-label", "抖音执行回合");
-    const intro = appElement("p", "按作品查看本机已保存的抖音互动通知。记录可能来自手动通知读取或主人聊天读取，当前账本不区分单条来源。打开页面、筛选和翻页都不会访问抖音、标记已读或发送回复。", "app-scope-note");
-    const rule = appElement("p", "目标规则：仅本人作品的主评论（顶层评论）和直接回复本人子评论，在核实作品与评论归属后才可能进入回复；回复他人子评论不回复。网页版示例中，“评论了你的作品”仍可能是子评论。此页只展示已保存证据，不自行发送回复；Agent 须在同一回合读完整件作品证据，并用专用通知回复工具逐条核实关系后，才能创建待提交任务。", "app-scope-note douyin-round-rule");
+    const intro = appElement("p", "查看已保存通知；仅核对本人作品的主评论和直接回复自己的子评论。", "app-scope-note");
     const filters = appElement("div", "", "configuration-round-filters douyin-round-filters");
     const dateLabel = appElement("label", "首次观察日期（北京时间）");
     const date = document.createElement("input");
@@ -3765,7 +3906,7 @@
     groupMore.hidden = true;
     const selectedHeading = appElement("h3", "选择作品查看通知", "douyin-round-section-title");
     selectedHeading.hidden = true;
-    const context = appElement("div", "作品资料和视频内容证据尚未读取。回复前必须核对作品归属、简介及视频音画覆盖范围。", "app-scope-note douyin-round-context");
+    const context = appElement("div", "作品证据尚未读取。", "app-scope-note douyin-round-context");
     context.hidden = true;
     const contextAction = memoryButton("让 Agent 核对此作品资料与音画", "button compact secondary", () => {
       if (!selectedWorkID || !/^[1-9]\d{0,19}$/.test(selectedWorkID)) return;
@@ -3783,7 +3924,7 @@
     more.hidden = true;
     const refresh = memoryButton("查看已保存通知", "button compact secondary", () => void loadGroups());
     filters.append(dateLabel, limitLabel, refresh);
-    panel.append(intro, rule, filters, feedback, groupHeading, groups, groupMore, selectedHeading, context, contextAction, contextMore, records, more);
+    panel.append(intro, filters, feedback, groupHeading, groups, groupMore, selectedHeading, context, contextAction, contextMore, records, more);
     let nextGroupCursor = "", nextBefore = "", selectedWorkID = null;
     let nextContextOffset = null, nextContextCursor = "", contextNeedsRestart = false;
     let groupGeneration = 0, roundGeneration = 0, contextGeneration = 0;
@@ -3809,7 +3950,7 @@
       selectedHeading.textContent = label + "的通知";
       selectedHeading.hidden = false;
       context.hidden = false;
-      context.textContent = "作品资料和视频内容证据尚未读取。回复前必须核对作品归属、简介及视频音画覆盖范围。";
+      context.textContent = "作品证据尚未读取。";
       contextAction.hidden = !/^[1-9]\d{0,19}$/.test(workID);
       for (const button of groups.querySelectorAll("button[data-work-id]")) {
         button.setAttribute("aria-pressed", String(button.dataset.workId === workID));
@@ -3821,7 +3962,7 @@
       const noticeDay = date.value;
       const card = appElement("article", "", "douyin-round-card");
       const header = appElement("div", "", "douyin-round-card-header");
-      header.append(appElement("h4", "通知 " + item.notice_id), appElement("span", "待核对 · 不会回复", "station-label"));
+      header.append(appElement("h4", "通知 " + item.notice_id), appElement("span", "待核对", "station-label"));
       const facts = appElement("dl", "", "douyin-round-facts");
       const detailLabels = {
         not_observed: "页面未自然返回该通知详情", partial: "详情只返回了部分通知", in_flight: "详情请求仍在处理",
@@ -3829,18 +3970,13 @@
         invalid_fields: "详情候选字段无效", observed_no_candidates: "已取得详情，没有可用编号",
         observed_candidate: "已取得详情编号，仍需关联核对",
       };
-      for (const [name, value] of [
-        ["平台类型", String(item.type) + "（未分类）"],
-        ["作品编号", item.work_id || "未提供"],
-        ["平台时间", douyinRoundTime(item.created_at)],
-        ["本机首次观察", douyinRoundTime(item.observed_at)],
-        ["来源范围", "已保存通知元数据，单条来源未记录"],
-        ["原生候选字段", item.candidates.length ? item.candidates.map((candidate) => candidate.path + "=" + candidate.id).join("；") + "（未经关联核对）" : "未取得可验证编号"],
-        ["通知详情", detailLabels[item.detail_status] || "详情状态待核对"],
-        ["详情候选字段", item.detail_candidates.length ? item.detail_candidates.map((candidate) => candidate.path + "=" + candidate.id).join("；") + "（未经关联核对）" : "未取得可验证编号"],
-        ["评论定位", "待核对：尚未核实目标评论、层级和直接父评论归属"],
-        ["回复资格", item.reason + " · 不会回复"],
-      ]) facts.append(appElement("dt", name), appElement("dd", value));
+      const fields = [
+        ["通知时间", douyinRoundTime(item.created_at)],
+        ["详情", detailLabels[item.detail_status] || "待核对"],
+      ];
+      if (item.candidates.length) fields.push(["列表候选（未核实）", item.candidates.map((candidate) => candidate.path + "=" + candidate.id).join("；")]);
+      if (item.detail_candidates.length) fields.push(["详情候选（未核实）", item.detail_candidates.map((candidate) => candidate.path + "=" + candidate.id).join("；")]);
+      for (const [name, value] of fields) facts.append(appElement("dt", name), appElement("dd", value));
       card.append(header, facts);
       const detailTarget = item.detail_status === "observed_candidate" &&
         item.detail_candidates.some((candidate) => ["cid", "real_cid", "comment.cid", "comment.comment.cid", "reply_comment.cid"].includes(candidate.path));
@@ -3919,7 +4055,7 @@
         groupHeading.hidden = groups.childElementCount === 0;
         nextGroupCursor = result.next_cursor;
         groupMore.hidden = !nextGroupCursor;
-        feedback.textContent = groups.childElementCount ? "已列出 " + groups.childElementCount + " 个作品分组。请选择作品查看通知；归属与评论关系仍待核对。" :
+        feedback.textContent = groups.childElementCount ? "已列出 " + groups.childElementCount + " 个作品。" :
           "所选日期没有已保存的通知；不代表抖音平台没有互动消息。";
         if (selectedWorkID === null && buttons.length) buttons[0].click();
         if (moreFocused && groupMore.hidden) feedback.focus({ preventScroll: true });
@@ -3974,7 +4110,7 @@
         records.append(...cards);
         nextBefore = result.next_before;
         more.hidden = !nextBefore;
-        feedback.textContent = "该作品已显示 " + records.childElementCount + " 条通知；候选编号未经关联核对，全部不会回复。";
+        feedback.textContent = "已显示 " + records.childElementCount + " 条通知。";
         if (moreFocused && more.hidden) feedback.focus({ preventScroll: true });
       } catch (error) {
         if (active() && generation === roundGeneration && !currentController.signal.aborted && !appSessionExpired([{ status: "rejected", reason: error }])) {
@@ -4035,17 +4171,17 @@
         if (!append) {
           context.replaceChildren();
           if (result.ownership === "unverified") {
-            context.append(appElement("p", "尚未核实该通知组属于当前创作者账号，不能显示关联作品内容，也不会回复。"));
+            context.append(appElement("p", "作品归属待核对。"));
           } else {
-            context.append(appElement("p", "已核对当前账号的创作者作品快照。通知到具体评论、直接父评论的关系仍待逐条核对。"));
+            context.append(appElement("p", "作品已核对；评论关系待核对。"));
             if (typeof result.creator_text === "string" && result.creator_text) {
               context.append(appElement("pre", result.creator_text, "douyin-round-creator-text"));
             }
             if (typeof result.creator_coverage === "string" && result.creator_coverage) {
               context.append(appElement("p", "作品资料范围：" + result.creator_coverage));
             }
-            context.append(appElement("p", "音轨转写：" + (result.audio_complete ? "已完成已读分页" : "尚未覆盖整段") +
-              "；画面：" + (result.visual_complete ? "采样分页已结束" : "采样分页尚未结束") + "。采样不等于逐帧观看。"));
+            context.append(appElement("p", "音轨 " + (result.audio_complete ? "已完成" : "未完成") +
+              " · 画面采样 " + (result.visual_complete ? "已完成" : "未完成")));
           }
           contextAction.hidden = false;
         }
@@ -4804,6 +4940,345 @@
     page_text: ["字", 0], comments: ["条", 0], visual: ["帧", 12], audio: ["秒", 240],
     playback: ["秒", 20], account_works: ["条", 0], own_video: ["字", 0], images: ["张", 6],
   };
+  function douyinPublishedWorksPanel(view) {
+    const panel = appElement("section", "", "douyin-published-works");
+    const feedback = appElement("p", "", "apps-feedback");
+    feedback.setAttribute("role", "status");
+    feedback.textContent = view.douyinWorksNotice || "";
+    view.douyinWorksNotice = "";
+    const controls = appElement("div", "", "publication-actions douyin-works-controls");
+    const loginRecovery = appElement("div", "", "publication-actions douyin-works-controls");
+    const loginButton = memoryButton("打开专属创作者登录窗口", "button compact secondary", () => {
+      openDouyinWorkbenchSection(view, "account");
+      void updateDouyinWebLogin(apps, "begin_creator_works");
+    });
+    loginRecovery.append(appElement("p", "重新登录会重置当前网页授权；确认能看到本人作品后再保存。", "app-scope-note"), loginButton);
+    const list = appElement("div", "", "douyin-works-grid");
+    const entries = new Map();
+    const expandedWorks = new Set();
+    let catalog = { works: [], coverage: { state: "partial", has_more: null } };
+    let busy = false;
+    const beijingTime = (raw) => {
+      const date = new Date(raw);
+      if (!Number.isFinite(date.getTime())) return "时间待核对";
+      const beijing = new Date(date.getTime() + 8 * 60 * 60 * 1000);
+      const two = (value) => String(value).padStart(2, "0");
+      return beijing.getUTCFullYear() + "-" + two(beijing.getUTCMonth() + 1) + "-" + two(beijing.getUTCDate()) + "-" +
+        two(beijing.getUTCHours()) + ":" + two(beijing.getUTCMinutes()) + ":" + two(beijing.getUTCSeconds());
+    };
+    const active = (controller) => appConfiguration === view && view.section === "browse" && panel.isConnected && !controller.signal.aborted;
+    function begin() {
+      view.douyinWorksAbort?.abort();
+      const controller = new AbortController();
+      view.douyinWorksAbort = controller;
+      return controller;
+    }
+    function render() {
+      const works = Array.isArray(catalog.works) ? catalog.works : [];
+      const coverage = catalog.coverage || {};
+      const webValue = apps.douyinWebLogin.value;
+      const canSync = webValue?.state === "saved" && webValue?.available === true && !webValue?.paused && !webValue?.detached;
+      syncButton.disabled = busy;
+      semanticButton.disabled = busy;
+      loginRecovery.hidden = view.douyinWorksCreatorAccessRequired !== true &&
+        !(webValue?.state === "unconfirmed" && !webValue?.attempt_id);
+      syncButton.textContent = busy ? "正在同步…" : "同步全部作品";
+      semanticButton.textContent = busy ? "正在处理…" : "获取视频语义";
+      syncButton.title = !canSync ? "点击核对网页登录状态并查看不能同步的原因" :
+        webValue?.works_enabled === true ? "重新核对创作者中心的全部作品" : "点击后同时允许读取本人作品并同步目录";
+      resumeButton.disabled = busy || !canSync || coverage.has_more !== true;
+      resumeButton.hidden = coverage.has_more !== true;
+      list.replaceChildren();
+      for (const work of works) {
+        const card = appElement("article", "", "douyin-work-card");
+        const cover = appElement("div", "", "douyin-work-cover");
+        const localCover = typeof work.cover_url === "string" &&
+          /^\/api\/local\/apps\/douyin\/works\/cover\/[1-9][0-9]{0,19}$/.test(work.cover_url) ? work.cover_url : "";
+        const coverLabel = appElement("span", localCover ? "封面加载中" : "封面尚未同步", "douyin-work-cover-label");
+        if (localCover) {
+          const image = document.createElement("img");
+          image.src = localCover;
+          image.alt = (work.title || "本人作品") + "的封面";
+          image.loading = "lazy";
+          image.decoding = "async";
+          image.addEventListener("load", () => { cover.classList.add("has-image"); coverLabel.hidden = true; });
+          image.addEventListener("error", () => { cover.classList.remove("has-image"); coverLabel.textContent = "封面加载失败"; coverLabel.hidden = false; image.remove(); });
+          cover.append(image);
+        } else {
+          cover.setAttribute("role", "img");
+          cover.setAttribute("aria-label", "封面尚未同步");
+        }
+        cover.append(appElement("span", work.media_type === "video" ? "视频作品" : work.media_type === "images" ? "图文作品" : "本人作品", "douyin-work-cover-type"), coverLabel);
+        card.append(cover);
+        const top = appElement("div", "", "douyin-work-card-top");
+        top.append(appElement("strong", work.title || "作品 " + work.id));
+        top.append(appElement("span", work.review_status === "reviewing" ? "审核中" :
+          work.visibility || "可见范围待核对", "station-label"));
+        card.append(top);
+        if (work.description && work.description.trim() !== (work.title || "").trim()) {
+          const text = appElement("p", work.description, "douyin-work-description");
+          const long = Array.from(work.description).length > 140;
+          text.classList.toggle("is-collapsed", long && !expandedWorks.has(String(work.id)));
+          card.append(text);
+          if (long) {
+            const expand = memoryButton(expandedWorks.has(String(work.id)) ? "收起文案" : "展开文案", "button compact quiet douyin-work-expand", () => {
+              if (expandedWorks.has(String(work.id))) expandedWorks.delete(String(work.id));
+              else expandedWorks.add(String(work.id));
+              text.classList.toggle("is-collapsed", !expandedWorks.has(String(work.id)));
+              expand.textContent = expandedWorks.has(String(work.id)) ? "收起文案" : "展开文案";
+            });
+            card.append(expand);
+          }
+        }
+        const metadata = appElement("div", "", "douyin-work-metadata");
+        if (work.title) metadata.append(appElement("span", "作品编号 " + work.id));
+        if (work.published_at) metadata.append(appElement("span", "北京时间 " + beijingTime(work.published_at)));
+        if (metadata.childElementCount) card.append(metadata);
+        const visual = work.image_summary || work.visual_summary;
+        const box = visual ? appElement("div", "", "douyin-work-visual") : null;
+        if (box) {
+          const semanticLabel = work.image_summary ? "图片语义" : "视频语义";
+          const label = appElement("span", semanticLabel, "douyin-work-visual-label");
+          label.title = work.image_coverage || work.visual_coverage ||
+            (work.image_summary ? "依据公开图文图片分析" : "依据视频画面采样分析");
+          box.append(label);
+          const visualText = appElement("p", visual, "app-scope-note douyin-work-visual-text");
+          const visualKey = String(work.id) + ":visual";
+          const longVisual = Array.from(visual).length > 140;
+          visualText.classList.toggle("is-collapsed", longVisual && !expandedWorks.has(visualKey));
+          box.append(visualText);
+          if (longVisual) {
+            const expand = memoryButton(expandedWorks.has(visualKey) ? "收起" + semanticLabel : "展开" + semanticLabel, "button compact quiet douyin-work-expand", () => {
+              if (expandedWorks.has(visualKey)) expandedWorks.delete(visualKey);
+              else expandedWorks.add(visualKey);
+              visualText.classList.toggle("is-collapsed", !expandedWorks.has(visualKey));
+              expand.textContent = expandedWorks.has(visualKey) ? "收起" + semanticLabel : "展开" + semanticLabel;
+            });
+            box.append(expand);
+          }
+          if (!(work.image_complete || work.visual_complete))
+            box.append(appElement("span", "部分内容未覆盖", "station-label"));
+        }
+        if (box) card.append(box);
+        const openInteractions = memoryButton("处理评论", "button compact secondary douyin-work-comment-link", () => openDouyinWorkbenchSection(view, "interactions"));
+        openInteractions.title = "打开互动任务；批量点赞会处理全部可覆盖作品";
+        card.append(openInteractions);
+        list.append(card);
+      }
+      if (!works.length) {
+        const empty = appElement("div", "", "douyin-works-empty");
+        empty.append(appElement("strong", webValue?.works_enabled === true ? "尚无已同步作品" : "本人作品目录待同步"),
+          appElement("p", canSync ? "点击上方「同步全部作品」读取创作者中心。" : "完成网页登录后，可用上方按钮同步已发布作品。"));
+        list.append(empty);
+      }
+    }
+    async function reload(controller) {
+      const response = await request("/api/local/apps/douyin/works", { signal: controller.signal });
+      if (!active(controller)) return;
+      catalog = response;
+      render();
+    }
+    async function consumeMedia(controller, entry, field) {
+      let refresh = false;
+      for (;;) {
+        const result = await request("/api/local/apps/observation", { method: "POST", signal: controller.signal,
+          body: JSON.stringify({ app_id: "douyin", connection_id: "web-page-text", content_id: entry.content,
+            field, refresh, limit: field === "images" ? 6 : 12 }) });
+        if (!active(controller) || result.complete) return;
+        if (!Array.isArray(result.chunks) || !result.chunks.length) throw new Error("语义获取未前进，已停在当前作品。");
+        refresh = false;
+      }
+    }
+    async function sync(refresh, intent = null) {
+      if (busy) return;
+      const controller = begin();
+      view.douyinWorksCreatorAccessRequired = false;
+      busy = true; render();
+      feedback.textContent = "正在核对网页登录状态…";
+      const semantics = intent?.semantics === true;
+      let pages = 0, grantsChanged = false, unavailable = 0, imageUnavailable = 0;
+      let firstMediaError = "";
+      const attempted = new Map();
+      let currentPage = refresh ? 0 : Math.max(0, Number(catalog.coverage?.next_page ?? catalog.coverage?.pages) || 0);
+      try {
+        const web = apps.douyinWebLogin;
+        const previous = web.value;
+        const before = await request("/api/local/apps/douyin/web-login", { signal: controller.signal });
+        if (!active(controller)) return;
+        if (!validDouyinWebLogin(before)) throw new Error("网页登录状态返回格式无效，请刷新后重试。");
+        if (web.value !== previous && web.value?.revision !== before.revision ||
+            intent?.retries > 0 && intent.baseRevision !== null && intent.baseRevision !== before.revision)
+          throw new Error("网页登录或作品授权已变化，请再次点击同步。");
+        web.value = before;
+        web.loaded = true;
+        web.error = "";
+        if (before.paused || before.detached) throw new Error("抖音应用已关闭，请在「账号与授权」开启后再同步。");
+        if (before.state !== "saved") throw new Error(before.reason || "网页登录尚未确认，请在「账号与授权」完成登录后再同步。");
+        if (before.available !== true) throw new Error(before.reason || "当前无法打开创作者中心，请在「账号与授权」核对网页登录能力。");
+        let current = before;
+        const grant = async (action, values, accepted) => {
+          const updated = await request("/api/local/apps/douyin/web-login", { method: "POST", signal: controller.signal,
+            body: JSON.stringify({ action, revision: current.revision, ...values }) });
+          if (!active(controller)) return;
+          if (!validDouyinWebLogin(updated) || !accepted(updated)) throw new Error("语义读取授权未能核对，请到「账号与授权」查看状态。");
+          if (web.value !== current) throw new Error("网页登录状态已变化，请刷新后重试。");
+          web.value = updated;
+          web.loaded = true;
+          current = updated;
+          grantsChanged = true;
+        };
+        if (current.works_enabled !== true) {
+          feedback.textContent = "正在开启本人作品读取授权并同步…";
+          await grant("set_works", { allow_works: true }, (value) => value.works_enabled === true);
+          if (!active(controller)) return;
+        }
+        if (semantics) {
+          if (!douyinWebVisualEnabled(current)) {
+            feedback.textContent = "正在启用视频语义读取…";
+            await grant("set_read", { allow_read: true, read_scope: "home_and_videos", allow_visual: true },
+              (value) => douyinWebVisualEnabled(value));
+            if (!active(controller)) return;
+          }
+          if (current.visual_ready !== true)
+            throw new Error(current.visual_reason || "本机视觉工具尚未就绪，请在项目工具中启用媒体理解。");
+          if (!Array.isArray(current.memory_scopes) || !current.memory_scopes.includes("works")) {
+            await grant("set_memory", { memory_scope: "works", allow_memory: true },
+              (value) => Array.isArray(value.memory_scopes) && value.memory_scopes.includes("works"));
+            if (!active(controller)) return;
+          }
+          if (current.images_enabled !== true && current.images_ready === true) {
+            await grant("set_images", { allow_images: true }, (value) => value.images_enabled === true);
+            if (!active(controller)) return;
+          }
+        }
+        for (;;) {
+          currentPage = refresh && pages === 0 ? 0 :
+            Math.max(0, Number(catalog.coverage?.next_page ?? catalog.coverage?.pages) || 0);
+          feedback.textContent = "正在核对创作者作品第 " + (currentPage + 1) + " 页…";
+          const result = await request("/api/local/apps/observation", { method: "POST", signal: controller.signal,
+            body: JSON.stringify({ app_id: "douyin", connection_id: "web-page-text", content_id: "account-works",
+              field: "account_works", refresh: refresh && pages === 0, limit: 20 }) });
+          if (!active(controller)) return;
+          pages++;
+          const chunks = Array.isArray(result.chunks) ? result.chunks : [];
+          for (const chunk of chunks) {
+            if (!chunk.source_id || !chunk.follow_up_content_id) continue;
+            entries.set(String(chunk.source_id), { id: String(chunk.source_id), content: chunk.follow_up_content_id,
+              fields: Array.isArray(chunk.follow_up_fields) ? chunk.follow_up_fields : [] });
+          }
+          await reload(controller);
+          if (!active(controller)) return;
+          if (semantics) {
+            const saved = new Map((catalog.works || []).map((work) => [String(work.id), work]));
+            for (const chunk of chunks) {
+              const entry = entries.get(String(chunk.source_id));
+              const work = saved.get(String(chunk.source_id));
+              const field = entry?.fields?.includes("images") ? "images" : entry?.fields?.includes("visual") ? "visual" : "";
+              if (!field || !entry?.content) {
+                if (work?.media_type === "images" ? work.image_complete : work?.visual_complete) continue;
+                unavailable++;
+                if (work?.media_type === "images" && work.visibility === "公开" && work.review_status === "not_reviewing" &&
+                    (current.images_enabled !== true || current.images_ready !== true)) imageUnavailable++;
+                continue;
+              }
+              if (field === "images" ? work?.image_complete : work?.visual_complete) continue;
+              feedback.textContent = "正在获取作品 " + entry.id + " 的" + (field === "images" ? "图片" : "视频") + "语义…";
+              attempted.set(entry.id, field);
+              try { await consumeMedia(controller, entry, field); }
+              catch (error) {
+                if (controller.signal.aborted) return;
+                firstMediaError ||= error.message;
+              }
+              if (!active(controller)) return;
+            }
+            await reload(controller);
+            if (!active(controller)) return;
+          }
+          if (catalog.coverage?.state === "unknown") {
+            feedback.textContent = "本次结果已保存；平台未报告后续页。"; break;
+          }
+          if (result.complete) {
+            feedback.textContent = semantics ? "语义获取完成。" : "作品同步完成。";
+            break;
+          }
+          // The observation service stores and validates the continuation
+          // position. A subsequent read with refresh=false resumes it.
+        }
+        if (semantics && active(controller)) {
+          const saved = new Map((catalog.works || []).map((work) => [String(work.id), work]));
+          let videos = 0, images = 0, incomplete = 0;
+          for (const [id, field] of attempted) {
+            const work = saved.get(id);
+            if (field === "images" ? work?.image_complete : work?.visual_complete) {
+              if (field === "images") images++; else videos++;
+            } else incomplete++;
+          }
+          feedback.textContent = (videos || images ? "语义已保存：视频 " + videos + " 件、图片 " + images + " 件。" :
+            attempted.size ? "本次未能完成语义获取。" : "已有语义保持不变。") +
+            (unavailable ? unavailable + " 件未取得可读媒体（仅支持公开且非审核中的作品）。" : "") +
+            (imageUnavailable ? "图片分析工具未就绪，图文已跳过。" : "") +
+            (incomplete ? incomplete + " 件仍未完成。" : "") +
+            (firstMediaError ? "原因：" + firstMediaError : "");
+        }
+      } catch (error) {
+        if (active(controller)) {
+          appSessionExpired([{ status: "rejected", reason: error }]);
+          view.douyinWorksCreatorAccessRequired = error.body?.code === "douyin_works_creator_access_required";
+          feedback.textContent = (semantics ? "语义获取" : "同步") + "在第 " + (currentPage + 1) + " 页暂停：" + error.message;
+        }
+      } finally {
+        if (active(controller)) {
+          if (intent && view.douyinWorksPendingSync === intent) view.douyinWorksPendingSync = null;
+          busy = false; render();
+          if (grantsChanged) {
+            view.douyinWorksNotice = feedback.textContent;
+            renderApps();
+          }
+        } else if (intent && view.douyinWorksPendingSync === intent &&
+            (appConfiguration !== view || view.section !== "browse")) view.douyinWorksPendingSync = null;
+      }
+    }
+    function startSync(refresh, semantics = false) {
+      if (busy) return;
+      const revision = apps.douyinWebLogin.value?.revision;
+      const intent = { refresh, semantics, retries: 0, baseRevision: Number.isFinite(Number(revision)) ? revision : null };
+      view.douyinWorksPendingSync = intent;
+      void sync(refresh, intent);
+    }
+    const syncButton = memoryButton("同步全部作品", "button compact primary", () => startSync(true));
+    const resumeButton = memoryButton("继续同步", "button compact secondary", () => startSync(false));
+    const semanticButton = memoryButton("获取视频语义", "button compact secondary", () => startSync(true, true));
+    const commentsButton = memoryButton("处理作品评论", "button compact secondary", () => openDouyinWorkbenchSection(view, "interactions"));
+    controls.append(syncButton, resumeButton, semanticButton, commentsButton);
+    panel.append(appElement("h4", "本人作品目录"), controls, feedback, loginRecovery, list);
+    render();
+    const pending = view.douyinWorksPendingSync;
+    if (pending) {
+      if (pending.retries >= 1) {
+        view.douyinWorksPendingSync = null;
+        feedback.textContent = "网页登录状态在同步时再次变化，请重新点击「同步全部作品」。";
+      } else {
+        pending.retries++;
+        queueMicrotask(() => {
+          if (panel.isConnected && appConfiguration === view && view.section === "browse" && view.douyinWorksPendingSync === pending)
+            void sync(pending.refresh, pending);
+        });
+      }
+    } else if (apps.douyinWebLogin.value?.works_enabled === true) {
+      queueMicrotask(() => {
+        if (!panel.isConnected || appConfiguration !== view || view.section !== "browse") return;
+        const controller = begin();
+        void reload(controller).then(() => {
+          if (!active(controller) || apps.douyinWebLogin.value?.works_enabled !== true) return;
+          if (catalog.coverage?.state === "complete") return;
+          void sync(catalog.coverage?.has_more !== true);
+        }).catch((error) => {
+          if (active(controller) && !appSessionExpired([{ status: "rejected", reason: error }])) feedback.textContent = error.message;
+        });
+      });
+    }
+    return panel;
+  }
   function douyinReadPanel(view) {
     const panel = appElement("section", "", "douyin-read-panel");
     const actions = appElement("div", "", "publication-actions");
@@ -4929,8 +5404,8 @@
       }
     }
     actions.append(discovery);
-    panel.append(appElement("h4", "内容读取"), appElement("p", "从已授权的入口读取文字、评论和媒体证据。首页候选不能作为本人作品列表。", "app-scope-note"),
-      appElement("p", "每项可单独填写读取量。留空沿用已保存进度，新内容使用默认量；填写后从头读取，结果页的「继续读取」沿用本次数量。", "app-scope-note"), actions, feedback, output);
+    panel.append(appElement("h4", "内容读取"),
+      appElement("p", "读取量留空会续读，填写后从头读取。", "app-scope-note"), actions, feedback, output);
     return panel;
   }
 
@@ -4939,9 +5414,10 @@
     panel.append(appElement("h4", "平台互动通知"));
     const ready = login?.state === "saved" && login.available && !login.paused && !login.detached && !login.attempt_id;
     const bound = login?.notice_bound === true;
+    const agentEnabled = login?.notice_agent_enabled === true;
     const note = !login ? "正在核对网页登录状态。" : ready
-      ? (bound ? "已绑定当前账号。每次读取都需要确认，抖音网页可能同时标记通知为已读。" : "先核对并绑定已保存的抖音账号。绑定时只核对身份。")
-      : "请在「账号与授权」确认网页登录并恢复网页能力。";
+      ? (bound ? "当前账号已绑定。" : "尚未绑定通知账号。")
+      : "网页登录不可用，请到账号与服务检查。";
     panel.append(appElement("p", note, "app-scope-note"));
     const actions = appElement("div", "", "publication-actions");
     const status = appElement("p", "", "apps-feedback");
@@ -4960,15 +5436,20 @@
     next.hidden = true;
     if (ready && !bound) actions.append(memoryButton("绑定当前抖音账号", "button compact secondary", () => void run("bind")));
     if (ready && bound) {
-      panel.append(pageLabel, appElement("p", "每批由抖音原生页面加载；续读会重新核对前批，也可能再次标记已读。列表变化时需从首批重读。", "app-scope-note"));
+      panel.append(pageLabel);
       actions.append(memoryButton("读取并标记已读", "button compact secondary", () => void run("read")), next);
     }
+    let agentSwitch = null;
     if (bound) {
-      const agentEnabled = login.notice_agent_enabled === true;
-      panel.append(appElement("p", agentEnabled
-        ? "已允许 Agent 按主人请求读取通知，可能标记已读；不会自动巡检。"
-        : "Agent 通知读取默认关闭。单独允许后，才可在聊天中请求读取并可能标记已读。", "app-scope-note"));
-      if (ready || agentEnabled) actions.append(memoryButton(agentEnabled ? "关闭 Agent 通知读取" : "允许 Agent 读取并标记已读", "button compact secondary", () => void run(agentEnabled ? "agent_disable" : "agent_enable")));
+      agentSwitch = document.createElement("input");
+      agentSwitch.type = "checkbox";
+      agentSwitch.checked = agentEnabled;
+      agentSwitch.disabled = !ready && !agentEnabled;
+      agentSwitch.setAttribute("role", "switch");
+      agentSwitch.addEventListener("change", () => void run(agentSwitch.checked ? "agent_enable" : "agent_disable"));
+      const agentLabel = appElement("label", "", "switch-row");
+      agentLabel.append(agentSwitch, appElement("span", "允许 Agent 读取通知（可能标为已读）"));
+      panel.append(agentLabel);
     }
     if (bound) actions.append(memoryButton("撤销通知绑定", "button compact quiet", () => void run("revoke")));
     panel.append(actions, status, output);
@@ -4981,6 +5462,7 @@
         view.douyinNoticePanel === panel && !controller.signal.aborted;
       const buttons = [...actions.querySelectorAll("button")];
       for (const button of buttons) button.disabled = true;
+      if (agentSwitch) agentSwitch.disabled = true;
       pages.disabled = true;
       status.textContent = action === "read" ? "正在核对并读取互动通知…" : action.startsWith("agent_") ? "正在保存通知工具授权…" : action === "bind" ? "正在核对抖音账号…" : "正在撤销通知绑定…";
       const post = (body) => request("/api/local/apps/douyin/web-notice", {
@@ -5013,7 +5495,7 @@
         next.hidden = !continuation;
         if (typeof page.rendered_text === "string" && page.rendered_text) {
           const rendered = appElement("article", "", "douyin-read-chunk");
-          rendered.append(appElement("strong", "整批平台页面可见文字（无法逐条对应通知编号，可能包含前批）"), appElement("p", page.rendered_text));
+          rendered.append(appElement("strong", "整批页面文字（不能对应单条通知）"), appElement("p", page.rendered_text));
           output.append(rendered);
         } else if (page.items.length) {
           output.append(appElement("p", "本次仅取得通知编号及元数据，页面文字未能核对。", "app-scope-note"));
@@ -5023,9 +5505,7 @@
           card.append(appElement("p", "通知 " + row.id + " · 平台类型 " + row.type + "（未分类）"));
           const details = [row.created_at ? new Date(row.created_at).toLocaleString("zh-CN") : "", row.work_id ? "关联作品编号 " + row.work_id + "（归属待核对）" : ""].filter(Boolean);
           if (details.length) card.append(appElement("p", details.join(" · "), "publication-reference"));
-          card.append(appElement("p", "逐条正文：未取得；整批页面文字不能对应本通知。", "publication-reference"),
-            appElement("p", "评论定位：待核对；缺少目标评论编号、层级和直接父评论归属。", "publication-reference"),
-            appElement("p", "回复资格：证据不足 · 不会回复。", "publication-reference"));
+          card.append(appElement("p", "未取得通知正文，暂不能定位或回复评论。", "publication-reference"));
           output.append(card);
         }
         const coverage = page.has_more ? "平台报告还有后续通知。" : "平台报告已读到末批。";
@@ -5037,10 +5517,11 @@
       } catch (error) {
         if (active() && !appSessionExpired([{ status: "rejected", reason: error }])) {
           continuation = ""; next.hidden = true;
+          if (agentSwitch) agentSwitch.checked = agentEnabled;
           status.textContent = error.message + (readRequested ? " 若平台已接受读取请求，相关通知可能已经标记已读。" : "");
         }
       } finally {
-        if (active()) { for (const button of buttons) button.disabled = false; pages.disabled = false; }
+        if (active()) { for (const button of buttons) button.disabled = false; if (agentSwitch) agentSwitch.disabled = !ready && !agentEnabled; pages.disabled = false; }
       }
     }
     return panel;
@@ -5171,25 +5652,6 @@
       $("#app-configuration-nav").querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     }
   }
-  function douyinWorkbenchFeatures(evidence, view) {
-    const section = appElement("section", "", "douyin-workbench-features");
-    section.append(appElement("h4", "已接入的抖音功能"),
-      appElement("p", "状态反映本机登录、授权和可用入口；实际读取范围与外部操作结果以每次回执为准。", "app-scope-note"));
-    const grid = appElement("div", "", "douyin-workbench-feature-grid");
-    const routes = { account: "账号与授权", browse: "内容浏览", publications: "作品发布", interactions: "互动任务", rounds: "执行回合", live: "直播与本机预览" };
-    for (const [name, status, description, route] of evidence.capabilities) {
-      const card = appElement("article", "", "app-capability douyin-workbench-feature");
-      card.append(appElement("h4", name), appElement("span", status, "station-label"), appElement("p", description));
-      if (view.sections.some((item) => item.id === route)) {
-        const button = memoryButton("打开" + routes[route], "button compact secondary", () => openDouyinWorkbenchSection(view, route));
-        button.setAttribute("aria-label", name + "：打开" + routes[route]);
-        card.append(button);
-      }
-      grid.append(card);
-    }
-    section.append(grid);
-    return section;
-  }
   function appConfigurationNavigation(view) {
     const button = (item) => {
       const active = item.id === view.section;
@@ -5204,7 +5666,7 @@
       ["总览", ["overview"]],
       ["活动", ["rounds", "interactions"]],
       ["内容与创作", ["browse", "publications"]],
-      ["账号与服务", ["account", "live", "source"]],
+      ["账号与服务", ["account", "persona", "live", "source"]],
     ];
     const nodes = [];
     for (const [label, ids] of groups) {
@@ -5231,7 +5693,7 @@
     { label: "总览", icon: "overview", sections: ["overview"] },
     { label: "活动", icon: "activity", sections: ["rounds", "interactions"] },
     { label: "内容与创作", icon: "content", sections: ["browse", "publications"] },
-    { label: "账号与服务", icon: "account", sections: ["account", "live", "source"] },
+    { label: "账号与服务", icon: "account", sections: ["account", "persona", "live", "source"] },
   ];
   function douyinConsoleIcon(name) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -5326,7 +5788,9 @@
     if ($("#app-dialog").open) $("#app-dialog").close();
     setActiveView("chat");
     const input = $("#chat-input");
-    input.value = input.value.trim() ? `${input.value.trimEnd()}\n\n${raw.trim()}` : raw.trim();
+    const existing = Boolean(input.value.trim());
+    input.value = existing ? `${input.value.trimEnd()}\n\n${raw.trim()}` : raw.trim();
+    if (!existing) state.chat.draftAppID = "douyin";
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
     showMessage("请求已放入聊天输入框，请核对后手动发送。", "success");
@@ -5345,12 +5809,11 @@
     const row = appElement("section", "", "app-layer publication-layer douyin-creation-row");
     row.append(appElement("h5", "制作作品"));
     const detail = appElement("div", "", "publication-detail");
-    detail.append(appElement("strong", "用已登记的项目工具创作"),
-      appElement("p", "编辑下面的请求，再交给主工作站聊天。Agent 会根据可用工具制作成品、登记不可变产物、抽样检查音画轨可解码性并创建抖音草稿；此入口不会发送聊天或投稿。"));
+    detail.append(appElement("p", "编辑请求后带到主聊天；这里不会直接发布。"));
     const field = appElement("label", "创作请求草稿", "settings-field");
     const input = document.createElement("textarea");
-    input.rows = 7; input.maxLength = 6000; input.autocomplete = "off";
-    input.value = view.douyinCreationDraft ?? "请帮我创作一条抖音视频。主题：【填写主题】；目标时长：【填写秒数】；画幅：竖屏 9:16。请先查看已登记的项目工具和可用素材，使用获准工具制作原创视频。若项目工具已返回不可变 MP4 或 WebM 成品的 artifact_id，直接使用该编号；若只生成了家目录中的视频文件，先用 artifact_publish 登记。随后用 douyin_video_check 核对该成品的容器、时长、尺寸，以及指定画面和音频片段是否可解码；这项抽样不检验内容含义，也不能证明全片每秒均可播放。为这条作品拟定标题、简介，并以仅自己可见创建抖音发布草稿。先不要提交或发布；若主题、素材或工具缺失，请列出需要我补充的内容。";
+    input.rows = 5; input.maxLength = 6000; input.autocomplete = "off";
+    input.value = view.douyinCreationDraft ?? "请制作抖音视频：主题【填写主题】，时长【填写秒数】秒，竖屏 9:16。使用已登记的工具和素材；将成品登记为 artifact_id，并用 douyin_video_check 检查音画。拟定标题与简介，仅创建“仅自己可见”的发布草稿，不提交或发布。信息不足时先问我。";
     input.addEventListener("input", () => { view.douyinCreationDraft = input.value; });
     field.append(input);
     const actions = appElement("div", "", "publication-actions");
@@ -5377,6 +5840,7 @@
     if (!view || !$("#app-configuration").open) return;
     const { record, section } = view;
     const body = $("#app-configuration-body"), nav = $("#app-configuration-nav"), contextNav = $("#app-configuration-context-nav");
+    $("#app-configuration").dataset.section = section;
     const scroll = body.scrollTop, focused = document.activeElement;
     const focusSection = nav.contains(focused), focusContext = contextNav.contains(focused), focusConnection = focused?.id === "app-configuration-connection";
     const evidence = appEvidence(record.id);
@@ -5408,25 +5872,21 @@
     }
     switch (section) {
       case "overview":
-        controls.push(appEvidenceRows(evidence), appPersonaRow(record));
+        controls.push(appEvidenceRows(evidence));
+        if (record.id !== "douyin") controls.push(appPersonaRow(record));
         if (record.id === "douyin") {
           const [title, description] = douyinWebLoginSummary(apps.douyinWebLogin.value);
           const overview = appElement("section", "", "app-layer douyin-workbench-overview");
           const account = appElement("div", "", "douyin-workbench-account");
-          account.append(appElement("h4", title), appElement("p", description, "app-scope-note"));
+          account.append(appElement("h4", title));
+          if (description) account.append(appElement("p", description, "app-scope-note"));
           const activity = appElement("section", "", "douyin-workbench-activity");
-          activity.append(appElement("h4", "活动 · 执行回合"),
-            appElement("p", "按作品查看已保存通知、简介与音画证据，并逐条核对目标评论。页面只读取本机账本。", "app-scope-note"));
+          activity.append(appElement("h4", "执行回合"));
           if (view.sections.some((item) => item.id === "rounds")) {
             activity.append(memoryButton("打开执行回合", "button compact primary", () => openDouyinWorkbenchSection(view, "rounds")));
           }
-          const routes = appElement("div", "", "douyin-workbench-routes");
-          for (const [id, label] of [["account", "账号与授权"], ["browse", "内容浏览"], ["publications", "作品发布"], ["interactions", "互动任务"], ["rounds", "执行回合"], ["live", "直播与本机预览"]]) {
-            if (view.sections.some((item) => item.id === id)) routes.append(memoryButton(label, "button compact secondary", () => openDouyinWorkbenchSection(view, id)));
-          }
-          overview.append(account, activity, routes);
+          overview.append(account, activity);
           controls.splice(1, 0, overview);
-          controls.push(douyinWorkbenchFeatures(evidence, view));
         } else controls.push(appCapabilityRows(evidence, true));
         if (!view.sections.length && !view.error) controls.push(appElement("p", "正在读取配置分区…", "app-scope-note"));
         break;
@@ -5451,6 +5911,14 @@
           controls.push(page);
         } else controls.push(douyinWebLoginRow(apps, listing, section), appConnectionRow(record, view.connection));
         break;
+      case "persona": {
+        const page = appElement("section", "", "app-layer douyin-persona-page");
+        page.append(appElement("h4", "抖音应用内角色设定"),
+          appElement("p", "叠加于主角色，适用于抖音工作台带入的任务。", "app-scope-note"),
+          appPersonaRow(record));
+        controls.push(page);
+        break;
+      }
       case "conversations": {
         const status = selected && apps.accountStatuses.get(selected.id);
         if (record.id === "wechat" && selected) {
@@ -5572,22 +6040,32 @@
           const revision = apps.douyinWebLogin.value?.revision;
           if (view.douyinReadRevision !== revision) {
             view.douyinReadAbort?.abort();
+            view.douyinWorksAbort?.abort();
             view.douyinReadPanel = null;
+            view.douyinWorksPanel = null;
             view.douyinReadRevision = revision;
           }
           view.douyinReadPanel ||= douyinReadPanel(view);
-          controls.push(douyinWebLoginRow(apps, listing, section), view.douyinReadPanel);
+          view.douyinWorksPanel ||= douyinPublishedWorksPanel(view);
+          controls.push(douyinWorkbenchLoginStrip(apps, view), view.douyinWorksPanel, view.douyinReadPanel);
         } else controls.push(bilibiliPublicRow(record));
         break;
       case "publications":
       case "interactions":
-        if (record.id === "douyin") controls.push(douyinWebLoginRow(apps, listing, section));
-        if (record.id === "douyin" && section === "publications") controls.push(douyinCreationRow(view),
-          appElement("p", "草稿创建后，可在下方按原任务编号提交、续办并核对回执。", "app-scope-note"));
-        if (record.id === "douyin" && section === "interactions") controls.push(appElement("p", "可在主工作站聊天中创建点赞任务。评论回复请先到「活动 → 执行回合」按作品核对通知、简介与音画证据，再用专用 douyin_notice_reply 创建待提交任务；通用 app_action 不接受抖音回复。真实平台互动尚待验收。", "app-scope-note"));
+        if (record.id === "douyin" && section === "publications") controls.push(douyinWebLoginRow(apps, listing, section));
+        if (record.id === "douyin" && section === "publications") controls.push(douyinCreationRow(view));
         if (record.id === "douyin" && section === "interactions") {
-          if (view.sections.some((item) => item.id === "rounds")) controls.push(memoryButton("查看已保存的执行回合", "button compact secondary", () => openDouyinWorkbenchSection(view, "rounds")));
           const login = apps.douyinWebLogin.value;
+          if (view.douyinAutoLikeLogin !== login) {
+            view.douyinAutoLikeAbort?.abort();
+            view.douyinAutoLikeLogin = login;
+            view.douyinAutoLikePanel = null;
+          }
+          view.douyinAutoLikePanel ||= douyinAutoCommentLikesPanel(view);
+          const likeHub = appElement("section", "", "douyin-comment-like-hub");
+          likeHub.append(douyinAutoCommentLikesRow(apps), view.douyinAutoLikePanel);
+          controls.push(likeHub);
+          controls.push(douyinWorkbenchLoginStrip(apps, view));
           if (view.douyinNoticeLogin !== login) {
             view.douyinNoticeAbort?.abort();
             view.douyinNoticeLogin = login;
@@ -5600,8 +6078,7 @@
         break;
       case "live":
         if (!douyinIsDetached(apps)) controls.push(douyinLiveClientRow(apps));
-        controls.push(appElement("p", "直播伴侣程序检查、本机预览和平台直播分别核对。", "app-scope-note"),
-          memoryButton("打开 OBS 本机预览", "button compact secondary", async () => {
+        controls.push(memoryButton("打开 OBS 本机预览", "button compact secondary", async () => {
             await loadProjectTools();
             if (appConfiguration !== view || !$("#app-configuration").open) return;
             const button = $("#project-tools-list").querySelector('[data-tool="obs-preview"]');
@@ -5616,8 +6093,7 @@
         const runtime = appElement("div", "", "app-layer");
         const runtimeDetail = appElement("div", "");
         runtimeDetail.append(
-          appElement("strong", listing?.version ? `版本 ${listing.version}` : "版本待核对"),
-          appElement("p", "接入功能随工作站版本更新。账号与授权在「账号与授权」中管理。")
+          appElement("strong", listing?.version ? `版本 ${listing.version}` : "版本待核对")
         );
         runtime.append(appElement("h5", "当前接入功能"), runtimeDetail);
         controls.push(runtime, appSourceRow(record, listing));
@@ -5783,15 +6259,16 @@
   }
   function appPersonaRow(record) {
     const current = apps, id = record.id, label = record.name || id;
+    const douyin = id === "douyin";
     const draft = current.personas.get(id) || { revision: 0, text: "", loaded: false, editing: false, busy: false, error: "" };
     current.personas.set(id, draft);
     const form = appElement("form", "", "app-persona-form");
-    form.setAttribute("aria-label", `${label}应用补充设定`);
+    form.setAttribute("aria-label", douyin ? "抖音应用内角色设定" : `${label}应用补充设定`);
     const heading = appElement("div", "", "app-persona-heading");
     const edit = appElement("button", draft.busy ? "读取中…" : "编辑", "text-action");
     edit.type = "button"; edit.disabled = draft.busy; edit.hidden = draft.editing;
-    heading.append(appElement("strong", "应用补充设定"), edit);
-    const note = appElement("p", draft.error || (draft.editing ? "仅在本应用使用。留空时只使用共享主角色设定。" : draft.loaded && draft.text ? draft.text : "可用 Markdown 补充本应用的表达方式、兴趣和偏好。"), "app-persona-note");
+    heading.append(appElement("strong", douyin ? "抖音子角色" : "应用补充设定"), edit);
+    const note = appElement("p", draft.error || (draft.editing ? (douyin ? "仅用于明确选择抖音范围的请求。留空时只使用工作站主角色设定。" : "仅在本应用使用。留空时只使用共享主角色设定。") : draft.loaded && draft.text ? draft.text : (douyin ? "可用 Markdown 补充抖音场景下的表达方式、兴趣和偏好。" : "可用 Markdown 补充本应用的表达方式、兴趣和偏好。")), "app-persona-note");
     const input = document.createElement("textarea");
     input.setAttribute("aria-label", `${label}补充设定 Markdown 内容`); input.maxLength = 4000; input.rows = 5;
     input.placeholder = "留空时只使用主角色。例如：在这个应用里更喜欢聊音乐…"; input.value = draft.text; input.hidden = !draft.editing;
@@ -5816,7 +6293,7 @@
         const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`, { method: "PUT", body: JSON.stringify({ revision: draft.revision, persona: draft.text }) });
         if (current !== apps) return;
         draft.revision = value.revision; draft.text = value.persona; draft.editing = false; draft.error = "";
-        appFeedback(`${label}补充设定已保存，下次模型调用生效。`);
+        appFeedback(douyin ? "抖音应用内角色设定已保存，下次明确选择抖音范围的模型调用生效。" : `${label}补充设定已保存，下次模型调用生效。`);
       } catch (error) {
         draft.error = error.message;
         if (error.status === 409) { try { const latest = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`); if (current === apps) draft.revision = latest.revision; } catch (_) { /* Keep the draft and its revision until a fresh read succeeds. */ } }
@@ -6250,7 +6727,7 @@
     row.id = "douyin-publication";
     row.setAttribute("aria-labelledby", "douyin-publication-heading");
     row.setAttribute("aria-busy", String(work.reading));
-    const heading = appElement("h5", "作品与互动");
+    const heading = appElement("h5", tab === "interactions" ? "互动记录" : "发布记录");
     heading.id = "douyin-publication-heading";
     const detail = appElement("div", "", "publication-detail");
     const tabs = appElement("div", "", "publication-actions douyin-activity-tabs");
@@ -6269,8 +6746,6 @@
       });
       tabs.append(button);
     }
-    const note = tab === "interactions" ? "查看已有互动任务及结果。" : "查看已有发布任务及结果。";
-    detail.append(appElement("strong", "应用活动"), appElement("p", note));
     if (!section) detail.append(tabs);
     detail.append(tab === "interactions" ? douyinInteractionTasksPanel(current) : publicationTasksPanel(current, "douyin", "抖音"));
     row.append(heading, detail);
@@ -8484,6 +8959,7 @@
     }
     state.chat.submittedAttachments.delete(requestID);
     state.chat.submittedOptions.delete(requestID);
+    state.chat.submittedScopes.delete(requestID);
   }
   function releaseAllChatAttachmentURLs(chat) {
     const entries = new Set([...chat.draftFiles, ...Array.from(chat.submittedAttachments.values()).flat()]);
@@ -8631,11 +9107,14 @@
     if (!chatConfigured()) { setActiveView("settings"); showMessage("先保存可用的聊天模型，再发送消息。", "warn"); return; }
     const continuation = current.submittedLinks.get(requestID) || (fresh ? current.link?.id || "" : "");
     if (continuation) current.submittedLinks.set(requestID, continuation);
+    const appID = current.submittedScopes.get(requestID) || (fresh ? current.draftAppID : "");
+    if (appID) current.submittedScopes.set(requestID, appID);
     if (fresh) {
       current.link = null;
       current.draftFiles = [];
       renderChatDraftAttachments();
       $("#chat-input").value = "";
+      current.draftAppID = "";
     }
     current.submittedAttachments.set(requestID, attachments);
     const modelSelection = current.submittedOptions.get(requestID) || chatMessageOptions();
@@ -8660,7 +9139,7 @@
         if (attached.id) attachmentIDs.push(attached.id);
       }
       pending.uploading = false; renderChat();
-      const result = await request("/api/local/chat", { method: "POST", body: JSON.stringify({ request_id: requestID, text, attachments: attachmentIDs, model_selection: modelSelection, ...(continuation ? { continue_request_id: continuation } : {}) }) });
+      const result = await request("/api/local/chat", { method: "POST", body: JSON.stringify({ request_id: requestID, text, attachments: attachmentIDs, model_selection: modelSelection, ...(appID ? { app_id: appID } : {}), ...(continuation ? { continue_request_id: continuation } : {}) }) });
       if (current !== state.chat) return;
       if (result.status === "completed") state.chat.pending.delete(requestID);
       if (result.status === "no_reply") {
@@ -8684,7 +9163,7 @@
       if (!standaloneWorkbenchApp && state.home?.initialized) {
         try {
           const draft = window.sessionStorage.getItem("douyin-creation-chat-draft");
-          if (draft && prepareDouyinCreationChat(draft)) window.sessionStorage.removeItem("douyin-creation-chat-draft");
+          if (draft && prepareDouyinWorkbenchChat(draft)) window.sessionStorage.removeItem("douyin-creation-chat-draft");
           if (window.sessionStorage.getItem("douyin-open-project-tools") === "1") {
             window.sessionStorage.removeItem("douyin-open-project-tools");
             setActiveView("project-tools"); selectToolPanel("public");
@@ -8825,6 +9304,7 @@
     const closed = appConfiguration;
     appConfiguration?.controller.abort();
     appConfiguration?.douyinReadAbort?.abort();
+    appConfiguration?.douyinWorksAbort?.abort();
     appConfiguration?.douyinNoticeAbort?.abort();
     appConfiguration?.douyinRoundsAbort?.abort();
     appConfiguration?.surfAbort?.abort();
@@ -8969,7 +9449,7 @@
         setActiveView("project-tools"); selectToolPanel("public");
         return;
       }
-      if (value.type === "prepare-douyin-creation-chat") { prepareDouyinCreationChat(value.text); return; }
+      if (value.type === "prepare-douyin-creation-chat") { prepareDouyinWorkbenchChat(value.text); return; }
       if (value.type === "application-workbench-route-error") { appFeedback(value.message || "主工作站暂不可用，请稍后重试。", true); return; }
       if (value.type === "share-reader-auth-result") {
         if (value.ok === true) {

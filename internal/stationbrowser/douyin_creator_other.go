@@ -12,6 +12,10 @@ func OpenDouyinCreatorWorksLogin(ctx context.Context, profile string) (*LoginWin
 	return nil, ErrBrowserUnavailable
 }
 
+func (*LoginWindow) VerifyCreatorWorks(context.Context) (DouyinCreatorWorksPage, error) {
+	return DouyinCreatorWorksPage{}, ErrBrowserUnavailable
+}
+
 func ContinueDouyinPublication(context.Context, string, CreatorPublicationRequest, func() error) (CreatorPublicationResult, error) {
 	return CreatorPublicationResult{}, ErrBrowserUnavailable
 }
