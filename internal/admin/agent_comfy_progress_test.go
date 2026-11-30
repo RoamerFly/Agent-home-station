@@ -30,6 +30,67 @@ func TestRunningComfyJobDoesNotExhaustTaskNoProgress(t *testing.T) {
 	}
 }
 
+func TestComfyProgressQuestionDoesNotChangeScheduledTask(t *testing.T) {
+	f, tools := trustedAgent(t)
+	id := strings.Repeat("a", 64)
+	result := json.RawMessage(`{"job_id":"` + id + `","state":"running","backend_state":"in_progress"}`)
+	tools.observeComfyJob("run", "", result)
+	current := agentTask{ID: "original", Account: tools.trace.Account, Thread: tools.trace.Thread, Sender: tools.trace.Sender,
+		Title: "生成", State: "waiting", Next: time.Now().Add(time.Minute), Actions: []taskAction{tools.comfyObservation}}
+	current, err := f.manager.agent.saveTask(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "进度如何？"
+	tools.trace.OriginalText = &text
+	tools.trace.TraceID = "followup-progress"
+	tools.observeComfyJob("job", id, result)
+	args := json.RawMessage(`{"state":"waiting","key":"new-key","title":"刷新进度","checkpoint":"等待","delay_seconds":300}`)
+	got, err := tools.callAgent(t.Context(), "agent_task", args)
+	if err != nil || !strings.Contains(got, `"unchanged":true`) || !strings.Contains(got, `"id":"original"`) {
+		t.Fatalf("progress changed task: %s %v", got, err)
+	}
+	got, err = tools.callReminder(t.Context(), json.RawMessage(`{"action":"create","title":"查进度","text":"看看进度","delay_seconds":180}`))
+	if err != nil || !strings.Contains(got, "status_only") {
+		t.Fatalf("progress scheduled reminder: %s %v", got, err)
+	}
+	text = "做好后发给我"
+	got, err = tools.callAgent(t.Context(), "agent_task", args)
+	if err != nil || !strings.Contains(got, `"unchanged":true`) {
+		t.Fatalf("same job created duplicate continuation: %s %v", got, err)
+	}
+	list := f.manager.agent.active(current.Account, current.Thread)
+	if len(list) != 1 || !list[0].Next.Equal(current.Next) || list[0].Title != current.Title {
+		t.Fatalf("original timer changed: %+v", list)
+	}
+	tools.observeComfyJob("run", "", json.RawMessage(`{"job_id":"`+strings.Repeat("b", 64)+`","state":"running"}`))
+	if got, err = tools.callAgent(t.Context(), "agent_task", args); err != nil || strings.Contains(got, `"unchanged":true`) {
+		t.Fatalf("different job reused original: %s %v", got, err)
+	}
+}
+
+func TestComfyPollPausesWhenOriginalBackendStopped(t *testing.T) {
+	a, err := newAgentControl(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	task := agentTask{ID: "original", State: "waiting", Updated: now, Next: now,
+		Actions: []taskAction{{Tool: "station_comfy", Arguments: `{"action":"run"}`, Result: `{"job_id":"original","state":"running"}`, State: "running"}}}
+	if err := a.task(task); err != nil {
+		t.Fatal(err)
+	}
+	task, _ = a.lookupTask(task.ID, "", "")
+	result := `{"job_id":"original","state":"needs_review","reason":"original_backend_not_running"}`
+	if err := a.finishComfyPoll(task, "original", json.RawMessage(`{"action":"job","job_id":"original"}`), result, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	paused, _ := a.lookupTask(task.ID, "", "")
+	if paused.State != "needs_review" || !paused.Next.IsZero() || paused.runningComfyJobID() != "" || paused.comfyJobReceipt().JobID != "original" {
+		t.Fatalf("offline backend left a running timer: %+v", paused)
+	}
+}
+
 func TestSchedulerPollsOriginalComfyJobUntilReady(t *testing.T) {
 	f, tools := trustedAgent(t)
 	f.manager.mu.Lock()

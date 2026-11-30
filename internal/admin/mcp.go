@@ -108,6 +108,7 @@ type permittedTools struct {
 	media                  map[string]companion.GeneratedMedia
 	mediaOrigin            map[string]string
 	songFollowups          []string
+	comfyObservation       taskAction
 	privateDiagnostics     bool
 	// Minted only after a trusted owner actually reads another conversation
 	// from a group. The final text is delivered to the owner privately while
@@ -124,6 +125,7 @@ type permittedTools struct {
 func (p *permittedTools) SetTrace(input companion.Input) {
 	p.trace = input
 	p.songFollowups = nil
+	p.comfyObservation = taskAction{}
 	p.privateDiagnostics = false
 	p.privateReplyTarget = ""
 	p.privateReplyRequired = false

@@ -516,6 +516,11 @@ func (a *agentControl) saveTask(t agentTask) (agentTask, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	old, exists := a.data.Tasks[t.ID]
+	if !exists && (t.State == "pending" || t.State == "waiting") {
+		if current, ok := a.findComfyFollowUpLocked(t); ok {
+			return copyTask(current), nil
+		}
+	}
 	if exists && old.RoundRetryLineage {
 		t.RoundRetryLineage = true
 	}

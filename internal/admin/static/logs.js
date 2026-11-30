@@ -1,5 +1,5 @@
 (() => {
- 'use strict';const $=s=>document.querySelector(s),state={items:[],pending:null,busy:false,ready:false,taskStates:{},sendStates:{},planStates:{},inbox:{loaded:false,states:{}}};
+ 'use strict';const $=s=>document.querySelector(s),state={items:[],busy:false,ready:false,taskStates:{},sendStates:{},planStates:{},inbox:{loaded:false,states:{}}};
  const categories={received:'接收消息',sent:'发送消息',decision:'处理决定',tool:'工具调用',error:'异常与失败',system:'系统运行'};
  const stickerEvents={sticker_observation_unavailable:'表情包已接收，画面暂不可读'};
  Object.assign(stickerEvents,{cross_media_recovery_blocked:'跨会话附件记录未通过校验，保留原记录待检查',cross_media_receipt_restored:'已按持久回执恢复附件投递状态'});
@@ -372,7 +372,23 @@
   if(!filtered.length)node(pane,'p','这一天没有匹配的执行回合。','empty');for(const round of filtered)roundRow(pane,round);
   if(anchorID){const restored=[...pane.children].find(el=>el.dataset.roundId===anchorID);pane.scrollTop=restored?restored.offsetTop-offset:position}else pane.scrollTop=position;
  }
- function consume(items,latest=false){for(const item of items){window.WechatNames?.remember(item.thread_id,item.source);window.WechatNames?.remember(item.sender,item.sender_name)}state.items=items;if(dateReady&&$('#log-date').value===today()){const merged=new Map(dateItems.map(x=>[key(x),x]));for(const x of items)if(dateKey(x.time)===today())merged.set(key(x),x);dateItems=[...merged.values()];dateTaskStates={...dateTaskStates,...state.taskStates};dateSendStates={...dateSendStates,...state.sendStates};datePlanStates={...datePlanStates,...state.planStates}}state.pending=null;$('#log-new').hidden=true;render();window.dispatchEvent(new CustomEvent('wechat-admin:activity-updated',{detail:{rounds:rounds()}}));if(latest)$('#log-list').scrollTop=0}
+ function mergeCurrentDate(items, day) {
+  if(day!==today())return items;
+  const merged=new Map(items.map(item=>[key(item),item]));
+  for(const item of state.items)if(dateKey(item.time)===day)merged.set(key(item),item);
+  return [...merged.values()];
+ }
+ function consume(items, latest=false) {
+  for(const item of items){
+   window.WechatNames?.remember(item.thread_id,item.source);
+   window.WechatNames?.remember(item.sender,item.sender_name);
+  }
+  state.items=items;
+  if(dateReady&&$('#log-date').value===today())dateItems=mergeCurrentDate(dateItems,today());
+  render();
+  window.dispatchEvent(new CustomEvent('wechat-admin:activity-updated',{detail:{rounds:rounds()}}));
+  if(latest)$('#log-list').scrollTop=0;
+ }
  async function refresh(force=false){
   if(!window.WechatAdmin?.isAuthenticated()||state.busy)return;
   state.busy=true;const stamp=epoch;$('#refresh-logs').disabled=true;
@@ -399,9 +415,7 @@
    if(inboxChanged)state.inbox=inbox;
    if(!state.ready){state.ready=true;consume(items);return}
    if(items.length===state.items.length&&items.every((item,index)=>key(item)===key(state.items[index]))){if(taskStatesChanged||sendStatesChanged||planStatesChanged||inboxChanged||lastRenderedMinute!==Math.floor(Date.now()/60000)){render();window.dispatchEvent(new CustomEvent('wechat-admin:activity-updated',{detail:{rounds:rounds()}}))}return}
-   if(force===true||$('#log-follow-latest').checked){consume(items,force!==true);return}
-	   state.pending=items;const old=new Set(state.items.map(key)),changed=items.filter(item=>!old.has(key(item))),changedRounds=window.WechatRounds.project(changed);
-	   $('#log-new').textContent=changedRounds.length?'有 '+changedRounds.length+' 组进展，可从侧栏刷新':'执行记录已更新';$('#log-new').hidden=false;window.dispatchEvent(new Event('wechat-admin:activity-pending'));
+   consume(items,$('#log-follow-latest').checked&&$('#log-date').value===today());
   }catch(error){if(stamp===epoch)$('#log-load-error').textContent='读取失败：'+error.message+'。当前内容已保留。'}finally{state.busy=false;$('#refresh-logs').disabled=false}
  }
  ['log-category','log-source','log-view','log-status'].forEach(id=>$('#'+id).addEventListener('change',render));
@@ -416,7 +430,14 @@
    const result=await window.WechatAdmin.api('/api/logs?'+q);
    if(request!==dateEpoch||stamp!==epoch)return;
    items.push(...(result.items||[]));batches+=result.archive_batches||0;dateTaskStates={...dateTaskStates,...(result.task_states||{})};dateSendStates={...dateSendStates,...(result.send_states||{})};datePlanStates={...datePlanStates,...(result.plan_states||{})};state.inbox={loaded:result.inbox_loaded===true,states:result.inbox_states||{}};
-   const seen=new Set();dateItems=items.filter(x=>{const id=key(x);if(seen.has(id))return false;seen.add(id);return true});dateReady=true;render();
+   const seen=new Set();
+   dateItems=mergeCurrentDate(items.filter(x=>{const id=key(x);if(seen.has(id))return false;seen.add(id);return true}),day);
+   if(day===today()){
+    dateTaskStates={...dateTaskStates,...state.taskStates};
+    dateSendStates={...dateSendStates,...state.sendStates};
+    datePlanStates={...datePlanStates,...state.planStates};
+   }
+   dateReady=true;render();
    after=result.next||'';progress.textContent=after?'正在补齐当天历史记录…':'';
   }while(after)}catch(error){if(request===dateEpoch&&stamp===epoch)progress.textContent='当天记录尚未读完，请点击刷新重试。'}
  }
@@ -424,9 +445,9 @@
  refresh=window.WechatRefresh.join(refresh);
  $('#log-date').addEventListener('change',loadDate);
  $('#log-today').addEventListener('click',()=>{$('#log-date').value=today();loadDate()});
- window.WechatRefresh.bind($('#refresh-logs'),async()=>{await refresh();if(state.pending)consume(state.pending);await loadDate()});
+ window.WechatRefresh.bind($('#refresh-logs'),async()=>{await refresh();await loadDate()});
  window.addEventListener('wechat-admin:navigate',event=>{if(event.detail.section==='logs')loadDate()});
- $('#log-follow-latest').addEventListener('change',()=>{if($('#log-follow-latest').checked&&state.pending)consume(state.pending,true)});
+ $('#log-follow-latest').addEventListener('change',()=>{if($('#log-follow-latest').checked&&$('#log-date').value===today())$('#log-list').scrollTop=0});
  window.addEventListener('wechat-admin:logs-refresh',()=>refresh());
  function activitySummary(round){
   if(round.batchSize)return '合并处理 '+round.batchSize+' 条未读消息';
@@ -434,6 +455,6 @@
   const decision=round.timeline.findLast(e=>e.event==='character_decision');
   return decision&&round.status==='silent'?'自主评估 · '+label(decision):'自主发言评估';
  }
- window.WechatActivity={rounds,openRound,openConversation,openSend,roundForMessage,time,activitySummary,status:round=>round.system?'运行记录':window.WechatRounds.groupLabels[round.group],refresh:async()=>{await refresh(true);await loadDate()},loadPending:()=>{if(state.pending)consume(state.pending)}};
- window.addEventListener('wechat-admin:logout',()=>{epoch++;dateEpoch++;dateReady=false;dateItems=[];dateTaskStates={};dateSendStates={};datePlanStates={};$('#log-date').value=today();state.items=[];state.taskStates={};state.sendStates={};state.planStates={};state.inbox={loaded:false,states:{}};state.pending=null;state.ready=false;$('#log-list').replaceChildren();$('#log-search').value='';$('#log-new').hidden=true});
+ window.WechatActivity={rounds,openRound,openConversation,openSend,roundForMessage,time,activitySummary,status:round=>round.system?'运行记录':window.WechatRounds.groupLabels[round.group],refresh:async()=>{await refresh(true);await loadDate()}};
+ window.addEventListener('wechat-admin:logout',()=>{epoch++;dateEpoch++;dateReady=false;dateItems=[];dateTaskStates={};dateSendStates={};datePlanStates={};$('#log-date').value=today();state.items=[];state.taskStates={};state.sendStates={};state.planStates={};state.inbox={loaded:false,states:{}};state.ready=false;$('#log-list').replaceChildren();$('#log-search').value=''});
 })();

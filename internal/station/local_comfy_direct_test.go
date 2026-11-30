@@ -161,3 +161,49 @@ func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 		t.Fatalf("legacy state=%#v", oldView)
 	}
 }
+
+func TestDirectComfyStatusDistinguishesSavedAndLiveState(t *testing.T) {
+	f, registration := comfyDeploymentFixture(t)
+	if code, out := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, out)
+	}
+	record, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID}
+	setUpLocalComfyChat(t, f, backend)
+	const route = "/api/local/project-tools/comfyui/action"
+	code, out := f.request("POST", route, map[string]any{"request_id": "run-original", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}, true)
+	if code != http.StatusOK {
+		t.Fatalf("submit fixture: %d %#v", code, out)
+	}
+	id := out["result"].(map[string]any)["job_id"]
+	f.handler.chat.turn.Lock()
+	defer f.handler.chat.turn.Unlock()
+	for i, tc := range []struct {
+		live   bool
+		remote comfyui.State
+		want   string
+		reason string
+	}{
+		{true, comfyui.Pending, "queued", ""},
+		{true, comfyui.Running, "running", ""},
+		{false, comfyui.Running, "needs_review", "original_backend_not_running"},
+		{true, comfyui.Unknown, "needs_review", "original_prompt_not_found"},
+		{true, comfyui.Completed, "finalizing", ""},
+	} {
+		backend.running, backend.state = tc.live, tc.remote
+		code, out = f.request("POST", route, map[string]any{"request_id": fmt.Sprintf("check-live-%d", i), "action": "job", "job_id": id}, true)
+		if code != http.StatusOK {
+			t.Fatalf("read original job: %d %#v", code, out)
+		}
+		view := out["result"].(map[string]any)
+		if reason, _ := view["reason"].(string); view["state"] != tc.want || reason != tc.reason || tc.want == "needs_review" && view["persisted_state"] != "running" {
+			t.Fatalf("wanted %s (%s), got %#v", tc.want, tc.reason, view)
+		}
+	}
+	if backend.submits != 1 || backend.starts != 1 || backend.fetches != 0 {
+		t.Fatalf("read-only status caused new job effects: %+v", backend)
+	}
+}

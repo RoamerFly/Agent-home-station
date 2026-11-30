@@ -73,40 +73,47 @@ func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID 
 		}
 		items := make([]map[string]any, 0, len(recent))
 		for i := len(recent) - 1; i >= 0; i-- {
-			items = append(items, map[string]any{"job_id": recent[i].ID, "state": recent[i].State})
+			item := map[string]any{"job_id": recent[i].ID, "persisted_state": recent[i].State}
+			if recent[i].Recovery() == "terminal" {
+				item["state"] = comfyJobView(recent[i])["state"]
+			}
+			items = append(items, item)
 		}
-		view, err := h.comfyDirectJobSnapshot(ctx, job)
-		if err != nil {
-			return nil, err
-		}
+		view := liveComfyJobSnapshot(ctx, h.projectTools.comfy, job)
 		view["recent_jobs"] = items
 		return view, nil
 	}
-	return h.comfyDirectJobSnapshot(ctx, job)
+	return liveComfyJobSnapshot(ctx, h.projectTools.comfy, job), nil
 }
 
-func (h *localChatService) comfyDirectJobSnapshot(ctx context.Context, job pluginhost.Job) (map[string]any, error) {
+func liveComfyJobSnapshot(ctx context.Context, backend localComfyBackend, job pluginhost.Job) map[string]any {
 	view := comfyJobView(job)
 	if job.Recovery() == "terminal" || job.State == "pending" {
-		return view, nil
+		return view
 	}
 	var args localComfyJobInput
 	if json.Unmarshal(job.Arguments, &args) != nil || args.Binding == "" {
-		return view, nil
+		return unavailableComfySnapshot(view, job, "original_job_binding_unavailable")
 	}
 	ref, err := comfyui.NewJobRef(job.ID, args.SaveNode)
-	if err != nil {
-		return view, nil
+	if err != nil || job.RemoteID != "" && job.RemoteID != ref.ID {
+		return unavailableComfySnapshot(view, job, "original_prompt_id_unavailable")
 	}
 	query, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	err = h.projectTools.comfy.Use(query, job.Context.Account, args.Binding, false, func(client localComfyClient) error {
+	err = backend.Use(query, job.Context.Account, args.Binding, false, func(client localComfyClient) error {
 		state, _, err := localComfyOutputStatus(query, client, ref, args.VideoOutput)
 		if err != nil {
 			return err
 		}
 		view["backend_state"] = state
 		if state == comfyui.Running || state == comfyui.Pending {
+			if !job.CancelRequested {
+				view["state"] = "running"
+				if state == comfyui.Pending {
+					view["state"] = "queued"
+				}
+			}
 			if tracker, ok := client.(interface {
 				Progress(context.Context, comfyui.JobRef) (comfyui.JobProgress, error)
 			}); ok {
@@ -118,13 +125,27 @@ func (h *localChatService) comfyDirectJobSnapshot(ctx context.Context, job plugi
 			view["persisted_state"] = job.State
 			view["state"] = state
 			if state == comfyui.Completed {
+				view["state"] = "finalizing"
 				view["delivery_state"] = "artifact_registration_pending"
 			}
+		} else {
+			unavailableComfySnapshot(view, job, "original_prompt_not_found")
 		}
 		return nil
 	})
 	if err != nil {
-		view["progress_unavailable"] = comfyDirectReason(err)
+		reason := "original_backend_query_failed"
+		if errors.Is(err, errLocalComfyNotRunning) {
+			reason = "original_backend_not_running"
+		}
+		unavailableComfySnapshot(view, job, reason)
 	}
-	return view, nil
+	return view
+}
+
+func unavailableComfySnapshot(view map[string]any, job pluginhost.Job, reason string) map[string]any {
+	view["state"] = "needs_review"
+	view["persisted_state"] = job.State
+	view["reason"] = reason
+	return view
 }

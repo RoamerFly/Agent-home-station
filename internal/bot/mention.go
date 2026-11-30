@@ -147,6 +147,11 @@ func (w *Worker) prepareMentionReceipts(ctx context.Context) error {
 		if err := w.saveRuntime(); err != nil {
 			return err
 		}
+		if item.Mention != nil || item.Phase == "backlog_grouped" {
+			w.activity(Record{Event: "message_queued", Category: "received", ThreadID: m.ThreadID, Sender: m.SenderID,
+				Content: messageSummary(m), MessageID: m.ID, RelatedMessageID: item.BacklogParent, MessageTime: m.CreatedAt,
+				Status: "queued", Reason: "durable_inbox", Origin: "wechat"})
+		}
 	}
 	return w.persistErr
 }
