@@ -1,5 +1,5 @@
 /* Workstation-owned Bilibili account: my works and their comment interactions. */
-window.createBilibiliWorkbench = function (request) {
+window.createBilibiliWorkbench = function (request, options = {}) {
   const make = (tag, text = "", cls = "") => { const n = document.createElement(tag); n.textContent = text; n.className = cls; return n; };
   const panel = make("section", "", "bili-workbench app-layer");
   const api = body => request("/api/local/apps/bilibili/workbench", { method: "POST", body: JSON.stringify(body) });
@@ -7,6 +7,7 @@ window.createBilibiliWorkbench = function (request) {
   const progress = make("p", "", "app-scope-note"); progress.setAttribute("role", "status");
   let loggedIn = false, mid = "", kind = "video", page = 1, cursors = [""], busy = false, stopped = false;
   let works = [], current = null, comments = [], commentPage = 1;
+  let loginID = "", loginTimer = null, refreshing = false;
   const workList = make("div"); const detail = make("div", "", "bili-detail");
   const layout = make("div", "", "bili-layout"); layout.append(workList, detail);
   const button = (text, run) => {
@@ -24,13 +25,34 @@ window.createBilibiliWorkbench = function (request) {
     if (next !== mid) empty(); mid = next; loggedIn = Boolean(next);
     note.textContent = loggedIn ? `已连接：${x.name} · UID ${mid} · 读取我的作品及作品评论` : "请连接B站账号，再读取我的视频和动态。";
   };
-  const auth = make("details"); auth.append(make("summary", "账号连接"));
+  const auth = make("section", "", "bili-account"); auth.append(make("h4", "B站账号登录"));
+  const qrBox = make("div", "", "bili-qr-login"); const qrStatus = make("p", "使用哔哩哔哩 App 扫码，并在手机上确认登录。", "app-scope-note"); qrStatus.setAttribute("role", "status");
+  const qrImage = make("img"); qrImage.alt = "B站账号登录二维码"; qrImage.width = 256; qrImage.height = 256; qrImage.hidden = true;
+  const clearLogin = () => { clearTimeout(loginTimer); loginTimer = null; loginID = ""; qrImage.hidden = true; };
+  const pollLogin = async id => {
+    if (id !== loginID) return;
+    if (!panel.isConnected) { clearLogin(); return; }
+    try {
+      const x = await api({ action: "login_poll", login_id: id }); if (id !== loginID) return;
+      if (x.state === "logged_in") { clearLogin(); showAccount(x); qrStatus.textContent = "B站登录成功"; if (!options.accountOnly) await loadWorks(true); return; }
+      if (x.state === "expired") { clearLogin(); qrStatus.textContent = "二维码已过期，请重新生成"; return; }
+      qrStatus.textContent = x.state === "awaiting_confirmation" ? "已扫码，请在哔哩哔哩 App 确认登录" : "等待哔哩哔哩 App 扫码";
+    } catch (e) { qrStatus.textContent = e.message; }
+    if (id === loginID) loginTimer = setTimeout(() => pollLogin(id), 2500);
+  };
+  qrBox.append(button("B站扫码登录", () => exclusive(async () => {
+    clearLogin(); const x = await api({ action: "login_begin" }); loginID = x.login_id;
+    qrImage.src = x.qr_url; qrImage.hidden = false; qrStatus.textContent = "等待哔哩哔哩 App 扫码";
+    loginTimer = setTimeout(() => pollLogin(x.login_id), 2500);
+  })), button("取消扫码", async () => { const id = loginID; clearLogin(); if (id) await api({ action: "login_cancel", login_id: id }); qrStatus.textContent = "扫码登录已取消"; }), qrImage, qrStatus);
+  const manual = make("details"); manual.append(make("summary", "高级：导入B站 Cookie"));
   const cookieLabel = make("label", "B站 Cookie（仅保存在本机，不显示已保存内容）");
   const cookie = make("input"); cookie.type = "password"; cookie.autocomplete = "off"; cookieLabel.append(cookie);
-  auth.append(cookieLabel,
-    button("校验并连接", async () => { await exclusive(async () => { showAccount(await api({ action: "login", cookie: cookie.value })); cookie.value = ""; auth.open = false; }); if (loggedIn) await loadWorks(true); }),
+  manual.append(cookieLabel,
+    button("校验并连接", async () => { await exclusive(async () => { clearLogin(); showAccount(await api({ action: "login", cookie: cookie.value })); cookie.value = ""; manual.open = false; }); if (loggedIn && !options.accountOnly) await loadWorks(true); }));
+  auth.append(qrBox, manual,
     button("检查登录", () => exclusive(async () => { showAccount(await api({ action: "status" })); })),
-    button("断开账号", () => exclusive(async () => { showAccount(await api({ action: "logout" })); })));
+    button("断开账号", () => exclusive(async () => { clearLogin(); showAccount(await api({ action: "logout" })); })));
   const tabs = make("div", "", "bili-toolbar");
   const videoTab = button("我的视频", async () => { if (busy) return; if (kind !== "video") { kind = "video"; empty(); } await loadWorks(true); });
   const dynamicTab = button("我的动态", async () => { if (busy) return; if (kind !== "dynamic") { kind = "dynamic"; empty(); } await loadWorks(true); });
@@ -125,7 +147,14 @@ window.createBilibiliWorkbench = function (request) {
       progress.textContent = stopped ? "已停止后续操作，逐项回执保留。" : "评论批量处理结束，请查看逐项回执。";
     });
   }
-  panel.append(note, auth, tabs, pageLabel, filterLabel, progress, layout, workNav);
-  api({ action: "status" }).then(async x => { showAccount(x); if (loggedIn) await loadWorks(true); }).catch(e => { note.textContent = e.message; });
+  panel.append(note, auth);
+  if (!options.accountOnly) panel.append(tabs, pageLabel, filterLabel, progress, layout, workNav);
+  panel.refreshAccount = async () => {
+    if (busy || refreshing) return; refreshing = true;
+    try { showAccount(await api({ action: "status" })); if (loggedIn && !options.accountOnly) await loadWorks(true); }
+    catch (e) { note.textContent = e.message; }
+    finally { refreshing = false; }
+  };
+  void panel.refreshAccount();
   return panel;
 };

@@ -1988,6 +1988,9 @@ body.local-home-page { background:var(--bg); color:var(--text); }
 .bili-video p,.bili-comment p { white-space:pre-wrap; max-height:240px; overflow:auto; }
 .bili-video label { display:flex; align-items:center; }
 .bili-detail { min-width:0; }
+.bili-account { display:grid; gap:12px; }
+.bili-qr-login { display:flex; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+.bili-qr-login img { width:256px; height:256px; background:white; border-radius:8px; }
 .bili-layout > div { max-height:65vh; overflow:auto; min-width:0; }
 .bili-comment > label:first-child { display:flex; align-items:center; gap:8px; }
 @media(max-width:900px) { .bili-layout {grid-template-columns:minmax(0,1fr);} }

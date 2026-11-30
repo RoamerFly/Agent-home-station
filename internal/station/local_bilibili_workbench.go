@@ -27,6 +27,7 @@ type biliWorkbench struct {
 	mu     sync.Mutex
 	dir    string
 	client *http.Client
+	qr     *biliQRLogin
 }
 
 var biliBV = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
@@ -49,12 +50,30 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		out, err := b.execute(r.Context(), in)
+		binding, _, _ := s.Lookup(r)
+		var out any
+		if strings.HasPrefix(in.Action, "login_") {
+			out, err = b.login(r.Context(), in, binding)
+		} else {
+			out, err = b.execute(r.Context(), in)
+		}
 		if err != nil {
 			websession.Fail(w, 400, err.Error())
 			return
 		}
 		websession.Respond(w, 200, out)
+	}))
+	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/qr/{id}", s.Protect(func(w http.ResponseWriter, r *http.Request) {
+		binding, _, _ := s.Lookup(r)
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		w.Header().Set("Cache-Control", "no-store")
+		if b.qr == nil || b.qr.ID != r.PathValue("id") || b.qr.Binding != binding || time.Now().After(b.qr.Expires) {
+			websession.Fail(w, 404, "二维码已失效，请重新生成")
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(b.qr.PNG)
 	}))
 }
 
@@ -64,6 +83,7 @@ type biliWorkbenchInput struct {
 	DynamicID string `json:"dynamic_id"`
 	Cursor    string `json:"cursor"`
 	Keyword   string `json:"keyword"`
+	LoginID   string `json:"login_id"`
 	Cookie    string `json:"cookie"`
 	BVID      string `json:"bvid"`
 	Root      string `json:"root"`
@@ -198,9 +218,11 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			if err := hostfile.WritePrivate(filepath.Join(b.dir, "session.json"), raw); err != nil {
 				return nil, err
 			}
+			b.qr = nil
 		}
 		return map[string]any{"logged_in": true, "name": nav["uname"], "mid": biliString(nav["mid"])}, nil
 	case "logout":
+		b.qr = nil
 		if err := os.Remove(filepath.Join(b.dir, "session.json")); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}

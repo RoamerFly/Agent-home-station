@@ -8,7 +8,7 @@ class Element {
   replaceChildren(...nodes) { this.children = nodes; }
   setAttribute() {}
 }
-const context = { window: {}, document: { createElement: tag => new Element(tag), createTextNode: text => ({ textContent: text }) }, crypto: require("node:crypto").webcrypto };
+const context = { window: {}, setTimeout, clearTimeout, document: { createElement: tag => new Element(tag), createTextNode: text => ({ textContent: text }) }, crypto: require("node:crypto").webcrypto };
 vm.runInNewContext(fs.readFileSync("internal/stationui/static/bilibili-workbench.js", "utf8"), context);
 const calls = [];
 let stopAfterLike = false, panel, disconnect = false;
@@ -64,5 +64,25 @@ const req = async (_url, options) => {
   await button("断开账号").onclick();
   assert(!button("查看作品评论"), "old account works remained after logout");
   await button("我的视频").onclick(); assert.equal(calls.at(-1).action, "logout", "read after logout");
+  let pendingPoll, pollNumber = 0;
+  context.setTimeout = fn => { pendingPoll = fn; return 1; }; context.clearTimeout = () => { pendingPoll = null; };
+  const loginCalls = [];
+  const account = context.window.createBilibiliWorkbench(async (_path, options) => {
+    const x = JSON.parse(options.body); loginCalls.push(x);
+    if (x.action === "status") return { logged_in: false };
+    if (x.action === "login_begin") return { login_id: "qr-id", qr_url: "/api/local/apps/bilibili/workbench/qr/qr-id" };
+    if (x.action === "login_poll") { pollNumber++; return pollNumber === 1 ? { state: "awaiting_confirmation" } : { state: "logged_in", logged_in: true, mid: "123", name: "B站测试账号" }; }
+    throw new Error(`unexpected account call ${x.action}`);
+  }, { accountOnly: true });
+  account.isConnected = true; await new Promise(setImmediate);
+  await descendants(account).find(n => n.tag === "button" && n.textContent === "B站扫码登录").onclick();
+  const image = descendants(account).find(n => n.tag === "img"); assert.equal(image.hidden, false); assert(image.src.includes("bilibili/workbench/qr"));
+  await pendingPoll(); assert(descendants(account).some(n => n.textContent === "已扫码，请在哔哩哔哩 App 确认登录"));
+  await pendingPoll(); assert.equal(image.hidden, true); assert(descendants(account).some(n => n.textContent === "B站登录成功"));
+  assert(!loginCalls.some(x => x.action === "works"), "account-only view loaded works");
+  const shell = fs.readFileSync("internal/stationui/static/local-home.js", "utf8");
+  const accountRoute = shell.slice(shell.indexOf('      case "account":'), shell.indexOf('      case "persona":'));
+  assert(accountRoute.includes('record.id === "bilibili"') && accountRoute.includes('accountOnly: true'), "Bilibili account route missing");
+  assert(!accountRoute.includes('else controls.push(douyinWebLoginRow'), "Bilibili falls through to Douyin login");
   console.log("Bilibili own-work UI: own videos/dynamics, paging, comment likes/replies, stop and logout passed");
 })().catch(e => { console.error(e); process.exitCode = 1; });

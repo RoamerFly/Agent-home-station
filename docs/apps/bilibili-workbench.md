@@ -7,7 +7,7 @@
 - 登录后自动加载「我的视频」，可切换「我的动态」，按当前登录账号的真实 UID 读取已发布作品。视频按页码续读，动态保留平台游标并支持前后翻页；可筛选当前页作品。
 - 从自己的作品进入主评论区，支持主评论、楼中楼分页。点赞、取消点赞均针对所选评论，支持全选和逐项回执，可停止后续操作。
 - 回复绑定所选主评论，root 和 parent 使用同一主评论编号。每次读取或互动都核对作品作者；动态使用该动态 basic 中的评论区类型与编号，转发动态不会误用原作品评论区。
-- 账号通过 Cookie 连接，先调用账号接口校验；已保存 Cookie 不返回页面。该账号连接独立于原有投稿 OAuth。
+- B站独立账号页默认扫码登录，使用 BiliBox 同样的 B站 passport generate/poll 接口；本机绘制二维码，显示等待扫码、手机确认、过期及完成状态。保留高级 Cookie 导入。登录成功后先校验账号，再私有保存 Cookie，不返回页面；该连接独立于抖音和原有投稿 OAuth。
 - 工作台 Cookie 与互动回执保存在 data/applications/bilibili/workbench，均为运行数据，不进入 Git。
 
 ## 接口
@@ -15,6 +15,8 @@
 POST /api/local/apps/bilibili/workbench，通过本机主人登录与 CSRF 校验。
 
 action 支持 status、login、logout、works、video、comments、thread、like、reply。works 的 kind 为 video 或 dynamic；账号 UID 从登录状态取得，不接受调用方指定其他作者。页面已移除任意 BV 号批量输入入口。
+
+扫码登录支持 login_begin、login_poll、login_cancel；login_id 是本机随机编号，passport key 留在服务端，PNG 从同源受保护地址读取。登录请求绑定当前本机管理会话，二维码失效、取消或完成后不可继续使用。账号页与内容页切换时刷新真实登录状态，避免保留旧账号作品。
 
 作品目标为 kind、bvid 或 dynamic_id；读取参数为 page、page_size、cursor，视频列表另支持 keyword。视频每页1–50条，主评论1–30条，楼中楼1–20条，页面默认20条；动态返回平台实际页大小、next_cursor 和 has_more，继续读取不限制总页数。数字标识以字符串保留精度。
 

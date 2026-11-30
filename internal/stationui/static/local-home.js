@@ -6026,6 +6026,8 @@
     const view = appConfiguration;
     if (!view || !$("#app-configuration").open) return;
     const { record, section } = view;
+    const biliSectionChanged = record.id === "bilibili" && view.biliLastSection !== section;
+    if (record.id === "bilibili") view.biliLastSection = section;
     const body = $("#app-configuration-body"), nav = $("#app-configuration-nav"), contextNav = $("#app-configuration-context-nav");
     $("#app-configuration").dataset.section = section;
     const scroll = body.scrollTop, focused = document.activeElement;
@@ -6096,7 +6098,11 @@
             page.append(view.douyinMemoryPanel.node);
           }
           controls.push(page);
-        } else controls.push(douyinWebLoginRow(apps, listing, section), appConnectionRow(record, view.connection));
+        } else if (record.id === "bilibili") {
+          if (!view.bilibiliAccountPanel) view.bilibiliAccountPanel = window.createBilibiliWorkbench(request, { accountOnly: true });
+          else if (biliSectionChanged) void view.bilibiliAccountPanel.refreshAccount();
+          controls.push(view.bilibiliAccountPanel);
+        } else if (record.id === "douyin") controls.push(douyinWebLoginRow(apps, listing, section), appConnectionRow(record, view.connection));
         break;
       case "persona": {
         const page = appElement("section", "", "app-layer douyin-persona-page");
@@ -6236,14 +6242,16 @@
           view.douyinWorksPanel ||= douyinPublishedWorksPanel(view);
           controls.push(douyinWorkbenchLoginStrip(apps, view), view.douyinWorksPanel, view.douyinReadPanel);
         } else {
-          view.bilibiliPanel ||= window.createBilibiliWorkbench(request);
+          if (!view.bilibiliPanel) view.bilibiliPanel = window.createBilibiliWorkbench(request);
+          else if (biliSectionChanged) void view.bilibiliPanel.refreshAccount();
           controls.push(view.bilibiliPanel);
         }
         break;
       case "publications":
       case "interactions":
         if (record.id === "bilibili" && section === "interactions") {
-          view.bilibiliPanel ||= window.createBilibiliWorkbench(request);
+          if (!view.bilibiliPanel) view.bilibiliPanel = window.createBilibiliWorkbench(request);
+          else if (biliSectionChanged) void view.bilibiliPanel.refreshAccount();
           controls.push(view.bilibiliPanel);
           break;
         }
