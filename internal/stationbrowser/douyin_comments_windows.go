@@ -142,6 +142,16 @@ func readDouyinCommentsSession(ctx context.Context, session *cdpSession, target,
 			}
 			continue
 		}
+		if !page.Invalid && !page.Loaded && rootID == "" {
+			// The comment panel can mount only after the video page is scrolled.
+			// Trigger that read-only layout work before requiring comment evidence.
+			if err := authorize(); err != nil {
+				return DouyinCommentPage{}, err
+			}
+			if err := scrollDouyinComments(ctx, session, attached.SessionID); err != nil {
+				return DouyinCommentPage{}, err
+			}
+		}
 		if page.Invalid || !page.Loaded {
 			continue
 		}
