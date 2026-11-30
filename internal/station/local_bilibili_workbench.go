@@ -63,6 +63,10 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		}
 		websession.Respond(w, 200, out)
 	}))
+	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/media/{id}/{kind}", s.Protect(b.serveCreatorMedia))
+	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/reply-drafts", s.Protect(func(w http.ResponseWriter, r *http.Request) {
+		b.draftCreatorReplies(w, r, h)
+	}))
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/qr/{id}", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		binding, _, _ := s.Lookup(r)
 		b.mu.Lock()
@@ -331,6 +335,9 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		path += "/reply"
 	}
 	data, err := b.api(ctx, path, q, cookie, false)
+	if err == nil && in.Action == "comments" && in.Kind == "video" {
+		err = b.recordCreatorCommentReceipts(ctx, mid, bvid, data)
+	}
 	return biliWire(data), err
 }
 

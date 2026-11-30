@@ -210,3 +210,49 @@ func TestLegacyGlobalRoleMovesToWeChatOnlyWhenUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestCreatorWorkbenchChatKeepsSeparateHistoryAndRoles(t *testing.T) {
+	f := localChatFixture(t)
+	roles := localAppPersonaStore{dir: f.dir}
+	for _, app := range []string{"douyin", "bilibili"} {
+		if _, err := roles.Save(app, localAppPersona{Persona: "角色-" + app}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var systems []string
+	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
+		return localModelFunc(func(_ context.Context, system string, _ []map[string]string) (string, error) {
+			systems = append(systems, system)
+			return `{"action":"reply","messages":["已处理。"]}`, nil
+		}), nil
+	}
+	cases := []struct{ app, text, endpoint string }{
+		{"", "首页合成消息", "/api/local/chat"},
+		{"douyin", "抖音合成消息", "/api/local/chat?app_id=douyin"},
+		{"bilibili", "B站合成消息", "/api/local/chat?app_id=bilibili"},
+	}
+	for i, tc := range cases {
+		request := map[string]any{"request_id": "creator-test-" + tc.app, "text": tc.text}
+		if tc.app != "" {
+			request["app_id"], request["workbench"] = tc.app, true
+		}
+		if code, out := f.request("POST", "/api/local/chat", request, true); code != 200 || out["status"] != "completed" {
+			t.Fatalf("scope %q: %d %v", tc.app, code, out)
+		}
+		for _, app := range []string{"douyin", "bilibili"} {
+			if strings.Contains(systems[i], "角色-"+app) != (tc.app == app) {
+				t.Fatalf("role %q did not match scope %q", app, tc.app)
+			}
+		}
+		if tc.app != "" && (!strings.Contains(systems[i], "偏好中优先") || strings.Contains(systems[i], "以主角色为准")) {
+			t.Fatalf("wrong role precedence for %q", tc.app)
+		}
+	}
+	for _, tc := range cases {
+		code, out := f.request("GET", tc.endpoint, nil, true)
+		items, _ := out["items"].([]any)
+		if code != 200 || len(items) != 2 || items[0].(map[string]any)["text"] != tc.text {
+			t.Fatalf("unexpected history for %q: %d %v", tc.app, code, out)
+		}
+	}
+}

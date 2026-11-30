@@ -1,0 +1,118 @@
+package station
+
+import (
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"wechat-bot/internal/websession"
+)
+
+func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*url.URL, error) {
+	b.mu.Lock()
+	cookie := b.cookie()
+	b.mu.Unlock()
+	if cookie == "" {
+		return nil, errors.New("请先连接 B 站账号")
+	}
+	nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+	if err != nil || nav["isLogin"] != true || !biliInteger.MatchString(biliString(nav["mid"])) {
+		return nil, errors.New("B 站登录已失效")
+	}
+	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, cookie, biliString(nav["mid"]))
+	if err != nil {
+		return nil, err
+	}
+	raw := biliString(work.Data["pic"])
+	domain := ".hdslb.com"
+	if kind == "video" {
+		cid := biliString(work.Data["cid"])
+		if !biliInteger.MatchString(cid) {
+			return nil, errors.New("B 站未返回视频分 P")
+		}
+		query := url.Values{"bvid": {id}, "cid": {cid}, "qn": {"32"}, "fnval": {"0"}, "fourk": {"0"}}
+		data, err := b.api(ctx, "/x/player/playurl", query, cookie, false)
+		if err != nil {
+			return nil, err
+		}
+		files, _ := data["durl"].([]any)
+		if len(files) != 1 || biliString(data["is_preview"]) == "1" {
+			return nil, errors.New("B 站未提供可内嵌播放的完整视频")
+		}
+		raw = biliString(biliMap(files[0])["url"])
+		domain = ".bilivideo.com"
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.HasSuffix(strings.ToLower(u.Hostname()), domain) {
+		return nil, errors.New("B 站未返回可用媒体地址")
+	}
+	return u, nil
+}
+
+func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request) {
+	id, kind := r.PathValue("id"), r.PathValue("kind")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if biliBV.FindString(id) != id || id == "" || kind != "cover" && kind != "video" {
+		websession.Fail(w, http.StatusBadRequest, "作品媒体编号无效")
+		return
+	}
+	u, err := b.creatorMediaURL(r.Context(), id, kind)
+	if err != nil {
+		websession.Fail(w, http.StatusConflict, err.Error())
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		websession.Fail(w, http.StatusBadGateway, "媒体地址不可用")
+		return
+	}
+	req.Header.Set("Referer", "https://www.bilibili.com/")
+	req.Header.Set("Accept-Encoding", "identity")
+	if value := r.Header.Get("Range"); kind == "video" && value != "" {
+		req.Header.Set("Range", value)
+	}
+	response, err := b.client.Do(req)
+	if err != nil {
+		websession.Fail(w, http.StatusBadGateway, "B 站媒体连接失败")
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable && kind == "video" {
+		w.Header().Set("Content-Range", response.Header.Get("Content-Range"))
+		w.WriteHeader(response.StatusCode)
+		return
+	}
+	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	validType := media == "image/jpeg" || media == "image/png" || media == "image/webp" || media == "image/avif"
+	if kind == "video" {
+		validType = media == "video/mp4" || media == "application/octet-stream"
+		media = "video/mp4"
+	}
+	if !validType || response.StatusCode != http.StatusOK && (kind == "cover" || response.StatusCode != http.StatusPartialContent) {
+		websession.Fail(w, http.StatusBadGateway, "B 站媒体返回不可用")
+		return
+	}
+	w.Header().Set("Content-Type", media)
+	if kind == "cover" {
+		const maxCover = 10 << 20
+		data, err := io.ReadAll(io.LimitReader(response.Body, maxCover+1))
+		if err != nil || len(data) > maxCover {
+			websession.Fail(w, http.StatusBadGateway, "B 站封面不可读取")
+			return
+		}
+		_, _ = w.Write(data)
+		return
+	}
+	for _, key := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
+		if value := response.Header.Get(key); value != "" {
+			w.Header().Set(key, value)
+		}
+	}
+	w.WriteHeader(response.StatusCode)
+	_, _ = io.Copy(w, response.Body)
+}

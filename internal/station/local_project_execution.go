@@ -103,7 +103,7 @@ func (t *localToolSet) invokeLocalProjectTool(ctx context.Context, tool string, 
 	if err := t.run.CheckSource(ctx); err != nil {
 		return "", err
 	}
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 	if !ok {
 		return "", errors.New("本轮来源已变化")
 	}

@@ -316,7 +316,15 @@ func (h *localChatService) modelSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *localChatService) history(w http.ResponseWriter, r *http.Request) {
+	app := r.URL.Query().Get("app_id")
+	if app != "" && app != "douyin" && app != "bilibili" {
+		websession.Fail(w, 400, "创作者工作台应用无效")
+		return
+	}
 	store, in, err := h.conversation()
+	if app != "" {
+		in.Thread = companion.LocalCreatorThread(in.Sender, app)
+	}
 	if err != nil {
 		websession.Fail(w, 409, err.Error())
 		return
@@ -388,6 +396,7 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 		RequestID         string                  `json:"request_id"`
 		Text              string                  `json:"text"`
 		AppID             string                  `json:"app_id"`
+		Workbench         bool                    `json:"workbench"`
 		ContinueRequestID string                  `json:"continue_request_id"`
 		Attachments       []string                `json:"attachments"`
 		ModelSelection    localChatModelSelection `json:"model_selection"`
@@ -395,7 +404,7 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 	if !websession.Decode(w, r, &request) {
 		return
 	}
-	if !identity.ValidPathID(request.RequestID) || request.AppID != "" && request.AppID != "douyin" || request.ContinueRequestID != "" && (!identity.ValidPathID(request.ContinueRequestID) || request.ContinueRequestID == request.RequestID) || strings.TrimSpace(request.Text) == "" && len(request.Attachments) == 0 || !utf8.ValidString(request.Text) || len(request.Text) > 64<<10 || strings.ContainsRune(request.Text, 0) || len(request.Attachments) > 64 {
+	if !identity.ValidPathID(request.RequestID) || request.AppID != "" && request.AppID != "douyin" && request.AppID != "bilibili" || request.Workbench && (request.AppID == "" || request.ContinueRequestID != "") || request.ContinueRequestID != "" && (!identity.ValidPathID(request.ContinueRequestID) || request.ContinueRequestID == request.RequestID) || strings.TrimSpace(request.Text) == "" && len(request.Attachments) == 0 || !utf8.ValidString(request.Text) || len(request.Text) > 64<<10 || strings.ContainsRune(request.Text, 0) || len(request.Attachments) > 64 {
 		websession.Fail(w, 400, "请提供稳定请求编号以及有效正文或附件；正文最多 65536 字节，单轮最多 64 个附件")
 		return
 	}
@@ -426,6 +435,9 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		websession.Fail(w, 409, err.Error())
 		return
+	}
+	if request.Workbench {
+		in.Thread = companion.LocalCreatorThread(in.Sender, request.AppID)
 	}
 	prior, err := store.LocalConversationRequest(r.Context(), in, request.RequestID)
 	if err != nil {

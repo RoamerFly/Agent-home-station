@@ -23,6 +23,8 @@ type asset struct {
 }
 
 var routes = map[string]asset{
+	"/assets/creator-workbench.js":  {file: "creator-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench.css": {file: "creator-workbench.css", contentType: "text/css; charset=utf-8"},
 	"/assets/bilibili-workbench.js": {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
 	"/":                             {file: "local-home.html", contentType: "text/html; charset=utf-8"},
 	"/assets/local-home.js":         {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},

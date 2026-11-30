@@ -9414,6 +9414,26 @@
       await loadChat(true); renderChat();
     } finally { if (current === state.chat) { if (activeView === "chat" && !document.hidden) chatStream.scrollTop = chatStream.scrollHeight; schedulePoll(); } }
   }
+  function openCreatorWorkbench() {
+    const root = $("#creator-workbench");
+    if (!root.hidden) return;
+    const dialog = $("#app-configuration");
+    $("#app-configuration-close").textContent = "返回工作台";
+    document.body.classList.add("creator-window");
+    const close = () => {
+      if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "application-workbench-close" });
+      else window.location.href = "/";
+    };
+    const creator = window.mountCreatorWorkbench(root, {
+      app: standaloneWorkbenchApp, request, close,
+      advanced(section) {
+        apps.openID = standaloneWorkbenchApp;
+        openAppConfiguration(section);
+      }
+    });
+    dialog.addEventListener("close", () => void creator.refresh());
+  }
+
   async function loadSession() {
     try {
       const session = await request("/api/session"); state.csrf = String(session.csrf || session.csrf_token || "");
@@ -9430,11 +9450,8 @@
           }
         } catch (_) { /* Browser storage may be unavailable; keep the page usable. */ }
       }
-      if (standaloneWorkbenchApp && state.home?.initialized) {
-        apps.openID = standaloneWorkbenchApp;
-        $("#app-configuration-close").textContent = "关闭工作台";
-        openAppConfiguration("overview");
-        if (!$("#app-configuration").open) showMessage("应用工作台暂时无法读取，请稍后刷新。", "error");
+      if (standaloneWorkbenchApp && state.home?.initialized && !document.body.classList.contains("creator-window")) {
+        openCreatorWorkbench();
       }
     } catch (error) { if (error.status === 401 || error.status === 403) { state.csrf = ""; showConnection(); return; } showConnection(); showMessage("暂时无法连接本机服务，请稍后再试。", "error"); }
   }
@@ -9540,6 +9557,10 @@
   });
   $("#app-configuration-open").addEventListener("click", openAppConfiguration);
   $("#app-configuration-close").addEventListener("click", () => {
+    if (document.body.classList.contains("creator-window")) {
+      $("#app-configuration").close();
+      return;
+    }
     if (standaloneWorkbenchApp && window.chrome?.webview) {
       window.chrome.webview.postMessage({ type: "application-workbench-close" });
       return;
@@ -9556,7 +9577,7 @@
   $("#app-configuration").addEventListener("close", () => {
     if ($("#app-configuration").open) return;
     document.body.classList.remove("standalone-workbench");
-    if (standaloneWorkbenchApp && state.home?.initialized) {
+    if (standaloneWorkbenchApp && state.home?.initialized && !document.body.classList.contains("creator-window")) {
       if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "application-workbench-close" });
       else window.location.href = "/";
       return;

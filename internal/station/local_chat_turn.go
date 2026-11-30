@@ -123,12 +123,19 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	if err != nil {
 		return fail(409, "原请求的应用范围不可读，未调用模型")
 	}
-	if manifest != nil && manifest.AppID == "douyin" {
-		appRole, roleErr := (localAppPersonaStore{dir: h.home.dataDir}).View("douyin")
+	if manifest != nil && (manifest.AppID == "douyin" || manifest.AppID == "bilibili") {
+		appRole, roleErr := (localAppPersonaStore{dir: h.home.dataDir}).View(manifest.AppID)
 		if roleErr != nil {
-			return fail(409, "抖音应用内角色设定不可读，未调用模型")
+			return fail(409, "应用内角色设定不可读，未调用模型")
 		}
-		prompt += applicationPersonaSupplement(appRole)
+		if in.Thread == companion.LocalCreatorThread(in.Sender, manifest.AppID) {
+			prompt += "\n当前创作者工作台应用为 " + manifest.AppID + "。按需查询该应用作品与发布任务。"
+			if appRole.Persona != "" {
+				prompt += "\n应用内角色设定在本应用的表达与创作偏好中优先，主角色设定补足其余内容：\n" + appRole.Persona
+			}
+		} else {
+			prompt += applicationPersonaSupplement(appRole)
+		}
 	}
 	if tools.memoryLinked {
 		prompt += "需要关联的跨来源原文时，用 app_memory 的 linked_sources、search、read 查询。"

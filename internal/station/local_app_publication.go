@@ -202,6 +202,7 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 		}
 		websession.Respond(w, http.StatusOK, out)
 	})
+	mux.HandleFunc("POST /api/local/publications/creator-draft", s.Protect(h.saveCreatorPublication))
 	mux.HandleFunc("GET /api/local/publications", handler)
 	mux.HandleFunc("POST /api/local/publications", handler)
 	mux.HandleFunc("POST /api/local/publications/reconcile", s.Protect(func(w http.ResponseWriter, r *http.Request) {

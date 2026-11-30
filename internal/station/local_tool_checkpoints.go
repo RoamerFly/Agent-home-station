@@ -120,7 +120,7 @@ func (t *localToolSet) startCheckpointed(ctx context.Context, in localProcessInp
 }
 
 func (t *localToolSet) artifactSource(grant localWorkspaceGrant) (*companion.SourceRef, bool) {
-	return t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	return t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 }
 
 func (t *localToolSet) publishCheckpointed(ctx context.Context, raw json.RawMessage) (string, error) {
