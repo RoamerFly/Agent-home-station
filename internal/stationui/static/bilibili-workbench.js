@@ -22,7 +22,10 @@ window.createBilibiliWorkbench = function (request, options = {}) {
   const empty = () => { works = []; current = null; comments = []; workList.replaceChildren(); detail.replaceChildren(); progress.textContent = ""; page = 1; cursors = [""]; workNav.replaceChildren(); };
   const showAccount = x => {
     const next = x.logged_in ? String(x.mid) : "";
-    if (next !== mid) empty(); mid = next; loggedIn = Boolean(next);
+    if (next !== mid) empty();
+    mid = next;
+    loggedIn = Boolean(next);
+    auth.hidden = loggedIn && !options.accountOnly;
     note.textContent = loggedIn ? `已连接：${x.name} · UID ${mid} · 读取我的作品及作品评论` : "请连接B站账号，再读取我的视频和动态。";
   };
   const auth = make("section", "", "bili-account"); auth.append(make("h4", "B站账号登录"));
@@ -50,9 +53,11 @@ window.createBilibiliWorkbench = function (request, options = {}) {
   const cookie = make("input"); cookie.type = "password"; cookie.autocomplete = "off"; cookieLabel.append(cookie);
   manual.append(cookieLabel,
     button("校验并连接", async () => { await exclusive(async () => { clearLogin(); showAccount(await api({ action: "login", cookie: cookie.value })); cookie.value = ""; manual.open = false; }); if (loggedIn && !options.accountOnly) await loadWorks(true); }));
-  auth.append(qrBox, manual,
+  const accountActions = make("div", "", "bili-toolbar");
+  accountActions.append(
     button("检查登录", () => exclusive(async () => { showAccount(await api({ action: "status" })); })),
     button("断开账号", () => exclusive(async () => { clearLogin(); showAccount(await api({ action: "logout" })); })));
+  auth.append(qrBox, manual, accountActions);
   const tabs = make("div", "", "bili-toolbar");
   const videoTab = button("我的视频", async () => { if (busy) return; if (kind !== "video") { kind = "video"; empty(); } await loadWorks(true); });
   const dynamicTab = button("我的动态", async () => { if (busy) return; if (kind !== "dynamic") { kind = "dynamic"; empty(); } await loadWorks(true); });
@@ -148,7 +153,11 @@ window.createBilibiliWorkbench = function (request, options = {}) {
     });
   }
   panel.append(note, auth);
-  if (!options.accountOnly) panel.append(tabs, pageLabel, filterLabel, progress, layout, workNav);
+  if (!options.accountOnly) {
+    const filters = make("div", "", "bili-filters");
+    filters.append(filterLabel, pageLabel);
+    panel.append(tabs, filters, progress, layout, workNav);
+  }
   panel.refreshAccount = async () => {
     if (busy || refreshing) return; refreshing = true;
     try { showAccount(await api({ action: "status" })); if (loggedIn && !options.accountOnly) await loadWorks(true); }

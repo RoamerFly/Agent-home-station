@@ -1,18 +1,16 @@
-/* Compact command workspace; shared tokens own light and dark appearance. */
-:root {
- --bg:#f0f3f8; --bg2:#e9eef6; --surface:#fff; --raised:#fdfefe; --soft:#f5f7fb;
- --ink:#202c3d; --muted:#5d6d82; --line:#dbe2ed; --field-line:#adbcd0;
- --accent:#225cce; --accent2:#174da9; --accent-soft:#e8effd; --good:#14724f; --warn:#865600; --danger:#b32642;
- --panel:var(--surface); --input:var(--raised); --shadow:0 8px 28px #3966a00c; --glass:none;
- --radius:12px; --sidebar:184px; --gap:12px; color-scheme:light;
-}
+/* Application chrome. Palette and controls are shared with the station. */
+:root,
 :root[data-theme="dark"] {
- --bg:#0b1018; --bg2:#0e1725; --surface:#121b28; --raised:#192536; --soft:#1b283b;
- --ink:#e7edf7; --muted:#9cacc3; --line:#29374d; --field-line:#4e6381;
- --accent:#8bbcff; --accent2:#c1daff; --accent-soft:#203755; --good:#71e1b1; --warn:#f2c575; --danger:#ffa3b6;
- --shadow:0 12px 36px #0003; color-scheme:dark;
+ --bg:var(--station-canvas); --bg2:var(--station-recess);
+ --surface:var(--station-paper); --raised:var(--station-field); --soft:var(--station-recess);
+ --ink:var(--station-ink); --muted:var(--station-muted);
+ --line:var(--station-line); --field-line:var(--station-field-line);
+ --accent:var(--station-accent); --accent2:var(--station-accent-hover); --accent-soft:var(--station-selection);
+ --good:var(--station-good); --warn:var(--station-warn); --danger:var(--station-danger);
+ --panel:var(--surface); --input:var(--raised); --shadow:0 12px 36px rgb(15 29 45 / 18%); --glass:none;
+ --radius:var(--station-radius); --sidebar:var(--station-nav); --gap:12px;
 }
-html,body { margin:0; width:100%; height:100%; min-height:0; overflow:hidden; font:14px/1.6 "Segoe UI","Microsoft YaHei","PingFang SC",sans-serif; color:var(--ink); scrollbar-gutter:auto; }
+html,body { margin:0; width:100%; height:100%; min-height:0; overflow:hidden; font:14px/1.6 var(--station-font); color:var(--ink); scrollbar-gutter:auto; }
 body { background:var(--bg); }
 *,*::before,*::after { box-sizing:border-box; }
 [hidden] { display:none!important; }
@@ -31,7 +29,7 @@ button:disabled { cursor:not-allowed; }
 input,select,textarea { min-height:34px; padding:6px 10px; color:var(--ink); background:var(--raised); border:1px solid var(--field-line); max-width:100%; }
 input,textarea { width:100%; }
 textarea { resize:vertical; line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
-input[type="checkbox"],input[type="radio"] { width:18px; height:18px; min-height:0; accent-color:#2688ff; flex-shrink:0; }
+input[type="checkbox"],input[type="radio"] { width:18px; height:18px; min-height:0; accent-color:var(--accent); flex-shrink:0; }
 label { font-size:13px; font-weight:600; margin:8px 0 4px; }
 select { width:100%; }
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible,[tabindex="0"]:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
@@ -563,7 +561,6 @@ details:not([open]) > :not(summary) { display:none; }
 .sidebar .nav-link.active{box-shadow:none;border-color:transparent}
 .sidebar nav.has-position .nav-link.active{background:transparent}
 .nav-position{position:absolute;z-index:-1;inset:0 0 auto;height:42px;pointer-events:none;border:1px solid var(--line);border-radius:9px;background:var(--accent-soft);opacity:0}
-.nav-position::before{content:"";position:absolute;left:0;top:11px;width:3px;height:18px;border-radius:3px;background:var(--accent);box-shadow:0 0 12px color-mix(in srgb,var(--accent) 40%,transparent)}
 .dashboard-row{background:transparent;border-color:var(--line);border-radius:9px}
 .dashboard-row:hover{background:var(--soft)}
 @media(max-width:760px){.page-heading h1{border:0;padding:0}.sidebar-brand{padding-bottom:16px}.top-actions{width:100%;justify-content:flex-end}}
@@ -611,7 +608,6 @@ details:not([open]) > :not(summary) { display:none; }
 
 /* Tech accents are static and scoped to selections, never a full-page paint loop. */
 .topbar,.canvas-active .topbar{box-shadow:0 1px 0 color-mix(in srgb,var(--surface) 70%,transparent);border-radius:10px}
-.sidebar{background:linear-gradient(165deg,color-mix(in srgb,var(--accent-soft) 45%,var(--surface)),var(--surface) 30%)}
 .sidebar .nav-link{border-radius:9px;position:relative}
 .status-dot.good{box-shadow:0 0 0 3px color-mix(in srgb,var(--good) 12%,transparent)}
 .metric-grid{gap:0;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overflow:hidden}
@@ -658,8 +654,6 @@ details:not([open]) > :not(summary) { display:none; }
 .package-host-task-form{padding-block:10px;margin-bottom:0}
 @media(max-width:600px){.package-host-form .mobile-action-options{display:grid;grid-template-columns:1fr}.package-editor>[data-host-component]{padding:12px}.package-browser>.section-heading h3{flex-basis:auto;margin-right:auto}.capability-overview-grid{grid-template-columns:1fr}.package-overview-intro{display:grid;gap:4px}.package-overview-actions{justify-content:flex-start}}
 .sidebar-brand{position:relative;isolation:isolate;overflow:hidden}
-.sidebar-brand::before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:radial-gradient(ellipse at 18% 40%,color-mix(in srgb,var(--accent) 15%,transparent),transparent 65%);opacity:0}
-@media(prefers-reduced-motion:no-preference){.app-shell:not([hidden]) .sidebar-brand::before{animation:startup-light 280ms ease-out}@keyframes startup-light{0%{opacity:0;transform:translateX(-15px)}35%{opacity:1}100%{opacity:0;transform:translateX(15px)}}}
 
 /* One role-editing surface, with preview alongside rather than a floating card. */
 #companion.active-page{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
@@ -693,3 +687,49 @@ details:not([open]) > :not(summary) { display:none; }
 .package-scope-tabs { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
 .package-scope-tabs[hidden] { display:none; }
 .package-scope-tabs button[aria-selected="true"] { color:var(--accent); background:var(--accent-soft); border:1px solid var(--accent); }
+
+/* WeChat uses the same rail, paper and control tokens as the application windows. */
+.app-shell { gap: var(--station-gutter); }
+.sidebar {
+ padding: 12px;
+ border: 0;
+ background: var(--station-rail);
+ color: var(--station-rail-ink);
+ scrollbar-color: var(--station-rail-line) transparent;
+}
+.sidebar-brand { border-color: var(--station-rail-line); }
+.sidebar-brand b { color: var(--station-rail-ink); }
+.sidebar .nav-link, .sidebar-bottom > .sidebar-refresh { color: var(--station-rail-muted); }
+.sidebar .nav-link:hover, .sidebar-bottom > .sidebar-refresh:hover {
+ color: var(--station-rail-ink);
+ background: var(--station-rail-hover);
+}
+.sidebar .nav-link.active { color: var(--station-rail-ink); background: var(--station-rail-selected); }
+.sidebar .nav-position { border-color: var(--station-rail-line); background: var(--station-rail-selected); }
+.sidebar .theme-control { background: var(--station-rail-hover); border-color: var(--station-rail-line); }
+.sidebar .theme-control button { color: var(--station-rail-muted); background: transparent; }
+.sidebar .theme-control button[aria-pressed="true"] { color: var(--station-rail-ink); background: var(--station-rail-selected); }
+.sidebar :focus-visible { outline-color: var(--station-rail-focus); outline-offset: -2px; }
+.topbar, .canvas-active .topbar {
+ padding: 4px 0 12px;
+ border: 0;
+ border-bottom: 1px solid var(--line);
+ border-radius: 0;
+ background: var(--bg);
+ box-shadow: none;
+}
+.page-heading h1 { font-family: var(--station-heading-font); font-size: var(--station-title); }
+.primary, :root[data-theme="dark"] .primary { color: var(--station-on-accent); background: var(--accent); }
+.primary:not(:disabled):hover { color: var(--station-on-accent); background: var(--accent2); }
+.round-summary:hover, .conversation-open:hover { background: var(--soft); }
+.round-time, .round-outcome { font-variant-numeric: tabular-nums; }
+.round-tool-name { background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 1100px) {
+ .sidebar { padding: 8px; }
+ .sidebar .nav-link { gap: 8px; padding-inline: 8px; }
+}
+@media (max-width: 760px) {
+ .app-shell { gap: 0; }
+ .page-heading h1 { font-size: 1.25rem; }
+ .sidebar.open { overscroll-behavior: contain; }
+}
