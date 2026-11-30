@@ -394,6 +394,20 @@ func newAgentControl(dir string) (*agentControl, error) {
 			a.data.Tasks[id] = t
 			changed = true
 		}
+		if t.State == "waiting" && t.Reminder == nil && t.ProcessID == "" && t.MusicJob == "" &&
+			t.PluginJob == nil && t.DeviceTask == "" && t.Delivery == nil && len(t.PendingOperations) == 0 {
+			receipt := t.comfyJobReceipt()
+			if receipt.State == "needs_review" || receipt.State == "cancelling" {
+				// Verify interrupted or cancelling renders against the restarted
+				// host instead of preserving a stale model-generated timer.
+				now := time.Now().UTC()
+				if t.Next.After(now) {
+					t.Next = now
+					a.data.Tasks[id] = t
+					changed = true
+				}
+			}
+		}
 	}
 	if changed {
 		if err := a.persist(); err != nil {
@@ -516,6 +530,11 @@ func (a *agentControl) saveTask(t agentTask) (agentTask, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	old, exists := a.data.Tasks[t.ID]
+	if !exists && (t.State == "pending" || t.State == "waiting") {
+		if current, ok := a.findComfyFollowUpLocked(t); ok {
+			return copyTask(current), nil
+		}
+	}
 	if exists && old.RoundRetryLineage {
 		t.RoundRetryLineage = true
 	}
@@ -1049,7 +1068,7 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 			continue
 		}
 		if t.State == "waiting" && !t.ReportOnly && !t.ReminderDue && (ownerContinuation || contains(cfg.Companion.ProactiveThreads, t.Thread)) {
-			if jobID := t.runningComfyJobID(); jobID != "" && access.workspaceExecutionAllowed() {
+			if jobID := t.comfyJobIDToPoll(); jobID != "" && access.workspaceExecutionAllowed() {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				args, _ := json.Marshal(map[string]string{"action": "job", "job_id": jobID, "job_action": "status"})
 				access.trace.TraceID = "task-poll-" + t.ID

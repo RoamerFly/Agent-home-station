@@ -508,6 +508,19 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			m.record(bot.Record{Event: "agent_task_corrected", Category: "decision", ThreadID: corrected.Thread, Sender: p.trace.Sender, MessageID: p.trace.TraceID, RelatedMessageID: corrected.ID, Status: corrected.State, Reason: "original_requester_explicit_correction", Origin: "agent"})
 			return encode(modelTaskView(corrected), nil)
 		}
+		if p.progressOnlyRequest() && (in.State == "pending" || in.State == "waiting") {
+			if current, ok := m.agent.lookupTask(in.ID, p.trace.Account, deliveryThread); ok &&
+				current.Sender == p.trace.Sender && taskSourceThread(current) == sourceThread {
+				return encode(map[string]any{"task": modelTaskView(current), "unchanged": true}, nil)
+			}
+			if existing, ok := m.agent.findComfyFollowUp(agentTask{
+				Account: p.trace.Account, Thread: deliveryThread, SourceThread: sourceThread, DeliveryThread: deliveryThread,
+				Sender: p.trace.Sender, Actions: []taskAction{p.comfyObservation},
+			}); ok {
+				return encode(map[string]any{"task": modelTaskView(existing), "unchanged": true}, nil)
+			}
+			return encode(map[string]any{"state": "status_only", "instruction": "查询原任务或原作业的状态。"}, nil)
+		}
 		// A continuation already has a durable task identity. A fresh key or
 		// title in that turn updates its checkpoint instead of creating a second
 		// timer for the same work. Cross-thread tasks still get their own record.
@@ -546,6 +559,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			t.QuoteServerID = selectedOriginServerID
 		}
 		t.Constraints = p.taskConstraints("agent_task", "", "", "")
+		if t.ID == "" && p.comfyObservation.Tool != "" && sourceThread == p.trace.Thread && deliveryThread == p.trace.Thread {
+			t.Actions = []taskAction{p.comfyObservation}
+		}
 		t.Constraints.Thread = sourceThread
 		t.Constraints.DeliveryThread = deliveryThread
 		if in.OriginMessageID != "" && origin != p.trace.TraceID {
@@ -645,9 +661,13 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		if in.Title != "" {
 			t.Title = in.Title
 		}
+		requestedID := t.ID
 		t, err := m.agent.saveTask(t)
 		if err != nil {
 			return "", err
+		}
+		if t.ID != requestedID {
+			return encode(map[string]any{"task": modelTaskView(t), "unchanged": true}, nil)
 		}
 		if t.State == "cancelled" {
 			if err := m.finishTaskCancellation(ctx, t); err != nil {

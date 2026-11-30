@@ -309,6 +309,25 @@ test('messages queued during an active group turn join it before and after recei
  assert.equal(rows.length,1);
  assert.equal(rows[0].group,'active');
 });
+test('an older private continuation cannot absorb a new private message',()=>{
+ const thread_id='private-owner',original='old-video';
+ const rows=project([
+  entry(1,{thread_id,message_id:original,event:'message_received',category:'received'}),
+  entry(2,{thread_id,message_id:'cancelled-followup',related_message_id:original,event:'task_followup_attached',category:'decision'}),
+  entry(3600,{thread_id,message_id:'new-private',event:'message_received',category:'received',content:'新的私聊'}),
+  entry(3601,{thread_id,message_id:'cancelled-followup',event:'round_manually_closed',category:'decision'}),
+ ],{[thread_id+'\0'+original]:{state:'waiting',active:true,updated:at(1)}},Date.parse(at(3601)));
+ assert.equal(rows.length,2);
+ assert(rows.some(round=>round.triggerMessageID===original));
+ assert(rows.some(round=>round.triggerMessageID==='new-private'));
+});
+test('an inherited active group state cannot absorb a later collection window',()=>{
+ const root=entry(1,{message_id:'group-active',event:'generation_started',category:'decision',status:'running'});
+ const later=entry(80,{message_id:'next-window',event:'message_received',category:'received'});
+ const inbox={loaded:true,states:{'group-active':{phase:'model_running'},'next-window':{phase:'received'}}};
+ const rows=project([root,later],{},Date.parse(at(80)),inbox);
+ assert.equal(rows.length,2);
+});
 test('old queued cards use a successful inbox snapshot before being settled',()=>{
  const queued=entry(1,{message_id:'old-queue',event:'message_queued',status:'queued'});
  const now=Date.parse(queued.time)+11*60*1000;

@@ -104,7 +104,8 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		// Terminal backend results enter the normal checkpointed tool path below
 		// so the artifact is registered before the job reports completion.
 		if request.Action == "job" && request.JobAction == "status" {
-			if _, pending := view["persisted_state"]; pending {
+			if state, _ := view["state"].(string); state == "finalizing" ||
+				(state == "failed" || state == "cancelled") && view["persisted_state"] != nil {
 				pendingView = view
 			}
 		}
@@ -115,7 +116,6 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.tryForegroundTurn(r.Context()) {
 		if pendingView != nil {
-			pendingView["state"] = "running"
 			websession.Respond(w, http.StatusOK, map[string]any{"result": pendingView})
 			return
 		}

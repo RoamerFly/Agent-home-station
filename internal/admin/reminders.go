@@ -196,6 +196,9 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		}
 		return "", toolInputError("未找到你在本会话创建的提醒")
 	case "create":
+		if p.progressOnlyRequest() {
+			return encode(map[string]any{"state": "status_only", "instruction": "查询原任务或原作业的状态。"})
+		}
 		if songNeedsImmediateWork(p.voiceRequestText()) {
 			return "", mcptools.ArgumentError("$.action", "做歌与重试是当前持续任务：先查询现有音乐任务和 job_id，直接执行或续办；用户没有指定未来时间，不创建提醒")
 		}

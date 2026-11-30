@@ -651,6 +651,9 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if json.Unmarshal(data, &reply) != nil || !json.Valid(reply.Result) {
 			return "", errors.New("station_comfy_result_unavailable")
 		}
+		if requestAction == "run" || requestAction == "job" && in.JobAction == "status" {
+			p.observeComfyJob(requestAction, in.JobID, reply.Result)
+		}
 		return string(reply.Result), nil
 	}
 	requestID := "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw))

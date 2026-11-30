@@ -154,7 +154,7 @@
   $('#flow-more').addEventListener('click',e=>{if(e.target.tagName==='BUTTON')$('#flow-more').open=false});document.addEventListener('pointerdown',e=>{if(!$('#flow-more').contains(e.target))$('#flow-more').open=false});transform();
  }
  window.addEventListener('wechat-admin:navigate',e=>{if(e.detail.embedded)return;state.active=e.detail.section==='workbench';document.body.classList.toggle('canvas-active',state.active);clearInterval(timer);if(!state.active){restore();closeInspector();return}requestAnimationFrame(()=>{size();if(!state.doc)load();else{transform();traces()}});timer=setInterval(status,2500);const epoch=state.epoch;api('/api/plugins').then(data=>{if(epoch===state.epoch){state.pluginCount=(data.installed||data.items||[]).length;status()}}).catch(()=>{});window.WechatActivity?.refresh()});
- window.addEventListener('wechat-admin:activity-updated',()=>{if(state.active)traces()});window.addEventListener('wechat-admin:activity-pending',()=>{if(state.active)window.WechatActivity.loadPending()});window.addEventListener('wechat-admin:scopes',()=>{if(state.active)status()});
+ window.addEventListener('wechat-admin:activity-updated',()=>{if(state.active)traces()});window.addEventListener('wechat-admin:scopes',()=>{if(state.active)status()});
  window.addEventListener('wechat-admin:device-control-mode',()=>{
   if(!state.doc)return;
   if(state.tab==='config'&&current()?.kind==='tools'&&$('#flow-config-page').value==='mobile')setTab('properties');
