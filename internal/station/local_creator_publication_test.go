@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"wechat-bot/internal/companion"
 )
 
 func TestCreatorLocalDraftIsPersistedWithoutPublishAction(t *testing.T) {
@@ -22,7 +25,23 @@ func TestCreatorLocalDraftIsPersistedWithoutPublishAction(t *testing.T) {
 	if err := os.WriteFile(source, []byte("synthetic video payload"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	artifact, err := f.handler.home.artifacts.publish(t.Context(), localArtifactInput{Path: "works/test.mp4", Key: "private-creator-video"}, nil)
+	store, in, err := f.handler.chat.conversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Thread = companion.LocalCreatorThread(in.Sender, "bilibili")
+	in.Text, in.TraceID = "制作测试视频", "private-creator-video"
+	now := time.Now().UTC()
+	in.MessageTime = now.Format(time.RFC3339Nano)
+	in.Source = &companion.SourceRef{MessageID: in.TraceID}
+	if err := store.Observe(in, localConversationConfig(""), now); err != nil {
+		t.Fatal(err)
+	}
+	origin, ok := store.SourceForInput(in)
+	if !ok {
+		t.Fatal("creator request source missing")
+	}
+	artifact, err := f.handler.home.artifacts.publish(t.Context(), localArtifactInput{Path: "works/test.mp4", Key: in.TraceID}, origin)
 	if err != nil {
 		t.Fatal(err)
 	}
