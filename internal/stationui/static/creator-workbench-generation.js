@@ -59,7 +59,8 @@
       const nodeProgress = active?.progress;
       progress.hidden = !running || nodeProgress?.available !== true || !Number.isFinite(nodeProgress.node_percent);
       if (!progress.hidden) progress.value = nodeProgress.node_percent;
-      const stage = { queued: "正在排队", running: "正在生成", finalizing: "正在登记成片",
+      const stage = { pending: "正在排队", queued: "正在排队", running: "正在生成", finalizing: "正在登记成片",
+        cancelling: "正在取消", needs_review: "等待生成服务确认",
         completed: "成片已登记", failed: "生成失败", cancelled: "已取消生成" }[active?.state];
       const step = Number.isFinite(nodeProgress?.step) && Number.isFinite(nodeProgress?.total_steps)
         ? " · 采样 " + nodeProgress.step + " / " + nodeProgress.total_steps : "";
@@ -125,7 +126,7 @@
         work = await getWork(artifactID);
         if (preview.getAttribute("src") !== work.preview_url) preview.src = work.preview_url;
       }
-      if (result.state === "failed") reported = result.error || result.diagnostic || result.error_code || "生成失败，请查看 ComfyUI 作业。";
+      if (result.state === "failed") reported = result.error || result.diagnostic || result.reason || "生成失败，请查看 ComfyUI 作业。";
     }
     async function run() {
       if (busy || !workflow.value || active && !terminal.has(active.state)) return;
@@ -151,7 +152,14 @@
       busy = true; reported = ""; update();
       try {
         await receive(await api("job", { job_action: action, job_id: active.job_id }));
-      } catch (error) { reported = error.message; }
+      } catch (error) {
+        reported = error.message;
+        if (action === "status" && error.message?.endsWith("station_comfy_job_not_found")) {
+          active = null; artifactID = ""; work = null;
+          reported = "原生成任务已不可用，可以重新生成。";
+          try { localStorage.removeItem(key); } catch { /* 当前窗口仍可继续。 */ }
+        }
+      }
       finally { busy = false; update(); schedule(); }
     }
     update();

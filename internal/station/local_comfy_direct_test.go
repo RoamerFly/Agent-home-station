@@ -48,6 +48,11 @@ func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
 	if code != http.StatusOK || again["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
 		t.Fatalf("status published twice: %d %#v fetches=%d", code, again, backend.fetches)
 	}
+	statusRequest["request_id"] = "comfy-reload-after-complete"
+	code, restored := f.request("POST", route, statusRequest, true)
+	if code != http.StatusOK || restored["result"].(map[string]any)["artifact_ids"] == nil || backend.fetches != 2 {
+		t.Fatalf("completed artifact not restored from snapshot: %d %#v fetches=%d", code, restored, backend.fetches)
+	}
 }
 
 func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
