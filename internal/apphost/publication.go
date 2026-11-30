@@ -42,13 +42,14 @@ type PublicationArtifact struct {
 // host, not accepted from a tool argument, and is intentionally absent from a
 // PublicationView.
 type PublicationDraft struct {
-	Target    ConnectionRef         `json:"target"`
-	Title     string                `json:"title"`
-	Body      string                `json:"body"`
-	Project   *PublicationArtifact  `json:"project,omitempty"`
-	Artifacts []PublicationArtifact `json:"artifacts,omitempty"`
-	Options   json.RawMessage       `json:"platform_options,omitempty"`
-	Origin    json.RawMessage       `json:"origin"`
+	Target     ConnectionRef         `json:"target"`
+	CreatorApp string                `json:"creator_app,omitempty"`
+	Title      string                `json:"title"`
+	Body       string                `json:"body"`
+	Project    *PublicationArtifact  `json:"project,omitempty"`
+	Artifacts  []PublicationArtifact `json:"artifacts,omitempty"`
+	Options    json.RawMessage       `json:"platform_options,omitempty"`
+	Origin     json.RawMessage       `json:"origin"`
 }
 
 type PublicationGrant struct {
@@ -155,6 +156,8 @@ type PublicationView struct {
 	Reconciliation   *PublicationCandidateObservation `json:"reconciliation,omitempty"`
 	UpdatedAt        string                           `json:"updated_at"`
 	AvailableActions []string                         `json:"available_actions"`
+	CreatorApp       string                           `json:"creator_app,omitempty"`
+	Title            string                           `json:"title,omitempty"`
 }
 
 // PublicationReview is an owner-only, exact-task view for a human to inspect
@@ -371,6 +374,8 @@ func (p *Publisher) list(ctx context.Context, actor pluginhost.Invocation, appID
 		}
 		view.AvailableActions = p.listActions(ctx, job, record, view.Progress)
 		if ownerEvidence {
+			view.CreatorApp = record.Draft.CreatorApp
+			view.Title = record.Draft.Title
 			p.addPublicationReconciliation(ctx, job, record, &view)
 		}
 		result.Items = append(result.Items, view)
@@ -774,14 +779,15 @@ func referenceFor(job pluginhost.Job, record publicationRecord) PublicationRefer
 func publicationManifest(draft PublicationDraft) string {
 	origin := canonicalJSON(draft.Origin)
 	payload, _ := json.Marshal(struct {
-		Target    ConnectionRef         `json:"target"`
-		Title     string                `json:"title"`
-		Body      string                `json:"body"`
-		Project   *PublicationArtifact  `json:"project,omitempty"`
-		Artifacts []PublicationArtifact `json:"artifacts,omitempty"`
-		Options   json.RawMessage       `json:"platform_options,omitempty"`
-		Origin    json.RawMessage       `json:"origin"`
-	}{draft.Target, draft.Title, draft.Body, draft.Project, draft.Artifacts, canonicalJSON(draft.Options), origin})
+		Target     ConnectionRef         `json:"target"`
+		Title      string                `json:"title"`
+		Body       string                `json:"body"`
+		Project    *PublicationArtifact  `json:"project,omitempty"`
+		Artifacts  []PublicationArtifact `json:"artifacts,omitempty"`
+		Options    json.RawMessage       `json:"platform_options,omitempty"`
+		Origin     json.RawMessage       `json:"origin"`
+		CreatorApp string                `json:"creator_app,omitempty"`
+	}{draft.Target, draft.Title, draft.Body, draft.Project, draft.Artifacts, canonicalJSON(draft.Options), origin, draft.CreatorApp})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
@@ -806,6 +812,9 @@ func validDraft(draft PublicationDraft) bool {
 		return false
 	}
 	if len(draft.Options) != 0 && (isLocal(draft.Target) || len(draft.Options) > 16<<10 || !jsonObject(draft.Options)) {
+		return false
+	}
+	if draft.CreatorApp != "" && (!isLocal(draft.Target) || draft.CreatorApp != "douyin" && draft.CreatorApp != "bilibili") {
 		return false
 	}
 	if !isLocal(draft.Target) && (draft.Target.AppID == "" || draft.Target.ConnectionID == "" || draft.Target.InstallationID == "" || draft.Target.AccountID == "") {

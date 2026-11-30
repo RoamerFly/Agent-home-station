@@ -70,10 +70,14 @@
   };
   const prettyTime = (value, formatter = displayDate) => Number.isFinite(timestamp(value)) ? formatter.format(timestamp(value)) : "时间未记录";
   const statusText = { pending: "待处理", running: "进行中", completed: "已完成" };
+  const publicationStates = {
+    draft: "草稿已保存", local_draft: "本机草稿", awaiting_receipt: "等待平台回执",
+    accepted: "平台已受理", published: "已发布", failed: "发布失败", cancelled: "已取消"
+  };
   const pill = (label, tone = "") => element("span", "cw-pill " + tone, label);
   const blank = (text) => element("p", "cw-empty", text);
 
-  window.mountCreatorWorkbench = function (root, { app, request, advanced, close }) {
+  window.mountCreatorWorkbench = function (root, { app, request, close }) {
     const douyin = app === "douyin";
     const title = douyin ? "抖音" : "哔哩哔哩";
     const appURL = "/api/local/apps/" + app;
@@ -87,7 +91,8 @@
       day: dateKey.format(Date.now()), workFilter: "", statusFilter: "", groups: [], expanded: "", automation: null,
       publications: [], targets: [], publicationTotalKnown: false, profile: null, global: "",
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
-      category: "", tags: "", copyright: "1", originalSource: "", busy: new Set(), errors: new Map()
+      category: "", tags: "", copyright: "1", originalSource: "", visibility: "private", accountPage: false,
+      workMedia: new Map(), busy: new Set(), errors: new Map()
     };
 
     const nav = element("nav");
@@ -97,6 +102,26 @@
     const header = element("header", "cw-header");
     const panel = element("div", "cw-page");
     const main = element("main", "cw-main", header, panel);
+    const accountPage = window.createCreatorWorkbenchAccount({
+      douyin, request, send: sendJSON, getAccount: () => state.account,
+      updateAccount(value, refresh = false) {
+        const wasConnected = connected();
+        state.account = value;
+        if (refresh) {
+          if (!connected()) {
+            state.works = []; state.workID = ""; state.groups = []; state.automation = null;
+          } else if (!wasConnected) {
+            void loadCatalog();
+            void loadRounds();
+          }
+          void loadPublications();
+        }
+      },
+      isActive: () => state.accountPage,
+      openWorks: () => { state.workTab = "drafts"; showPage("works"); },
+      back: () => showPage("settings"),
+      ui: { element, button, pill }
+    });
     const rail = element("aside", "cw-rail", element("div", "cw-brand", logo, element("span", "", "大肥鱼的家")), nav);
     const navButtons = new Map();
     for (const [page, label, glyph] of pages) {
@@ -171,7 +196,8 @@
         element("small", "cw-platform", title),
         button("刷新", "quiet", () => void refreshPage()),
         button("关闭工作台", "quiet", close)));
-      panel.replaceChildren(({ overview, rounds, works, settings })[state.page]());
+      const content = state.accountPage ? accountPage.node : ({ overview, rounds, works, settings })[state.page]();
+      if (panel.firstElementChild !== content) panel.replaceChildren(content);
       const nextLog = panel.querySelector(".cw-chat-log");
       if (nextLog) nextLog.scrollTop = atBottom ? nextLog.scrollHeight : chatScroll;
       if (focusKey) {
@@ -181,6 +207,10 @@
       }
     }
     function showPage(page) {
+      if (state.accountPage) {
+        state.accountPage = false;
+        accountPage.leave();
+      }
       state.page = page;
       main.scrollTop = 0;
       render();
@@ -192,7 +222,18 @@
       }
       if (page === "works" && !douyin && currentWork()) void loadBiliRecognition(currentWork(), false);
     }
+    function openAccount() {
+      state.page = "settings";
+      state.accountPage = true;
+      main.scrollTop = 0;
+      render();
+      accountPage.enter();
+    }
     async function refreshPage() {
+      if (state.accountPage) {
+        accountPage.enter();
+        return;
+      }
       const page = state.page;
       if (page === "overview") await Promise.all([loadAccount(), loadCatalog(), loadChat(), loadPublications()]);
       if (page === "rounds") await loadRounds();
@@ -241,6 +282,11 @@
             let refresh = true;
             for (;;) {
               const result = await sendJSON("/api/local/apps/observation", { app_id: app, connection_id: "web-page-text", content_id: "account-works", field: "account_works", limit: 20, refresh });
+              for (const item of result.chunks || []) {
+                if (item.source_id && item.follow_up_content_id) {
+                  state.workMedia.set(String(item.source_id), { id: item.follow_up_content_id, fields: item.follow_up_fields || [] });
+                }
+              }
               if (result.complete) break;
               const cursor = result.next_cursor || JSON.stringify((result.chunks || []).map((item) => item.source_id));
               if (!cursor || seen.has(cursor) || !result.chunks?.length) throw new Error("作品同步停在当前页，请检查账号与授权。");
@@ -271,10 +317,14 @@
     }
     async function loadPublications() {
       await run("publication-list", async () => {
-        const result = await request(publicationsURL + "?app_id=" + app + "&limit=100");
-        state.publications = result.tasks?.items ?? [];
+        const [result, local] = await Promise.all([
+          request(publicationsURL + "?app_id=" + app + "&limit=100"),
+          request(publicationsURL + "?app_id=local&creator_app=" + app + "&limit=100")
+        ]);
+        state.publications = [...(result.tasks?.items || []), ...(local.tasks?.items || [])]
+          .sort((a, b) => timestamp(b.updated_at) - timestamp(a.updated_at));
         state.targets = (result.targets || []).filter((item) => item.app_id === app);
-        state.publicationTotalKnown = !result.tasks?.has_more;
+        state.publicationTotalKnown = !result.tasks?.has_more && !local.tasks?.has_more;
       });
     }
     let chatTimer;
@@ -401,7 +451,7 @@
     }
     async function submitCommentRound(action, likes, replies) {
       if (action === "batch" && douyin && replies && !state.account?.replies_enabled) {
-        advanced("account");
+        openAccount();
         return;
       }
       await run("round-action", async () => {
@@ -448,7 +498,7 @@
       scan.disabled = !connected() || state.busy.has("round-action");
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
         element("label", "", "状态", byState), element("label", "", "日期", day), scan,
-        douyin ? button("通知与互动设置", "quiet", () => advanced("interactions")) : null));
+        douyin ? button("通知与互动设置", "quiet", openAccount) : null));
       const rows = element("div", "cw-round-list", element("div", "cw-round-head",
         ...["作品", "回合时间", "状态", "互动统计"].map((value) => element("span", "", value))));
       const groups = state.groups.filter((group) => (!state.workFilter || group.workID === state.workFilter ||
@@ -507,7 +557,16 @@
           work.summary = text;
           work.cached = evidence.visual_complete;
         } else {
-          advanced("browse");
+          if (!state.workMedia.has(work.id)) await loadCatalog(true);
+          const media = state.workMedia.get(work.id);
+          const field = media?.fields.find((value) => value === "images" || value === "visual");
+          if (!field) throw new Error("未取得此作品的识别入口。请在账号与授权中检查作品和识别授权。");
+          const result = await sendJSON("/api/local/apps/observation", {
+            app_id: app, connection_id: "web-page-text", content_id: media.id, field
+          });
+          const updated = state.works.find((item) => item.id === work.id) || work;
+          updated.summary = (result.chunks || []).map((item) => item.text).filter(Boolean).join("\n");
+          updated.cached = result.complete === true;
         }
       });
     }
@@ -533,26 +592,31 @@
       await run("draft", async () => {
         if (!state.draftTitle.trim() || !state.material) throw new Error("请填写标题，并选择一个已登记的视频成品。");
         const target = state.targets.find((value) => value.app_id === app);
-        if (!target) throw new Error("请先在账号与授权中启用该应用的发布授权。");
-        const options = douyin ? { visibility: "public" } : {
+        const local = state.visibility === "local" || state.visibility === "private" && (!douyin || !target);
+        if (!target && !local) throw new Error("请先启用发布授权，或选择仅存本机。");
+        const options = local ? undefined : douyin ? { visibility: state.visibility } : {
           category_id: Number(state.category), tags: state.tags.split(/[,，]/).map((value) => value.trim()).filter(Boolean),
           copyright: Number(state.copyright), source: state.originalSource
         };
-        if (!douyin && (!Number.isSafeInteger(options.category_id) || options.category_id <= 0 || !options.tags.length || options.copyright === 2 && !options.source.trim())) {
+        if (!douyin && !local && (!Number.isSafeInteger(options.category_id) || options.category_id <= 0 || !options.tags.length || options.copyright === 2 && !options.source.trim())) {
           throw new Error("请填写 B 站分区编号、标签，以及转载时的作品出处。");
         }
-        state.draftJob = await sendJSON(publicationsURL + "/creator-draft", {
-          app_id: app, connection_id: target.connection_id, title: state.draftTitle.trim(), body: state.draftBody.trim(),
+        const draft = await sendJSON(publicationsURL + "/creator-draft", {
+          app_id: app, connection_id: local ? "" : target.connection_id, title: state.draftTitle.trim(), body: state.draftBody.trim(),
           artifact_ids: [state.material], platform_options: options
         });
-        state.publications = [state.draftJob, ...state.publications.filter((item) => item.job_id !== state.draftJob.job_id)];
+        state.draftJob = draft;
+        state.publications = [draft, ...state.publications.filter((item) => item.job_id !== draft.job_id)];
+        await loadPublications();
+        if (state.draftJob === draft) state.draftJob = state.publications.find((item) => item.job_id === draft.job_id) || draft;
       });
     }
     async function publicationAction(job, action) {
       await run("draft", async () => {
         const updated = await sendJSON(publicationsURL, { action, job_id: job.job_id });
         if (state.draftJob?.job_id === job.job_id) state.draftJob = updated;
-        state.publications = state.publications.map((item) => item.job_id === job.job_id ? updated : item);
+        state.publications = state.publications.map((item) => item.job_id === job.job_id ? { ...item, ...updated } : item);
+        await loadPublications();
       });
     }
     function editableDraft(key, label, multiline = false) {
@@ -571,6 +635,13 @@
         state.material = value; state.draftJob = null; render();
       });
       const chosen = state.materials.find((item) => item.id === state.material);
+      const preview = chosen?.preview_url?.startsWith("/api/local/works/") ? element("video", "cw-local-draft-video") : null;
+      if (preview) {
+        preview.src = chosen.preview_url;
+        preview.controls = true;
+        preview.preload = "metadata";
+        preview.setAttribute("aria-label", "草稿成片预览");
+      }
       const helper = button("请大肥鱼制作", "quiet", () => {
         state.chatDraft = "请制作一条准备发布到" + title + "的视频，保存到作品大全并登记成品。\n主题：" + state.draftTitle + "\n要求：" + state.draftBody;
         showPage("overview");
@@ -579,8 +650,14 @@
       form.append(element("h3", "", "作品草稿"), titleField, bodyField,
         element("div", "", element("h4", "", "添加素材"), element("div", "cw-tools",
           element("label", "", "视频成品", materials), button("读取作品大全", "quiet", () => void queryMaterials())),
-        chosen ? element("small", "", chosen.path) : null, helper));
-      if (!douyin) {
+        preview, chosen ? element("small", "", chosen.path) : null, helper));
+      const visibility = select(douyin
+        ? [state.targets.length ? ["private", "仅自己可见"] : ["private", "私密验收 · 仅存本机"], ["public", "公开"], ["friends", "好友可见"], ["local", "仅存本机"]]
+        : [["private", "私密验收 · 仅存本机"], ["public", "公开"], ["local", "仅存本机"]], state.visibility, (value) => {
+        state.visibility = value; state.draftJob = null; render();
+      });
+      form.append(element("label", "", "可见范围", visibility));
+      if (!douyin && state.visibility === "public") {
         const [categoryField, category] = editableDraft("category", "发布分区编号");
         category.type = "number"; category.min = "1";
         const [tags] = editableDraft("tags", "标签（以逗号分隔）");
@@ -601,21 +678,21 @@
       form.addEventListener("input", () => { publish.disabled = true; });
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveDraft(); });
       form.append(message("materials"), message("draft"),
+        state.targets.length ? null : button("管理发布授权", "quiet", openAccount),
         state.draftJob ? element("small", "", publicationLabel(state.draftJob)) : null,
         element("div", "cw-tools cw-draft-actions", save, publish));
       return form;
     }
     function publicationLabel(job) {
-      return ({
-        draft: "草稿已保存", local_draft: "本机草稿", submitting: "正在提交", published: "已发布",
-        completed: "已完成", cancelled: "已取消", submitting_unknown: "平台回执待核对"
-      })[job.state] || job.diagnostic || job.state;
+      return publicationStates[job.state] || job.diagnostic || job.state;
     }
     function queue() {
       const list = element("div", "cw-queue", element("h3", "", "制作与发布"));
       for (const job of state.publications) {
-        const row = element("div", "cw-comment", element("strong", "", publicationLabel(job)),
-          element("time", "", prettyTime(job.updated_at)));
+        const row = element("div", "cw-comment", element("strong", "", job.title || publicationLabel(job)),
+          job.title ? pill(publicationLabel(job), "neutral") : null,
+          element("time", "", prettyTime(job.updated_at)),
+          job.remote_id ? element("small", "", "平台作品编号 " + job.remote_id) : null);
         const actions = element("div", "cw-tools");
         const labels = { status: "查看状态", submit: "发布", resume: "继续发布", cancel: "取消" };
         for (const action of job.available_actions || []) {
@@ -644,6 +721,7 @@
       search.addEventListener("input", () => { state.query = search.value; render(); });
       const newWork = button("新建作品", "primary", () => {
         state.draftTitle = state.draftBody = state.material = ""; state.draftJob = null;
+        state.visibility = douyin && !state.targets.length ? "local" : "private";
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
@@ -681,7 +759,7 @@
         } else frame.append(cover(work));
         const recognition = element("div", "cw-recognition", element("div", "cw-titleline",
           pill(work.cached ? "✓ 识别已缓存" : "识别记录", work.cached ? "green" : "neutral"),
-          work.cached ? null : button(douyin ? "读取识别记录" : "识别视频内容", "quiet", () => void analyzeWork(work))));
+          work.cached ? null : button("识别视频内容", "quiet", () => void analyzeWork(work))));
         if (work.summary) recognition.append(element("details", "", element("summary", "", "查看识别记录"), element("p", "", work.summary)));
         if (work.desc) recognition.append(element("p", "muted", work.desc));
         middle.append(frame, recognition, collectionLink(work), message(douyin ? "recognition" : "recognition-" + work.id));
@@ -704,7 +782,7 @@
       });
     }
     async function loadAutomationSettings() {
-      if (!connected() || douyin && (!state.account?.notice_account || !state.account?.notice_agent_enabled)) {
+      if (!connected() || douyin && (!state.account?.notice_bound || !state.account?.notice_agent_enabled)) {
         state.automation = null;
         return;
       }
@@ -787,8 +865,7 @@
           element("li", "", element("b", "", "工作站角色设定"), element("p", "", state.global.split("\n").find((line) => line.trim() && !line.startsWith("#"))?.slice(0, 150) || "主角色 Markdown"))),
         element("div", "cw-side-heading", "账号与授权"), connection(),
         element("div", "cw-account-tools",
-          button(title + "账号", "", () => advanced("account")),
-          button("发布授权", "", () => advanced("publications"))));
+          button("管理账号与授权", "", openAccount)));
       return element("div", "cw-page", intro, element("div", "cw-settings", form, preview));
     }
 

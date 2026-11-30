@@ -1,8 +1,6 @@
 (() => {
   "use strict";
   const $ = (selector) => document.querySelector(selector);
-  const workbenchQuery = new URLSearchParams(window.location.search).get("workbench");
-  const standaloneWorkbenchApp = ["douyin", "bilibili"].includes(workbenchQuery) ? workbenchQuery : "";
   const state = { csrf: "", home: null, model: null, personaDocument: { content: "", revision: 0, path: "", loaded: false, loading: false, saving: false, dirty: false }, busy: false, chat: newChatView(), toolGrants: null };
   const tabs = ["chat", "memory", "apps", "works", "project-tools", "settings"];
   let activeView = "chat";
@@ -3113,7 +3111,7 @@
       window.chrome.webview.postMessage({ type: "application-workbench-open", app_id: id });
       return;
     }
-    window.location.href = "/?workbench=" + encodeURIComponent(id);
+    window.location.href = "/workbench/" + encodeURIComponent(id);
   }
   function renderApps(renderDetail = true) {
     const list = $("#apps-list");
@@ -5876,101 +5874,8 @@
     }
     return nodes;
   }
-  const douyinConsoleGroups = [
-    { label: "总览", icon: "overview", sections: ["overview"] },
-    { label: "活动", icon: "activity", sections: ["rounds", "interactions"] },
-    { label: "内容与创作", icon: "content", sections: ["browse", "publications"] },
-    { label: "账号与服务", icon: "account", sections: ["account", "persona", "live", "source"] },
-  ];
-  function douyinConsoleIcon(name) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "18");
-    svg.setAttribute("height", "18");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.8");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-    svg.innerHTML = ({
-      overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-      activity: '<path d="M5 3h10l4 4v14H5Z"/><path d="M14 3v5h5M8 12h8m-8 4h6"/>',
-      content: '<path d="M4 4h16v16H4zM8 4v16M12 9h5m-5 4h5m-5 4h3"/>',
-      account: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M6 16c1-3 5-3 6 0M15 9h3m-3 5h3"/>',
-      refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.3 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.3 3A7.5 7.5 0 0 0 18.7 16"/>',
-      light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>',
-      dark: '<path d="M20.1 15.5A8 8 0 0 1 8.5 3.9 8 8 0 1 0 20.1 15.5Z"/>',
-    })[name];
-    return svg;
-  }
-  function douyinConsoleTheme() {
-    try { return localStorage.getItem("douyin-console-theme") === "dark" ? "dark" : "light"; }
-    catch { return "light"; }
-  }
-  function renderDouyinConsoleNavigation(view, nav, contextNav) {
-    const available = new Map(view.sections.map((item) => [item.id, item]));
-    const currentGroup = douyinConsoleGroups.find((group) => group.sections.includes(view.section)) || douyinConsoleGroups[0];
-    const brand = appElement("div", "", "douyin-console-brand");
-    const avatar = document.createElement("img");
-    avatar.src = "/assets/whale-girl-cutout.png";
-    avatar.alt = "";
-    avatar.width = 68;
-    avatar.height = 68;
-    const brandName = document.createElement("b");
-    brandName.append("Agent-home-", document.createElement("br"), "station");
-    brand.append(avatar, brandName);
-    const primary = appElement("div", "", "douyin-console-primary-nav");
-    for (const group of douyinConsoleGroups) {
-      const target = group.sections.find((id) => available.has(id));
-      const active = group === currentGroup;
-      const button = memoryButton("", "douyin-console-nav-link" + (active ? " is-active" : ""), () => {
-        if (target && view.section !== target) selectAppConfiguration(view, target);
-      });
-      button.append(douyinConsoleIcon(group.icon), appElement("span", group.label));
-      button.disabled = !target;
-      button.setAttribute("aria-pressed", String(active));
-      button.setAttribute("aria-controls", "app-configuration-body");
-      if (active) button.setAttribute("aria-current", "page");
-      primary.append(button);
-    }
-    const bottom = appElement("div", "", "douyin-console-sidebar-bottom");
-    const refresh = memoryButton("", "douyin-console-refresh", () => $("#app-configuration-refresh").click());
-    refresh.append(douyinConsoleIcon("refresh"), appElement("span", "刷新"));
-    refresh.setAttribute("aria-label", "刷新抖音工作台");
-    const themeControl = appElement("div", "", "douyin-console-theme-control");
-    const dialog = $("#app-configuration");
-    const selectedTheme = dialog.dataset.consoleTheme || douyinConsoleTheme();
-    dialog.dataset.consoleTheme = selectedTheme;
-    for (const [theme, label] of [["light", "浅色主题"], ["dark", "深色主题"]]) {
-      const button = memoryButton("", "douyin-console-theme-button", () => {
-        dialog.dataset.consoleTheme = theme;
-        try { localStorage.setItem("douyin-console-theme", theme); } catch { /* storage may be unavailable */ }
-        themeControl.querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
-      });
-      button.append(douyinConsoleIcon(theme));
-      button.setAttribute("aria-label", label);
-      button.setAttribute("title", label);
-      button.setAttribute("aria-pressed", String(selectedTheme === theme));
-      themeControl.append(button);
-    }
-    bottom.append(refresh, themeControl);
-    nav.replaceChildren(brand, primary, bottom);
-    contextNav.replaceChildren(...currentGroup.sections.filter((id) => available.has(id)).map((id) => {
-      const active = id === view.section;
-      const button = memoryButton(available.get(id).title, "local-tab douyin-console-context-link" + (active ? " is-active" : ""), () => {
-        if (!active) selectAppConfiguration(view, id);
-      });
-      button.setAttribute("aria-pressed", String(active));
-      button.setAttribute("aria-controls", "app-configuration-body");
-      if (active) button.setAttribute("aria-current", "page");
-      return button;
-    }));
-    contextNav.hidden = false;
-    $("#app-configuration-title").textContent = currentGroup.label;
-  }
   function prepareDouyinWorkbenchChat(raw) {
-    if (standaloneWorkbenchApp || !state.home?.initialized || state.home.chat_available === false || typeof raw !== "string" || !raw.trim() || raw.length > 6000) return false;
+    if (!state.home?.initialized || state.home.chat_available === false || typeof raw !== "string" || !raw.trim() || raw.length > 6000) return false;
     if ($("#app-configuration").open) $("#app-configuration").close();
     if ($("#app-dialog").open) $("#app-dialog").close();
     setActiveView("chat");
@@ -5983,14 +5888,8 @@
     showMessage("请求已放入聊天输入框，请核对后手动发送。", "success");
     return true;
   }
-  function handoffDouyinWorkbenchChat(draft, feedback, fallbackInput = null) {
-    if (window.chrome?.webview && standaloneWorkbenchApp) {
-      window.chrome.webview.postMessage({ type: "application-workbench-chat-draft", text: draft });
-      feedback.textContent = "正在交给主工作站聊天框…";
-    } else if (standaloneWorkbenchApp) {
-      try { window.sessionStorage.setItem("douyin-creation-chat-draft", draft); window.location.href = "/"; }
-      catch (_) { feedback.textContent = "无法暂存请求，请复制草稿后在主工作站粘贴。"; fallbackInput?.focus(); fallbackInput?.select(); }
-    } else if (!prepareDouyinWorkbenchChat(draft)) feedback.textContent = "主聊天尚未就绪，请稍后重试。";
+  function handoffDouyinWorkbenchChat(draft, feedback) {
+    if (!prepareDouyinWorkbenchChat(draft)) feedback.textContent = "主聊天尚未就绪，请稍后重试。";
   }
   function douyinCreationRow(view) {
     const row = appElement("section", "", "app-layer publication-layer douyin-creation-row");
@@ -6008,14 +5907,12 @@
     const openChat = memoryButton("带到主聊天", "button compact primary", () => {
       const draft = input.value.trim();
       if (!draft) { feedback.textContent = "请先填写创作请求。"; input.focus(); return; }
-      handoffDouyinWorkbenchChat(draft, feedback, input);
+      handoffDouyinWorkbenchChat(draft, feedback);
     });
     const openTools = memoryButton("打开项目工具", "button compact secondary", () => {
-      if (window.chrome?.webview && standaloneWorkbenchApp) window.chrome.webview.postMessage({ type: "application-workbench-project-tools" });
-      else if (standaloneWorkbenchApp) {
-        try { window.sessionStorage.setItem("douyin-open-project-tools", "1"); window.location.href = "/"; }
-        catch (_) { feedback.textContent = "无法切换页面，请在主工作站打开项目工具。"; }
-      } else { if ($("#app-configuration").open) $("#app-configuration").close(); if ($("#app-dialog").open) $("#app-dialog").close(); setActiveView("project-tools"); }
+      if ($("#app-configuration").open) $("#app-configuration").close();
+      if ($("#app-dialog").open) $("#app-dialog").close();
+      setActiveView("project-tools");
     });
     actions.append(openChat, openTools, feedback);
     detail.append(field, actions);
@@ -6038,12 +5935,9 @@
     const selected = connections.find((row) => row.id === view.connection);
     $("#app-configuration-status").textContent = [evidence.service, selected?.label || evidence.account, evidence.grant].join(" · ");
     $("#app-configuration-feedback").append($("#apps-feedback"));
-    if (standaloneWorkbenchApp === "douyin" && record.id === "douyin") renderDouyinConsoleNavigation(view, nav, contextNav);
-    else {
-      nav.replaceChildren(...appConfigurationNavigation(view));
-      contextNav.replaceChildren();
-      contextNav.hidden = true;
-    }
+    nav.replaceChildren(...appConfigurationNavigation(view));
+    contextNav.replaceChildren();
+    contextNav.hidden = true;
     if (focusSection) nav.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     if (focusContext) contextNav.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     const listing = apps.catalog?.find((row) => row.id === record.id);
@@ -6322,7 +6216,6 @@
     // their sections and operations remain specific to the selected app.
     dialog.classList.toggle("wechat-legacy-skin", id === "wechat" || id === "douyin" || id === "bilibili");
     dialog.classList.toggle("douyin-workbench-skin", id === "douyin");
-    document.body.classList.toggle("standalone-workbench", Boolean(standaloneWorkbenchApp));
     $("#app-dialog-body").replaceChildren();
     $("#app-configuration-title").replaceChildren(appMark(id, record.name || id), document.createTextNode((record.name || id) + "工作台"));
     dialog.showModal();
@@ -8929,7 +8822,7 @@
     if (home.initialized && home.chat_available !== false) {
       void refreshLiveSafety();
       if (activeView === "chat") void loadRecentMemory();
-      await Promise.all([standaloneWorkbenchApp ? undefined : loadModel(state.model === null), standaloneWorkbenchApp ? undefined : loadChat(true), activeView === "apps" ? loadApps() : undefined, activeView === "works" ? loadWorks() : undefined, activeView === "project-tools" ? loadProjectTools() : undefined]);
+      await Promise.all([loadModel(state.model === null), loadChat(true), activeView === "apps" ? loadApps() : undefined, activeView === "works" ? loadWorks() : undefined, activeView === "project-tools" ? loadProjectTools() : undefined]);
     }
   }
   // General capabilities are the owner's to hand over. The list is explicit so
@@ -9414,33 +9307,12 @@
       await loadChat(true); renderChat();
     } finally { if (current === state.chat) { if (activeView === "chat" && !document.hidden) chatStream.scrollTop = chatStream.scrollHeight; schedulePoll(); } }
   }
-  function openCreatorWorkbench() {
-    const root = $("#creator-workbench");
-    if (!root.hidden) return;
-    const dialog = $("#app-configuration");
-    $("#app-configuration-close").textContent = "返回工作台";
-    document.body.classList.add("creator-window");
-    const close = () => {
-      if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "application-workbench-close" });
-      else window.location.href = "/";
-    };
-    const creator = window.mountCreatorWorkbench(root, {
-      app: standaloneWorkbenchApp, request, close,
-      advanced(section) {
-        apps.openID = standaloneWorkbenchApp;
-        openAppConfiguration(section);
-      }
-    });
-    dialog.addEventListener("close", () => void creator.refresh());
-  }
-
   async function loadSession() {
     try {
       const session = await request("/api/session"); state.csrf = String(session.csrf || session.csrf_token || "");
       if (!authenticated(session)) { showConnection(); return; }
-      if (standaloneWorkbenchApp) activeView = "apps";
       await loadHome();
-      if (!standaloneWorkbenchApp && state.home?.initialized) {
+      if (state.home?.initialized) {
         try {
           const draft = window.sessionStorage.getItem("douyin-creation-chat-draft");
           if (draft && prepareDouyinWorkbenchChat(draft)) window.sessionStorage.removeItem("douyin-creation-chat-draft");
@@ -9449,9 +9321,6 @@
             setActiveView("project-tools"); selectToolPanel("public");
           }
         } catch (_) { /* Browser storage may be unavailable; keep the page usable. */ }
-      }
-      if (standaloneWorkbenchApp && state.home?.initialized && !document.body.classList.contains("creator-window")) {
-        openCreatorWorkbench();
       }
     } catch (error) { if (error.status === 401 || error.status === 403) { state.csrf = ""; showConnection(); return; } showConnection(); showMessage("暂时无法连接本机服务，请稍后再试。", "error"); }
   }
@@ -9556,18 +9425,7 @@
     if (opener && activeView === "project-tools") opener.focus({ preventScroll: true });
   });
   $("#app-configuration-open").addEventListener("click", openAppConfiguration);
-  $("#app-configuration-close").addEventListener("click", () => {
-    if (document.body.classList.contains("creator-window")) {
-      $("#app-configuration").close();
-      return;
-    }
-    if (standaloneWorkbenchApp && window.chrome?.webview) {
-      window.chrome.webview.postMessage({ type: "application-workbench-close" });
-      return;
-    }
-    if (standaloneWorkbenchApp) { window.location.href = "/"; return; }
-    $("#app-configuration").close();
-  });
+  $("#app-configuration-close").addEventListener("click", () => $("#app-configuration").close());
   $("#app-configuration-refresh").addEventListener("click", async () => {
     const view = appConfiguration;
     if (!view) return;
@@ -9576,12 +9434,6 @@
   });
   $("#app-configuration").addEventListener("close", () => {
     if ($("#app-configuration").open) return;
-    document.body.classList.remove("standalone-workbench");
-    if (standaloneWorkbenchApp && state.home?.initialized && !document.body.classList.contains("creator-window")) {
-      if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "application-workbench-close" });
-      else window.location.href = "/";
-      return;
-    }
     const closed = appConfiguration;
     appConfiguration?.controller.abort();
     appConfiguration?.douyinReadAbort?.abort();
@@ -9728,7 +9580,7 @@
     window.chrome.webview.addEventListener("message", (event) => {
       const value = event.data || {};
       if (value.type === "open-public-tools") { setActiveView("project-tools"); selectToolPanel("public"); return; }
-      if (value.type === "open-douyin-project-tools" && !standaloneWorkbenchApp) {
+      if (value.type === "open-douyin-project-tools") {
         if ($("#app-configuration").open) $("#app-configuration").close();
         if ($("#app-dialog").open) $("#app-dialog").close();
         setActiveView("project-tools"); selectToolPanel("public");

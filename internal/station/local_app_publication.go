@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -180,6 +181,12 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 			}
 			var tasks apphost.PublicationPage
 			tasks, err = publisher.ListForOwner(ctx, actor, appID, after, limit)
+			if appID == "local" && r.URL.Query().Get("creator_app") != "" {
+				creatorApp := r.URL.Query().Get("creator_app")
+				tasks.Items = slices.DeleteFunc(tasks.Items, func(task apphost.PublicationView) bool {
+					return task.CreatorApp != creatorApp
+				})
+			}
 			out = map[string]any{"tasks": tasks, "targets": publisher.Discover(ctx)}
 		} else {
 			var in struct {

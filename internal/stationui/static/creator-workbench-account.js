@@ -1,0 +1,291 @@
+(() => {
+  "use strict";
+
+  window.createCreatorWorkbenchAccount = function ({ douyin, request, send, getAccount, updateAccount, isActive, openWorks, back, ui }) {
+    const { element, button, pill } = ui;
+    const loginURL = "/api/local/apps/douyin/web-login";
+    const noticeURL = "/api/local/apps/douyin/web-notice";
+    const biliURL = "/api/local/apps/bilibili";
+    const grantURL = biliURL + "/publication-authorization";
+    const oauthURL = biliURL + "/publication-oauth";
+    const bili = (action, fields) => send(biliURL + "/workbench", { action, ...fields });
+    const login = element("div", "cw-account-content");
+    const publishing = element("div", "cw-account-content");
+    const status = element("p", "cw-status");
+    status.setAttribute("role", "status");
+    const heading = element("div", "cw-titleline", element("div", "", element("h2", "", "账号与授权")),
+      button("返回设置", "primary", back));
+    const page = element("section", "cw-page cw-account-page", heading,
+      element("div", "cw-account-grid",
+        element("section", "cw-panel", element("h3", "cw-side-heading", "账号登录"), login),
+        element("section", "cw-panel", element("h3", "cw-side-heading", "作品发布授权"), publishing)), status);
+
+    let grant = null, qr = null, poll = 0, busy = false, generation = 0;
+    let loginNotice = "", authorizeLink = "";
+    const keepOpen = new Set();
+    const error = (message = "") => {
+      status.textContent = message;
+      status.classList.toggle("error", !!message);
+    };
+    function disclosure(key, title, ...children) {
+      const details = element("details", "cw-account-details", element("summary", "", title), ...children);
+      details.open = keepOpen.has(key);
+      details.addEventListener("toggle", () => {
+        if (details.open) keepOpen.add(key);
+        else keepOpen.delete(key);
+      });
+      return details;
+    }
+    const action = (label, run, kind = "", disabled = false) => {
+      const control = button(label, kind, () => void perform(run));
+      control.disabled = disabled || busy;
+      return control;
+    };
+    async function perform(run) {
+      if (busy) return;
+      stopPoll();
+      busy = true;
+      error();
+      for (const control of page.querySelectorAll("button,input,select")) control.disabled = true;
+      try {
+        await run();
+      } catch (reason) {
+        error(reason.message);
+        if (reason.status === 409) {
+          try { await refreshState(); } catch { /* Retain the operation error. */ }
+        }
+      } finally {
+        busy = false;
+        render();
+      }
+    }
+    function stopPoll() {
+      clearTimeout(poll);
+      generation++;
+    }
+    function schedulePoll() {
+      clearTimeout(poll);
+      const account = getAccount();
+      if (isActive() && !busy && (qr || (douyin && account?.attempt_id))) {
+        const ticket = generation;
+        poll = setTimeout(() => void pollLogin(ticket), 2500);
+      }
+    }
+    async function pollLogin(ticket) {
+      if (!isActive() || ticket !== generation || busy) return;
+      if (qr && Date.now() >= Date.parse(qr.expires_at)) {
+        qr = null;
+        loginNotice = "二维码已过期，请重新生成。";
+        render();
+        return;
+      }
+      try {
+        const value = douyin ? await request(loginURL) : await bili("login_poll", { login_id: qr.login_id });
+        if (!isActive() || ticket !== generation || busy) return;
+        if (douyin) {
+          const previous = getAccount();
+          if (value.revision !== previous?.revision || value.signed_in !== previous?.signed_in ||
+              value.attempt_id !== previous?.attempt_id) {
+            updateAccount(value, !value.attempt_id);
+            render();
+          }
+        } else if (value.state === "logged_in" || value.state === "expired") {
+          qr = null;
+          loginNotice = value.state === "logged_in" ? "已完成扫码登录。" : "二维码已过期，请重新生成。";
+          if (value.state === "logged_in") updateAccount(value, true);
+          render();
+        } else {
+          const next = value.state === "awaiting_confirmation" ? "请在哔哩哔哩 App 确认登录。" : "请用哔哩哔哩 App 扫码。";
+          if (loginNotice !== next) {
+            loginNotice = next;
+            login.querySelector("[data-qr-status]").textContent = next;
+          }
+        }
+      } catch (reason) {
+        if (!isActive() || ticket !== generation) return;
+        error(reason.message);
+      }
+      schedulePoll();
+    }
+    async function refreshState() {
+      if (douyin) {
+        const login = await request(loginURL);
+        updateAccount(login);
+      } else {
+        const results = await Promise.allSettled([bili("status"), request(grantURL)]);
+        if (results[0].status === "fulfilled") updateAccount(results[0].value);
+        if (results[1].status === "fulfilled") grant = results[1].value;
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed) throw failed.reason;
+      }
+    }
+    async function douyinAction(action, input = {}) {
+      stopPoll();
+      const account = await send(loginURL, { action, revision: getAccount().revision, ...input });
+      updateAccount(account, true);
+    }
+    function grantSwitch(label, checked, apply, disabled = false) {
+      const control = element("input");
+      control.type = "checkbox";
+      control.checked = Boolean(checked);
+      control.disabled = busy || disabled;
+      control.addEventListener("change", () => void perform(() => apply(control.checked)));
+      return element("label", "cw-switch", control, element("span", "", label));
+    }
+    function douyinPanels(account) {
+      if (!account) {
+        login.append(element("p", "muted", "正在读取抖音账号状态。"));
+        return;
+      }
+      const connected = account.state === "saved" && account.available && !account.paused;
+      const active = Boolean(account.attempt_id);
+      login.append(pill(connected ? "已连接" : account.paused ? "应用已暂停" : "未连接", connected ? "green" : "neutral"),
+        element("p", "muted", active ? (account.signed_in ? "已检测到登录，请保存账号。" : "请在抖音窗口完成登录，再回到这里保存。") : "连接抖音账号后，可以开启本人作品读取、评论互动和发布。"),
+        element("div", "cw-tools",
+          account.paused ? action("启用抖音应用", () => douyinAction("resume"), "primary") : null,
+          !account.paused && !active && !connected ? action("打开抖音登录", () => douyinAction("begin", { approve_profile: true }), "primary") : null,
+          active ? action("保存登录", () => douyinAction("confirm", { attempt_id: account.attempt_id }), "primary") : null,
+          active ? action("取消登录", () => douyinAction("cancel", { attempt_id: account.attempt_id }), "quiet") : null,
+          action("刷新账号状态", refreshState, "quiet")));
+      if (connected) {
+        login.append(disclosure("douyin-login", "重新登录",
+          element("p", "muted", "重新登录后可重新选择账号授权。"),
+          action("重新打开抖音登录", () => douyinAction("begin", { approve_profile: true }))));
+        login.append(disclosure("douyin-read", "作品与评论授权",
+          grantSwitch("读取本人公开作品", account.works_enabled, (value) => douyinAction("set_works", { allow_works: value })),
+          grantSwitch("读取视频内容", account.read_enabled, (value) => douyinAction("set_read", { allow_read: value, read_scope: value ? "home_and_videos" : undefined })),
+          grantSwitch("作品播放", account.playback_enabled, (value) => douyinAction("set_read", { allow_read: true, allow_playback: value }), !account.read_enabled),
+          grantSwitch("视频画面识别", account.visual_enabled, (value) => douyinAction("set_read", { allow_read: true, allow_visual: value }), !account.read_enabled),
+          grantSwitch("视频音频识别", account.audio_enabled, (value) => douyinAction("set_read", { allow_read: true, allow_audio: value }), !account.read_enabled),
+          grantSwitch("读取作品评论", account.comments_enabled, (value) => douyinAction("set_read", { allow_read: true, allow_comments: value }), !account.read_enabled),
+          grantSwitch("点赞评论", account.likes_enabled, (value) => douyinAction("set_interactions", { allow_likes: value })),
+          grantSwitch("回复评论", account.replies_enabled, (value) => douyinAction("set_interactions", { allow_replies: value }))));
+        login.append(disclosure("douyin-notices", "互动通知",
+          element("p", "muted", account.notice_bound ? "已绑定通知账号。" : "绑定当前账号以读取互动通知。"),
+          action(account.notice_bound ? "解绑通知账号" : "绑定通知账号", async () => {
+            await send(noticeURL, { action: account.notice_bound ? "revoke" : "bind", revision: account.revision });
+            updateAccount(await request(loginURL), true);
+          }),
+          grantSwitch("允许大肥鱼读取互动通知", account.notice_agent_enabled, (value) => douyinAction("set_notice_agent", { allow_notice_agent: value }), !account.notice_bound)));
+      }
+      publishing.append(pill(account.publish_enabled ? "已授权" : "未授权", account.publish_enabled ? "green" : "neutral"),
+        element("p", "muted", "授权此账号后，可在作品页选择可见范围并发布。"),
+        grantSwitch("允许发布作品", account.publish_enabled, (value) => douyinAction("set_publish", { allow_publish: value }), !connected));
+    }
+    function input(label, type = "text") {
+      const control = element("input");
+      control.type = type;
+      control.autocomplete = "off";
+      return [element("label", "cw-account-field", label, control), control];
+    }
+    function biliPanels(account) {
+      const linked = account?.logged_in === true;
+      login.append(pill(linked ? "已连接" : "未登录", linked ? "green" : "neutral"));
+      if (linked) login.append(element("p", "", account.name || "哔哩哔哩账号", account.mid ? " · UID " + account.mid : ""));
+      if (qr) {
+        const image = element("img", "cw-login-qr");
+        image.src = qr.qr_url;
+        image.alt = "哔哩哔哩 App 登录二维码";
+        image.width = image.height = 192;
+        login.append(image);
+      }
+      const hint = element("p", "muted", loginNotice || "使用哔哩哔哩 App 扫码并在手机确认。");
+      hint.dataset.qrStatus = "";
+      hint.setAttribute("role", "status");
+      login.append(hint, element("div", "cw-tools",
+        action(qr ? "刷新二维码" : "扫码登录", async () => {
+          stopPoll();
+          if (qr) await bili("login_cancel", { login_id: qr.login_id });
+          qr = null;
+          const pending = await bili("login_begin");
+          if (pending.qr_url !== "/api/local/apps/bilibili/workbench/qr/" + pending.login_id ||
+            !/^[a-zA-Z0-9-]+$/.test(pending.login_id || "") || !Number.isFinite(Date.parse(pending.expires_at))) {
+            throw new Error("登录二维码返回无效，请重新生成。");
+          }
+          qr = pending;
+          loginNotice = "请用哔哩哔哩 App 扫码。";
+        }, "primary"),
+        qr ? action("取消扫码", async () => {
+          stopPoll();
+          await bili("login_cancel", { login_id: qr.login_id });
+          qr = null;
+          loginNotice = "已取消扫码。";
+        }, "quiet") : null,
+        action("刷新账号状态", refreshState, "quiet"),
+        linked ? action("断开账号", async () => {
+          stopPoll();
+          qr = null;
+          updateAccount(await bili("logout"), true);
+          loginNotice = "已断开账号。";
+        }, "quiet") : null));
+      const [cookieField, cookie] = input("B 站 Cookie", "password");
+      login.append(disclosure("bili-cookie", "导入 Cookie",
+        cookieField, action("校验并连接", async () => {
+          const value = cookie.value.trim();
+          cookie.value = "";
+          if (!value) throw new Error("请输入 B 站 Cookie。");
+          stopPoll();
+          if (qr) await bili("login_cancel", { login_id: qr.login_id });
+          qr = null;
+          updateAccount(await bili("login", { cookie: value }), true);
+          loginNotice = "已连接账号。";
+          keepOpen.delete("bili-cookie");
+        })));
+
+      publishing.append(pill(grant?.enabled ? "已授权" : "未授权", grant?.enabled ? "green" : "neutral"),
+        element("p", "muted", "使用 B 站开放平台的授权账号提交稿件。私密验收可保存在本机。"));
+      const [idField, clientID] = input("Client ID");
+      const [secretField, secret] = input("App Secret", "password");
+      const [uriField, redirect] = input("回调地址", "url");
+      publishing.append(disclosure("bili-grant", "展开授权设置",
+        idField, secretField, uriField,
+        action("生成授权链接", async () => {
+          const fields = { client_id: clientID.value.trim(), app_secret: secret.value, redirect_uri: redirect.value.trim(), enabled: true };
+          secret.value = "";
+          if (!fields.client_id || !fields.app_secret || !fields.redirect_uri) throw new Error("请填写开放平台的客户端与回调资料。");
+          const result = await send(oauthURL, { action: "begin", revision: grant.revision, ...fields });
+          const url = new URL(result.authorize_url);
+          if (url.origin !== "https://account.bilibili.com" || url.pathname !== "/pc/account-pc/auth/oauth" ||
+            url.username || url.password || url.hash) throw new Error("授权链接无效，请重新生成。");
+          authorizeLink = url.href;
+        }, "", !grant)));
+      if (authorizeLink) {
+        const link = element("a", "cw-button", "在浏览器打开 B 站授权");
+        link.href = authorizeLink;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        const [callbackField, callback] = input("浏览器返回的完整回调地址", "url");
+        publishing.append(link, callbackField, action("完成授权", async () => {
+          const value = callback.value.trim();
+          callback.value = "";
+          if (!value) throw new Error("请粘贴授权后的回调地址。");
+          grant = await send(oauthURL, { action: "complete", callback_url: value });
+          authorizeLink = "";
+          updateAccount(getAccount(), true);
+        }, "primary"));
+      }
+      if (grant?.refresh_available && !grant.refresh_pending) publishing.append(action("续期授权", async () => {
+        grant = await send(oauthURL, { action: "refresh", revision: grant.revision });
+        updateAccount(getAccount(), true);
+      }));
+      if (grant?.enabled) publishing.append(action("停用发布授权", async () => {
+        grant = await send(grantURL, { action: "disable", revision: grant.revision });
+        updateAccount(getAccount(), true);
+      }, "quiet"));
+    }
+    function render() {
+      const account = getAccount();
+      login.replaceChildren();
+      publishing.replaceChildren();
+      if (douyin) douyinPanels(account);
+      else biliPanels(account);
+      publishing.append(element("div", "cw-account-review", element("h4", "", "发布验收"),
+        element("p", "muted", "从作品大全选择成片，保存草稿并查看提交状态。"),
+        button("打开作品与发布", "quiet", openWorks)));
+      schedulePoll();
+      return page;
+    }
+    render();
+    return { node: page, enter: () => void perform(refreshState), leave: stopPoll };
+  };
+})();

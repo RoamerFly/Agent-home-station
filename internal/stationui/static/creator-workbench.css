@@ -1,8 +1,7 @@
 
 /* B · 纸面工作室. Scope the layout to the creator window. */
 body.creator-window { margin: 0; overflow: hidden; }
-body.creator-window > :not(#creator-workbench):not(dialog) { display: none !important; }
-#creator-workbench[hidden], .cw [hidden] { display: none !important; }
+.cw [hidden] { display: none !important; }
 .cw {
   --ink: #10233a; --muted: #505b67; --paper: #faf8f5; --rail: #f6f0ea;
   --line: #d6cfc8; --soft: #f2ede7; --accent: #9d462e; --accent-deep: #873722;
@@ -151,6 +150,20 @@ body.creator-window > :not(#creator-workbench):not(dialog) { display: none !impo
 .cw-persona-preview li p { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .cw-page-heading { margin: 10px 3px 0; }
 .cw-account-tools { padding-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+.cw-startup { margin-top: 24px; padding: 22px; border: 1px solid var(--line); border-radius: 12px; }
+.cw-startup button { margin-top: 12px; }
+.cw-account-page { padding: clamp(16px, 2.5vw, 32px) 6px; }
+.cw-account-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.cw-account-grid > .cw-panel { background: #fffdf9; padding: 20px; }
+.cw-account-content { display: grid; align-content: start; justify-items: start; gap: 14px; padding-top: 16px; }
+.cw-login-qr { width: min(192px, 100%); height: auto; aspect-ratio: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: #fff; margin-inline: auto; }
+.cw-account-details { border-top: 1px solid var(--line); padding-top: 12px; width: 100%; }
+.cw-account-details summary { cursor: pointer; color: var(--accent-deep); font-weight: 700; }
+.cw-account-details > :not(summary) { margin-top: 10px; }
+.cw-account-field { display: grid; width: 100%; gap: 4px; }
+.cw-account-details > .cw-switch { display: flex; }
+.cw-account-review { display: grid; width: 100%; gap: 9px; padding: 15px; margin-top: 8px; border-radius: 8px; background: var(--soft); justify-items: start; }
+.cw-local-draft-video { display: block; width: 100%; max-height: 210px; background: #10233a; border-radius: 7px; }
 @media (max-width: 1220px) {
   .cw-strip { grid-template-columns: minmax(150px,1fr) minmax(150px,1fr) repeat(3,auto); }
   .cw-strip .cw-strip-connection { display: none; }
@@ -169,7 +182,7 @@ body.creator-window > :not(#creator-workbench):not(dialog) { display: none !impo
   .cw-nav { justify-content: center; padding-inline: 0; }
   .cw-strip { grid-template-columns: repeat(3,minmax(0,1fr)); }
   .cw-strip > div:nth-child(-n+2) { display: none; }
-  .cw-overview,.cw-settings { grid-template-columns: 1fr; }
+  .cw-overview,.cw-settings,.cw-account-grid { grid-template-columns: 1fr; }
   .cw-chat-log { min-height: 270px; }
   .cw-round-head,.cw-round-row { grid-template-columns: minmax(110px,1fr) 84px 70px; gap: 8px; }
   .cw-round-head > :last-child,.cw-round-row > :last-child { display: none; }

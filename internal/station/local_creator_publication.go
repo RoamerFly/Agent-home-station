@@ -21,8 +21,8 @@ func (h *localChatService) saveCreatorPublication(w http.ResponseWriter, r *http
 		return
 	}
 	if companion.LocalCreatorThread("owner", in.AppID) == "" || len(in.ArtifactIDs) != 1 || in.ProjectID != "" ||
-		in.ConnectionID == "" || strings.TrimSpace(in.Title) == "" {
-		websession.Fail(w, http.StatusBadRequest, "请选择应用、发布账号和一个已登记视频，并填写标题")
+		strings.TrimSpace(in.Title) == "" || in.ConnectionID == "" && len(in.Options) != 0 {
+		websession.Fail(w, http.StatusBadRequest, "请选择应用和一个已登记视频，填写标题；平台发布须选择已授权账号")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
@@ -32,10 +32,16 @@ func (h *localChatService) saveCreatorPublication(w http.ResponseWriter, r *http
 		websession.Fail(w, http.StatusConflict, "发布服务暂不可用")
 		return
 	}
-	target, err := publisher.ResolveTarget(ctx, in.AppID, in.ConnectionID)
-	if err != nil {
-		websession.Fail(w, http.StatusConflict, "应用发布授权已变化，请刷新")
-		return
+	var target apphost.ConnectionRef
+	creatorApp := ""
+	if in.ConnectionID == "" {
+		creatorApp = in.AppID
+	} else {
+		target, err = publisher.ResolveTarget(ctx, in.AppID, in.ConnectionID)
+		if err != nil {
+			websession.Fail(w, http.StatusConflict, "应用发布授权已变化，请刷新")
+			return
+		}
 	}
 	access := &localWorkspaceAccess{home: h.home, fishID: actor.Account, ownerID: actor.Requester}
 	grant, err := access.resolve()
@@ -54,7 +60,7 @@ func (h *localChatService) saveCreatorPublication(w http.ResponseWriter, r *http
 		actor.SourceVersions = map[string]int{artifact.Source.EventID: artifact.Source.Revision}
 	}
 	draft := apphost.PublicationDraft{
-		Target: target, Title: strings.TrimSpace(in.Title), Body: strings.TrimSpace(in.Body), Options: in.Options,
+		Target: target, CreatorApp: creatorApp, Title: strings.TrimSpace(in.Title), Body: strings.TrimSpace(in.Body), Options: in.Options,
 		Artifacts: []apphost.PublicationArtifact{localPublicationArtifact(artifact)},
 	}
 	draft.Origin, _ = json.Marshal(origin)
