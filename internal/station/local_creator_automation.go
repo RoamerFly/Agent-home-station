@@ -292,7 +292,7 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	if active == 0 {
 		// Discovery also runs for an enabled Bilibili account with both
 		// comment switches off. Only the newest public work is needed.
-		if b := c.chat.home.biliWorkbench; bili && b != nil && time.Now().After(lane.nextCatalog) && b.savedSession().Cookie != "" {
+		if b := c.chat.home.biliWorkbench; bili && b != nil && b.onLatestWork != nil && time.Now().After(lane.nextCatalog) && b.savedSession().Cookie != "" {
 			lane.nextCatalog = time.Now().Add(5 * time.Minute)
 			if a, err := c.account(ctx, app); err == nil {
 				_, _ = b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: 1, PageSize: 1}, a.Cookie, a.ID, a.Nav)
@@ -557,6 +557,20 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 		}
 	}
 	for workID, events := range byWork {
+		pending := events[:0]
+		for _, event := range events {
+			queued, err := biliActionQueued(ctx, db, a.Scope, round.ID, event, "reply_state")
+			if err != nil {
+				return err
+			}
+			if queued {
+				pending = append(pending, event)
+			}
+		}
+		events = pending
+		if len(events) == 0 {
+			continue
+		}
 		if err := c.actionAllowed(ctx, db, a, round, "reply_state", events[0].ReplyAfter); err != nil {
 			if recordError(err) {
 				return firstError
@@ -649,6 +663,16 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 	return nil
 }
 
+func biliActionQueued(ctx context.Context, db *sql.DB, scope, round string, event creatorComment, field string) (bool, error) {
+	var like, reply string
+	err := db.QueryRowContext(ctx, "SELECT like_state,reply_state FROM event WHERE scope=? AND round=? AND work=? AND id=?",
+		scope, round, event.Work, event.ID).Scan(&like, &reply)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return (field == "like_state" && like == "queued") || (field == "reply_state" && reply == "queued"), err
+}
+
 func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, field string) error {
 	after := event.ReplyAfter
 	if field == "like_state" {
@@ -689,8 +713,12 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 			return nil
 		}}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	queued, err := biliActionQueued(ctx, db, a.Scope, round.ID, event, field)
+	if err != nil || !queued {
+		return err
+	}
 	out, err := b.execute(ctx, input)
-	b.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -703,6 +731,15 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 		return errors.New(biliString(receipt["error"]))
 	}
 	if receipt["state"] == "accepted" {
+		if action == "reply" && biliMap(receipt["result"])["already_replied"] == true {
+			// Any previously visible owner reply is enough to stop automation.
+			// Keep the unsent generated text out of the delivered history.
+			if _, err := db.ExecContext(ctx, "UPDATE event SET reply_state='accepted',draft='' WHERE scope=? AND work=? AND id=?",
+				a.Scope, event.Work, event.ID); err != nil {
+				return err
+			}
+			return nil
+		}
 		state = "accepted"
 	}
 	if err := saveCreatorOutcome(ctx, db, a.Scope, event, field, state); err != nil {

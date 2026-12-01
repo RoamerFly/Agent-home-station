@@ -644,6 +644,8 @@
           element("time", "", prettyTime(row.time, displayClock))),
           element("p", "", row.text || "通知已收取，评论正文待读取"));
         if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
+        if (row.reply === "accepted" && !row.draft) details.append(blank("已核对到本账号的回复。"));
+        if (row.like === "manual_unliked") details.append(blank("已手动取消点赞。"));
         if (row.like === "comments_closed" || row.reply === "comments_closed") details.append(blank("B 站评论区已关闭，已跳过互动。"));
         if (row.like === "uncertain" || row.reply === "uncertain") details.append(blank("平台回执待核对。"));
         if (row.reply === "failed") details.append(blank("平台未确认回复。"));
@@ -902,6 +904,7 @@
           return;
         }
         if (out.state !== "accepted") throw new Error(out.error || "平台回执待核对，请刷新评论查看。");
+        if (out.round_warning) state.commentStatus.set(key, out.round_warning);
         if (!editor) {
           row.liked = !row.liked;
           row.likes = Math.max(0, row.likes + (row.liked ? 1 : -1));

@@ -77,6 +77,11 @@ CREATE TABLE IF NOT EXISTS manual_action_delay(
  scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, like_after INTEGER NOT NULL, reply_after INTEGER NOT NULL,
  PRIMARY KEY(scope,work,id)
 );
+CREATE TABLE IF NOT EXISTS bili_human_action(
+ scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, root TEXT NOT NULL,
+ kind TEXT NOT NULL, state TEXT NOT NULL, reply_text TEXT NOT NULL,
+ PRIMARY KEY(scope,work,id,root,kind)
+);
 CREATE TABLE IF NOT EXISTS work_stage(
  round TEXT NOT NULL, work TEXT NOT NULL, day TEXT NOT NULL, content TEXT NOT NULL, updated INTEGER NOT NULL,
  PRIMARY KEY(round,work,day)
@@ -200,8 +205,8 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 		err := tx.QueryRowContext(ctx, "SELECT id FROM event WHERE scope=? AND work=? AND id=?", scope, event.Work, event.ID).Scan(&existing)
 		if err == nil {
 			if event.Like == "accepted" || event.Reply == "accepted" {
-				_, err = tx.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN ? THEN 'accepted' ELSE like_state END,reply_state=CASE WHEN ? THEN 'accepted' ELSE reply_state END WHERE scope=? AND work=? AND id=?",
-					event.Like == "accepted", event.Reply == "accepted", scope, event.Work, event.ID)
+				_, err = tx.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN ? AND like_state<>'manual_unliked' THEN 'accepted' ELSE like_state END,draft=CASE WHEN ? AND reply_state<>'accepted' AND substr(work,1,2)='BV' THEN '' ELSE draft END,reply_state=CASE WHEN ? THEN 'accepted' ELSE reply_state END WHERE scope=? AND work=? AND id=?",
+					event.Like == "accepted", event.Reply == "accepted", event.Reply == "accepted", scope, event.Work, event.ID)
 				if err != nil {
 					return err
 				}
@@ -238,8 +243,20 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 		if event.Reply == "accepted" {
 			reply = "accepted"
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO event(scope,work,id,root,text,author,time,seen,round,like_state,reply_state,can_like,can_reply) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-			scope, event.Work, event.ID, event.Root, event.Text, event.Author, event.Time, seen, round, like, reply, event.CanLike, event.CanReply)
+		draft := ""
+		if validCreatorWorkID("bilibili", event.Work) {
+			err := tx.QueryRowContext(ctx, `SELECT
+ COALESCE(MAX(CASE WHEN kind='like' THEN state END),?),
+ COALESCE(MAX(CASE WHEN kind='reply' THEN state END),?),
+ COALESCE(MAX(CASE WHEN kind='reply' THEN reply_text END),'')
+ FROM bili_human_action WHERE scope=? AND work=? AND id=? AND root=?`,
+				like, reply, scope, event.Work, event.ID, event.Root).Scan(&like, &reply, &draft)
+			if err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO event(scope,work,id,root,text,author,time,seen,round,like_state,reply_state,draft,can_like,can_reply) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			scope, event.Work, event.ID, event.Root, event.Text, event.Author, event.Time, seen, round, like, reply, draft, event.CanLike, event.CanReply)
 		if err != nil {
 			return err
 		}
@@ -401,6 +418,10 @@ func saveCreatorOutcome(ctx context.Context, db *sql.DB, scope string, event cre
 	default:
 		return errors.New("unknown creator outcome")
 	}
-	_, err := db.ExecContext(ctx, fmt.Sprintf("UPDATE event SET %s=? WHERE scope=? AND work=? AND id=?", field), state, scope, event.Work, event.ID)
+	query := fmt.Sprintf("UPDATE event SET %s=? WHERE scope=? AND work=? AND id=?", field)
+	if field == "draft" || field == "reply_state" && state == "skipped" {
+		query += " AND reply_state='queued'"
+	}
+	_, err := db.ExecContext(ctx, query, state, scope, event.Work, event.ID)
 	return err
 }

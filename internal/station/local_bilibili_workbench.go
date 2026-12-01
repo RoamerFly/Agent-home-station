@@ -74,6 +74,14 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 				out, err = b.login(r.Context(), in, binding)
 			}
 		} else {
+			if in.Kind == "video" && (in.Action == "like" || in.Action == "reply") {
+				in.afterHumanWrite = func(mid string) error {
+					ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
+					defer cancel()
+					scope := localCheckpointKey("creator-automation-v1", record.FishID, record.LocalOwner.ID, "bilibili", mid)
+					return syncBiliHumanAction(ctx, h.dataDir, scope, in)
+				}
+			}
 			out, err = b.execute(r.Context(), in)
 		}
 		if err != nil {
@@ -105,24 +113,25 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 }
 
 type biliWorkbenchInput struct {
-	Action      string `json:"action"`
-	Kind        string `json:"kind"`
-	DynamicID   string `json:"dynamic_id"`
-	Cursor      string `json:"cursor"`
-	Keyword     string `json:"keyword"`
-	LoginID     string `json:"login_id"`
-	Cookie      string `json:"cookie"`
-	BVID        string `json:"bvid"`
-	Root        string `json:"root"`
-	Target      string `json:"target,omitempty"`
-	Message     string `json:"message"`
-	RequestID   string `json:"request_id"`
-	Page        int    `json:"page"`
-	PageSize    int    `json:"page_size"`
-	Liked       bool   `json:"liked"`
-	AccountMID  string `json:"account_mid,omitempty"`
-	expectedMID string
-	beforeWrite func() error
+	Action          string `json:"action"`
+	Kind            string `json:"kind"`
+	DynamicID       string `json:"dynamic_id"`
+	Cursor          string `json:"cursor"`
+	Keyword         string `json:"keyword"`
+	LoginID         string `json:"login_id"`
+	Cookie          string `json:"cookie"`
+	BVID            string `json:"bvid"`
+	Root            string `json:"root"`
+	Target          string `json:"target,omitempty"`
+	Message         string `json:"message"`
+	RequestID       string `json:"request_id"`
+	Page            int    `json:"page"`
+	PageSize        int    `json:"page_size"`
+	Liked           bool   `json:"liked"`
+	AccountMID      string `json:"account_mid,omitempty"`
+	expectedMID     string
+	beforeWrite     func() error
+	afterHumanWrite func(mid string) error
 }
 
 func biliCookieValue(cookie, name string) string {
@@ -440,6 +449,11 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		if err := hostfile.WritePrivate(path, raw); err != nil {
 			return nil, errors.New("平台操作已执行，回执保存失败；请先核对平台记录")
 		}
+		if pending["state"] == "accepted" && in.afterHumanWrite != nil {
+			if err := in.afterHumanWrite(mid); err != nil {
+				pending["round_warning"] = "平台已接受操作，执行回合暂未同步"
+			}
+		}
 		return pending, nil
 	}
 	if in.Page == 0 {
@@ -482,12 +496,15 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	q := url.Values{"csrf": {csrf}, "csrf_token": {csrf}}
 	target := in.Root
 	if in.Target != "" || in.expectedMID != "" {
-		_, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
+		row, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
 		if err != nil {
 			return nil, err
 		}
 		if already {
 			return map[string]any{"already_replied": true}, nil
+		}
+		if in.Action == "like" && in.expectedMID != "" && biliString(row["action"]) == "1" {
+			return map[string]any{"already_liked": true}, nil
 		}
 		if in.Target != "" {
 			target = in.Target

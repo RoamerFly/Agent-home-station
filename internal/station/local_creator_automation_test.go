@@ -431,3 +431,53 @@ func TestCreatorOneClickLikeKeepsReplyRetryTime(t *testing.T) {
 		t.Fatalf("automatic reply was lost: %+v %v", due, err)
 	}
 }
+
+func TestCreatorBiliHumanActionsSupersedeQueuedAutomation(t *testing.T) {
+	ctx, data := t.Context(), t.TempDir()
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	setting, err := saveCreatorSettings(ctx, db, "owner", creatorAutomationSettings{Likes: true, Replies: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const work = "BV1GJ411x7h7"
+	parent := creatorComment{Work: work, ID: "11", Root: "11", Time: now.Unix(), CanLike: true, CanReply: true}
+	child := creatorComment{Work: work, ID: "12", Root: "11", Time: now.Unix(), CanLike: true, CanReply: true}
+	if err := syncBiliHumanAction(ctx, data, "owner", biliWorkbenchInput{Action: "like", BVID: work, Root: "11", Target: "12"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectCreatorComments(ctx, db, "owner", []creatorComment{parent, child}, now); err != nil {
+		t.Fatal(err)
+	}
+	round, err := dueCreatorRound(ctx, db, "owner", setting, now)
+	if err != nil || round == nil {
+		t.Fatalf("no pending round: %v", err)
+	}
+	if err := syncBiliHumanAction(ctx, data, "owner", biliWorkbenchInput{Action: "reply", BVID: work, Root: "11", Target: "12", Message: "手动回复"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCreatorOutcome(ctx, db, "owner", child, "draft", "迟到的自动草稿"); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"like_state", "reply_state"} {
+		queued, err := biliActionQueued(ctx, db, "owner", round.ID, child, field)
+		if err != nil || queued {
+			t.Fatalf("stale automated %s still allowed: %t %v", field, queued, err)
+		}
+	}
+	if err := creatorRoundComments(ctx, db, "owner", round); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range round.Comments {
+		if row.ID == parent.ID && (row.Like != "queued" || row.Reply != "queued") {
+			t.Fatalf("unrelated parent changed: %+v", row)
+		}
+		if row.ID == child.ID && (row.Reply != "accepted" || row.Like != "manual_unliked" || row.Draft != "手动回复") {
+			t.Fatalf("child outcomes incorrect: %+v", row)
+		}
+	}
+}

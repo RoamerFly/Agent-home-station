@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"wechat-bot/internal/workspacefs"
@@ -66,6 +67,47 @@ func (b *biliWorkbench) recordCreatorCommentReceipts(ctx context.Context, mid, w
 			return err
 		}
 		row["first_observed_at"] = received
+	}
+	return tx.Commit()
+}
+
+func syncBiliHumanAction(ctx context.Context, data, scope string, in biliWorkbenchInput) error {
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	work := biliBV.FindString(in.BVID)
+	target := in.Target
+	if target == "" {
+		target = in.Root
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	state, text := "accepted", ""
+	if in.Action == "like" && !in.Liked {
+		state = "manual_unliked"
+	}
+	if in.Action == "reply" {
+		text = strings.TrimSpace(in.Message)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO bili_human_action(scope,work,id,root,kind,state,reply_text) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(scope,work,id,root,kind) DO UPDATE SET state=excluded.state,reply_text=excluded.reply_text`,
+		scope, work, target, in.Root, in.Action, state, text); err != nil {
+		return err
+	}
+	switch in.Action {
+	case "like":
+		_, err = tx.ExecContext(ctx, "UPDATE event SET like_state=? WHERE scope=? AND work=? AND id=? AND root=?", state, scope, work, target, in.Root)
+	case "reply":
+		_, err = tx.ExecContext(ctx, "UPDATE event SET reply_state='accepted',draft=? WHERE scope=? AND work=? AND id=? AND root=?",
+			text, scope, work, target, in.Root)
+	}
+	if err != nil {
+		return err
 	}
 	return tx.Commit()
 }
