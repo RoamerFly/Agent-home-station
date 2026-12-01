@@ -119,7 +119,7 @@
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
-      workMedia: new Map(), workComments: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
+      workMedia: new Map(), workComments: new Map(), commentStatus: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
 
     const nav = element("nav");
@@ -135,6 +135,7 @@
         state.account = value;
         if (refresh) {
           state.workComments.clear();
+          state.commentStatus.clear();
           state.workMedia.clear();
           state.editor = null;
           state.interestReport = null;
@@ -281,7 +282,7 @@
       if (page === "settings") {
         if (!state.profile) void loadSettings();
         void loadAutomationSettings();
-        if (!douyin && connected() && !state.interestReport) void readInterests();
+        if (connected() && (!douyin || state.account?.works_enabled) && !state.interestReport) void readInterests();
       }
       if (page === "works" && state.workTab === "public") {
         void loadSelectedWork();
@@ -623,7 +624,7 @@
         element("ol", "", element("li", "", "作品内容 · " + (work?.cached ? "已缓存" : work ? "已匹配" : "待识别")),
           element("li", "", "已点赞 " + likes + " 条"), element("li", "", "已回复 " + replies + " 条")));
       if (group.reason) context.append(element("p", "muted", group.reason));
-      else if (!douyin && !group.manual && group.state === "pending" && timestamp(group.end) > Date.now() &&
+      else if (!group.manual && group.state === "pending" && timestamp(group.end) > Date.now() &&
         !group.comments.some((row) => row.like === "queued" || row.reply === "queued")) {
         context.append(element("p", "muted", "继续收录窗口内的新评论。"));
       }
@@ -786,8 +787,7 @@
     }
 
     async function loadWorkComments(work, { refresh = false, root = "" } = {}) {
-      const media = state.workMedia.get(work.id);
-      if (douyin && (!douyinCommentsAllowed(work) || !media?.fields.includes("comments"))) return;
+      if (douyin && !douyinCommentsAllowed(work)) return;
       const key = commentKey(work, root);
       const previous = state.workComments.get(key);
       const entry = refresh || !previous ? { rows: [], page: 0, more: true } : previous;
@@ -798,16 +798,12 @@
         const size = 20;
         let rows, more;
         if (douyin) {
-          const result = await sendJSON("/api/local/apps/observation", {
-            app_id: app, connection_id: "web-page-text", content_id: media.id,
-            field: "comments", limit: size, refresh: page === 1
+          const result = await sendJSON(appURL + "/workbench/comments", {
+            action: "read", work_id: work.id, root_id: root, cursor: entry.cursor || ""
           });
-          rows = (result.chunks || []).map((chunk) => {
-            const [label, ...body] = (chunk.text || "").split("\n");
-            const author = label.match(/^\[抖音评论 · 作者 (.*?) · 应用身份 /)?.[1];
-            return { id: chunk.source_id, author, text: author ? body.join("\n") : chunk.text, time: chunk.published_at };
-          });
-          more = result.complete === false;
+          rows = result.items || [];
+          more = result.complete === false && !!result.next_cursor && result.next_cursor !== entry.cursor;
+          entry.cursor = result.next_cursor;
         } else {
           const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size });
           entry.closed = result.comments_closed === true;
@@ -852,6 +848,7 @@
     }
 
     function commentTarget(work, root, row) {
+      if (douyin) return { work_id: work.id, root_id: root === row.id ? "" : root, comment_id: row.id };
       return { bvid: work.id, root, target: row.id, account_mid: String(state.account?.mid || "") };
     }
 
@@ -860,8 +857,23 @@
       const operation = (editor ? "reply-" : "like-") + key;
       const target = commentTarget(work, root, row);
       const requestID = editor?.requestID || crypto.randomUUID();
-      if (editor) editor.requestID = requestID;
+      if (editor && !douyin) editor.requestID = requestID;
       const task = run(operation, async () => {
+        if (douyin) {
+          const out = await sendJSON(appURL + "/workbench/comments", {
+            ...target, action: editor ? "reply" : "like", ...(editor ? { text: editor.text.trim() } : {})
+          });
+          if (!editor && out.state === "accepted") {
+            row.liked = true;
+            return;
+          }
+          if (editor && out.state === "queued") {
+            if (state.editor === editor) state.editor = null;
+            state.commentStatus.set(key, "已加入执行回合，发送结果可在执行回合查看。");
+            return;
+          }
+          throw new Error("平台回执待核对，请刷新评论查看。");
+        }
         const out = await bili(editor ? "reply" : "like", {
           ...target, request_id: requestID, ...(editor ? { message: editor.text.trim() } : { liked: !row.liked })
         });
@@ -893,7 +905,9 @@
       const key = "draft-" + commentKey(work, row.id);
       const original = editor.text;
       const task = run(key, async () => {
-        const out = await sendJSON(appURL + "/workbench/reply-drafts", commentTarget(work, root, row));
+        const target = commentTarget(work, root, row);
+        const out = douyin ? await sendJSON(appURL + "/workbench/comments", { ...target, action: "draft" })
+          : await sendJSON(appURL + "/workbench/reply-drafts", target);
         const draft = out.items?.find((item) => item.id === row.id)?.text;
         if (!draft) throw new Error("AI 本次未生成草稿，可手动回复。");
         if (state.editor === editor && editor.text === original) {
@@ -948,11 +962,11 @@
         parentName ? element("small", "", "回复 @" + parentName) : null),
       element("p", "", row.text || "该评论没有可显示的文字"));
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
-      if (!douyin && connected() && /^[1-9]\d*$/.test(row.id)) {
-        const like = button(String(row.likes), "quiet", () => void mutateComment(work, root, row), "like");
-        like.setAttribute("aria-label", row.liked ? "取消点赞" : "点赞");
+      if (connected() && /^[1-9]\d*$/.test(row.id)) {
+        const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes), "quiet", () => void mutateComment(work, root, row), "like");
+        like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
         like.setAttribute("aria-pressed", String(row.liked));
-        like.disabled = state.busy.has("like-" + key);
+        like.disabled = state.busy.has("like-" + key) || (douyin && row.liked);
         function openEditor(ai) {
           if (state.editor?.key !== key) state.editor = { key, text: "" };
           const editor = state.editor;
@@ -960,9 +974,14 @@
           panel.querySelector('[data-focus-key="reply-input-' + key + '"]')?.focus({ preventScroll: true });
           if (ai && !editor.requestID && !state.busy.has("draft-" + key)) void draftComment(work, root, row, editor);
         }
-        actions.append(like, button("回复", "quiet", () => openEditor(false)), button("AI 回复", "quiet", () => openEditor(true), "spark"));
+        actions.append(like);
+        if (!douyin || state.account?.replies_enabled) {
+          actions.append(button("回复", "quiet", () => openEditor(false)), button("AI 回复", "quiet", () => openEditor(true), "spark"));
+        }
       } else if (row.likes) actions.append(element("small", "", row.likes + " 赞"));
+      const status = state.commentStatus.get(key);
       content.append(actions, message("like-" + key));
+      if (status) content.append(element("small", "", status));
       if (state.editor?.key === key) content.append(commentForm(work, root, row, state.editor, key));
       return element("div", "cw-comment-entry", avatar(author, row.avatar), content);
     }
@@ -977,12 +996,6 @@
         column.append(blank(work.video ? "在账号与授权中开启评论读取后可查看。" : "当前抖音图文评论读取暂不可用。"));
         return column;
       }
-      if (douyin && !state.workMedia.get(work.id)?.fields.includes("comments")) {
-        const sync = button("同步作品并读取评论", "quiet", () => void loadCatalog(true));
-        sync.disabled = state.busy.has("works");
-        column.append(blank("同步作品后可读取此视频的评论。"), sync);
-        return column;
-      }
       const key = commentKey(work);
       const entry = state.workComments.get(key);
       const busy = state.busy.has("comments-" + key);
@@ -995,13 +1008,13 @@
       list.tabIndex = 0;
       for (const row of entry?.rows || []) {
         const article = element("article", "cw-comment", commentBody(work, row, row.id));
-        if (row.replyCount > 0) {
+        if (row.replyCount > 0 || row.has_replies) {
           const root = row.id;
           const threadKey = commentKey(work, root);
           const thread = state.workComments.get(threadKey);
           const threadBusy = state.busy.has("comments-" + threadKey);
           const expanded = !!thread && !thread.collapsed;
-          const open = button(expanded ? "收起回复" : "查看 " + row.replyCount + " 条回复", "quiet", () => {
+          const open = button(expanded ? "收起回复" : (row.replyCount ? "查看 " + row.replyCount + " 条回复" : "查看回复"), "quiet", () => {
             if (thread) { thread.collapsed = !thread.collapsed; updateCommentColumn(work); }
             if (!thread?.page && !expanded) void loadWorkComments(work, { root });
           });
@@ -1157,11 +1170,11 @@
           }),
           request("/api/local/model").catch(() => ({}))
         ]);
-        const editPending = !douyin && state.profile && (state.settingsDraft !== (state.profile.persona || "") ||
+        const editPending = state.profile && (state.settingsDraft !== (state.profile.persona || "") ||
           state.includeWorkstationDraft !== !!state.profile.include_workstation);
         if (!editPending) {
           state.profile = profile;
-          if (!douyin || state.settingsDraft == null) state.settingsDraft = profile.persona || "";
+          state.settingsDraft = profile.persona || "";
           state.includeWorkstationDraft = !!profile.include_workstation;
         }
         state.global = persona.content || "";
@@ -1229,9 +1242,9 @@
         if (!state.profile) throw new Error("请先读取角色设定。");
         state.profile = await sendJSON(appURL + "/persona", {
           revision: state.profile.revision, persona: state.settingsDraft || "",
-          ...(!douyin ? { include_workstation: state.includeWorkstationDraft } : {})
+          include_workstation: state.includeWorkstationDraft
         }, "PUT");
-        if (!douyin) state.settingsDraft = state.profile.persona || "";
+        state.settingsDraft = state.profile.persona || "";
         state.settingsSaved = true;
       });
     }
@@ -1239,11 +1252,12 @@
       return element("div", "cw-field", element("span", "", label), value);
     }
     async function readInterests(analyze = false) {
-      const account = state.account?.mid;
+      const identity = () => douyin ? state.account?.revision : state.account?.mid;
+      const account = identity();
       await run("creative-interests", async () => {
         const url = appURL + "/workbench/creative-interests";
         const report = await (analyze ? sendJSON(url, { limit: state.interestLimit }) : request(url));
-        if (connected() && String(state.account?.mid) === String(account)) state.interestReport = report;
+        if (connected() && identity() === account) state.interestReport = report;
       });
     }
 
@@ -1256,7 +1270,7 @@
       const analyze = button(state.busy.has("creative-interests") ? "正在读取…" : "分析我的作品", "quiet", () => {
         if (count.reportValidity()) void readInterests(true);
       }, "spark");
-      analyze.disabled = !connected() || state.busy.has("creative-interests");
+      analyze.disabled = !connected() || (douyin && !state.account?.works_enabled) || state.busy.has("creative-interests");
       count.addEventListener("input", () => { state.interestLimit = count.valueAsNumber; });
       count.required = true;
       return element("section", "cw-interest-panel",
@@ -1279,8 +1293,8 @@
         element("p", "muted", "管理账号在应用内的创作角色与互动规则。"));
       const form = element("form", "cw-settings-form");
       const appRole = element("textarea");
-      appRole.rows = douyin ? 5 : 12; appRole.dataset.focusKey = "app-role";
-      appRole.maxLength = douyin ? 4000 : 8000;
+      appRole.rows = 12; appRole.dataset.focusKey = "app-role";
+      appRole.maxLength = 8000;
       appRole.setAttribute("aria-label", "应用内角色设定");
       appRole.value = state.settingsDraft || "";
       appRole.disabled = !state.profile;
@@ -1317,27 +1331,26 @@
         state.includeWorkstationDraft = include.checked;
         state.settingsSaved = false;
       });
-      const sharedSetting = douyin ? shared : element("div", "cw-shared-role", element("label", "", include, "叠加工作站角色"), shared);
+      const sharedSetting = element("div", "cw-shared-role", element("label", "", include, "叠加工作站角色"), shared);
       form.append(element("h3", "", "角色设定"),
-        douyin ? element("p", "muted", "工作站设定 + 应用设定 · 应用角色优先") : null,
         field("工作站角色设定", sharedSetting), field("应用内角色设定", element("div", "", appRole, count)),
         field("工作站模型", element("div", "readonly", state.model ? "沿用工作站配置 · " + state.model : "沿用工作站配置")),
         element("hr"), element("h3", "", "评论互动"),
         field("评论自动点赞", likes), field("评论自动回复", replies),
         commentSettingsStatus(), message("comment-settings"),
-        field("互动窗口", element("div", "readonly", douyin ? "同一作品 · 按收件时间每 30 分钟聚合" : "同一作品 · 30 分钟内合并新评论并陆续处理")),
+        field("互动窗口", element("div", "readonly", "同一作品 · 30 分钟内合并新评论并陆续处理")),
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),
         element("hr"),
         element("div", "cw-tools", save, state.settingsSaved ? pill("✓ 已保存", "green") : null),
         message("settings"), message("settings-save"), message("account"), message("automation"));
       const preview = element("aside", "cw-panel cw-persona-preview",
         element("h3", "cw-side-heading", "当前生效的角色顺序"),
-        element("ol", "", element("li", "", element("b", "", "应用内角色设定（优先）"), element("p", "", state.profile?.persona?.slice(0, 200) || (douyin ? "沿用工作站角色。" : "可编辑 B 站角色 Markdown。"))),
-          element("li", "", element("b", "", "工作站角色设定"), element("p", "", !douyin && !state.profile?.include_workstation ? "未启用" :
+        element("ol", "", element("li", "", element("b", "", "应用内角色设定（优先）"), element("p", "", state.profile?.persona?.slice(0, 200) || "可编辑应用内角色 Markdown。")),
+          element("li", "", element("b", "", "工作站角色设定"), element("p", "", !state.profile?.include_workstation ? "未启用" :
             state.global.split("\n").find((line) => line.trim() && !line.startsWith("#"))?.slice(0, 150) || "主角色 Markdown"))),
         element("div", "cw-side-heading", "账号与授权"), connection(),
         element("div", "cw-account-tools",
-          button("管理账号与授权", "", openAccount)), douyin ? null : creativeInterests());
+          button("管理账号与授权", "", openAccount)), creativeInterests());
       return element("div", "cw-page", intro, element("div", "cw-settings", form, preview));
     }
 

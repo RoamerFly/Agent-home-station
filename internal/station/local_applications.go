@@ -34,6 +34,7 @@ func (h *localChatService) attachApplications(registry apphost.Registry) (apphos
 		h.home.bilibiliRoutes(owner, mux, registry)
 		h.home.douyinRoutes(owner, mux, registry, h.ctx)
 		h.creator.routes(owner, mux)
+		h.creator.douyinCommentRoutes(owner, mux)
 		go h.creator.run(h.ctx, "bilibili")
 		go h.creator.run(h.ctx, "douyin")
 	}}}

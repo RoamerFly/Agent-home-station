@@ -284,12 +284,12 @@ func TestCreatorBiliPersonaFollowsExternalMarkdownEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(store.biliPersonaPath())
+	raw, err := os.ReadFile(store.creatorPersonaPath("bilibili"))
 	if err != nil || !strings.Contains(string(raw), saved.Persona) {
 		t.Fatalf("保存没有写入 Markdown: %v", err)
 	}
 	const edited = "# 外部编辑角色\n"
-	if err := os.WriteFile(store.biliPersonaPath(), []byte(edited), 0600); err != nil {
+	if err := os.WriteFile(store.creatorPersonaPath("bilibili"), []byte(edited), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Save("bilibili", saved); !errors.Is(err, errAppPersonaRevision) {
@@ -298,5 +298,29 @@ func TestCreatorBiliPersonaFollowsExternalMarkdownEdits(t *testing.T) {
 	actual, err := store.View("bilibili")
 	if err != nil || actual.Persona != edited || actual.IncludeWorkstation {
 		t.Fatalf("未采用最新文件: %+v %v", actual, err)
+	}
+}
+
+func TestCreatorDouyinRolePreservesLegacyDefaultAndPersistsStandalone(t *testing.T) {
+	store := localAppPersonaStore{dir: t.TempDir()}
+	legacy := `{"version":1,"apps":{"douyin":{"revision":7,"persona":"合成旧抖音角色"}}}`
+	if err := os.WriteFile(filepath.Join(store.dir, localAppPersonasFile), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := store.View("douyin")
+	if err != nil || !original.IncludeWorkstation || original.Persona != "合成旧抖音角色" {
+		t.Fatalf("legacy role was lost: %+v %v", original, err)
+	}
+	saved, err := store.Save("douyin", localAppPersona{Revision: original.Revision, Persona: "# 合成角色\n"})
+	if err != nil || saved.IncludeWorkstation || saved.Revision == original.Revision {
+		t.Fatalf("standalone Markdown save failed: %+v %v", saved, err)
+	}
+	raw, err := os.ReadFile(store.creatorPersonaPath("douyin"))
+	if err != nil || !strings.Contains(string(raw), creatorPersonaStandalone) {
+		t.Fatalf("standalone choice not persisted: %v", err)
+	}
+	current, err := store.View("douyin")
+	if err != nil || current != saved {
+		t.Fatalf("role reread changed the saved selection: %+v %v", current, err)
 	}
 }

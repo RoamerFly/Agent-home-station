@@ -41,7 +41,11 @@ func TestCreatorBiliInterestsReuseRecognizedOwnWorks(t *testing.T) {
 	}
 	path := creatorWorkContextPath(home.dataDir, a, "创作兴趣")
 	for i := 0; i < 2; i++ {
-		report, err := b.analyzeInterests(t.Context(), home, a, path, 0)
+		page, err := b.creativeWorks(t.Context(), home.dataDir, a, 1, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report, err := analyzeCreatorInterests(t.Context(), home, "bilibili", path, page.Works, func() bool { return b.interestAccountCurrent(home, a) })
 		if err != nil || len(report.WorkIDs) != 1 || report.Recognized != 1 || report.Analysis != "## 合成创作兴趣" {
 			t.Fatalf("wrong interest report: %+v %v", report, err)
 		}

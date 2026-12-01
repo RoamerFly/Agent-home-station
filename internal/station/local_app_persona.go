@@ -83,8 +83,8 @@ func (s localAppPersonaStore) View(id string) (localAppPersona, error) {
 	if !validLocalAppID(id) {
 		return localAppPersona{}, errors.New("应用标识无效")
 	}
-	if id == "bilibili" {
-		return s.viewBiliPersona()
+	if isCreatorPersonaApp(id) {
+		return s.viewCreatorPersona(id)
 	}
 	record, err := s.read()
 	return record.Apps[id], err
@@ -94,8 +94,8 @@ func (s localAppPersonaStore) Save(id string, input localAppPersona) (localAppPe
 	if !validLocalAppID(id) || input.Revision == ^uint64(0) {
 		return localAppPersona{}, errors.New("应用子角色版本或标识无效")
 	}
-	if id == "bilibili" {
-		return s.saveBiliPersona(input)
+	if isCreatorPersonaApp(id) {
+		return s.saveCreatorPersona(id, input)
 	}
 	next := localAppPersona{Revision: input.Revision + 1, Persona: strings.TrimSpace(input.Persona)}
 	if !validAppPersona(next) {

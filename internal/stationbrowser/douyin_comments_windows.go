@@ -441,7 +441,8 @@ func renderedDouyinCommentsExpressionForRoot(rootID string, localFixture bool) s
    const ownTime=[...e.querySelectorAll('time[datetime]')].find(own);
    const rawTime=String(e.getAttribute('data-comment-created-at')||e.dataset.commentCreatedAt||ownTime?.getAttribute('datetime')||'').trim();
    const createdAt=(rawTime&&!relative.test(rawTime)&&rfc3339.test(rawTime)&&!Number.isNaN(Date.parse(rawTime)))?new Date(rawTime).toISOString():'';
-   comments.push({id,rootCommentID:rootID,authorID,author:txt(authorEl),text,createdAt});seen.add(id);
+   const hasReplies=!rootID&&[...e.querySelectorAll('button,[role="button"],.replyContainer')].some(node=>own(node)&&(node.classList.contains('replyContainer')&&node.querySelector('[data-e2e="comment-item"]')||node.getAttribute('data-e2e')==='comment-replies-more'||/^(?:展开|查看|加载|更多).{0,16}回复/.test(txt(node))));
+   comments.push({id,rootCommentID:rootID,authorID,author:txt(authorEl),text,createdAt,hasReplies});seen.add(id);
  }
  const hasItems=cards.length>0;
  const endings=nativeList?[...nativeList.querySelectorAll(':scope > [data-e2e="comments-end"],:scope > .Fk1OBkgC')].filter(visible):fixture?[...document.querySelectorAll('[data-e2e="comments-end"]')].filter(visible):[];

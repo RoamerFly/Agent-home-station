@@ -26,6 +26,7 @@ type DouyinComment struct {
 	Author        string
 	Text          string
 	CreatedAt     string // RFC3339 only; relative page labels are deliberately omitted.
+	HasReplies    bool
 }
 
 // DouyinCommentPage is deliberately explicit about incomplete reads.  When

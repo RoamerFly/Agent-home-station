@@ -74,7 +74,7 @@ func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a cre
 		if !found {
 			continue
 		}
-		_, _, ok := douyinRoundRelationCandidates(evidence.round)
+		in, _, _, ok := creatorNoticeRelationInput(evidence)
 		if !ok || !validDouyinNoticeAccount(evidence.creatorAccount) {
 			continue
 		}
@@ -83,7 +83,7 @@ func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a cre
 		if !observed.IsZero() {
 			seen = observed.Unix()
 		}
-		events = append(events, creatorComment{Work: item.WorkID, ID: item.ID, Time: item.CreatedAt, Seen: seen,
+		events = append(events, creatorComment{Work: item.WorkID, ID: item.ID, Root: in.TargetID, Time: item.CreatedAt, Seen: seen,
 			Author: "抖音互动通知", CanLike: true, CanReply: true})
 	}
 	return collectCreatorComments(ctx, db, a.Scope, events, time.Now())
@@ -143,7 +143,8 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 	notice := localDouyinNoticeProof{record: a.Douyin, profile: a.Profile}
 	byWork := map[string][]creatorComment{}
 	for _, event := range round.Comments {
-		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) || event.Reply == "queued" && creatorActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now()) {
+		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) ||
+			event.Reply == "queued" && (event.Operation != "" || creatorActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())) {
 			byWork[event.Work] = append(byWork[event.Work], event)
 		}
 	}
@@ -154,14 +155,18 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 			// A persisted job is checked directly so the input transcript and
 			// target proofs need not be loaded again after an uncertain send.
 			wantReply := event.Reply == "queued" && creatorActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())
+			wantLike := event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now())
 			if wantReply && !a.Douyin.RepliesEnabled {
 				deferred = errors.New("抖音评论回复许可已关闭")
 				wantReply = false
 			}
-			if wantReply && event.Operation != "" {
-				if err := c.continueCreatorDouyinJob(ctx, db, a, event, false); err != nil {
+			if event.Reply == "queued" && event.Operation != "" {
+				if err := c.continueCreatorDouyinJob(ctx, db, a, event, false, wantReply); err != nil {
 					deferred = err
 				}
+				wantReply = false
+			}
+			if !wantReply && !wantLike {
 				continue
 			}
 			evidence, found, err := m.readExecutionNotice(ctx, scope, event.ID)
@@ -181,41 +186,23 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 				}
 				continue
 			}
-			relation, _, err := set.readDouyinRoundRelation(ctx, m, a.Douyin, a.Profile, scope, in, notice)
-			if err != nil || relation.State != "observed" {
-				if err == nil {
-					err = fmt.Errorf("抖音评论关系暂未核实：%s", relation.StopReason)
-				}
+			relation, allowed, err := creatorDouyinRelation(ctx, set, m, a, scope, in, notice, evidence, candidates, source)
+			if err != nil {
 				deferred = err
 				continue
 			}
-			policy := localDouyinNoticeReplyProof{NoticeID: event.ID, NoticeType: evidence.round.Type, NoticeWorkID: work,
-				CandidateSource: source, DetailStatus: evidence.round.DetailStatus, TargetPath: in.TargetPath,
-				RootPath: in.RootPath, RootCandidateID: in.RootID, Candidates: candidates, WorkID: work, ContextReady: true,
-				NoticeCreatorAccount: evidence.creatorAccount, WorksCreatorAccount: evidence.creatorAccount,
-				CurrentCreatorAccount: evidence.creatorAccount, Target: localDouyinReplyCommentFromRelation(relation.targetRow)}
-			if source == "notice_detail" {
-				policy.DetailID, policy.DetailWorkID, policy.DetailCID = event.ID, work, in.TargetID
-			}
-			if relation.rootRow != nil {
-				root := localDouyinReplyCommentFromRelation(*relation.rootRow)
-				policy.Root = &root
-			}
-			if relation.parentRow != nil {
-				parent := localDouyinReplyCommentFromRelation(*relation.parentRow)
-				policy.Parent = &parent
-			}
-			if !classifyLocalDouyinNoticeReply(policy).Eligible {
+			if !allowed {
 				if err := skipCreatorComment(ctx, db, a.Scope, event); err != nil {
 					return err
 				}
 				continue
 			}
 			event.Text = relation.Text
-			if _, err := db.ExecContext(ctx, "UPDATE event SET text=? WHERE scope=? AND work=? AND id=?", event.Text, a.Scope, event.Work, event.ID); err != nil {
+			event.Root = relation.CID
+			if _, err := db.ExecContext(ctx, "UPDATE event SET text=?,root=? WHERE scope=? AND work=? AND id=?", event.Text, event.Root, a.Scope, event.Work, event.ID); err != nil {
 				return err
 			}
-			if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) {
+			if wantLike {
 				if err := c.likeDouyinRoundComment(ctx, db, a, round, event, relation, evidence.creatorAccount); err != nil {
 					deferred = err
 				}
@@ -240,8 +227,37 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 	return nil
 }
 
+func creatorDouyinRelation(ctx context.Context, set *localToolSet, m *localDouyinWebLogin, a creatorPlatformAccount, scope string,
+	in localDouyinRoundsInput, notice localDouyinNoticeProof, evidence localDouyinExecutionNoticeEvidence,
+	candidates []stationbrowser.DouyinNoticeCandidate, source string) (localDouyinRoundRelationResult, bool, error) {
+	relation, _, err := set.readDouyinRoundRelation(ctx, m, a.Douyin, a.Profile, scope, in, notice)
+	if err != nil {
+		return relation, false, err
+	}
+	if relation.State != "observed" {
+		return relation, false, fmt.Errorf("抖音评论关系暂未核实：%s", relation.StopReason)
+	}
+	work := evidence.round.WorkID
+	policy := localDouyinNoticeReplyProof{NoticeID: evidence.round.NoticeID, NoticeType: evidence.round.Type, NoticeWorkID: work,
+		CandidateSource: source, DetailStatus: evidence.round.DetailStatus, TargetPath: in.TargetPath,
+		RootPath: in.RootPath, RootCandidateID: in.RootID, Candidates: candidates, WorkID: work, ContextReady: true,
+		NoticeCreatorAccount: evidence.creatorAccount, WorksCreatorAccount: evidence.creatorAccount,
+		CurrentCreatorAccount: evidence.creatorAccount, Target: localDouyinReplyCommentFromRelation(relation.targetRow)}
+	if source == "notice_detail" {
+		policy.DetailID, policy.DetailWorkID, policy.DetailCID = evidence.round.NoticeID, work, in.TargetID
+	}
+	if relation.rootRow != nil {
+		root := localDouyinReplyCommentFromRelation(*relation.rootRow)
+		policy.Root = &root
+	}
+	if relation.parentRow != nil {
+		parent := localDouyinReplyCommentFromRelation(*relation.parentRow)
+		policy.Parent = &parent
+	}
+	return relation, classifyLocalDouyinNoticeReply(policy).Eligible, nil
+}
+
 func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, relation localDouyinRoundRelationResult, creatorAccount string) error {
-	m := c.chat.home.douyinWeb
 	guard := func() error {
 		if err := c.douyinCheck(ctx, a); err != nil {
 			return err
@@ -260,33 +276,42 @@ func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *
 	}
 	input := localDouyinAutoCommentLikeInput{Action: action, Revision: a.Douyin.Revision, WorkID: event.Work,
 		RootCommentID: root, targetComment: relation.CID, beforeWrite: guard}
+	state, err := c.douyinLikeTarget(ctx, a.Fish, a.Owner, a.Douyin, creatorAccount, input)
+	if err != nil {
+		return err
+	}
+	return saveCreatorOutcome(ctx, ledger, a.Scope, event, "like_state", state)
+}
+
+func (c *creatorAutomation) douyinLikeTarget(ctx context.Context, fish, owner string, record localDouyinWebRecord, creatorAccount string, input localDouyinAutoCommentLikeInput) (string, error) {
+	m := c.chat.home.douyinWeb
+	seen := map[string]bool{}
 	for {
-		view, _, err := m.autoCommentLikeRun(ctx, a.Fish, a.Owner, input)
+		view, _, err := m.autoCommentLikeRun(ctx, fish, owner, input)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if slices.Contains(view.PageCommentIDs, relation.CID) {
-			db, err := openDouyinAutoCommentLikes(ctx, c.chat.home, a.Fish, false)
+		if slices.Contains(view.PageCommentIDs, input.targetComment) {
+			db, err := openDouyinAutoCommentLikes(ctx, c.chat.home, fish, false)
 			if err != nil {
-				return err
+				return "", err
 			}
 			defer db.Close()
-			access := (&localDouyinWebObservation{home: c.chat.home}).access(a.Fish, a.Owner, a.Douyin, m.view(a.Douyin))
+			access := (&localDouyinWebObservation{home: c.chat.home}).access(fish, owner, record, m.view(record))
 			var state string
 			err = db.QueryRowContext(ctx, `SELECT state FROM comment_likes WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_id=?`,
-				a.Owner, access.connection.AccountID, douyinWorksCatalogGrant(a.Douyin), creatorAccount, event.Work, relation.CID).Scan(&state)
+				owner, access.connection.AccountID, douyinWorksCatalogGrant(record), creatorAccount, input.WorkID, input.targetComment).Scan(&state)
 			if err != nil {
-				return err
+				return "", err
 			}
 			if state == "applied" {
-				state = "accepted"
-			} else {
-				state = "uncertain"
+				return "accepted", nil
 			}
-			return saveCreatorOutcome(ctx, ledger, a.Scope, event, "like_state", state)
+			return "uncertain", nil
 		}
-		if view.NextCursor == "" || view.NextCursor == input.Cursor {
-			return errors.New("抖音已验证评论未出现在可点赞的页面中")
+		seen[input.Cursor] = true
+		if view.NextCursor == "" || seen[view.NextCursor] {
+			return "", errors.New("未在抖音评论列表中找到目标评论")
 		}
 		input.Cursor = view.NextCursor
 	}
@@ -440,6 +465,15 @@ func douyinCreatorWorkDescription(text string) (string, string) {
 
 func (c *creatorAutomation) createCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, contentID string,
 	current localDouyinExecutionWorkContext, verified verifiedCreatorDouyinReply) error {
+	event := verified.Event
+	var priorReply bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND work=? AND root=? AND id<>?
+AND (operation<>'' OR reply_state IN ('accepted','uncertain')))`, a.Scope, event.Work, verified.Relation.CID, event.ID).Scan(&priorReply); err != nil {
+		return err
+	}
+	if priorReply {
+		return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", "skipped")
+	}
 	m := c.chat.home.douyinWeb
 	accessor := &localDouyinWebObservation{home: c.chat.home}
 	access := accessor.access(a.Fish, a.Owner, a.Douyin, m.view(a.Douyin))
@@ -496,7 +530,6 @@ func (c *creatorAutomation) createCreatorDouyinJob(ctx context.Context, db *sql.
 	if err != nil {
 		return err
 	}
-	event := verified.Event
 	prior, err := project.store.JobByRequest(ctx, "application/"+douyinapp.ID, actor.Thread, "interaction/"+actor.RequestKey)
 	fresh := false
 	if err == nil {
@@ -531,10 +564,10 @@ func (c *creatorAutomation) createCreatorDouyinJob(ctx context.Context, db *sql.
 	if err := saveCreatorOutcome(ctx, db, a.Scope, event, "operation", event.Operation); err != nil {
 		return err
 	}
-	return c.continueCreatorDouyinJob(ctx, db, a, event, fresh)
+	return c.continueCreatorDouyinJob(ctx, db, a, event, fresh, true)
 }
 
-func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, event creatorComment, fresh bool) error {
+func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, event creatorComment, fresh, allowSubmit bool) error {
 	host, actor, err := c.chat.interactionHost()
 	if err != nil {
 		return err
@@ -547,7 +580,7 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 	if err != nil {
 		return err
 	}
-	if !fresh {
+	if !fresh && allowSubmit {
 		if slices.Contains(view.AvailableActions, "resume") {
 			until, _ := time.Parse(time.RFC3339Nano, view.NextAttemptAt)
 			if until.After(time.Now()) {
@@ -568,6 +601,9 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 	case "failed", "cancelled":
 		state = "failed"
 	case "draft", "waiting", "pending", "retry_wait":
+		if !allowSubmit && slices.Contains(view.AvailableActions, "submit") {
+			return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", "skipped")
+		}
 		if view.NextAttemptAt == "" {
 			return fmt.Errorf("抖音回复作业尚未提交：%s", view.Diagnostic)
 		}

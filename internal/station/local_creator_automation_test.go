@@ -88,7 +88,7 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 	if err != nil || len(skipped) == 0 || skipped[0] != closed || openReads != 1 {
 		t.Fatalf("closed work stopped batch: skipped=%v reads=%d err=%v", skipped, openReads, err)
 	}
-	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, true, skipped...)
+	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, skipped...)
 	if err != nil || n != 1 {
 		t.Fatalf("closed work was queued or open work was lost: %d %v", n, err)
 	}
@@ -140,8 +140,8 @@ func TestCreatorLedgerGroupsFirstArrivalAndKeepsActionEpochs(t *testing.T) {
 	}
 	defer after.Close()
 	due, err := dueCreatorRound(ctx, after, "a", s, now.Add(29*time.Minute))
-	if err != nil || due != nil {
-		t.Fatalf("started before window closed: %v %v", due, err)
+	if err != nil || due == nil || due.Work != "work" || len(due.Comments) != 2 {
+		t.Fatalf("existing comments were not available during the window: %v %v", due, err)
 	}
 	due, err = dueCreatorRound(ctx, after, "a", s, now.Add(30*time.Minute))
 	if err != nil || due == nil || len(due.Comments) != 2 {
@@ -153,6 +153,98 @@ func TestCreatorLedgerGroupsFirstArrivalAndKeepsActionEpochs(t *testing.T) {
 	}
 	if rounds, err := listCreatorRounds(ctx, after, "other-account", now.Truncate(24*time.Hour), 0); err != nil || len(rounds) != 0 {
 		t.Fatal("account leaked rounds")
+	}
+}
+
+func TestCreatorLedgerSettlesExhaustedAndKeepsExistingReceipts(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	db, err := openCreatorLedger(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	const scope, work = "account", "123456"
+	s, err := saveCreatorSettings(ctx, db, scope, creatorAutomationSettings{Likes: true, Replies: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := creatorComment{Work: work, ID: "1", Root: "11", Time: now.Unix(), CanLike: true, CanReply: true, Like: "accepted"}
+	second := creatorComment{Work: work, ID: "2", Root: "12", Time: now.Unix(), CanLike: true, CanReply: true}
+	if err := collectCreatorComments(ctx, db, scope, []creatorComment{first, second}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCreatorOutcome(ctx, db, scope, first, "operation", "submitted-job"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE round SET attempts=?,reason='synthetic timeout'", creatorRoundMaxAttempts); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = openCreatorLedger(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	loc := time.FixedZone("Asia/Shanghai", 8*60*60)
+	day, _ := time.ParseInLocation("2006-01-02", now.In(loc).Format("2006-01-02"), loc)
+	rounds, err := listCreatorRounds(ctx, db, scope, day, 0)
+	if err != nil || len(rounds) != 1 || rounds[0].State != "completed" || !strings.Contains(rounds[0].Reason, "synthetic timeout") {
+		t.Fatalf("exhausted round stayed active: %+v %v", rounds, err)
+	}
+	events := rounds[0].Comments
+	if len(events) != 2 || events[0].Like != "accepted" || events[0].Reply != "uncertain" || events[0].Operation != "submitted-job" ||
+		events[1].Like != "failed" || events[1].Reply != "failed" {
+		t.Fatalf("receipts or safe retry state lost: %+v", events)
+	}
+	n, err := queueCreatorManualRound(ctx, db, scope, work, true, true, now.Add(time.Second))
+	if err != nil || n != 1 {
+		t.Fatalf("expected only the clean failure to be retryable: %d %v", n, err)
+	}
+	due, err := dueCreatorRound(ctx, db, scope, s, now.Add(time.Second))
+	if err != nil || due == nil || len(due.Comments) != 1 || due.Comments[0].ID != second.ID {
+		t.Fatalf("unexpected retry: %+v %v", due, err)
+	}
+}
+
+func TestCreatorDouyinDuplicateNoticeAndExplicitReply(t *testing.T) {
+	ctx := t.Context()
+	db, err := openCreatorLedger(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().Truncate(time.Second)
+	const scope, work, target = "account", "123456", "9527"
+	settings, err := saveCreatorSettings(ctx, db, scope, creatorAutomationSettings{Likes: true, Replies: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := creatorComment{Work: work, ID: "110", Root: target, Time: now.Unix(), CanLike: true, CanReply: true}
+	duplicate := event
+	duplicate.ID = "111"
+	if err := collectCreatorComments(ctx, db, scope, []creatorComment{event, duplicate}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := queueCreatorDouyinManualReply(ctx, db, scope, work, target, "合成手写回复", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	before, err := dueCreatorRound(ctx, db, scope, settings, now.Add(time.Second))
+	if err != nil || before == nil || !before.Manual || len(before.Comments) != 1 {
+		t.Fatalf("notice deduplication or manual queue failed: %+v %v", before, err)
+	}
+	if err := queueCreatorDouyinManualReply(ctx, db, scope, work, target, "合成手写回复", now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	settings.Likes, settings.Replies = false, false
+	if _, err := saveCreatorSettings(ctx, db, scope, settings, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after, err := dueCreatorRound(ctx, db, scope, settings, now.Add(2*time.Second))
+	if err != nil || after == nil || after.ID != before.ID || len(after.Comments) != 1 ||
+		after.Comments[0].Like != "off" || after.Comments[0].Reply != "queued" || after.Comments[0].Draft != "合成手写回复" {
+		t.Fatalf("disabling automatic settings changed explicit reply: %+v %v", after, err)
 	}
 }
 
@@ -235,7 +327,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if err := collectCreatorComments(ctx, db, a.Scope, events, now); err != nil {
 		t.Fatal(err)
 	}
-	round, err := dueCreatorRound(ctx, db, a.Scope, enabled, now, true)
+	round, err := dueCreatorRound(ctx, db, a.Scope, enabled, now)
 	if err != nil || round == nil {
 		t.Fatalf("round not due %v", err)
 	}
@@ -254,7 +346,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	}, later); err != nil {
 		t.Fatal(err)
 	}
-	more, err := dueCreatorRound(ctx, db, a.Scope, enabled, later, true)
+	more, err := dueCreatorRound(ctx, db, a.Scope, enabled, later)
 	if err != nil || more == nil || more.ID != round.ID || len(more.Comments) != 3 ||
 		more.Comments[2].Like != "queued" || more.Comments[2].Reply != "queued" {
 		t.Fatalf("new comment didn't join the open window: %+v %v", more, err)
@@ -284,7 +376,7 @@ func TestCreatorDouyinContextKeepsMultilineDescription(t *testing.T) {
 	}
 }
 
-func TestCreatorOneClickLikeKeepsReplyInItsAutomaticWindow(t *testing.T) {
+func TestCreatorOneClickLikeKeepsReplyRetryTime(t *testing.T) {
 	ctx := t.Context()
 	db, err := openCreatorLedger(ctx, t.TempDir())
 	if err != nil {
@@ -300,7 +392,11 @@ func TestCreatorOneClickLikeKeepsReplyInItsAutomaticWindow(t *testing.T) {
 	if err := collectCreatorComments(ctx, db, "test", []creatorComment{event}, now); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := queueCreatorManualRound(ctx, db, "test", "video", true, false, now.Add(time.Second), false); err != nil || n != 1 {
+	retry := now.Add(6 * time.Minute)
+	if _, err := db.ExecContext(ctx, "UPDATE round SET next=?", retry.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := queueCreatorManualRound(ctx, db, "test", "video", true, false, now.Add(time.Second)); err != nil || n != 1 {
 		t.Fatalf("one-click like: %d %v", n, err)
 	}
 	round, err := dueCreatorRound(ctx, db, "test", settings, now.Add(time.Second))
@@ -308,7 +404,7 @@ func TestCreatorOneClickLikeKeepsReplyInItsAutomaticWindow(t *testing.T) {
 		t.Fatalf("missing manual round: %+v %v", round, err)
 	}
 	actual := round.Comments[0]
-	if actual.Like != "queued" || actual.Reply != "queued" || actual.ReplyAfter != now.Add(creatorRoundWindow).Unix() ||
+	if actual.Like != "queued" || actual.Reply != "queued" || actual.ReplyAfter != retry.Unix() ||
 		creatorActionEnabled(round.Manual, actual.ReplyAfter, settings.Replies, now.Add(time.Second)) {
 		t.Fatalf("the automatic reply was expedited: %+v", actual)
 	}
@@ -318,7 +414,7 @@ func TestCreatorOneClickLikeKeepsReplyInItsAutomaticWindow(t *testing.T) {
 	if early, err := dueCreatorRound(ctx, db, "test", settings, now.Add(5*time.Minute)); err != nil || early != nil {
 		t.Fatalf("automatic reply was selected early: %+v %v", early, err)
 	}
-	if due, err := dueCreatorRound(ctx, db, "test", settings, now.Add(creatorRoundWindow)); err != nil || due == nil {
+	if due, err := dueCreatorRound(ctx, db, "test", settings, retry); err != nil || due == nil {
 		t.Fatalf("automatic reply was lost: %+v %v", due, err)
 	}
 }

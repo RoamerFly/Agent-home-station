@@ -56,7 +56,7 @@ func (h *localHomeService) bindBundledObservationApps(registry apphost.Registry)
 
 func localAppObservationTool() mcptools.Tool {
 	return mcptools.NewTool(localAppObservationToolName,
-		"读取已授权应用资料。list 列连接和字段，persona 读应用子角色，read 按 content_id、field 读取；按 follow_up_content_id 和返回的续读位置深入。B站工作台用 own_creative_works 读取本人公开作品的标题、简介和已缓存画面识别，用于创作回顾；page 从 1 开始，limit 默认 5、每页最多 50。limit 也可控制其他读取的字数、条数、秒数或帧数；refresh=true 重新读取。按返回的覆盖范围和证据说明实际读到的内容。",
+		"读取已授权应用资料。list 列连接和字段，persona 读应用子角色，read 按 content_id、field 读取；按 follow_up_content_id 和返回的续读位置深入。创作者工作台用 own_creative_works 读取本人公开作品的标题、简介和已缓存画面识别；page 从 1 开始，limit 默认 5、每页最多 50。limit 也可控制其他读取的字数、条数、秒数或帧数；refresh=true 重新读取。",
 		`{"type":"object","properties":{"action":{"type":"string","enum":["list","read","persona","own_creative_works"]},"app_id":{"type":"string"},"connection_id":{"type":"string"},"content_id":{"type":"string"},"field":{"type":"string","enum":["title","body","comments","audio","visual","playback","page_text","search","own_video","player_entry","account_works","images"]},"refresh":{"type":"boolean"},"limit":{"type":"integer","minimum":1},"page":{"type":"integer","minimum":1}},"additionalProperties":false}`)
 }
 
@@ -83,15 +83,35 @@ func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessa
 	var value any
 	switch in.Action {
 	case "own_creative_works":
-		if t.publications == nil || in.AppID != "bilibili" || t.publications.home.biliWorkbench == nil {
+		if t.publications == nil || !isCreatorPersonaApp(in.AppID) {
 			return "", apphost.ErrNotFound
 		}
 		home := t.publications.home
 		owner, err := home.applicationOwner()
-		if err != nil || t.threadID != companion.LocalCreatorThread(owner.ID, "bilibili") {
+		if err != nil || t.threadID != companion.LocalCreatorThread(owner.ID, in.AppID) {
 			return "", apphost.ErrObservationForbidden
 		}
+		if in.AppID == "douyin" {
+			if home.douyinWeb == nil {
+				return "", apphost.ErrNotFound
+			}
+			catalog, _, current, err := home.douyinWeb.interestCatalog(ctx, owner.FishID, owner.ID)
+			if err != nil {
+				return "", err
+			}
+			value, err = douyinCreativeWorks(catalog, in.Page, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			if !current() {
+				return "", apphost.ErrObservationForbidden
+			}
+			break
+		}
 		b := home.biliWorkbench
+		if b == nil {
+			return "", apphost.ErrNotFound
+		}
 		account, err := b.interestAccount(ctx, home)
 		if err != nil {
 			return "", err
