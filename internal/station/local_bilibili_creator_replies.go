@@ -2,13 +2,13 @@ package station
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"wechat-bot/internal/strictjson"
 	"wechat-bot/internal/websession"
 )
 
@@ -101,25 +101,63 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 	websession.Respond(w, http.StatusOK, map[string]any{"items": drafts})
 }
 
+var (
+	errCreatorDraftFormat  = errors.New("模型未返回可识别的评论草稿")
+	errCreatorDraftMapping = errors.New("评论草稿与本次评论对应有误")
+)
+
 func parseCreatorReplyDrafts(raw string, ids map[string]bool) ([]creatorReplyDraft, error) {
-	raw = strings.TrimSpace(raw)
-	const fence = "```"
-	if strings.HasPrefix(raw, fence) && strings.HasSuffix(raw, fence) {
-		raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSuffix(strings.TrimPrefix(raw, fence), fence), "json"))
+	if !utf8.ValidString(raw) {
+		return nil, errCreatorDraftFormat
 	}
-	var encoded []creatorReplyDraft
-	if !strings.HasPrefix(raw, "[") || json.Unmarshal([]byte(raw), &encoded) != nil {
-		return nil, errors.New("模型返回的回复草稿格式无效")
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "```") && strings.HasSuffix(raw, "```") {
+		header, body, ok := strings.Cut(raw, "\n")
+		if ok && (strings.TrimSpace(header) == "```" || strings.EqualFold(strings.TrimSpace(header), "```json")) {
+			raw = strings.TrimSpace(strings.TrimSuffix(body, "```"))
+		}
+	}
+	value, err := strictjson.Decode([]byte(raw))
+	if err != nil {
+		return nil, errCreatorDraftFormat
+	}
+	encoded, ok := value.([]any)
+	if object, isObject := value.(map[string]any); isObject {
+		switch len(object) {
+		case 1:
+			encoded, ok = object["items"].([]any)
+			if !ok {
+				encoded, ok = object["replies"].([]any)
+			}
+		case 2:
+			if len(ids) == 1 && object["id"] != nil && object["text"] != nil {
+				encoded, ok = []any{object}, true
+			}
+		}
+	}
+	if !ok {
+		return nil, errCreatorDraftFormat
+	}
+	if len(encoded) > len(ids) {
+		return nil, errCreatorDraftMapping
 	}
 	rows := make([]creatorReplyDraft, 0, len(encoded))
 	used := make(map[string]bool, len(encoded))
-	for _, item := range encoded {
-		item.Text = strings.TrimSpace(item.Text)
-		if !ids[item.ID] || used[item.ID] || item.Text == "" || !utf8.ValidString(item.Text) || utf8.RuneCountInString(item.Text) > 1000 {
-			return nil, errors.New("模型返回了无效的评论对应关系或草稿")
+	for _, entry := range encoded {
+		row, ok := entry.(map[string]any)
+		if !ok {
+			return nil, errCreatorDraftFormat
 		}
-		used[item.ID] = true
-		rows = append(rows, item)
+		id := biliString(row["id"])
+		text := strings.TrimSpace(biliString(row["text"]))
+		if _, isText := row["text"].(string); len(row) != 2 || !isText {
+			return nil, errCreatorDraftFormat
+		}
+		if !ids[id] || used[id] || text == "" || strings.ContainsRune(text, 0) || utf8.RuneCountInString(text) > 1000 {
+			return nil, errCreatorDraftMapping
+		}
+		used[id] = true
+		rows = append(rows, creatorReplyDraft{ID: id, Text: text})
 	}
 	return rows, nil
 }

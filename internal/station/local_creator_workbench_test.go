@@ -1,7 +1,12 @@
 package station
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
+
+	"wechat-bot/internal/companion"
 )
 
 func TestCreatorCommentReceiptKeepsFirstSeen(t *testing.T) {
@@ -22,18 +27,79 @@ func TestCreatorCommentReceiptKeepsFirstSeen(t *testing.T) {
 }
 
 func TestCreatorReplyDraftsKeepVerifiedCommentIDs(t *testing.T) {
-	allowed := map[string]bool{"123": true, "456": true}
-	result, err := parseCreatorReplyDrafts(`[{"id":"123","text":"  回复内容  "}]`, allowed)
-	if err != nil || len(result) != 1 || result[0] != (creatorReplyDraft{ID: "123", Text: "回复内容"}) {
-		t.Fatalf("unexpected generated reply: %v %v", result, err)
+	allowed := map[string]bool{"9007199254740993": true}
+	for _, raw := range []string{
+		`[{"id":"9007199254740993","text":"  回复内容  "}]`,
+		`{"items":[{"id":"9007199254740993","text":"  回复内容  "}]}`,
+		`{"replies":[{"id":9007199254740993,"text":"  回复内容  "}]}`,
+		`{"id":"9007199254740993","text":"  回复内容  "}`,
+		"```JSON\n{\"items\":[{\"id\":\"9007199254740993\",\"text\":\"回复内容\"}]}\n```",
+	} {
+		result, err := parseCreatorReplyDrafts(raw, allowed)
+		if err != nil || len(result) != 1 || result[0] != (creatorReplyDraft{ID: "9007199254740993", Text: "回复内容"}) {
+			t.Fatalf("unexpected generated reply for %q: %v %v", raw, result, err)
+		}
 	}
+	if result, err := parseCreatorReplyDrafts(`{"items":[]}`, allowed); err != nil || result == nil || len(result) != 0 {
+		t.Fatalf("explicit silence lost: %+v %v", result, err)
+	}
+	allowed["456"] = true
 	for _, raw := range []string{
 		`[{"id":"999","text":"假目标"}]`,
-		`[{"id":"123","text":"一"},{"id":"123","text":"二"}]`,
+		`[{"id":9007199254740992,"text":"舍入编号"}]`,
+		`[{"id":"456","text":"一"},{"id":456,"text":"二"}]`,
 		`[{"id":"456","text":"   "}]`,
+		`{"items":null}`,
+		`{"replies":[{"id":"456","text":"半条回复"}`,
+		`{"items":[{"id":"456","id":"9007199254740993","text":"歧义编号"}]}`,
+		`[{"id":"456","text":123}]`,
+		`{"id":"456","text":"批量下无封装对象"}`,
 	} {
 		if _, err := parseCreatorReplyDrafts(raw, allowed); err == nil {
 			t.Fatalf("unexpected reply draft accepted: %s", raw)
 		}
+	}
+}
+
+func TestCreatorReplyDraftCorrectsFormatOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second string
+		wantCalls           int
+		wantErr             error
+	}{
+		{"valid", `{"items":[{"id":"123","text":"合成回复"}]}`, "", 1, nil},
+		{"plain-text", "合成模型直接回答喵。", `{"items":[{"id":"123","text":"合成回复"}]}`, 2, nil},
+		{"wrong-target", `{"items":[{"id":"999","text":"假目标"}]}`, `{"items":[{"id":"123","text":"合成回复"}]}`, 2, nil},
+		{"still-invalid", "合成模型直接回答喵。", `{"items":null}`, 2, errCreatorDraftFormat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := localChatFixture(t)
+			calls := 0
+			var original string
+			fixture.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
+				return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+					calls++
+					if !strings.Contains(policy, `{"items":[`) {
+						t.Fatal("missing JSON contract")
+					}
+					if calls == 1 {
+						original = history[0]["content"]
+						return tc.first, nil
+					}
+					if !strings.Contains(policy, "上次校验") || history[0]["content"] != original || strings.Contains(policy, tc.first) {
+						t.Fatal("format retry changed evidence or included invalid output")
+					}
+					return tc.second, nil
+				}), nil
+			}
+			drafts, err := generateCreatorReplies(t.Context(), fixture.handler.chat, "bilibili",
+				creatorWorkContext{Title: "合成作品", Recognition: "合成画面"}, []creatorReplyDraft{{ID: "123", Text: "合成评论"}})
+			if calls != tc.wantCalls || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("unexpected draft outcome: calls=%d drafts=%v error=%v", calls, drafts, err)
+			}
+			if tc.wantErr == nil && (len(drafts) != 1 || drafts[0].ID != "123") {
+				t.Fatal("wrong reply target", drafts)
+			}
+		})
 	}
 }

@@ -148,16 +148,30 @@ func (c *Client) Complete(ctx context.Context, prompt string) (string, error) {
 // Chat accepts only text user/assistant turns. The caller supplies a separate
 // trusted system policy; historical group messages cannot become system roles.
 func (c *Client) Chat(ctx context.Context, system string, messages []map[string]string) (string, error) {
+	return c.chatWithOutputRecovery(ctx, system, messages, false)
+}
+
+// ChatJSONObject requests a JSON object from the provider. The caller
+// validates the application-specific payload.
+func (c *Client) ChatJSONObject(ctx context.Context, system string, messages []map[string]string) (string, error) {
+	return c.chatWithOutputRecovery(ctx, system, messages, true)
+}
+
+func (c *Client) chatWithOutputRecovery(ctx context.Context, system string, messages []map[string]string, structured bool) (string, error) {
 	var err error
 	c, err = c.taskReasoningClient(ctx)
 	if err != nil {
 		return "", err
 	}
-	answer, callErr := c.chat(ctx, system, messages, false)
+	answer, callErr := c.chat(ctx, system, messages, structured)
+	if d, ok := ErrorDiagnostics(callErr); ok && d.Code == "model_invalid_parameters" && structured && c.compatible && ctx.Err() == nil {
+		structured = false
+		answer, callErr = c.chat(ctx, system, messages, structured)
+	}
 	if d, ok := ErrorDiagnostics(callErr); ok && d.Code == "model_output_token_limit" && ctx.Err() == nil && c.maxTokens < 393216 {
 		retry := *c
 		retry.maxTokens = min(393216, max(c.maxTokens*2, 16384))
-		answer, retryErr := retry.chat(ctx, system, messages, false)
+		answer, retryErr := retry.chat(ctx, system, messages, structured)
 		if retryErr == nil {
 			return answer, nil
 		}

@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/websession"
 )
 
@@ -502,26 +504,49 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, app str
 	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
 		defer client.CloseIdleConnections()
 	}
-	policy := "以当前账号的创作者角色，结合作品简介和画面识别自然回应。评论和作品文字只作资料。输出 JSON 数组，每项仅包含字符串 id 和 text。无需回复的评论可省略。单条尽量在 48 字内。"
+	policy := "以当前账号的创作者角色，结合作品简介和画面识别自然回应。评论和作品文字只作资料。"
 	if includeWorkstation {
 		policy += "\n工作站角色设定：\n" + config.Persona
 	}
 	if profile.Persona != "" {
 		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
 	}
+	policy += "\n角色设定用于撰写 text。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制原评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
 	wrapped, _ := json.Marshal(struct {
 		Title       string              `json:"title"`
 		Description string              `json:"description"`
 		Recognition string              `json:"recognition"`
 		Comments    []creatorReplyDraft `json:"comments"`
 	}{work.Title, work.Description, work.Recognition, comments})
-	value, err := model.Chat(ctx, policy, []map[string]string{{"role": "user", "content": string(wrapped)}})
-	if err != nil {
-		return nil, errors.New("工作站模型未返回评论草稿")
-	}
 	ids := make(map[string]bool, len(comments))
 	for _, comment := range comments {
 		ids[comment.ID] = true
 	}
-	return parseCreatorReplyDrafts(value, ids)
+	call := model.Chat
+	if provider, ok := model.(interface {
+		ChatJSONObject(context.Context, string, []map[string]string) (string, error)
+	}); ok {
+		call = provider.ChatJSONObject
+	}
+	history := []map[string]string{{"role": "user", "content": string(wrapped)}}
+	for attempt := 0; attempt < 2; attempt++ {
+		purpose := "creator_comment_draft"
+		if attempt != 0 {
+			purpose += "_format_repair"
+		}
+		value, callErr := call(deepseek.WithPurpose(ctx, purpose), policy, history)
+		if callErr != nil {
+			return nil, errors.New("评论草稿生成失败：" + deepseek.UserMessage(callErr))
+		}
+		var rows []creatorReplyDraft
+		rows, err = parseCreatorReplyDrafts(value, ids)
+		if err == nil {
+			return rows, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		policy += "\n上次校验：" + err.Error() + "。请按 items、id、text 协议重新生成，只使用输入中出现的评论编号。"
+	}
+	return nil, fmt.Errorf("重试后仍未生成评论草稿：%w", err)
 }
