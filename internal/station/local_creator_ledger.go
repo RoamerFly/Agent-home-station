@@ -351,7 +351,7 @@ WHERE r.scope=? AND r.state IN ('running','pending') AND r.start<=? AND r.next<=
 AND EXISTS(SELECT 1 FROM event e LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  WHERE e.round=r.id AND ((e.like_state='queued' AND ((r.manual AND COALESCE(d.like_after,0)=0) OR (? AND COALESCE(d.like_after,0)<=?)))
  OR (e.reply_state='queued' AND (e.operation<>'' OR (r.manual AND COALESCE(d.reply_after,0)=0) OR (? AND COALESCE(d.reply_after,0)<=?)))))
-ORDER BY r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), creatorRoundMaxAttempts, setting.Likes, now.Unix(), setting.Replies, now.Unix())
+ORDER BY r.manual DESC,r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), creatorRoundMaxAttempts, setting.Likes, now.Unix(), setting.Replies, now.Unix())
 	if err != nil {
 		return nil, err
 	}

@@ -89,16 +89,16 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 	if err := collectCreatorComments(ctx, db, a.Scope, []creatorComment{{Work: closed, ID: "101", Time: now.Unix(), CanLike: true, CanReply: true, Like: "accepted"}}, now); err != nil {
 		t.Fatal(err)
 	}
-	skipped, err := c.collect(ctx, db, a, "", true)
-	if err != nil || len(skipped) == 0 || skipped[0] != closed || openReads != 1 {
-		t.Fatalf("closed work stopped batch: skipped=%v reads=%d err=%v", skipped, openReads, err)
+	result, err := c.collect(ctx, db, a, "", true)
+	if err != nil || len(result.Closed) == 0 || result.Closed[0] != closed || openReads != 1 {
+		t.Fatalf("closed work stopped batch: skipped=%v reads=%d err=%v", result.Closed, openReads, err)
 	}
 	var like, reply string
 	if err := db.QueryRowContext(ctx, "SELECT like_state,reply_state FROM event WHERE scope=? AND work=?", a.Scope, closed).Scan(&like, &reply); err != nil ||
 		like != "accepted" || reply != "comments_closed" {
 		t.Fatalf("closed work left queued or lost accepted receipt: %s %s %v", like, reply, err)
 	}
-	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, skipped...)
+	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, result.Closed...)
 	if err != nil || n != 1 {
 		t.Fatalf("closed work was queued or open work was lost: %d %v", n, err)
 	}
@@ -504,7 +504,7 @@ func TestCreatorDouyinManualScanWaitsForActiveRound(t *testing.T) {
 			return stationbrowser.DouyinNoticePage{}, err
 		}
 		scans <- in
-		return stationbrowser.DouyinNoticePage{Account: in.Account}, nil
+		return stationbrowser.DouyinNoticePage{Account: in.Account, PagesRead: 2, HasMore: true, Progress: "next_unavailable"}, nil
 	}
 	scan := func(ctx context.Context) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/creator-rounds", strings.NewReader(`{"action":"scan"}`)).WithContext(ctx)
@@ -531,8 +531,15 @@ func TestCreatorDouyinManualScanWaitsForActiveRound(t *testing.T) {
 	<-gate
 	select {
 	case result := <-done:
-		if result.Code != http.StatusOK || len(scans) != 1 {
-			t.Fatalf("manual scan did not finish: %d %s", result.Code, result.Body.String())
+		var report struct {
+			NoticeBatches int    `json:"notice_batches"`
+			HasMore       bool   `json:"has_more"`
+			Progress      string `json:"scan_progress"`
+		}
+		err := json.Unmarshal(result.Body.Bytes(), &report)
+		if result.Code != http.StatusOK || len(scans) != 1 || err != nil ||
+			report.NoticeBatches != 2 || !report.HasMore || report.Progress != "next_unavailable" {
+			t.Fatalf("manual scan did not preserve partial coverage: %d %s, err=%v", result.Code, result.Body.String(), err)
 		}
 		in := <-scans
 		if !in.AllowMarkRead || in.Account != account.ID {
@@ -540,5 +547,34 @@ func TestCreatorDouyinManualScanWaitsForActiveRound(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("manual scan did not resume after the active round")
+	}
+}
+
+func TestCreatorManualRoundPrecedesOlderAutomaticRound(t *testing.T) {
+	ctx := t.Context()
+	db, err := openCreatorLedger(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	settings, err := saveCreatorSettings(ctx, db, "scope", creatorAutomationSettings{Likes: true}, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := []creatorComment{
+		{Work: "older", ID: "1", Time: start.Unix(), Seen: start.Unix(), CanLike: true},
+		{Work: "selected", ID: "2", Time: start.Unix(), Seen: start.Unix(), CanLike: true},
+	}
+	if err := collectCreatorComments(ctx, db, "scope", events, start); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if count, err := queueCreatorManualRound(ctx, db, "scope", "selected", true, false, now); err != nil || count != 1 {
+		t.Fatalf("queue = %d, %v", count, err)
+	}
+	round, err := dueCreatorRound(ctx, db, "scope", settings, now)
+	if err != nil || round == nil || !round.Manual || round.Work != "selected" {
+		t.Fatalf("explicit action did not run first: %+v %v", round, err)
 	}
 }

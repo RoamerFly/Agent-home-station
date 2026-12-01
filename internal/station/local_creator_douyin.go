@@ -34,10 +34,10 @@ func (c *creatorAutomation) douyinCheck(ctx context.Context, a creatorPlatformAc
 	return nil
 }
 
-func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) error {
+func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) (creatorCommentScan, error) {
 	m := c.chat.home.douyinWeb
 	if err := c.douyinCheck(ctx, a); err != nil {
-		return err
+		return creatorCommentScan{}, err
 	}
 	check := func() error { return c.douyinCheck(ctx, a) }
 	pages := 2
@@ -48,18 +48,18 @@ func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a cre
 	page, err := m.readNotice(ctx, a.Profile, request, check)
 	if err != nil {
 		if errors.Is(err, stationbrowser.ErrDouyinNoticeAccountChanged) && check() == nil {
-			return errors.Join(err, m.revokeChangedNoticeAccount(ctx, a.Douyin))
+			return creatorCommentScan{}, errors.Join(err, m.revokeChangedNoticeAccount(ctx, a.Douyin))
 		}
-		return err
+		return creatorCommentScan{}, err
 	}
 	if err := check(); err != nil {
-		return err
+		return creatorCommentScan{}, err
 	}
 	if page.Account != a.ID {
-		return errors.Join(stationbrowser.ErrDouyinNoticeAccountChanged, m.revokeChangedNoticeAccount(ctx, a.Douyin))
+		return creatorCommentScan{}, errors.Join(stationbrowser.ErrDouyinNoticeAccountChanged, m.revokeChangedNoticeAccount(ctx, a.Douyin))
 	}
 	if err := m.captureExecutionRounds(ctx, a.Fish, a.Owner, a.Douyin, page); err != nil {
-		return err
+		return creatorCommentScan{}, err
 	}
 	scope := localDouyinExecutionScope(a.Fish, a.Owner, a.Douyin)
 	events := []creatorComment{}
@@ -69,7 +69,7 @@ func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a cre
 		}
 		evidence, found, err := m.readExecutionNotice(ctx, scope, item.ID)
 		if err != nil {
-			return err
+			return creatorCommentScan{}, err
 		}
 		if !found {
 			continue
@@ -86,7 +86,8 @@ func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a cre
 		events = append(events, creatorComment{Work: item.WorkID, ID: item.ID, Root: in.TargetID, Time: item.CreatedAt, Seen: seen,
 			Author: "抖音互动通知", CanLike: true, CanReply: true})
 	}
-	return collectCreatorComments(ctx, db, a.Scope, events, time.Now())
+	return creatorCommentScan{NoticeBatches: page.PagesRead, HasMore: page.HasMore, Progress: page.Progress},
+		collectCreatorComments(ctx, db, a.Scope, events, time.Now())
 }
 
 type verifiedCreatorDouyinReply struct {

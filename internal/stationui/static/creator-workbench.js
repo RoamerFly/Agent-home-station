@@ -534,9 +534,13 @@
     }
 
 
-    let roundTimer;
-    async function loadRounds() {
-      if (state.busy.has("rounds")) return;
+    let roundTimer, roundLoad;
+    function loadRounds({ fresh = false } = {}) {
+      if (roundLoad) return fresh ? roundLoad.then(() => loadRounds()) : roundLoad;
+      roundLoad = readRounds().finally(() => { roundLoad = undefined; });
+      return roundLoad;
+    }
+    async function readRounds() {
       clearTimeout(roundTimer);
       if (roundAccess()) {
         state.groups = [];
@@ -566,7 +570,7 @@
         state.roundsLoaded = true;
       });
       if (day !== state.day) {
-        void loadRounds();
+        roundTimer = setTimeout(() => { if (state.page === "rounds") void loadRounds(); }, 0);
       } else if (state.page === "rounds" && !document.hidden) {
         const active = state.groups.some((group) => group.state === "running") || state.automation?.likes || state.automation?.replies;
         const delay = roundsPaused() ? Math.max(1000, timestamp(state.platformRetryAt) - Date.now()) : active ? 12000 : 25000;
@@ -598,11 +602,17 @@
         }
         const queued = Number(value.queued) || 0;
         const closed = Number(value.comments_closed) || 0;
-        if (action === "scan") state.roundFeedback = "评论已同步。";
-        else state.roundFeedback = queued ? "已排入 " + queued + " 条评论，按平台回执更新。" : "当前范围内没有可处理的评论。";
+        if (action === "scan") {
+          const batches = Number(value.notice_batches) || 0;
+          state.roundFeedback = batches ? "已同步 " + batches + " 批互动通知。" : "评论已同步。";
+        } else {
+          state.roundFeedback = queued ? "已排入 " + queued + " 条评论，按平台回执更新。" : "当前范围内没有可处理的评论。";
+        }
+        if (value.scan_progress) state.roundFeedback += "抖音未能继续读取后续通知，已同步的记录可以查看。";
+        else if (value.has_more) state.roundFeedback += "还有更早的通知未读取。";
         if (closed) state.roundFeedback += "已跳过 " + closed + " 个关闭评论的作品。";
       });
-      await loadRounds();
+      await loadRounds({ fresh: true });
     }
     function roundState(group) {
       return statusText[group.state] ? group.state : "pending";

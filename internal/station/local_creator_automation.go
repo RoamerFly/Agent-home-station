@@ -226,7 +226,7 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var count int64
-	var closed []string
+	var result creatorCommentScan
 	err := func() error {
 		defer func() { <-gate }()
 		if err := ctx.Err(); err != nil {
@@ -242,10 +242,10 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 			}
 		}
 		var err error
-		closed, err = c.collect(ctx, db, a, input.Work, true)
+		result, err = c.collect(ctx, db, a, input.Work, true)
 		if err == nil && input.Action == "batch" {
 			likes, replies := input.Likes == nil || *input.Likes, input.Replies == nil || *input.Replies
-			count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now(), closed...)
+			count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now(), result.Closed...)
 		}
 		return err
 	}()
@@ -265,7 +265,10 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	if count > 0 {
 		c.requestWake(a.App)
 	}
-	websession.Respond(w, 200, map[string]any{"queued": count, "comments_closed": len(closed)})
+	websession.Respond(w, 200, map[string]any{
+		"queued": count, "comments_closed": len(result.Closed),
+		"notice_batches": result.NoticeBatches, "has_more": result.HasMore, "scan_progress": result.Progress,
+	})
 }
 
 func respondCreatorBiliBackoff(w http.ResponseWriter, pause biliBackoff) {
@@ -329,25 +332,12 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 		return
 	}
 	defer db.Close()
-	// Comment collection depends on interaction settings, independent of work discovery.
-	var active int
-	if db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM settings WHERE likes OR replies)+
-(SELECT count(*) FROM round r WHERE r.state IN ('pending','running') AND
- (r.manual=1 OR r.due<=? OR EXISTS(SELECT 1 FROM event e WHERE e.round=r.id AND e.reply_state='queued' AND e.operation<>'')))`, time.Now().Unix()).Scan(&active) != nil {
-		return
+	var a creatorPlatformAccount
+	if bili {
+		a, err = c.localBiliRoundAccount(ctx)
+	} else {
+		a, err = c.account(ctx, app)
 	}
-	if active == 0 {
-		// Discovery also runs for an enabled Bilibili account with both
-		// comment switches off. Only the newest public work is needed.
-		if b := c.chat.home.biliWorkbench; bili && b != nil && b.onLatestWork != nil && time.Now().After(lane.nextCatalog) && b.savedSession().Cookie != "" {
-			lane.nextCatalog = time.Now().Add(5 * time.Minute)
-			if a, err := c.account(ctx, app); err == nil {
-				_, _ = b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: 1, PageSize: 1}, a.Cookie, a.ID, a.Nav)
-			}
-		}
-		return
-	}
-	a, err := c.account(ctx, app)
 	if err != nil {
 		return
 	}
@@ -363,11 +353,29 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	if err != nil {
 		return
 	}
+	if round == nil && !setting.Likes && !setting.Replies {
+		// Discovery needs only the enabled Bilibili account's latest work.
+		// Interaction settings from other accounts or platforms are irrelevant.
+		if b := c.chat.home.biliWorkbench; bili && b != nil && b.onLatestWork != nil && time.Now().After(lane.nextCatalog) {
+			lane.nextCatalog = time.Now().Add(5 * time.Minute)
+			if verified, err := c.account(ctx, app); err == nil && verified.Scope == a.Scope {
+				_, _ = b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: 1, PageSize: 1}, verified.Cookie, verified.ID, verified.Nav)
+			}
+		}
+		return
+	}
 	if round != nil && round.Manual {
 		c.executeRound(ctx, db, a, setting, *round)
 		return
 	}
 	if setting.Likes || setting.Replies {
+		if bili && a.Nav == nil {
+			verified, err := c.account(ctx, app)
+			if err != nil || verified.Scope != a.Scope {
+				return
+			}
+			a = verified
+		}
 		scan, cancel := context.WithTimeout(ctx, 70*time.Second)
 		_, scanErr := c.collect(scan, db, a, "", false)
 		cancel()
@@ -387,12 +395,19 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	}
 }
 
-func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) ([]string, error) {
+type creatorCommentScan struct {
+	Closed        []string
+	NoticeBatches int
+	HasMore       bool
+	Progress      string
+}
+
+func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) (creatorCommentScan, error) {
 	if a.App == "douyin" {
-		return nil, c.collectDouyin(ctx, db, a, work, manual)
+		return c.collectDouyin(ctx, db, a, work, manual)
 	}
 	b := c.chat.home.biliWorkbench
-	var closed []string
+	var result creatorCommentScan
 	collectWork := func(item biliWorkItem) error {
 		workCtx := ctx
 		if !manual {
@@ -405,7 +420,7 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 			return saveErr
 		}
 		if biliCommentsClosed(err) {
-			closed = append(closed, item.BVID)
+			result.Closed = append(result.Closed, item.BVID)
 			_, writeErr := db.ExecContext(ctx, `UPDATE event SET
 like_state=CASE WHEN like_state='queued' THEN 'comments_closed' ELSE like_state END,
 reply_state=CASE WHEN reply_state='queued' THEN 'comments_closed' ELSE reply_state END
@@ -416,7 +431,7 @@ WHERE scope=? AND work=? AND (like_state='queued' OR reply_state='queued')`, a.S
 	}
 	if work != "" {
 		err := collectWork(biliWorkItem{BVID: work})
-		return closed, err
+		return result, err
 	}
 	const worksBatch = 6
 	var first []biliWorkItem
@@ -443,11 +458,11 @@ WHERE scope=? AND work=? AND (like_state='queued' OR reply_state='queued')`, a.S
 		if cursor > 0 {
 			latest, _, err := readPage(1)
 			if err != nil {
-				return closed, err
+				return result, err
 			}
 			if len(latest) != 0 {
 				if err := collectWork(latest[0]); err != nil && (ctx.Err() != nil || b.creatorPlatformPaused()) {
-					return closed, err
+					return result, err
 				}
 			}
 		}
@@ -456,7 +471,7 @@ WHERE scope=? AND work=? AND (like_state='queued' OR reply_state='queued')`, a.S
 	for {
 		items, more, err := readPage(cursor/worksBatch + 1)
 		if err != nil {
-			return closed, err
+			return result, err
 		}
 		inspected := 0
 		for i, item := range items {
@@ -464,23 +479,25 @@ WHERE scope=? AND work=? AND (like_state='queued' OR reply_state='queued')`, a.S
 				continue
 			}
 			if err := collectWork(item); err != nil && (manual || ctx.Err() != nil || b.creatorPlatformPaused()) {
-				return closed, err
+				return result, err
 			}
 			if !manual {
 				c.scanPage[a.Scope] = cursor/worksBatch*worksBatch + i + 1
 				inspected++
 				if inspected >= 2 && i+1 < len(items) {
-					return closed, nil
+					return result, nil
 				}
 			}
 		}
 		if !more {
-			c.scanPage[a.Scope] = 0
-			return closed, nil
+			if !manual {
+				c.scanPage[a.Scope] = 0
+			}
+			return result, nil
 		}
 		if !manual {
 			c.scanPage[a.Scope] = (cursor/worksBatch + 1) * worksBatch
-			return closed, nil
+			return result, nil
 		}
 		cursor += worksBatch
 	}
