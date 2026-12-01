@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/stationbrowser"
 )
 
 func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
@@ -479,5 +481,64 @@ func TestCreatorBiliHumanActionsSupersedeQueuedAutomation(t *testing.T) {
 		if row.ID == child.ID && (row.Reply != "accepted" || row.Like != "manual_unliked" || row.Draft != "手动回复") {
 			t.Fatalf("child outcomes incorrect: %+v", row)
 		}
+	}
+}
+
+func TestCreatorDouyinManualScanWaitsForActiveRound(t *testing.T) {
+	f, manager, _ := syntheticNoticeFixture(t, true)
+	c := &creatorAutomation{chat: f.handler.chat}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	account, err := c.account(ctx, "douyin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openCreatorLedger(ctx, f.handler.home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	scans := make(chan stationbrowser.DouyinNoticeRequest, 1)
+	manager.readNotice = func(_ context.Context, _ string, in stationbrowser.DouyinNoticeRequest, authorize func() error) (stationbrowser.DouyinNoticePage, error) {
+		if err := authorize(); err != nil {
+			return stationbrowser.DouyinNoticePage{}, err
+		}
+		scans <- in
+		return stationbrowser.DouyinNoticePage{Account: in.Account}, nil
+	}
+	scan := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/creator-rounds", strings.NewReader(`{"action":"scan"}`)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		c.handleAction(w, req, ctx, db, account)
+		return w
+	}
+	gate := c.douyin.operationGate()
+	gate <- struct{}{}
+	waitCtx, cancelWait := context.WithTimeout(ctx, 20*time.Millisecond)
+	w := scan(waitCtx)
+	cancelWait()
+	if w.Code != http.StatusGatewayTimeout || len(scans) != 0 {
+		t.Fatalf("canceled scan crossed the active round: %d %s", w.Code, w.Body.String())
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- scan(ctx) }()
+	select {
+	case result := <-done:
+		t.Fatalf("manual scan was rejected while a round was active: %d %s", result.Code, result.Body.String())
+	case <-time.After(30 * time.Millisecond):
+	}
+	<-gate
+	select {
+	case result := <-done:
+		if result.Code != http.StatusOK || len(scans) != 1 {
+			t.Fatalf("manual scan did not finish: %d %s", result.Code, result.Body.String())
+		}
+		in := <-scans
+		if !in.AllowMarkRead || in.Account != account.ID {
+			t.Fatalf("manual scan lost account or permissions: %+v", in)
+		}
+	case <-ctx.Done():
+		t.Fatal("manual scan did not resume after the active round")
 	}
 }

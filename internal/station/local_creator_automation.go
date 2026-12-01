@@ -26,9 +26,16 @@ type creatorAutomation struct {
 
 type creatorAutomationLane struct {
 	wake        chan struct{}
-	mu          sync.Mutex
+	gateOnce    sync.Once
+	gate        chan struct{}
 	nextWrite   time.Time
 	nextCatalog time.Time
+}
+
+// A waiting manual request can take the slot before the next background tick.
+func (l *creatorAutomationLane) operationGate() chan struct{} {
+	l.gateOnce.Do(func() { l.gate = make(chan struct{}, 1) })
+	return l.gate
 }
 
 func (c *creatorAutomation) lane(app string) *creatorAutomationLane {
@@ -108,6 +115,8 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 		defer cancel()
+		stop := context.AfterFunc(c.chat.ctx, cancel)
+		defer stop()
 		app := r.PathValue("app")
 		var a creatorPlatformAccount
 		var err error
@@ -209,21 +218,45 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	if !c.lane(a.App).mu.TryLock() {
-		websession.Fail(w, 409, "创作者工作台正在同步。请刷新回合，或稍后重试。")
+	gate := c.lane(a.App).operationGate()
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		websession.Fail(w, http.StatusGatewayTimeout, "等待同步位置超时，本次同步未开始")
 		return
 	}
 	var count int64
-	closed, err := c.collect(ctx, db, a, input.Work, true)
-	if err == nil && input.Action == "batch" {
-		likes, replies := input.Likes == nil || *input.Likes, input.Replies == nil || *input.Replies
-		count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now(), closed...)
-	}
-	c.lane(a.App).mu.Unlock()
+	var closed []string
+	err := func() error {
+		defer func() { <-gate }()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if a.App == "bilibili" {
+			b := c.chat.home.biliWorkbench
+			if pause, active := b.platformBackoff(time.Now()); active {
+				return pause
+			}
+			if !b.interestAccountCurrent(c.chat.home, a) {
+				return errors.New("B 站账号或应用状态已变化，请刷新后重试")
+			}
+		}
+		var err error
+		closed, err = c.collect(ctx, db, a, input.Work, true)
+		if err == nil && input.Action == "batch" {
+			likes, replies := input.Likes == nil || *input.Likes, input.Replies == nil || *input.Replies
+			count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now(), closed...)
+		}
+		return err
+	}()
 	if err != nil {
 		var pause biliBackoff
 		if errors.As(err, &pause) {
 			respondCreatorBiliBackoff(w, pause)
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			websession.Fail(w, http.StatusGatewayTimeout, "评论同步超时或已取消，已同步的记录可在列表中查看")
 			return
 		}
 		websession.Fail(w, 409, err.Error())
@@ -277,10 +310,13 @@ func (c *creatorAutomation) run(ctx context.Context, app string) {
 
 func (c *creatorAutomation) step(ctx context.Context, app string) {
 	lane := c.lane(app)
-	if !lane.mu.TryLock() {
+	gate := lane.operationGate()
+	select {
+	case gate <- struct{}{}:
+	default:
 		return
 	}
-	defer lane.mu.Unlock()
+	defer func() { <-gate }()
 	bili := app == "bilibili"
 	if bili && c.chat.home.biliWorkbench != nil {
 		b := c.chat.home.biliWorkbench

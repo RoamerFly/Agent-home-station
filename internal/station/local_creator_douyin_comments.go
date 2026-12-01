@@ -247,11 +247,19 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 	if text == "" || !utf8.ValidString(text) || utf8.RuneCountInString(text) > 1000 || strings.ContainsRune(text, 0) {
 		return nil, errors.New("请填写有效的评论回复正文")
 	}
-	lane := c.lane("douyin")
-	if !lane.mu.TryLock() {
+	gate := c.lane("douyin").operationGate()
+	select {
+	case gate <- struct{}{}:
+	default:
 		return nil, errors.New("抖音工作台正在处理评论，请稍后再发送")
 	}
-	defer lane.mu.Unlock()
+	queued := false
+	defer func() {
+		<-gate
+		if queued {
+			c.requestWake("douyin")
+		}
+	}()
 	if err := guard(ctx); err != nil {
 		return nil, err
 	}
@@ -269,7 +277,7 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 	if err := queueCreatorDouyinManualReply(ctx, ledger, a.Scope, work.ID, in.Target, text, now); err != nil {
 		return nil, err
 	}
-	c.requestWake("douyin")
+	queued = true
 	return map[string]any{"state": "queued"}, nil
 }
 

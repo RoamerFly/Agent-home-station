@@ -262,9 +262,13 @@
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
       if (state.page === "overview") titleBlock.append(element("p", "muted", "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
       header.classList.toggle("intro", state.page === "overview");
+      const refreshingRounds = !state.accountPage && state.page === "rounds" &&
+        (state.busy.has("round-action") || state.busy.has("round-refresh"));
+      const refresh = button(refreshingRounds ? "刷新中…" : "刷新", "quiet", () => void refreshPage());
+      refresh.disabled = refreshingRounds;
       header.replaceChildren(titleBlock, element("div", "cw-tools",
         element("small", "cw-platform", title),
-        button("刷新", "quiet", () => void refreshPage()),
+        refresh,
         button("关闭工作台", "quiet", close)));
       const content = state.accountPage ? accountPage.node : ({ overview, rounds, works, settings })[state.page]();
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
@@ -313,7 +317,13 @@
       }
       const page = state.page;
       if (page === "overview") await Promise.all([loadAccount(), loadCatalog(), loadChat(), loadPublications()]);
-      if (page === "rounds") await loadRounds();
+      if (page === "rounds") {
+        await run("round-refresh", async () => {
+          if (roundAccess()) await loadAccount();
+          if (!roundAccess() && !roundsPaused()) await submitCommentRound("scan", false, false);
+          else await loadRounds();
+        });
+      }
       if (page === "works") {
         if (state.workTab === "drafts") await loadPublications();
         else {
@@ -572,7 +582,7 @@
       if (!roundAccess()) await loadRounds();
     }
     async function submitCommentRound(action, likes, replies, workID = state.workFilter) {
-      if (roundAccess() || roundsPaused() || douyin && replies && !state.account?.replies_enabled) return;
+      if (roundAccess() || roundsPaused() || state.busy.has("round-action") || douyin && replies && !state.account?.replies_enabled) return;
       state.roundFeedback = "";
       await run("round-action", async () => {
         let value;
@@ -627,7 +637,7 @@
         render();
       });
       const byState = select([["", "全部状态"], ...Object.entries(statusText)], state.statusFilter, (value) => { state.statusFilter = value; render(); });
-      const scan = button("同步评论", "quiet", () => void submitCommentRound("scan", false, false));
+      const scan = button(state.busy.has("round-action") ? "同步中…" : "同步评论", "quiet", () => void submitCommentRound("scan", false, false));
       scan.disabled = blocked;
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
         element("label", "", "状态", byState), element("label", "", "日期", day), scan,
@@ -670,7 +680,11 @@
         }
       }
       content.append(message("round-notices"), message("rounds"), message("round-action"));
-      if (state.roundFeedback) content.append(element("small", "cw-status", state.roundFeedback));
+      if (state.busy.has("round-action")) {
+        const status = element("p", "cw-status", "已发起评论同步。如果后台正在处理，会在当前任务完成后继续。");
+        status.setAttribute("role", "status");
+        content.append(status);
+      } else if (state.roundFeedback) content.append(element("small", "cw-status", state.roundFeedback));
       if (!access) content.append(rows);
       return content;
     }
