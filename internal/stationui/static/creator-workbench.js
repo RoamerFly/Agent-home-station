@@ -641,6 +641,7 @@
           element("time", "", prettyTime(row.time, displayClock))),
           element("p", "", row.text || "通知已收取，评论正文待读取"));
         if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
+        if (row.like === "comments_closed" || row.reply === "comments_closed") details.append(blank("B 站评论区已关闭，已跳过互动。"));
         if (row.like === "uncertain" || row.reply === "uncertain") details.append(blank("平台回执待核对。"));
         if (row.reply === "failed") details.append(blank("平台未确认回复。"));
         comments.append(details);
@@ -809,6 +810,7 @@
         } else {
           const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size });
           entry.closed = result.comments_closed === true;
+          if (entry.closed) entry.rows = [];
           rows = (result.replies || []).map(biliComment);
           const count = Number(result.page?.count ?? NaN);
           more = rows.length >= size && (!Number.isFinite(count) || page * size < count);
@@ -879,6 +881,12 @@
         const out = await bili(editor ? "reply" : "like", {
           ...target, request_id: requestID, ...(editor ? { message: editor.text.trim() } : { liked: !row.liked })
         });
+        if (out.comments_closed === true) {
+          if (editor) editor.requestID = "";
+          state.commentStatus.set(key, "B 站已关闭该评论区，互动已跳过。");
+          await loadWorkComments(work, { refresh: true, root: root === row.id ? "" : root });
+          return;
+        }
         if (out.state !== "accepted") throw new Error(out.error || "平台回执待核对，请刷新评论查看。");
         if (!editor) {
           row.liked = !row.liked;
@@ -910,6 +918,11 @@
         const target = commentTarget(work, root, row);
         const out = douyin ? await sendJSON(appURL + "/workbench/comments", { ...target, action: "draft" })
           : await sendJSON(appURL + "/workbench/reply-drafts", target);
+        if (out.comments_closed === true) {
+          state.commentStatus.set(commentKey(work, row.id), "B 站已关闭该评论区。");
+          await loadWorkComments(work, { refresh: true, root: root === row.id ? "" : root });
+          return;
+        }
         const draft = out.items?.find((item) => item.id === row.id)?.text;
         if (!draft) throw new Error("AI 本次未生成草稿，可手动回复。");
         if (state.editor === editor && editor.text === original) {

@@ -342,12 +342,16 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 			defer cancel()
 		}
 		events, err := b.collectCreatorWork(workCtx, a.Cookie, a.ID, item)
-		if biliCommentsClosed(err) {
-			closed = append(closed, item.BVID)
-			return nil
-		}
 		if saveErr := collectCreatorComments(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
 			return saveErr
+		}
+		if biliCommentsClosed(err) {
+			closed = append(closed, item.BVID)
+			_, writeErr := db.ExecContext(ctx, `UPDATE event SET
+like_state=CASE WHEN like_state='queued' THEN 'comments_closed' ELSE like_state END,
+reply_state=CASE WHEN reply_state='queued' THEN 'comments_closed' ELSE reply_state END
+WHERE scope=? AND work=? AND (like_state='queued' OR reply_state='queued')`, a.Scope, item.BVID)
+			return writeErr
 		}
 		return err
 	}
@@ -680,7 +684,7 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	}
 	receipt := biliMap(out)
 	if receipt["comments_closed"] == true {
-		return saveCreatorOutcome(ctx, db, a.Scope, event, field, "skipped")
+		return saveCreatorOutcome(ctx, db, a.Scope, event, field, "comments_closed")
 	}
 	state := "uncertain"
 	if receipt["state"] == "not_submitted" {

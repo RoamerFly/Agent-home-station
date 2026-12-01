@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -131,6 +132,48 @@ func TestBiliWorkbenchLoginReplyReplayAndPrecision(t *testing.T) {
 }
 
 func mustBiliJSON(v any) []byte { raw, _ := json.Marshal(v); return raw }
+
+func TestBiliWorkbenchClosedCommentsAndReopenedRetry(t *testing.T) {
+	readCode := 12061
+	writes := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply":
+			return fmt.Sprintf(`{"code":%d,"message":"UP主已关闭评论区"}`, readCode)
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":2,"oid":42,"type":1,"root":0,"mid":321},"replies":[]}}`
+		case "/x/v2/reply/action":
+			writes++
+			if writes == 1 {
+				return `{"code":12061,"message":"UP主已关闭评论区"}`
+			}
+			return `{"code":0,"data":{}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	const work = "BV1GJ411x7h7"
+	for _, code := range []int{12002, 12061} {
+		readCode = code
+		out, err := b.execute(t.Context(), biliWorkbenchInput{Action: "comments", BVID: work})
+		if err != nil || biliMap(out)["comments_closed"] != true {
+			t.Fatalf("closure %d: %+v %v", code, out, err)
+		}
+	}
+	in := biliWorkbenchInput{Action: "like", BVID: work, Target: "2", Root: "2", Liked: true, RequestID: "synthetic-reopen"}
+	for _, want := range []string{"comments_closed", "accepted", "accepted"} {
+		out, err := b.execute(t.Context(), in)
+		if err != nil || biliMap(out)["state"] != want {
+			t.Fatalf("want %s after closure: %+v %v", want, out, err)
+		}
+	}
+	if writes != 2 {
+		t.Fatalf("accepted action resubmitted: %d writes", writes)
+	}
+}
 
 func TestBiliWorkbenchUncertainLikeNeverReplays(t *testing.T) {
 	b := &biliWorkbench{dir: t.TempDir()}

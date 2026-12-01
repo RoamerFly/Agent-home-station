@@ -155,7 +155,7 @@ func (e *biliResponseError) Error() string {
 
 func biliCommentsClosed(err error) bool {
 	var response *biliResponseError
-	return errors.As(err, &response) && response.code == 12002
+	return errors.As(err, &response) && (response.code == 12002 || response.code == 12061)
 }
 
 func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cookie string, post bool) (map[string]any, error) {
@@ -373,7 +373,12 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			if saved["fingerprint"] != fingerprint {
 				return nil, errors.New("请求编号已用于其他操作或账号")
 			}
-			return saved, nil
+			if saved["comments_closed"] != true {
+				return saved, nil
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return nil, err
@@ -402,15 +407,19 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			pending["error"] = err.Error()
 			if biliCommentsClosed(err) {
 				pending["comments_closed"] = true
+				pending["state"] = "comments_closed"
 			}
 			var pause biliBackoff
-			if started && (errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)) {
+			if started && (pending["comments_closed"] == true || errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)) {
 				// A platform precondition/rate rejection is definitive. The
 				// worker may retry after the published wait. Other submission
 				// errors retain the existing uncertain receipt.
 				if removeErr := os.Remove(path); removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
 					started = false
 				}
+			}
+			if !started && pending["comments_closed"] == true {
+				return pending, nil
 			}
 			if !started {
 				pending["state"] = "not_submitted"

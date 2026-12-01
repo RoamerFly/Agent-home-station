@@ -356,7 +356,7 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	closed, _ := json.Marshal(append([]string{}, closedWorks...))
 	const eligible = `e.scope=? AND (?='' OR e.work=?) AND e.operation='' AND r.state<>'running'
  AND e.work NOT IN (SELECT value FROM json_each(?))
- AND ((? AND e.can_like AND e.like_state IN ('off','queued','failed') AND e.reply_state<>'accepted') OR (? AND e.can_reply AND e.reply_state IN ('off','queued','failed')))`
+ AND ((? AND e.can_like AND e.like_state IN ('off','queued','failed','comments_closed') AND e.reply_state<>'accepted') OR (? AND e.can_reply AND e.reply_state IN ('off','queued','failed','comments_closed')))`
 	// Moving a comment into a manual round must not expedite the other
 	// pre-existing automatic action. Retain its original retry time.
 	_, err = tx.ExecContext(ctx, `INSERT INTO manual_action_delay(scope,work,id,like_after,reply_after)
@@ -369,8 +369,8 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE event SET round=?,like_state=CASE WHEN ? AND can_like AND like_state IN ('off','failed') THEN 'queued' ELSE like_state END,
- reply_state=CASE WHEN ? AND can_reply AND reply_state IN ('off','failed') THEN 'queued' ELSE reply_state END
+	res, err := tx.ExecContext(ctx, `UPDATE event SET round=?,like_state=CASE WHEN ? AND can_like AND like_state IN ('off','failed','comments_closed') THEN 'queued' ELSE like_state END,
+ reply_state=CASE WHEN ? AND can_reply AND reply_state IN ('off','failed','comments_closed') THEN 'queued' ELSE reply_state END
  WHERE (scope,work,id) IN (SELECT e.scope,e.work,e.id FROM event e JOIN round r ON r.id=e.round WHERE `+eligible+`)`,
 		id, likes, replies, scope, work, work, string(closed), likes, replies)
 	if err != nil {

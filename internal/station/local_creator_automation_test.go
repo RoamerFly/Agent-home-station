@@ -59,7 +59,7 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 			return `{"code":0,"data":{"page":{"count":7},"list":{"vlist":[{"mid":123,"aid":43,"bvid":"BV1GJ411x7h7"}]}}}`
 		case "/x/v2/reply":
 			if r.URL.Query().Get("oid") == "43" {
-				return `{"code":12002,"message":"当前页面评论功能已关闭"}`
+				return `{"code":12061,"message":"UP主已关闭评论区"}`
 			}
 			openReads++
 			return `{"code":0,"data":{"page":{"count":1},"replies":[{"rpid":100,"oid":42,"type":1,"mid":998,"root":0,"content":{"message":"合成评论"}}]}}`
@@ -81,12 +81,20 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 	}
 	defer db.Close()
 	now := time.Now()
-	if err := collectCreatorComments(ctx, db, a.Scope, []creatorComment{{Work: closed, ID: "101", CanLike: true}}, now); err != nil {
+	if _, err := saveCreatorSettings(ctx, db, a.Scope, creatorAutomationSettings{Likes: true, Replies: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectCreatorComments(ctx, db, a.Scope, []creatorComment{{Work: closed, ID: "101", Time: now.Unix(), CanLike: true, CanReply: true, Like: "accepted"}}, now); err != nil {
 		t.Fatal(err)
 	}
 	skipped, err := c.collect(ctx, db, a, "", true)
 	if err != nil || len(skipped) == 0 || skipped[0] != closed || openReads != 1 {
 		t.Fatalf("closed work stopped batch: skipped=%v reads=%d err=%v", skipped, openReads, err)
+	}
+	var like, reply string
+	if err := db.QueryRowContext(ctx, "SELECT like_state,reply_state FROM event WHERE scope=? AND work=?", a.Scope, closed).Scan(&like, &reply); err != nil ||
+		like != "accepted" || reply != "comments_closed" {
+		t.Fatalf("closed work left queued or lost accepted receipt: %s %s %v", like, reply, err)
 	}
 	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, skipped...)
 	if err != nil || n != 1 {

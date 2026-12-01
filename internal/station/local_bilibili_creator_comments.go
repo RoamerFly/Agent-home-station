@@ -113,7 +113,8 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 			var children []map[string]any
 			if childCount > 0 {
 				_, children, err = b.creatorThread(ctx, cookie, work, root)
-				if biliCommentsClosed(err) {
+				var response *biliResponseError
+				if errors.As(err, &response) && response.code == 12002 {
 					continue
 				}
 				if err != nil {

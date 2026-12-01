@@ -74,6 +74,10 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		if err != nil {
+			if biliCommentsClosed(err) {
+				websession.Respond(w, http.StatusOK, map[string]any{"comments_closed": true})
+				return
+			}
 			websession.Fail(w, http.StatusConflict, err.Error())
 			return
 		}
