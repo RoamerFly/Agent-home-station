@@ -74,6 +74,16 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 			return
 		}
 		mid := biliString(nav["mid"])
+		identity, err := home.applicationOwner()
+		if err != nil {
+			websession.Fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		a := creatorPlatformAccount{App: "bilibili", Fish: identity.FishID, Owner: identity.ID, ID: mid, Cookie: cookie}
+		if saved, err := readCreatorWorkContext(home.dataDir, a, id, ""); err == nil {
+			websession.Respond(w, http.StatusOK, biliCreatorRecognition{Video: id, Summary: saved.Recognition})
+			return
+		}
 		work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, cookie, mid)
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, err.Error())
@@ -86,6 +96,10 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 		}
 		record, err := b.cachedRecognition(mid, id, cid)
 		if err == nil {
+			if _, err := saveBiliCreatorReplyContext(home.dataDir, a, id, work, record.Summary); err != nil {
+				websession.Fail(w, http.StatusConflict, err.Error())
+				return
+			}
 			websession.Respond(w, http.StatusOK, record)
 			return
 		}
@@ -99,6 +113,10 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 		}
 		record, err = b.recognizeCreatorVideo(ctx, home, cookie, mid, id, work)
 		if err != nil {
+			websession.Fail(w, http.StatusConflict, err.Error())
+			return
+		}
+		if _, err := saveBiliCreatorReplyContext(home.dataDir, a, id, work, record.Summary); err != nil {
 			websession.Fail(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -173,7 +191,7 @@ func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHo
 	if size > maxVideo {
 		return value, errors.New("当前视频超过 512 MiB 的单次识别容量")
 	}
-	page, err := mediaobserve.SampleFramePage(ctx, path, stage, 0, 12)
+	page, err := mediaobserve.SampleOverviewFrames(ctx, path, stage, 12)
 	if err != nil {
 		return value, errors.New("视频画面提取失败，请检查 FFmpeg")
 	}
@@ -184,7 +202,7 @@ func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHo
 		times = append(times, frame.TimeSeconds)
 	}
 	hash := hex.EncodeToString(digest.Sum(nil))
-	prompt := fmt.Sprintf("这些是同一视频按秒采样的画面，采样时间为 %v 秒，视频长 %.1f 秒。简述可见的场景、人物和事件，供作者回复评论时参考。标记可见的时间段。", times, page.DurationSeconds)
+	prompt := fmt.Sprintf("这些是同一视频从头到尾采样的画面，采样时间为 %v 秒，视频长 %.1f 秒。简述可见的场景、人物和事件，供作者回复评论时参考。标记可见的时间段。", times, page.DurationSeconds)
 	text, err := home.observeLocalStationImages(ctx, "bili-creator:"+localCheckpointKey(mid, id, cid, hash, version), prompt, frames, 0, check)
 	if err != nil || strings.TrimSpace(text) == "" {
 		return value, errors.New("视觉服务未返回作品识别结果")

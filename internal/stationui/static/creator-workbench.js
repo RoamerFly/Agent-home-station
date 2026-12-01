@@ -253,7 +253,10 @@
         if (!state.profile) void loadSettings();
         void loadAutomationSettings();
       }
-      if (page === "works" && state.workTab === "public") void loadSelectedWork();
+      if (page === "works" && state.workTab === "public") {
+        void loadSelectedWork();
+        if (!state.automation) void loadAutomationSettings();
+      }
     }
     function openAccount() {
       state.page = "settings";
@@ -497,14 +500,14 @@
       });
       if (day !== state.day) void loadRounds();
     }
-    async function submitCommentRound(action, likes, replies) {
+    async function submitCommentRound(action, likes, replies, workID = state.workFilter) {
       if (action === "batch" && douyin && replies && !state.account?.replies_enabled) {
         openAccount();
         return;
       }
       await run("round-action", async () => {
         const value = await sendJSON(appURL + "/creator-rounds", {
-          action, work_id: state.workFilter, likes, replies
+          action, work_id: workID, likes, replies
         });
         const queued = Number(value.queued) || 0;
         if (action === "scan") state.roundFeedback = "评论已同步。";
@@ -863,6 +866,42 @@
       return column;
     }
 
+    function commentControls() {
+      const controls = element("div", "cw-tools cw-comment-controls");
+      controls.setAttribute("role", "group");
+      controls.setAttribute("aria-label", "作品评论互动");
+      const work = currentWork();
+      const busy = state.busy.has("comment-settings") || state.busy.has("settings-save");
+      const ready = !!state.automation && connected() && (!douyin || state.account?.notice_bound && state.account?.notice_agent_enabled);
+      for (const [label, key] of [["自动点赞", "likes"], ["自动回复", "replies"]]) {
+        const active = !!state.automation?.[key];
+        const control = button(label, "cw-auto-control", () => {
+          if (douyin && key === "replies" && !active && !state.account?.replies_enabled) {
+            openAccount();
+            return;
+          }
+          const selection = { likes: state.automation.likes, replies: state.automation.replies, [key]: !active };
+          void run("comment-settings", () => updateCommentAutomation(selection.likes, selection.replies));
+        });
+        control.setAttribute("aria-pressed", String(active));
+        control.dataset.focusKey = "auto-" + key;
+        control.title = ready ? "适用于当前账号的新评论" : "完成账号登录和评论授权后可设置";
+        control.disabled = !ready || busy;
+        controls.append(control);
+      }
+      for (const [label, likes, replies] of [["一键点赞", true, false], ["一键回复", false, true]]) {
+        const control = button(label, "", () => {
+          state.roundFeedback = "";
+          void submitCommentRound("batch", likes, replies, work.id);
+        });
+        control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
+        control.title = work?.video ? "处理当前作品的评论" : "请选择一个公开视频";
+        control.disabled = !ready || !work?.video || state.busy.has("round-action");
+        controls.append(control);
+      }
+      return controls;
+    }
+
     function works() {
       const content = element("div", "cw-page");
       const bar = element("div", "cw-work-bar");
@@ -873,8 +912,10 @@
         tab.addEventListener("click", () => {
           state.workTab = id;
           render();
-          if (id === "public") void loadSelectedWork();
-          else void loadPublications();
+          if (id === "public") {
+            void loadSelectedWork();
+            if (!state.automation) void loadAutomationSettings();
+          } else void loadPublications();
         });
         tabs.append(tab);
       }
@@ -890,13 +931,17 @@
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
-      bar.append(tabs, element("div", "cw-tools", state.workTab === "public" ? search : null, newWork));
+      bar.append(tabs, element("div", "cw-work-actions",
+        state.workTab === "public" ? commentControls() : null,
+        element("div", "cw-tools", state.workTab === "public" ? search : null, newWork)));
       content.append(bar);
       if (state.workTab === "drafts") {
         content.append(message("publication-list"), element("div", "cw-works cw-creation-works",
           element("section", "", generation.node, queue()), element("section", "cw-draft-column", draftEditor())));
         return content;
       }
+      content.append(message("automation"), message("comment-settings"), message("round-action"));
+      if (state.roundFeedback) content.append(element("p", "cw-status", state.roundFeedback));
       const filtered = state.works.filter((item) => (item.title + " " + item.desc).toLocaleLowerCase().includes(state.query.toLocaleLowerCase().trim()));
       const label = state.workComplete ? "共 " + state.works.length + " 个公开作品" : "已读取 " + state.works.length + " 个公开作品";
       const side = element("section", "", element("div", "cw-titleline", element("small", "", label),
@@ -963,24 +1008,38 @@
         state.automation = await request(appURL + "/creator-rounds?view=settings");
       });
     }
+    async function updateCommentAutomation(likes, replies) {
+      const current = state.automation;
+      if (!current) throw new Error("请先读取评论互动设置。");
+      const originalLikeGrant = !!state.account?.auto_comment_likes_enabled;
+      const changeLikeGrant = douyin && likes !== originalLikeGrant;
+      const changeGrant = async (enabled) => {
+        state.account = await sendJSON(loginURL, { action: "set_auto_comment_likes", revision: state.account.revision, allow_auto_comment_likes: enabled });
+      };
+      if (changeLikeGrant) await changeGrant(likes);
+      if (likes === !!current.likes && replies === !!current.replies) return;
+      try {
+        state.automation = await sendJSON(appURL + "/creator-rounds", {
+          action: "settings", revision: current.revision, likes, replies
+        });
+      } catch (reason) {
+        await loadAutomationSettings();
+        if (changeLikeGrant && state.automation?.likes !== likes) {
+          try {
+            await changeGrant(originalLikeGrant);
+          } catch {
+            await loadAccount();
+            throw new Error(reason.message + "。请核对抖音自动点赞许可。");
+          }
+        }
+        throw reason;
+      }
+    }
     async function saveSettings(likes, replies) {
       await run("settings-save", async () => {
         if (!state.profile) throw new Error("请先读取角色设定。");
         state.profile = await sendJSON(appURL + "/persona", { revision: state.profile.revision, persona: state.settingsDraft || "" }, "PUT");
-        if (douyin && state.account && likes !== !!state.account.auto_comment_likes_enabled) {
-          try {
-            state.account = await sendJSON(loginURL, { action: "set_auto_comment_likes", revision: state.account.revision, allow_auto_comment_likes: likes });
-          } catch (reason) {
-            await loadAccount();
-            throw new Error("角色设定已保存。自动点赞设置未保存：" + reason.message);
-          }
-        }
-        if (state.automation && (replies !== !!state.automation.replies || likes !== !!state.automation.likes)) {
-          const autoLikes = douyin ? !!state.account?.auto_comment_likes_enabled : likes;
-          state.automation = await sendJSON(appURL + "/creator-rounds", {
-            action: "settings", revision: state.automation.revision, likes: autoLikes, replies
-          });
-        }
+        if (state.automation) await updateCommentAutomation(likes, replies);
         state.settingsSaved = true;
       });
     }
@@ -1011,8 +1070,8 @@
         state.settingsSaved = false;
         count.textContent = Array.from(appRole.value).length + " / 4000";
       });
-      const [likes, likeControl] = toggle(douyin ? !!state.account?.auto_comment_likes_enabled : !!state.automation?.likes,
-        !connected() || !douyin && !state.automation, "处理新收到且符合条件的评论。", "评论自动点赞");
+      const [likes, likeControl] = toggle(!!state.automation?.likes,
+        !connected() || !state.automation, "处理新收到且符合条件的评论。", "评论自动点赞");
       const replyReady = connected() && !!state.automation && (!douyin || !!state.account?.replies_enabled);
       const [replies, replyControl] = toggle(!!state.automation?.replies, !replyReady,
         replyReady ? "由工作站模型按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");

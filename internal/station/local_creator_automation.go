@@ -342,7 +342,11 @@ reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncer
 		err.Error(), time.Now().Add(time.Duration(round.Attempts+1)*time.Minute).Unix(), round.ID, a.Scope)
 }
 
-func (c *creatorAutomation) actionAllowed(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, field string) error {
+func creatorActionEnabled(manual bool, after int64, enabled bool, now time.Time) bool {
+	return manual && after == 0 || enabled && after <= now.Unix()
+}
+
+func (c *creatorAutomation) actionAllowed(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, field string, after int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -350,14 +354,14 @@ func (c *creatorAutomation) actionAllowed(ctx context.Context, db *sql.DB, a cre
 	if err != nil || owner.ID != a.Owner || owner.FishID != a.Fish || c.chat.stopping.Load() {
 		return errors.New("工作站身份或服务状态已变化")
 	}
-	if round.Manual {
+	if round.Manual && after == 0 {
 		return nil
 	}
 	s, err := readCreatorSettings(ctx, db, a.Scope)
 	if err != nil {
 		return err
 	}
-	if field == "like_state" && !s.Likes || field == "reply_state" && !s.Replies {
+	if !creatorActionEnabled(round.Manual, after, field == "like_state" && s.Likes || field == "reply_state" && s.Replies, time.Now()) {
 		return errors.New("评论自动互动已关闭")
 	}
 	return nil
@@ -370,31 +374,26 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 	b := c.chat.home.biliWorkbench
 	byWork := map[string][]creatorComment{}
 	for _, event := range round.Comments {
-		if event.Like == "queued" && (round.Manual || settings.Likes) {
+		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, settings.Likes, time.Now()) {
 			if err := c.performBili(ctx, db, a, round, event, "like_state"); err != nil {
 				return err
 			}
 		}
-		if event.Reply == "queued" && (round.Manual || settings.Replies) {
+		if event.Reply == "queued" && creatorActionEnabled(round.Manual, event.ReplyAfter, settings.Replies, time.Now()) {
 			byWork[event.Work] = append(byWork[event.Work], event)
 		}
 	}
 	for workID, events := range byWork {
-		work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: workID}, a.Cookie, a.ID)
+		if err := c.actionAllowed(ctx, db, a, round, "reply_state", events[0].ReplyAfter); err != nil {
+			return err
+		}
+		visionCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
+		work, err := b.creatorReplyContext(visionCtx, c.chat.home, a, workID)
+		cancel()
 		if err != nil {
 			return err
 		}
-		cid := biliString(work.Data["cid"])
-		summary := ""
-		if cached, err := b.cachedRecognition(a.ID, workID, cid); err == nil {
-			summary = cached.Summary
-		} else if biliInteger.MatchString(cid) {
-			visionCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-			recognized, _ := b.recognizeCreatorVideo(visionCtx, c.chat.home, a.Cookie, a.ID, workID, work)
-			cancel()
-			summary = recognized.Summary
-		}
-		if err := c.prepareReplies(ctx, db, a, work.Data, summary, events); err != nil {
+		if err := c.prepareReplies(ctx, db, a, work, events); err != nil {
 			return err
 		}
 		for _, event := range events {
@@ -409,7 +408,7 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 	return nil
 }
 
-func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work map[string]any, summary string, events []creatorComment) error {
+func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work creatorWorkContext, events []creatorComment) error {
 	for offset := 0; offset < len(events); offset += 30 {
 		batch := events[offset:min(offset+30, len(events))]
 		prompt := make([]creatorReplyDraft, 0, len(batch))
@@ -421,7 +420,7 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 		if len(prompt) == 0 {
 			continue
 		}
-		generated, err := generateCreatorReplies(ctx, c.chat, a.App, work, summary, prompt)
+		generated, err := generateCreatorReplies(ctx, c.chat, a.App, work, prompt)
 		if err != nil {
 			return err
 		}
@@ -448,7 +447,11 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 }
 
 func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, field string) error {
-	if err := c.actionAllowed(ctx, db, a, round, field); err != nil {
+	after := event.ReplyAfter
+	if field == "like_state" {
+		after = event.LikeAfter
+	}
+	if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
 		return err
 	}
 	action := strings.TrimSuffix(field, "_state")
@@ -458,7 +461,7 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	}
 	input := biliWorkbenchInput{Action: action, Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID,
 		Liked: action == "like", Message: text, RequestID: localCheckpointKey("creator-platform-action-v1", a.Scope, event.Work, event.ID, action),
-		expectedMID: a.ID, beforeWrite: func() error { return c.actionAllowed(ctx, db, a, round, field) }}
+		expectedMID: a.ID, beforeWrite: func() error { return c.actionAllowed(ctx, db, a, round, field, after) }}
 	b := c.chat.home.biliWorkbench
 	b.mu.Lock()
 	out, err := b.execute(ctx, input)
@@ -473,7 +476,10 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	return saveCreatorOutcome(ctx, db, a.Scope, event, field, state)
 }
 
-func generateCreatorReplies(ctx context.Context, chat *localChatService, app string, work map[string]any, summary string, comments []creatorReplyDraft) ([]creatorReplyDraft, error) {
+func generateCreatorReplies(ctx context.Context, chat *localChatService, app string, work creatorWorkContext, comments []creatorReplyDraft) ([]creatorReplyDraft, error) {
+	if strings.TrimSpace(work.Recognition) == "" {
+		return nil, errors.New("作品内容待识别")
+	}
 	var model companion.LanguageModel
 	var config LocalModelSettings
 	var err error
@@ -499,7 +505,12 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, app str
 	if profile.Persona != "" {
 		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
 	}
-	wrapped, _ := json.Marshal(map[string]any{"title": work["title"], "description": work["desc"], "recognition": summary, "comments": comments})
+	wrapped, _ := json.Marshal(struct {
+		Title       string              `json:"title"`
+		Description string              `json:"description"`
+		Recognition string              `json:"recognition"`
+		Comments    []creatorReplyDraft `json:"comments"`
+	}{work.Title, work.Description, work.Recognition, comments})
 	value, err := model.Chat(ctx, policy, []map[string]string{{"role": "user", "content": string(wrapped)}})
 	if err != nil {
 		return nil, errors.New("工作站模型未返回评论草稿")

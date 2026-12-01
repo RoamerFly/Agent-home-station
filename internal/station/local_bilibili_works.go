@@ -156,14 +156,25 @@ func (b *biliWorkbench) myWorks(ctx context.Context, in biliWorkbenchInput, cook
 		return nil, errors.New("B站视频总数无效")
 	}
 	session := sha256.Sum256([]byte(cookie))
-	if b.publicWorks == nil || b.publicWorksSession != session || b.publicWorksMID != mid || in.Page == 1 && in.Keyword == "" {
+	b.publicWorksMu.Lock()
+	if b.publicWorks == nil || b.publicWorksSession != session || b.publicWorksMID != mid {
 		b.publicWorks = make(map[string]biliPublicWork)
 		b.publicWorksSession, b.publicWorksMID = session, mid
 	}
 	for id, work := range known {
 		b.publicWorks[id] = work
 	}
+	b.publicWorksMu.Unlock()
 	return map[string]any{"items": items, "kind": "video", "account_mid": mid, "page": in.Page, "page_size": in.PageSize, "total": total, "has_more": int64(in.Page)*int64(in.PageSize) < count}, nil
+}
+
+func (b *biliWorkbench) catalogWork(cookie, mid, id string) biliPublicWork {
+	b.publicWorksMu.RLock()
+	defer b.publicWorksMu.RUnlock()
+	if cookie == "" || b.publicWorksSession != sha256.Sum256([]byte(cookie)) || mid != "" && b.publicWorksMID != mid {
+		return biliPublicWork{}
+	}
+	return b.publicWorks[id]
 }
 
 // WBI is Bilibili's request-signature protocol, using keys from the current nav

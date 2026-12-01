@@ -143,7 +143,7 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 	notice := localDouyinNoticeProof{record: a.Douyin, profile: a.Profile}
 	byWork := map[string][]creatorComment{}
 	for _, event := range round.Comments {
-		if event.Like == "queued" && (round.Manual || setting.Likes) || event.Reply == "queued" && (round.Manual || setting.Replies) {
+		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) || event.Reply == "queued" && creatorActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now()) {
 			byWork[event.Work] = append(byWork[event.Work], event)
 		}
 	}
@@ -153,7 +153,7 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 		for _, event := range events {
 			// A persisted job is checked directly so the input transcript and
 			// target proofs need not be loaded again after an uncertain send.
-			wantReply := event.Reply == "queued" && (round.Manual || setting.Replies)
+			wantReply := event.Reply == "queued" && creatorActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())
 			if wantReply && !a.Douyin.RepliesEnabled {
 				deferred = errors.New("抖音评论回复许可已关闭")
 				wantReply = false
@@ -215,7 +215,7 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 			if _, err := db.ExecContext(ctx, "UPDATE event SET text=? WHERE scope=? AND work=? AND id=?", event.Text, a.Scope, event.Work, event.ID); err != nil {
 				return err
 			}
-			if event.Like == "queued" && (round.Manual || setting.Likes) {
+			if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) {
 				if err := c.likeDouyinRoundComment(ctx, db, a, round, event, relation, evidence.creatorAccount); err != nil {
 					deferred = err
 				}
@@ -246,7 +246,7 @@ func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *
 		if err := c.douyinCheck(ctx, a); err != nil {
 			return err
 		}
-		return c.actionAllowed(ctx, ledger, a, round, "like_state")
+		return c.actionAllowed(ctx, ledger, a, round, "like_state", event.LikeAfter)
 	}
 	if err := guard(); err != nil {
 		return err
@@ -255,7 +255,7 @@ func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *
 	if root == "0" {
 		root = ""
 	}
-	if !round.Manual {
+	if !round.Manual || event.LikeAfter > 0 {
 		action = "creator_auto"
 	}
 	input := localDouyinAutoCommentLikeInput{Action: action, Revision: a.Douyin.Revision, WorkID: event.Work,
@@ -345,7 +345,7 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 	if err != nil {
 		return err
 	}
-	initial, summary, err := c.douyinRoundSummary(ctx, a, scope, day, work)
+	initial, workContext, err := c.douyinRoundSummary(ctx, a, scope, day, work)
 	if err != nil {
 		return err
 	}
@@ -353,7 +353,7 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 	for _, value := range verified {
 		events = append(events, value.Event)
 	}
-	if err := c.prepareReplies(ctx, db, a, map[string]any{"title": work, "desc": initial.CreatorText}, summary, events); err != nil {
+	if err := c.prepareReplies(ctx, db, a, workContext, events); err != nil {
 		return err
 	}
 	for i, event := range events {
@@ -376,37 +376,66 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 	return nil
 }
 
-func (c *creatorAutomation) douyinRoundSummary(ctx context.Context, a creatorPlatformAccount, scope, day, work string) (localDouyinExecutionWorkContext, string, error) {
-	m := c.chat.home.douyinWeb
+func (c *creatorAutomation) douyinRoundSummary(ctx context.Context, a creatorPlatformAccount, scope, day, work string) (localDouyinExecutionWorkContext, creatorWorkContext, error) {
+	home := c.chat.home
+	m := home.douyinWeb
 	var first localDouyinExecutionWorkContext
+	var value creatorWorkContext
 	var text strings.Builder
 	cursor := ""
 	for {
 		page, err := m.executionWorkContextPage(ctx, scope, a.Douyin, a.Fish, a.Owner, day, work, 0, 20, cursor)
 		if err != nil {
-			return first, "", err
+			return first, value, err
 		}
 		if page.RestartRequired || page.Ownership != "verified_own_work" || !page.AudioComplete || !page.VisualComplete || page.SnapshotState != "stable" {
-			return first, "", errors.New("抖音作品识别记录变化，请重新读取")
+			return first, value, errors.New("抖音作品识别记录变化，请重新读取")
 		}
 		if cursor == "" {
 			first = page
+			key := localCheckpointKey("douyin-creator-work-file-v1", page.MediaSHA256, page.CreatorText)
+			if existing, err := readCreatorWorkContext(home.dataDir, a, work, key); err == nil {
+				return first, existing, nil
+			}
+			value = creatorWorkContext{WorkID: work, SourceKey: key}
+			value.Title, value.Description = douyinCreatorWorkDescription(page.CreatorText)
 		}
 		for _, item := range page.MediaPages {
-			// Bound the submitted transcript while preserving ordered coverage
-			// and sampling detail. HQ evidence stays in the existing media cache.
 			if text.Len() < 22000 {
 				fmt.Fprintf(&text, "[%s] %s\n", item.Field, item.Text)
 			}
 		}
 		if page.NextCursor == "" {
-			return first, text.String(), nil
+			value.Recognition = strings.TrimSpace(text.String())
+			if err := writeCreatorWorkContext(home.dataDir, a, value); err != nil {
+				return first, value, err
+			}
+			return first, value, nil
 		}
 		if cursor == page.NextCursor {
-			return first, "", errors.New("抖音作品识别记录续读位置未前进")
+			return first, value, errors.New("抖音作品识别记录续读位置未前进")
 		}
 		cursor = page.NextCursor
 	}
+}
+
+// CreatorText is the saved management-page metadata, including a multiline caption.
+func douyinCreatorWorkDescription(text string) (string, string) {
+	_, metadata, _ := strings.Cut(text, "\n")
+	_, metadata, _ = strings.Cut(metadata, "\n")
+	for _, suffix := range []string{"\n平台未提供完整审核或可用状态，暂待核对", "\n平台记录显示审核中"} {
+		metadata = strings.TrimSuffix(metadata, suffix)
+	}
+	if before, after, ok := strings.Cut(metadata, "\n创建时间 "); ok && !strings.Contains(after, "\n") {
+		if _, err := time.Parse(time.RFC3339Nano, after); err == nil {
+			metadata = before
+		}
+	}
+	title, description, found := strings.Cut(strings.TrimSpace(metadata), "\n简介 ")
+	if !found && strings.HasPrefix(metadata, "简介 ") {
+		return "", strings.TrimPrefix(metadata, "简介 ")
+	}
+	return strings.TrimPrefix(title, "标题 "), description
 }
 
 func (c *creatorAutomation) createCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, contentID string,
@@ -572,12 +601,14 @@ func (c *creatorAutomation) validateDouyinCreatorReply(ctx context.Context, job 
 	defer db.Close()
 	var manual bool
 	var state, text string
-	err = db.QueryRowContext(ctx, `SELECT r.manual,r.state,e.draft FROM round r JOIN event e ON e.round=r.id
+	var after int64
+	err = db.QueryRowContext(ctx, `SELECT r.manual,r.state,e.draft,COALESCE(d.reply_after,0) FROM round r JOIN event e ON e.round=r.id
+ LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
 WHERE r.scope=? AND r.id=? AND e.work=? AND e.id=? AND e.reply_state='queued'`,
-		scope, origin.CreatorRound, origin.WorkID, origin.NoticeID).Scan(&manual, &state, &text)
+		scope, origin.CreatorRound, origin.WorkID, origin.NoticeID).Scan(&manual, &state, &text, &after)
 	if err != nil || (state != "running" && state != "pending") || text != draft.Text {
 		return apphost.ErrInteractionDenied
 	}
 	return c.actionAllowed(ctx, db, creatorPlatformAccount{App: douyinapp.ID, Fish: fish, Owner: owner, ID: origin.CreatorAccount, Scope: scope},
-		creatorRound{Manual: manual}, "reply_state")
+		creatorRound{Manual: manual}, "reply_state", after)
 }

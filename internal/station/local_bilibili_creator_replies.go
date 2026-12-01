@@ -50,17 +50,22 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	mid := biliString(nav["mid"])
-	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: in.BVID}, cookie, mid)
+	identity, err := home.applicationOwner()
 	if err != nil {
 		websession.Fail(w, http.StatusConflict, err.Error())
 		return
 	}
-	summary, _ := b.cachedRecognition(mid, in.BVID, biliString(work.Data["cid"]))
 	if home.artifacts == nil || home.artifacts.chat == nil {
 		websession.Fail(w, http.StatusServiceUnavailable, "工作站模型未就绪")
 		return
 	}
-	drafts, err := generateCreatorReplies(ctx, home.artifacts.chat, "bilibili", work.Data, summary.Summary, in.Comments)
+	a := creatorPlatformAccount{App: "bilibili", Fish: identity.FishID, Owner: identity.ID, ID: mid, Cookie: cookie}
+	work, err := b.creatorReplyContext(ctx, home, a, in.BVID)
+	if err != nil {
+		websession.Fail(w, http.StatusConflict, err.Error())
+		return
+	}
+	drafts, err := generateCreatorReplies(ctx, home.artifacts.chat, "bilibili", work, in.Comments)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return

@@ -2,7 +2,6 @@ package station
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"io"
 	"mime"
@@ -16,13 +15,11 @@ import (
 func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*url.URL, error) {
 	b.mu.Lock()
 	cookie := b.cookie()
-	var cover string
-	if kind == "cover" && cookie != "" && b.publicWorksSession == sha256.Sum256([]byte(cookie)) {
-		cover = b.publicWorks[id].cover
-	}
 	b.mu.Unlock()
-	if u, err := biliCreatorCoverURL(cover); err == nil {
-		return u, nil
+	if kind == "cover" {
+		if u, err := biliCreatorCoverURL(b.catalogWork(cookie, "", id).cover); err == nil {
+			return u, nil
+		}
 	}
 	nav, err := b.creatorAccount(ctx, cookie)
 	if err != nil {

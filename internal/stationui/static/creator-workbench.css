@@ -106,6 +106,14 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-comment .cw-tools { margin-top: 6px; }
 .cw-comment textarea { flex: 1 1 180px; min-height: 38px; }
 .cw-work-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); }
+.cw-work-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px 14px; margin-left: auto; }
+.cw-comment-controls { gap: 6px; }
+.cw-comment-controls .cw-button { font-size: .875rem; min-height: 34px; padding: 5px 10px; }
+.cw-comment-controls .cw-auto-control { border-color: transparent; font-weight: 600; }
+.cw-auto-control::before { content: ""; height: 8px; width: 8px; border-radius: 50%; background: #807b76; }
+.cw-auto-control[aria-pressed=true] { background: #e5efe6; color: var(--green); }
+.cw-auto-control[aria-pressed=true]::before { background: var(--green); }
+
 .cw-tab { padding: 14px 18px; font-weight: 700; font-size: 18px !important; border-bottom: 3px solid transparent !important; }
 .cw-tab[aria-pressed=true] { color: var(--accent-deep); border-bottom-color: var(--accent) !important; }
 .cw-works { display: grid; flex: 1; }

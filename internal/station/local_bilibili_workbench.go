@@ -28,6 +28,7 @@ type biliWorkbench struct {
 	dir                string
 	client             *http.Client
 	qr                 *biliQRLogin
+	publicWorksMu      sync.RWMutex
 	publicWorks        map[string]biliPublicWork
 	publicWorksSession [32]byte
 	publicWorksMID     string
@@ -235,7 +236,9 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		return map[string]any{"logged_in": true, "name": nav["uname"], "mid": biliString(nav["mid"])}, nil
 	case "logout":
 		b.qr = nil
+		b.publicWorksMu.Lock()
 		b.publicWorks = nil
+		b.publicWorksMu.Unlock()
 		if err := os.Remove(filepath.Join(b.dir, "session.json")); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -268,9 +271,8 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		return b.myWorks(ctx, in, cookie, mid, nav)
 	}
 	var content biliOwnContent
-	if in.Kind == "video" && (in.Action == "comments" || in.Action == "thread") &&
-		b.publicWorksSession == sha256.Sum256([]byte(cookie)) && b.publicWorksMID == mid {
-		if work := b.publicWorks[in.BVID]; biliInteger.MatchString(work.aid) {
+	if in.Kind == "video" && (in.Action == "comments" || in.Action == "thread") {
+		if work := b.catalogWork(cookie, mid, in.BVID); biliInteger.MatchString(work.aid) {
 			content = biliOwnContent{OID: work.aid, Type: "1"}
 		}
 	}

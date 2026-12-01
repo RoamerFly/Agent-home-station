@@ -73,9 +73,13 @@ func biliEvent(work, id, root string, row map[string]any) creatorComment {
 }
 
 func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid string, item biliWorkItem) ([]creatorComment, error) {
-	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: item.BVID}, cookie, mid)
-	if err != nil {
-		return nil, err
+	work := biliOwnContent{OID: b.catalogWork(cookie, mid, item.BVID).aid, Type: "1"}
+	if !biliInteger.MatchString(work.OID) {
+		var err error
+		work, err = b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: item.BVID}, cookie, mid)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if !biliInteger.MatchString(work.OID) {
 		return nil, errors.New("B 站视频评论编号不可用")

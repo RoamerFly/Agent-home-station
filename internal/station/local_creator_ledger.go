@@ -23,19 +23,21 @@ type creatorAutomationSettings struct {
 }
 
 type creatorComment struct {
-	Work      string `json:"work_id"`
-	ID        string `json:"id"`
-	Root      string `json:"root,omitempty"`
-	Text      string `json:"text"`
-	Author    string `json:"author"`
-	Time      int64  `json:"time"`
-	Seen      int64  `json:"seen"`
-	Like      string `json:"like"`
-	Reply     string `json:"reply"`
-	Draft     string `json:"draft,omitempty"`
-	Operation string `json:"-"`
-	CanLike   bool   `json:"-"`
-	CanReply  bool   `json:"-"`
+	Work       string `json:"work_id"`
+	ID         string `json:"id"`
+	Root       string `json:"root,omitempty"`
+	Text       string `json:"text"`
+	Author     string `json:"author"`
+	Time       int64  `json:"time"`
+	Seen       int64  `json:"seen"`
+	Like       string `json:"like"`
+	Reply      string `json:"reply"`
+	Draft      string `json:"draft,omitempty"`
+	Operation  string `json:"-"`
+	CanLike    bool   `json:"-"`
+	CanReply   bool   `json:"-"`
+	LikeAfter  int64  `json:"-"`
+	ReplyAfter int64  `json:"-"`
 }
 
 type creatorRound struct {
@@ -67,6 +69,10 @@ CREATE TABLE IF NOT EXISTS event(
  PRIMARY KEY(scope,work,id)
 );
 CREATE INDEX IF NOT EXISTS creator_event_round ON event(round,seen,id);
+CREATE TABLE IF NOT EXISTS manual_action_delay(
+ scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, like_after INTEGER NOT NULL, reply_after INTEGER NOT NULL,
+ PRIMARY KEY(scope,work,id)
+);
 CREATE TABLE IF NOT EXISTS work_stage(
  round TEXT NOT NULL, work TEXT NOT NULL, day TEXT NOT NULL, content TEXT NOT NULL, updated INTEGER NOT NULL,
  PRIMARY KEY(round,work,day)
@@ -245,7 +251,10 @@ func readCreatorRoundRows(rows *sql.Rows) ([]creatorRound, error) {
 }
 
 func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result *creatorRound) error {
-	rows, err := db.QueryContext(ctx, "SELECT work,id,root,text,author,time,seen,like_state,reply_state,draft,operation,can_like,can_reply FROM event WHERE scope=? AND round=? ORDER BY seen,id", scope, result.ID)
+	rows, err := db.QueryContext(ctx, `SELECT e.work,e.id,e.root,e.text,e.author,e.time,e.seen,e.like_state,e.reply_state,e.draft,e.operation,e.can_like,e.can_reply,
+ COALESCE(d.like_after,0),COALESCE(d.reply_after,0) FROM event e
+ LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
+ WHERE e.scope=? AND e.round=? ORDER BY e.seen,e.id`, scope, result.ID)
 	if err != nil {
 		return err
 	}
@@ -254,7 +263,7 @@ func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result 
 	for rows.Next() {
 		var event creatorComment
 		if err := rows.Scan(&event.Work, &event.ID, &event.Root, &event.Text, &event.Author, &event.Time, &event.Seen,
-			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply); err != nil {
+			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply, &event.LikeAfter, &event.ReplyAfter); err != nil {
 			return err
 		}
 		result.Comments = append(result.Comments, event)
@@ -265,8 +274,10 @@ func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result 
 func dueCreatorRound(ctx context.Context, db *sql.DB, scope string, setting creatorAutomationSettings, now time.Time) (*creatorRound, error) {
 	rows, err := db.QueryContext(ctx, `SELECT r.id,r.work,r.start,r.due,r.manual,r.state,r.reason,r.attempts FROM round r
 WHERE r.scope=? AND r.state IN ('running','pending') AND r.due<=? AND r.next<=? AND r.attempts<5
-AND EXISTS(SELECT 1 FROM event e WHERE e.round=r.id AND ((e.like_state='queued' AND (r.manual OR ?)) OR (e.reply_state='queued' AND (r.manual OR ?))))
-ORDER BY r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), setting.Likes, setting.Replies)
+AND EXISTS(SELECT 1 FROM event e LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
+ WHERE e.round=r.id AND ((e.like_state='queued' AND ((r.manual AND COALESCE(d.like_after,0)=0) OR (? AND COALESCE(d.like_after,0)<=?)))
+ OR (e.reply_state='queued' AND ((r.manual AND COALESCE(d.reply_after,0)=0) OR (? AND COALESCE(d.reply_after,0)<=?)))))
+ORDER BY r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), setting.Likes, now.Unix(), setting.Replies, now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -285,10 +296,23 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	}
 	defer tx.Rollback()
 	id := localCheckpointKey("creator-manual-v1", scope, work, now.UnixNano())
+	const eligible = `e.scope=? AND (?='' OR e.work=?) AND e.operation='' AND r.state<>'running'
+ AND ((? AND e.can_like AND e.like_state IN ('off','queued') AND e.reply_state<>'accepted') OR (? AND e.can_reply AND e.reply_state IN ('off','queued')))`
+	// Moving a comment into a manual round must not expedite the other
+	// pre-existing automatic action. Retain its original due time.
+	_, err = tx.ExecContext(ctx, `INSERT INTO manual_action_delay(scope,work,id,like_after,reply_after)
+ SELECT e.scope,e.work,e.id,
+ CASE WHEN NOT ? AND e.like_state='queued' THEN CASE WHEN r.manual THEN COALESCE(d.like_after,0) ELSE r.due END ELSE 0 END,
+ CASE WHEN NOT ? AND e.reply_state='queued' THEN CASE WHEN r.manual THEN COALESCE(d.reply_after,0) ELSE r.due END ELSE 0 END
+ FROM event e JOIN round r ON r.id=e.round LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
+ WHERE `+eligible+` ON CONFLICT(scope,work,id) DO UPDATE SET like_after=excluded.like_after,reply_after=excluded.reply_after`,
+		likes, replies, scope, work, work, likes, replies)
+	if err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE event SET round=?,like_state=CASE WHEN ? AND can_like AND like_state='off' THEN 'queued' ELSE like_state END,
-reply_state=CASE WHEN ? AND can_reply AND reply_state='off' THEN 'queued' ELSE reply_state END
-WHERE scope=? AND (?='' OR work=?) AND operation='' AND (round IN (SELECT id FROM round WHERE state<>'running')) AND
-((? AND can_like AND like_state IN ('off','queued') AND reply_state<>'accepted') OR (? AND can_reply AND reply_state IN ('off','queued')))`,
+ reply_state=CASE WHEN ? AND can_reply AND reply_state='off' THEN 'queued' ELSE reply_state END
+ WHERE (scope,work,id) IN (SELECT e.scope,e.work,e.id FROM event e JOIN round r ON r.id=e.round WHERE `+eligible+`)`,
 		id, likes, replies, scope, work, work, likes, replies)
 	if err != nil {
 		return 0, err

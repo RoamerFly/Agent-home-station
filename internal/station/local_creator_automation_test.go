@@ -2,7 +2,10 @@ package station
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -71,12 +74,14 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	modelCalls, likes, replies := 0, 0, 0
+	modelCalls, likes, replies, details := 0, 0, 0, 0
 	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
 		return localModelFunc(func(_ context.Context, _ string, history []map[string]string) (string, error) {
 			modelCalls++
 			if len(history) != 1 || strings.Count(history[0]["content"], "合成作品标题") != 1 ||
-				!strings.Contains(history[0]["content"], "合成子评论") {
+				!strings.Contains(history[0]["content"], "合成子评论") ||
+				strings.Count(history[0]["content"], "合成作品简介") != 1 ||
+				strings.Count(history[0]["content"], "合成视频场景") != 1 {
 				t.Fatalf("bad grouped model input %v", history)
 			}
 			return `[{"id":"400","text":"子评论回复"},{"id":"200","text":"主评论回复"}]`, nil
@@ -85,7 +90,8 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	b := ownBiliFixture(t, func(req *http.Request) string {
 		switch req.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123},"title":"合成作品标题","desc":"合成作品简介"}}`
+			details++
+			return `{"code":0,"data":{"aid":42,"cid":43,"owner":{"mid":123},"title":"合成作品标题","desc":"合成作品简介"}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":{"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":999},"replies":[
 {"rpid":300,"oid":42,"type":1,"root":200,"parent":200,"mid":123},
@@ -112,6 +118,17 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	f.handler.home.biliWorkbench = b
 	service := &creatorAutomation{chat: f.handler.chat}
 	a := creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: "123", Scope: "a", Cookie: b.cookie()}
+	raw, err := json.Marshal(biliCreatorRecognition{Video: "BV1GJ411x7h7", CID: "43", SHA256: strings.Repeat("a", 64), Summary: "合成视频场景", Frames: []float64{0, 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := b.recognitionPath(a.ID, "BV1GJ411x7h7", "43")
+	if err := os.MkdirAll(filepath.Dir(cache), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cache, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
 	db, err := openCreatorLedger(ctx, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -141,8 +158,66 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if modelCalls != 1 || likes != 1 || replies != 1 || result.Comments[1].Reply != "accepted" || result.Comments[1].Like != "accepted" {
 		t.Fatalf("wrong outcome: model=%d likes=%d replies=%d events=%+v", modelCalls, likes, replies, result.Comments)
 	}
+	// A fresh workbench instance reads the file and never queries the provider.
+	before := details
+	cached, err := (&biliWorkbench{}).creatorReplyContext(ctx, f.handler.home, a, "BV1GJ411x7h7")
+	if err != nil || cached.Description != "合成作品简介" || cached.Recognition != "合成视频场景" || details != before {
+		t.Fatalf("work context was not reused: %+v %v", cached, err)
+	}
+	other := a
+	other.ID = "other-account"
+	if _, err := readCreatorWorkContext(f.handler.home.dataDir, other, "BV1GJ411x7h7", ""); err == nil {
+		t.Fatal("work context was exposed to another account")
+	}
+
 	service.executeRound(ctx, db, a, enabled, result)
 	if modelCalls != 1 || likes != 1 || replies != 1 {
 		t.Fatal("second pass repeated an accepted operation")
+	}
+}
+
+func TestCreatorDouyinContextKeepsMultilineDescription(t *testing.T) {
+	title, desc := douyinCreatorWorkDescription("作品编号 123\n可见范围 公开\n标题 作品\n简介 第一行\n第二行\n创建时间 2026-11-30T15:10:11+08:00")
+	if title != "作品" || desc != "第一行\n第二行" {
+		t.Fatalf("metadata was not separated: %q %q", title, desc)
+	}
+}
+
+func TestCreatorOneClickLikeKeepsReplyInItsAutomaticWindow(t *testing.T) {
+	ctx := t.Context()
+	db, err := openCreatorLedger(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now().Truncate(time.Second)
+	settings, err := saveCreatorSettings(ctx, db, "test", creatorAutomationSettings{Replies: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := creatorComment{Work: "video", ID: "42", Time: now.Unix(), CanLike: true, CanReply: true}
+	if err := collectCreatorComments(ctx, db, "test", []creatorComment{event}, now); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := queueCreatorManualRound(ctx, db, "test", "video", true, false, now.Add(time.Second)); err != nil || n != 1 {
+		t.Fatalf("one-click like: %d %v", n, err)
+	}
+	round, err := dueCreatorRound(ctx, db, "test", settings, now.Add(time.Second))
+	if err != nil || round == nil || !round.Manual || len(round.Comments) != 1 {
+		t.Fatalf("missing manual round: %+v %v", round, err)
+	}
+	actual := round.Comments[0]
+	if actual.Like != "queued" || actual.Reply != "queued" || actual.ReplyAfter != now.Add(creatorRoundWindow).Unix() ||
+		creatorActionEnabled(round.Manual, actual.ReplyAfter, settings.Replies, now.Add(time.Second)) {
+		t.Fatalf("the automatic reply was expedited: %+v", actual)
+	}
+	if err := saveCreatorOutcome(ctx, db, "test", actual, "like_state", "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if early, err := dueCreatorRound(ctx, db, "test", settings, now.Add(5*time.Minute)); err != nil || early != nil {
+		t.Fatalf("automatic reply was selected early: %+v %v", early, err)
+	}
+	if due, err := dueCreatorRound(ctx, db, "test", settings, now.Add(creatorRoundWindow)); err != nil || due == nil {
+		t.Fatalf("automatic reply was lost: %+v %v", due, err)
 	}
 }
