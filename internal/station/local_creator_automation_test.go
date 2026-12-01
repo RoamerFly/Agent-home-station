@@ -255,14 +255,19 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	modelCalls, likes, replies, details := 0, 0, 0, 0
+	modelCalls, interpretations, likes, replies, details := 0, 0, 0, 0, 0
 	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
-		return localModelFunc(func(_ context.Context, _ string, history []map[string]string) (string, error) {
+		return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+			if strings.Contains(policy, "从创作者视角解读") {
+				interpretations++
+				return "合成创意解读", nil
+			}
 			modelCalls++
 			if len(history) != 1 || strings.Count(history[0]["content"], "合成作品标题") != 1 ||
 				!strings.Contains(history[0]["content"], "合成子评论") ||
 				strings.Count(history[0]["content"], "合成作品简介") != 1 ||
-				strings.Count(history[0]["content"], "合成视频场景") != 1 {
+				strings.Count(history[0]["content"], "合成视频场景") != 1 ||
+				strings.Count(history[0]["content"], "合成创意解读") != 1 {
 				t.Fatalf("bad grouped model input %v", history)
 			}
 			return `[{"id":"400","text":"子评论回复"},{"id":"200","text":"主评论回复"}]`, nil
@@ -336,7 +341,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if err := creatorRoundComments(ctx, db, a.Scope, &result); err != nil {
 		t.Fatal(err)
 	}
-	if modelCalls != 1 || likes != 1 || replies != 1 || result.Comments[1].Reply != "accepted" || result.Comments[1].Like != "accepted" {
+	if modelCalls != 1 || interpretations != 1 || likes != 1 || replies != 1 || result.Comments[1].Reply != "accepted" || result.Comments[1].Like != "accepted" {
 		t.Fatalf("wrong outcome: model=%d likes=%d replies=%d events=%+v", modelCalls, likes, replies, result.Comments)
 	}
 	// A later comment joins the same window even after the previous actions finished.
@@ -364,7 +369,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	}
 
 	service.executeRound(ctx, db, a, enabled, result)
-	if modelCalls != 1 || likes != 1 || replies != 1 {
+	if modelCalls != 1 || interpretations != 1 || likes != 1 || replies != 1 {
 		t.Fatal("second pass repeated an accepted operation")
 	}
 }

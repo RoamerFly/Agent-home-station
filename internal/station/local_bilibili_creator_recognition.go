@@ -22,11 +22,12 @@ import (
 )
 
 type biliCreatorRecognition struct {
-	Video   string    `json:"video"`
-	CID     string    `json:"cid"`
-	SHA256  string    `json:"media_sha256"`
-	Summary string    `json:"summary"`
-	Frames  []float64 `json:"frame_times"`
+	Video   string              `json:"video"`
+	CID     string              `json:"cid"`
+	SHA256  string              `json:"media_sha256"`
+	Summary string              `json:"summary"`
+	Frames  []float64           `json:"frame_times"`
+	Work    *creatorWorkContext `json:"work,omitempty"`
 }
 
 func (b *biliWorkbench) recognitionPath(mid, id, cid string) string {
@@ -80,8 +81,24 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 			return
 		}
 		a := creatorPlatformAccount{App: "bilibili", Fish: identity.FishID, Owner: identity.ID, ID: mid, Cookie: cookie}
+		respond := func(record biliCreatorRecognition, work creatorWorkContext) {
+			b.mergeCreatorMetadata(a, &work)
+			chat := home.artifacts.chat
+			evidence, err := chat.loadCreatorUnderstanding(ctx, a, work, r.Method == http.MethodPost, func() error {
+				if !b.interestAccountCurrent(home, a) {
+					return errors.New("B 站账号已变化")
+				}
+				return ctx.Err()
+			})
+			if err != nil {
+				websession.Fail(w, http.StatusConflict, err.Error())
+				return
+			}
+			record.Work = &evidence
+			websession.Respond(w, http.StatusOK, record)
+		}
 		if saved, err := readCreatorWorkContext(home.dataDir, a, id, ""); err == nil {
-			websession.Respond(w, http.StatusOK, biliCreatorRecognition{Video: id, Summary: saved.Recognition})
+			respond(biliCreatorRecognition{Video: id, Summary: saved.Recognition}, saved)
 			return
 		}
 		work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, cookie, mid)
@@ -96,11 +113,12 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 		}
 		record, err := b.cachedRecognition(mid, id, cid)
 		if err == nil {
-			if _, err := saveBiliCreatorReplyContext(home.dataDir, a, id, work, record.Summary); err != nil {
+			evidence, err := saveBiliCreatorReplyContext(home.dataDir, a, id, work, record.Summary)
+			if err != nil {
 				websession.Fail(w, http.StatusConflict, err.Error())
 				return
 			}
-			websession.Respond(w, http.StatusOK, record)
+			respond(record, evidence)
 			return
 		}
 		if !errors.Is(err, os.ErrNotExist) {
@@ -116,11 +134,12 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 			websession.Fail(w, http.StatusConflict, err.Error())
 			return
 		}
-		if _, err := saveBiliCreatorReplyContext(home.dataDir, a, id, work, record.Summary); err != nil {
+		evidence, err := saveBiliCreatorReplyContext(home.dataDir, a, id, work, record.Summary)
+		if err != nil {
 			websession.Fail(w, http.StatusConflict, err.Error())
 			return
 		}
-		websession.Respond(w, http.StatusOK, record)
+		respond(record, evidence)
 	})
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/recognition/{id}", handle)
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/recognition/{id}", handle)

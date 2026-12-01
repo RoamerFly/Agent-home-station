@@ -93,7 +93,20 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 		websession.Fail(w, http.StatusConflict, err.Error())
 		return
 	}
-	drafts, err := generateCreatorReplies(ctx, home.artifacts.chat, "bilibili", work, in.Comments)
+	chat := home.artifacts.chat
+	interpretCtx, stopInterpretation := context.WithTimeout(ctx, 35*time.Second)
+	work, _ = chat.loadCreatorUnderstanding(interpretCtx, a, work, true, func() error {
+		if !b.interestAccountCurrent(home, a) {
+			return errors.New("B 站账号已变化")
+		}
+		return ctx.Err()
+	})
+	stopInterpretation()
+	if ctx.Err() != nil || !b.interestAccountCurrent(home, a) {
+		websession.Fail(w, http.StatusConflict, "B 站账号或请求状态已变化")
+		return
+	}
+	drafts, err := generateCreatorReplies(ctx, chat, "bilibili", work, in.Comments)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return

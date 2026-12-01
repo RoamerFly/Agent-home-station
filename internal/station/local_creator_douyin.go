@@ -378,7 +378,15 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 	for _, value := range verified {
 		events = append(events, value.Event)
 	}
-	if err := c.prepareReplies(ctx, db, a, workContext, events); err != nil {
+	understandingAccount := a
+	understandingAccount.ID = verified[0].Evidence.creatorAccount
+	if account, currentWork, _, err := m.creatorWorkEvidence(ctx, a.Fish, a.Owner, work); err == nil && account.ID == understandingAccount.ID {
+		workContext.Title, workContext.Description = currentWork.Title, currentWork.Description
+		if currentWork.SourceKey == initial.MediaSHA256 && currentWork.Recognition != "" {
+			workContext = currentWork
+		}
+	}
+	if err := c.prepareReplies(ctx, db, understandingAccount, workContext, events); err != nil {
 		return err
 	}
 	for i, event := range events {
@@ -406,7 +414,7 @@ func (c *creatorAutomation) douyinRoundSummary(ctx context.Context, a creatorPla
 	m := home.douyinWeb
 	var first localDouyinExecutionWorkContext
 	var value creatorWorkContext
-	var text strings.Builder
+	var visual, audio strings.Builder
 	cursor := ""
 	for {
 		page, err := m.executionWorkContextPage(ctx, scope, a.Douyin, a.Fish, a.Owner, day, work, 0, 20, cursor)
@@ -418,7 +426,7 @@ func (c *creatorAutomation) douyinRoundSummary(ctx context.Context, a creatorPla
 		}
 		if cursor == "" {
 			first = page
-			key := localCheckpointKey("douyin-creator-work-file-v1", page.MediaSHA256, page.CreatorText)
+			key := localCheckpointKey("douyin-creator-work-file-v2", page.MediaSHA256, page.CreatorText)
 			if existing, err := readCreatorWorkContext(home.dataDir, a, work, key); err == nil {
 				return first, existing, nil
 			}
@@ -426,12 +434,14 @@ func (c *creatorAutomation) douyinRoundSummary(ctx context.Context, a creatorPla
 			value.Title, value.Description = douyinCreatorWorkDescription(page.CreatorText)
 		}
 		for _, item := range page.MediaPages {
-			if text.Len() < 22000 {
-				fmt.Fprintf(&text, "[%s] %s\n", item.Field, item.Text)
+			if item.Field == apphost.ObservationVisual && visual.Len() < 32000 {
+				fmt.Fprintf(&visual, "%s：%s\n", item.Coverage, item.Text)
+			} else if item.Field == apphost.ObservationAudio && audio.Len() < 32000 && strings.TrimSpace(item.Text) != "" {
+				fmt.Fprintf(&audio, "%s：%s\n", item.Coverage, item.Text)
 			}
 		}
 		if page.NextCursor == "" {
-			value.Recognition = strings.TrimSpace(text.String())
+			value.Recognition, value.Audio = strings.TrimSpace(visual.String()), strings.TrimSpace(audio.String())
 			if err := writeCreatorWorkContext(home.dataDir, a, value); err != nil {
 				return first, value, err
 			}

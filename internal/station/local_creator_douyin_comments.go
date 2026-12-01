@@ -218,12 +218,21 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 		if !allowed {
 			return nil, errors.New("此评论未核实为主评论或对本账号评论的直接回复")
 		}
-		_, workContext, err := c.douyinRoundSummary(ctx, a, scope, evidence.observedDate, work.ID)
+		ownerAccount, workContext, check, err := m.creatorWorkEvidence(ctx, a.Fish, a.Owner, work.ID)
 		if err != nil {
-			workContext = creatorWorkContext{WorkID: work.ID, Title: work.Title, Description: work.Description, Recognition: work.VisualSummary}
-			if !work.VisualComplete || strings.TrimSpace(workContext.Recognition) == "" {
-				return nil, errors.New("请先在作品详情识别视频内容，再生成 AI 草稿")
-			}
+			return nil, err
+		}
+		if ownerAccount.ID != account {
+			return nil, errLocalDouyinNoticeGrant
+		}
+		if strings.TrimSpace(workContext.Recognition) == "" {
+			return nil, errors.New("请先在作品详情识别视频内容，再生成 AI 草稿")
+		}
+		interpretCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
+		workContext, _ = c.chat.loadCreatorUnderstanding(interpretCtx, ownerAccount, workContext, true, check)
+		cancel()
+		if err := check(); err != nil {
+			return nil, err
 		}
 		drafts, err := generateCreatorReplies(ctx, c.chat, "douyin", workContext, []creatorReplyDraft{{ID: in.Target, Text: relation.Text}})
 		if err != nil {

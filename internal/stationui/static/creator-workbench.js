@@ -322,16 +322,23 @@
         state.account = await (douyin ? request(loginURL) : bili("status"));
       });
     }
-    async function loadBiliRecognition(work, runRecognition) {
-      if (!runRecognition && work.recognitionChecked) return;
+    function applyWorkUnderstanding(work, record) {
+      const result = record.work || record;
+      work.understanding = result.understanding || "";
+      if (result.recognition || record.summary) {
+        work.summary = result.recognition || record.summary;
+        if (!douyin) work.cached = true;
+      }
+      work.audio = result.audio || "";
+    }
+
+    async function loadWorkUnderstanding(work) {
+      if (work.recognitionChecked) return;
       const url = appURL + "/workbench/recognition/" + encodeURIComponent(work.id);
       await run("recognition-" + work.id, async () => {
-        const record = await (runRecognition ? sendJSON(url, {}) : request(url));
+        const record = await request(url);
+        applyWorkUnderstanding(work, record);
         work.recognitionChecked = true;
-        if (typeof record.summary === "string" && record.summary) {
-          work.summary = record.summary;
-          work.cached = true;
-        }
       });
     }
     function workRecord(item) {
@@ -642,29 +649,24 @@
     }
 
     async function analyzeWork(work) {
-      if (!douyin) {
-        await loadBiliRecognition(work, true);
-        return;
-      }
-      await run("recognition", async () => {
-        const url = appURL + "/execution-rounds/context?" + new URLSearchParams({ work_id: work.id, limit: "8" });
-        const evidence = await request(url);
-        const text = (evidence.media_pages || []).map((page) => page.text).filter(Boolean).join("\n");
-        if (text) {
-          work.summary = text;
-          work.cached = evidence.visual_complete;
-        } else {
+      const url = appURL + "/workbench/recognition/" + encodeURIComponent(work.id);
+      await run("recognition-" + work.id, async () => {
+        let record = await sendJSON(url, {});
+        if (douyin && !record.recognition) {
+          if (!state.account?.memory_scopes?.includes("works")) throw new Error("请在账号与授权中开启作品记忆，以保存跨回合使用的作品解读。");
           if (!state.workMedia.has(work.id)) await loadCatalog(true);
           const media = state.workMedia.get(work.id);
           const field = media?.fields.find((value) => value === "images" || value === "visual");
           if (!field) throw new Error("未取得此作品的识别入口。请在账号与授权中检查作品和识别授权。");
-          const result = await sendJSON("/api/local/apps/observation", {
+          await sendJSON("/api/local/apps/observation", {
             app_id: app, connection_id: "web-page-text", content_id: media.id, field
           });
-          const updated = state.works.find((item) => item.id === work.id) || work;
-          updated.summary = (result.chunks || []).map((item) => item.text).filter(Boolean).join("\n");
-          updated.cached = result.complete === true;
+          record = await sendJSON(url, {});
         }
+        const updated = state.works.find((item) => item.id === work.id) || work;
+        applyWorkUnderstanding(updated, record);
+        if (!updated.understanding) throw new Error("作品暂无可用于解读的画面记录。");
+        updated.recognitionChecked = true;
       });
     }
     async function queryMaterials() {
@@ -780,10 +782,10 @@
     async function loadSelectedWork() {
       const work = currentWork();
       if (!work) return;
-      if (!state.workComments.has(commentKey(work))) await loadWorkComments(work);
-      if (!douyin && currentWork() === work && state.workTab === "public" && state.page === "works") {
-        void loadBiliRecognition(work, false);
+      if (currentWork() === work && state.workTab === "public" && state.page === "works") {
+        void loadWorkUnderstanding(work);
       }
+      if (!state.workComments.has(commentKey(work))) await loadWorkComments(work);
     }
 
     async function loadWorkComments(work, { refresh = false, root = "" } = {}) {
@@ -1150,12 +1152,16 @@
           };
           frame = state.publicPlayer.node;
         } else frame = element("div", "cw-preview", cover(work));
+        const recognizing = state.busy.has("recognition-" + work.id);
+        const analyze = button(recognizing ? "处理中…" : "生成作品解读", "quiet", () => void analyzeWork(work));
+        analyze.disabled = recognizing;
         const recognition = element("div", "cw-recognition", element("div", "cw-titleline",
-          pill(work.cached ? "✓ 识别已缓存" : "识别记录", work.cached ? "green" : "neutral"),
-          work.cached ? null : button("识别视频内容", "quiet", () => void analyzeWork(work))));
-        if (work.summary) recognition.append(element("details", "", element("summary", "", "查看识别记录"), element("p", "", work.summary)));
+          element("h3", "", "作品解读"), work.understanding ? pill("已保存", "green") : analyze));
+        if (work.understanding) recognition.append(element("p", "cw-interest-report", work.understanding));
+        if (work.summary) recognition.append(element("details", "", element("summary", "", "查看画面观察"), element("p", "", work.summary)));
+        if (work.audio) recognition.append(element("details", "", element("summary", "", "查看音轨转写"), element("p", "", work.audio)));
         middle.append(frame, work.desc?.trim() ? element("p", "cw-public-work-description", work.desc) : null,
-          recognition, message(douyin ? "recognition" : "recognition-" + work.id), renderWorkComments(work));
+          recognition, message("recognition-" + work.id), renderWorkComments(work));
       } else middle.append(element("h3", "", "作品预览"), blank("选择一个公开作品查看。"));
       content.append(element("div", "cw-works cw-public-works", side, middle));
       return content;

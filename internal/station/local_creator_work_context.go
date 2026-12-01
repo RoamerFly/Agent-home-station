@@ -15,11 +15,13 @@ import (
 )
 
 type creatorWorkContext struct {
-	WorkID      string `json:"work_id"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	Recognition string `json:"recognition"`
-	SourceKey   string `json:"source_key,omitempty"`
+	WorkID        string `json:"work_id"`
+	Title         string `json:"title"`
+	Description   string `json:"description"`
+	Recognition   string `json:"recognition"`
+	Audio         string `json:"audio,omitempty"`
+	Understanding string `json:"understanding,omitempty"`
+	SourceKey     string `json:"source_key,omitempty"`
 }
 
 func creatorWorkContextPath(data string, account creatorPlatformAccount, work string) string {
@@ -72,6 +74,7 @@ func writeCreatorWorkContext(data string, a creatorPlatformAccount, value creato
 
 func (b *biliWorkbench) creatorReplyContext(ctx context.Context, home *localHomeService, a creatorPlatformAccount, workID string) (creatorWorkContext, error) {
 	if saved, err := readCreatorWorkContext(home.dataDir, a, workID, ""); err == nil {
+		b.mergeCreatorMetadata(a, &saved)
 		return saved, nil
 	}
 	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: workID}, a.Cookie, a.ID)
@@ -88,6 +91,16 @@ func (b *biliWorkbench) creatorReplyContext(ctx context.Context, home *localHome
 		return creatorWorkContext{}, fmt.Errorf("作品内容待识别：%w", err)
 	}
 	return saveBiliCreatorReplyContext(home.dataDir, a, workID, work, recognized.Summary)
+}
+
+func (b *biliWorkbench) mergeCreatorMetadata(a creatorPlatformAccount, work *creatorWorkContext) {
+	known := b.catalogWork(a.Cookie, a.ID, work.WorkID)
+	if known.title != "" {
+		work.Title = known.title
+	}
+	if known.hasDescription {
+		work.Description = known.description
+	}
 }
 
 func saveBiliCreatorReplyContext(data string, a creatorPlatformAccount, workID string, work biliOwnContent, summary string) (creatorWorkContext, error) {

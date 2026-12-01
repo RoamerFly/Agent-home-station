@@ -55,7 +55,9 @@ func (b *biliWorkbench) ownedContent(ctx context.Context, in biliWorkbenchInput,
 
 // The account's public list already identifies each video's cover and comment OID.
 type biliPublicWork struct {
-	aid, cover string
+	aid, cover         string
+	title, description string
+	hasDescription     bool
 }
 
 type biliWorkItem struct {
@@ -147,7 +149,9 @@ func (b *biliWorkbench) myWorks(ctx context.Context, in biliWorkbenchInput, cook
 			continue
 		}
 		seen[bvid] = true
-		known[bvid] = biliPublicWork{aid: biliString(item["aid"]), cover: biliString(item["pic"])}
+		description, hasDescription := item["description"].(string)
+		known[bvid] = biliPublicWork{aid: biliString(item["aid"]), cover: biliString(item["pic"]),
+			title: biliString(item["title"]), description: description, hasDescription: hasDescription}
 		items = append(items, biliWorkItem{Kind: "video", ID: bvid, BVID: bvid, Title: biliString(item["title"]), Text: biliString(item["description"]), Published: biliString(item["created"]), URL: "https://www.bilibili.com/video/" + bvid + "/"})
 	}
 	total := biliString(biliMap(data["page"])["count"])
