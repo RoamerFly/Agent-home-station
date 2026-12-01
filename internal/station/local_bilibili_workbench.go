@@ -127,6 +127,23 @@ func (b *biliWorkbench) cookie() string {
 	return v.Cookie
 }
 
+type biliResponseError struct {
+	code, httpStatus int
+	message          string
+}
+
+func (e *biliResponseError) Error() string {
+	if e.httpStatus != 0 {
+		return fmt.Sprintf("B站接口 HTTP %d", e.httpStatus)
+	}
+	return fmt.Sprintf("B站返回 %d：%s", e.code, e.message)
+}
+
+func biliCommentsClosed(err error) bool {
+	var response *biliResponseError
+	return errors.As(err, &response) && response.code == 12002
+}
+
 func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cookie string, post bool) (map[string]any, error) {
 	var body io.Reader
 	endpoint := "https://api.bilibili.com" + path
@@ -157,7 +174,7 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("B站接口 HTTP %d", resp.StatusCode)
+		return nil, &biliResponseError{httpStatus: resp.StatusCode}
 	}
 	var env struct {
 		Code    *int           `json:"code"`
@@ -170,7 +187,7 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 		return nil, errors.New("B站返回格式无效")
 	}
 	if *env.Code != 0 {
-		return nil, fmt.Errorf("B站返回 %d：%s", *env.Code, env.Message)
+		return nil, &biliResponseError{code: *env.Code, message: env.Message}
 	}
 	return env.Data, nil
 }
@@ -302,7 +319,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		if in.Action == "reply" && (strings.TrimSpace(in.Message) == "" || len(in.Message) > 12000) {
 			return nil, errors.New("请提供主评论编号和回复正文")
 		}
-		// Claim before any network write. An uncertain submission is never replayed.
+		// Claim immediately before the platform write, after read-only validation.
 		hash := sha256.Sum256([]byte(in.RequestID))
 		path := filepath.Join(b.dir, "operations", hex.EncodeToString(hash[:])+".json")
 		normalized := in
@@ -325,18 +342,39 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			return nil, err
 		}
 		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "account_mid": mid, "action": in.Action}
-		raw, _ := json.Marshal(pending)
-		if err := hostfile.WritePrivate(path, raw); err != nil {
-			return nil, err
+		check := in.beforeWrite
+		started := false
+		in.beforeWrite = func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if check != nil {
+				if err := check(); err != nil {
+					return err
+				}
+			}
+			raw, _ := json.Marshal(pending)
+			if err := hostfile.WritePrivate(path, raw); err != nil {
+				return errors.New("互动操作暂时无法登记")
+			}
+			started = true
+			return nil
 		}
 		data, err := b.write(ctx, in, content, cookie, mid)
 		if err != nil {
 			pending["error"] = err.Error()
+			if biliCommentsClosed(err) {
+				pending["comments_closed"] = true
+			}
+			if !started {
+				pending["state"] = "not_submitted"
+				return pending, nil
+			}
 		} else {
 			pending["state"] = "accepted"
 			pending["result"] = biliWire(data)
 		}
-		raw, _ = json.Marshal(pending)
+		raw, _ := json.Marshal(pending)
 		if err := hostfile.WritePrivate(path, raw); err != nil {
 			return nil, errors.New("平台操作已执行，回执保存失败；请先核对平台记录")
 		}
@@ -361,6 +399,9 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		path += "/reply"
 	}
 	data, err := b.api(ctx, path, q, cookie, false)
+	if biliCommentsClosed(err) {
+		return map[string]any{"comments_closed": true}, nil
+	}
 	if err == nil && in.Action == "comments" && in.Kind == "video" {
 		err = b.recordCreatorCommentReceipts(ctx, mid, bvid, data)
 	}

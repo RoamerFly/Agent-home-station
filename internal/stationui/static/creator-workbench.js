@@ -513,7 +513,9 @@
       await run("rounds", async () => {
         const result = await request(appURL + "/creator-rounds?" + new URLSearchParams({ date: day }));
         if (day !== state.day) return;
-        state.automation = result.settings || state.automation;
+        if (result.settings && (!state.automation || result.settings.revision >= state.automation.revision)) {
+          state.automation = result.settings;
+        }
         state.groups = (result.rounds || []).map((group) => ({
           id: group.id, workID: group.work_id, start: group.start, end: group.due,
           manual: group.manual, state: group.state, reason: group.reason,
@@ -540,8 +542,10 @@
           action, work_id: workID, likes, replies
         });
         const queued = Number(value.queued) || 0;
+        const closed = Number(value.comments_closed) || 0;
         if (action === "scan") state.roundFeedback = "评论已同步。";
         else state.roundFeedback = queued ? "已排入 " + queued + " 条评论，按平台回执更新。" : "当前范围内没有可处理的评论。";
+        if (closed) state.roundFeedback += "已跳过 " + closed + " 个关闭评论的作品。";
       });
       await loadRounds();
     }
@@ -795,6 +799,7 @@
           more = result.complete === false;
         } else {
           const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size });
+          entry.closed = result.comments_closed === true;
           rows = (result.replies || []).map(biliComment);
           const count = Number(result.page?.count ?? NaN);
           more = rows.length >= size && (!Number.isFinite(count) || page * size < count);
@@ -998,13 +1003,14 @@
             const names = new Map(thread.rows.map((reply) => [reply.id, reply.author]));
             const replies = element("div", "cw-public-replies",
               ...thread.rows.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author)),
-              moreComments(work, root), message("comments-" + threadKey));
+              moreComments(work, root), thread.closed ? blank("B 站已关闭这条评论的回复。") : null, message("comments-" + threadKey));
             article.append(replies);
           }
         }
         list.append(article);
       }
       if (busy) list.append(blank("正在读取评论…"));
+      else if (entry?.closed) list.append(blank("B 站已关闭此作品的评论。"));
       else if (entry?.page && !entry.rows.length) list.append(blank("这件作品暂无评论。"));
       const more = moreComments(work);
       if (more) list.append(more);
@@ -1026,8 +1032,7 @@
             openAccount();
             return;
           }
-          const selection = { likes: state.automation.likes, replies: state.automation.replies, [key]: !active };
-          void run("comment-settings", () => updateCommentAutomation(selection.likes, selection.replies));
+          void saveCommentToggle(key, !active);
         });
         control.setAttribute("aria-pressed", String(active));
         control.dataset.focusKey = "auto-" + key;
@@ -1042,7 +1047,7 @@
         });
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
         control.title = work?.video ? "处理当前作品的评论" : "请选择一个公开视频";
-        control.disabled = !ready || !work?.video || state.busy.has("round-action");
+        control.disabled = !ready || !work?.video || state.workComments.get(commentKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;
@@ -1086,7 +1091,7 @@
           element("section", "", generation.node, queue()), element("section", "cw-draft-column", draftEditor())));
         return content;
       }
-      content.append(message("automation"), message("comment-settings"), message("round-action"));
+      content.append(message("automation"), message("comment-settings"), commentSettingsStatus(), message("round-action"));
       if (state.roundFeedback) content.append(element("p", "cw-status", state.roundFeedback));
       const filtered = state.works.filter((item) => (item.title + " " + item.desc).toLocaleLowerCase().includes(state.query.toLocaleLowerCase().trim()));
       const label = state.workComplete ? "共 " + state.works.length + " 个公开作品" : "已读取 " + state.works.length + " 个公开作品";
@@ -1158,7 +1163,8 @@
         return;
       }
       await run("automation", async () => {
-        state.automation = await request(appURL + "/creator-rounds?view=settings");
+        const settings = await request(appURL + "/creator-rounds?view=settings");
+        if (!state.automation || settings.revision >= state.automation.revision) state.automation = settings;
       });
     }
     async function updateCommentAutomation(likes, replies) {
@@ -1176,7 +1182,10 @@
           action: "settings", revision: current.revision, likes, replies
         });
       } catch (reason) {
-        await loadAutomationSettings();
+        if (reason.status === 409) {
+          state.automation = null;
+          await loadAutomationSettings();
+        }
         if (changeLikeGrant && state.automation?.likes !== likes) {
           try {
             await changeGrant(originalLikeGrant);
@@ -1188,7 +1197,23 @@
         throw reason;
       }
     }
-    async function saveSettings(likes, replies) {
+    async function saveCommentToggle(key, enabled) {
+      state.commentSettingsSaved = "";
+      await run("comment-settings", async () => {
+        if (!state.automation) throw new Error("请先读取评论互动设置。");
+        const selection = { likes: state.automation.likes, replies: state.automation.replies, [key]: enabled };
+        await updateCommentAutomation(selection.likes, selection.replies);
+        state.commentSettingsSaved = (key === "likes" ? "自动点赞" : "自动回复") + (enabled ? "已开启" : "已关闭");
+      });
+    }
+    function commentSettingsStatus() {
+      const text = state.busy.has("comment-settings") ? "正在保存互动设置…" : state.commentSettingsSaved;
+      if (!text) return null;
+      const status = element("small", "cw-status", text);
+      status.setAttribute("role", "status");
+      return status;
+    }
+    async function saveSettings() {
       await run("settings-save", async () => {
         if (!state.profile) throw new Error("请先读取角色设定。");
         state.profile = await sendJSON(appURL + "/persona", {
@@ -1196,7 +1221,6 @@
           ...(!douyin ? { include_workstation: state.includeWorkstationDraft } : {})
         }, "PUT");
         if (!douyin) state.settingsDraft = state.profile.persona || "";
-        if (state.automation) await updateCommentAutomation(likes, replies);
         state.settingsSaved = true;
       });
     }
@@ -1256,15 +1280,21 @@
         state.settingsSaved = false;
         count.textContent = countText();
       });
+      const interactionReady = connected() && !!state.automation && !state.busy.has("comment-settings");
       const [likes, likeControl] = toggle(!!state.automation?.likes,
-        !connected() || !state.automation, "处理新收到且符合条件的评论。", "评论自动点赞");
+        !interactionReady, "开关即时保存。处理开启后收到的评论。", "评论自动点赞");
       const replyReady = connected() && !!state.automation && (!douyin || !!state.account?.replies_enabled);
       const [replies, replyControl] = toggle(!!state.automation?.replies, !replyReady,
-        replyReady ? "由工作站模型按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");
-      const save = button("保存设置", "primary");
+        replyReady ? "开关即时保存。按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");
+      replyControl.disabled ||= !interactionReady;
+      for (const [control, key] of [[likeControl, "likes"], [replyControl, "replies"]]) {
+        control.dataset.focusKey = "settings-auto-" + key;
+        control.addEventListener("change", () => void saveCommentToggle(key, control.checked));
+      }
+      const save = button("保存角色设定", "primary");
       save.type = "submit";
       save.disabled = !state.profile || state.busy.has("settings-save");
-      form.addEventListener("submit", (event) => { event.preventDefault(); void saveSettings(likeControl.checked, replyControl.checked); });
+      form.addEventListener("submit", (event) => { event.preventDefault(); void saveSettings(); });
       const shared = element("details", "readonly", element("summary", "", state.global ? "查看主角色 Markdown" : "未读取工作站角色设定"),
         element("p", "", state.global));
       const include = element("input");
@@ -1283,6 +1313,7 @@
         field("工作站模型", element("div", "readonly", state.model ? "沿用工作站配置 · " + state.model : "沿用工作站配置")),
         element("hr"), element("h3", "", "评论互动"),
         field("评论自动点赞", likes), field("评论自动回复", replies),
+        commentSettingsStatus(), message("comment-settings"),
         field("互动窗口", element("div", "readonly", "同一作品 · 按收件时间每 30 分钟聚合")),
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),
         element("hr"),

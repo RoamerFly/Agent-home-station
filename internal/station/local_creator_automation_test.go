@@ -45,6 +45,63 @@ func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
 	}
 }
 
+func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
+	f := localChatFixture(t)
+	const closed = "BV1GJ411x7h7"
+	const open = "BV1GJ411x7h8"
+	openReads := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/space/wbi/arc/search":
+			if r.URL.Query().Get("pn") == "1" {
+				return `{"code":0,"data":{"page":{"count":7},"list":{"vlist":[{"mid":123,"aid":42,"bvid":"BV1GJ411x7h8"},{"mid":123,"aid":43,"bvid":"BV1GJ411x7h7"}]}}}`
+			}
+			return `{"code":0,"data":{"page":{"count":7},"list":{"vlist":[{"mid":123,"aid":43,"bvid":"BV1GJ411x7h7"}]}}}`
+		case "/x/v2/reply":
+			if r.URL.Query().Get("oid") == "43" {
+				return `{"code":12002,"message":"当前页面评论功能已关闭"}`
+			}
+			openReads++
+			return `{"code":0,"data":{"page":{"count":1},"replies":[{"rpid":100,"oid":42,"type":1,"mid":998,"root":0,"content":{"message":"合成评论"}}]}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	f.handler.home.biliWorkbench = b
+	c := &creatorAutomation{chat: f.handler.chat, scanPage: map[string]int{}}
+	ctx := t.Context()
+	a, err := c.account(ctx, "bilibili")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openCreatorLedger(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	if err := collectCreatorComments(ctx, db, a.Scope, []creatorComment{{Work: closed, ID: "101", CanLike: true}}, now); err != nil {
+		t.Fatal(err)
+	}
+	skipped, err := c.collect(ctx, db, a, "", true)
+	if err != nil || len(skipped) == 0 || skipped[0] != closed || openReads != 1 {
+		t.Fatalf("closed work stopped batch: skipped=%v reads=%d err=%v", skipped, openReads, err)
+	}
+	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, skipped...)
+	if err != nil || n != 1 {
+		t.Fatalf("closed work was queued or open work was lost: %d %v", n, err)
+	}
+	due, err := dueCreatorRound(ctx, db, a.Scope, creatorAutomationSettings{}, now)
+	if err != nil || due == nil || len(due.Comments) != 1 || due.Comments[0].Work != open {
+		t.Fatalf("unexpected round: %+v %v", due, err)
+	}
+	c.scanPage[a.Scope] = 6
+	if _, err := c.collect(ctx, db, a, "", false); err != nil || openReads != 2 {
+		t.Fatalf("newest work missing while scanning older page: reads=%d %v", openReads, err)
+	}
+}
+
 func TestCreatorLedgerGroupsFirstArrivalAndKeepsActionEpochs(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

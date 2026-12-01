@@ -171,12 +171,11 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		websession.Fail(w, 409, "创作者工作台正在同步。请刷新回合，或稍后重试。")
 		return
 	}
-	var err error
 	var count int64
-	err = c.collect(ctx, db, a, input.Work, true)
+	closed, err := c.collect(ctx, db, a, input.Work, true)
 	if err == nil && input.Action == "batch" {
 		likes, replies := input.Likes == nil || *input.Likes, input.Replies == nil || *input.Replies
-		count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now())
+		count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now(), closed...)
 	}
 	c.lane(a.App).mu.Unlock()
 	if err != nil {
@@ -186,7 +185,7 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	if count > 0 {
 		c.requestWake(a.App)
 	}
-	websession.Respond(w, 200, map[string]any{"queued": count})
+	websession.Respond(w, 200, map[string]any{"queued": count, "comments_closed": len(closed)})
 }
 
 func validCreatorWorkID(app, id string) bool {
@@ -256,7 +255,7 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	if ctx.Err() == nil && (setting.Likes || setting.Replies) {
 		scan, cancel := context.WithTimeout(ctx, 70*time.Second)
 		defer cancel()
-		if err := c.collect(scan, db, a, "", false); err != nil && ctx.Err() == nil {
+		if _, err := c.collect(scan, db, a, "", false); err != nil && ctx.Err() == nil {
 			// The latest diagnostic belongs to the account and does not change
 			// a completed comment operation or replay an uncertain submission.
 			_, _ = db.ExecContext(ctx, "UPDATE round SET reason=? WHERE scope=? AND state='pending' AND attempts=0", err.Error(), a.Scope)
@@ -264,57 +263,86 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	}
 }
 
-func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) error {
+func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, manual bool) ([]string, error) {
 	if a.App == "douyin" {
-		return c.collectDouyin(ctx, db, a, work, manual)
+		return nil, c.collectDouyin(ctx, db, a, work, manual)
 	}
 	b := c.chat.home.biliWorkbench
-	if work != "" {
-		events, err := b.collectCreatorWork(ctx, a.Cookie, a.ID, biliWorkItem{BVID: work})
+	var closed []string
+	collectWork := func(item biliWorkItem) error {
+		events, err := b.collectCreatorWork(ctx, a.Cookie, a.ID, item)
+		if biliCommentsClosed(err) {
+			closed = append(closed, item.BVID)
+			return nil
+		}
 		if saveErr := collectCreatorComments(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
 			return saveErr
 		}
 		return err
 	}
+	if work != "" {
+		err := collectWork(biliWorkItem{BVID: work})
+		return closed, err
+	}
+	const worksBatch = 6
+	var first []biliWorkItem
+	var firstMore, firstRead bool
+	readPage := func(page int) ([]biliWorkItem, bool, error) {
+		if page == 1 && firstRead {
+			return first, firstMore, nil
+		}
+		out, err := b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: page, PageSize: worksBatch}, a.Cookie, a.ID, a.Nav)
+		if err != nil {
+			return nil, false, err
+		}
+		result := biliMap(out)
+		items, _ := result["items"].([]biliWorkItem)
+		more := result["has_more"] == true
+		if page == 1 {
+			first, firstMore, firstRead = items, more, true
+		}
+		return items, more, nil
+	}
 	cursor := 0
 	if !manual {
 		cursor = c.scanPage[a.Scope]
-	}
-	// Scan a small moving slice per idle tick; hand-triggered reads page
-	// through the collection. Each completed work is committed independently.
-	const worksBatch = 6
-	for {
-		page, err := b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: cursor/worksBatch + 1, PageSize: worksBatch}, a.Cookie, a.ID, a.Nav)
-		if err != nil {
-			return err
+		if cursor > 0 {
+			latest, _, err := readPage(1)
+			if err != nil {
+				return closed, err
+			}
+			if len(latest) != 0 {
+				if err := collectWork(latest[0]); err != nil {
+					return closed, err
+				}
+			}
 		}
-		result := biliMap(page)
-		items, _ := result["items"].([]biliWorkItem)
+	}
+	// Recheck the newest work every automatic tick; rotate through the rest.
+	for {
+		items, more, err := readPage(cursor/worksBatch + 1)
+		if err != nil {
+			return closed, err
+		}
 		for i, item := range items {
 			if i < cursor%worksBatch {
 				continue
 			}
-			events, readErr := b.collectCreatorWork(ctx, a.Cookie, a.ID, item)
-			if saveErr := collectCreatorComments(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
-				return saveErr
+			if err := collectWork(item); err != nil {
+				// Do not keep issuing reads after the platform rejects this scan.
+				return closed, err
 			}
-			next := cursor/worksBatch*worksBatch + i + 1
 			if !manual {
-				c.scanPage[a.Scope] = next
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-			} else if readErr != nil {
-				return readErr
+				c.scanPage[a.Scope] = cursor/worksBatch*worksBatch + i + 1
 			}
 		}
-		if result["has_more"] != true {
+		if !more {
 			c.scanPage[a.Scope] = 0
-			return nil
+			return closed, nil
 		}
 		if !manual {
 			c.scanPage[a.Scope] = (cursor/worksBatch + 1) * worksBatch
-			return nil
+			return closed, nil
 		}
 		cursor += worksBatch
 	}
@@ -471,8 +499,15 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	if err != nil {
 		return err
 	}
+	receipt := biliMap(out)
+	if receipt["comments_closed"] == true {
+		return saveCreatorOutcome(ctx, db, a.Scope, event, field, "skipped")
+	}
 	state := "uncertain"
-	if biliMap(out)["state"] == "accepted" {
+	if receipt["state"] == "not_submitted" {
+		return errors.New(biliString(receipt["error"]))
+	}
+	if receipt["state"] == "accepted" {
 		state = "accepted"
 	}
 	return saveCreatorOutcome(ctx, db, a.Scope, event, field, state)

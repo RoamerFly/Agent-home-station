@@ -184,6 +184,38 @@ func TestBiliWorkbenchManualReplyTargetsAnyVerifiedThreadMember(t *testing.T) {
 	}
 }
 
+func TestBiliWorkbenchReadFailureCanRetrySameOperation(t *testing.T) {
+	reads, posts := 0, 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			reads++
+			if reads == 1 {
+				return `{"code":-509,"message":"合成读取暂不可用"}`
+			}
+			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":999}}}`
+		case "/x/v2/reply/action":
+			posts++
+			return `{"code":0,"data":{}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	in := biliWorkbenchInput{Action: "like", BVID: "BV1GJ411x7h7", Root: "100", Target: "100", Liked: true, RequestID: "preflight-retry"}
+	for _, want := range []string{"not_submitted", "accepted", "accepted"} {
+		out, err := b.execute(t.Context(), in)
+		if err != nil || biliMap(out)["state"] != want {
+			t.Fatalf("wanted %q, got %v (%v)", want, out, err)
+		}
+	}
+	if reads != 2 || posts != 1 {
+		t.Fatalf("expected a retried read and a single write: reads=%d posts=%d", reads, posts)
+	}
+}
+
 func TestBiliWorkbenchWBISigning(t *testing.T) {
 	nav := map[string]any{"wbi_img": map[string]any{"img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png", "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}
 	q := url.Values{"mid": {"123"}, "keyword": {"a!b'c(d)e*f 中文"}}

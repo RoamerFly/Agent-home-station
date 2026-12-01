@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -289,14 +290,16 @@ ORDER BY r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), setting.Likes, now.
 	return row, creatorRoundComments(ctx, db, scope, row)
 }
 
-func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string, likes, replies bool, now time.Time) (int64, error) {
+func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string, likes, replies bool, now time.Time, closedWorks ...string) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	id := localCheckpointKey("creator-manual-v1", scope, work, now.UnixNano())
+	closed, _ := json.Marshal(append([]string{}, closedWorks...))
 	const eligible = `e.scope=? AND (?='' OR e.work=?) AND e.operation='' AND r.state<>'running'
+ AND e.work NOT IN (SELECT value FROM json_each(?))
  AND ((? AND e.can_like AND e.like_state IN ('off','queued') AND e.reply_state<>'accepted') OR (? AND e.can_reply AND e.reply_state IN ('off','queued')))`
 	// Moving a comment into a manual round must not expedite the other
 	// pre-existing automatic action. Retain its original due time.
@@ -306,14 +309,14 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
  CASE WHEN NOT ? AND e.reply_state='queued' THEN CASE WHEN r.manual THEN COALESCE(d.reply_after,0) ELSE r.due END ELSE 0 END
  FROM event e JOIN round r ON r.id=e.round LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  WHERE `+eligible+` ON CONFLICT(scope,work,id) DO UPDATE SET like_after=excluded.like_after,reply_after=excluded.reply_after`,
-		likes, replies, scope, work, work, likes, replies)
+		likes, replies, scope, work, work, string(closed), likes, replies)
 	if err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE event SET round=?,like_state=CASE WHEN ? AND can_like AND like_state='off' THEN 'queued' ELSE like_state END,
  reply_state=CASE WHEN ? AND can_reply AND reply_state='off' THEN 'queued' ELSE reply_state END
  WHERE (scope,work,id) IN (SELECT e.scope,e.work,e.id FROM event e JOIN round r ON r.id=e.round WHERE `+eligible+`)`,
-		id, likes, replies, scope, work, work, likes, replies)
+		id, likes, replies, scope, work, work, string(closed), likes, replies)
 	if err != nil {
 		return 0, err
 	}
