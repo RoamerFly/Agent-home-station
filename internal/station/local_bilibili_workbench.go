@@ -70,6 +70,7 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 	}))
 	b.recognitionRoutes(s, mux, h)
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/media/{id}/{kind}", s.Protect(b.serveCreatorMedia))
+	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/avatar", s.Protect(b.serveCreatorAvatar))
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/reply-drafts", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		b.draftCreatorReplies(w, r, h)
 	}))
@@ -103,6 +104,7 @@ type biliWorkbenchInput struct {
 	Page        int    `json:"page"`
 	PageSize    int    `json:"page_size"`
 	Liked       bool   `json:"liked"`
+	AccountMID  string `json:"account_mid,omitempty"`
 	expectedMID string
 	beforeWrite func() error
 }
@@ -233,7 +235,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			}
 			b.qr = nil
 		}
-		return map[string]any{"logged_in": true, "name": nav["uname"], "mid": biliString(nav["mid"])}, nil
+		return map[string]any{"logged_in": true, "name": nav["uname"], "mid": biliString(nav["mid"]), "avatar": biliCreatorAvatarPath(biliString(nav["face"]))}, nil
 	case "logout":
 		b.qr = nil
 		b.publicWorksMu.Lock()
@@ -258,7 +260,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if nav["isLogin"] != true || !biliInteger.MatchString(mid) {
 		return nil, errors.New("B站登录已失效，请重新连接账号")
 	}
-	if in.expectedMID != "" && in.expectedMID != mid {
+	if in.expectedMID != "" && in.expectedMID != mid || in.AccountMID != "" && in.AccountMID != mid {
 		return nil, errors.New("B 站账号已变化")
 	}
 	if in.Kind == "" {
@@ -343,15 +345,15 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		in.Page = 1
 	}
 	if in.PageSize == 0 {
-		in.PageSize = 20
+		in.PageSize = biliCommentPageSize
 	}
-	if in.Page < 1 || in.PageSize < 1 || in.PageSize > 30 {
-		return nil, errors.New("页码需大于0；B站评论协议每页1至30条")
+	if in.Page < 1 || in.PageSize < 1 || in.PageSize > biliCommentPageSize {
+		return nil, errors.New("页码需大于0，B站评论每页支持1至20条")
 	}
 	q := url.Values{"oid": {content.OID}, "type": {content.Type}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "sort": {"2"}}
 	path := "/x/v2/reply"
 	if in.Action == "thread" {
-		if !biliInteger.MatchString(in.Root) || in.PageSize > 20 {
+		if !biliInteger.MatchString(in.Root) {
 			return nil, errors.New("楼中楼需要主评论编号，每页最多20条")
 		}
 		q.Set("root", in.Root)
@@ -360,6 +362,10 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	data, err := b.api(ctx, path, q, cookie, false)
 	if err == nil && in.Action == "comments" && in.Kind == "video" {
 		err = b.recordCreatorCommentReceipts(ctx, mid, bvid, data)
+	}
+	rows, _ := data["replies"].([]any)
+	for _, raw := range rows {
+		biliAddCommentAvatar(biliMap(raw))
 	}
 	return biliWire(data), err
 }
@@ -370,18 +376,9 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
 	}
 	q := url.Values{"csrf": {csrf}, "csrf_token": {csrf}}
-	// Check the root belongs to this video's primary comment thread.
-	thread, err := b.api(ctx, "/x/v2/reply/reply", url.Values{"oid": {content.OID}, "type": {content.Type}, "root": {in.Root}, "pn": {"1"}, "ps": {"1"}}, cookie, false)
-	if err != nil {
-		return nil, err
-	}
-	root, _ := thread["root"].(map[string]any)
-	if biliString(root["rpid"]) != in.Root || biliString(root["oid"]) != content.OID || biliString(root["type"]) != content.Type || biliString(root["root"]) != "0" {
-		return nil, errors.New("主评论与该视频不匹配")
-	}
 	target := in.Root
 	if in.Target != "" || in.expectedMID != "" {
-		already, err := b.verifyCreatorComment(ctx, cookie, mid, content, in)
+		_, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
 		if err != nil {
 			return nil, err
 		}
@@ -390,6 +387,14 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		}
 		if in.Target != "" {
 			target = in.Target
+		}
+	} else {
+		thread, err := b.api(ctx, "/x/v2/reply/reply", url.Values{"oid": {content.OID}, "type": {content.Type}, "root": {in.Root}, "pn": {"1"}, "ps": {"1"}}, cookie, false)
+		if err != nil {
+			return nil, err
+		}
+		if !validBiliThreadRoot(biliMap(thread["root"]), content, in.Root) {
+			return nil, errors.New("主评论与该视频不匹配")
 		}
 	}
 	if in.beforeWrite != nil {
@@ -411,5 +416,9 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	q.Set("parent", target)
 	q.Set("message", strings.TrimSpace(in.Message))
 	q.Set("plat", "1")
-	return b.api(ctx, "/x/v2/reply/add", q, cookie, true)
+	result, err := b.api(ctx, "/x/v2/reply/add", q, cookie, true)
+	if err == nil {
+		biliAddCommentAvatar(biliMap(result["reply"]))
+	}
+	return result, err
 }

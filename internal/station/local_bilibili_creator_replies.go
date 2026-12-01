@@ -22,13 +22,19 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	var in struct {
 		BVID     string              `json:"bvid"`
+		Account  string              `json:"account_mid"`
+		Root     string              `json:"root"`
+		Target   string              `json:"target"`
 		Comments []creatorReplyDraft `json:"comments"`
 	}
 	if !websession.Decode(w, r, &in) {
 		return
 	}
-	if in.BVID == "" || biliBV.FindString(in.BVID) != in.BVID || len(in.Comments) == 0 || len(in.Comments) > 30 {
-		websession.Fail(w, http.StatusBadRequest, "请选择一个作品和 1–30 条待回复主评论")
+	single := in.Root != "" || in.Target != ""
+	if in.BVID == "" || biliBV.FindString(in.BVID) != in.BVID ||
+		single && (!biliInteger.MatchString(in.Root) || !biliInteger.MatchString(in.Target) || len(in.Comments) != 0) ||
+		!single && (len(in.Comments) == 0 || len(in.Comments) > 30) {
+		websession.Fail(w, http.StatusBadRequest, "请选择作品和要回复的评论")
 		return
 	}
 	ids := make(map[string]bool, len(in.Comments))
@@ -50,6 +56,28 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	mid := biliString(nav["mid"])
+	if in.Account != "" && mid != in.Account {
+		websession.Fail(w, http.StatusConflict, "B 站账号已变化")
+		return
+	}
+	if single {
+		target := biliWorkbenchInput{Kind: "video", BVID: in.BVID, Root: in.Root, Target: in.Target}
+		content := biliOwnContent{OID: b.catalogWork(cookie, mid, in.BVID).aid, Type: "1"}
+		if !biliInteger.MatchString(content.OID) {
+			content, err = b.ownedContent(ctx, target, cookie, mid)
+		}
+		if err == nil {
+			row, _, readErr := b.creatorCommentTarget(ctx, cookie, mid, content, target)
+			err = readErr
+			if err == nil {
+				in.Comments = []creatorReplyDraft{{ID: in.Target, Text: biliString(biliMap(row["content"])["message"])}}
+			}
+		}
+		if err != nil {
+			websession.Fail(w, http.StatusConflict, err.Error())
+			return
+		}
+	}
 	identity, err := home.applicationOwner()
 	if err != nil {
 		websession.Fail(w, http.StatusConflict, err.Error())

@@ -84,6 +84,42 @@ func biliCreatorCoverURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+const biliCreatorAvatarRoute = "/api/local/apps/bilibili/workbench/avatar"
+
+func biliCreatorAvatarURL(raw string) (*url.URL, error) {
+	u, err := biliCreatorCoverURL(raw)
+	if err != nil || len(raw) > 1024 || !strings.HasPrefix(u.Path, "/bfs/face/") {
+		return nil, errors.New("B 站头像地址不可用")
+	}
+	u.Fragment, u.RawQuery, u.ForceQuery = "", "", false
+	return u, nil
+}
+
+func biliCreatorAvatarPath(raw string) string {
+	u, err := biliCreatorAvatarURL(raw)
+	if err != nil {
+		return ""
+	}
+	return biliCreatorAvatarRoute + "?image=" + url.QueryEscape(u.String())
+}
+
+func biliAddCommentAvatar(row map[string]any) {
+	if member := biliMap(row["member"]); member != nil {
+		member["avatar_url"] = biliCreatorAvatarPath(biliString(member["avatar"]))
+	}
+}
+
+func (b *biliWorkbench) serveCreatorAvatar(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	u, err := biliCreatorAvatarURL(r.URL.Query().Get("image"))
+	if err != nil {
+		websession.Fail(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	b.serveCreatorMediaURL(w, r, u, "avatar")
+}
+
 func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request) {
 	id, kind := r.PathValue("id"), r.PathValue("kind")
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -97,6 +133,10 @@ func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request
 		websession.Fail(w, http.StatusConflict, err.Error())
 		return
 	}
+	b.serveCreatorMediaURL(w, r, u, kind)
+}
+
+func (b *biliWorkbench) serveCreatorMediaURL(w http.ResponseWriter, r *http.Request, u *url.URL, kind string) {
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, "媒体地址不可用")
@@ -125,16 +165,16 @@ func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request
 		validType = media == "video/mp4" || media == "application/octet-stream"
 		media = "video/mp4"
 	}
-	if !validType || response.StatusCode != http.StatusOK && (kind == "cover" || response.StatusCode != http.StatusPartialContent) {
+	if !validType || response.StatusCode != http.StatusOK && (kind != "video" || response.StatusCode != http.StatusPartialContent) {
 		websession.Fail(w, http.StatusBadGateway, "B 站媒体返回不可用")
 		return
 	}
 	w.Header().Set("Content-Type", media)
-	if kind == "cover" {
+	if kind != "video" {
 		const maxCover = 10 << 20
 		data, err := io.ReadAll(io.LimitReader(response.Body, maxCover+1))
 		if err != nil || len(data) > maxCover {
-			websession.Fail(w, http.StatusBadGateway, "B 站封面不可读取")
+			websession.Fail(w, http.StatusBadGateway, "B 站图片不可读取")
 			return
 		}
 		_, _ = w.Write(data)

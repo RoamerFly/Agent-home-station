@@ -30,6 +30,7 @@ var routes = map[string]asset{
 	"/workbench/bilibili":                     {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
 	"/assets/creator-workbench-entry.js":      {file: "creator-workbench-entry.js", contentType: "application/javascript; charset=utf-8"},
 	"/assets/creator-workbench-account.js":    {file: "creator-workbench-account.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-player.js":     {file: "creator-workbench-player.js", contentType: "application/javascript; charset=utf-8"},
 	"/assets/creator-workbench.js":            {file: "creator-workbench.js", contentType: "application/javascript; charset=utf-8"},
 	"/assets/creator-workbench.css":           {file: "creator-workbench.css", contentType: "text/css; charset=utf-8"},
 	"/assets/bilibili-workbench.js":           {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},

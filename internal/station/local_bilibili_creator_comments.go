@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// The creator session's /x/v2/reply and /x/v2/reply/reply reject ps above 20.
+const biliCommentPageSize = 20
+
 func biliCommentID(row map[string]any, field string) string {
 	if value := biliString(row[field+"_str"]); value != "" {
 		return value
@@ -23,19 +26,23 @@ func biliCommentAuthor(row map[string]any) string {
 	return biliString(biliMap(row["member"])["mid"])
 }
 
+func validBiliThreadRoot(root map[string]any, work biliOwnContent, id string) bool {
+	return biliCommentID(root, "rpid") == id && biliString(root["oid"]) == work.OID &&
+		biliString(root["type"]) == work.Type && biliCommentID(root, "root") == "0"
+}
+
 func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work biliOwnContent, rootID string) (map[string]any, []map[string]any, error) {
 	var root map[string]any
 	rows := []map[string]any{}
 	seen := map[string]bool{}
 	for page := 1; ; page++ {
-		q := url.Values{"oid": {work.OID}, "type": {work.Type}, "root": {rootID}, "pn": {strconv.Itoa(page)}, "ps": {"20"}}
+		q := url.Values{"oid": {work.OID}, "type": {work.Type}, "root": {rootID}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(biliCommentPageSize)}}
 		data, err := b.api(ctx, "/x/v2/reply/reply", q, cookie, false)
 		if err != nil {
 			return nil, nil, err
 		}
 		root = biliMap(data["root"])
-		if biliCommentID(root, "rpid") != rootID || biliString(root["oid"]) != work.OID ||
-			biliString(root["type"]) != work.Type || biliString(root["root"]) != "0" {
+		if !validBiliThreadRoot(root, work, rootID) {
 			return nil, nil, errors.New("主评论与该视频不匹配")
 		}
 		pageRows, _ := data["replies"].([]any)
@@ -51,7 +58,7 @@ func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work b
 			rows = append(rows, item)
 		}
 		count, _ := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
-		if len(pageRows) < 20 || count > 0 && page*20 >= count {
+		if len(pageRows) < biliCommentPageSize || count > 0 && page*biliCommentPageSize >= count {
 			return root, rows, nil
 		}
 		if before == len(rows) {
@@ -87,7 +94,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 	events := []creatorComment{}
 	seen := map[string]bool{}
 	for page := 1; ; page++ {
-		query := url.Values{"oid": {work.OID}, "type": {work.Type}, "pn": {strconv.Itoa(page)}, "ps": {"30"}, "sort": {"2"}}
+		query := url.Values{"oid": {work.OID}, "type": {work.Type}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(biliCommentPageSize)}, "sort": {"2"}}
 		data, err := b.api(ctx, "/x/v2/reply", query, cookie, false)
 		if err != nil {
 			return events, err
@@ -142,7 +149,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 			}
 		}
 		count, _ := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
-		if len(rows) < 30 || count > 0 && page*30 >= count {
+		if len(rows) < biliCommentPageSize || count > 0 && page*biliCommentPageSize >= count {
 			return events, nil
 		}
 		if len(seen) == known {
@@ -151,36 +158,40 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 	}
 }
 
-func (b *biliWorkbench) verifyCreatorComment(ctx context.Context, cookie, mid string, work biliOwnContent, in biliWorkbenchInput) (bool, error) {
+func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid string, work biliOwnContent, in biliWorkbenchInput) (map[string]any, bool, error) {
 	root, children, err := b.creatorThread(ctx, cookie, work, in.Root)
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	target := in.Target
 	if target == "" {
 		target = in.Root
 	}
-	author := biliCommentAuthor(root)
+	row := root
 	if target != in.Root {
 		byID := make(map[string]map[string]any, len(children))
 		for _, child := range children {
 			byID[biliCommentID(child, "rpid")] = child
 		}
-		row := byID[target]
+		row = byID[target]
 		parent := biliCommentID(row, "parent")
-		if parent == target || row == nil || biliCommentAuthor(byID[parent]) != mid {
-			return false, errors.New("该回复没有指向本账号的直接子评论")
+		if parent == target || row == nil {
+			return nil, false, errors.New("目标回复不在该评论楼层")
 		}
-		author = biliCommentAuthor(row)
+		if in.expectedMID != "" && biliCommentAuthor(byID[parent]) != mid {
+			return nil, false, errors.New("该回复没有指向本账号的直接子评论")
+		}
 	}
-	if !biliInteger.MatchString(author) || author == mid {
-		return false, errors.New("目标评论作者不可核对或为本账号")
+	author := biliCommentAuthor(row)
+	if !biliInteger.MatchString(author) || in.expectedMID != "" && author == mid {
+		return nil, false, errors.New("目标评论作者不可核对或为本账号")
 	}
 	for _, child := range children {
 		parent := biliCommentID(child, "parent")
-		if biliCommentAuthor(child) == mid && (parent == target || parent == "0" && target == in.Root) {
-			return in.Action == "reply", nil
+		if in.Action == "reply" && biliCommentAuthor(child) == mid && (parent == target || parent == "0" && target == in.Root) &&
+			(in.expectedMID != "" || strings.TrimSpace(biliString(biliMap(child["content"])["message"])) == strings.TrimSpace(in.Message)) {
+			return row, true, nil
 		}
 	}
-	return false, nil
+	return row, false, nil
 }

@@ -142,6 +142,48 @@ func TestBiliWorkbenchWrongCommentNeverPosts(t *testing.T) {
 	}
 }
 
+func TestBiliWorkbenchManualReplyTargetsAnyVerifiedThreadMember(t *testing.T) {
+	posts := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			if r.URL.Query().Get("ps") != "20" {
+				t.Fatal("thread request must use the provider's page size")
+			}
+			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":999},
+				"replies":[{"rpid":9007199254740993,"oid":42,"type":1,"root":100,"parent":100,"mid":888}]}}`
+		case "/x/v2/reply/add":
+			posts++
+			_ = r.ParseForm()
+			if r.Form.Get("root") != "100" || r.Form.Get("parent") != "9007199254740993" || r.Form.Get("message") != "合成手动回复" {
+				t.Fatalf("incorrect platform target: %v", r.Form)
+			}
+			return `{"code":0,"data":{"reply":{"rpid":400,"member":{"avatar":"//i0.hdslb.com/bfs/face/f.png"}}}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	in := biliWorkbenchInput{Action: "reply", BVID: "BV1GJ411x7h7", Root: "100", Target: "9007199254740993",
+		AccountMID: "123", Message: "合成手动回复", RequestID: "manual-thread"}
+	for i := 0; i < 2; i++ {
+		result, err := b.execute(t.Context(), in)
+		if err != nil || biliMap(result)["state"] != "accepted" || !strings.Contains(string(mustBiliJSON(result)), biliCreatorAvatarRoute) {
+			t.Fatalf("manual reply receipt: %v %v", result, err)
+		}
+	}
+	in.RequestID, in.AccountMID = "manual-other-account", "333"
+	if _, err := b.execute(t.Context(), in); err == nil {
+		t.Fatal("stale account was accepted")
+	}
+	in.RequestID, in.AccountMID, in.expectedMID = "auto-foreign-parent", "", "123"
+	if result, err := b.execute(t.Context(), in); err != nil || biliMap(result)["state"] == "accepted" || posts != 1 {
+		t.Fatalf("automatic round wrote to a bystander's thread or repeated manual reply: %v %v %d", result, err, posts)
+	}
+}
+
 func TestBiliWorkbenchWBISigning(t *testing.T) {
 	nav := map[string]any{"wbi_img": map[string]any{"img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png", "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}
 	q := url.Values{"mid": {"123"}, "keyword": {"a!b'c(d)e*f 中文"}}

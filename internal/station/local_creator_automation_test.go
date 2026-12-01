@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,37 @@ import (
 
 	"wechat-bot/internal/companion"
 )
+
+func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
+	pages := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply":
+			pages++
+			if q := r.URL.Query(); q.Get("ps") != "20" || q.Get("pn") != fmt.Sprint(pages) {
+				t.Fatalf("invalid provider pagination %v", q)
+			}
+			var rows []string
+			start, end := 1, 20
+			if pages == 2 {
+				start, end = 21, 21
+			}
+			for id := start; id <= end; id++ {
+				rows = append(rows, fmt.Sprintf(`{"rpid":%d,"oid":42,"type":1,"mid":998,"root":0,"content":{"message":"合成评论"}}`, id))
+			}
+			return `{"code":0,"data":{"page":{"count":21},"replies":[` + strings.Join(rows, ",") + `]}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	events, err := b.collectCreatorWork(t.Context(), b.cookie(), "123", biliWorkItem{BVID: "BV1GJ411x7h7"})
+	if err != nil || pages != 2 || len(events) != 21 || events[20].ID != "21" {
+		t.Fatalf("comment collection ended early: %d pages, %d comments, %v", pages, len(events), err)
+	}
+}
 
 func TestCreatorLedgerGroupsFirstArrivalAndKeepsActionEpochs(t *testing.T) {
 	ctx := t.Context()
