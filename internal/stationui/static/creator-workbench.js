@@ -1251,8 +1251,7 @@
     }
     function commentSettingsStatus() {
       const text = state.busy.has("comment-settings") ? "正在保存互动设置…" : state.commentSettingsSaved;
-      if (!text) return null;
-      const status = element("small", "cw-status", text);
+      const status = element("small", "cw-status", text || "");
       status.setAttribute("role", "status");
       return status;
     }
