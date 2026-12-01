@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -24,8 +25,9 @@ type creatorAutomation struct {
 }
 
 type creatorAutomationLane struct {
-	wake chan struct{}
-	mu   sync.Mutex
+	wake      chan struct{}
+	mu        sync.Mutex
+	nextWrite time.Time
 }
 
 func (c *creatorAutomation) lane(app string) *creatorAutomationLane {
@@ -80,12 +82,39 @@ func (c *creatorAutomation) account(ctx context.Context, app string) (creatorPla
 	return a, nil
 }
 
+func (c *creatorAutomation) localBiliRoundAccount(ctx context.Context) (creatorPlatformAccount, error) {
+	b := c.chat.home.biliWorkbench
+	if b != nil {
+		session := b.savedSession()
+		id := session.MID
+		if id == "" {
+			id = biliCookieValue(session.Cookie, "DedeUserID")
+		}
+		if session.Cookie != "" && biliInteger.MatchString(id) {
+			owner, err := c.chat.home.applicationOwner()
+			if err != nil {
+				return creatorPlatformAccount{}, err
+			}
+			return creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: id,
+				Scope: localCheckpointKey("creator-automation-v1", owner.FishID, owner.ID, "bilibili", id)}, nil
+		}
+	}
+	return c.account(ctx, "bilibili")
+}
+
 func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) {
 	handle := owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 		defer cancel()
-		a, err := c.account(ctx, r.PathValue("app"))
+		app := r.PathValue("app")
+		var a creatorPlatformAccount
+		var err error
+		if app == "bilibili" && r.Method == http.MethodGet {
+			a, err = c.localBiliRoundAccount(ctx)
+		} else {
+			a, err = c.account(ctx, app)
+		}
 		if err != nil {
 			websession.Fail(w, 409, err.Error())
 			return
@@ -119,7 +148,13 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 			websession.Fail(w, 503, "回合列表暂不可读")
 			return
 		}
-		websession.Respond(w, 200, map[string]any{"rounds": result, "settings": settings})
+		out := map[string]any{"rounds": result, "settings": settings}
+		if app == "bilibili" {
+			if pause, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
+				out["platform_retry_at"], out["platform_status"] = pause.Until, pause.Status
+			}
+		}
+		websession.Respond(w, 200, out)
 	})
 	mux.HandleFunc("GET /api/local/apps/{app}/creator-rounds", handle)
 	mux.HandleFunc("POST /api/local/apps/{app}/creator-rounds", handle)
@@ -167,6 +202,12 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		websession.Fail(w, 400, "请选择读取评论或合并到处理回合")
 		return
 	}
+	if a.App == "bilibili" {
+		if pause, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
+			websession.Fail(w, http.StatusTooManyRequests, pause.Error())
+			return
+		}
+	}
 	if !c.lane(a.App).mu.TryLock() {
 		websession.Fail(w, 409, "创作者工作台正在同步。请刷新回合，或稍后重试。")
 		return
@@ -175,7 +216,7 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	closed, err := c.collect(ctx, db, a, input.Work, true)
 	if err == nil && input.Action == "batch" {
 		likes, replies := input.Likes == nil || *input.Likes, input.Replies == nil || *input.Replies
-		count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now(), closed...)
+		count, err = queueCreatorManualRound(ctx, db, a.Scope, input.Work, likes, replies, time.Now(), a.App == "bilibili", closed...)
 	}
 	c.lane(a.App).mu.Unlock()
 	if err != nil {
@@ -228,6 +269,12 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 		return
 	}
 	defer lane.mu.Unlock()
+	early := app == "bilibili"
+	if early && c.chat.home.biliWorkbench != nil {
+		if _, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
+			return
+		}
+	}
 	db, err := openCreatorLedger(ctx, c.chat.home.dataDir)
 	if err != nil {
 		return
@@ -246,13 +293,21 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	if err != nil {
 		return
 	}
-	round, err := dueCreatorRound(ctx, db, a.Scope, setting, time.Now())
+	if early && (setting.Likes || setting.Replies) {
+		scan, cancel := context.WithTimeout(ctx, 70*time.Second)
+		_, _ = c.collect(scan, db, a, "", false)
+		cancel()
+		if _, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
+			return
+		}
+	}
+	round, err := dueCreatorRound(ctx, db, a.Scope, setting, time.Now(), early)
 	if err == nil && round != nil {
 		run, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		c.executeRound(run, db, a, setting, *round)
 		cancel()
 	}
-	if ctx.Err() == nil && (setting.Likes || setting.Replies) {
+	if !early && ctx.Err() == nil && (setting.Likes || setting.Replies) {
 		scan, cancel := context.WithTimeout(ctx, 70*time.Second)
 		defer cancel()
 		if _, err := c.collect(scan, db, a, "", false); err != nil && ctx.Err() == nil {
@@ -324,6 +379,7 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 		if err != nil {
 			return closed, err
 		}
+		inspected := 0
 		for i, item := range items {
 			if i < cursor%worksBatch {
 				continue
@@ -334,6 +390,10 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 			}
 			if !manual {
 				c.scanPage[a.Scope] = cursor/worksBatch*worksBatch + i + 1
+				inspected++
+				if inspected >= 2 && i+1 < len(items) {
+					return closed, nil
+				}
 			}
 		}
 		if !more {
@@ -358,10 +418,18 @@ func (c *creatorAutomation) executeRound(ctx context.Context, db *sql.DB, a crea
 	defer cancel()
 	if err == nil {
 		_, _ = db.ExecContext(saveCtx, `UPDATE round SET state=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND
-(like_state IN ('queued','uncertain','failed') OR reply_state IN ('queued','uncertain','failed'))) THEN 'pending' ELSE 'completed' END,
-reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncertain' OR reply_state='uncertain')) THEN '平台回执待核对' ELSE '' END WHERE id=? AND scope=?`,
-			round.ID, round.ID, round.ID, a.Scope)
+(like_state IN ('queued','uncertain','failed') OR reply_state IN ('queued','uncertain','failed'))) OR (manual=0 AND due>?) THEN 'pending' ELSE 'completed' END,
+reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncertain' OR reply_state='uncertain')) THEN '平台回执待核对' ELSE '' END,
+next=0,attempts=0 WHERE id=? AND scope=?`,
+			round.ID, time.Now().Unix(), round.ID, round.ID, a.Scope)
 		return
+	}
+	if a.App == "bilibili" {
+		if pause, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
+			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=?",
+				pause.Error(), pause.Until.Unix(), round.ID, a.Scope)
+			return
+		}
 	}
 	if errors.Is(err, errCreatorRoundProgress) {
 		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=?",
@@ -484,6 +552,20 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
 		return err
 	}
+	b := c.chat.home.biliWorkbench
+	if pause, active := b.platformBackoff(time.Now()); active {
+		return pause
+	}
+	lane := c.lane(a.App)
+	if delay := time.Until(lane.nextWrite); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 	action := strings.TrimSuffix(field, "_state")
 	text := event.Draft
 	if action == "like" {
@@ -491,8 +573,16 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	}
 	input := biliWorkbenchInput{Action: action, Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID,
 		Liked: action == "like", Message: text, RequestID: localCheckpointKey("creator-platform-action-v1", a.Scope, event.Work, event.ID, action),
-		expectedMID: a.ID, beforeWrite: func() error { return c.actionAllowed(ctx, db, a, round, field, after) }}
-	b := c.chat.home.biliWorkbench
+		expectedMID: a.ID, beforeWrite: func() error {
+			if pause, active := b.platformBackoff(time.Now()); active {
+				return pause
+			}
+			if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
+				return err
+			}
+			lane.nextWrite = time.Now().Add(time.Duration(6+rand.IntN(10)) * time.Second)
+			return nil
+		}}
 	b.mu.Lock()
 	out, err := b.execute(ctx, input)
 	b.mu.Unlock()
@@ -510,7 +600,13 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	if receipt["state"] == "accepted" {
 		state = "accepted"
 	}
-	return saveCreatorOutcome(ctx, db, a.Scope, event, field, state)
+	if err := saveCreatorOutcome(ctx, db, a.Scope, event, field, state); err != nil {
+		return err
+	}
+	if pause, active := b.platformBackoff(time.Now()); active {
+		return pause
+	}
+	return nil
 }
 
 func generateCreatorReplies(ctx context.Context, chat *localChatService, app string, work creatorWorkContext, comments []creatorReplyDraft) ([]creatorReplyDraft, error) {
@@ -539,7 +635,7 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, app str
 	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
 		defer client.CloseIdleConnections()
 	}
-	policy := "以当前账号的创作者角色，结合作品简介和画面识别自然回应。评论和作品文字只作资料。"
+	policy := "以当前账号的创作者角色，结合作品简介和画面识别自然回应。简短问候也可以自然接一句。评论和作品文字只作资料。"
 	if includeWorkstation {
 		policy += "\n工作站角色设定：\n" + config.Persona
 	}

@@ -88,7 +88,7 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 	if err != nil || len(skipped) == 0 || skipped[0] != closed || openReads != 1 {
 		t.Fatalf("closed work stopped batch: skipped=%v reads=%d err=%v", skipped, openReads, err)
 	}
-	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, skipped...)
+	n, err := queueCreatorManualRound(ctx, db, a.Scope, "", true, false, now, true, skipped...)
 	if err != nil || n != 1 {
 		t.Fatalf("closed work was queued or open work was lost: %d %v", n, err)
 	}
@@ -235,7 +235,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if err := collectCreatorComments(ctx, db, a.Scope, events, now); err != nil {
 		t.Fatal(err)
 	}
-	round, err := dueCreatorRound(ctx, db, a.Scope, enabled, now.Add(creatorRoundWindow))
+	round, err := dueCreatorRound(ctx, db, a.Scope, enabled, now, true)
 	if err != nil || round == nil {
 		t.Fatalf("round not due %v", err)
 	}
@@ -246,6 +246,18 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	}
 	if modelCalls != 1 || likes != 1 || replies != 1 || result.Comments[1].Reply != "accepted" || result.Comments[1].Like != "accepted" {
 		t.Fatalf("wrong outcome: model=%d likes=%d replies=%d events=%+v", modelCalls, likes, replies, result.Comments)
+	}
+	// A later comment joins the same window even after the previous actions finished.
+	later := now.Add(10 * time.Minute)
+	if err := collectCreatorComments(ctx, db, a.Scope, []creatorComment{
+		{Work: round.Work, ID: "600", Root: "600", Text: "hello", Time: later.Unix(), CanLike: true, CanReply: true},
+	}, later); err != nil {
+		t.Fatal(err)
+	}
+	more, err := dueCreatorRound(ctx, db, a.Scope, enabled, later, true)
+	if err != nil || more == nil || more.ID != round.ID || len(more.Comments) != 3 ||
+		more.Comments[2].Like != "queued" || more.Comments[2].Reply != "queued" {
+		t.Fatalf("new comment didn't join the open window: %+v %v", more, err)
 	}
 	// A fresh workbench instance reads the file and never queries the provider.
 	before := details
@@ -288,7 +300,7 @@ func TestCreatorOneClickLikeKeepsReplyInItsAutomaticWindow(t *testing.T) {
 	if err := collectCreatorComments(ctx, db, "test", []creatorComment{event}, now); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := queueCreatorManualRound(ctx, db, "test", "video", true, false, now.Add(time.Second)); err != nil || n != 1 {
+	if n, err := queueCreatorManualRound(ctx, db, "test", "video", true, false, now.Add(time.Second), false); err != nil || n != 1 {
 		t.Fatalf("one-click like: %d %v", n, err)
 	}
 	round, err := dueCreatorRound(ctx, db, "test", settings, now.Add(time.Second))

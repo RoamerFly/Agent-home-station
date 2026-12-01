@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const biliOwnNav = `{"code":0,"data":{"isLogin":true,"mid":123,"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}`
@@ -213,6 +214,33 @@ func TestBiliWorkbenchReadFailureCanRetrySameOperation(t *testing.T) {
 	}
 	if reads != 2 || posts != 1 {
 		t.Fatalf("expected a retried read and a single write: reads=%d posts=%d", reads, posts)
+	}
+}
+
+func TestBiliCommentBackoffHonorsRetryAfterAcrossRestart(t *testing.T) {
+	calls := 0
+	transport := biliWorkbenchTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.URL.Path == "/x/v2/reply" {
+			return &http.Response{StatusCode: 412, Header: http.Header{"Retry-After": {"240"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{}}`))}, nil
+	})
+	b := &biliWorkbench{dir: t.TempDir(), client: &http.Client{Transport: transport}}
+	now := time.Now()
+	if _, err := b.api(t.Context(), "/x/v2/reply", nil, "", false); err == nil {
+		t.Fatal("platform rejection was ignored")
+	}
+	restored := &biliWorkbench{dir: b.dir, client: b.client}
+	pause, active := restored.platformBackoff(now)
+	if !active || pause.Status != 412 || pause.Until.Before(now.Add(4*time.Minute)) {
+		t.Fatalf("platform wait was lost after restart: %+v", pause)
+	}
+	if _, err := restored.api(t.Context(), "/x/v2/reply/action", nil, "", true); err == nil || calls != 1 {
+		t.Fatalf("write attempted during platform wait: calls=%d error=%v", calls, err)
+	}
+	if _, err := restored.api(t.Context(), "/x/web-interface/nav", nil, "", false); err != nil || calls != 2 {
+		t.Fatalf("account verification was unexpectedly blocked: calls=%d error=%v", calls, err)
 	}
 }
 

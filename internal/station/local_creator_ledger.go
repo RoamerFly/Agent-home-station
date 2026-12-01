@@ -272,13 +272,14 @@ func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result 
 	return rows.Err()
 }
 
-func dueCreatorRound(ctx context.Context, db *sql.DB, scope string, setting creatorAutomationSettings, now time.Time) (*creatorRound, error) {
+func dueCreatorRound(ctx context.Context, db *sql.DB, scope string, setting creatorAutomationSettings, now time.Time, duringWindow ...bool) (*creatorRound, error) {
+	early := len(duringWindow) > 0 && duringWindow[0]
 	rows, err := db.QueryContext(ctx, `SELECT r.id,r.work,r.start,r.due,r.manual,r.state,r.reason,r.attempts FROM round r
-WHERE r.scope=? AND r.state IN ('running','pending') AND r.due<=? AND r.next<=? AND r.attempts<5
+WHERE r.scope=? AND r.state IN ('running','pending') AND (CASE WHEN ? THEN r.start ELSE r.due END)<=? AND r.next<=? AND r.attempts<5
 AND EXISTS(SELECT 1 FROM event e LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  WHERE e.round=r.id AND ((e.like_state='queued' AND ((r.manual AND COALESCE(d.like_after,0)=0) OR (? AND COALESCE(d.like_after,0)<=?)))
  OR (e.reply_state='queued' AND ((r.manual AND COALESCE(d.reply_after,0)=0) OR (? AND COALESCE(d.reply_after,0)<=?)))))
-ORDER BY r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), setting.Likes, now.Unix(), setting.Replies, now.Unix())
+ORDER BY r.due,r.id LIMIT 1`, scope, early, now.Unix(), now.Unix(), setting.Likes, now.Unix(), setting.Replies, now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -290,7 +291,7 @@ ORDER BY r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), setting.Likes, now.
 	return row, creatorRoundComments(ctx, db, scope, row)
 }
 
-func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string, likes, replies bool, now time.Time, closedWorks ...string) (int64, error) {
+func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string, likes, replies bool, now time.Time, duringWindow bool, closedWorks ...string) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -305,11 +306,11 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	// pre-existing automatic action. Retain its original due time.
 	_, err = tx.ExecContext(ctx, `INSERT INTO manual_action_delay(scope,work,id,like_after,reply_after)
  SELECT e.scope,e.work,e.id,
- CASE WHEN NOT ? AND e.like_state='queued' THEN CASE WHEN r.manual THEN COALESCE(d.like_after,0) ELSE r.due END ELSE 0 END,
- CASE WHEN NOT ? AND e.reply_state='queued' THEN CASE WHEN r.manual THEN COALESCE(d.reply_after,0) ELSE r.due END ELSE 0 END
+ CASE WHEN NOT ? AND e.like_state='queued' THEN CASE WHEN r.manual THEN COALESCE(d.like_after,0) WHEN ? THEN MAX(r.start,r.next) ELSE r.due END ELSE 0 END,
+ CASE WHEN NOT ? AND e.reply_state='queued' THEN CASE WHEN r.manual THEN COALESCE(d.reply_after,0) WHEN ? THEN MAX(r.start,r.next) ELSE r.due END ELSE 0 END
  FROM event e JOIN round r ON r.id=e.round LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  WHERE `+eligible+` ON CONFLICT(scope,work,id) DO UPDATE SET like_after=excluded.like_after,reply_after=excluded.reply_after`,
-		likes, replies, scope, work, work, string(closed), likes, replies)
+		likes, duringWindow, replies, duringWindow, scope, work, work, string(closed), likes, replies)
 	if err != nil {
 		return 0, err
 	}

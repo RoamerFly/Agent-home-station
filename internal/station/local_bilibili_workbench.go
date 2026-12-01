@@ -32,6 +32,9 @@ type biliWorkbench struct {
 	publicWorks        map[string]biliPublicWork
 	publicWorksSession [32]byte
 	publicWorksMID     string
+	backoffMu          sync.Mutex
+	backoff            biliBackoff
+	backoffLoaded      bool
 }
 
 var biliBV = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
@@ -120,11 +123,17 @@ func biliCookieValue(cookie, name string) string {
 	return ""
 }
 
-func (b *biliWorkbench) cookie() string {
+type biliSavedSession struct{ Cookie, MID string }
+
+func (b *biliWorkbench) savedSession() biliSavedSession {
 	raw, _ := os.ReadFile(filepath.Join(b.dir, "session.json"))
-	var v struct{ Cookie string }
+	var v biliSavedSession
 	_ = json.Unmarshal(raw, &v)
-	return v.Cookie
+	return v
+}
+
+func (b *biliWorkbench) cookie() string {
+	return b.savedSession().Cookie
 }
 
 type biliResponseError struct {
@@ -145,6 +154,12 @@ func biliCommentsClosed(err error) bool {
 }
 
 func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cookie string, post bool) (map[string]any, error) {
+	comment := strings.HasPrefix(path, "/x/v2/reply")
+	if comment {
+		if pause, active := b.platformBackoff(time.Now()); active {
+			return nil, pause
+		}
+	}
 	var body io.Reader
 	endpoint := "https://api.bilibili.com" + path
 	method := "GET"
@@ -173,6 +188,9 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 		return nil, errors.New("B站连接失败，请检查连接后重试；若已提交互动，请先核对原操作结果")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, b.throttlePlatform(time.Now(), resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
 	if resp.StatusCode != 200 {
 		return nil, &biliResponseError{httpStatus: resp.StatusCode}
 	}
@@ -188,6 +206,9 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 	}
 	if *env.Code != 0 {
 		return nil, &biliResponseError{code: *env.Code, message: env.Message}
+	}
+	if comment {
+		b.clearExpiredPlatformBackoff()
 	}
 	return env.Data, nil
 }
@@ -247,7 +268,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			if err := os.MkdirAll(b.dir, 0700); err != nil {
 				return nil, err
 			}
-			raw, _ := json.Marshal(map[string]string{"Cookie": cookie})
+			raw, _ := json.Marshal(biliSavedSession{Cookie: cookie, MID: biliString(nav["mid"])})
 			if err := hostfile.WritePrivate(filepath.Join(b.dir, "session.json"), raw); err != nil {
 				return nil, err
 			}
@@ -365,6 +386,15 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			pending["error"] = err.Error()
 			if biliCommentsClosed(err) {
 				pending["comments_closed"] = true
+			}
+			var pause biliBackoff
+			if started && errors.As(err, &pause) {
+				// A platform precondition/rate rejection is definitive. The
+				// worker may retry after the published wait. Other submission
+				// errors retain the existing uncertain receipt.
+				if removeErr := os.Remove(path); removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
+					started = false
+				}
 			}
 			if !started {
 				pending["state"] = "not_submitted"

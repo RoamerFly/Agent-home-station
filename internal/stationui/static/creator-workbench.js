@@ -508,17 +508,20 @@
     let roundTimer;
     async function loadRounds() {
       clearTimeout(roundTimer);
-      if (!connected()) return;
+      if (douyin && !connected()) return;
       const day = state.day;
       await run("rounds", async () => {
         const result = await request(appURL + "/creator-rounds?" + new URLSearchParams({ date: day }));
         if (day !== state.day) return;
+        state.platformRetryAt = result.platform_retry_at;
+        state.platformStatus = result.platform_status;
         if (result.settings && (!state.automation || result.settings.revision >= state.automation.revision)) {
           state.automation = result.settings;
         }
         state.groups = (result.rounds || []).map((group) => ({
           id: group.id, workID: group.work_id, start: group.start, end: group.due,
-          manual: group.manual, state: group.state, reason: group.reason,
+          manual: group.manual, state: group.state,
+          reason: !douyin && /^B站接口 HTTP (412|429)$/.test(group.reason || "") ? "" : group.reason,
           comments: (group.comments || []).map((row) => ({
             id: row.id, workID: row.work_id, author: row.author, text: row.text, time: row.time || row.seen,
             like: row.like, reply: row.reply, draft: row.draft
@@ -555,13 +558,14 @@
 
     function rounds() {
       const content = element("div", "cw-page");
+      const paused = !douyin && timestamp(state.platformRetryAt) > Date.now();
       const buttons = [
         ["一键处理未回复", "primary", true, true],
         ["一键点赞", "", true, false],
         ["一键回复", "", false, true]
       ].map(([label, style, likes, replies]) => {
         const node = button(label, style, () => void submitCommentRound("batch", likes, replies));
-        node.disabled = !connected() || state.busy.has("round-action");
+        node.disabled = !connected() || paused || state.busy.has("round-action");
         return node;
       });
       content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), ...buttons));
@@ -580,7 +584,7 @@
       });
       const byState = select([["", "全部状态"], ...Object.entries(statusText)], state.statusFilter, (value) => { state.statusFilter = value; render(); });
       const scan = button("同步评论", "quiet", () => void submitCommentRound("scan", false, false));
-      scan.disabled = !connected() || state.busy.has("round-action");
+      scan.disabled = !connected() || paused || state.busy.has("round-action");
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
         element("label", "", "状态", byState), element("label", "", "日期", day), scan,
         douyin ? button("通知与互动设置", "quiet", openAccount) : null));
@@ -605,7 +609,10 @@
         if (expanded) rows.append(roundDetail(group, work));
       }
       if (!groups.length) rows.append(blank(state.busy.has("rounds") ? "正在读取评论记录…" : "当前范围内没有执行回合。"));
-      content.append(message("rounds"), message("round-action"), state.roundFeedback ? element("small", "cw-status", state.roundFeedback) : null, rows);
+      const pauseStatus = paused ? element("p", "cw-status",
+        "B 站接口返回 HTTP " + state.platformStatus + "，评论同步暂缓。预计 " + prettyTime(state.platformRetryAt) + " 后继续。") : null;
+      if (pauseStatus) pauseStatus.setAttribute("role", "status");
+      content.append(pauseStatus, message("rounds"), message("round-action"), state.roundFeedback ? element("small", "cw-status", state.roundFeedback) : null, rows);
       return content;
     }
 
@@ -616,6 +623,10 @@
         element("ol", "", element("li", "", "作品内容 · " + (work?.cached ? "已缓存" : work ? "已匹配" : "待识别")),
           element("li", "", "已点赞 " + likes + " 条"), element("li", "", "已回复 " + replies + " 条")));
       if (group.reason) context.append(element("p", "muted", group.reason));
+      else if (!douyin && !group.manual && group.state === "pending" && timestamp(group.end) > Date.now() &&
+        !group.comments.some((row) => row.like === "queued" || row.reply === "queued")) {
+        context.append(element("p", "muted", "继续收录窗口内的新评论。"));
+      }
       const comments = element("section", "cw-comments", element("h3", "", "主评论与对自己的回复"));
       for (const row of group.comments) {
         const details = element("article", "cw-comment", element("div", "", element("b", "", row.author || "互动通知"),
@@ -1314,7 +1325,7 @@
         element("hr"), element("h3", "", "评论互动"),
         field("评论自动点赞", likes), field("评论自动回复", replies),
         commentSettingsStatus(), message("comment-settings"),
-        field("互动窗口", element("div", "readonly", "同一作品 · 按收件时间每 30 分钟聚合")),
+        field("互动窗口", element("div", "readonly", douyin ? "同一作品 · 按收件时间每 30 分钟聚合" : "同一作品 · 30 分钟内合并新评论并陆续处理")),
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),
         element("hr"),
         element("div", "cw-tools", save, state.settingsSaved ? pill("✓ 已保存", "green") : null),
