@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -300,17 +299,10 @@ func (s *localProjectTools) toolFileRoutes(owner *websession.Store, mux *http.Se
 				websession.Fail(w, 501, "当前平台不支持文件资源管理器")
 				return
 			}
-			system := os.Getenv("SystemRoot")
-			if !filepath.IsAbs(system) {
-				websession.Fail(w, 503, "系统目录不可用")
+			if err := selectInExplorer(f.Path); err != nil {
+				websession.Fail(w, 503, "文件夹打开失败："+err.Error())
 				return
 			}
-			cmd := exec.Command(filepath.Join(system, "explorer.exe"), "/select,", f.Path)
-			if err := cmd.Start(); err != nil {
-				websession.Fail(w, 503, "文件夹打开失败")
-				return
-			}
-			go cmd.Wait()
 			websession.Respond(w, 200, map[string]any{"opened": true, "folder": f.Folder, "selected_file": f.Path})
 			return
 		}

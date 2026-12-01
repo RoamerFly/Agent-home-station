@@ -1599,21 +1599,27 @@
   }
   async function trashWork(item, button) {
     button.disabled = true;
+    const signal = AbortSignal.timeout(30000);
+    workActionNotice(`正在移动 ${item.name || "文件"}…`);
     try {
-      const value = await request(`/api/local/works/${encodeURIComponent(item.id)}/trash`, { method: "POST", body: JSON.stringify({ expected_version: item.version }) });
+      const value = await request(`/api/local/works/${encodeURIComponent(item.id)}/trash`, { method: "POST", body: JSON.stringify({ expected_version: item.version }), signal });
       workActionNotice(`${item.name || "文件"}已移至待删除。`, false, value.item?.can_restore ? value.item : null);
       works.selectedIDs.delete(item.id);
       if (works.selected === item.id) renderWorkPreview(null);
       await loadWorks();
-    } catch (error) { workActionNotice(error.message || "移至待删除失败，请重试。", true); button.disabled = false; }
+    } catch (error) {
+      workActionNotice(signal.aborted ? "等待移动结果超时，请刷新列表确认作品位置。" : error.message || "移至待删除失败，请重试。", true);
+    } finally { button.disabled = false; }
   }
   async function revealWork(item, button) {
     button.disabled = true;
+    const signal = AbortSignal.timeout(120000);
+    workActionNotice(`正在打开 ${item.name || "文件"} 所在目录…`);
     try {
-      await request(`/api/local/works/${encodeURIComponent(item.id)}/reveal`, { method: "POST" });
+      await request(`/api/local/works/${encodeURIComponent(item.id)}/reveal`, { method: "POST", signal });
       workActionNotice(`${item.name || "文件"}已在文件夹中选中。`);
     } catch (error) {
-      workActionNotice(error.message || "打开所在文件夹失败，请重试。", true);
+      workActionNotice(signal.aborted ? "等待 Windows 打开目录超时，请重试。" : error.message || "打开所在文件夹失败，请重试。", true);
     } finally { button.disabled = false; }
   }
   function focusWorkRow(id) {
