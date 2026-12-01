@@ -67,6 +67,8 @@ func readCreatorUnderstanding(path, evidence string) (string, error) {
 	return record.Text, nil
 }
 
+var errCreatorUnderstandingBusy = errors.New("该作品正在解读")
+
 // A work's interpretation is shared by comment batches, draft previews and
 // the public-work detail panel. Metadata edits invalidate only this layer.
 func (c *localChatService) loadCreatorUnderstanding(ctx context.Context, a creatorPlatformAccount, work creatorWorkContext,
@@ -101,7 +103,10 @@ func (c *localChatService) loadCreatorUnderstanding(ctx context.Context, a creat
 	}
 	unlock, err := hostfile.TryLock(path + ".lock")
 	if err != nil {
-		return work, errors.New("该作品正在解读")
+		if hostfile.IsLockBusy(err) {
+			return work, errCreatorUnderstandingBusy
+		}
+		return work, errors.New("无法打开作品解读锁")
 	}
 	defer unlock()
 	if read() {

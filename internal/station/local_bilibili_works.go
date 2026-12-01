@@ -169,6 +169,9 @@ func (b *biliWorkbench) myWorks(ctx context.Context, in biliWorkbenchInput, cook
 		b.publicWorks[id] = work
 	}
 	b.publicWorksMu.Unlock()
+	if in.Page == 1 && in.Keyword == "" && len(items) > 0 && b.onLatestWork != nil {
+		b.onLatestWork(cookie, mid, items[0].BVID)
+	}
 	return map[string]any{"items": items, "kind": "video", "account_mid": mid, "page": in.Page, "page_size": in.PageSize, "total": total, "has_more": int64(in.Page)*int64(in.PageSize) < count}, nil
 }
 

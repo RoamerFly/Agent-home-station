@@ -37,6 +37,11 @@ type biliWorkbench struct {
 	backoffMu          sync.Mutex
 	backoff            biliBackoff
 	backoffLoaded      bool
+	recognitionMu      sync.Mutex
+	recognitionActive  bool
+	recognitionKey     string
+	recognitionNext    time.Time
+	onLatestWork       func(cookie, mid, id string)
 }
 
 var biliBV = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
@@ -46,6 +51,7 @@ var biliRequestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *http.ServeMux, app *biliapp.PublicApp) {
 	b := &biliWorkbench{app: app, dir: filepath.Join(h.dataDir, "applications", "bilibili", "workbench"), client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.biliWorkbench = b
+	b.onLatestWork = func(cookie, mid, id string) { b.scheduleLatestRecognition(h, cookie, mid, id) }
 	b.powerRoutes(s, mux, h)
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -80,6 +86,7 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 	b.interestRoutes(s, mux, h)
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/media/{id}/{kind}", s.Protect(b.serveCreatorMedia))
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/avatar", s.Protect(b.serveCreatorAvatar))
+	mux.HandleFunc("GET "+biliCreatorCommentImageRoute, s.Protect(b.serveCreatorCommentImage))
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/reply-drafts", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		b.draftCreatorReplies(w, r, h)
 	}))
@@ -462,7 +469,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	}
 	rows, _ := data["replies"].([]any)
 	for _, raw := range rows {
-		biliAddCommentAvatar(biliMap(raw))
+		biliAddCommentMedia(biliMap(raw))
 	}
 	return biliWire(data), err
 }
@@ -515,7 +522,7 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	q.Set("plat", "1")
 	result, err := b.api(ctx, "/x/v2/reply/add", q, cookie, true)
 	if err == nil {
-		biliAddCommentAvatar(biliMap(result["reply"]))
+		biliAddCommentMedia(biliMap(result["reply"]))
 	}
 	return result, err
 }

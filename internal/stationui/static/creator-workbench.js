@@ -81,6 +81,8 @@
       id: String(row.rpid_str || row.rpid || ""), parent: String(row.parent_str || row.parent || ""),
       author: row.member?.uname,
       avatar: row.member?.avatar_url, level: Number(row.member?.level_info?.current_level) || 0,
+      images: Array.isArray(row.content?.image_urls) ? row.content.image_urls.filter(
+        (url) => typeof url === "string" && url.startsWith("/api/local/apps/bilibili/workbench/comment-image?")) : [],
       text: row.content?.message, time: row.ctime, likes: Number(row.like) || 0,
       liked: String(row.action) === "1", replyCount: Number(row.rcount) || 0
     };
@@ -333,13 +335,14 @@
     }
 
     async function loadWorkUnderstanding(work) {
-      if (work.recognitionChecked) return;
+      if (work.recognitionChecked || state.busy.has("recognition-" + work.id)) return;
       const url = appURL + "/workbench/recognition/" + encodeURIComponent(work.id);
       await run("recognition-" + work.id, async () => {
         const record = await request(url);
         applyWorkUnderstanding(work, record);
         work.recognitionChecked = true;
       });
+      if (!douyin && work === state.works[0] && work.recognitionChecked && !work.understanding) await analyzeWork(work);
     }
     function workRecord(item) {
       const id = String(item.id);
@@ -653,6 +656,17 @@
       const url = appURL + "/workbench/recognition/" + encodeURIComponent(work.id);
       await run("recognition-" + work.id, async () => {
         let record = await sendJSON(url, {});
+        for (let attempt = 0; !douyin && ["recognizing", "understanding"].includes(record.state); attempt++) {
+          if (attempt === 24) throw new Error("后台仍在处理，稍后刷新可查看结果。");
+          await new Promise((resolve) => setTimeout(resolve, 10000));
+          const cached = await request(url);
+          if (cached.work?.understanding) {
+            record = cached;
+            break;
+          }
+          // If the previous worker stopped or failed, try to take over.
+          if (attempt % 3 === 2) record = await sendJSON(url, {});
+        }
         if (douyin && !record.recognition) {
           if (!state.account?.memory_scopes?.includes("works")) throw new Error("请在账号与授权中开启作品记忆，以保存跨回合使用的作品解读。");
           if (!state.workMedia.has(work.id)) await loadCatalog(true);
@@ -975,7 +989,18 @@
       content.append(element("div", "cw-comment-author", element("strong", "", author),
         row.level ? element("small", "cw-comment-level", "LV" + row.level) : null,
         parentName ? element("small", "", "回复 @" + parentName) : null),
-      element("p", "", row.text || "该评论没有可显示的文字"));
+      element("p", "", row.text || (row.images?.length ? "" : "该评论没有可显示的文字")));
+      if (row.images?.length) {
+        const gallery = element("div", "cw-comment-images");
+        row.images.forEach((url, index) => {
+          const img = element("img");
+          img.src = url; img.loading = "lazy"; img.alt = "评论图片 " + (index + 1);
+          const link = element("a", "", img);
+          link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
+          gallery.append(link);
+        });
+        content.append(gallery);
+      }
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
       if (connected() && /^[1-9]\d*$/.test(row.id)) {
         const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes), "quiet", () => void mutateComment(work, root, row), "like");
@@ -1173,8 +1198,9 @@
         if (work.understanding) recognition.append(element("p", "cw-interest-report", work.understanding));
         if (work.summary) recognition.append(element("details", "", element("summary", "", "查看画面观察"), element("p", "", work.summary)));
         if (work.audio) recognition.append(element("details", "", element("summary", "", "查看音轨转写"), element("p", "", work.audio)));
-        middle.append(frame, work.desc?.trim() ? element("p", "cw-public-work-description", work.desc) : null,
-          recognition, message("recognition-" + work.id), renderWorkComments(work));
+        middle.append(frame);
+        if (work.desc?.trim()) middle.append(element("p", "cw-public-work-description", work.desc));
+        middle.append(recognition, message("recognition-" + work.id), renderWorkComments(work));
       } else middle.append(element("h3", "", "作品预览"), blank("选择一个公开作品查看。"));
       content.append(element("div", "cw-works cw-public-works", side, middle));
       return content;

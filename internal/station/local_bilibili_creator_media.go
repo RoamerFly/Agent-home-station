@@ -106,10 +106,38 @@ func biliCreatorAvatarPath(raw string) string {
 	return biliCreatorAvatarRoute + "?image=" + url.QueryEscape(u.String())
 }
 
-func biliAddCommentAvatar(row map[string]any) {
+const biliCreatorCommentImageRoute = "/api/local/apps/bilibili/workbench/comment-image"
+
+func biliAddCommentMedia(row map[string]any) {
 	if member := biliMap(row["member"]); member != nil {
 		member["avatar_url"] = biliCreatorAvatarPath(biliString(member["avatar"]))
 	}
+	content := biliMap(row["content"])
+	pictures, _ := content["pictures"].([]any)
+	images := make([]string, 0, len(pictures))
+	for _, picture := range pictures {
+		raw := biliString(biliMap(picture)["img_src"])
+		if u, err := biliCreatorCoverURL(raw); err == nil && len(raw) <= 1024 {
+			u.Fragment, u.RawQuery, u.ForceQuery = "", "", false
+			images = append(images, biliCreatorCommentImageRoute+"?image="+url.QueryEscape(u.String()))
+		}
+	}
+	if len(images) > 0 {
+		content["image_urls"] = images
+	}
+}
+
+func (b *biliWorkbench) serveCreatorCommentImage(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query().Get("image")
+	u, err := biliCreatorCoverURL(raw)
+	if err != nil || len(raw) > 1024 {
+		websession.Fail(w, http.StatusBadRequest, "B 站评论图片地址不可用")
+		return
+	}
+	u.Fragment, u.RawQuery, u.ForceQuery = "", "", false
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	b.serveCreatorMediaURL(w, r, u, "comment-image")
 }
 
 func (b *biliWorkbench) serveCreatorAvatar(w http.ResponseWriter, r *http.Request) {
@@ -168,6 +196,9 @@ func (b *biliWorkbench) serveCreatorMediaURL(w http.ResponseWriter, r *http.Requ
 	}
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	validType := media == "image/jpeg" || media == "image/png" || media == "image/webp" || media == "image/avif"
+	if kind == "comment-image" && media == "image/gif" {
+		validType = true
+	}
 	if kind == "video" {
 		validType = media == "video/mp4" || media == "application/octet-stream"
 		media = "video/mp4"

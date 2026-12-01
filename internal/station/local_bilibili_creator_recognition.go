@@ -21,6 +21,52 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
+func (b *biliWorkbench) scheduleLatestRecognition(home *localHomeService, cookie, mid, id string) {
+	if home.artifacts == nil || home.artifacts.chat == nil {
+		return
+	}
+	chat := home.artifacts.chat
+	key := localCheckpointKey(cookie, mid, id)
+	b.recognitionMu.Lock()
+	if b.recognitionActive || b.recognitionKey == key && time.Now().Before(b.recognitionNext) {
+		b.recognitionMu.Unlock()
+		return
+	}
+	b.recognitionActive = true
+	b.recognitionMu.Unlock()
+
+	go func() {
+		defer func() {
+			b.recognitionMu.Lock()
+			b.recognitionActive = false
+			b.recognitionKey, b.recognitionNext = key, time.Now().Add(5*time.Minute)
+			b.recognitionMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(chat.ctx, 4*time.Minute)
+		defer cancel()
+		owner, err := home.applicationOwner()
+		if err != nil {
+			return
+		}
+		a := creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: mid, Cookie: cookie}
+		check := func() error {
+			if !b.interestAccountCurrent(home, a) {
+				return errors.New("B 站账号或授权已变化")
+			}
+			return ctx.Err()
+		}
+		if check() != nil {
+			return
+		}
+		work, err := b.creatorReplyContext(ctx, home, a, id)
+		if err == nil {
+			_, _ = chat.loadCreatorUnderstanding(ctx, a, work, true, check)
+		}
+	}()
+}
+
+var errCreatorRecognitionBusy = errors.New("此视频正在识别")
+
 type biliCreatorRecognition struct {
 	Video   string              `json:"video"`
 	CID     string              `json:"cid"`
@@ -90,6 +136,10 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 				}
 				return ctx.Err()
 			})
+			if errors.Is(err, errCreatorUnderstandingBusy) {
+				websession.Respond(w, http.StatusAccepted, map[string]string{"state": "understanding"})
+				return
+			}
 			if err != nil {
 				websession.Fail(w, http.StatusConflict, err.Error())
 				return
@@ -130,6 +180,10 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 			return
 		}
 		record, err = b.recognizeCreatorVideo(ctx, home, cookie, mid, id, work)
+		if errors.Is(err, errCreatorRecognitionBusy) {
+			websession.Respond(w, http.StatusAccepted, map[string]string{"state": "recognizing"})
+			return
+		}
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, err.Error())
 			return
@@ -147,6 +201,9 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 
 func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHomeService, cookie, mid, id string, work biliOwnContent) (biliCreatorRecognition, error) {
 	var value biliCreatorRecognition
+	if err := b.powerCheck(); err != nil {
+		return value, err
+	}
 	cid := biliString(work.Data["cid"])
 	file := b.recognitionPath(mid, id, cid)
 	root, err := workspacefs.EnsurePath(filepath.Dir(file))
@@ -156,7 +213,10 @@ func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHo
 	_ = root.Close()
 	unlock, err := hostfile.TryLock(file + ".lock")
 	if err != nil {
-		return value, errors.New("此视频正在识别")
+		if hostfile.IsLockBusy(err) {
+			return value, errCreatorRecognitionBusy
+		}
+		return value, fmt.Errorf("无法打开作品识别锁：%w", err)
 	}
 	defer unlock()
 	if cached, err := b.cachedRecognition(mid, id, cid); err == nil {

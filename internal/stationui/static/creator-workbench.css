@@ -133,6 +133,8 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-public-comment-list > .cw-comment { padding-block: 14px; }
 .cw-comment-entry { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; align-items: start; }
 .cw-public-comment-body { display: grid; gap: 6px; }
+.cw-comment-images { display: flex; flex-wrap: wrap; gap: 8px; }
+.cw-comment-images img { display: block; max-width: 128px; max-height: 128px; border-radius: 8px; object-fit: contain; }
 .cw-comment-author,.cw-comment-actions,.cw-comment-compose-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
 .cw-comment-level { padding: 0 5px; border-radius: 4px; background: var(--selected); color: var(--accent-deep) !important; font-weight: 700; }
 .cw-comment-actions time { margin: 0 5px 0 0; }

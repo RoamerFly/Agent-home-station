@@ -266,18 +266,25 @@ func TestBiliWorkbenchPublicListProvidesCoverAndCommentTarget(t *testing.T) {
 			if r.URL.Query().Get("oid") != "9007199254740993" || r.URL.Query().Get("type") != "1" {
 				t.Fatalf("wrong verified comment target: %v", r.URL.Query())
 			}
-			return `{"code":0,"data":{"page":{"count":0},"replies":[]}}`
+			return `{"code":0,"data":{"page":{"count":1},"replies":[{"content":{"pictures":[{"img_src":"//i2.hdslb.com/bfs/new_dyn/comment.jpg"},{"img_src":"https://i2.hdslb.com.evil.test/bfs/new_dyn/not-allowed.jpg"}]}}]}}`
 		default:
 			t.Fatalf("unexpected request outside the account catalog and comment list: %s", r.URL.Path)
 			return ""
 		}
 	})
+	var newest string
+	b.onLatestWork = func(_, mid, id string) {
+		if mid != "123" {
+			t.Fatalf("unexpected discovery account %q", mid)
+		}
+		newest = id
+	}
 	page, err := b.execute(t.Context(), biliWorkbenchInput{Action: "works"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	items := page.(map[string]any)["items"].([]biliWorkItem)
-	if len(items) != 1 || items[0].Text != "作品简介" {
+	if len(items) != 1 || items[0].Text != "作品简介" || newest != id {
 		t.Fatalf("incorrect public work summary: %v", items)
 	}
 	cover, err := b.creatorMediaURL(t.Context(), id, "cover")
@@ -285,8 +292,15 @@ func TestBiliWorkbenchPublicListProvidesCoverAndCommentTarget(t *testing.T) {
 		t.Fatalf("incorrect catalog cover: %v %v", cover, err)
 	}
 	for _, action := range []string{"comments", "thread"} {
-		if _, err = b.execute(t.Context(), biliWorkbenchInput{Action: action, BVID: id, Root: "100"}); err != nil {
+		out, err := b.execute(t.Context(), biliWorkbenchInput{Action: action, BVID: id, Root: "100"})
+		if err != nil {
 			t.Fatal(err)
+		}
+		row := biliMap(out)["replies"].([]any)[0]
+		images, _ := biliMap(biliMap(row)["content"])["image_urls"].([]string)
+		want := biliCreatorCommentImageRoute + "?image=" + url.QueryEscape("https://i2.hdslb.com/bfs/new_dyn/comment.jpg")
+		if len(images) != 1 || images[0] != want {
+			t.Fatalf("%s comment image URLs: %v", action, images)
 		}
 	}
 	for _, raw := range []string{"https://hdslb.com.evil.test/bfs/archive/a.jpg", "https://i2.hdslb.com:8443/bfs/archive/a.jpg", "file:///bfs/archive/a.jpg"} {

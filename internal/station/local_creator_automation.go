@@ -25,9 +25,10 @@ type creatorAutomation struct {
 }
 
 type creatorAutomationLane struct {
-	wake      chan struct{}
-	mu        sync.Mutex
-	nextWrite time.Time
+	wake        chan struct{}
+	mu          sync.Mutex
+	nextWrite   time.Time
+	nextCatalog time.Time
 }
 
 func (c *creatorAutomation) lane(app string) *creatorAutomationLane {
@@ -281,11 +282,22 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 		return
 	}
 	defer db.Close()
-	// Idle station with no configured interaction does no platform I/O.
+	// Comment collection depends on interaction settings, independent of work discovery.
 	var active int
 	if db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM settings WHERE likes OR replies)+
 (SELECT count(*) FROM round r WHERE r.state IN ('pending','running') AND
- (r.manual=1 OR r.due<=? OR EXISTS(SELECT 1 FROM event e WHERE e.round=r.id AND e.reply_state='queued' AND e.operation<>'')))`, time.Now().Unix()).Scan(&active) != nil || active == 0 {
+ (r.manual=1 OR r.due<=? OR EXISTS(SELECT 1 FROM event e WHERE e.round=r.id AND e.reply_state='queued' AND e.operation<>'')))`, time.Now().Unix()).Scan(&active) != nil {
+		return
+	}
+	if active == 0 {
+		// Discovery also runs for an enabled Bilibili account with both
+		// comment switches off. Only the newest public work is needed.
+		if b := c.chat.home.biliWorkbench; bili && b != nil && time.Now().After(lane.nextCatalog) && b.savedSession().Cookie != "" {
+			lane.nextCatalog = time.Now().Add(5 * time.Minute)
+			if a, err := c.account(ctx, app); err == nil {
+				_, _ = b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: 1, PageSize: 1}, a.Cookie, a.ID, a.Nav)
+			}
+		}
 		return
 	}
 	a, err := c.account(ctx, app)
