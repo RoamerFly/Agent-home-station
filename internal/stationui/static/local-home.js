@@ -104,6 +104,7 @@
       wechatArchiveDrafts: new Map(),
       douyinWebLogin: { value: null, loaded: false, loading: false, applying: "", error: "", poll: 0, generation: 0, autoAttempt: "" },
       power: { value: null, loaded: false, loading: false, applying: false, error: "" },
+      bilibiliPower: { value: null, applying: false },
       douyinLiveClient: { path: "", manual: false, result: null, busy: false, error: "", generation: 0, controller: null },
       bilibiliPublic: null, bilibiliDraft: null, bilibiliSaving: false, bilibiliError: "", bilibiliAuthorization: null, bilibiliAuthorizationError: "", bilibiliAuthorizationSaving: false,
       bilibiliOAuth: { saving: false, authorizeURL: "", expiresAt: "" },
@@ -203,6 +204,29 @@
     } finally {
       power.applying = false;
       renderAppConfiguration();
+    }
+  }
+  async function setBilibiliPower(enabled) {
+    const current = apps, power = current.bilibiliPower;
+    if (!power.value || power.applying) return;
+    const path = "/api/local/apps/bilibili/power";
+    power.applying = true;
+    renderApps(false);
+    try {
+      power.value = await request(path, { method: "POST", body: JSON.stringify({ enabled, revision: power.value.revision }) });
+      if (current === apps) appFeedback(enabled ? "哔哩哔哩已启用。" : "哔哩哔哩已暂停，登录资料和任务记录已保留。");
+    } catch (error) {
+      if (current !== apps || appSessionExpired([{ status: "rejected", reason: error }])) return;
+      if (error.status === 409) {
+        try { power.value = await request(path); } catch { power.value = null; }
+      }
+      appFeedback(error.message || "哔哩哔哩应用开关暂不可用。", true);
+    } finally {
+      power.applying = false;
+      if (current === apps) {
+        renderApps(false);
+        $("#apps-list [data-app-power='bilibili']")?.focus({ preventScroll: true });
+      }
     }
   }
   function projectToolsFeedback(text, warn = false) {
@@ -3049,16 +3073,26 @@
       };
     }
     const registered = apps.registered?.some((item) => item.id === id);
-    const authorization = id === "bilibili" ? apps.bilibiliAuthorization : null;
-    let state = registered ? "on" : "not_connected";
-    if (authorization && authorization.state !== "ready") state = "off";
+    if (id === "bilibili") {
+      const power = apps.bilibiliPower.value;
+      const authorization = apps.bilibiliAuthorization;
+      const grant = authorization ? publicationAuthorizationSummary(authorization)[0] : unknown;
+      return {
+        service: !registered ? "待登记" : power?.enabled === true ? "可用" : power?.enabled === false ? "已暂停" : unknown,
+        account: !power ? unknown : power.login_saved ? "登录资料已保存" : "待登录",
+        grant,
+        state: !power ? "not_connected" : power.enabled ? "on" : "off",
+        connected: power?.login_saved === true,
+        capabilities: [["作品发布", grant, "发布结果按任务核对。"]],
+      };
+    }
     return {
       service: registered ? "已登记" : apps.registered ? "待登记" : unknown,
-      account: authorization?.state === "ready" ? "授权资料可用" : unknown,
-      grant: authorization ? publicationAuthorizationSummary(authorization)[0] : unknown,
-      state,
-      connected: state !== "not_connected",
-      capabilities: id === "bilibili" ? [["作品发布", authorization ? publicationAuthorizationSummary(authorization)[0] : unknown, "发布结果按任务核对。"]] : [],
+      account: unknown,
+      grant: unknown,
+      state: registered ? "on" : "not_connected",
+      connected: Boolean(registered),
+      capabilities: [],
     };
   }
   function appEvidenceRows(evidence) {
@@ -3069,31 +3103,39 @@
     return rows;
   }
   function appPowerSwitch(record) {
-    if (!record || !["wechat", "douyin"].includes(record.id)) return null;
+    if (!record || !["wechat", "douyin", "bilibili"].includes(record.id)) return null;
     const control = appElement("label", "", "app-power-control");
     const input = document.createElement("input");
     input.type = "checkbox"; input.setAttribute("role", "switch");
     input.setAttribute("aria-label", (record.name || record.id) + "应用开关");
+    input.dataset.appPower = record.id;
     let enabled = null, busy = false, note = "读取中…";
     if (record.id === "wechat") {
       enabled = apps.power.loaded && typeof apps.power.value?.enabled === "boolean" ? apps.power.value.enabled : null;
       busy = apps.power.loading || apps.power.applying;
       note = enabled === null ? "读取中…" : enabled ? "已开启" : "已暂停";
-    } else {
+    } else if (record.id === "douyin") {
       const value = apps.douyinWebLogin.value;
       enabled = apps.douyinWebLogin.loaded && value?.state === "saved" && !value.detached ? value.paused !== true : null;
       busy = apps.douyinWebLogin.loading || Boolean(apps.douyinWebLogin.applying);
       note = enabled === null ? (value?.detached ? "已撤下" : "读取中…") : enabled ? "已开启" : "已暂停";
+    } else {
+      const { value, applying } = apps.bilibiliPower;
+      enabled = typeof value?.enabled === "boolean" ? value.enabled : null;
+      busy = apps.loading || applying;
+      note = enabled === null ? (apps.loading ? "读取中…" : "暂不可读") : enabled ? "已开启" : "已暂停";
     }
     input.checked = enabled === true;
     input.disabled = enabled === null || busy;
     input.addEventListener("change", () => {
       if (record.id === "wechat") void setWechatPower(input.checked);
-      else void updateDouyinWebLogin(apps, input.checked ? "resume" : "pause");
+      else if (record.id === "douyin") void updateDouyinWebLogin(apps, input.checked ? "resume" : "pause");
+      else void setBilibiliPower(input.checked);
     });
     const track = appElement("span", "", "app-power-track");
     track.append(appElement("span", "", "app-power-thumb"));
-    control.append(input, track, appElement("span", "应用开关 · " + note + (enabled === true ? "（自主功能另行授权）" : ""), "app-power-label"));
+    const text = record.id === "bilibili" && enabled === false ? "启用哔哩哔哩" : "应用开关 · " + note + (enabled === true ? "（自主功能另行授权）" : "");
+    control.append(input, track, appElement("span", text, "app-power-label"));
     return control;
   }
   function openLegacyWechatConsole() {
@@ -6431,20 +6473,31 @@
       const hasBilibili = registered?.some((app) => app.id === "bilibili");
       let bilibili = null;
       let authorization = null;
+      let bilibiliPower = null;
       // Douyin activity is loaded only when the owner opens its application
       // detail and selects a record tab. A catalogue refresh never reads it.
       if (hasBilibili) {
         const result = await Promise.allSettled([
           request("/api/local/apps/bilibili/public"),
           request("/api/local/apps/bilibili/publication-authorization"),
+          request("/api/local/apps/bilibili/power"),
           loadBilibiliWork(current, current.bilibiliWork.cursors)
         ]);
         if (current !== apps || appSessionExpired(result)) return;
         bilibili = result[0];
         authorization = result[1];
+        bilibiliPower = result[2];
       }
       current.catalog = appRows(result[0], "applications");
       current.registered = registered;
+      if (!current.bilibiliPower.applying) {
+        const incoming = bilibiliPower?.status === "fulfilled" ? bilibiliPower.value : null;
+        if (typeof incoming?.enabled === "boolean" && incoming.revision >= (current.bilibiliPower.value?.revision ?? 0)) {
+          current.bilibiliPower.value = incoming;
+        } else if (!hasBilibili || !current.bilibiliPower.value) {
+          current.bilibiliPower.value = null;
+        }
+      }
       current.connections = connectionMap;
       current.accountStatuses = new Map(nativeAccounts.map((account, index) => {
         const entry = statuses[index];

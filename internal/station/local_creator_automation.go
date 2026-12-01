@@ -271,7 +271,8 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	defer lane.mu.Unlock()
 	bili := app == "bilibili"
 	if bili && c.chat.home.biliWorkbench != nil {
-		if _, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
+		b := c.chat.home.biliWorkbench
+		if _, active := b.platformBackoff(time.Now()); active || b.powerCheck() != nil {
 			return
 		}
 	}
@@ -445,7 +446,12 @@ next=0,attempts=0 WHERE id=? AND scope=?`,
 		return
 	}
 	if a.App == "bilibili" {
-		if pause, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
+		b := c.chat.home.biliWorkbench
+		if b.powerCheck() != nil || errors.Is(err, errBiliAppPaused) {
+			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=? WHERE id=? AND scope=?", "哔哩哔哩应用已暂停", round.ID, a.Scope)
+			return
+		}
+		if pause, active := b.platformBackoff(time.Now()); active {
 			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=?",
 				pause.Error(), pause.Until.Unix(), round.ID, a.Scope)
 			return
@@ -485,6 +491,11 @@ func creatorActionEnabled(manual bool, after int64, enabled bool, now time.Time)
 func (c *creatorAutomation) actionAllowed(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, field string, after int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if a.App == "bilibili" && c.chat.home.biliWorkbench != nil {
+		if err := c.chat.home.biliWorkbench.powerCheck(); err != nil {
+			return err
+		}
 	}
 	owner, err := c.chat.home.applicationOwner()
 	if err != nil || owner.ID != a.Owner || owner.FishID != a.Fish || c.chat.stopping.Load() {

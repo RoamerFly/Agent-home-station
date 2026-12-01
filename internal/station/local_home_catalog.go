@@ -27,6 +27,9 @@ func (h *localChatService) homeCatalog() map[string]any {
 			item["state"] = power.state()
 			item["connections"] = power.Connections
 		}
+		if app.ID == "bilibili" && h.home != nil && h.home.biliWorkbench != nil {
+			item["state"] = h.home.biliWorkbench.powerState()
+		}
 		items = append(items, item)
 	}
 	return map[string]any{

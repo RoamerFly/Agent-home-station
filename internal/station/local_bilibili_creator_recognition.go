@@ -163,6 +163,9 @@ func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHo
 		return cached, nil
 	}
 	check := func() error {
+		if err := b.powerCheck(); err != nil {
+			return err
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.cookie() != cookie {

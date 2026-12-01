@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
 )
@@ -25,6 +26,7 @@ import (
 // Only the authenticated workstation owner can access this local controller.
 type biliWorkbench struct {
 	mu                 sync.Mutex
+	app                *biliapp.PublicApp
 	dir                string
 	client             *http.Client
 	qr                 *biliQRLogin
@@ -41,9 +43,10 @@ var biliBV = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
 var biliInteger = regexp.MustCompile(`^[1-9][0-9]*$`)
 var biliRequestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
-func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *http.ServeMux) {
-	b := &biliWorkbench{dir: filepath.Join(h.dataDir, "applications", "bilibili", "workbench"), client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *http.ServeMux, app *biliapp.PublicApp) {
+	b := &biliWorkbench{app: app, dir: filepath.Join(h.dataDir, "applications", "bilibili", "workbench"), client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.biliWorkbench = b
+	b.powerRoutes(s, mux, h)
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		record, err := h.identity.Read()
@@ -61,7 +64,9 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		binding, _, _ := s.Lookup(r)
 		var out any
 		if strings.HasPrefix(in.Action, "login_") {
-			out, err = b.login(r.Context(), in, binding)
+			if err = b.powerCheck(); err == nil {
+				out, err = b.login(r.Context(), in, binding)
+			}
 		} else {
 			out, err = b.execute(r.Context(), in)
 		}
@@ -154,6 +159,9 @@ func biliCommentsClosed(err error) bool {
 }
 
 func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cookie string, post bool) (map[string]any, error) {
+	if err := b.powerCheck(); err != nil {
+		return nil, err
+	}
 	comment := strings.HasPrefix(path, "/x/v2/reply")
 	if comment {
 		if pause, active := b.platformBackoff(time.Now()); active {
@@ -246,6 +254,14 @@ func (b *biliWorkbench) video(ctx context.Context, bvid, cookie string) (map[str
 
 func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any, error) {
 	cookie := b.cookie()
+	if in.Action != "logout" {
+		if err := b.powerCheck(); err != nil {
+			if in.Action == "status" && errors.Is(err, errBiliAppPaused) {
+				return map[string]any{"logged_in": false, "paused": true, "login_saved": cookie != ""}, nil
+			}
+			return nil, err
+		}
+	}
 	switch in.Action {
 	case "status", "login":
 		if in.Action == "login" {
@@ -388,7 +404,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 				pending["comments_closed"] = true
 			}
 			var pause biliBackoff
-			if started && errors.As(err, &pause) {
+			if started && (errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)) {
 				// A platform precondition/rate rejection is definitive. The
 				// worker may retry after the published wait. Other submission
 				// errors retain the existing uncertain receipt.

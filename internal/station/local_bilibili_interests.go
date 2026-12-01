@@ -53,7 +53,7 @@ func (b *biliWorkbench) interestAccountCurrent(home *localHomeService, a creator
 	owner, err := home.applicationOwner()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return err == nil && owner.FishID == a.Fish && owner.ID == a.Owner && a.Cookie == b.cookie()
+	return err == nil && owner.FishID == a.Fish && owner.ID == a.Owner && a.Cookie == b.cookie() && b.powerCheck() == nil
 }
 
 func (b *biliWorkbench) creativeWorks(ctx context.Context, data string, a creatorPlatformAccount, page, size int) (biliCreativeWorksPage, error) {

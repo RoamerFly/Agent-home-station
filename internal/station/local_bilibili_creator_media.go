@@ -33,6 +33,9 @@ func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*
 }
 
 func (b *biliWorkbench) creatorAccount(ctx context.Context, cookie string) (map[string]any, error) {
+	if err := b.powerCheck(); err != nil {
+		return nil, err
+	}
 	if cookie == "" {
 		return nil, errors.New("请先连接 B 站账号")
 	}
@@ -137,6 +140,10 @@ func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request
 }
 
 func (b *biliWorkbench) serveCreatorMediaURL(w http.ResponseWriter, r *http.Request, u *url.URL, kind string) {
+	if err := b.powerCheck(); err != nil {
+		websession.Fail(w, http.StatusConflict, err.Error())
+		return
+	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, "媒体地址不可用")

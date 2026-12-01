@@ -211,7 +211,7 @@
       return douyin ? state.account?.state === "saved" && state.account.available === true && !state.account.paused : state.account?.logged_in === true;
     }
     function connection() {
-      const text = connected() ? "● 已连接" : state.account ? "未连接" : "连接状态未读取";
+      const text = connected() ? "● 已连接" : state.account?.paused ? "已暂停" : state.account ? "未连接" : "连接状态未读取";
       return pill(text, connected() ? "green" : "neutral");
     }
     function currentWork() {

@@ -8,9 +8,12 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/websession"
 )
 
@@ -26,7 +29,9 @@ func TestBiliWorkbenchOwnerRoute(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", owner.Login)
-	f.handler.home.bilibiliWorkbenchRoutes(owner, mux)
+	policyDir := filepath.Join(base, "bili-policy")
+	app := biliapp.New(policyDir)
+	f.handler.home.bilibiliWorkbenchRoutes(owner, mux, app)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	jar, _ := cookiejar.New(nil)
@@ -41,6 +46,40 @@ func TestBiliWorkbenchOwnerRoute(t *testing.T) {
 	}
 	if code, out := client.request("POST", route, map[string]string{"action": "status"}, true); code != 200 || out["logged_in"] != false {
 		t.Fatalf("status: %d %v", code, out)
+	}
+	const power = "/api/local/apps/bilibili/power"
+	if code, out := client.request("GET", power, nil, false); code != 200 || out["enabled"] != true || out["login_saved"] != false {
+		t.Fatalf("initial application switch: %d %v", code, out)
+	}
+	b := f.handler.home.biliWorkbench
+	if err := os.MkdirAll(b.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	session := []byte(`{"Cookie":"SESSDATA=synthetic; bili_jct=synthetic; DedeUserID=123","MID":"123"}`)
+	if err := os.WriteFile(filepath.Join(b.dir, "session.json"), session, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pause := map[string]any{"enabled": false, "revision": 0}
+	if code, _ := client.request("POST", power, pause, false); code != 403 {
+		t.Fatalf("unauthenticated mutation: %d", code)
+	}
+	if code, out := client.request("POST", power, pause, true); code != 200 || out["enabled"] != false || out["login_saved"] != true {
+		t.Fatalf("pause: %d %v", code, out)
+	}
+	if code, out := client.request("POST", route, map[string]string{"action": "status"}, true); code != 200 || out["paused"] != true || out["login_saved"] != true {
+		t.Fatalf("paused status: %d %v", code, out)
+	}
+	if code, out := client.request("POST", route, map[string]string{"action": "works"}, true); code != 400 || !strings.Contains(out["error"].(string), "已暂停") {
+		t.Fatalf("paused works request: %d %v", code, out)
+	}
+	if state, err := biliapp.New(policyDir).Power(); err != nil || state.Enabled || state.Revision != 1 {
+		t.Fatalf("pause did not persist: %+v %v", state, err)
+	}
+	if code, _ := client.request("POST", power, map[string]any{"enabled": true, "revision": 0}, true); code != 409 {
+		t.Fatalf("stale switch write accepted: %d", code)
+	}
+	if code, out := client.request("POST", power, map[string]any{"enabled": true, "revision": 1}, true); code != 200 || out["enabled"] != true || out["login_saved"] != true {
+		t.Fatalf("resume: %d %v", code, out)
 	}
 }
 
