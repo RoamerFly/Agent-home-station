@@ -105,15 +105,18 @@ func (m *localDouyinWebLogin) noticeRoutes(owner *websession.Store, mux *http.Se
 		if !websession.Decode(w, r, &input) {
 			return
 		}
-		if (input.Action == "bind" || input.Action == "revoke") && (input.AllowMarkRead || input.Ticket != "" || input.Pages != 0 || input.Continuation != "") {
-			websession.Fail(w, http.StatusBadRequest, "账号绑定和撤权使用独立请求")
-			return
-		}
-		if input.Action != "bind" && input.Action != "revoke" && input.Action != "prepare" && input.Action != "read" {
+		switch input.Action {
+		case "bind", "revoke", "enable":
+			if (input.Action != "enable" && input.AllowMarkRead) || input.Ticket != "" || input.Pages != 0 || input.Continuation != "" {
+				websession.Fail(w, http.StatusBadRequest, "账号设置不接受通知读取参数")
+				return
+			}
+		case "prepare", "read":
+		default:
 			websession.Fail(w, http.StatusBadRequest, "互动通知操作无效")
 			return
 		}
-		if (input.Action == "prepare" || input.Action == "read") && !input.AllowMarkRead {
+		if (input.Action == "enable" || input.Action == "prepare" || input.Action == "read") && !input.AllowMarkRead {
 			websession.Fail(w, http.StatusForbidden, "请明确确认这次读取可能标记已读")
 			return
 		}
@@ -142,11 +145,17 @@ func (m *localDouyinWebLogin) noticeRoutes(owner *websession.Store, mux *http.Se
 				localDouyinNoticeFailure(w, err)
 				return
 			}
-			view, status, err := m.apply(ctx, identity.FishID, &localDouyinWebInput{
-				Action: "set_notice", Revision: input.Revision, noticeAccount: &account,
-			})
+			update := localDouyinWebInput{Action: "set_notice", Revision: input.Revision, noticeAccount: &account}
+			if input.Action == "enable" {
+				update.AllowNoticeAgent = &input.AllowMarkRead
+			}
+			view, status, err := m.apply(ctx, identity.FishID, &update)
 			if err != nil {
 				websession.Fail(w, status, err.Error())
+				return
+			}
+			if input.Action == "enable" {
+				websession.Respond(w, http.StatusOK, view)
 				return
 			}
 			websession.Respond(w, http.StatusOK, map[string]any{"revision": view.Revision, "notice_bound": view.NoticeBound, "notice_agent_enabled": view.NoticeAgent})
@@ -173,15 +182,18 @@ func (m *localDouyinWebLogin) noticeRoutes(owner *websession.Store, mux *http.Se
 			}
 			return nil
 		}
-		if input.Action == "bind" {
-			if record.NoticeAccount != "" {
+		if input.Action == "bind" || input.Action == "enable" {
+			account := record.NoticeAccount
+			if input.Action == "bind" && account != "" {
 				websession.Fail(w, http.StatusConflict, "请先撤销旧账号绑定，再核对新账号")
 				return
 			}
-			account, err := m.probeNotice(ctx, profile, authorize)
-			if err != nil || !validDouyinNoticeAccount(account) {
-				localDouyinNoticeFailure(w, err)
-				return
+			if account == "" {
+				account, err = m.probeNotice(ctx, profile, authorize)
+				if err != nil || !validDouyinNoticeAccount(account) {
+					localDouyinNoticeFailure(w, err)
+					return
+				}
 			}
 			save(account)
 			return

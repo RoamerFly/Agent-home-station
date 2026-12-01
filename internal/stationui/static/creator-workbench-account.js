@@ -161,12 +161,15 @@
           grantSwitch("点赞评论", account.likes_enabled, (value) => douyinAction("set_interactions", { allow_likes: value })),
           grantSwitch("回复评论", account.replies_enabled, (value) => douyinAction("set_interactions", { allow_replies: value }))));
         login.append(disclosure("douyin-notices", "互动通知",
-          element("p", "muted", account.notice_bound ? "已绑定通知账号。" : "绑定当前账号以读取互动通知。"),
-          action(account.notice_bound ? "解绑通知账号" : "绑定通知账号", async () => {
-            await send(noticeURL, { action: account.notice_bound ? "revoke" : "bind", revision: account.revision });
-            updateAccount(await request(loginURL), true);
-          }),
-          grantSwitch("允许大肥鱼读取互动通知", account.notice_agent_enabled, (value) => douyinAction("set_notice_agent", { allow_notice_agent: value }), !account.notice_bound)));
+          element("p", "muted", "开启后使用当前登录账号读取互动通知，抖音可能将通知标为已读。"),
+          grantSwitch("允许大肥鱼读取互动通知", account.notice_agent_enabled, async (value) => {
+            if (!value) {
+              await douyinAction("set_notice_agent", { allow_notice_agent: false });
+              return;
+            }
+            const updated = await send(noticeURL, { action: "enable", revision: account.revision, allow_mark_read: true });
+            updateAccount(updated, true);
+          })));
       }
       publishing.append(pill(account.publish_enabled ? "已授权" : "未授权", account.publish_enabled ? "green" : "neutral"),
         element("p", "muted", "授权此账号后，可在作品页选择可见范围并发布。"),

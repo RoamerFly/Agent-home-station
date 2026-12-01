@@ -651,9 +651,13 @@ func (m *localDouyinWebLogin) apply(ctx context.Context, fish string, in *localD
 				return fail(409, "请先确认网页登录，再绑定互动通知账号")
 			}
 		}
-		if account != record.NoticeAccount {
+		agent := record.NoticeAgent && account == record.NoticeAccount
+		if account != "" && in.AllowNoticeAgent != nil {
+			agent = *in.AllowNoticeAgent
+		}
+		if account != record.NoticeAccount || agent != record.NoticeAgent {
 			record.NoticeAccount = account
-			record.NoticeAgent = false
+			record.NoticeAgent = agent
 			if save() != nil {
 				return fail(503, "互动通知授权未保存，请重新读取后核对")
 			}

@@ -214,8 +214,7 @@
     }
     function roundAccess() {
       if (!connected()) return "请先连接当前应用的账号。";
-      if (douyin && !state.account.notice_bound) return "抖音已登录，请先绑定互动通知账号。";
-      if (douyin && !state.account.notice_agent_enabled) return "请开启「允许大肥鱼读取互动通知」。";
+      if (douyin && !state.account.notice_agent_enabled) return "开启后将读取当前登录账号的互动通知，抖音可能将通知标为已读。";
       return "";
     }
     function roundsPaused() {
@@ -564,6 +563,14 @@
         roundTimer = setTimeout(() => { if (state.page === "rounds" && !document.hidden) void loadRounds(); }, Math.min(delay, 2147483647));
       }
     }
+    async function enableDouyinRoundNotices() {
+      await run("round-notices", async () => {
+        state.account = await sendJSON(appURL + "/web-notice", {
+          action: "enable", revision: state.account.revision, allow_mark_read: true
+        });
+      });
+      if (!roundAccess()) await loadRounds();
+    }
     async function submitCommentRound(action, likes, replies, workID = state.workFilter) {
       if (roundAccess() || roundsPaused() || douyin && replies && !state.account?.replies_enabled) return;
       state.roundFeedback = "";
@@ -655,8 +662,14 @@
         const status = element("p", "cw-status", notice);
         status.setAttribute("role", "status");
         content.append(status);
+        if (douyin && connected() && !state.account.notice_agent_enabled) {
+          const enabling = state.busy.has("round-notices");
+          const enable = button(enabling ? "正在核对账号…" : "启用互动通知读取", "primary", () => void enableDouyinRoundNotices());
+          enable.disabled = enabling;
+          content.append(enable);
+        }
       }
-      content.append(message("rounds"), message("round-action"));
+      content.append(message("round-notices"), message("rounds"), message("round-action"));
       if (state.roundFeedback) content.append(element("small", "cw-status", state.roundFeedback));
       if (!access) content.append(rows);
       return content;

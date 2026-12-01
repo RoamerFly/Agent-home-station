@@ -71,7 +71,7 @@ func (c *creatorAutomation) account(ctx context.Context, app string) (creatorPla
 		a.Douyin, a.Profile, err = m.noticeState(a.Fish)
 		a.ID = a.Douyin.NoticeAccount
 		if err == nil && (a.ID == "" || !a.Douyin.NoticeAgent) {
-			err = errors.New("请在抖音账号设置中绑定互动通知并授权读取")
+			err = errors.New("请先在抖音工作台开启互动通知读取")
 		}
 	default:
 		err = errors.New("创作者工作台应用无效")
