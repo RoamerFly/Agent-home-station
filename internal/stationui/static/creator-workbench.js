@@ -212,6 +212,15 @@
     function connected() {
       return douyin ? state.account?.state === "saved" && state.account.available === true && !state.account.paused : state.account?.logged_in === true;
     }
+    function roundAccess() {
+      if (!connected()) return "请先连接当前应用的账号。";
+      if (douyin && !state.account.notice_bound) return "抖音已登录，请先绑定互动通知账号。";
+      if (douyin && !state.account.notice_agent_enabled) return "请开启「允许大肥鱼读取互动通知」。";
+      return "";
+    }
+    function roundsPaused() {
+      return !douyin && timestamp(state.platformRetryAt) > Date.now();
+    }
     function connection() {
       const text = connected() ? "● 已连接" : state.account?.paused ? "已暂停" : state.account ? "未连接" : "连接状态未读取";
       return pill(text, connected() ? "green" : "neutral");
@@ -291,12 +300,12 @@
         if (!state.automation) void loadAutomationSettings();
       }
     }
-    function openAccount() {
+    function openAccount(section) {
       state.page = "settings";
       state.accountPage = true;
       main.scrollTop = 0;
       render();
-      accountPage.enter();
+      accountPage.enter(section);
     }
     async function refreshPage() {
       if (state.accountPage) {
@@ -518,8 +527,15 @@
 
     let roundTimer;
     async function loadRounds() {
+      if (state.busy.has("rounds")) return;
       clearTimeout(roundTimer);
-      if (douyin && !connected()) return;
+      if (roundAccess()) {
+        state.groups = [];
+        state.roundsLoaded = false;
+        error("rounds");
+        if (state.page === "rounds") render();
+        return;
+      }
       const day = state.day;
       await run("rounds", async () => {
         const result = await request(appURL + "/creator-rounds?" + new URLSearchParams({ date: day }));
@@ -539,22 +555,30 @@
           }))
         }));
         state.roundsLoaded = true;
-        if (state.page === "rounds" && !document.hidden) {
-          const active = state.groups.some((group) => group.state === "running") || state.automation?.likes || state.automation?.replies;
-          roundTimer = setTimeout(() => { if (state.page === "rounds" && !document.hidden) void loadRounds(); }, active ? 12000 : 25000);
-        }
       });
-      if (day !== state.day) void loadRounds();
+      if (day !== state.day) {
+        void loadRounds();
+      } else if (state.page === "rounds" && !document.hidden) {
+        const active = state.groups.some((group) => group.state === "running") || state.automation?.likes || state.automation?.replies;
+        const delay = roundsPaused() ? Math.max(1000, timestamp(state.platformRetryAt) - Date.now()) : active ? 12000 : 25000;
+        roundTimer = setTimeout(() => { if (state.page === "rounds" && !document.hidden) void loadRounds(); }, Math.min(delay, 2147483647));
+      }
     }
     async function submitCommentRound(action, likes, replies, workID = state.workFilter) {
-      if (action === "batch" && douyin && replies && !state.account?.replies_enabled) {
-        openAccount();
-        return;
-      }
+      if (roundAccess() || roundsPaused() || douyin && replies && !state.account?.replies_enabled) return;
+      state.roundFeedback = "";
       await run("round-action", async () => {
-        const value = await sendJSON(appURL + "/creator-rounds", {
-          action, work_id: workID, likes, replies
-        });
+        let value;
+        try {
+          value = await sendJSON(appURL + "/creator-rounds", { action, work_id: workID, likes, replies });
+        } catch (failure) {
+          if (!douyin && timestamp(failure.body?.platform_retry_at) > Date.now()) {
+            state.platformRetryAt = failure.body.platform_retry_at;
+            state.platformStatus = failure.body.platform_status;
+            return;
+          }
+          throw failure;
+        }
         const queued = Number(value.queued) || 0;
         const closed = Number(value.comments_closed) || 0;
         if (action === "scan") state.roundFeedback = "评论已同步。";
@@ -569,14 +593,16 @@
 
     function rounds() {
       const content = element("div", "cw-page");
-      const paused = !douyin && timestamp(state.platformRetryAt) > Date.now();
+      const paused = roundsPaused();
+      const access = roundAccess();
+      const blocked = !!access || paused || state.busy.has("round-action");
       const buttons = [
         ["一键处理未回复", "primary", true, true],
         ["一键点赞", "", true, false],
         ["一键回复", "", false, true]
       ].map(([label, style, likes, replies]) => {
         const node = button(label, style, () => void submitCommentRound("batch", likes, replies));
-        node.disabled = !connected() || paused || state.busy.has("round-action");
+        node.disabled = blocked || douyin && replies && !state.account?.replies_enabled;
         return node;
       });
       content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), ...buttons));
@@ -595,10 +621,10 @@
       });
       const byState = select([["", "全部状态"], ...Object.entries(statusText)], state.statusFilter, (value) => { state.statusFilter = value; render(); });
       const scan = button("同步评论", "quiet", () => void submitCommentRound("scan", false, false));
-      scan.disabled = !connected() || paused || state.busy.has("round-action");
+      scan.disabled = blocked;
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
         element("label", "", "状态", byState), element("label", "", "日期", day), scan,
-        douyin ? button("通知与互动设置", "quiet", openAccount) : null));
+        douyin ? button("通知与互动设置", "quiet", () => openAccount("douyin-notices")) : null));
       const rows = element("div", "cw-round-list", element("div", "cw-round-head",
         ...["作品", "回合时间", "状态", "互动统计"].map((value) => element("span", "", value))));
       const groups = state.groups.filter((group) => (!state.workFilter || group.workID === state.workFilter ||
@@ -619,11 +645,20 @@
         rows.append(row);
         if (expanded) rows.append(roundDetail(group, work));
       }
-      if (!groups.length) rows.append(blank(state.busy.has("rounds") ? "正在读取评论记录…" : "当前范围内没有执行回合。"));
-      const pauseStatus = paused ? element("p", "cw-status",
-        "B 站接口返回 HTTP " + state.platformStatus + "，评论同步暂缓。预计 " + prettyTime(state.platformRetryAt) + " 后继续。") : null;
-      if (pauseStatus) pauseStatus.setAttribute("role", "status");
-      content.append(pauseStatus, message("rounds"), message("round-action"), state.roundFeedback ? element("small", "cw-status", state.roundFeedback) : null, rows);
+      if (!groups.length && !access && !state.errors.get("rounds")) {
+        rows.append(blank(state.busy.has("rounds") ? "正在读取评论记录…" : "当前范围内没有执行回合。"));
+      }
+      const notice = access || (paused
+        ? "B 站暂缓评论请求（HTTP " + state.platformStatus + "）。工作台将在 " + prettyTime(state.platformRetryAt) + " 后重新检查。"
+        : douyin && !state.account?.replies_enabled ? "可同步评论。使用一键回复前，请在通知与互动设置中开启评论回复许可。" : "");
+      if (notice) {
+        const status = element("p", "cw-status", notice);
+        status.setAttribute("role", "status");
+        content.append(status);
+      }
+      content.append(message("rounds"), message("round-action"));
+      if (state.roundFeedback) content.append(element("small", "cw-status", state.roundFeedback));
+      if (!access) content.append(rows);
       return content;
     }
 
@@ -749,8 +784,9 @@
       }
       form.append(element("h3", "", "作品草稿"), titleField, bodyField,
         element("div", "", element("h4", "", "添加素材"), element("div", "cw-tools",
-          element("label", "", "视频成品", materials), button("读取作品大全", "quiet", () => void queryMaterials())),
-        preview, chosen?.path ? element("small", "", chosen.path) : null));
+          element("label", "", "视频成品", materials), button("读取作品大全", "quiet", () => void queryMaterials()))));
+      if (preview) form.append(preview);
+      if (chosen?.path) form.append(element("small", "", chosen.path));
       const save = button("保存草稿", "", null);
       save.type = "submit";
       const review = button("审核发布参数", "primary", () => {
@@ -1114,7 +1150,7 @@
         });
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
         control.title = work?.video ? "处理当前作品的评论" : "请选择一个公开视频";
-        control.disabled = !ready || !work?.video || state.workComments.get(commentKey(work))?.closed || state.busy.has("round-action");
+        control.disabled = !ready || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;
@@ -1401,6 +1437,9 @@
       return element("div", "cw-page", intro, element("div", "cw-settings", form, preview));
     }
 
+    document.addEventListener("visibilitychange", () => {
+      if (state.page === "rounds" && !document.hidden) void loadRounds();
+    });
     render();
     void loadAccount().then(() => {
       void loadCatalog();

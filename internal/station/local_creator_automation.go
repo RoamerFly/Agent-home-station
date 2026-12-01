@@ -205,7 +205,7 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	}
 	if a.App == "bilibili" {
 		if pause, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
-			websession.Fail(w, http.StatusTooManyRequests, pause.Error())
+			respondCreatorBiliBackoff(w, pause)
 			return
 		}
 	}
@@ -221,6 +221,11 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	}
 	c.lane(a.App).mu.Unlock()
 	if err != nil {
+		var pause biliBackoff
+		if errors.As(err, &pause) {
+			respondCreatorBiliBackoff(w, pause)
+			return
+		}
 		websession.Fail(w, 409, err.Error())
 		return
 	}
@@ -228,6 +233,12 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		c.requestWake(a.App)
 	}
 	websession.Respond(w, 200, map[string]any{"queued": count, "comments_closed": len(closed)})
+}
+
+func respondCreatorBiliBackoff(w http.ResponseWriter, pause biliBackoff) {
+	websession.Respond(w, http.StatusTooManyRequests, map[string]any{
+		"error": pause.Error(), "platform_retry_at": pause.Until, "platform_status": pause.Status,
+	})
 }
 
 func validCreatorWorkID(app, id string) bool {

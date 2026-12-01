@@ -286,6 +286,9 @@
       return page;
     }
     render();
-    return { node: page, enter: () => void perform(refreshState), leave: stopPoll };
+    return { node: page, enter(section) {
+      if (section === "douyin-notices") keepOpen.add(section);
+      void perform(refreshState);
+    }, leave: stopPoll };
   };
 })();
