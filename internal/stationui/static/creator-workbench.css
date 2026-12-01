@@ -111,7 +111,7 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-work-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px 14px; margin-left: auto; }
 .cw-comment-controls { gap: 6px; }
 .cw-comment-controls .cw-button { font-size: .875rem; min-height: 34px; padding: 5px 10px; }
-.cw-comment-controls .cw-auto-control { border-color: transparent; font-weight: 600; }
+.cw-comment-controls .cw-auto-control { border-color: transparent; font-weight: 700; }
 .cw-auto-control::before { content: ""; height: 8px; width: 8px; border-radius: 50%; background: #807b76; }
 .cw-auto-control[aria-pressed=true] { background: #e5efe6; color: var(--green); }
 .cw-auto-control[aria-pressed=true]::before { background: var(--green); }
