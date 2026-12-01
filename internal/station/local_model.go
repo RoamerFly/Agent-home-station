@@ -199,6 +199,10 @@ func (s *localModelStore) ClientSnapshot(onUsage ...func(deepseek.Usage)) (compa
 // while applying a model/thinking choice to this client only. The returned
 // settings describe the effective request for usage accounting.
 func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSelection, onUsage ...func(deepseek.Usage)) (companion.LanguageModel, LocalModelSettings, error) {
+	return s.clientSnapshotForRole(selection, true, onUsage...)
+}
+
+func (s *localModelStore) clientSnapshotForRole(selection localChatModelSelection, includeWorkstation bool, onUsage ...func(deepseek.Usage)) (companion.LanguageModel, LocalModelSettings, error) {
 	s.mu.Lock()
 	record, err := s.readLocked()
 	s.mu.Unlock()
@@ -210,7 +214,9 @@ func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSel
 		return nil, settings, err
 	}
 	record.LocalModelSettings = settings
-	if s.personaPath != "" {
+	if !includeWorkstation {
+		settings.Persona, record.Persona = "", ""
+	} else if s.personaPath != "" {
 		content, _, readErr := readSharedPersonaDocument(s.personaPath)
 		if readErr != nil {
 			return nil, settings, errors.New("角色文档不可读")

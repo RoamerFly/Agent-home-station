@@ -101,11 +101,26 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	if err := selection.apply(&settings); err != nil {
 		return fail(400, err.Error())
 	}
+	manifest, err := h.readRequestManifest(in, in.TraceID)
+	if err != nil {
+		return fail(409, "原请求的应用范围不可读，未调用模型")
+	}
+	var appRole localAppPersona
+	creator := false
+	standaloneBili := false
+	if manifest != nil && (manifest.AppID == "douyin" || manifest.AppID == "bilibili") {
+		appRole, err = (localAppPersonaStore{dir: h.home.dataDir}).View(manifest.AppID)
+		if err != nil {
+			return fail(409, "应用内角色设定不可读，未调用模型")
+		}
+		creator = in.Thread == companion.LocalCreatorThread(in.Sender, manifest.AppID)
+		standaloneBili = creator && manifest.AppID == "bilibili" && !appRole.IncludeWorkstation
+	}
 	var model companion.LanguageModel
 	if h.modelFactory != nil {
 		model, err = h.modelFactory()
 	} else {
-		model, settings, err = h.models.ClientSnapshotForSelection(selection)
+		model, settings, err = h.models.clientSnapshotForRole(selection, !standaloneBili)
 	}
 	if err != nil {
 		return fail(503, "请先保存有效的本机模型配置和 Key；没有调用模型")
@@ -113,25 +128,28 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
 		defer client.CloseIdleConnections()
 	}
-	c := localConversationConfig(settings.Persona)
+	persona := settings.Persona
+	if standaloneBili {
+		persona = "在哔哩哔哩工作台与账号主人协作，按应用内角色设定交流。"
+	}
+	c := localConversationConfig(persona)
 	if settings.DirectMediaInput {
 		tools.directMedia, _ = model.(*deepseek.Client)
 	}
 	c.TaskReasoning = settings.TaskReasoning
 	prompt := "你是大肥鱼，在工作站与本机主人交谈。按需使用工具、记忆、家目录和已连接应用。成品存 works/，模板存 templates/，过程草稿和日志存 Temp/；已登记成品回复实际 artifact_id；微信投递另查回执。"
-	manifest, err := h.readRequestManifest(in, in.TraceID)
-	if err != nil {
-		return fail(409, "原请求的应用范围不可读，未调用模型")
+	if creator && manifest.AppID == "bilibili" {
+		prompt = "在哔哩哔哩工作台与账号主人协作。按需使用工具和记忆，分析个人创作兴趣时用 app_observe 的 own_creative_works 读取本人作品。成品存 works/，模板存 templates/，过程草稿存 Temp/。"
 	}
 	if manifest != nil && (manifest.AppID == "douyin" || manifest.AppID == "bilibili") {
-		appRole, roleErr := (localAppPersonaStore{dir: h.home.dataDir}).View(manifest.AppID)
-		if roleErr != nil {
-			return fail(409, "应用内角色设定不可读，未调用模型")
-		}
-		if in.Thread == companion.LocalCreatorThread(in.Sender, manifest.AppID) {
+		if creator {
 			prompt += "\n当前创作者工作台应用为 " + manifest.AppID + "。按需查询该应用作品与发布任务。"
 			if appRole.Persona != "" {
-				prompt += "\n应用内角色设定在本应用的表达与创作偏好中优先，主角色设定补足其余内容：\n" + appRole.Persona
+				prompt += "\n应用内角色设定在本应用的表达与创作偏好中优先"
+				if !standaloneBili {
+					prompt += "，主角色设定补足其余内容"
+				}
+				prompt += "：\n" + appRole.Persona
 			}
 		} else {
 			prompt += applicationPersonaSupplement(appRole)

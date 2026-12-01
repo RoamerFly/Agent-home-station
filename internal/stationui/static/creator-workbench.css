@@ -202,6 +202,14 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-persona-preview ol { padding-left: 24px; }
 .cw-persona-preview li { padding: 4px 0 10px 4px; }
 .cw-persona-preview li p { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cw-shared-role { display: grid; gap: 8px; }
+.cw-shared-role label { display: flex; align-items: center; gap: 7px; }
+.cw-interest-panel { margin-top: 20px; }
+.cw-interest-panel > * + * { margin-top: 9px; }
+.cw-interest-panel label { display: flex; align-items: center; gap: 7px; }
+.cw-interest-panel input { width: 5rem; }
+.cw-interest-panel > small { display: block; }
+.cw-interest-report { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cw-page-heading { margin: 10px 3px 0; }
 .cw-account-tools { padding-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
 .cw-startup { margin-top: 24px; padding: 22px; border: 1px solid var(--line); border-radius: 12px; }

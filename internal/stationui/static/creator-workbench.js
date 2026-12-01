@@ -117,6 +117,7 @@
       day: dateKey.format(Date.now()), workFilter: "", statusFilter: "", groups: [], expanded: "", automation: null,
       publications: [], publicationTotalKnown: false, profile: null, global: "",
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
+      includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
       workMedia: new Map(), workComments: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
@@ -136,6 +137,7 @@
           state.workComments.clear();
           state.workMedia.clear();
           state.editor = null;
+          state.interestReport = null;
           if (!connected()) {
             state.works = []; state.workID = ""; state.groups = []; state.automation = null;
           } else if (!wasConnected) {
@@ -279,6 +281,7 @@
       if (page === "settings") {
         if (!state.profile) void loadSettings();
         void loadAutomationSettings();
+        if (!douyin && connected() && !state.interestReport) void readInterests();
       }
       if (page === "works" && state.workTab === "public") {
         void loadSelectedWork();
@@ -1132,13 +1135,21 @@
     async function loadSettings() {
       await run("settings", async () => {
         const [profile, persona, model] = await Promise.all([
-          request(appURL + "/persona"), request("/api/persona-document"),
+          request(appURL + "/persona"), request("/api/persona-document").catch((err) => {
+            if (douyin) throw err;
+            return {};
+          }),
           request("/api/local/model").catch(() => ({}))
         ]);
-        state.profile = profile;
+        const editPending = !douyin && state.profile && (state.settingsDraft !== (state.profile.persona || "") ||
+          state.includeWorkstationDraft !== !!state.profile.include_workstation);
+        if (!editPending) {
+          state.profile = profile;
+          if (!douyin || state.settingsDraft == null) state.settingsDraft = profile.persona || "";
+          state.includeWorkstationDraft = !!profile.include_workstation;
+        }
         state.global = persona.content || "";
         state.model = model.model || "";
-        if (state.settingsDraft == null) state.settingsDraft = profile.persona || "";
       });
     }
     async function loadAutomationSettings() {
@@ -1180,13 +1191,45 @@
     async function saveSettings(likes, replies) {
       await run("settings-save", async () => {
         if (!state.profile) throw new Error("请先读取角色设定。");
-        state.profile = await sendJSON(appURL + "/persona", { revision: state.profile.revision, persona: state.settingsDraft || "" }, "PUT");
+        state.profile = await sendJSON(appURL + "/persona", {
+          revision: state.profile.revision, persona: state.settingsDraft || "",
+          ...(!douyin ? { include_workstation: state.includeWorkstationDraft } : {})
+        }, "PUT");
+        if (!douyin) state.settingsDraft = state.profile.persona || "";
         if (state.automation) await updateCommentAutomation(likes, replies);
         state.settingsSaved = true;
       });
     }
     function field(label, value) {
       return element("div", "cw-field", element("span", "", label), value);
+    }
+    async function readInterests(analyze = false) {
+      const account = state.account?.mid;
+      await run("creative-interests", async () => {
+        const url = appURL + "/workbench/creative-interests";
+        const report = await (analyze ? sendJSON(url, { limit: state.interestLimit }) : request(url));
+        if (connected() && String(state.account?.mid) === String(account)) state.interestReport = report;
+      });
+    }
+
+    function creativeInterests() {
+      const report = state.interestReport;
+      const count = element("input");
+      count.type = "number"; count.min = 1; count.max = 50; count.value = state.interestLimit;
+      count.setAttribute("aria-label", "分析最近作品数量");
+      count.dataset.focusKey = "creative-interests-limit";
+      const analyze = button(state.busy.has("creative-interests") ? "正在读取…" : "分析我的作品", "quiet", () => {
+        if (count.reportValidity()) void readInterests(true);
+      }, "spark");
+      analyze.disabled = !connected() || state.busy.has("creative-interests");
+      count.addEventListener("input", () => { state.interestLimit = count.valueAsNumber; });
+      count.required = true;
+      return element("section", "cw-interest-panel",
+        element("h3", "cw-side-heading", "创作兴趣"),
+        element("p", "muted", "使用本人公开作品的标题、简介和已有的画面识别。"),
+        element("div", "cw-tools", element("label", "", "最近作品数", count), analyze),
+        report?.analysis ? element("small", "", report.work_ids.length + " 件作品 · " + report.recognized + " 件有画面识别 · " + prettyTime(report.updated_at)) : null,
+        report?.analysis ? element("div", "cw-interest-report", report.analysis) : null, message("creative-interests"));
     }
     function toggle(checked, disabled, text, label) {
       const control = element("input");
@@ -1201,16 +1244,17 @@
         element("p", "muted", "管理账号在应用内的创作角色与互动规则。"));
       const form = element("form", "cw-settings-form");
       const appRole = element("textarea");
-      appRole.rows = 5; appRole.dataset.focusKey = "app-role";
-      appRole.maxLength = 4000;
+      appRole.rows = douyin ? 5 : 12; appRole.dataset.focusKey = "app-role";
+      appRole.maxLength = douyin ? 4000 : 8000;
       appRole.setAttribute("aria-label", "应用内角色设定");
       appRole.value = state.settingsDraft || "";
       appRole.disabled = !state.profile;
-      const count = element("small", "", Array.from(appRole.value).length + " / 4000");
+      const countText = () => Array.from(appRole.value).length + " / " + appRole.maxLength;
+      const count = element("small", "", countText());
       appRole.addEventListener("input", () => {
         state.settingsDraft = appRole.value;
         state.settingsSaved = false;
-        count.textContent = Array.from(appRole.value).length + " / 4000";
+        count.textContent = countText();
       });
       const [likes, likeControl] = toggle(!!state.automation?.likes,
         !connected() || !state.automation, "处理新收到且符合条件的评论。", "评论自动点赞");
@@ -1223,8 +1267,19 @@
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveSettings(likeControl.checked, replyControl.checked); });
       const shared = element("details", "readonly", element("summary", "", state.global ? "查看主角色 Markdown" : "未读取工作站角色设定"),
         element("p", "", state.global));
-      form.append(element("h3", "", "角色设定"), element("p", "muted", "工作站设定 + 应用设定 · 应用角色优先"),
-        field("工作站角色设定", shared), field("应用内角色设定", element("div", "", appRole, count)),
+      const include = element("input");
+      include.type = "checkbox";
+      include.checked = state.includeWorkstationDraft;
+      include.disabled = !state.profile;
+      include.dataset.focusKey = "include-workstation-role";
+      include.addEventListener("change", () => {
+        state.includeWorkstationDraft = include.checked;
+        state.settingsSaved = false;
+      });
+      const sharedSetting = douyin ? shared : element("div", "cw-shared-role", element("label", "", include, "叠加工作站角色"), shared);
+      form.append(element("h3", "", "角色设定"),
+        douyin ? element("p", "muted", "工作站设定 + 应用设定 · 应用角色优先") : null,
+        field("工作站角色设定", sharedSetting), field("应用内角色设定", element("div", "", appRole, count)),
         field("工作站模型", element("div", "readonly", state.model ? "沿用工作站配置 · " + state.model : "沿用工作站配置")),
         element("hr"), element("h3", "", "评论互动"),
         field("评论自动点赞", likes), field("评论自动回复", replies),
@@ -1235,11 +1290,12 @@
         message("settings"), message("settings-save"), message("account"), message("automation"));
       const preview = element("aside", "cw-panel cw-persona-preview",
         element("h3", "cw-side-heading", "当前生效的角色顺序"),
-        element("ol", "", element("li", "", element("b", "", "应用内角色设定（优先）"), element("p", "", state.profile?.persona?.slice(0, 200) || "沿用工作站角色。")),
-          element("li", "", element("b", "", "工作站角色设定"), element("p", "", state.global.split("\n").find((line) => line.trim() && !line.startsWith("#"))?.slice(0, 150) || "主角色 Markdown"))),
+        element("ol", "", element("li", "", element("b", "", "应用内角色设定（优先）"), element("p", "", state.profile?.persona?.slice(0, 200) || (douyin ? "沿用工作站角色。" : "可编辑 B 站角色 Markdown。"))),
+          element("li", "", element("b", "", "工作站角色设定"), element("p", "", !douyin && !state.profile?.include_workstation ? "未启用" :
+            state.global.split("\n").find((line) => line.trim() && !line.startsWith("#"))?.slice(0, 150) || "主角色 Markdown"))),
         element("div", "cw-side-heading", "账号与授权"), connection(),
         element("div", "cw-account-tools",
-          button("管理账号与授权", "", openAccount)));
+          button("管理账号与授权", "", openAccount)), douyin ? null : creativeInterests());
       return element("div", "cw-page", intro, element("div", "cw-settings", form, preview));
     }
 

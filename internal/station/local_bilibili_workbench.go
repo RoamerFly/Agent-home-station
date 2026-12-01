@@ -69,6 +69,7 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		websession.Respond(w, 200, out)
 	}))
 	b.recognitionRoutes(s, mux, h)
+	b.interestRoutes(s, mux, h)
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/media/{id}/{kind}", s.Protect(b.serveCreatorMedia))
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/avatar", s.Protect(b.serveCreatorAvatar))
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/reply-drafts", s.Protect(func(w http.ResponseWriter, r *http.Request) {

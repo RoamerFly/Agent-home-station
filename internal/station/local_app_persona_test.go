@@ -248,11 +248,55 @@ func TestCreatorWorkbenchChatKeepsSeparateHistoryAndRoles(t *testing.T) {
 			t.Fatalf("wrong role precedence for %q", tc.app)
 		}
 	}
+	if strings.Contains(systems[2], defaultLocalModelSettings().Persona) {
+		t.Fatal("B 站默认带入了工作站角色")
+	}
+	profile, err := roles.View("bilibili")
+	if err != nil || profile.IncludeWorkstation {
+		t.Fatalf("B 站角色默认未关闭共享角色: %+v %v", profile, err)
+	}
+	profile.IncludeWorkstation = true
+	if _, err := roles.Save("bilibili", profile); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.request("POST", "/api/local/chat", map[string]any{"request_id": "creator-shared-on", "text": "角色叠加测试", "app_id": "bilibili", "workbench": true}, true); code != 200 || out["status"] != "completed" {
+		t.Fatalf("B 站角色叠加测试请求失败: %d %v", code, out)
+	}
+	if !strings.Contains(systems[3], defaultLocalModelSettings().Persona) || !strings.Contains(systems[3], "角色-bilibili") {
+		t.Fatal("勾选后没有同时带入两个角色")
+	}
 	for _, tc := range cases {
 		code, out := f.request("GET", tc.endpoint, nil, true)
 		items, _ := out["items"].([]any)
-		if code != 200 || len(items) != 2 || items[0].(map[string]any)["text"] != tc.text {
+		expected := 2
+		if tc.app == "bilibili" {
+			expected = 4
+		}
+		if code != 200 || len(items) != expected || items[0].(map[string]any)["text"] != tc.text {
 			t.Fatalf("unexpected history for %q: %d %v", tc.app, code, out)
 		}
+	}
+}
+
+func TestCreatorBiliPersonaFollowsExternalMarkdownEdits(t *testing.T) {
+	store := localAppPersonaStore{dir: t.TempDir()}
+	saved, err := store.Save("bilibili", localAppPersona{Persona: "# 合成人格\n\n- 创作爱好\n", IncludeWorkstation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(store.biliPersonaPath())
+	if err != nil || !strings.Contains(string(raw), saved.Persona) {
+		t.Fatalf("保存没有写入 Markdown: %v", err)
+	}
+	const edited = "# 外部编辑角色\n"
+	if err := os.WriteFile(store.biliPersonaPath(), []byte(edited), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save("bilibili", saved); !errors.Is(err, errAppPersonaRevision) {
+		t.Fatalf("过期保存覆盖了文件: %v", err)
+	}
+	actual, err := store.View("bilibili")
+	if err != nil || actual.Persona != edited || actual.IncludeWorkstation {
+		t.Fatalf("未采用最新文件: %+v %v", actual, err)
 	}
 }
