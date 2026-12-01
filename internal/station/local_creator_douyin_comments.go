@@ -99,6 +99,9 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 			return nil, errors.New("抖音评论读取服务尚未就绪")
 		}
 		page, err := m.readComments(ctx, profile, stationbrowser.DouyinCommentsRequest{VideoID: work.ID, RootCommentID: in.Root, Cursor: in.Cursor, Limit: 20}, check)
+		if errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired) {
+			return nil, errors.New("抖音视频页需要登录或网页验证，请在工作台的账号与授权中处理")
+		}
 		if err != nil {
 			return nil, localDouyinWebReadError(err)
 		}

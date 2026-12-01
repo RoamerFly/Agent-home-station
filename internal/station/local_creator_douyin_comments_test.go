@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"wechat-bot/internal/stationbrowser"
@@ -94,5 +95,12 @@ func TestCreatorDouyinCommentsRouteKeepsExactThreadAndReusesLikeReceipt(t *testi
 		if code, out := f.request(http.MethodPost, path, input, true); code != 200 || out["state"] != "accepted" || writes != 1 {
 			t.Fatalf("missing or duplicate like receipt: %d %v writes=%d", code, out, writes)
 		}
+	}
+	m.readComments = func(context.Context, string, stationbrowser.DouyinCommentsRequest, func() error) (stationbrowser.DouyinCommentPage, error) {
+		return stationbrowser.DouyinCommentPage{}, stationbrowser.ErrDouyinWebLoginRequired
+	}
+	if code, out := f.request(http.MethodPost, path, map[string]any{"action": "read", "work_id": work}, true); code != 409 ||
+		!strings.Contains(out["error"].(string), "网页验证") {
+		t.Fatalf("web verification stage not reported: %d %v", code, out)
 	}
 }
