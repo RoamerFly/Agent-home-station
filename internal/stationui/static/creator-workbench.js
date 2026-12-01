@@ -92,7 +92,7 @@
       publications: [], publicationTotalKnown: false, profile: null, global: "",
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       accountPage: false,
-      workMedia: new Map(), busy: new Set(), errors: new Map()
+      workMedia: new Map(), workComments: new Map(), busy: new Set(), errors: new Map()
     };
 
     const nav = element("nav");
@@ -108,6 +108,8 @@
         const wasConnected = connected();
         state.account = value;
         if (refresh) {
+          state.workComments.clear();
+          state.workMedia.clear();
           if (!connected()) {
             state.works = []; state.workID = ""; state.groups = []; state.automation = null;
           } else if (!wasConnected) {
@@ -194,6 +196,10 @@
       return node;
     }
     function openWork(id) {
+      if (state.workID !== id) {
+        const list = panel.querySelector(".cw-public-comment-list");
+        if (list) list.scrollTop = 0;
+      }
       state.workID = id;
       state.workTab = "public";
       showPage("works");
@@ -208,6 +214,8 @@
       const atBottom = !chatLog || chatLog.scrollHeight - chatLog.clientHeight - chatScroll < 65;
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusKey = focused?.dataset.focusKey;
+      const scrollAreas = [".cw-work-list", ".cw-public-comment-list"];
+      const scrollPositions = scrollAreas.map((selector) => panel.querySelector(selector)?.scrollTop ?? 0);
       const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
       if (state.page === "overview") titleBlock.append(element("p", "muted", "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
@@ -218,7 +226,11 @@
         button("关闭工作台", "quiet", close)));
       const content = state.accountPage ? accountPage.node : ({ overview, rounds, works, settings })[state.page]();
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
-      generation.setVisible(state.page === "works" && state.workTab === "drafts");
+      generation.setVisible(!state.accountPage && state.page === "works" && state.workTab === "drafts");
+      scrollAreas.forEach((selector, index) => {
+        const area = panel.querySelector(selector);
+        if (area) area.scrollTop = scrollPositions[index];
+      });
       const nextLog = panel.querySelector(".cw-chat-log");
       if (nextLog) nextLog.scrollTop = atBottom ? nextLog.scrollHeight : chatScroll;
       if (focusKey) {
@@ -241,7 +253,7 @@
         if (!state.profile) void loadSettings();
         void loadAutomationSettings();
       }
-      if (page === "works" && !douyin && currentWork()) void loadBiliRecognition(currentWork(), false);
+      if (page === "works" && state.workTab === "public") void loadSelectedWork();
     }
     function openAccount() {
       state.page = "settings";
@@ -258,7 +270,14 @@
       const page = state.page;
       if (page === "overview") await Promise.all([loadAccount(), loadCatalog(), loadChat(), loadPublications()]);
       if (page === "rounds") await loadRounds();
-      if (page === "works") await Promise.all([loadCatalog(), loadPublications()]);
+      if (page === "works") {
+        if (state.workTab === "drafts") await loadPublications();
+        else {
+          await loadCatalog();
+          const work = currentWork();
+          if (work) await loadWorkComments(work, { refresh: true });
+        }
+      }
       if (page === "settings") {
         await Promise.all([loadAccount(), loadSettings()]);
         await loadAutomationSettings();
@@ -295,7 +314,7 @@
       };
     }
     async function loadCatalog(sync = false) {
-      return run("works", async () => {
+      await run("works", async () => {
         let items;
         if (douyin) {
           if (sync) {
@@ -335,6 +354,7 @@
         state.workLoaded = true;
         if (!currentWork()) state.workID = state.works[0]?.id ?? "";
       });
+      if (state.page === "works" && state.workTab === "public") void loadSelectedWork();
     }
     async function loadPublications() {
       await run("publication-list", async () => {
@@ -662,7 +682,7 @@
       form.append(element("h3", "", "作品草稿"), titleField, bodyField,
         element("div", "", element("h4", "", "添加素材"), element("div", "cw-tools",
           element("label", "", "视频成品", materials), button("读取作品大全", "quiet", () => void queryMaterials())),
-        preview, chosen ? element("small", "", chosen.path) : null));
+        preview, chosen?.path ? element("small", "", chosen.path) : null));
       const save = button("保存草稿", "", null);
       save.type = "submit";
       const review = button("审核发布参数", "primary", () => {
@@ -671,9 +691,9 @@
       review.disabled = !state.material || state.busy.has("draft");
       save.disabled = state.busy.has("draft");
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveDraft(); });
-      form.append(message("materials"), message("draft"),
-        state.draftJob ? element("small", "", "草稿已保存") : null,
-        element("div", "cw-tools cw-draft-actions", save, review));
+      form.append(message("materials"), message("draft"));
+      if (state.draftJob) form.append(element("small", "", "草稿已保存"));
+      form.append(element("div", "cw-tools cw-draft-actions", save, review));
       return form;
     }
     function publicationLabel(job) {
@@ -700,6 +720,149 @@
       if (!state.publications.length) list.append(blank("还没有发布任务。"));
       return list;
     }
+    function commentKey(work, root = "") {
+      return work.id + "/" + root;
+    }
+
+    function douyinCommentsAllowed(work) {
+      return work.video && state.account?.comments_enabled;
+    }
+
+    async function loadSelectedWork() {
+      const work = currentWork();
+      if (!work) return;
+      if (!state.workComments.has(commentKey(work))) await loadWorkComments(work);
+      if (!douyin && currentWork() === work && state.workTab === "public" && state.page === "works") {
+        void loadBiliRecognition(work, false);
+      }
+    }
+
+    async function loadWorkComments(work, { refresh = false, root = "" } = {}) {
+      const media = state.workMedia.get(work.id);
+      if (douyin && (!douyinCommentsAllowed(work) || !media?.fields.includes("comments"))) return;
+      const key = commentKey(work, root);
+      const previous = state.workComments.get(key);
+      const entry = refresh || !previous ? { rows: [], page: 0, more: true } : previous;
+      if (state.busy.has("comments-" + key)) return;
+      const loading = run("comments-" + key, async () => {
+        state.workComments.set(key, entry);
+        const page = entry.page + 1;
+        const size = 20;
+        let rows, more;
+        if (douyin) {
+          const result = await sendJSON("/api/local/apps/observation", {
+            app_id: app, connection_id: "web-page-text", content_id: media.id,
+            field: "comments", limit: size, refresh: page === 1
+          });
+          rows = (result.chunks || []).map((chunk) => {
+            const [label, ...body] = (chunk.text || "").split("\n");
+            const author = label.match(/^\[抖音评论 · 作者 (.*?) · 应用身份 /)?.[1];
+            return { id: chunk.source_id, author, text: author ? body.join("\n") : chunk.text, time: chunk.published_at };
+          });
+          more = result.complete === false;
+        } else {
+          const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size });
+          rows = (result.replies || []).map((row) => ({
+            id: String(row.rpid_str || row.rpid || ""), author: row.member?.uname, text: row.content?.message,
+            time: row.ctime, likes: Number(row.like) || 0, replyCount: Number(row.rcount) || 0
+          }));
+          const count = Number(result.page?.count ?? NaN);
+          more = Number.isFinite(count) ? page * size < count : rows.length === size;
+        }
+        const seen = new Set(entry.rows.map((row) => row.id));
+        const fresh = rows.filter((row) => row.id && !seen.has(row.id) && seen.add(row.id));
+        entry.rows = [...entry.rows, ...fresh];
+        entry.more = more && fresh.length > 0;
+        entry.page = page;
+      }, false);
+      updateCommentColumn(work);
+      await loading;
+      updateCommentColumn(work);
+    }
+
+    function updateCommentColumn(work) {
+      if (state.page !== "works" || state.workTab !== "public" || currentWork()?.id !== work.id) return;
+      const current = panel.querySelector(".cw-public-comments");
+      if (!current) return;
+      const scrollTop = current.querySelector(".cw-public-comment-list")?.scrollTop || 0;
+      const focusKey = current.contains(document.activeElement) ? document.activeElement.dataset.focusKey : "";
+      const next = renderWorkComments(currentWork());
+      current.replaceWith(next);
+      const list = next.querySelector(".cw-public-comment-list");
+      if (list) list.scrollTop = scrollTop;
+      if (focusKey) [...next.querySelectorAll("[data-focus-key]")]
+        .find((item) => item.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
+    }
+
+    function moreComments(work, root = "") {
+      const key = commentKey(work, root);
+      const entry = state.workComments.get(key);
+      const control = button("加载更多", "quiet", () => void loadWorkComments(work, { root }));
+      control.dataset.focusKey = "comment-more-" + key;
+      control.disabled = state.busy.has("comments-" + key);
+      return entry?.page && entry.more ? control : null;
+    }
+
+    function commentBody(row) {
+      return element("div", "cw-public-comment-body",
+        element("div", "", element("strong", "", row.author || "评论者"),
+          row.time ? element("time", "", prettyTime(row.time)) : null),
+        element("p", "", row.text || "该评论没有可显示的文字"),
+        row.likes ? element("small", "", row.likes + " 赞") : null);
+    }
+
+    function renderWorkComments(work) {
+      const heading = element("h3", "cw-comments-heading", "评论区");
+      const header = element("div", "cw-titleline", heading);
+      const column = element("section", "cw-public-comments", header);
+      column.setAttribute("aria-label", "评论区");
+      if (!work) { column.append(blank("选择作品后查看评论。")); return column; }
+      if (douyin && !douyinCommentsAllowed(work)) {
+        column.append(blank(work.video ? "在账号与授权中开启评论读取后可查看。" : "当前抖音图文评论读取暂不可用。"));
+        return column;
+      }
+      if (douyin && !state.workMedia.get(work.id)?.fields.includes("comments")) {
+        const sync = button("同步作品并读取评论", "quiet", () => void loadCatalog(true));
+        sync.disabled = state.busy.has("works");
+        column.append(blank("同步作品后可读取此视频的评论。"), sync);
+        return column;
+      }
+      const key = commentKey(work);
+      const entry = state.workComments.get(key);
+      const busy = state.busy.has("comments-" + key);
+      const refresh = button("刷新评论", "quiet", () => void loadWorkComments(work, { refresh: true }));
+      refresh.dataset.focusKey = "comment-refresh";
+      refresh.disabled = busy;
+      header.append(refresh);
+      const list = element("div", "cw-public-comment-list");
+      list.setAttribute("aria-label", "作品评论");
+      list.tabIndex = 0;
+      for (const row of entry?.rows || []) {
+        const article = element("article", "cw-comment", commentBody(row));
+        if (row.replyCount > 0) {
+          const root = row.id;
+          const threadKey = commentKey(work, root);
+          const thread = state.workComments.get(threadKey);
+          const threadBusy = state.busy.has("comments-" + threadKey);
+          const open = button("查看 " + row.replyCount + " 条回复", "quiet", () => void loadWorkComments(work, { root }));
+          open.dataset.focusKey = "comment-thread-" + root;
+          open.disabled = threadBusy;
+          if (!thread?.page) article.append(open);
+          if (threadBusy) article.append(element("small", "", "正在读取回复…"));
+          const replies = element("div", "cw-public-replies",
+            ...(thread?.rows || []).map(commentBody), moreComments(work, root));
+          article.append(replies, message("comments-" + threadKey));
+        }
+        list.append(article);
+      }
+      if (busy) list.append(blank("正在读取评论…"));
+      else if (entry?.page && !entry.rows.length) list.append(blank("这件作品暂无评论。"));
+      const more = moreComments(work);
+      if (more) list.append(more);
+      column.append(message("comments-" + key), list);
+      return column;
+    }
+
     function works() {
       const content = element("div", "cw-page");
       const bar = element("div", "cw-work-bar");
@@ -707,7 +870,12 @@
       for (const [id, label] of [["public", "公开作品"], ["drafts", "制作与发布"]]) {
         const tab = element("button", "cw-tab", label);
         tab.type = "button"; tab.setAttribute("aria-pressed", String(state.workTab === id));
-        tab.addEventListener("click", () => { state.workTab = id; render(); });
+        tab.addEventListener("click", () => {
+          state.workTab = id;
+          render();
+          if (id === "public") void loadSelectedWork();
+          else void loadPublications();
+        });
         tabs.append(tab);
       }
       const search = element("input");
@@ -722,7 +890,13 @@
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
-      bar.append(tabs, element("div", "cw-tools", search, newWork));
+      bar.append(tabs, element("div", "cw-tools", state.workTab === "public" ? search : null, newWork));
+      content.append(bar);
+      if (state.workTab === "drafts") {
+        content.append(message("publication-list"), element("div", "cw-works cw-creation-works",
+          element("section", "", generation.node, queue()), element("section", "cw-draft-column", draftEditor())));
+        return content;
+      }
       const filtered = state.works.filter((item) => (item.title + " " + item.desc).toLocaleLowerCase().includes(state.query.toLocaleLowerCase().trim()));
       const label = state.workComplete ? "共 " + state.works.length + " 个公开作品" : "已读取 " + state.works.length + " 个公开作品";
       const side = element("section", "", element("div", "cw-titleline", element("small", "", label),
@@ -732,6 +906,7 @@
         const row = element("button", "cw-work-row", cover(work), element("span", "",
           element("strong", "", work.title), element("br"), element("small", "", prettyTime(work.published))));
         row.type = "button";
+        row.dataset.focusKey = "work-" + work.id;
         row.setAttribute("aria-pressed", String(work.id === state.workID));
         row.addEventListener("click", () => openWork(work.id));
         list.append(row);
@@ -740,17 +915,20 @@
       side.append(message("works"), list);
       const middle = element("section", "");
       const work = currentWork();
-      if (state.workTab === "drafts") middle.append(generation.node, queue());
-      else if (work) {
-        middle.append(element("h2", "", work.title));
+      if (work) {
+        middle.append(element("h2", "cw-public-work-title", work.title),
+          element("time", "", prettyTime(work.published)),
+          work.desc?.trim() ? element("p", "cw-public-work-description", work.desc) : blank("这件作品没有填写简介。"));
         const frame = element("div", "cw-preview");
         if (work.video) {
           const player = element("video");
           player.controls = true; player.preload = "none";
           if (work.cover?.startsWith("/api/local/")) player.poster = work.cover;
           player.src = work.video;
+          player.setAttribute("aria-label", work.title + "视频预览");
           player.addEventListener("error", () => {
-            frame.replaceChildren(blank("当前视频无法内嵌播放，可打开原作品查看。"));
+            frame.replaceChildren(cover(work));
+            frame.after(blank("平台暂未提供可内嵌播放的视频。"));
           });
           frame.append(player);
         } else frame.append(cover(work));
@@ -758,11 +936,9 @@
           pill(work.cached ? "✓ 识别已缓存" : "识别记录", work.cached ? "green" : "neutral"),
           work.cached ? null : button("识别视频内容", "quiet", () => void analyzeWork(work))));
         if (work.summary) recognition.append(element("details", "", element("summary", "", "查看识别记录"), element("p", "", work.summary)));
-        if (work.desc) recognition.append(element("p", "muted", work.desc));
         middle.append(frame, recognition, collectionLink(work), message(douyin ? "recognition" : "recognition-" + work.id));
       } else middle.append(element("h3", "", "作品预览"), blank("选择一个公开作品查看。"));
-      const draft = element("section", "cw-draft-column", draftEditor());
-      content.append(bar, message("publication-list"), element("div", "cw-works", side, middle, draft));
+      content.append(element("div", "cw-works cw-public-works", side, middle, renderWorkComments(work)));
       return content;
     }
 

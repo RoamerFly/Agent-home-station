@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -50,6 +51,11 @@ func (b *biliWorkbench) ownedContent(ctx context.Context, in biliWorkbenchInput,
 		return biliOwnContent{}, errors.New("该视频不属于当前登录账号")
 	}
 	return biliOwnContent{biliString(video["aid"]), "1", video}, nil
+}
+
+// The account's public list already identifies each video's cover and comment OID.
+type biliPublicWork struct {
+	aid, cover string
 }
 
 type biliWorkItem struct {
@@ -132,20 +138,30 @@ func (b *biliWorkbench) myWorks(ctx context.Context, in biliWorkbenchInput, cook
 		return nil, errors.New("B站视频列表格式无效")
 	}
 	items := []biliWorkItem{}
+	known := make(map[string]biliPublicWork, len(rows))
 	seen := map[string]bool{}
 	for _, row := range rows {
 		item := biliMap(row)
 		bvid := biliString(item["bvid"])
-		if !biliBV.MatchString(bvid) || seen[bvid] || biliString(item["mid"]) != mid {
+		if bvid == "" || biliBV.FindString(bvid) != bvid || seen[bvid] || biliString(item["mid"]) != mid {
 			continue
 		}
 		seen[bvid] = true
+		known[bvid] = biliPublicWork{aid: biliString(item["aid"]), cover: biliString(item["pic"])}
 		items = append(items, biliWorkItem{Kind: "video", ID: bvid, BVID: bvid, Title: biliString(item["title"]), Text: biliString(item["description"]), Published: biliString(item["created"]), URL: "https://www.bilibili.com/video/" + bvid + "/"})
 	}
 	total := biliString(biliMap(data["page"])["count"])
 	var count int64
 	if _, err := fmt.Sscan(total, &count); err != nil || count < 0 {
 		return nil, errors.New("B站视频总数无效")
+	}
+	session := sha256.Sum256([]byte(cookie))
+	if b.publicWorks == nil || b.publicWorksSession != session || b.publicWorksMID != mid || in.Page == 1 && in.Keyword == "" {
+		b.publicWorks = make(map[string]biliPublicWork)
+		b.publicWorksSession, b.publicWorksMID = session, mid
+	}
+	for id, work := range known {
+		b.publicWorks[id] = work
 	}
 	return map[string]any{"items": items, "kind": "video", "account_mid": mid, "page": in.Page, "page_size": in.PageSize, "total": total, "has_more": int64(in.Page)*int64(in.PageSize) < count}, nil
 }

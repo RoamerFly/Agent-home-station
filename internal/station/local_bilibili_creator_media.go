@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"mime"
@@ -15,7 +16,14 @@ import (
 func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*url.URL, error) {
 	b.mu.Lock()
 	cookie := b.cookie()
+	var cover string
+	if kind == "cover" && cookie != "" && b.publicWorksSession == sha256.Sum256([]byte(cookie)) {
+		cover = b.publicWorks[id].cover
+	}
 	b.mu.Unlock()
+	if u, err := biliCreatorCoverURL(cover); err == nil {
+		return u, nil
+	}
 	nav, err := b.creatorAccount(ctx, cookie)
 	if err != nil {
 		return nil, err
@@ -39,8 +47,10 @@ func (b *biliWorkbench) creatorAccount(ctx context.Context, cookie string) (map[
 }
 
 func (b *biliWorkbench) verifiedMediaURL(ctx context.Context, id, kind, cookie string, work biliOwnContent) (*url.URL, error) {
-	raw := biliString(work.Data["pic"])
-	domain := ".hdslb.com"
+	if kind == "cover" {
+		return biliCreatorCoverURL(biliString(work.Data["pic"]))
+	}
+	var raw string
 	if kind == "video" {
 		cid := biliString(work.Data["cid"])
 		if !biliInteger.MatchString(cid) {
@@ -56,12 +66,24 @@ func (b *biliWorkbench) verifiedMediaURL(ctx context.Context, id, kind, cookie s
 			return nil, errors.New("B 站未提供可内嵌播放的完整视频")
 		}
 		raw = biliString(biliMap(files[0])["url"])
-		domain = ".bilivideo.com"
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.HasSuffix(strings.ToLower(u.Hostname()), domain) {
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.HasSuffix(strings.ToLower(u.Hostname()), ".bilivideo.com") {
 		return nil, errors.New("B 站未返回可用媒体地址")
 	}
+	return u, nil
+}
+
+func biliCreatorCoverURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return nil, errors.New("B 站未返回可用封面地址")
+	}
+	host := strings.ToLower(u.Hostname())
+	if (!strings.HasSuffix(host, ".hdslb.com") && !strings.HasSuffix(host, ".biliimg.com")) || !strings.HasPrefix(u.Path, "/bfs/") {
+		return nil, errors.New("B 站未返回可用封面地址")
+	}
+	u.Scheme = "https"
 	return u, nil
 }
 
@@ -83,6 +105,7 @@ func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request
 		websession.Fail(w, http.StatusBadGateway, "媒体地址不可用")
 		return
 	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Referer", "https://www.bilibili.com/")
 	req.Header.Set("Accept-Encoding", "identity")
 	if value := r.Header.Get("Range"); kind == "video" && value != "" {

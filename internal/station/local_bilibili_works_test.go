@@ -153,3 +153,43 @@ func TestBiliWorkbenchWBISigning(t *testing.T) {
 		t.Fatalf("WBI signature mismatch: %v", q)
 	}
 }
+
+func TestBiliWorkbenchPublicListProvidesCoverAndCommentTarget(t *testing.T) {
+	const id = "BV1GJ411x7h7"
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/space/wbi/arc/search":
+			return `{"code":0,"data":{"page":{"count":1},"list":{"vlist":[{"mid":123,"aid":9007199254740993,"bvid":"BV1GJ411x7h7","title":"公开作品","description":"作品简介","pic":"//i2.hdslb.com/bfs/archive/fixture.jpg"}]}}}`
+		case "/x/v2/reply", "/x/v2/reply/reply":
+			if r.URL.Query().Get("oid") != "9007199254740993" || r.URL.Query().Get("type") != "1" {
+				t.Fatalf("wrong verified comment target: %v", r.URL.Query())
+			}
+			return `{"code":0,"data":{"page":{"count":0},"replies":[]}}`
+		default:
+			t.Fatalf("unexpected request outside the account catalog and comment list: %s", r.URL.Path)
+			return ""
+		}
+	})
+	page, err := b.execute(t.Context(), biliWorkbenchInput{Action: "works"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := page.(map[string]any)["items"].([]biliWorkItem)
+	if len(items) != 1 || items[0].Text != "作品简介" {
+		t.Fatalf("incorrect public work summary: %v", items)
+	}
+	cover, err := b.creatorMediaURL(t.Context(), id, "cover")
+	if err != nil || cover.String() != "https://i2.hdslb.com/bfs/archive/fixture.jpg" {
+		t.Fatalf("incorrect catalog cover: %v %v", cover, err)
+	}
+	for _, action := range []string{"comments", "thread"} {
+		if _, err = b.execute(t.Context(), biliWorkbenchInput{Action: action, BVID: id, Root: "100"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, raw := range []string{"https://hdslb.com.evil.test/bfs/archive/a.jpg", "https://i2.hdslb.com:8443/bfs/archive/a.jpg", "file:///bfs/archive/a.jpg"} {
+		if _, err := biliCreatorCoverURL(raw); err == nil {
+			t.Fatalf("unexpected cover URL: %s", raw)
+		}
+	}
+}

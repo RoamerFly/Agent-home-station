@@ -24,10 +24,13 @@ import (
 // Cookie login is independent of the official publication OAuth grant.
 // Only the authenticated workstation owner can access this local controller.
 type biliWorkbench struct {
-	mu     sync.Mutex
-	dir    string
-	client *http.Client
-	qr     *biliQRLogin
+	mu                 sync.Mutex
+	dir                string
+	client             *http.Client
+	qr                 *biliQRLogin
+	publicWorks        map[string]biliPublicWork
+	publicWorksSession [32]byte
+	publicWorksMID     string
 }
 
 var biliBV = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
@@ -232,6 +235,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		return map[string]any{"logged_in": true, "name": nav["uname"], "mid": biliString(nav["mid"])}, nil
 	case "logout":
 		b.qr = nil
+		b.publicWorks = nil
 		if err := os.Remove(filepath.Join(b.dir, "session.json")); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -263,9 +267,18 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if in.Action == "works" {
 		return b.myWorks(ctx, in, cookie, mid, nav)
 	}
-	content, err := b.ownedContent(ctx, in, cookie, mid)
-	if err != nil {
-		return nil, err
+	var content biliOwnContent
+	if in.Kind == "video" && (in.Action == "comments" || in.Action == "thread") &&
+		b.publicWorksSession == sha256.Sum256([]byte(cookie)) && b.publicWorksMID == mid {
+		if work := b.publicWorks[in.BVID]; biliInteger.MatchString(work.aid) {
+			content = biliOwnContent{OID: work.aid, Type: "1"}
+		}
+	}
+	if content.OID == "" {
+		content, err = b.ownedContent(ctx, in, cookie, mid)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if in.Action == "video" {
 		return biliWire(content.Data), nil
