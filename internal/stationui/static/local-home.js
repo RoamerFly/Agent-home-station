@@ -36,6 +36,7 @@
     if (status === 502) return "模型暂时没有返回结果。可以稍后手动重试这条消息。";
     return "暂时无法完成操作，请确认本机服务后再试。";
   }
+  let sessionRefresh;
   async function request(url, options = {}) {
     const headers = new Headers(options.headers || {});
     headers.set("Accept", "application/json");
@@ -45,21 +46,25 @@
       delete fetchOptions.formData;
       headers.delete("Content-Type");
     } else if (options.body) headers.set("Content-Type", "application/json");
-    if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
-    let response;
-    try { response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" }); }
-    catch (_) { const error = new Error("无法连接本机服务。"); error.status = 0; throw error; }
-    if (response.status === 401 && url !== "/api/session") {
-      const renewal = await fetch("/api/session", { headers: { Accept: "application/json" }, credentials: "same-origin" });
-      if (renewal.ok) {
-        const session = await renewal.json();
-        state.csrf = String(session.csrf || "");
-        if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
-        response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" });
-      }
+    const send = async () => {
+      if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
+      let response;
+      try { response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" }); }
+      catch (_) { const error = new Error("无法连接本机服务。"); error.status = 0; throw error; }
+      const body = await response.json().catch(() => null);
+      return { response, body };
+    };
+    let { response, body } = await send();
+    if (url !== "/api/session" &&
+        ((response.status === 401 && body?.code === "session_required") ||
+         (response.status === 403 && body?.code === "csrf_mismatch"))) {
+      sessionRefresh ??= request("/api/session", { cache: "no-store" }).then((session) => {
+        if (!session.csrf) return false;
+        state.csrf = session.csrf;
+        return true;
+      }).finally(() => { sessionRefresh = undefined; });
+      if (await sessionRefresh) ({ response, body } = await send());
     }
-    let body = null;
-    try { body = await response.json(); } catch (_) { /* Do not render non-JSON error bodies. */ }
     if (!response.ok) { const error = new Error(safeServerMessage(body, responseMessage(response.status))); error.status = response.status; error.body = body; throw error; }
     return body || {};
   }
