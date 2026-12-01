@@ -96,6 +96,13 @@ func TestLocalDouyinCommentsTooltipIDsStayWithinCommentCards(t *testing.T) {
 		case "/native-empty":
 			_, _ = w.Write([]byte(`<!doctype html><title>comments</title><div id="merge-all-comment-container">
 <div data-e2e="comment-list" class="comment-mainContent"><div class="Fk1OBkgC">暂时没有更多评论</div></div></div>`))
+		case "/native-empty-state", "/native-comment-error":
+			status := "暂无评论"
+			if r.URL.Path == "/native-comment-error" {
+				status = "评论加载失败"
+			}
+			_, _ = fmt.Fprintf(w, `<!doctype html><title>comments</title><div data-e2e="comment-list" class="GP4F3oOp comment-mainContent">
+<div data-e2e="error-page"><div class="RtDsoo01">%s</div></div></div>`, status)
 		case "/reply-more":
 			_, _ = w.Write([]byte(`<!doctype html><title>comments</title><div id="merge-all-comment-container"><div data-e2e="comment-list" class="comment-mainContent">
 <div data-e2e="comment-item"><div id="tooltip_1234567890123456789"></div><div class="comment-item-info-wrap"><a href="//www.douyin.com/user/sec_root">主评论作者</a></div><div class="FduGc_lz">主评论</div>
@@ -190,6 +197,12 @@ func TestLocalDouyinCommentsTooltipIDsStayWithinCommentCards(t *testing.T) {
 	if empty := stateAt("/native-empty", false); empty.Invalid || !empty.Loaded || !empty.Empty || !empty.End || len(empty.Comments) != 0 {
 		t.Fatalf("native empty list was not recognized: %+v", empty)
 	}
+	if empty := stateAt("/native-empty-state", false); empty.Invalid || !empty.Loaded || !empty.Empty || !empty.End {
+		t.Fatalf("live empty-list structure was not recognized: %+v", empty)
+	}
+	if failed := stateAt("/native-comment-error", false); failed.Loaded || failed.Empty || failed.End {
+		t.Fatalf("a load error was treated as an empty list: %+v", failed)
+	}
 	for _, path := range []string{"/invalid", "/multiple", "/bad-author", "/ambiguous-body"} {
 		state := stateAt(path, false)
 		if !state.Invalid || len(state.Comments) != 0 {
@@ -197,7 +210,7 @@ func TestLocalDouyinCommentsTooltipIDsStayWithinCommentCards(t *testing.T) {
 		}
 	}
 	missing := stateAt("/missing", false)
-	if !missing.Invalid || len(missing.Comments) != 0 {
+	if !missing.Invalid || !missing.WaitingForList || len(missing.Comments) != 0 {
 		t.Fatalf("production read accepted missing native container: %+v", missing)
 	}
 	both := stateAt("/both", false)

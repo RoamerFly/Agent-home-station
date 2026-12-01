@@ -142,7 +142,7 @@ func readDouyinCommentsSession(ctx context.Context, session *cdpSession, target,
 			}
 			continue
 		}
-		if !page.Invalid && !page.Loaded && rootID == "" {
+		if !page.Loaded && (!page.Invalid || page.WaitingForList) && rootID == "" {
 			// The comment panel can mount only after the video page is scrolled.
 			// Trigger that read-only layout work before requiring comment evidence.
 			if err := authorize(); err != nil {
@@ -348,17 +348,18 @@ func expandDouyinReplies(ctx context.Context, session *cdpSession, id, rootID st
 }
 
 type renderedDouyinComments struct {
-	URL       string          `json:"url"`
-	Ready     bool            `json:"ready"`
-	Loaded    bool            `json:"loaded"`
-	Empty     bool            `json:"empty"`
-	End       bool            `json:"end"`
-	LoginForm bool            `json:"loginForm"`
-	Challenge bool            `json:"challenge"`
-	Invalid   bool            `json:"invalid"`
-	TooLarge  bool            `json:"tooLarge"`
-	RootFound bool            `json:"rootFound"`
-	Comments  []DouyinComment `json:"comments"`
+	URL            string          `json:"url"`
+	Ready          bool            `json:"ready"`
+	Loaded         bool            `json:"loaded"`
+	WaitingForList bool            `json:"waitingForList"`
+	Empty          bool            `json:"empty"`
+	End            bool            `json:"end"`
+	LoginForm      bool            `json:"loginForm"`
+	Challenge      bool            `json:"challenge"`
+	Invalid        bool            `json:"invalid"`
+	TooLarge       bool            `json:"tooLarge"`
+	RootFound      bool            `json:"rootFound"`
+	Comments       []DouyinComment `json:"comments"`
 }
 
 func (p renderedDouyinComments) fingerprint() string {
@@ -450,9 +451,10 @@ func renderedDouyinCommentsExpressionForRoot(rootID string, localFixture bool) s
  const moreReplies=root?[...root.querySelectorAll('button,[role="button"]')].filter(visible).filter(e=>e.closest('[data-e2e="comment-item"]')===root).filter(e=>/^(?:展开|查看|加载|更多).{0,16}回复|^回复.{0,16}(?:展开|查看|加载|更多)/.test(txt(e))||e.getAttribute('data-e2e')==='comment-replies-more'):[];
  if(moreReplies.length>1)invalid=true;
  const mainEnd=endings.length===1&&(endings[0].getAttribute('data-e2e')==='comments-end'||txt(endings[0])==='暂时没有更多评论');
- const end=rootID?rootFound&&moreReplies.length===0:mainEnd;
+ const nativeEmpty=!hasItems&&nativeList&&[...nativeList.querySelectorAll('[data-e2e="error-page"]')].some(e=>visible(e)&&txt(e)==='暂无评论');
+ const end=rootID?rootFound&&moreReplies.length===0:mainEnd||!!nativeEmpty;
  const emptyMarker=rootID?rootFound&&!hasItems&&moreReplies.length===0:visible(nativeList?.querySelector('[data-e2e="comment-empty"]')||(fixture?document.querySelector('[data-e2e="comment-empty"]'):null));
- const page={url:String(location.href||''),ready:document.readyState==='complete',loaded:rootID?rootFound:hasItems||emptyMarker||end,empty:!hasItems&&(emptyMarker||end),end,rootFound,loginForm:visible(document.querySelector('input[type=password],form[action*="login"],form[action*="passport"]')),challenge:visible(document.querySelector('iframe[src*="captcha"],[class*="captcha"],[class*="verify"]')),invalid,comments};
+ const page={url:String(location.href||''),ready:document.readyState==='complete',loaded:rootID?rootFound:hasItems||emptyMarker||end,waitingForList:!fixture&&outerLists.length===0&&innerLists.length===0,empty:!hasItems&&(emptyMarker||end),end,rootFound,loginForm:visible(document.querySelector('input[type=password],form[action*="login"],form[action*="passport"]')),challenge:visible(document.querySelector('iframe[src*="captcha"],[class*="captcha"],[class*="verify"]')),invalid,comments};
  if(new TextEncoder().encode(JSON.stringify(page)).length>3600000)return {tooLarge:true};return page;
 })()`, "__LOCAL_FIXTURE__", fmt.Sprint(localFixture), 1)
 	return strings.Replace(expression, "__ROOT_ID__", strconv.Quote(rootID), 1)
