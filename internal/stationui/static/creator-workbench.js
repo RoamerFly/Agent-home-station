@@ -1012,7 +1012,7 @@
       const current = state.automation;
       if (!current) throw new Error("请先读取评论互动设置。");
       const originalLikeGrant = !!state.account?.auto_comment_likes_enabled;
-      const changeLikeGrant = douyin && likes !== originalLikeGrant;
+      const changeLikeGrant = douyin && likes !== !!current.likes && likes !== originalLikeGrant;
       const changeGrant = async (enabled) => {
         state.account = await sendJSON(loginURL, { action: "set_auto_comment_likes", revision: state.account.revision, allow_auto_comment_likes: enabled });
       };
