@@ -283,7 +283,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 				strings.Count(history[0]["content"], "合成作品简介") != 1 ||
 				strings.Count(history[0]["content"], scene) != 1 ||
 				!strings.Contains(policy, "先从视频的画面、台词和具体动作找对应人物或事物") ||
-				!strings.Contains(policy, "按评论链确定称呼对象") ||
+				!strings.Contains(policy, "追问号主上一句时沿评论链回答") ||
 				strings.Count(history[0]["content"], "合成创意解读") != 1 {
 				t.Fatalf("bad grouped model input %v", history)
 			}
