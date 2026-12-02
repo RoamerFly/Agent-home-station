@@ -1,0 +1,244 @@
+package station
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math/rand/v2"
+	"net/http"
+	"strings"
+	"time"
+
+	"wechat-bot/internal/websession"
+)
+
+func (c *creatorAutomation) respondBiliReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string) {
+	if !validCreatorWorkID("bilibili", work) {
+		websession.Fail(w, 400, "请选择要审核回复的作品")
+		return
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id,root,text,author,draft FROM event
+ WHERE scope=? AND work=? AND reply_state='review' ORDER BY time,id`, a.Scope, work)
+	if err != nil {
+		websession.Fail(w, 503, "待审评论暂不可读")
+		return
+	}
+	defer rows.Close()
+	items := []creatorComment{}
+	for rows.Next() {
+		row := creatorComment{Work: work, Reply: "review"}
+		if err = rows.Scan(&row.ID, &row.Root, &row.Text, &row.Author, &row.Draft); err != nil {
+			break
+		}
+		items = append(items, row)
+	}
+	if err != nil || rows.Err() != nil {
+		websession.Fail(w, 503, "待审评论暂不可读")
+		return
+	}
+	websession.Respond(w, 200, map[string]any{"items": items})
+}
+
+func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount,
+	account, work, action string, drafts []creatorReplyDraft) {
+	if !validCreatorWorkID("bilibili", work) || account != a.ID {
+		websession.Fail(w, 409, "请选择当前 B 站账号的作品")
+		return
+	}
+	if action == "review-confirm" {
+		seen := map[string]bool{}
+		if len(drafts) == 0 {
+			websession.Fail(w, 400, "请选择要发送的草稿")
+			return
+		}
+		for i, draft := range drafts {
+			draft.Text = strings.TrimSpace(draft.Text)
+			if !biliInteger.MatchString(draft.ID) || seen[draft.ID] || draft.Text == "" || len(draft.Text) > 12000 {
+				websession.Fail(w, 400, "草稿编号或正文无效")
+				return
+			}
+			seen[draft.ID] = true
+			drafts[i] = draft
+		}
+	}
+	gate := c.lane(a.App).operationGate()
+	select {
+	case gate <- struct{}{}:
+		defer func() { <-gate }()
+	case <-ctx.Done():
+		websession.Fail(w, 504, "等待评论处理队列超时")
+		return
+	}
+	b := c.chat.home.biliWorkbench
+	if !b.interestAccountCurrent(c.chat.home, a) {
+		websession.Fail(w, 409, "B 站账号或应用状态已变化")
+		return
+	}
+	if action == "review-confirm" {
+		count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, drafts, time.Now())
+		if err != nil {
+			websession.Fail(w, 503, "无法保存已确认的回复")
+			return
+		}
+		if count > 0 {
+			c.requestWake(a.App)
+		}
+		websession.Respond(w, 200, map[string]int64{"queued": count, "skipped": int64(len(drafts)) - count})
+		return
+	}
+	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil {
+		var pause biliBackoff
+		switch {
+		case errors.As(err, &pause):
+			respondCreatorBiliBackoff(w, pause)
+		case biliCommentsClosed(err):
+			websession.Fail(w, 409, "B 站已关闭该作品的评论区")
+		default:
+			websession.Fail(w, 409, err.Error())
+		}
+		return
+	}
+	c.respondBiliReview(w, ctx, db, a, work)
+}
+
+func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB, a creatorPlatformAccount, workID string) error {
+	b := c.chat.home.biliWorkbench
+	targets := map[string]creatorReplyTarget{}
+	events, err := b.collectCreatorWork(ctx, a.Cookie, a.ID, biliWorkItem{BVID: workID}, targets)
+	if err != nil {
+		return err
+	}
+	if err := reserveBiliReview(ctx, db, a.Scope, workID, events, targets); err != nil {
+		return err
+	}
+	needs, err := readBiliReviewTargets(ctx, db, a.Scope, workID, targets)
+	if err != nil || len(needs) == 0 {
+		return err
+	}
+	work, err := b.creatorReplyContext(ctx, c.chat.home, a, workID)
+	if err != nil {
+		return err
+	}
+	check := func() error {
+		if !b.interestAccountCurrent(c.chat.home, a) {
+			return errors.New("B 站账号或应用状态已变化")
+		}
+		return ctx.Err()
+	}
+	interpretCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	work, _ = c.chat.loadCreatorUnderstanding(interpretCtx, a, work, true, check)
+	cancel()
+	for offset := 0; offset < len(needs); offset += 30 {
+		if err := check(); err != nil {
+			return err
+		}
+		batch := needs[offset:min(offset+30, len(needs))]
+		drafts, err := generateCreatorReplies(ctx, c.chat, a.App, work, batch)
+		if err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		for _, draft := range drafts {
+			if _, err := db.ExecContext(ctx, "UPDATE event SET draft=? WHERE scope=? AND work=? AND id=? AND reply_state='review'",
+				draft.Text, a.Scope, workID, draft.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, events []creatorComment, targets map[string]creatorReplyTarget) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := saveCollectedCreatorComments(ctx, tx, scope, events, time.Now()); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(targets))
+	for id := range targets {
+		ids = append(ids, id)
+	}
+	known, _ := json.Marshal(ids)
+	// Reserve the still-unanswered targets while the lane is held. Later scheduler
+	// runs can continue other comments, while this review survives timeouts.
+	if _, err = tx.ExecContext(ctx, `UPDATE event SET
+ draft=CASE WHEN reply_state='review' THEN draft ELSE '' END,reply_state='review'
+ WHERE scope=? AND work=? AND can_reply AND operation=''
+ AND reply_state IN ('off','queued','failed','skipped','comments_closed','review')
+ AND (reply_state<>'queued' OR EXISTS(SELECT 1 FROM round WHERE id=event.round AND NOT manual))
+ AND id IN (SELECT value FROM json_each(?))`, scope, workID, string(known)); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE event SET reply_state='skipped',draft=''
+ WHERE scope=? AND work=? AND reply_state='review' AND id NOT IN (SELECT value FROM json_each(?))`,
+		scope, workID, string(known)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func readBiliReviewTargets(ctx context.Context, db *sql.DB, scope, work string, targets map[string]creatorReplyTarget) ([]creatorReplyTarget, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM event WHERE scope=? AND work=? AND reply_state='review' AND draft='' ORDER BY time,id`, scope, work)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var needs []creatorReplyTarget
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if target, ok := targets[id]; ok {
+			needs = append(needs, target)
+		}
+	}
+	return needs, rows.Err()
+}
+
+func queueBiliApprovedReplies(ctx context.Context, db *sql.DB, scope, work string, drafts []creatorReplyDraft, now time.Time) (int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	id := localCheckpointKey("bili-approved-review-v1", scope, work, now.UnixNano())
+	const held = "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation=''"
+	var count int64
+	for _, draft := range drafts {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO manual_action_delay(scope,work,id,like_after,reply_after)
+ SELECT e.scope,e.work,e.id, CASE WHEN e.like_state<>'queued' THEN 0
+ WHEN r.manual THEN COALESCE(d.like_after,0) ELSE MAX(r.start,r.next) END,0
+ FROM event e JOIN round r ON r.id=e.round LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
+ WHERE `+held+` ON CONFLICT(scope,work,id) DO UPDATE SET like_after=excluded.like_after,reply_after=0`,
+			scope, work, draft.ID); err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, "UPDATE event AS e SET round=?,reply_state='queued',draft=? WHERE "+held, id, draft.Text, scope, work, draft.ID)
+		if err != nil {
+			return 0, err
+		}
+		added, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		count += added
+	}
+	if count == 0 {
+		return 0, nil
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO round(id,scope,work,start,due,next,manual,state) VALUES(?,?,?,?,?,?,1,'pending')",
+		id, scope, work, now.Unix(), now.Unix(), now.Unix()+int64(6+rand.IntN(10))); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM round WHERE scope=? AND work=? AND NOT EXISTS(SELECT 1 FROM event WHERE event.round=round.id)", scope, work); err != nil {
+		return 0, err
+	}
+	return count, tx.Commit()
+}

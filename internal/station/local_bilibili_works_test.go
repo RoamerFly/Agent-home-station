@@ -374,3 +374,39 @@ func TestBiliCommentSortUsesPlatformPagination(t *testing.T) {
 		})
 	}
 }
+
+func TestBiliDeleteOwnWorkCommentVerifiesThreadAndKeepsReceipt(t *testing.T) {
+	writes := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":10,"oid":42,"type":1,"root":0,"mid":555},"replies":[
+{"rpid":11,"oid":42,"type":1,"root":10,"parent":10,"mid":999}]}}`
+		case "/x/v2/reply/del":
+			_ = r.ParseForm()
+			if r.Form.Get("oid") != "42" || r.Form.Get("type") != "1" || r.Form.Get("rpid") != "11" || r.Form.Get("csrf") == "" {
+				t.Fatalf("invalid delete request %v", r.Form)
+			}
+			writes++
+			return `{"code":0,"data":{}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	input := biliWorkbenchInput{Action: "delete", Kind: "video", BVID: "BV1GJ411x7h7", Root: "10", Target: "99", AccountMID: "123", RequestID: "bad-del"}
+	if out, err := b.execute(t.Context(), input); err != nil || biliMap(out)["state"] != "not_submitted" || writes != 0 {
+		t.Fatalf("wrong-target delete reached the platform: %v %v", out, err)
+	}
+	input.Target, input.RequestID = "11", "confirmed-del"
+	for i := 0; i < 2; i++ {
+		if out, err := b.execute(t.Context(), input); err != nil || biliMap(out)["state"] != "accepted" {
+			t.Fatalf("missing delete receipt: %v %v", out, err)
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("delete writes = %d", writes)
+	}
+}

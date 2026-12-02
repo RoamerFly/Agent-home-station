@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -139,6 +140,10 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 			c.handleAction(w, r, ctx, db, a)
 			return
 		}
+		if a.App == "bilibili" && r.URL.Query().Get("view") == "review" {
+			c.respondBiliReview(w, ctx, db, a, r.URL.Query().Get("work_id"))
+			return
+		}
 		settings, err := readCreatorSettings(ctx, db, a.Scope)
 		if err != nil {
 			websession.Fail(w, 503, "互动设置暂不可读")
@@ -172,18 +177,24 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 
 func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request, ctx context.Context, db *sql.DB, a creatorPlatformAccount) {
 	var input struct {
-		Action   string `json:"action"`
-		Work     string `json:"work_id"`
-		Likes    *bool  `json:"likes"`
-		Replies  *bool  `json:"replies"`
-		Revision int64  `json:"revision"`
+		Action   string              `json:"action"`
+		Work     string              `json:"work_id"`
+		Likes    *bool               `json:"likes"`
+		Replies  *bool               `json:"replies"`
+		Revision int64               `json:"revision"`
+		Account  string              `json:"account_mid"`
+		Drafts   []creatorReplyDraft `json:"drafts"`
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
 	if !websession.Decode(w, r, &input) {
 		return
 	}
 	if input.Work != "" && !validCreatorWorkID(a.App, input.Work) {
 		websession.Fail(w, 400, "作品编号无效")
+		return
+	}
+	if a.App == "bilibili" && (input.Action == "review-generate" || input.Action == "review-confirm") {
+		c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts)
 		return
 	}
 	if input.Action == "settings" {
@@ -210,6 +221,10 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	}
 	if input.Action != "scan" && input.Action != "batch" {
 		websession.Fail(w, 400, "请选择读取评论或合并到处理回合")
+		return
+	}
+	if a.App == "bilibili" && input.Action == "batch" && (input.Replies == nil || *input.Replies) {
+		websession.Fail(w, 400, "请先生成并审核作品评论草稿")
 		return
 	}
 	if a.App == "bilibili" {
@@ -415,7 +430,7 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 			workCtx, cancel = context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 		}
-		events, err := b.collectCreatorWork(workCtx, a.Cookie, a.ID, item)
+		events, err := b.collectCreatorWork(workCtx, a.Cookie, a.ID, item, nil)
 		if saveErr := collectCreatorComments(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
 			return saveErr
 		}
@@ -641,20 +656,19 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 			}
 			continue
 		}
-		visionCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
-		work, err := b.creatorReplyContext(visionCtx, c.chat.home, a, workID)
-		cancel()
-		if err != nil {
-			if recordError(err) {
-				return firstError
+		if slices.ContainsFunc(events, func(event creatorComment) bool { return event.Draft == "" }) {
+			visionCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
+			work, err := b.creatorReplyContext(visionCtx, c.chat.home, a, workID)
+			cancel()
+			if err == nil {
+				err = c.prepareReplies(ctx, db, a, work, events)
 			}
-			continue
-		}
-		if err := c.prepareReplies(ctx, db, a, work, events); err != nil {
-			if recordError(err) {
-				return firstError
+			if err != nil {
+				if recordError(err) {
+					return firstError
+				}
+				continue
 			}
-			continue
 		}
 		for _, event := range events {
 			if event.Draft == "" {
@@ -705,6 +719,8 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 				if err != nil {
 					state := ""
 					switch {
+					case errors.Is(err, errBiliReplyAlreadyAccepted):
+						state = "accepted"
 					case biliCommentsClosed(err):
 						state = "comments_closed"
 					case errors.Is(err, errBiliReplyTargetMissing), errors.Is(err, errBiliReplyTargetParent):

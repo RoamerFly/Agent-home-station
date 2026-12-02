@@ -176,6 +176,13 @@ func collectCreatorComments(ctx context.Context, db *sql.DB, scope string, event
 		return err
 	}
 	defer tx.Rollback()
+	if err := saveCollectedCreatorComments(ctx, tx, scope, events, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func saveCollectedCreatorComments(ctx context.Context, tx *sql.Tx, scope string, events []creatorComment, now time.Time) error {
 	setting, err := readCreatorSettings(ctx, tx, scope)
 	if err != nil {
 		return err
@@ -183,6 +190,17 @@ func collectCreatorComments(ctx context.Context, db *sql.DB, scope string, event
 	for _, event := range events {
 		if event.ID == "" || event.Work == "" {
 			continue
+		}
+		if validCreatorWorkID("bilibili", event.Work) {
+			var deleted bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bili_human_action
+ WHERE scope=? AND work=? AND root=? AND kind='delete' AND (id=? OR id=root))`,
+				scope, event.Work, event.Root, event.ID).Scan(&deleted); err != nil {
+				return err
+			}
+			if deleted {
+				continue
+			}
 		}
 		// Douyin uses a notification ID for the job and the platform comment ID
 		// in Root. A duplicate notification must not spawn a second job.
@@ -261,7 +279,7 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func listCreatorRounds(ctx context.Context, db *sql.DB, scope string, day time.Time, before int64) ([]creatorRound, error) {
@@ -373,6 +391,7 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	closed, _ := json.Marshal(append([]string{}, closedWorks...))
 	const eligible = `e.scope=? AND (?='' OR e.work=?) AND e.operation='' AND r.state<>'running'
  AND e.work NOT IN (SELECT value FROM json_each(?))
+ AND NOT (substr(e.work,1,2)='BV' AND r.manual AND e.reply_state='queued')
  AND ((? AND e.can_like AND e.like_state IN ('off','queued','failed','comments_closed') AND e.reply_state<>'accepted') OR (? AND e.can_reply AND e.reply_state IN ('off','queued','failed','comments_closed')))`
 	// Moving a comment into a manual round must not expedite the other
 	// pre-existing automatic action. Retain its original retry time.

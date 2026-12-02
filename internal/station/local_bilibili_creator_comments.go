@@ -26,6 +26,10 @@ func biliCommentAuthor(row map[string]any) string {
 	return biliString(biliMap(row["member"])["mid"])
 }
 
+func biliParentIsRoot(parent, root string) bool {
+	return parent == root || parent == "0" || parent == ""
+}
+
 func validBiliThreadRoot(root map[string]any, work biliOwnContent, id string) bool {
 	return biliCommentID(root, "rpid") == id && biliString(root["oid"]) == work.OID &&
 		biliString(root["type"]) == work.Type && biliCommentID(root, "root") == "0"
@@ -79,7 +83,7 @@ func biliEvent(work, id, root string, row map[string]any) creatorComment {
 	return value
 }
 
-func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid string, item biliWorkItem) ([]creatorComment, error) {
+func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid string, item biliWorkItem, targets map[string]creatorReplyTarget) ([]creatorComment, error) {
 	work := biliOwnContent{OID: b.catalogWork(cookie, mid, item.BVID).aid, Type: "1"}
 	if !biliInteger.MatchString(work.OID) {
 		var err error
@@ -121,6 +125,18 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 					return events, err
 				}
 			}
+			appendEvent := func(event creatorComment) {
+				if event.Text == "" {
+					return
+				}
+				events = append(events, event)
+				if targets != nil && event.Reply != "accepted" {
+					in := biliWorkbenchInput{Root: root, Target: event.ID}
+					if target, err := biliCreatorReplyTarget(mid, in, row, children); err == nil {
+						targets[event.ID] = target
+					}
+				}
+			}
 			mine := map[string]bool{}
 			replied := map[string]bool{}
 			for _, child := range children {
@@ -131,25 +147,22 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 			}
 			if author := biliCommentAuthor(row); biliInteger.MatchString(author) && author != mid {
 				event := biliEvent(item.BVID, root, root, row)
-				if replied[root] || replied["0"] {
+				if replied[root] || replied["0"] || replied[""] {
 					event.Reply = "accepted"
 				}
-				if event.Text != "" {
-					events = append(events, event)
-				}
+				appendEvent(event)
 			}
 			for _, child := range children {
 				id, parent, author := biliCommentID(child, "rpid"), biliCommentID(child, "parent"), biliCommentAuthor(child)
-				if !mine[parent] || !biliInteger.MatchString(author) || author == mid || id == parent {
+				ownParent := mine[parent] || biliParentIsRoot(parent, root) && biliCommentAuthor(row) == mid
+				if !ownParent || !biliInteger.MatchString(author) || author == mid || id == parent {
 					continue
 				}
 				event := biliEvent(item.BVID, id, root, child)
 				if replied[id] {
 					event.Reply = "accepted"
 				}
-				if event.Text != "" {
-					events = append(events, event)
-				}
+				appendEvent(event)
 			}
 		}
 		count, _ := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
@@ -191,7 +204,11 @@ func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string
 		if parent == target || row == nil {
 			return nil, false, errBiliReplyTargetMissing
 		}
-		if in.expectedMID != "" && biliCommentAuthor(byID[parent]) != mid {
+		parentRow := byID[parent]
+		if biliParentIsRoot(parent, in.Root) {
+			parentRow = root
+		}
+		if in.expectedMID != "" && biliCommentAuthor(parentRow) != mid {
 			return nil, false, errBiliReplyTargetParent
 		}
 	}
@@ -201,7 +218,7 @@ func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string
 	}
 	for _, child := range children {
 		parent := biliCommentID(child, "parent")
-		if in.Action == "reply" && biliCommentAuthor(child) == mid && (parent == target || parent == "0" && target == in.Root) &&
+		if in.Action == "reply" && biliCommentAuthor(child) == mid && (parent == target || target == in.Root && biliParentIsRoot(parent, in.Root)) &&
 			(in.expectedMID != "" || strings.TrimSpace(biliString(biliMap(child["content"])["message"])) == strings.TrimSpace(in.Message)) {
 			return row, true, nil
 		}

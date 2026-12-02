@@ -59,7 +59,7 @@ func biliCreatorReplyTarget(mid string, input biliWorkbenchInput, root map[strin
 	byID[input.Root] = root
 	seen := map[string]bool{input.Target: true}
 	for parent := biliCommentID(row, "parent"); ; parent = biliCommentID(row, "parent") {
-		if parent == "" || parent == "0" {
+		if biliParentIsRoot(parent, input.Root) {
 			parent = input.Root
 		}
 		row = byID[parent]
@@ -77,6 +77,8 @@ func biliCreatorReplyTarget(mid string, input biliWorkbenchInput, root map[strin
 	return result, nil
 }
 
+var errBiliReplyAlreadyAccepted = errors.New("该评论已回复")
+
 type biliReplyThread struct {
 	root     map[string]any
 	children []map[string]any
@@ -90,7 +92,7 @@ func (b *biliWorkbench) replyTargetForEvent(ctx context.Context, a creatorPlatfo
 		}}}, nil
 	}
 
-	in := biliWorkbenchInput{Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID, expectedMID: a.ID}
+	in := biliWorkbenchInput{Action: "reply", Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID, expectedMID: a.ID}
 	thread, ok := threads[event.Root]
 	if !ok {
 		work := biliOwnContent{OID: b.catalogWork(a.Cookie, a.ID, event.Work).aid, Type: "1"}
@@ -108,6 +110,13 @@ func (b *biliWorkbench) replyTargetForEvent(ctx context.Context, a creatorPlatfo
 		}
 		threads[event.Root] = thread
 	}
+	_, answered, err := biliCreatorCommentTarget(a.ID, in, thread.root, thread.children)
+	if err != nil {
+		return creatorReplyTarget{}, err
+	}
+	if answered {
+		return creatorReplyTarget{}, errBiliReplyAlreadyAccepted
+	}
 	return biliCreatorReplyTarget(a.ID, in, thread.root, thread.children)
 }
 
@@ -119,6 +128,7 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 		Account  string              `json:"account_mid"`
 		Root     string              `json:"root"`
 		Target   string              `json:"target"`
+		Review   bool                `json:"review"`
 		Comments []creatorReplyDraft `json:"comments"`
 	}
 	if !websession.Decode(w, r, &in) {
@@ -127,7 +137,7 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 	single := in.Root != "" || in.Target != ""
 	if in.BVID == "" || biliBV.FindString(in.BVID) != in.BVID ||
 		single && (!biliInteger.MatchString(in.Root) || !biliInteger.MatchString(in.Target) || len(in.Comments) != 0) ||
-		!single && (len(in.Comments) == 0 || len(in.Comments) > 30) {
+		!single && (in.Review || len(in.Comments) == 0 || len(in.Comments) > 30) {
 		websession.Fail(w, http.StatusBadRequest, "请选择作品和要回复的评论")
 		return
 	}
@@ -168,6 +178,15 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 			var root map[string]any
 			var children []map[string]any
 			root, children, err = b.creatorThread(ctx, cookie, content, target.Root)
+			if err == nil && in.Review {
+				target.Action, target.expectedMID = "reply", mid
+				var answered bool
+				_, answered, err = biliCreatorCommentTarget(mid, target, root, children)
+				if answered {
+					websession.Fail(w, http.StatusConflict, errBiliReplyAlreadyAccepted.Error())
+					return
+				}
+			}
 			if err == nil {
 				var replyTarget creatorReplyTarget
 				replyTarget, err = biliCreatorReplyTarget(mid, target, root, children)
@@ -195,7 +214,46 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	a := creatorPlatformAccount{App: "bilibili", Fish: identity.FishID, Owner: identity.ID, ID: mid, Cookie: cookie}
-	work, err := b.creatorReplyContext(ctx, home, a, in.BVID)
+	if in.Review {
+		a.Scope = localCheckpointKey("creator-automation-v1", a.Fish, a.Owner, a.App, a.ID)
+		db, err := openCreatorLedger(ctx, home.dataDir)
+		if err != nil {
+			websession.Fail(w, 503, "待审评论暂不可读")
+			return
+		}
+		defer db.Close()
+		var exists bool
+		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event
+ WHERE scope=? AND work=? AND root=? AND id=? AND reply_state='review')`, a.Scope, in.BVID, in.Root, in.Target).Scan(&exists)
+		if err != nil || !exists {
+			websession.Fail(w, 409, "此评论已离开待审列表，请刷新")
+			return
+		}
+		b.respondBiliDrafts(w, ctx, home, a, in.BVID, targets, func(drafts []creatorReplyDraft) error {
+			if len(drafts) == 0 {
+				return nil
+			}
+			if !b.interestAccountCurrent(home, a) {
+				return errors.New("B 站账号已变化")
+			}
+			res, err := db.ExecContext(ctx, `UPDATE event SET draft=? WHERE scope=? AND work=? AND root=? AND id=? AND reply_state='review'`,
+				drafts[0].Text, a.Scope, in.BVID, in.Root, in.Target)
+			if err != nil {
+				return errors.New("无法保存重新生成的草稿")
+			}
+			if count, err := res.RowsAffected(); err != nil || count != 1 {
+				return errors.New("此评论已离开待审列表，请刷新")
+			}
+			return nil
+		})
+		return
+	}
+	b.respondBiliDrafts(w, ctx, home, a, in.BVID, targets, nil)
+}
+
+func (b *biliWorkbench) respondBiliDrafts(w http.ResponseWriter, ctx context.Context, home *localHomeService, a creatorPlatformAccount, workID string,
+	targets []creatorReplyTarget, save func([]creatorReplyDraft) error) {
+	work, err := b.creatorReplyContext(ctx, home, a, workID)
 	if err != nil {
 		websession.Fail(w, http.StatusConflict, err.Error())
 		return
@@ -217,6 +275,12 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	if save != nil {
+		if err := save(drafts); err != nil {
+			websession.Fail(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	websession.Respond(w, http.StatusOK, map[string]any{"items": drafts})
 }

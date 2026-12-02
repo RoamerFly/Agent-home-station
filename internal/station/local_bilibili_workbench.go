@@ -74,7 +74,7 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 				out, err = b.login(r.Context(), in, binding)
 			}
 		} else {
-			if in.Kind == "video" && (in.Action == "like" || in.Action == "reply") {
+			if in.Kind == "video" && (in.Action == "like" || in.Action == "reply" || in.Action == "delete") {
 				in.afterHumanWrite = func(mid string) error {
 					ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
 					defer cancel()
@@ -321,7 +321,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		}
 		return map[string]any{"logged_in": false}, nil
 	}
-	if in.Action != "works" && in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" {
+	if in.Action != "works" && in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" && in.Action != "delete" {
 		return nil, errors.New("未知B站操作")
 	}
 	if cookie == "" {
@@ -343,6 +343,9 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	}
 	if in.Kind != "video" && in.Kind != "dynamic" {
 		return nil, errors.New("请选择我的视频或我的动态")
+	}
+	if in.Action == "delete" && (in.Kind != "video" || in.AccountMID != mid || !biliInteger.MatchString(in.Target)) {
+		return nil, errors.New("请选择当前账号作品下要删除的评论")
 	}
 	if in.Action == "works" {
 		return b.myWorks(ctx, in, cookie, mid, nav)
@@ -366,7 +369,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		return nil, errors.New("该作品暂未提供评论区")
 	}
 	bvid := biliBV.FindString(in.BVID)
-	if in.Action == "like" || in.Action == "reply" {
+	if in.Action == "like" || in.Action == "reply" || in.Action == "delete" {
 		if !biliRequestID.MatchString(in.RequestID) {
 			return nil, errors.New("写操作需要稳定请求编号")
 		}
@@ -539,6 +542,15 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	}
 	q.Set("oid", content.OID)
 	q.Set("type", content.Type)
+	if in.Action == "delete" {
+		q.Set("rpid", target)
+		data, err := b.api(ctx, "/x/v2/reply/del", q, cookie, true)
+		var response *biliResponseError
+		if errors.As(err, &response) && response.code == 12022 {
+			return map[string]any{"already_deleted": true}, nil
+		}
+		return data, err
+	}
 	if in.Action == "like" {
 		q.Set("rpid", target)
 		q.Set("action", "0")

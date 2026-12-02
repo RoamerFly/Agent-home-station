@@ -41,7 +41,7 @@ func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
 			return ""
 		}
 	})
-	events, err := b.collectCreatorWork(t.Context(), b.cookie(), "123", biliWorkItem{BVID: "BV1GJ411x7h7"})
+	events, err := b.collectCreatorWork(t.Context(), b.cookie(), "123", biliWorkItem{BVID: "BV1GJ411x7h7"}, nil)
 	if err != nil || pages != 2 || len(events) != 21 || events[20].ID != "21" {
 		t.Fatalf("comment collection ended early: %d pages, %d comments, %v", pages, len(events), err)
 	}
@@ -583,5 +583,117 @@ func TestCreatorManualRoundPrecedesOlderAutomaticRound(t *testing.T) {
 	round, err := dueCreatorRound(ctx, db, "scope", settings, now)
 	if err != nil || round == nil || !round.Manual || round.Work != "selected" {
 		t.Fatalf("explicit action did not run first: %+v %v", round, err)
+	}
+}
+
+func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T) {
+	f := localChatFixture(t)
+	ctx := t.Context()
+	const work = "BV1GJ411x7h7"
+	posted := time.Now().Unix()
+	platformWrites, modelCalls := 0, 0
+	b := ownBiliFixture(t, func(req *http.Request) string {
+		switch req.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply":
+			return fmt.Sprintf(`{"code":0,"data":{"replies":[
+{"rpid":100,"ctime":%d,"oid":42,"type":1,"root":0,"mid":901,"rcount":5,"content":{"message":"合成主评论"}},
+{"rpid":200,"ctime":%d,"oid":42,"type":1,"root":0,"mid":902,"rcount":1,"content":{"message":"合成已回复主评论"}}]}}`, posted, posted)
+		case "/x/v2/reply/reply":
+			if req.URL.Query().Get("root") == "200" {
+				return `{"code":0,"data":{"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":902},"replies":[
+{"rpid":201,"oid":42,"type":1,"root":200,"parent":200,"mid":123}]}}`
+			}
+			return fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901,"content":{"message":"合成主评论"}},"replies":[
+{"rpid":101,"oid":42,"type":1,"root":100,"parent":103,"mid":123,"content":{"message":"此前号主发言"}},
+{"rpid":102,"ctime":%d,"oid":42,"type":1,"root":100,"parent":101,"mid":901,"content":{"message":"合成回号主"}},
+{"rpid":103,"oid":42,"type":1,"root":100,"parent":100,"mid":907,"content":{"message":"祖先但非回复目标"}},
+{"rpid":104,"oid":42,"type":1,"root":100,"parent":101,"mid":905,"content":{"message":"合成已经回复过的子评论"}},
+{"rpid":105,"oid":42,"type":1,"root":100,"parent":104,"mid":123,"content":{"message":"此前已回复"}}]}}`, posted)
+		case "/x/v2/reply/add":
+			_ = req.ParseForm()
+			if req.Form.Get("parent") != "102" || req.Form.Get("root") != "100" || req.Form.Get("message") != "手动改过的确认正文" {
+				t.Fatalf("unexpected reviewed reply %v", req.Form)
+			}
+			platformWrites++
+			return `{"code":0,"data":{"reply":{"rpid":110}}}`
+		default:
+			t.Fatalf("unexpected route %s", req.URL.Path)
+			return ""
+		}
+	})
+	f.handler.home.biliWorkbench = b
+	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
+		return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+			if strings.Contains(policy, "从创作者视角解读") {
+				return "合成作品解读", nil
+			}
+			modelCalls++
+			var input struct {
+				Comments []creatorReplyTarget `json:"comments"`
+			}
+			if err := json.Unmarshal([]byte(history[0]["content"]), &input); err != nil {
+				t.Fatal(err)
+			}
+			if len(input.Comments) != 2 || input.Comments[0].ID != "100" || input.Comments[1].ID != "102" ||
+				len(input.Comments[0].Chain) != 1 || len(input.Comments[1].Chain) != 4 || !input.Comments[1].Chain[2].Owner {
+				t.Fatalf("unexpected review targets %+v", input.Comments)
+			}
+			return `{"items":[{"id":"100","text":"主评论的草稿"},{"id":"102","text":"子评论的草稿"}]}`, nil
+		}), nil
+	}
+	c := &creatorAutomation{chat: f.handler.chat}
+	a, err := c.account(ctx, "bilibili")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := f.handler.home.dataDir
+	if err := writeCreatorWorkContext(data, a, creatorWorkContext{WorkID: work, Title: "合成作品", Recognition: "合成画面"}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	settings, err := saveCreatorSettings(ctx, db, a.Scope, creatorAutomationSettings{Replies: true}, now.Add(-time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil || modelCalls != 1 || platformWrites != 0 {
+		t.Fatalf("review was regenerated or sent: model=%d writes=%d err=%v", modelCalls, platformWrites, err)
+	}
+	if due, err := dueCreatorRound(ctx, db, a.Scope, settings, now.Add(time.Minute)); due != nil || err != nil {
+		t.Fatalf("automatic sender picked up a held review: %+v %v", due, err)
+	}
+	if err := syncBiliHumanAction(ctx, data, a.Scope, biliWorkbenchInput{Action: "reply", BVID: work, Root: "100", Target: "100", Message: "本人已回复"}); err != nil {
+		t.Fatal(err)
+	}
+	approved := []creatorReplyDraft{{ID: "100", Text: "不应覆盖本人回复"}, {ID: "102", Text: "手动改过的确认正文"}}
+	now = time.Now()
+	if count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, approved, now); count != 1 || err != nil {
+		t.Fatalf("queued wrong number of approved comments: %d %v", count, err)
+	}
+	if count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, approved, now.Add(time.Second)); count != 0 || err != nil {
+		t.Fatalf("repeat approval queued twice: %d %v", count, err)
+	}
+	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil || modelCalls != 1 {
+		t.Fatalf("generate took a confirmed reply back out of the sending queue: %v", err)
+	}
+	if due, err := dueCreatorRound(ctx, db, a.Scope, settings, now.Add(time.Second)); due != nil || err != nil {
+		t.Fatalf("approval bypassed the first random delay: %+v %v", due, err)
+	}
+	due, err := dueCreatorRound(ctx, db, a.Scope, settings, now.Add(time.Minute))
+	if err != nil || due == nil || len(due.Comments) != 1 || due.Comments[0].ID != "102" {
+		t.Fatalf("approved round didn't become ready: %+v %v", due, err)
+	}
+	c.executeRound(ctx, db, a, settings, *due)
+	if platformWrites != 1 || modelCalls != 1 {
+		t.Fatalf("wrong reply count or regenerated at send: writes=%d model=%d", platformWrites, modelCalls)
 	}
 }

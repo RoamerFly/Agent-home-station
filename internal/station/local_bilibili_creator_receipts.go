@@ -102,6 +102,11 @@ func syncBiliHumanAction(ctx context.Context, data, scope string, in biliWorkben
 	switch in.Action {
 	case "like":
 		_, err = tx.ExecContext(ctx, "UPDATE event SET like_state=? WHERE scope=? AND work=? AND id=? AND root=?", state, scope, work, target, in.Root)
+	case "delete":
+		_, err = tx.ExecContext(ctx, `UPDATE event SET
+ like_state=CASE WHEN like_state='queued' THEN 'skipped' ELSE like_state END,
+ reply_state=CASE WHEN reply_state='accepted' THEN 'accepted' ELSE 'deleted' END,draft=CASE WHEN reply_state='accepted' THEN draft ELSE '' END
+ WHERE scope=? AND work=? AND root=? AND (id=? OR ?=?)`, scope, work, in.Root, target, target, in.Root)
 	case "reply":
 		_, err = tx.ExecContext(ctx, "UPDATE event SET reply_state='accepted',draft=? WHERE scope=? AND work=? AND id=? AND root=?",
 			text, scope, work, target, in.Root)

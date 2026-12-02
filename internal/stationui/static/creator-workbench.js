@@ -121,7 +121,7 @@
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
-      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
+      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
 
     const nav = element("nav");
@@ -681,12 +681,18 @@
       const access = roundAccess();
       const blocked = !!access || paused || state.busy.has("round-action");
       const buttons = [
-        ["一键处理未回复", "primary", true, true],
+        ...(douyin ? [["一键处理未回复", "primary", true, true]] : []),
         ["一键点赞", "", true, false],
         ["一键回复", "", false, true]
       ].map(([label, style, likes, replies]) => {
-        const node = button(label, style, () => void submitCommentRound("batch", likes, replies));
-        node.disabled = blocked || douyin && replies && !state.account?.replies_enabled;
+        const node = button(label, style, () => {
+          if (!douyin && replies) {
+            openWork(state.workFilter);
+            void generateWorkReview(currentWork());
+          } else void submitCommentRound("batch", likes, replies);
+        });
+        if (!douyin && replies && !state.workFilter) node.title = "先选择要审核评论的作品";
+        node.disabled = blocked || replies && (douyin ? !state.account?.replies_enabled : !state.workFilter);
         return node;
       });
       content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), ...buttons));
@@ -778,6 +784,8 @@
         if (row.like === "comments_closed" || row.reply === "comments_closed") details.append(blank("B 站评论区已关闭，已跳过互动。"));
         if (row.like === "uncertain" || row.reply === "uncertain") details.append(blank("平台回执待核对。"));
         if (row.reply === "failed") details.append(blank("平台未确认回复。"));
+        if (row.reply === "review") details.append(blank("等待在作品评论区确认发送。"));
+        if (row.reply === "deleted") details.append(blank("评论已删除。"));
         comments.append(details);
       }
       return element("div", "cw-panel cw-round-details", context, comments);
@@ -938,6 +946,7 @@
       if (currentWork() === work && state.workTab === "public" && state.page === "works") {
         void loadWorkUnderstanding(work);
         if (!douyin && work.ownerNote === undefined) void loadWorkNote(work);
+        if (!douyin && connected() && !state.reviews.has(reviewKey(work))) void loadWorkReview(work);
       }
       if (!state.workComments.has(commentListKey(work))) await loadWorkComments(work);
     }
@@ -1005,6 +1014,143 @@
       return entry?.page && entry.more ? control : null;
     }
 
+    function reviewKey(work) {
+      return String(state.account?.mid || "") + "/" + work.id;
+    }
+
+    function setWorkReview(key, items) {
+      const previous = new Map((state.reviews.get(key) || []).map((row) => [row.id, row]));
+      state.reviews.set(key, (items || []).map((row) => {
+        const saved = previous.get(row.id);
+        const draft = row.draft || "";
+        return { ...row, editor: saved?.draft === draft ? saved.editor : draft,
+          selected: saved?.draft === draft ? saved.selected : !!draft };
+      }));
+    }
+
+    async function fetchWorkReview(work, key, readOnly = false) {
+      const url = appURL + "/creator-rounds?view=review&work_id=" + encodeURIComponent(work.id);
+      const result = await request(url);
+      if (reviewKey(work) === key && (!readOnly || !state.busy.has("review-" + key))) setWorkReview(key, result.items);
+    }
+
+    async function loadWorkReview(work) {
+      const key = reviewKey(work);
+      const name = "review-read-" + key;
+      await run(name, () => fetchWorkReview(work, key, true), false);
+      updateCommentColumn(work);
+    }
+
+    async function changeWorkReview(work, action, drafts) {
+      if (!work || !connected()) return;
+      const key = reviewKey(work);
+      const name = "review-" + key;
+      await run(name, async () => {
+        const result = await sendJSON(appURL + "/creator-rounds", {
+          action, work_id: work.id, account_mid: String(state.account?.mid || ""), drafts
+        });
+        if (reviewKey(work) !== key) return;
+        if (action === "review-generate") {
+          setWorkReview(key, result.items);
+          work.reviewFeedback = result.items?.length ? "请审核下方草稿，再确认发送。" : "当前没有可生成草稿的未回复评论。";
+        } else {
+          const queued = Number(result.queued) || 0;
+          const skipped = Number(result.skipped) || 0;
+          work.reviewFeedback = queued ? "已排入 " + queued + " 条，发送结果可在执行回合查看。" : "所选评论已离开待审列表。";
+          if (skipped) work.reviewFeedback += " 已跳过 " + skipped + " 条。";
+          state.reviews.set(key, (state.reviews.get(key) || []).filter((row) => !drafts.some((draft) => draft.id === row.id)));
+          await fetchWorkReview(work, key);
+        }
+      });
+      if (action === "review-generate") {
+        if (state.errors.get(name) && reviewKey(work) === key) {
+          try { await fetchWorkReview(work, key); } catch {}
+          updateCommentColumn(work);
+        }
+        document.getElementById("cw-comment-heading-" + work.id)?.scrollIntoView({ block: "start" });
+      }
+    }
+
+    function generateWorkReview(work) {
+      if (work) work.reviewFeedback = "";
+      return changeWorkReview(work, "review-generate");
+    }
+
+    async function regenerateWorkReply(work, row) {
+      const key = "review-draft-" + reviewKey(work) + "/" + row.id;
+      const original = row.editor;
+      const task = run(key, async () => {
+        const out = await sendJSON(appURL + "/workbench/reply-drafts", {
+          ...commentTarget(work, row.root, row), review: true
+        });
+        const draft = out.items?.find((item) => item.id === row.id)?.text;
+        if (!draft) throw new Error(out.comments_closed ? "B 站已关闭该作品的评论区。" : "AI 本次未生成草稿。");
+        row.draft = draft;
+        if (original === row.editor) row.editor = draft;
+        row.selected = true;
+      }, false);
+      updateCommentColumn(work);
+      await task;
+      updateCommentColumn(work);
+    }
+
+    function reviewDrafts(work, rows, busy, updateConfirm) {
+      const name = "review-draft-" + reviewKey(work) + "/";
+      const list = element("section", "cw-review-drafts", element("h4", "", "待审回复"));
+      for (const row of rows) {
+        const generating = state.busy.has(name + row.id);
+        const selected = element("input");
+        selected.type = "checkbox";
+        selected.checked = row.selected;
+        selected.disabled = busy || generating;
+        selected.addEventListener("change", () => { row.selected = selected.checked; updateConfirm(); });
+        const input = element("textarea");
+        input.rows = 2; input.maxLength = 1000; input.value = row.editor;
+        input.readOnly = busy || generating;
+        input.setAttribute("aria-label", "回复 " + (row.author || "评论者") + " 的草稿");
+        input.dataset.focusKey = name + row.id;
+        input.addEventListener("input", () => { row.editor = input.value; updateConfirm(); });
+        const ai = button(generating ? "正在生成…" : "AI 回复", "quiet", () => void regenerateWorkReply(work, row), "spark");
+        ai.disabled = busy || generating;
+        list.append(element("article", "cw-review-item",
+          element("div", "cw-titleline", element("label", "", selected, "发送给 " + (row.author || "评论者")), ai),
+          element("p", "", row.text), input, message(name + row.id)));
+      }
+      return list;
+    }
+
+    async function deleteWorkComment(work, root, row) {
+      const key = commentKey(work, row.id);
+      const task = run("delete-" + key, async () => {
+        row.deleteRequestID ||= crypto.randomUUID();
+        const result = await bili("delete", {
+          ...commentTarget(work, root, row), request_id: row.deleteRequestID
+        });
+        if (result.state !== "accepted") throw new Error(result.error || "平台回执待核对，请刷新评论查看。");
+        if (root === row.id) {
+          for (const order of ["hot", "time"]) {
+            const entry = state.workComments.get(commentKey(work) + order);
+            if (entry) entry.rows = entry.rows.filter((item) => item.id !== row.id);
+          }
+          state.workComments.delete(commentKey(work, root));
+        } else {
+          const entry = state.workComments.get(commentKey(work, root));
+          if (entry) entry.rows = entry.rows.filter((item) => item.id !== row.id);
+          for (const order of ["hot", "time"]) {
+            const parent = state.workComments.get(commentKey(work) + order)?.rows.find((item) => item.id === root);
+            if (parent) parent.replyCount = Math.max(0, parent.replyCount - 1);
+          }
+        }
+        const scope = reviewKey(work);
+        state.reviews.set(scope, (state.reviews.get(scope) || []).filter((item) =>
+          item.id !== row.id && (root !== row.id || item.root !== root)));
+        work.reviewFeedback = result.round_warning || "评论已删除。";
+      }, false);
+      updateCommentColumn(work);
+      await task;
+      updateCommentColumn(work);
+    }
+
     function commentTarget(work, root, row) {
       if (douyin) return { work_id: work.id, root_id: root === row.id ? "" : root, comment_id: row.id };
       return { bvid: work.id, root, target: row.id, account_mid: String(state.account?.mid || "") };
@@ -1051,6 +1197,10 @@
         const parent = state.workComments.get(commentListKey(work))?.rows.find((item) => item.id === root);
         const created = out.result?.reply ? biliComment(out.result.reply) : null;
         if (state.editor === editor) state.editor = null;
+        const scope = reviewKey(work);
+        if (state.reviews.has(scope)) {
+          state.reviews.set(scope, state.reviews.get(scope).filter((item) => item.id !== row.id));
+        }
         if (parent && created?.id) {
           parent.replyCount++;
           const threadKey = commentKey(work, root);
@@ -1149,6 +1299,11 @@
         like.setAttribute("aria-pressed", String(row.liked));
         like.disabled = state.busy.has("like-" + key) || (douyin && row.liked);
         function openEditor(ai) {
+          const reviewed = !douyin && state.reviews.get(reviewKey(work))?.find((item) => item.id === row.id);
+          if (ai && reviewed) {
+            void regenerateWorkReply(work, reviewed);
+            return;
+          }
           if (state.editor?.key !== key) state.editor = { key, text: "" };
           const editor = state.editor;
           updateCommentColumn(work);
@@ -1159,9 +1314,19 @@
         if (!douyin || state.account?.replies_enabled) {
           actions.append(button("回复", "quiet", () => openEditor(false)), button("AI 回复", "quiet", () => openEditor(true), "spark"));
         }
+        if (!douyin) {
+          const removing = state.busy.has("delete-" + key);
+          const more = element("details", "cw-comment-menu", element("summary", "", "更多"));
+          const remove = button(removing ? "删除中…" : "删除评论", "quiet", () => {
+            if (window.confirm("确定删除这条评论吗？")) void deleteWorkComment(work, root, row);
+          });
+          remove.disabled = removing;
+          more.append(remove);
+          actions.append(more);
+        }
       } else if (row.likes) actions.append(element("small", "", row.likes + " 赞"));
       const status = state.commentStatus.get(key);
-      content.append(actions, message("like-" + key));
+      content.append(actions, message("like-" + key), !douyin ? message("delete-" + key) : null);
       if (status) content.append(element("small", "", status));
       if (state.editor?.key === key) content.append(commentForm(work, root, row, state.editor, key));
       return element("div", "cw-comment-entry", avatar(author, row.avatar), content);
@@ -1194,6 +1359,32 @@
         order.setAttribute("aria-label", "评论排序");
         order.dataset.focusKey = "comment-sort";
         tools.append(order);
+      }
+      if (!douyin) {
+        heading.id = "cw-comment-heading-" + work.id;
+        const key = reviewKey(work);
+        const drafts = state.reviews.get(key) || [];
+        const waiting = state.busy.has("review-" + key);
+        const selected = () => drafts.filter((row) => row.selected && row.editor.trim());
+        if (drafts.length) {
+          const send = button("确认发送", "primary", () => void changeWorkReview(work, "review-confirm",
+            selected().map((row) => ({ id: row.id, text: row.editor }))));
+          send.dataset.focusKey = "review-send-" + key;
+          const updateConfirm = () => {
+            const count = selected().length;
+            send.textContent = count ? "确认发送（" + count + "）" : "确认发送";
+            send.disabled = waiting || !count || drafts.some((row) => state.busy.has("review-draft-" + key + "/" + row.id));
+          };
+          updateConfirm();
+          tools.prepend(send);
+          column.append(reviewDrafts(work, drafts, waiting, updateConfirm));
+        }
+        const feedback = element("p", "cw-status", waiting ? "正在处理回复草稿…" : work.reviewFeedback || "");
+        feedback.setAttribute("role", "status");
+        const errors = message("review-" + key);
+        column.insertBefore(errors, header.nextSibling);
+        column.insertBefore(message("review-read-" + key), errors);
+        column.insertBefore(feedback, errors);
       }
       header.append(tools, refresh);
       const list = element("div", "cw-public-comment-list");
@@ -1260,11 +1451,12 @@
       for (const [label, likes, replies] of [["一键点赞", true, false], ["一键回复", false, true]]) {
         const control = button(label, "", () => {
           state.roundFeedback = "";
-          void submitCommentRound("batch", likes, replies, work.id);
+          if (!douyin && replies) void generateWorkReview(work);
+          else void submitCommentRound("batch", likes, replies, work.id);
         });
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
-        control.title = work?.video ? "处理当前作品的评论" : "请选择一个公开视频";
-        control.disabled = !ready || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
+        control.title = work?.video ? (!douyin && replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
+        control.disabled = !ready || (!douyin && replies && work && state.busy.has("review-" + reviewKey(work))) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;
