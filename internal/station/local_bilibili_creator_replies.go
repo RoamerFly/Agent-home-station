@@ -17,6 +17,57 @@ type creatorReplyDraft struct {
 	Text string `json:"text"`
 }
 
+type creatorCommentExcerpt struct {
+	Author string `json:"author,omitempty"`
+	Text   string `json:"text"`
+}
+
+type creatorReplyTarget struct {
+	ID     string                 `json:"id"`
+	Text   string                 `json:"text"`
+	Author string                 `json:"author,omitempty"`
+	Parent *creatorCommentExcerpt `json:"parent,omitempty"`
+	Root   *creatorCommentExcerpt `json:"thread_root,omitempty"`
+}
+
+func biliReplyExcerpt(row map[string]any) *creatorCommentExcerpt {
+	text := creatorEvidenceText(biliString(biliMap(row["content"])["message"]), 1200)
+	if text == "" {
+		return nil
+	}
+	return &creatorCommentExcerpt{
+		Author: creatorEvidenceText(biliString(biliMap(row["member"])["uname"]), 100),
+		Text:   text,
+	}
+}
+
+func biliCreatorReplyTarget(mid string, input biliWorkbenchInput, root map[string]any, children []map[string]any) (creatorReplyTarget, error) {
+	row, _, err := biliCreatorCommentTarget(mid, input, root, children)
+	if err != nil {
+		return creatorReplyTarget{}, err
+	}
+	result := creatorReplyTarget{
+		ID: input.Target, Text: creatorEvidenceText(biliString(biliMap(row["content"])["message"]), 3500),
+		Author: creatorEvidenceText(biliString(biliMap(row["member"])["uname"]), 100),
+	}
+	if input.Target == input.Root {
+		return result, nil
+	}
+	parentID := biliCommentID(row, "parent")
+	if parentID == "" || parentID == "0" || parentID == input.Root {
+		result.Parent = biliReplyExcerpt(root)
+		return result, nil
+	}
+	result.Root = biliReplyExcerpt(root)
+	for _, child := range children {
+		if biliCommentID(child, "rpid") == parentID {
+			result.Parent = biliReplyExcerpt(child)
+			break
+		}
+	}
+	return result, nil
+}
+
 func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Request, home *localHomeService) {
 	w.Header().Set("Cache-Control", "no-store")
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
@@ -60,6 +111,10 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 		websession.Fail(w, http.StatusConflict, "B 站账号已变化")
 		return
 	}
+	targets := make([]creatorReplyTarget, 0, len(in.Comments))
+	for _, row := range in.Comments {
+		targets = append(targets, creatorReplyTarget{ID: row.ID, Text: row.Text})
+	}
 	if single {
 		target := biliWorkbenchInput{Kind: "video", BVID: in.BVID, Root: in.Root, Target: in.Target}
 		content := biliOwnContent{OID: b.catalogWork(cookie, mid, in.BVID).aid, Type: "1"}
@@ -67,10 +122,15 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 			content, err = b.ownedContent(ctx, target, cookie, mid)
 		}
 		if err == nil {
-			row, _, readErr := b.creatorCommentTarget(ctx, cookie, mid, content, target)
-			err = readErr
+			var root map[string]any
+			var children []map[string]any
+			root, children, err = b.creatorThread(ctx, cookie, content, target.Root)
 			if err == nil {
-				in.Comments = []creatorReplyDraft{{ID: in.Target, Text: biliString(biliMap(row["content"])["message"])}}
+				var replyTarget creatorReplyTarget
+				replyTarget, err = biliCreatorReplyTarget(mid, target, root, children)
+				if err == nil {
+					targets = append(targets, replyTarget)
+				}
 			}
 		}
 		if err != nil {
@@ -110,7 +170,7 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 		websession.Fail(w, http.StatusConflict, "B 站账号或请求状态已变化")
 		return
 	}
-	drafts, err := generateCreatorReplies(ctx, chat, "bilibili", work, in.Comments)
+	drafts, err := generateCreatorReplies(ctx, chat, "bilibili", work, targets)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return

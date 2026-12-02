@@ -237,7 +237,7 @@ func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHo
 	if err != nil {
 		return value, errors.New("请启用工作站的媒体理解视觉服务")
 	}
-	video, err := b.verifiedMediaURL(ctx, id, "video", cookie, work)
+	sources, err := b.verifiedVideoSources(ctx, id, cookie, work)
 	if err != nil {
 		return value, err
 	}
@@ -246,19 +246,11 @@ func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHo
 		return value, err
 	}
 	defer os.RemoveAll(stage)
-	request, err := http.NewRequestWithContext(ctx, "GET", video.String(), nil)
+	response, err := b.openCreatorVideo(ctx, sources, "")
 	if err != nil {
 		return value, err
 	}
-	request.Header.Set("Referer", "https://www.bilibili.com/")
-	response, err := b.client.Do(request)
-	if err != nil {
-		return value, errors.New("B 站原视频下载失败")
-	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return value, fmt.Errorf("B 站原视频下载返回 HTTP %d", response.StatusCode)
-	}
 	const maxVideo = 512 << 20
 	path := filepath.Join(stage, "source.mp4")
 	media, err := os.Create(path)

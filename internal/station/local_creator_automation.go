@@ -692,10 +692,10 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 	}
 	for offset := 0; offset < len(events); offset += 30 {
 		batch := events[offset:min(offset+30, len(events))]
-		prompt := make([]creatorReplyDraft, 0, len(batch))
+		prompt := make([]creatorReplyTarget, 0, len(batch))
 		for _, event := range batch {
 			if event.Draft == "" {
-				prompt = append(prompt, creatorReplyDraft{ID: event.ID, Text: event.Text})
+				prompt = append(prompt, creatorReplyTarget{ID: event.ID, Text: event.Text, Author: creatorEvidenceText(event.Author, 100)})
 			}
 		}
 		if len(prompt) == 0 {
@@ -815,7 +815,7 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	return nil
 }
 
-func generateCreatorReplies(ctx context.Context, chat *localChatService, app string, work creatorWorkContext, comments []creatorReplyDraft) ([]creatorReplyDraft, error) {
+func generateCreatorReplies(ctx context.Context, chat *localChatService, app string, work creatorWorkContext, comments []creatorReplyTarget) ([]creatorReplyDraft, error) {
 	if strings.TrimSpace(work.Recognition) == "" {
 		return nil, errors.New("作品内容待识别")
 	}
@@ -848,14 +848,14 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, app str
 	if profile.Persona != "" {
 		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
 	}
-	policy += "\n角色设定用于撰写 text。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制原评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
+	policy += "\n角色设定决定回复的口吻。先结合标题、简介、作品解读和同楼层对话，确定每条评论谈论的人物或物件，并沿用作品中的称呼。评论在说视频人物时，用该角色的名字或第三人称回应。仅在作品或评论明确指向当前回复者本人时，才用第一人称代入。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制原评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
 	wrapped, _ := json.Marshal(struct {
-		Title         string              `json:"title"`
-		Description   string              `json:"description"`
-		Understanding string              `json:"understanding,omitempty"`
-		Recognition   string              `json:"visual_evidence"`
-		Audio         string              `json:"audio_transcript,omitempty"`
-		Comments      []creatorReplyDraft `json:"comments"`
+		Title         string               `json:"title"`
+		Description   string               `json:"description"`
+		Understanding string               `json:"understanding,omitempty"`
+		Recognition   string               `json:"visual_evidence"`
+		Audio         string               `json:"audio_transcript,omitempty"`
+		Comments      []creatorReplyTarget `json:"comments"`
 	}{
 		Title: creatorEvidenceText(work.Title, 500), Description: creatorEvidenceText(work.Description, 4000),
 		Understanding: work.Understanding, Recognition: creatorEvidenceText(work.Recognition, 4500),

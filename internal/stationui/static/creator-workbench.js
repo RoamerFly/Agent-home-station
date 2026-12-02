@@ -121,7 +121,7 @@
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
-      workMedia: new Map(), workComments: new Map(), commentStatus: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
+      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
 
     const nav = element("nav");
@@ -865,6 +865,10 @@
       return work.id + "/" + root;
     }
 
+    function commentListKey(work, root = "") {
+      return !douyin && !root ? commentKey(work) + state.commentSort : commentKey(work, root);
+    }
+
     function douyinCommentsAllowed(work) {
       return work.video && state.account?.comments_enabled;
     }
@@ -875,12 +879,13 @@
       if (currentWork() === work && state.workTab === "public" && state.page === "works") {
         void loadWorkUnderstanding(work);
       }
-      if (!state.workComments.has(commentKey(work))) await loadWorkComments(work);
+      if (!state.workComments.has(commentListKey(work))) await loadWorkComments(work);
     }
 
     async function loadWorkComments(work, { refresh = false, root = "" } = {}) {
       if (douyin && !douyinCommentsAllowed(work)) return;
-      const key = commentKey(work, root);
+      const sort = !douyin && !root ? state.commentSort : undefined;
+      const key = commentListKey(work, root);
       const previous = state.workComments.get(key);
       const entry = refresh || !previous ? { rows: [], page: 0, more: true } : previous;
       if (state.busy.has("comments-" + key)) return;
@@ -897,7 +902,7 @@
           more = result.complete === false && !!result.next_cursor && result.next_cursor !== entry.cursor;
           entry.cursor = result.next_cursor;
         } else {
-          const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size });
+          const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size, sort });
           entry.closed = result.comments_closed === true;
           if (entry.closed) entry.rows = [];
           rows = (result.replies || []).map(biliComment);
@@ -932,7 +937,7 @@
     }
 
     function moreComments(work, root = "") {
-      const key = commentKey(work, root);
+      const key = commentListKey(work, root);
       const entry = state.workComments.get(key);
       const control = button("加载更多", "quiet", () => void loadWorkComments(work, { root }));
       control.dataset.focusKey = "comment-more-" + key;
@@ -983,7 +988,7 @@
           row.likes = Math.max(0, row.likes + (row.liked ? 1 : -1));
           return;
         }
-        const parent = state.workComments.get(commentKey(work))?.rows.find((item) => item.id === root);
+        const parent = state.workComments.get(commentListKey(work))?.rows.find((item) => item.id === root);
         const created = out.result?.reply ? biliComment(out.result.reply) : null;
         if (state.editor === editor) state.editor = null;
         if (parent && created?.id) {
@@ -1112,13 +1117,25 @@
         column.append(blank(work.video ? "在账号与授权中开启评论读取后可查看。" : "当前抖音图文评论读取暂不可用。"));
         return column;
       }
-      const key = commentKey(work);
+      const key = commentListKey(work);
       const entry = state.workComments.get(key);
       const busy = state.busy.has("comments-" + key);
       const refresh = button("刷新评论", "quiet", () => void loadWorkComments(work, { refresh: true }));
       refresh.dataset.focusKey = "comment-refresh";
       refresh.disabled = busy;
-      header.append(element("small", "cw-comments-count", entry?.page ? "已载入 " + entry.rows.length + " 条主评论" : ""), refresh);
+      const tools = element("div", "cw-tools cw-comments-count",
+        element("small", "", entry?.page ? "已载入 " + entry.rows.length + " 条主评论" : ""));
+      if (!douyin) {
+        const order = select([["hot", "按热度"], ["time", "按时间"]], state.commentSort, (value) => {
+          state.commentSort = value;
+          if (!state.workComments.get(commentListKey(work))?.page) void loadWorkComments(work);
+          else updateCommentColumn(work);
+        });
+        order.setAttribute("aria-label", "评论排序");
+        order.dataset.focusKey = "comment-sort";
+        tools.append(order);
+      }
+      header.append(tools, refresh);
       const list = element("div", "cw-public-comment-list");
       list.setAttribute("aria-label", "作品评论");
       list.tabIndex = 0;
@@ -1187,7 +1204,7 @@
         });
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
         control.title = work?.video ? "处理当前作品的评论" : "请选择一个公开视频";
-        control.disabled = !ready || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentKey(work))?.closed || state.busy.has("round-action");
+        control.disabled = !ready || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;

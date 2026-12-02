@@ -127,6 +127,7 @@ type biliWorkbenchInput struct {
 	RequestID       string `json:"request_id"`
 	Page            int    `json:"page"`
 	PageSize        int    `json:"page_size"`
+	Sort            string `json:"sort,omitempty"`
 	Liked           bool   `json:"liked"`
 	AccountMID      string `json:"account_mid,omitempty"`
 	expectedMID     string
@@ -465,7 +466,17 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if in.Page < 1 || in.PageSize < 1 || in.PageSize > biliCommentPageSize {
 		return nil, errors.New("页码需大于0，B站评论每页支持1至20条")
 	}
-	q := url.Values{"oid": {content.OID}, "type": {content.Type}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "sort": {"2"}}
+	sort := "2" // Retain the old ordering for callers that did not choose one.
+	switch in.Sort {
+	case "":
+	case "hot":
+		sort = "1"
+	case "time":
+		sort = "0"
+	default:
+		return nil, errors.New("评论排序需选择热度或时间")
+	}
+	q := url.Values{"oid": {content.OID}, "type": {content.Type}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "sort": {sort}}
 	path := "/x/v2/reply"
 	if in.Action == "thread" {
 		if !biliInteger.MatchString(in.Root) {

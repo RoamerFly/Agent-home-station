@@ -287,8 +287,8 @@ func TestBiliWorkbenchPublicListProvidesCoverAndCommentTarget(t *testing.T) {
 	if len(items) != 1 || items[0].Text != "作品简介" || newest != id {
 		t.Fatalf("incorrect public work summary: %v", items)
 	}
-	cover, err := b.creatorMediaURL(t.Context(), id, "cover")
-	if err != nil || cover.String() != "https://i2.hdslb.com/bfs/archive/fixture.jpg" {
+	cover, err := b.creatorMediaSources(t.Context(), id, "cover")
+	if err != nil || len(cover) != 1 || cover[0].String() != "https://i2.hdslb.com/bfs/archive/fixture.jpg" {
 		t.Fatalf("incorrect catalog cover: %v %v", cover, err)
 	}
 	for _, action := range []string{"comments", "thread"} {
@@ -307,5 +307,70 @@ func TestBiliWorkbenchPublicListProvidesCoverAndCommentTarget(t *testing.T) {
 		if _, err := biliCreatorCoverURL(raw); err == nil {
 			t.Fatalf("unexpected cover URL: %s", raw)
 		}
+	}
+}
+
+func TestBiliVideoUsesVerifiedBackupsWithRange(t *testing.T) {
+	b := &biliWorkbench{dir: t.TempDir()}
+	mediaRequests := 0
+	b.client = &http.Client{Transport: biliWorkbenchTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Hostname() {
+		case "api.bilibili.com":
+			body := `{"code":0,"data":{"durl":[{"url":"https://peer.example.test:4483/video","backup_url":[
+"https://first.bilivideo.com/video","https://first.bilivideo.com/video","https://second.bilivideo.com/video",
+"https://edge.bilivideo.com.foreign.test/video"]}]}}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		case "first.bilivideo.com":
+			mediaRequests++
+			return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+		case "second.bilivideo.com":
+			mediaRequests++
+			if r.Header.Get("Range") != "bytes=0-511" || r.Header.Get("Cookie") != "" {
+				t.Fatalf("unexpected media request headers: %v", r.Header)
+			}
+			return &http.Response{StatusCode: http.StatusPartialContent, Body: http.NoBody, Header: http.Header{
+				"Content-Type": {"video/mp4"}, "Content-Range": {"bytes 0-511/1024"},
+			}}, nil
+		default:
+			t.Fatalf("unverified source reached transport: %s", r.URL.Host)
+			return nil, nil
+		}
+	})}
+	sources, err := b.verifiedVideoSources(t.Context(), "BV1GJ411x7h7", "synthetic", biliOwnContent{Data: map[string]any{"cid": "42"}})
+	if err != nil || len(sources) != 2 {
+		t.Fatalf("backup resolution: %v %v", sources, err)
+	}
+	result, err := b.openCreatorVideo(t.Context(), sources, "bytes=0-511")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Body.Close()
+	if result.StatusCode != http.StatusPartialContent || mediaRequests != 2 {
+		t.Fatalf("backup was not used: %d requests, status %d", mediaRequests, result.StatusCode)
+	}
+}
+
+func TestBiliCommentSortUsesPlatformPagination(t *testing.T) {
+	for _, tc := range []struct{ sort, code string }{{"hot", "1"}, {"time", "0"}} {
+		t.Run(tc.sort, func(t *testing.T) {
+			b := ownBiliFixture(t, func(r *http.Request) string {
+				switch r.URL.Path {
+				case "/x/web-interface/view":
+					return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+				case "/x/v2/reply":
+					q := r.URL.Query()
+					if q.Get("sort") != tc.code || q.Get("pn") != "2" {
+						t.Fatalf("wrong comment sort or page: %v", q)
+					}
+					return `{"code":0,"data":{"replies":[]}}`
+				default:
+					t.Fatalf("unexpected request %s", r.URL.Path)
+					return ""
+				}
+			})
+			if _, err := b.execute(t.Context(), biliWorkbenchInput{Action: "comments", Kind: "video", BVID: "BV1GJ411x7h7", Sort: tc.sort, Page: 2}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -12,13 +12,13 @@ import (
 	"wechat-bot/internal/websession"
 )
 
-func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*url.URL, error) {
+func (b *biliWorkbench) creatorMediaSources(ctx context.Context, id, kind string) ([]*url.URL, error) {
 	b.mu.Lock()
 	cookie := b.cookie()
 	b.mu.Unlock()
 	if kind == "cover" {
 		if u, err := biliCreatorCoverURL(b.catalogWork(cookie, "", id).cover); err == nil {
-			return u, nil
+			return []*url.URL{u}, nil
 		}
 	}
 	nav, err := b.creatorAccount(ctx, cookie)
@@ -29,7 +29,14 @@ func (b *biliWorkbench) creatorMediaURL(ctx context.Context, id, kind string) (*
 	if err != nil {
 		return nil, err
 	}
-	return b.verifiedMediaURL(ctx, id, kind, cookie, work)
+	if kind == "cover" {
+		u, err := biliCreatorCoverURL(biliString(work.Data["pic"]))
+		if err != nil {
+			return nil, err
+		}
+		return []*url.URL{u}, nil
+	}
+	return b.verifiedVideoSources(ctx, id, cookie, work)
 }
 
 func (b *biliWorkbench) creatorAccount(ctx context.Context, cookie string) (map[string]any, error) {
@@ -46,32 +53,38 @@ func (b *biliWorkbench) creatorAccount(ctx context.Context, cookie string) (map[
 	return nav, nil
 }
 
-func (b *biliWorkbench) verifiedMediaURL(ctx context.Context, id, kind, cookie string, work biliOwnContent) (*url.URL, error) {
-	if kind == "cover" {
-		return biliCreatorCoverURL(biliString(work.Data["pic"]))
+func (b *biliWorkbench) verifiedVideoSources(ctx context.Context, id, cookie string, work biliOwnContent) ([]*url.URL, error) {
+	cid := biliString(work.Data["cid"])
+	if !biliInteger.MatchString(cid) {
+		return nil, errors.New("B 站未返回视频分 P")
 	}
-	var raw string
-	if kind == "video" {
-		cid := biliString(work.Data["cid"])
-		if !biliInteger.MatchString(cid) {
-			return nil, errors.New("B 站未返回视频分 P")
-		}
-		query := url.Values{"bvid": {id}, "cid": {cid}, "qn": {"32"}, "fnval": {"0"}, "fourk": {"0"}}
-		data, err := b.api(ctx, "/x/player/playurl", query, cookie, false)
-		if err != nil {
-			return nil, err
-		}
-		files, _ := data["durl"].([]any)
-		if len(files) != 1 || biliString(data["is_preview"]) == "1" {
-			return nil, errors.New("B 站未提供可内嵌播放的完整视频")
-		}
-		raw = biliString(biliMap(files[0])["url"])
+	query := url.Values{"bvid": {id}, "cid": {cid}, "qn": {"32"}, "fnval": {"0"}, "fourk": {"0"}}
+	data, err := b.api(ctx, "/x/player/playurl", query, cookie, false)
+	if err != nil {
+		return nil, err
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !strings.HasSuffix(strings.ToLower(u.Hostname()), ".bilivideo.com") {
-		return nil, errors.New("B 站未返回可用媒体地址")
+	files, _ := data["durl"].([]any)
+	if len(files) != 1 || data["is_preview"] == true || biliString(data["is_preview"]) == "1" {
+		return nil, errors.New("B 站未提供可内嵌播放的完整视频")
 	}
-	return u, nil
+	file := biliMap(files[0])
+	backups, _ := file["backup_url"].([]any)
+	var sources []*url.URL
+	seen := map[string]bool{}
+	for _, candidate := range append([]any{file["url"]}, backups...) {
+		raw := biliString(candidate)
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" ||
+			!strings.HasSuffix(strings.ToLower(u.Hostname()), ".bilivideo.com") || seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		sources = append(sources, u)
+	}
+	if len(sources) == 0 {
+		return nil, errors.New("B 站未返回可用的视频播放线路")
+	}
+	return sources, nil
 }
 
 func biliCreatorCoverURL(raw string) (*url.URL, error) {
@@ -159,12 +172,71 @@ func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request
 		websession.Fail(w, http.StatusBadRequest, "作品媒体编号无效")
 		return
 	}
-	u, err := b.creatorMediaURL(r.Context(), id, kind)
+	sources, err := b.creatorMediaSources(r.Context(), id, kind)
 	if err != nil {
 		websession.Fail(w, http.StatusConflict, err.Error())
 		return
 	}
-	b.serveCreatorMediaURL(w, r, u, kind)
+	if kind == "cover" {
+		b.serveCreatorMediaURL(w, r, sources[0], kind)
+		return
+	}
+	response, err := b.openCreatorVideo(r.Context(), sources, r.Header.Get("Range"))
+	if err != nil {
+		websession.Fail(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer response.Body.Close()
+	for _, key := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
+		if value := response.Header.Get(key); value != "" {
+			w.Header().Set(key, value)
+		}
+	}
+	if response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		w.Header().Set("Content-Type", "video/mp4")
+	}
+	w.WriteHeader(response.StatusCode)
+	_, _ = io.Copy(w, response.Body)
+}
+
+func (b *biliWorkbench) openCreatorVideo(ctx context.Context, sources []*url.URL, byteRange string) (*http.Response, error) {
+	for _, u := range sources {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := b.powerCheck(); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Referer", "https://www.bilibili.com/")
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		req.Header.Set("Accept-Encoding", "identity")
+		if byteRange != "" {
+			req.Header.Set("Range", byteRange)
+		}
+		response, err := b.client.Do(req)
+		if err != nil {
+			continue
+		}
+		media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+		if media == "video/mp4" || media == "application/octet-stream" {
+			if byteRange == "" && response.StatusCode == http.StatusOK ||
+				byteRange != "" && response.StatusCode == http.StatusPartialContent && response.Header.Get("Content-Range") != "" {
+				return response, nil
+			}
+		}
+		if byteRange != "" && response.StatusCode == http.StatusRequestedRangeNotSatisfiable && response.Header.Get("Content-Range") != "" {
+			response.Body.Close()
+			response.Body = http.NoBody
+			response.Header.Del("Content-Length")
+			return response, nil
+		}
+		response.Body.Close()
+	}
+	return nil, errors.New("B 站暂未提供可读取的视频线路")
 }
 
 func (b *biliWorkbench) serveCreatorMediaURL(w http.ResponseWriter, r *http.Request, u *url.URL, kind string) {
@@ -180,49 +252,24 @@ func (b *biliWorkbench) serveCreatorMediaURL(w http.ResponseWriter, r *http.Requ
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Header.Set("Referer", "https://www.bilibili.com/")
 	req.Header.Set("Accept-Encoding", "identity")
-	if value := r.Header.Get("Range"); kind == "video" && value != "" {
-		req.Header.Set("Range", value)
-	}
 	response, err := b.client.Do(req)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, "B 站媒体连接失败")
 		return
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusRequestedRangeNotSatisfiable && kind == "video" {
-		w.Header().Set("Content-Range", response.Header.Get("Content-Range"))
-		w.WriteHeader(response.StatusCode)
-		return
-	}
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	validType := media == "image/jpeg" || media == "image/png" || media == "image/webp" || media == "image/avif"
-	if kind == "comment-image" && media == "image/gif" {
-		validType = true
-	}
-	if kind == "video" {
-		validType = media == "video/mp4" || media == "application/octet-stream"
-		media = "video/mp4"
-	}
-	if !validType || response.StatusCode != http.StatusOK && (kind != "video" || response.StatusCode != http.StatusPartialContent) {
+	validType := media == "image/jpeg" || media == "image/png" || media == "image/webp" || media == "image/avif" || kind == "comment-image" && media == "image/gif"
+	if !validType || response.StatusCode != http.StatusOK {
 		websession.Fail(w, http.StatusBadGateway, "B 站媒体返回不可用")
 		return
 	}
-	w.Header().Set("Content-Type", media)
-	if kind != "video" {
-		const maxCover = 10 << 20
-		data, err := io.ReadAll(io.LimitReader(response.Body, maxCover+1))
-		if err != nil || len(data) > maxCover {
-			websession.Fail(w, http.StatusBadGateway, "B 站图片不可读取")
-			return
-		}
-		_, _ = w.Write(data)
+	const maxCover = 10 << 20
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxCover+1))
+	if err != nil || len(data) > maxCover {
+		websession.Fail(w, http.StatusBadGateway, "B 站图片不可读取")
 		return
 	}
-	for _, key := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
-		if value := response.Header.Get(key); value != "" {
-			w.Header().Set(key, value)
-		}
-	}
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, response.Body)
+	w.Header().Set("Content-Type", media)
+	_, _ = w.Write(data)
 }

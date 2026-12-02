@@ -167,6 +167,10 @@ func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid st
 	if err != nil {
 		return nil, false, err
 	}
+	return biliCreatorCommentTarget(mid, in, root, children)
+}
+
+func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string]any, children []map[string]any) (map[string]any, bool, error) {
 	target := in.Target
 	if target == "" {
 		target = in.Root
