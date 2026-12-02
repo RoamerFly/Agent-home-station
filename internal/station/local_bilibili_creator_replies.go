@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +34,38 @@ type creatorReplyTarget struct {
 	Author     string                  `json:"author,omitempty"`
 	Chain      []creatorCommentExcerpt `json:"comment_chain,omitempty"`
 	Incomplete bool                    `json:"chain_incomplete,omitempty"`
+}
+
+// Only answer explicit either-or identity questions whose choice can be
+// verified against a named application persona.
+var biliReplyIdentityQuestion = regexp.MustCompile(`(?:^|[:：]\s*)你是\s*([^，,、？?！!：:\s]{2,16}?)[，,、\s]*还是\s*([^，,、？?！!：:\s]{2,16}?)[呀啊呢吗嘛喵]?[？?！!。.\s]*$`)
+
+func biliReplyIdentityAnswer(persona string, comment creatorReplyTarget) string {
+	title, _, _ := strings.Cut(strings.TrimSpace(persona), "\n")
+	title, named := strings.CutPrefix(title, "# ")
+	name, recognized := strings.CutSuffix(strings.TrimSpace(title), "人设")
+	name = strings.TrimSpace(name)
+	if !named || !recognized || name == "" {
+		return ""
+	}
+	text := comment.Text
+	if len(comment.Chain) != 0 {
+		text = comment.Chain[len(comment.Chain)-1].Text
+	}
+	options := biliReplyIdentityQuestion.FindStringSubmatch(strings.TrimSpace(text))
+	if options == nil {
+		return ""
+	}
+	matches := func(option string) bool {
+		if name == option {
+			return true
+		}
+		return utf8.RuneCountInString(option) >= 2 && strings.HasSuffix(name, option)
+	}
+	if matches(options[1]) == matches(options[2]) {
+		return ""
+	}
+	return "这里是" + name + "。"
 }
 
 func biliReplyExcerpt(mid string, row map[string]any, limit int) creatorCommentExcerpt {

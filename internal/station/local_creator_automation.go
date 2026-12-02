@@ -883,6 +883,22 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	if err != nil {
 		return nil, errors.New("应用内角色设定暂不可读")
 	}
+	var collected []creatorReplyDraft
+	if app == "bilibili" {
+		pending := make([]creatorReplyTarget, 0, len(comments))
+		for _, comment := range comments {
+			answer := biliReplyIdentityAnswer(profile.Persona, comment)
+			if answer == "" {
+				pending = append(pending, comment)
+			} else {
+				collected = append(collected, creatorReplyDraft{ID: comment.ID, Text: answer})
+			}
+		}
+		if len(pending) == 0 {
+			return collected, mediaErr
+		}
+		comments = pending
+	}
 	includeWorkstation := profile.IncludeWorkstation
 	if chat.modelFactory != nil {
 		config, err = chat.models.View()
@@ -947,7 +963,6 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	}); ok {
 		call = provider.ChatJSONObject
 	}
-	var collected []creatorReplyDraft
 	ctx = deepseek.WithUsageObserver(ctx, chat.creatorTextUsage(config, a, work.WorkID, "replies"))
 	for attempt := 0; attempt < 2; attempt++ {
 		purpose := "creator_comment_draft"

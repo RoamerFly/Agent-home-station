@@ -143,6 +143,33 @@ func TestCreatorBiliReplyIdentityComesFromAppPersona(t *testing.T) {
 	}
 }
 
+func TestCreatorBiliExplicitIdentityUsesConfiguredNameWithoutModel(t *testing.T) {
+	f := localChatFixture(t)
+	chat := f.handler.chat
+	const persona = "# 合成塔菲人设\n和小肥鱼是朋友。"
+	if _, err := (localAppPersonaStore{dir: f.handler.home.dataDir}).Save("bilibili", localAppPersona{Persona: persona}); err != nil {
+		t.Fatal(err)
+	}
+	target := creatorReplyTarget{ID: "123", Chain: []creatorCommentExcerpt{
+		{ID: "101", Text: "片中是小肥鱼", Owner: true},
+		{ID: "123", Text: "回复 @测试账号 :你是大肥鱼，还是塔菲喵"},
+	}}
+	chat.modelFactory = func() (companion.LanguageModel, error) {
+		t.Fatal("an explicit identity choice with a verified name must not call the model")
+		return nil, nil
+	}
+	drafts, err := generateCreatorReplies(t.Context(), chat, creatorPlatformAccount{App: "bilibili"},
+		creatorWorkContext{Recognition: "剧情角色小肥鱼"}, []creatorReplyTarget{target}, true)
+	if err != nil || len(drafts) != 1 || drafts[0] != (creatorReplyDraft{ID: "123", Text: "这里是合成塔菲。"}) {
+		t.Fatalf("configured identity was not used: %v %v", drafts, err)
+	}
+	for _, other := range []string{"你是猫猫还是小肥鱼？", "说到你是塔菲还是小肥鱼这个梗", "这只小肥鱼也太可爱了"} {
+		if got := biliReplyIdentityAnswer(persona, creatorReplyTarget{Text: other}); got != "" {
+			t.Fatalf("unmatched comment received a fixed identity answer: %q: %q", other, got)
+		}
+	}
+}
+
 func TestCreatorManualDraftRetriesOnlyMissingComments(t *testing.T) {
 	fixture := localChatFixture(t)
 	for _, complete := range []bool{true, false} {
