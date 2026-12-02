@@ -127,6 +127,7 @@ func TestCreatorBiliReplyIdentityComesFromAppPersona(t *testing.T) {
 					!strings.Contains(policy, "\n视频由当前 B 站账号") ||
 					!strings.Contains(policy, "用应用人设里的自称直接回答") ||
 					!strings.Contains(policy, "不能把作品角色的名字当作自己的别名") ||
+					!strings.Contains(policy, "人设明确写出的关系就结束") ||
 					!strings.Contains(policy, "不能改变回复者的身份") ||
 					!strings.Contains(history[0]["content"], "你就是视频里的那只吗") {
 					t.Fatalf("merged policy and evidence do not match include=%t", include)
