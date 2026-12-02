@@ -76,6 +76,7 @@ func biliEvent(work, id, root string, row map[string]any) creatorComment {
 	value := creatorComment{
 		Work: work, ID: id, Root: root, Text: strings.TrimSpace(biliString(biliMap(row["content"])["message"])),
 		Author: biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true, CanReply: true,
+		Images: biliCommentImageURLs(biliMap(row["content"])),
 	}
 	if biliString(row["action"]) == "1" {
 		value.Like = "accepted"
@@ -126,7 +127,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 				}
 			}
 			appendEvent := func(event creatorComment) {
-				if event.Text == "" {
+				if event.Text == "" && len(event.Images) == 0 {
 					return
 				}
 				events = append(events, event)

@@ -862,6 +862,20 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	if strings.TrimSpace(work.Recognition) == "" {
 		return nil, errors.New("作品内容待识别")
 	}
+	var mediaErr error
+	if app == "bilibili" {
+		var pending int
+		comments, pending = attachBiliReplyImages(ctx, chat.home, a, work.WorkID, comments)
+		if pending > 0 && requireAll {
+			mediaErr = fmt.Errorf("%d 条评论的图片或动图未能识别：%w", pending, errCreatorCommentImages)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(comments) == 0 {
+			return nil, mediaErr
+		}
+	}
 	var model companion.LanguageModel
 	var config LocalModelSettings
 	var err error
@@ -896,10 +910,10 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	} else {
 		policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。"
 	}
-	policy += "\n观众直接问候当前账号时可以第一人称回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制目标评论编号。单条尽量在 48 字内。"
+	policy += "\n观众直接问候当前账号时可以第一人称回应。评论附件用 image_observation 提供画面识别，按实际看到的内容回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制目标评论编号。单条尽量在 48 字内。"
 
 	if requireAll {
-		policy += " 为每条目标评论写一条非空待审草稿，逐条覆盖。"
+		policy += " 为每条目标评论写一条非空待审草稿。只有称呼、表情或图片时，也可以简短接话。"
 	} else {
 		policy += " 无需回复的评论可省略；全部省略时返回 {\"items\":[]}。"
 	}
@@ -948,7 +962,7 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		rows, err = parseCreatorReplyDrafts(value, ids)
 		if err == nil {
 			if !requireAll || len(rows) == len(ids) {
-				return append(collected, rows...), nil
+				return append(collected, rows...), mediaErr
 			}
 			collected = append(collected, rows...)
 			for _, row := range rows {
@@ -968,5 +982,5 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		}
 		policy += "\n上次校验：" + err.Error() + "。请按 items、id、text 协议生成当前提供的评论。"
 	}
-	return collected, fmt.Errorf("重试后草稿仍未全部生成：%w", err)
+	return collected, errors.Join(fmt.Errorf("重试后草稿仍未全部生成：%w", err), mediaErr)
 }

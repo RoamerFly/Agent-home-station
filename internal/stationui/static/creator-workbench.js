@@ -76,13 +76,17 @@
     node.addEventListener("error", () => node.replaceWith(fallback));
     return node;
   }
+  function biliCommentImages(urls) {
+    return Array.isArray(urls) ? urls.filter((url) => typeof url === "string" &&
+      url.startsWith("/api/local/apps/bilibili/workbench/comment-image?")) : [];
+  }
+
   function biliComment(row) {
     return {
       id: String(row.rpid_str || row.rpid || ""), parent: String(row.parent_str || row.parent || ""),
       author: row.member?.uname,
       avatar: row.member?.avatar_url, level: Number(row.member?.level_info?.current_level) || 0,
-      images: Array.isArray(row.content?.image_urls) ? row.content.image_urls.filter(
-        (url) => typeof url === "string" && url.startsWith("/api/local/apps/bilibili/workbench/comment-image?")) : [],
+      images: biliCommentImages(row.content?.image_urls),
       text: row.content?.message, time: row.ctime, likes: Number(row.like) || 0,
       liked: String(row.action) === "1", replyCount: Number(row.rcount) || 0
     };
@@ -1230,7 +1234,7 @@
         const saved = previous.get(row.id);
         const draft = row.draft || "";
         const unchanged = saved?.draft === draft;
-        return { ...row, editor: unchanged ? saved.editor : draft,
+        return { ...row, images: biliCommentImages(row.image_urls), editor: unchanged ? saved.editor : draft,
           requestID: unchanged ? saved.requestID : "" };
       }));
     }
@@ -1298,7 +1302,12 @@
         if (reviewKey(work) !== key) return;
         if (action === "review-generate") {
           setWorkReview(key, result.items);
-          work.reviewFeedback = result.items?.length ? "请审核下方草稿，再确认发送。" : "当前没有可生成草稿的未回复评论。";
+          const total = result.items?.length || 0;
+          const missing = Number(result.missing) || 0;
+          work.reviewFeedback = total
+            ? "已有 " + (total - missing) + " 条草稿" + (missing ? "，还有 " + missing + " 条待补写。" : "，请审核后确认发送。")
+            : "当前没有可生成草稿的未回复评论。";
+          if (result.notice) work.reviewFeedback += " " + result.notice;
         } else {
           const queued = Number(result.queued) || 0;
           const skipped = Number(result.skipped) || 0;

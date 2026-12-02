@@ -19,10 +19,12 @@ type creatorReplyDraft struct {
 }
 
 type creatorCommentExcerpt struct {
-	ID     string `json:"id,omitempty"`
-	Author string `json:"author,omitempty"`
-	Text   string `json:"text"`
-	Owner  bool   `json:"account_owner,omitempty"`
+	ID               string   `json:"id,omitempty"`
+	Author           string   `json:"author,omitempty"`
+	Text             string   `json:"text"`
+	Owner            bool     `json:"account_owner,omitempty"`
+	ImageURLs        []string `json:"-"`
+	ImageObservation string   `json:"image_observation,omitempty"`
 }
 
 type creatorReplyTarget struct {
@@ -35,10 +37,11 @@ type creatorReplyTarget struct {
 
 func biliReplyExcerpt(mid string, row map[string]any, limit int) creatorCommentExcerpt {
 	return creatorCommentExcerpt{
-		ID:     biliCommentID(row, "rpid"),
-		Author: creatorEvidenceText(biliString(biliMap(row["member"])["uname"]), 100),
-		Text:   creatorEvidenceText(biliString(biliMap(row["content"])["message"]), limit),
-		Owner:  biliCommentAuthor(row) == mid,
+		ID:        biliCommentID(row, "rpid"),
+		Author:    creatorEvidenceText(biliString(biliMap(row["member"])["uname"]), 100),
+		Text:      creatorEvidenceText(biliString(biliMap(row["content"])["message"]), limit),
+		Owner:     biliCommentAuthor(row) == mid,
+		ImageURLs: biliCommentImageURLs(biliMap(row["content"])),
 	}
 }
 
@@ -88,7 +91,7 @@ func (b *biliWorkbench) replyTargetForEvent(ctx context.Context, a creatorPlatfo
 	threads map[string]biliReplyThread) (creatorReplyTarget, error) {
 	if event.Root == "" || event.Root == event.ID {
 		return creatorReplyTarget{ID: event.ID, Chain: []creatorCommentExcerpt{{
-			ID: event.ID, Author: creatorEvidenceText(event.Author, 100), Text: creatorEvidenceText(event.Text, 3500),
+			ID: event.ID, Author: creatorEvidenceText(event.Author, 100), Text: creatorEvidenceText(event.Text, 3500), ImageURLs: event.Images,
 		}}}, nil
 	}
 
@@ -289,6 +292,7 @@ var (
 	errCreatorDraftFormat     = errors.New("模型未返回可识别的评论草稿")
 	errCreatorDraftMapping    = errors.New("评论草稿与本次评论对应有误")
 	errCreatorDraftIncomplete = errors.New("评论草稿未全部生成")
+	errCreatorCommentImages   = errors.New("评论图片或动图暂未识别")
 )
 
 func parseCreatorReplyDrafts(raw string, ids map[string]bool) ([]creatorReplyDraft, error) {

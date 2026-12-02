@@ -13,23 +13,32 @@ import (
 	"wechat-bot/internal/websession"
 )
 
-func (c *creatorAutomation) respondBiliReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string) {
+func (c *creatorAutomation) respondBiliReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, pending ...string) {
 	if !validCreatorWorkID("bilibili", work) {
 		websession.Fail(w, 400, "请选择要审核回复的作品")
 		return
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id,root,text,author,draft FROM event
- WHERE scope=? AND work=? AND reply_state='review' ORDER BY time,id`, a.Scope, work)
+	rows, err := db.QueryContext(ctx, `SELECT e.id,e.root,e.text,e.author,e.draft,COALESCE(m.images,'') FROM event e
+ LEFT JOIN bili_comment_media m ON m.scope=e.scope AND m.work=e.work AND m.id=e.id
+ WHERE e.scope=? AND e.work=? AND e.reply_state='review' ORDER BY e.time,e.id`, a.Scope, work)
 	if err != nil {
 		websession.Fail(w, 503, "待审评论暂不可读")
 		return
 	}
 	defer rows.Close()
 	items := []creatorComment{}
+	missing := 0
 	for rows.Next() {
 		row := creatorComment{Work: work, Reply: "review"}
-		if err = rows.Scan(&row.ID, &row.Root, &row.Text, &row.Author, &row.Draft); err != nil {
+		var images string
+		if err = rows.Scan(&row.ID, &row.Root, &row.Text, &row.Author, &row.Draft, &images); err != nil {
 			break
+		}
+		if images != "" && json.Unmarshal([]byte(images), &row.Images) == nil {
+			row.ImagePaths = biliLocalCommentImageURLs(row.Images)
+		}
+		if row.Draft == "" {
+			missing++
 		}
 		items = append(items, row)
 	}
@@ -37,7 +46,11 @@ func (c *creatorAutomation) respondBiliReview(w http.ResponseWriter, ctx context
 		websession.Fail(w, 503, "待审评论暂不可读")
 		return
 	}
-	websession.Respond(w, 200, map[string]any{"items": items})
+	out := map[string]any{"items": items, "missing": missing}
+	if len(pending) != 0 {
+		out["notice"] = pending[0]
+	}
+	websession.Respond(w, 200, out)
 }
 
 func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount,
@@ -94,6 +107,12 @@ func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.
 			respondCreatorBiliBackoff(w, pause)
 		case biliCommentsClosed(err):
 			websession.Fail(w, 409, "B 站已关闭该作品的评论区")
+		case errors.Is(err, errCreatorDraftIncomplete), errors.Is(err, errCreatorCommentImages):
+			notice := "可对尚无草稿的评论单独点 AI 回复，也可以手动填写。"
+			if errors.Is(err, errCreatorCommentImages) {
+				notice = "部分评论的图片或动图暂未识别，可单条重试或手动填写。"
+			}
+			c.respondBiliReview(w, ctx, db, a, work, notice)
 		default:
 			websession.Fail(w, 409, err.Error())
 		}
@@ -130,11 +149,15 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 	work, _ = c.chat.loadCreatorUnderstanding(interpretCtx, a, work, true, check)
 	cancel()
 	var incomplete error
-	for offset := 0; offset < len(needs); offset += 30 {
+	batchSize := 12
+	if settings, err := c.chat.models.View(); err == nil {
+		batchSize = max(1, min(16, settings.MaxTokens/64))
+	}
+	for offset := 0; offset < len(needs); offset += batchSize {
 		if err := check(); err != nil {
 			return err
 		}
-		batch := needs[offset:min(offset+30, len(needs))]
+		batch := needs[offset:min(offset+batchSize, len(needs))]
 		drafts, generationErr := generateCreatorReplies(ctx, c.chat, a, work, batch, true)
 		if err := check(); err != nil {
 			return err
@@ -145,8 +168,8 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 				return err
 			}
 		}
-		if errors.Is(generationErr, errCreatorDraftIncomplete) {
-			incomplete = errCreatorDraftIncomplete
+		if errors.Is(generationErr, errCreatorDraftIncomplete) || errors.Is(generationErr, errCreatorCommentImages) {
+			incomplete = errors.Join(incomplete, generationErr)
 		} else if generationErr != nil {
 			return generationErr
 		}

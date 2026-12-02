@@ -24,21 +24,23 @@ type creatorAutomationSettings struct {
 }
 
 type creatorComment struct {
-	Work       string `json:"work_id"`
-	ID         string `json:"id"`
-	Root       string `json:"root,omitempty"`
-	Text       string `json:"text"`
-	Author     string `json:"author"`
-	Time       int64  `json:"time"`
-	Seen       int64  `json:"seen"`
-	Like       string `json:"like"`
-	Reply      string `json:"reply"`
-	Draft      string `json:"draft,omitempty"`
-	Operation  string `json:"-"`
-	CanLike    bool   `json:"-"`
-	CanReply   bool   `json:"-"`
-	LikeAfter  int64  `json:"-"`
-	ReplyAfter int64  `json:"-"`
+	Work       string   `json:"work_id"`
+	ID         string   `json:"id"`
+	Root       string   `json:"root,omitempty"`
+	Text       string   `json:"text"`
+	Author     string   `json:"author"`
+	Time       int64    `json:"time"`
+	Seen       int64    `json:"seen"`
+	Like       string   `json:"like"`
+	Reply      string   `json:"reply"`
+	Draft      string   `json:"draft,omitempty"`
+	Images     []string `json:"-"`
+	ImagePaths []string `json:"image_urls,omitempty"`
+	Operation  string   `json:"-"`
+	CanLike    bool     `json:"-"`
+	CanReply   bool     `json:"-"`
+	LikeAfter  int64    `json:"-"`
+	ReplyAfter int64    `json:"-"`
 }
 
 type creatorRound struct {
@@ -75,6 +77,10 @@ CREATE INDEX IF NOT EXISTS creator_event_round ON event(round,seen,id);
 CREATE INDEX IF NOT EXISTS creator_event_target ON event(scope,work,root);
 CREATE TABLE IF NOT EXISTS manual_action_delay(
  scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, like_after INTEGER NOT NULL, reply_after INTEGER NOT NULL,
+ PRIMARY KEY(scope,work,id)
+);
+CREATE TABLE IF NOT EXISTS bili_comment_media(
+ scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, images TEXT NOT NULL,
  PRIMARY KEY(scope,work,id)
 );
 CREATE TABLE IF NOT EXISTS bili_human_action(
@@ -208,6 +214,13 @@ func saveCollectedCreatorComments(ctx context.Context, tx *sql.Tx, scope string,
 			}
 			if deleted {
 				continue
+			}
+			if len(event.Images) > 0 {
+				images, _ := json.Marshal(event.Images)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO bili_comment_media(scope,work,id,images) VALUES(?,?,?,?)
+ ON CONFLICT(scope,work,id) DO UPDATE SET images=excluded.images WHERE images<>excluded.images`, scope, event.Work, event.ID, string(images)); err != nil {
+					return err
+				}
 			}
 		}
 		// Douyin uses a notification ID for the job and the platform comment ID
@@ -352,8 +365,9 @@ func readCreatorRoundRows(rows *sql.Rows) ([]creatorRound, error) {
 
 func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result *creatorRound) error {
 	rows, err := db.QueryContext(ctx, `SELECT e.work,e.id,e.root,e.text,e.author,e.time,e.seen,e.like_state,e.reply_state,e.draft,e.operation,e.can_like,e.can_reply,
- COALESCE(d.like_after,0),COALESCE(d.reply_after,0) FROM event e
+ COALESCE(d.like_after,0),COALESCE(d.reply_after,0),COALESCE(m.images,'') FROM event e
  LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
+ LEFT JOIN bili_comment_media m ON m.scope=e.scope AND m.work=e.work AND m.id=e.id
  WHERE e.scope=? AND e.round=? ORDER BY e.seen,e.id`, scope, result.ID)
 	if err != nil {
 		return err
@@ -362,9 +376,13 @@ func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result 
 	result.Comments = []creatorComment{}
 	for rows.Next() {
 		var event creatorComment
+		var images string
 		if err := rows.Scan(&event.Work, &event.ID, &event.Root, &event.Text, &event.Author, &event.Time, &event.Seen,
-			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply, &event.LikeAfter, &event.ReplyAfter); err != nil {
+			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply, &event.LikeAfter, &event.ReplyAfter, &images); err != nil {
 			return err
+		}
+		if images != "" {
+			_ = json.Unmarshal([]byte(images), &event.Images)
 		}
 		result.Comments = append(result.Comments, event)
 	}

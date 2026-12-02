@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"wechat-bot/internal/websession"
@@ -121,22 +123,65 @@ func biliCreatorAvatarPath(raw string) string {
 
 const biliCreatorCommentImageRoute = "/api/local/apps/bilibili/workbench/comment-image"
 
+func biliCommentImageURLs(content map[string]any) []string {
+	var images []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		u, err := biliCreatorCoverURL(raw)
+		if err != nil || len(raw) > 1024 {
+			return
+		}
+		u.Fragment, u.RawQuery, u.ForceQuery = "", "", false
+		key := u.String()
+		if !seen[key] {
+			seen[key] = true
+			images = append(images, key)
+		}
+	}
+	pictures, _ := content["pictures"].([]any)
+	for _, picture := range pictures {
+		entry := biliMap(picture)
+		raw := biliString(entry["gif_url"])
+		if raw == "" {
+			raw = biliString(entry["img_src"])
+		}
+		add(raw)
+	}
+	emotes := biliMap(content["emote"])
+	message := biliString(content["message"])
+	for _, token := range slices.Sorted(maps.Keys(emotes)) {
+		if token == "" || !strings.Contains(message, token) {
+			continue
+		}
+		emote := biliMap(emotes[token])
+		raw := biliString(emote["gif_url"])
+		if raw == "" {
+			raw = biliString(emote["url"])
+			u, err := url.Parse(raw)
+			if err != nil || !strings.HasSuffix(strings.ToLower(u.Path), ".gif") {
+				continue
+			}
+		}
+		add(raw)
+	}
+	return images
+}
+
+func biliLocalCommentImageURLs(source []string) []string {
+	out := make([]string, 0, len(source))
+	for _, raw := range source {
+		out = append(out, biliCreatorCommentImageRoute+"?image="+url.QueryEscape(raw))
+	}
+	return out
+}
+
 func biliAddCommentMedia(row map[string]any) {
 	if member := biliMap(row["member"]); member != nil {
 		member["avatar_url"] = biliCreatorAvatarPath(biliString(member["avatar"]))
 	}
 	content := biliMap(row["content"])
-	pictures, _ := content["pictures"].([]any)
-	images := make([]string, 0, len(pictures))
-	for _, picture := range pictures {
-		raw := biliString(biliMap(picture)["img_src"])
-		if u, err := biliCreatorCoverURL(raw); err == nil && len(raw) <= 1024 {
-			u.Fragment, u.RawQuery, u.ForceQuery = "", "", false
-			images = append(images, biliCreatorCommentImageRoute+"?image="+url.QueryEscape(u.String()))
-		}
-	}
-	if len(images) > 0 {
-		content["image_urls"] = images
+	if images := biliCommentImageURLs(content); len(images) > 0 {
+		content["image_urls"] = biliLocalCommentImageURLs(images)
 	}
 }
 
