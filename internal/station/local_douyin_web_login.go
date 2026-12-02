@@ -80,6 +80,7 @@ type localDouyinWebInput struct {
 	MemoryScope           string  `json:"memory_scope,omitempty"`
 	AllowMemory           *bool   `json:"allow_memory,omitempty"`
 	noticeAccount         *string
+	commentWorkbench      bool
 }
 
 type localDouyinWebRecord struct {
@@ -655,12 +656,25 @@ func (m *localDouyinWebLogin) apply(ctx context.Context, fish string, in *localD
 		if account != "" && in.AllowNoticeAgent != nil {
 			agent = *in.AllowNoticeAgent
 		}
-		if account != record.NoticeAccount || agent != record.NoticeAgent {
-			record.NoticeAccount = account
-			record.NoticeAgent = agent
-			if save() != nil {
-				return fail(503, "互动通知授权未保存，请重新读取后核对")
+		record.NoticeAccount = account
+		record.NoticeAgent = agent
+		if in.commentWorkbench {
+			if !record.WorksEnabled {
+				record.WorksCatalogGrant, err = localDouyinWebID()
+				if err != nil {
+					return fail(503, "无法创建本人作品目录授权")
+				}
 			}
+			record.WorksEnabled = true
+			record.ReadEnabled = true
+			record.ReadScope = "home_and_videos"
+			record.CommentsEnabled = true
+			if in.AllowReplies != nil && *in.AllowReplies {
+				record.RepliesEnabled = true
+			}
+		}
+		if record != original && save() != nil {
+			return fail(503, "抖音评论或互动通知授权未保存，请重新读取后核对")
 		}
 	case "set_notice_agent":
 		if in.AllowNoticeAgent == nil {

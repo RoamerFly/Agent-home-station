@@ -37,6 +37,7 @@ type localDouyinNoticeInput struct {
 	Revision      uint64 `json:"revision"`
 	Ticket        string `json:"ticket,omitempty"`
 	AllowMarkRead bool   `json:"allow_mark_read,omitempty"`
+	AllowReplies  bool   `json:"allow_replies,omitempty"`
 	Pages         int    `json:"pages,omitempty"`
 	Continuation  string `json:"continuation,omitempty"`
 }
@@ -105,9 +106,15 @@ func (m *localDouyinWebLogin) noticeRoutes(owner *websession.Store, mux *http.Se
 		if !websession.Decode(w, r, &input) {
 			return
 		}
+		combined := input.Action == "enable_comment_workbench"
+		enable := input.Action == "enable" || combined
+		if input.AllowReplies && !combined {
+			websession.Fail(w, http.StatusBadRequest, "请通过评论工作台授权入口开启回复")
+			return
+		}
 		switch input.Action {
-		case "bind", "revoke", "enable":
-			if (input.Action != "enable" && input.AllowMarkRead) || input.Ticket != "" || input.Pages != 0 || input.Continuation != "" {
+		case "bind", "revoke", "enable", "enable_comment_workbench":
+			if (!enable && input.AllowMarkRead) || input.Ticket != "" || input.Pages != 0 || input.Continuation != "" {
 				websession.Fail(w, http.StatusBadRequest, "账号设置不接受通知读取参数")
 				return
 			}
@@ -116,7 +123,7 @@ func (m *localDouyinWebLogin) noticeRoutes(owner *websession.Store, mux *http.Se
 			websession.Fail(w, http.StatusBadRequest, "互动通知操作无效")
 			return
 		}
-		if (input.Action == "enable" || input.Action == "prepare" || input.Action == "read") && !input.AllowMarkRead {
+		if (enable || input.Action == "prepare" || input.Action == "read") && !input.AllowMarkRead {
 			websession.Fail(w, http.StatusForbidden, "请明确确认这次读取可能标记已读")
 			return
 		}
@@ -146,15 +153,19 @@ func (m *localDouyinWebLogin) noticeRoutes(owner *websession.Store, mux *http.Se
 				return
 			}
 			update := localDouyinWebInput{Action: "set_notice", Revision: input.Revision, noticeAccount: &account}
-			if input.Action == "enable" {
+			if enable {
 				update.AllowNoticeAgent = &input.AllowMarkRead
+			}
+			update.commentWorkbench = combined
+			if combined && input.AllowReplies {
+				update.AllowReplies = &input.AllowReplies
 			}
 			view, status, err := m.apply(ctx, identity.FishID, &update)
 			if err != nil {
 				websession.Fail(w, status, err.Error())
 				return
 			}
-			if input.Action == "enable" {
+			if enable {
 				websession.Respond(w, http.StatusOK, view)
 				return
 			}
@@ -182,16 +193,20 @@ func (m *localDouyinWebLogin) noticeRoutes(owner *websession.Store, mux *http.Se
 			}
 			return nil
 		}
-		if input.Action == "bind" || input.Action == "enable" {
+		if input.Action == "bind" || enable {
 			account := record.NoticeAccount
 			if input.Action == "bind" && account != "" {
 				websession.Fail(w, http.StatusConflict, "请先撤销旧账号绑定，再核对新账号")
 				return
 			}
-			if account == "" {
+			if account == "" || combined {
 				account, err = m.probeNotice(ctx, profile, authorize)
 				if err != nil || !validDouyinNoticeAccount(account) {
 					localDouyinNoticeFailure(w, err)
+					return
+				}
+				if record.NoticeAccount != "" && account != record.NoticeAccount {
+					websession.Fail(w, http.StatusConflict, "抖音网页登录账号已变更，请重新登录并确认后授权")
 					return
 				}
 			}

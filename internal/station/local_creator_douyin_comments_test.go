@@ -100,7 +100,7 @@ func TestCreatorDouyinCommentsRouteKeepsExactThreadAndReusesLikeReceipt(t *testi
 		return stationbrowser.DouyinCommentPage{}, stationbrowser.ErrDouyinWebLoginRequired
 	}
 	if code, out := f.request(http.MethodPost, path, map[string]any{"action": "read", "work_id": work}, true); code != 409 ||
-		!strings.Contains(out["error"].(string), "网页验证") {
+		out["code"] != "douyin_video_login_required" || !strings.Contains(out["error"].(string), "网页验证") {
 		t.Fatalf("web verification stage not reported: %d %v", code, out)
 	}
 }

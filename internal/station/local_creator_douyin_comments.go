@@ -54,6 +54,13 @@ func (c *creatorAutomation) douyinCommentRoutes(owner *websession.Store, mux *ht
 		ctx, cancel := context.WithTimeout(r.Context(), 85*time.Second)
 		defer cancel()
 		result, err := c.douyinCommentAction(ctx, in)
+		if errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired) {
+			websession.Respond(w, http.StatusConflict, map[string]string{
+				"code":  "douyin_video_login_required",
+				"error": "抖音视频页需要登录或网页验证，请在抖音登录窗口完成后刷新评论。",
+			})
+			return
+		}
 		if err != nil {
 			websession.Fail(w, 409, err.Error())
 			return
@@ -103,7 +110,7 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 		}
 		page, err := m.readComments(ctx, profile, stationbrowser.DouyinCommentsRequest{VideoID: work.ID, RootCommentID: in.Root, Cursor: in.Cursor, Limit: 20}, check)
 		if errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired) {
-			return nil, errors.New("抖音视频页需要登录或网页验证，请在工作台的账号与授权中处理")
+			return nil, err
 		}
 		if err != nil {
 			return nil, localDouyinWebReadError(err)

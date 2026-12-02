@@ -126,6 +126,13 @@
       const account = await send(loginURL, { action, revision: getAccount().revision, ...input });
       updateAccount(account, true);
     }
+    async function authorizeDouyinComments(allowReplies) {
+      const account = await send(noticeURL, {
+        action: "enable_comment_workbench", revision: getAccount().revision,
+        allow_mark_read: true, allow_replies: allowReplies
+      });
+      updateAccount(account, true);
+    }
     function grantSwitch(label, checked, apply, disabled = false) {
       const control = element("input");
       control.type = "checkbox";
@@ -142,17 +149,40 @@
       const connected = account.state === "saved" && account.available && !account.paused;
       const active = Boolean(account.attempt_id);
       login.append(pill(connected ? "已连接" : account.paused ? "应用已暂停" : "未连接", connected ? "green" : "neutral"),
-        element("p", "muted", active ? (account.signed_in ? "已检测到登录，请保存账号。" : "请在抖音窗口完成登录，再回到这里保存。") : "连接抖音账号后，可以开启本人作品读取、评论互动和发布。"),
+        element("p", "muted", active ? (account.signed_in ? "已检测到登录，请保存账号。" : "请在抖音窗口完成登录或网页验证，再回到这里保存。") : "连接抖音账号后，可以开启本人作品读取、评论互动和发布。"),
         element("div", "cw-tools",
           account.paused ? action("启用抖音应用", () => douyinAction("resume"), "primary") : null,
           !account.paused && !active && !connected ? action("打开抖音登录", () => douyinAction("begin", { approve_profile: true }), "primary") : null,
           active ? action("保存登录", () => douyinAction("confirm", { attempt_id: account.attempt_id }), "primary") : null,
           active ? action("取消登录", () => douyinAction("cancel", { attempt_id: account.attempt_id }), "quiet") : null,
           action("刷新账号状态", refreshState, "quiet")));
-      if (connected) {
-        login.append(disclosure("douyin-login", "重新登录",
-          element("p", "muted", "重新登录后可重新选择账号授权。"),
-          action("重新打开抖音登录", () => douyinAction("begin", { approve_profile: true }))));
+      if (active) {
+        login.append(element("p", "muted", "也可同时授权读取本人公开作品、视频页文字、评论和互动通知。读取通知时抖音可能标为已读。"),
+          action("保存登录并授权评论工作台", async () => {
+            await douyinAction("confirm", { attempt_id: account.attempt_id });
+            keepOpen.add("douyin-comment-workbench");
+            try {
+              await authorizeDouyinComments(false);
+            } catch (reason) {
+              reason.message = "登录已保存，互动通知授权尚未完成。" + reason.message;
+              throw reason;
+            }
+          }));
+      }
+      if (connected && !active) {
+        const commentsAuthorized = account.works_enabled && account.comments_enabled && account.notice_bound && account.notice_agent_enabled;
+        const replies = element("input");
+        replies.type = "checkbox";
+        replies.checked = Boolean(account.replies_enabled);
+        replies.disabled = busy || replies.checked;
+        login.append(disclosure("douyin-comment-workbench", "评论工作台授权",
+          element("p", "muted", commentsAuthorized ? "已授权读取本人公开作品、视频页文字、评论和互动通知。"
+            : "一次确认即可读取本人公开作品、视频页文字、评论和互动通知。抖音可能将通知标为已读。"),
+          commentsAuthorized ? null : element("label", "cw-switch", replies, element("span", "", "同时允许发送评论回复")),
+          commentsAuthorized ? null : action("一次授权评论工作台", () => authorizeDouyinComments(replies.checked), "primary")));
+        login.append(disclosure("douyin-login", "登录与网页验证",
+          element("p", "muted", "抖音网页要求验证时，请在工作台打开的抖音窗口完成。重新登录后可重新选择账号授权。"),
+          action("打开抖音登录窗口", () => douyinAction("begin", { approve_profile: true }))));
         login.append(disclosure("douyin-read", "作品与评论授权",
           grantSwitch("读取本人公开作品", account.works_enabled, (value) => douyinAction("set_works", { allow_works: value })),
           grantSwitch("读取视频内容", account.read_enabled, (value) => douyinAction("set_read", { allow_read: value, read_scope: value ? "home_and_videos" : undefined })),
@@ -292,7 +322,7 @@
     }
     render();
     return { node: page, enter(section) {
-      if (section === "douyin-notices") keepOpen.add(section);
+      if (section === "douyin-notices" || section === "douyin-login" || section === "douyin-comment-workbench") keepOpen.add(section);
       return perform(refreshState);
     }, leave: stopPoll };
   };

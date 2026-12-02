@@ -338,7 +338,7 @@
     }
     function roundAccess() {
       if (!connected()) return "请先连接当前应用的账号。";
-      if (douyin && !state.account.notice_agent_enabled) return "开启后将读取当前登录账号的互动通知，抖音可能将通知标为已读。";
+      if (douyin && !state.account.notice_agent_enabled) return "授权后可读取本人公开作品、视频页文字、评论和互动通知。抖音可能将通知标为已读。";
       return "";
     }
     function roundsPaused() {
@@ -845,10 +845,10 @@
         roundTimer = setTimeout(() => { if (state.page === "rounds" && !document.hidden) void loadRounds(); }, Math.min(delay, 2147483647));
       }
     }
-    async function enableDouyinRoundNotices() {
+    async function authorizeDouyinRoundAccess() {
       await run("round-notices", async () => {
         state.account = await sendJSON(appURL + "/web-notice", {
-          action: "enable", revision: state.account.revision, allow_mark_read: true
+          action: "enable_comment_workbench", revision: state.account.revision, allow_mark_read: true
         });
       });
       if (!roundAccess()) await loadRounds();
@@ -942,7 +942,7 @@
       scan.disabled = blocked;
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
         element("label", "", "状态", byState), element("label", "", "日期", day), scan,
-        douyin ? button("通知与互动设置", "quiet", () => openAccount("douyin-notices")) : null));
+        douyin ? button("评论工作台授权", "quiet", () => openAccount("douyin-comment-workbench")) : null));
       const rows = element("div", "cw-round-list", element("div", "cw-round-head",
         ...["作品", "回合时间", "状态", "互动统计"].map((value) => element("span", "", value))));
       const groups = state.groups.filter((group) => (!state.workFilter || group.workID === state.workFilter ||
@@ -968,14 +968,14 @@
       }
       const notice = access || (paused
         ? "B 站暂缓评论请求（HTTP " + state.platformStatus + "）。工作台将在 " + prettyTime(state.platformRetryAt) + " 后重新检查。"
-        : douyin && !state.account?.replies_enabled ? "可同步评论。使用一键回复前，请在通知与互动设置中开启评论回复许可。" : "");
+        : douyin && !state.account?.replies_enabled ? "可同步评论。使用一键回复前，请在账号与授权中开启评论回复许可。" : "");
       if (notice) {
         const status = element("p", "cw-status", notice);
         status.setAttribute("role", "status");
         content.append(status);
         if (douyin && connected() && !state.account.notice_agent_enabled) {
           const enabling = state.busy.has("round-notices");
-          const enable = button(enabling ? "正在核对账号…" : "启用互动通知读取", "primary", () => void enableDouyinRoundNotices());
+          const enable = button(enabling ? "正在核对账号…" : "一次授权评论工作台", "primary", () => void authorizeDouyinRoundAccess());
           enable.disabled = enabling;
           content.append(enable);
         }
@@ -1200,9 +1200,16 @@
         const size = 20;
         let rows, more;
         if (douyin) {
-          const result = await sendJSON(appURL + "/workbench/comments", {
-            action: "read", work_id: work.id, root_id: root, cursor: entry.cursor || ""
-          });
+          entry.verificationRequired = false;
+          let result;
+          try {
+            result = await sendJSON(appURL + "/workbench/comments", {
+              action: "read", work_id: work.id, root_id: root, cursor: entry.cursor || ""
+            });
+          } catch (reason) {
+            entry.verificationRequired = reason.body?.code === "douyin_video_login_required";
+            throw reason;
+          }
           rows = result.items || [];
           more = result.complete === false && !!result.next_cursor && result.next_cursor !== entry.cursor;
           entry.cursor = result.next_cursor;
@@ -1744,6 +1751,7 @@
       if (!work) { column.append(blank("选择作品后查看评论。")); return column; }
       if (douyin && !douyinCommentsAllowed(work)) {
         column.append(blank(work.video ? "在账号与授权中开启评论读取后可查看。" : "当前抖音图文评论读取暂不可用。"));
+        if (work.video) column.append(button("评论工作台授权", "", () => openAccount("douyin-comment-workbench")));
         return column;
       }
       const key = commentListKey(work);
@@ -1867,7 +1875,8 @@
             const names = new Map(children.map((reply) => [reply.id, reply.author]));
             const replies = element("div", "cw-public-replies",
               ...children.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author, reviewFor(reply.id))),
-              moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : null, message("comments-" + threadKey));
+              moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : null, message("comments-" + threadKey),
+              thread?.verificationRequired ? button("处理抖音登录或验证", "", () => openAccount("douyin-login")) : null);
             article.append(replies);
           }
         }
@@ -1885,7 +1894,8 @@
         viewport.classList.add("has-review");
         viewport.append(navigation.nav);
       }
-      column.append(message("comments-" + key), viewport);
+      column.append(message("comments-" + key),
+        entry?.verificationRequired ? button("处理抖音登录或验证", "", () => openAccount("douyin-login")) : null, viewport);
       return column;
     }
 
