@@ -242,7 +242,7 @@
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
-      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), commentLoads: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
+      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), commentLoads: new Map(), reviewLoads: new Map(), fullReviewLists: new Set(), reviewSelection: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
 
     const nav = element("nav");
@@ -384,6 +384,8 @@
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusKey = focused?.dataset.focusKey;
       const workScroll = panel.querySelector(".cw-work-list")?.scrollTop || 0;
+      const commentList = panel.querySelector(".cw-public-comment-list");
+      const commentScroll = commentList?.scrollTop || 0;
       const activityScroll = panel.querySelector(".cw-activity-list")?.scrollTop || 0;
       const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
@@ -408,6 +410,10 @@
       generation.setVisible(!state.accountPage && state.page === "works" && state.workTab === "drafts");
       const workList = panel.querySelector(".cw-work-list");
       if (workList) workList.scrollTop = workScroll;
+      const nextComments = panel.querySelector(".cw-public-comment-list");
+      if (nextComments && commentList?.dataset.listKey === nextComments.dataset.listKey) {
+        nextComments.scrollTop = commentScroll;
+      }
       const activityList = panel.querySelector(".cw-activity-list");
       if (activityList) activityList.scrollTop = activityScroll;
       const nextLog = panel.querySelector(".cw-chat-log");
@@ -1158,7 +1164,7 @@
       if (!state.workComments.has(commentListKey(work))) await loadWorkComments(work);
     }
 
-    async function loadWorkComments(work, { refresh = false, root = "" } = {}) {
+    async function loadWorkComments(work, { refresh = false, root = "", paint = true } = {}) {
       if (douyin && !douyinCommentsAllowed(work)) return;
       const sort = !douyin && !root ? state.commentSort : undefined;
       const key = commentListKey(work, root);
@@ -1184,7 +1190,7 @@
           if (entry.closed) entry.rows = [];
           rows = (result.replies || []).map(biliComment);
           const count = Number(result.page?.count ?? NaN);
-          more = rows.length >= size && (!Number.isFinite(count) || page * size < count);
+          more = rows.length > 0 && (Number.isFinite(count) ? page * size < count : rows.length >= size);
         }
         const seen = new Set(entry.rows.map((row) => row.id));
         const fresh = rows.filter((row) => row.id && !seen.has(row.id) && seen.add(row.id));
@@ -1193,10 +1199,10 @@
         entry.page = page;
       }, false);
       state.commentLoads.set(key, loading);
-      updateCommentColumn(work);
+      if (paint) updateCommentColumn(work);
       try { await loading; }
       finally { state.commentLoads.delete(key); }
-      updateCommentColumn(work);
+      if (paint) updateCommentColumn(work);
     }
 
     function updateCommentColumn(work) {
@@ -1206,8 +1212,12 @@
       const active = current.contains(document.activeElement) ? document.activeElement : null;
       const focusKey = active?.dataset.focusKey;
       const selection = typeof active?.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
+      const list = current.querySelector(".cw-public-comment-list");
+      const scrollTop = list?.scrollTop || 0;
       const next = renderWorkComments(currentWork());
+      const nextList = next.querySelector(".cw-public-comment-list");
       current.replaceWith(next);
+      if (nextList && list?.dataset.listKey === nextList.dataset.listKey) nextList.scrollTop = scrollTop;
       const focus = focusKey && [...next.querySelectorAll("[data-focus-key]")].find((item) => item.dataset.focusKey === focusKey);
       if (focus) {
         focus.focus({ preventScroll: true });
@@ -1218,6 +1228,7 @@
     function moreComments(work, root = "") {
       const key = commentListKey(work, root);
       const entry = state.workComments.get(key);
+      if (state.reviewLoads.get(reviewKey(work))?.all) return null;
       const control = button("加载更多", "quiet", () => void loadWorkComments(work, { root }));
       control.dataset.focusKey = "comment-more-" + key;
       control.disabled = state.busy.has("comments-" + key);
@@ -1245,24 +1256,35 @@
       if (reviewKey(work) === key && (!readOnly || !state.busy.has("review-" + key))) setWorkReview(key, result.items);
     }
 
-    async function revealReviewThreads(work) {
+    async function revealReviewThreads(work, all = false) {
       const key = reviewKey(work);
-      const visible = () => state.page === "works" && state.workTab === "public" &&
+      const visible = () => !state.accountPage && state.page === "works" && state.workTab === "public" &&
         currentWork()?.id === work.id && reviewKey(work) === key;
-      const groups = new Map();
-      for (const draft of state.reviews.get(key) || []) {
-        if (!groups.has(draft.root)) groups.set(draft.root, new Set());
-        if (draft.id !== draft.root) groups.get(draft.root).add(draft.id);
+      if (!visible() || (!all && !state.reviews.get(key)?.length)) return;
+      const running = state.reviewLoads.get(key);
+      if (running) {
+        if (!all || running.all) return running.task;
+        await running.task;
+        return revealReviewThreads(work, true);
       }
-      if (!groups.size || !visible()) return;
-      await run("review-reveal-" + key, async () => {
+      const load = { all };
+      state.reviewLoads.set(key, load);
+      load.task = (async () => {
+        const groups = new Map();
+        for (const draft of state.reviews.get(key) || []) {
+          if (!groups.has(draft.root)) groups.set(draft.root, new Set());
+          if (draft.id !== draft.root) groups.get(draft.root).add(draft.id);
+        }
         const listKey = commentListKey(work);
         while (visible() && commentListKey(work) === listKey) {
           const entry = state.workComments.get(listKey);
-          const present = new Set(entry?.rows.map((row) => row.id));
-          if ([...groups.keys()].every((id) => present.has(id)) || entry?.closed || entry?.more === false) break;
+          if (entry?.closed || entry?.more === false) break;
+          if (!load.all) {
+            const present = new Set(entry?.rows.map((row) => row.id));
+            if ([...groups.keys()].every((id) => present.has(id))) break;
+          }
           const prior = entry?.page || 0;
-          await loadWorkComments(work);
+          await loadWorkComments(work, { paint: !all });
           if ((state.workComments.get(listKey)?.page || 0) <= prior) break;
         }
         for (const [root, needed] of groups) {
@@ -1272,15 +1294,19 @@
           let entry = state.workComments.get(threadKey);
           if (entry) entry.collapsed = false;
           while (visible() && !entry?.closed && entry?.more !== false &&
-              [...needed].some((id) => !entry?.rows.some((row) => row.id === id))) {
+              (load.all || [...needed].some((id) => !entry?.rows.some((row) => row.id === id)))) {
             const prior = entry?.page || 0;
-            await loadWorkComments(work, { root });
+            await loadWorkComments(work, { root, paint: !all });
             entry = state.workComments.get(threadKey);
             if ((entry?.page || 0) <= prior) break;
           }
         }
-      }, false);
+      })().finally(() => {
+        state.reviewLoads.delete(key);
+        updateCommentColumn(work);
+      });
       updateCommentColumn(work);
+      return load.task;
     }
 
     async function loadWorkReview(work) {
@@ -1288,7 +1314,7 @@
       const name = "review-read-" + key;
       await run(name, () => fetchWorkReview(work, key, true), false);
       updateCommentColumn(work);
-      void revealReviewThreads(work);
+      void revealReviewThreads(work, state.fullReviewLists.has(key));
     }
 
     async function changeWorkReview(work, action, drafts) {
@@ -1323,8 +1349,11 @@
           updateCommentColumn(work);
         }
         void loadWorkUsage(work);
-        void revealReviewThreads(work);
+        state.reviewSelection.delete(key);
+        state.fullReviewLists.add(key);
+        const filling = revealReviewThreads(work, true);
         document.getElementById("cw-comment-heading-" + work.id)?.scrollIntoView({ block: "start" });
+        await filling;
       }
     }
 
@@ -1373,6 +1402,7 @@
       const form = element("form", "cw-comment-form cw-inline-review", input,
         element("div", "cw-inline-review-actions", send),
         message(name), message(operation));
+      form.dataset.reviewDraftId = row.id;
       form.addEventListener("submit", (event) => {
         event.preventDefault();
         if (!send.disabled) void mutateComment(work, root, target, row, true);
@@ -1604,6 +1634,55 @@
       return element("div", "cw-comment-entry", avatar(author, row.avatar), content);
     }
 
+    function reviewNavigation(work, ordered, list, heading) {
+      const key = reviewKey(work);
+      const ready = () => ordered.filter((row) => row.editor.trim() && !row.requestID);
+      const position = element("span", "cw-review-position");
+      position.setAttribute("role", "status");
+      const index = () => ready().findIndex((row) => row.id === state.reviewSelection.get(key));
+      function jump(offset) {
+        const target = ready()[index() + offset];
+        if (!target) return;
+        state.reviewSelection.set(key, target.id);
+        const thread = state.workComments.get(commentKey(work, target.root));
+        if (target.root !== target.id && thread?.collapsed) {
+          thread.collapsed = false;
+          updateCommentColumn(work);
+        }
+        const current = panel.querySelector(".cw-public-comment-list");
+        const form = current?.querySelector('[data-review-draft-id="' + CSS.escape(target.id) + '"]');
+        if (form) {
+          const input = form.querySelector("textarea");
+          current.scrollTop += input.getBoundingClientRect().top - current.getBoundingClientRect().top - 56;
+          input.scrollIntoView({ block: "nearest" });
+          input.focus({ preventScroll: true });
+        }
+        paint();
+      }
+      const previous = button("↑ 上一条", "quiet", () => jump(-1));
+      const next = button("↓ 下一条", "quiet", () => jump(1));
+      const top = button("回顶部", "quiet", () => {
+        state.reviewSelection.delete(key);
+        list.scrollTop = 0;
+        heading.scrollIntoView({ block: "start" });
+        paint();
+      });
+      previous.dataset.focusKey = "review-prev";
+      next.dataset.focusKey = "review-next";
+      top.dataset.focusKey = "review-top";
+      function paint() {
+        const available = ready();
+        const active = index();
+        previous.disabled = active <= 0;
+        next.disabled = active + 1 >= available.length;
+        position.textContent = (active + 1) + " / " + available.length;
+      }
+      paint();
+      const nav = element("nav", "cw-review-nav", position, previous, next, top);
+      nav.setAttribute("aria-label", "回复草稿导航");
+      return { nav, paint };
+    }
+
     function renderWorkComments(work) {
       const heading = element("h3", "cw-comments-heading", "评论区");
       const header = element("div", "cw-titleline", heading);
@@ -1617,23 +1696,32 @@
       const key = commentListKey(work);
       const entry = state.workComments.get(key);
       const busy = state.busy.has("comments-" + key);
-      const refresh = button("刷新评论", "quiet", () => void loadWorkComments(work, { refresh: true }));
+      const fullReview = state.fullReviewLists.has(reviewKey(work));
+      const filling = state.reviewLoads.get(reviewKey(work))?.all;
+      const refresh = button("刷新评论", "quiet", async () => {
+        await loadWorkComments(work, { refresh: true });
+        if (fullReview && !state.errors.has("comments-" + key)) await revealReviewThreads(work, true);
+      });
       refresh.dataset.focusKey = "comment-refresh";
-      refresh.disabled = busy;
+      refresh.disabled = busy || filling;
       const tools = element("div", "cw-tools cw-comments-count",
         element("small", "", entry?.page ? "已载入 " + entry.rows.length + " 条主评论" : ""));
       if (!douyin) {
         const order = select([["hot", "按热度"], ["time", "按时间"]], state.commentSort, (value) => {
           state.commentSort = value;
-          if (!state.workComments.get(commentListKey(work))?.page) void loadWorkComments(work);
+          if (fullReview) void revealReviewThreads(work, true);
+          else if (!state.workComments.get(commentListKey(work))?.page) void loadWorkComments(work);
           else updateCommentColumn(work);
         });
+        order.disabled = !!filling;
         order.setAttribute("aria-label", "评论排序");
         order.dataset.focusKey = "comment-sort";
         tools.append(order);
       }
       let reviewFor = () => null;
+      let updateNavigation = () => {};
       const reviewRoots = new Map();
+      const ordered = [];
       if (!douyin) {
         heading.id = "cw-comment-heading-" + work.id;
         const key = reviewKey(work);
@@ -1648,6 +1736,7 @@
             const count = ready().length;
             send.textContent = count ? "确认发送（" + count + "）" : "确认发送";
             send.disabled = waiting || !count || drafts.some((row) => state.busy.has("review-draft-" + key + "/" + row.id));
+            updateNavigation();
           };
           updateConfirm();
           tools.prepend(send);
@@ -1661,10 +1750,16 @@
         const feedback = element("p", "cw-status", waiting ? "正在处理回复草稿…" : work.reviewFeedback || "");
         feedback.setAttribute("role", "status");
         column.append(feedback, message("review-read-" + key), message("review-" + key));
+        if (state.reviewLoads.get(key)?.all) {
+          const progress = element("p", "cw-status", "正在加载全部评论与待审楼层…");
+          progress.setAttribute("role", "status");
+          column.append(progress);
+        }
       }
       header.append(tools, refresh);
       const list = element("div", "cw-public-comment-list");
       list.setAttribute("aria-label", "作品评论");
+      list.dataset.listKey = key;
       list.tabIndex = 0;
       const rows = [...(entry?.rows || [])];
       const present = new Set(rows.map((row) => row.id));
@@ -1676,7 +1771,9 @@
       }
       for (const row of rows) {
         const root = row.id;
-        const article = element("article", "cw-comment", commentBody(work, row, root, "", reviewFor(root)));
+        const parentReview = reviewFor(root);
+        if (parentReview) ordered.push(parentReview.row);
+        const article = element("article", "cw-comment", commentBody(work, row, root, "", parentReview));
         const pending = reviewRoots.get(root) || [];
         if (row.replyCount > 0 || row.has_replies || pending.length) {
           const threadKey = commentKey(work, root);
@@ -1695,10 +1792,14 @@
           open.setAttribute("aria-expanded", String(expanded));
           article.append(element("div", "cw-thread-actions", open));
           if (threadBusy) article.append(element("small", "", "正在读取回复…"));
+          const children = [...(thread?.rows || [])];
+          const known = new Set(children.map((reply) => reply.id));
+          children.push(...pending.filter((reply) => !known.has(reply.id)));
+          for (const child of children) {
+            const review = reviewFor(child.id);
+            if (review) ordered.push(review.row);
+          }
           if (expanded) {
-            const children = [...(thread?.rows || [])];
-            const known = new Set(children.map((reply) => reply.id));
-            children.push(...pending.filter((reply) => !known.has(reply.id)));
             const names = new Map(children.map((reply) => [reply.id, reply.author]));
             const replies = element("div", "cw-public-replies",
               ...children.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author, reviewFor(reply.id))),
@@ -1713,7 +1814,14 @@
       else if (entry?.page && !entry.rows.length) list.append(blank("这件作品暂无评论。"));
       const more = moreComments(work);
       if (more) list.append(more);
-      column.append(message("comments-" + key), list);
+      const viewport = element("div", "cw-comment-viewport", list);
+      if (ordered.length) {
+        const navigation = reviewNavigation(work, ordered, list, heading);
+        updateNavigation = navigation.paint;
+        viewport.classList.add("has-review");
+        viewport.append(navigation.nav);
+      }
+      column.append(message("comments-" + key), viewport);
       return column;
     }
 

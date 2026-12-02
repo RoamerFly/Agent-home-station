@@ -58,8 +58,7 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .cw-platform { background: var(--soft); color: var(--muted); padding: 4px 9px; border-radius: 5px; }
 .cw-page { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 16px; }
-.cw-content { min-height: 0; overflow: auto; }
-.cw-content,.cw-chat-log,.cw-activity-list,.cw-work-list,.cw-usage-details { scrollbar-width: none; }
+.cw-content { min-height: 0; overflow: auto; scrollbar-width: none; }
 .cw-content > .cw-page { flex: 1 0 auto; }
 .cw-panel { border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
 .cw-status { min-height: 0; color: var(--muted); margin: 0; font-size: 14px; }
@@ -171,7 +170,19 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-public-comments { margin-top: 12px; }
 .cw-public-comments > .cw-titleline { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .cw-public-comments .cw-comments-count { margin-left: auto; }
-.cw-public-comment-list { min-width: 0; }
+.cw-comment-viewport { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; }
+.cw-comment-viewport.has-review { grid-template-columns: minmax(0,1fr) auto; gap: 12px; align-items: start; }
+.cw-public-comment-list { min-width: 0; max-height: clamp(300px, 64dvh, 900px); overflow: auto;
+  padding: 0 12px 0 3px; scrollbar-gutter: stable; scroll-padding-block: 8px; }
+.cw-public-comment-list::-webkit-scrollbar { width: 10px; }
+.cw-public-comment-list::-webkit-scrollbar-track { background: var(--soft); border-radius: 8px; }
+.cw-public-comment-list::-webkit-scrollbar-thumb { background: #84776e; border: 2px solid var(--soft); border-radius: 8px; }
+.cw-public-comment-list::-webkit-scrollbar-thumb:hover { background: #685b52; }
+.cw-review-nav { position: sticky; top: 8px; display: grid; gap: 2px; padding: 7px; margin: 8px 2px 0 0; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--paper); box-shadow: 0 3px 12px #10233a1a; }
+.cw-review-nav .cw-button { min-height: 36px; padding: 6px 8px; font-size: .875rem; }
+.cw-review-position { color: var(--muted); text-align: center; font-size: .813rem; font-variant-numeric: tabular-nums; }
+
 .cw-public-comment-list > .cw-comment { padding-block: 14px; }
 .cw-comment-entry { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; align-items: start; }
 .cw-public-comment-body { display: grid; gap: 6px; }
