@@ -848,7 +848,7 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, app str
 	if profile.Persona != "" {
 		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
 	}
-	policy += "\n角色设定决定回复的口吻。先结合标题、简介、作品解读和同楼层对话，确定每条评论谈论的人物或物件，并沿用作品中的称呼。评论在说视频人物时，用该角色的名字或第三人称回应。仅在作品或评论明确指向当前回复者本人时，才用第一人称代入。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制原评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
+	policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。观众直接问候当前账号时可以第一人称回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制原评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
 	wrapped, _ := json.Marshal(struct {
 		Title         string               `json:"title"`
 		Description   string               `json:"description"`
