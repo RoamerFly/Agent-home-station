@@ -104,6 +104,43 @@ func TestCreatorReplyDraftCorrectsFormatOnce(t *testing.T) {
 	}
 }
 
+func TestCreatorBiliReplyIdentityComesFromAppPersona(t *testing.T) {
+	f := localChatFixture(t)
+	chat := f.handler.chat
+	const persona = "# 测试应用角色\n自称合成助手，与片中小鲸鱼是朋友。"
+	profile := localAppPersona{Persona: persona}
+	store := localAppPersonaStore{dir: f.handler.home.dataDir}
+	settings, err := chat.models.View()
+	if err != nil || settings.Persona == "" {
+		t.Fatalf("expected a workstation role: %v", err)
+	}
+	for _, include := range []bool{false, true} {
+		profile.IncludeWorkstation = include
+		profile, err = store.Save("bilibili", profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chat.modelFactory = func() (companion.LanguageModel, error) {
+			return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+				if !strings.Contains(policy, persona) ||
+					strings.Contains(policy, settings.Persona) != include ||
+					!strings.Contains(policy, "\n视频由当前 B 站账号") ||
+					!strings.Contains(policy, "用应用人设里的自称直接回答") ||
+					!strings.Contains(policy, "不能改变回复者的身份") ||
+					!strings.Contains(history[0]["content"], "你就是视频里的那只吗") {
+					t.Fatalf("merged policy and evidence do not match include=%t", include)
+				}
+				return `{"items":[{"id":"123","text":"我是合成助手，片里的小鲸鱼是朋友。"}]}`, nil
+			}), nil
+		}
+		_, err = generateCreatorReplies(t.Context(), chat, creatorPlatformAccount{App: "bilibili"},
+			creatorWorkContext{Recognition: "一只小鲸鱼出现在画面里。"}, []creatorReplyTarget{{ID: "123", Text: "你就是视频里的那只吗"}}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCreatorManualDraftRetriesOnlyMissingComments(t *testing.T) {
 	fixture := localChatFixture(t)
 	for _, complete := range []bool{true, false} {
