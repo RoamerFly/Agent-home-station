@@ -25,24 +25,24 @@ type creatorAutomationSettings struct {
 }
 
 type creatorComment struct {
-	Work       string        `json:"work_id"`
-	ID         string        `json:"id"`
-	Root       string        `json:"root,omitempty"`
-	Text       string        `json:"text"`
-	Author     string        `json:"author"`
-	Time       int64         `json:"time"`
-	Seen       int64         `json:"seen"`
-	Like       string        `json:"like"`
-	Reply      string        `json:"reply"`
-	Draft      string        `json:"draft,omitempty"`
-	Mentions   []biliMention `json:"-"`
-	Images     []string      `json:"-"`
-	ImagePaths []string      `json:"image_urls,omitempty"`
-	Operation  string        `json:"-"`
-	CanLike    bool          `json:"-"`
-	CanReply   bool          `json:"-"`
-	LikeAfter  int64         `json:"-"`
-	ReplyAfter int64         `json:"-"`
+	Work       string           `json:"work_id"`
+	ID         string           `json:"id"`
+	Root       string           `json:"root,omitempty"`
+	Text       string           `json:"text"`
+	Author     string           `json:"author"`
+	Time       int64            `json:"time"`
+	Seen       int64            `json:"seen"`
+	Like       string           `json:"like"`
+	Reply      string           `json:"reply"`
+	Draft      string           `json:"draft,omitempty"`
+	Mentions   []creatorMention `json:"-"`
+	Images     []string         `json:"-"`
+	ImagePaths []string         `json:"image_urls,omitempty"`
+	Operation  string           `json:"-"`
+	CanLike    bool             `json:"-"`
+	CanReply   bool             `json:"-"`
+	LikeAfter  int64            `json:"-"`
+	ReplyAfter int64            `json:"-"`
 }
 
 type creatorRound struct {

@@ -2,14 +2,17 @@ package station
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/stationbrowser"
 )
 
 func TestCreatorCommentReceiptKeepsFirstSeen(t *testing.T) {
@@ -250,7 +253,7 @@ func TestBiliReplyMentionsPreserveNamesAndOwnerThroughRound(t *testing.T) {
 			"members":            []any{map[string]any{"uname": "好 朋友", "mid": json.Number("456")}},
 		},
 	}
-	want := []biliMention{
+	want := []creatorMention{
 		{Name: "你在干什么", AccountID: "9007199254740993"},
 		{Name: "塔菲", AccountID: mid, AccountOwner: true},
 		{Name: "好 朋友", AccountID: "456"},
@@ -301,5 +304,46 @@ func TestBiliReplyMentionsPreserveNamesAndOwnerThroughRound(t *testing.T) {
 		{Text: "回复 @你在干什么 :你是大肥鱼还是塔菲？", Mentions: want[:1]},
 	}}); got != "" {
 		t.Fatalf("answered another user's identity question as the account owner: %q", got)
+	}
+}
+
+func TestDouyinReplyContextMatchesMentionByOwnerUID(t *testing.T) {
+	f := localChatFixture(t)
+	const ownerUID = "900"
+	owner := fmt.Sprintf("%x", sha256.Sum256([]byte(ownerUID)))
+	root := stationbrowser.DouyinCommentRelation{CID: "100", AuthorUID: "901", ReplyID: "0", Text: "主评论"}
+	parent := stationbrowser.DouyinCommentRelation{CID: "200", AuthorUID: ownerUID, ReplyID: root.CID, ReplyToReplyID: "199", Text: "号主发言"}
+	child := stationbrowser.DouyinCommentRelation{CID: "300", AuthorUID: "901", AuthorName: "观众", ReplyID: root.CID, ReplyToReplyID: parent.CID,
+		Text: "@你在干什么 快来看 @当前号主", Mentions: []stationbrowser.DouyinCommentMention{
+			{Name: "你在干什么", UID: "9007199254740993"},
+			{Name: "当前号主", UID: ownerUID},
+		}}
+	want := []creatorMention{{Name: "你在干什么"}, {Name: "当前号主", AccountOwner: true}}
+	relation := localDouyinRoundRelationResult{targetRow: child, rootRow: &root, parentRow: &parent}
+	for _, id := range []string{child.CID, "400"} {
+		target := douyinCreatorReplyTarget(id, owner, relation)
+		if len(target.Chain) != 3 || !target.Incomplete || target.Chain[0].ID != root.CID ||
+			!target.Chain[1].Owner || !reflect.DeepEqual(target.Chain[2].Mentions, want) || target.ID != id {
+			t.Fatalf("unexpected reply context: %+v", target)
+		}
+		f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
+			return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+				var request struct {
+					Comments []creatorReplyTarget `json:"comments"`
+				}
+				if !strings.Contains(policy, "整个 name 当作一个昵称") ||
+					json.Unmarshal([]byte(history[0]["content"]), &request) != nil ||
+					len(request.Comments) != 1 || !reflect.DeepEqual(request.Comments[0], target) ||
+					strings.Contains(history[0]["content"], "9007199254740993") {
+					t.Fatalf("bad model input: %v", history)
+				}
+				return fmt.Sprintf(`{"items":[{"id":%q,"text":"测试回复"}]}`, id), nil
+			}), nil
+		}
+		_, err := generateCreatorReplies(t.Context(), f.handler.chat, creatorPlatformAccount{App: "douyin", ID: owner},
+			creatorWorkContext{Recognition: "测试画面"}, []creatorReplyTarget{target}, id == child.CID)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

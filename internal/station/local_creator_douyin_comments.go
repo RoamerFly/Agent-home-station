@@ -2,7 +2,9 @@ package station
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"os"
@@ -234,7 +236,7 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 		if err := check(); err != nil {
 			return nil, err
 		}
-		drafts, err := generateCreatorReplies(ctx, c.chat, ownerAccount, workContext, []creatorReplyTarget{{ID: in.Target, Text: relation.Text}}, false)
+		drafts, err := generateCreatorReplies(ctx, c.chat, ownerAccount, workContext, []creatorReplyTarget{douyinCreatorReplyTarget(in.Target, account, relation)}, true)
 		if err != nil {
 			return nil, err
 		}
@@ -279,6 +281,42 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 	}
 	queued = true
 	return map[string]any{"state": "queued"}, nil
+}
+
+// This context is descriptive. The verified relationship and delivery
+// permission are checked independently of mentions in the comment body.
+func douyinCreatorReplyTarget(id, owner string, relation localDouyinRoundRelationResult) creatorReplyTarget {
+	target := creatorReplyTarget{ID: id}
+	isOwner := func(uid string) bool {
+		if !validLocalDouyinCommentID(uid) {
+			return false
+		}
+		hash := sha256.Sum256([]byte(uid))
+		return hex.EncodeToString(hash[:]) == owner
+	}
+	appendRow := func(row stationbrowser.DouyinCommentRelation, limit int) {
+		entry := creatorCommentExcerpt{ID: row.CID, Text: creatorEvidenceText(row.Text, limit),
+			Author: creatorEvidenceText(row.AuthorName, 100), Owner: isOwner(row.AuthorUID)}
+		for _, mention := range row.Mentions {
+			if strings.Contains(entry.Text, "@"+mention.Name) || strings.Contains(entry.Text, "＠"+mention.Name) {
+				entry.Mentions = append(entry.Mentions, creatorMention{Name: mention.Name, AccountOwner: isOwner(mention.UID)})
+			}
+		}
+		target.Chain = append(target.Chain, entry)
+	}
+	if relation.targetRow.ReplyID != "0" {
+		if relation.rootRow != nil {
+			appendRow(*relation.rootRow, 1200)
+		}
+		if relation.parentRow != nil && (relation.rootRow == nil || relation.parentRow.CID != relation.rootRow.CID) {
+			appendRow(*relation.parentRow, 1200)
+		}
+		target.Incomplete = relation.rootRow == nil ||
+			relation.parentRow == nil && relation.targetRow.ReplyToReplyID != "0" && relation.targetRow.ReplyToReplyID != relation.targetRow.ReplyID ||
+			relation.parentRow != nil && relation.parentRow.ReplyToReplyID != "0" && relation.parentRow.ReplyToReplyID != relation.targetRow.ReplyID
+	}
+	appendRow(relation.targetRow, 3500)
+	return target
 }
 
 func queueCreatorDouyinManualReply(ctx context.Context, db *sql.DB, scope, work, target, draft string, now time.Time) error {

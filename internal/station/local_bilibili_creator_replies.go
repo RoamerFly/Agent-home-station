@@ -21,20 +21,20 @@ type creatorReplyDraft struct {
 	Text string `json:"text"`
 }
 
-type biliMention struct {
+type creatorMention struct {
 	Name         string `json:"name"`
-	AccountID    string `json:"account_id"`
+	AccountID    string `json:"account_id,omitempty"`
 	AccountOwner bool   `json:"account_owner"`
 }
 
 type creatorCommentExcerpt struct {
-	ID               string        `json:"id,omitempty"`
-	Author           string        `json:"author,omitempty"`
-	Text             string        `json:"text"`
-	Mentions         []biliMention `json:"mentions,omitempty"`
-	Owner            bool          `json:"account_owner,omitempty"`
-	ImageURLs        []string      `json:"-"`
-	ImageObservation string        `json:"image_observation,omitempty"`
+	ID               string           `json:"id,omitempty"`
+	Author           string           `json:"author,omitempty"`
+	Text             string           `json:"text"`
+	Mentions         []creatorMention `json:"mentions,omitempty"`
+	Owner            bool             `json:"account_owner,omitempty"`
+	ImageURLs        []string         `json:"-"`
+	ImageObservation string           `json:"image_observation,omitempty"`
 }
 
 type creatorReplyTarget struct {
@@ -60,7 +60,7 @@ func biliReplyIdentityAnswer(persona string, comment creatorReplyTarget) string 
 	text := comment.Text
 	if len(comment.Chain) != 0 {
 		target := comment.Chain[len(comment.Chain)-1]
-		if slices.ContainsFunc(target.Mentions, func(mention biliMention) bool { return !mention.AccountOwner }) {
+		if slices.ContainsFunc(target.Mentions, func(mention creatorMention) bool { return !mention.AccountOwner }) {
 			return ""
 		}
 		text = target.Text
@@ -82,7 +82,7 @@ func biliReplyIdentityAnswer(persona string, comment creatorReplyTarget) string 
 }
 
 // Match the actual nickname spans using Bilibili's parsed mention metadata.
-func biliCommentMentions(content map[string]any, text, owner string) []biliMention {
+func biliCommentMentions(content map[string]any, text, owner string) []creatorMention {
 	if !strings.ContainsAny(text, "@＠") {
 		return nil
 	}
@@ -110,7 +110,7 @@ func biliCommentMentions(content map[string]any, text, owner string) []biliMenti
 	}
 	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
 
-	var result []biliMention
+	var result []creatorMention
 	seen := map[string]bool{}
 	for offset := 0; offset < len(text); {
 		start := strings.IndexAny(text[offset:], "@＠")
@@ -131,7 +131,7 @@ func biliCommentMentions(content map[string]any, text, owner string) []biliMenti
 			}
 			if !seen[name] {
 				id := accounts[name]
-				result = append(result, biliMention{Name: name, AccountID: id, AccountOwner: id == owner})
+				result = append(result, creatorMention{Name: name, AccountID: id, AccountOwner: id == owner})
 				seen[name] = true
 			}
 			offset += len(name)

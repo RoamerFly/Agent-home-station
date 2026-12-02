@@ -376,8 +376,10 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 		return err
 	}
 	events := make([]creatorComment, 0, len(verified))
+	targets := make(map[string]creatorReplyTarget, len(verified))
 	for _, value := range verified {
 		events = append(events, value.Event)
+		targets[value.Event.ID] = douyinCreatorReplyTarget(value.Event.ID, value.Evidence.creatorAccount, value.Relation)
 	}
 	understandingAccount := a
 	understandingAccount.ID = verified[0].Evidence.creatorAccount
@@ -387,7 +389,7 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 			workContext = currentWork
 		}
 	}
-	if err := c.prepareReplies(ctx, db, understandingAccount, workContext, events); err != nil {
+	if err := c.prepareReplies(ctx, db, understandingAccount, workContext, events, targets); err != nil {
 		return err
 	}
 	for i, event := range events {
