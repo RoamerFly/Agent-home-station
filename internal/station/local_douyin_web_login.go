@@ -134,6 +134,7 @@ type localDouyinWebLogin struct {
 	readWorks        func(context.Context, string, stationbrowser.DouyinCreatorWorksRequest, func() error) (stationbrowser.DouyinCreatorWorksPage, error)
 	readImages       func(context.Context, []string, func() error) ([]stationbrowser.DouyinWebMedia, error)
 	readLivePhoto    func(context.Context, string, func() error) (stationbrowser.DouyinWebMedia, error)
+	readNoteMotion   func(context.Context, string, string, int, func() error) ([]string, error)
 	worksGalleries   map[douyinWorksGalleryKey]douyinWorksGallery
 	imageVision      stationLocalVision
 	readVideo        func(context.Context, string, string, func() error) (stationbrowser.DouyinWebPage, error)
@@ -163,7 +164,7 @@ type localDouyinWebLogin struct {
 func (h *localHomeService) douyinWebLoginRoutes(owner *websession.Store, mux *http.ServeMux, ctx context.Context) {
 	m := &localDouyinWebLogin{home: h, ctx: ctx, available: stationbrowser.Available, readPage: stationbrowser.ReadDouyinHome, readVideo: stationbrowser.ReadDouyinVideo, readWorks: stationbrowser.ReadDouyinCreatorWorks, readComments: stationbrowser.ReadDouyinComments, commentLike: stationbrowser.RunDouyinCommentLike, interact: stationbrowser.RunDouyinInteraction, sampleVideo: stationbrowser.SampleDouyinWebVideo,
 		readMedia: stationbrowser.ReadDouyinWebMedia, audio: stationLocalASR{version: h.localDouyinAudioVersion, transcribe: h.transcribeLocalStationAudio},
-		readImages: stationbrowser.ReadDouyinCreatorImages, readLivePhoto: stationbrowser.ReadDouyinLivePhoto, imageVision: stationLocalVision{version: h.localStationVisionVersion, observe: h.observeLocalStationImages},
+		readImages: stationbrowser.ReadDouyinCreatorImages, readLivePhoto: stationbrowser.ReadDouyinLivePhoto, readNoteMotion: stationbrowser.ReadDouyinNoteLivePhotos, imageVision: stationLocalVision{version: h.localStationVisionVersion, observe: h.observeLocalStationImages},
 		probeNotice: stationbrowser.DouyinNoticeAccount, readNotice: stationbrowser.ReadDouyinNotice,
 		readRelation: stationbrowser.ReadDouyinCommentRelationTarget,
 		submitWork:   stationbrowser.ContinueDouyinPublication, queryWork: stationbrowser.QueryDouyinPublication, findWork: stationbrowser.FindDouyinPublication,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -81,6 +82,7 @@ func (m *localDouyinWebLogin) serveWorksGallery(w http.ResponseWriter, r *http.R
 	m.mu.Lock()
 	gallery := m.worksGalleries[key]
 	read, downloadImage, downloadMotion := m.readWorks, m.readImages, m.readLivePhoto
+	readNoteMotion := m.readNoteMotion
 	m.mu.Unlock()
 
 	if r.PathValue("kind") == "" {
@@ -99,6 +101,24 @@ func (m *localDouyinWebLogin) serveWorksGallery(w http.ResponseWriter, r *http.R
 					websession.Fail(w, http.StatusBadGateway, "暂时无法读取图文原件，请重试或查看原作品")
 				}
 				return
+			}
+			if readNoteMotion != nil && (len(gallery.motion) != len(gallery.images) || slices.Contains(gallery.motion, "")) {
+				// Creator Center may omit motion data even for a live photo.
+				// The note reader verifies the same work and image count.
+				sources, sourceErr := readNoteMotion(ctx, profile, id, len(gallery.images), check)
+				if sourceErr == nil && len(sources) == len(gallery.images) {
+					for i := range sources {
+						if i < len(gallery.motion) && gallery.motion[i] != "" {
+							sources[i] = gallery.motion[i]
+						}
+					}
+					gallery.motion = sources
+					gallery.expires = time.Now().Add(3 * time.Minute)
+				}
+				if check() != nil {
+					websession.Fail(w, http.StatusForbidden, "图文预览授权已变化")
+					return
+				}
 			}
 			m.mu.Lock()
 			if m.worksGalleries == nil {

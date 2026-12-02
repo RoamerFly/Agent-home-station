@@ -28,7 +28,7 @@ func TestLocalDouyinPublicGalleryFiltersAndServesMedia(t *testing.T) {
 	const galleryID, privateID, reviewingID, unknownID = "101", "102", "103", "104"
 	const source = "https://p3.douyinpic.com/synthetic/original.gif?signature=fixture"
 	const motion = "https://v3.douyinvod.com/synthetic/live.mp4?signature=fixture"
-	work := stationbrowser.DouyinCreatorWork{ID: galleryID, Visibility: "公开", ReviewStatus: "not_reviewing", Images: []string{source, source}, LivePhotos: []string{"", motion}}
+	work := stationbrowser.DouyinCreatorWork{ID: galleryID, Visibility: "公开", ReviewStatus: "not_reviewing", Images: []string{source, source}, LivePhotos: []string{"", ""}}
 	page := stationbrowser.DouyinCreatorWorksPage{Account: localCheckpointKey("synthetic-gallery"), PageKey: "gallery", CoverageKnown: true, Works: []stationbrowser.DouyinCreatorWork{
 		work, {ID: privateID, Visibility: "仅自己可见"}, {ID: reviewingID, Visibility: "公开", Reviewing: true}, {ID: unknownID, Visibility: "公开", ReviewStatus: "unknown"},
 	}}
@@ -48,6 +48,14 @@ func TestLocalDouyinPublicGalleryFiltersAndServesMedia(t *testing.T) {
 		}
 		return page, check()
 	}
+	noteReads := 0
+	manager.readNoteMotion = func(_ context.Context, _ string, id string, count int, check func() error) ([]string, error) {
+		noteReads++
+		if id != galleryID || count != 2 {
+			t.Errorf("unexpected public note fallback: id=%s photos=%d", id, count)
+		}
+		return []string{"", motion}, check()
+	}
 	manager.readImages = func(_ context.Context, urls []string, check func() error) ([]stationbrowser.DouyinWebMedia, error) {
 		if len(urls) != 1 || urls[0] != source {
 			t.Errorf("unexpected image candidates: %v", urls)
@@ -66,7 +74,7 @@ func TestLocalDouyinPublicGalleryFiltersAndServesMedia(t *testing.T) {
 	if code != http.StatusOK || len(list) != 1 || list[0].(map[string]any)["id"] != galleryID {
 		t.Fatalf("public list: %d %v", code, public)
 	}
-	if code, _ := f.request(http.MethodGet, "/api/local/apps/douyin/works/gallery/"+privateID, nil, false); code != http.StatusNotFound || reads != 0 {
+	if code, _ := f.request(http.MethodGet, "/api/local/apps/douyin/works/gallery/"+privateID, nil, false); code != http.StatusNotFound || reads != 0 || noteReads != 0 {
 		t.Fatalf("private gallery reached the browser: %d", code)
 	}
 	const gallery = "/api/local/apps/douyin/works/gallery/" + galleryID
@@ -89,8 +97,8 @@ func TestLocalDouyinPublicGalleryFiltersAndServesMedia(t *testing.T) {
 			t.Fatalf("media %s: %d %v", test.path, res.StatusCode, err)
 		}
 	}
-	if reads != 1 {
-		t.Fatalf("preview downloaded the creator list %d times", reads)
+	if reads != 1 || noteReads != 1 {
+		t.Fatalf("preview did not reuse media sources: creator=%d note=%d", reads, noteReads)
 	}
 	manager.readComments = func(_ context.Context, _ string, request stationbrowser.DouyinCommentsRequest, check func() error) (stationbrowser.DouyinCommentPage, error) {
 		if !request.Note || request.VideoID != galleryID {
