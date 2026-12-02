@@ -767,3 +767,145 @@ func TestBiliReviewDirectSendExcludesLaterBatch(t *testing.T) {
 		t.Fatalf("direct status not retained: %q %q %v", state, message, err)
 	}
 }
+
+func TestBiliReviewEnqueuesAndCanCancelWhileWorkerBusy(t *testing.T) {
+	f := localChatFixture(t)
+	ctx := t.Context()
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		t.Errorf("enqueue or cancel contacted B 站: %s", r.URL.Path)
+		return ""
+	})
+	f.handler.home.biliWorkbench = b
+	c := &creatorAutomation{chat: f.handler.chat}
+	owner, err := f.handler.home.applicationOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := creatorPlatformAccount{App: "bilibili", ID: "123", Fish: owner.FishID, Owner: owner.ID, Scope: "test-scope", Cookie: b.cookie()}
+	const work = "BV1GJ411x7h7"
+	db, err := openCreatorLedger(ctx, f.handler.home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	events := []creatorComment{
+		{Work: work, ID: "100", Root: "100", CanReply: true},
+		{Work: work, ID: "200", Root: "200", CanReply: true},
+	}
+	targets := map[string]creatorReplyTarget{"100": {ID: "100"}}
+	if err := reserveBiliReview(ctx, db, a.Scope, work, events, targets); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE event SET draft='旧草稿',like_state='accepted' WHERE id='100'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserveBiliReview(ctx, db, a.Scope, work, events, targets, true); err != nil {
+		t.Fatal(err)
+	}
+	if needs, err := readBiliReviewTargets(ctx, db, a.Scope, work, targets); err != nil || len(needs) != 1 {
+		t.Fatalf("existing draft was not marked for regeneration: %v %v", needs, err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE round SET state='running' WHERE scope=?", a.Scope); err != nil {
+		t.Fatal(err)
+	}
+	gate := c.lane("bilibili").operationGate()
+	gate <- struct{}{}
+	defer func() { <-gate }()
+	call := func(body string) map[string]any {
+		t.Helper()
+		short, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		c.handleAction(w, req, short, db, a)
+		result := map[string]any{}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 {
+			t.Fatalf("request %s returned %d %s", body, w.Code, w.Body.String())
+		}
+		return result
+	}
+	out := call(`{"action":"review-confirm","account_mid":"123","work_id":"BV1GJ411x7h7","drafts":[{"id":"100","text":"重新生成的草稿"}]}`)
+	id, _ := out["round_id"].(string)
+	if !validCreatorRoundID(id) || out["queued"] != float64(1) {
+		t.Fatalf("round was not created immediately: %v", out)
+	}
+	call(fmt.Sprintf(`{"action":"round-cancel","account_mid":"123","round_id":%q}`, id))
+	var state, like, reply string
+	err = db.QueryRowContext(ctx, "SELECT r.state,e.like_state,e.reply_state FROM round r JOIN event e ON e.round=r.id WHERE r.id=?", id).Scan(&state, &like, &reply)
+	if err != nil || state != "cancelled" || like != "accepted" || reply != "cancelled" {
+		t.Fatalf("cancel did not preserve the accepted like: %q %q %q %v", state, like, reply, err)
+	}
+	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
+	now := time.Unix(int64(out["round_start"].(float64)), 0).In(zone)
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, zone)
+	visible := func() bool {
+		t.Helper()
+		rounds, err := listCreatorRounds(ctx, db, a.Scope, day, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, round := range rounds {
+			if round.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !visible() {
+		t.Fatal("cancelled round should remain visible")
+	}
+	call(fmt.Sprintf(`{"action":"round-hide","account_mid":"123","round_id":%q}`, id))
+	if visible() {
+		t.Fatal("hidden round was still listed")
+	}
+}
+
+func TestBiliRoundSkipsTargetMissingFromVerifiedThread(t *testing.T) {
+	f := localChatFixture(t)
+	ctx := t.Context()
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
+		default:
+			t.Errorf("unexpected platform operation: %s", r.URL.Path)
+			return ""
+		}
+	})
+	f.handler.home.biliWorkbench = b
+	owner, err := f.handler.home.applicationOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := creatorPlatformAccount{App: "bilibili", ID: "123", Fish: owner.FishID, Owner: owner.ID, Scope: "test-scope"}
+	db, err := openCreatorLedger(ctx, f.handler.home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const work = "BV1GJ411x7h7"
+	event := creatorComment{Work: work, ID: "101", Root: "100", CanReply: true, Like: "accepted"}
+	if err := reserveBiliReview(ctx, db, a.Scope, work, []creatorComment{event}, map[string]creatorReplyTarget{"101": {ID: "101"}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Minute)
+	if _, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, []creatorReplyDraft{{ID: "101", Text: "合成草稿"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	setting := creatorAutomationSettings{}
+	due, err := dueCreatorRound(ctx, db, a.Scope, setting, time.Now())
+	if err != nil || due == nil {
+		t.Fatalf("round missing: %v %v", due, err)
+	}
+	c := &creatorAutomation{chat: f.handler.chat}
+	c.executeRound(ctx, db, a, setting, *due)
+	var state, like, reply, draft string
+	err = db.QueryRowContext(ctx, "SELECT r.state,e.like_state,e.reply_state,e.draft FROM round r JOIN event e ON e.round=r.id WHERE r.id=?", due.ID).
+		Scan(&state, &like, &reply, &draft)
+	if err != nil || state != "completed" || like != "accepted" || reply != "unavailable" || draft != "" {
+		t.Fatalf("missing target did not settle cleanly: %q %q %q %q %v", state, like, reply, draft, err)
+	}
+}

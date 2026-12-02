@@ -104,7 +104,7 @@ func (c *creatorAutomation) localBiliRoundAccount(ctx context.Context) (creatorP
 			if err != nil {
 				return creatorPlatformAccount{}, err
 			}
-			return creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: id,
+			return creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: id, Cookie: session.Cookie,
 				Scope: localCheckpointKey("creator-automation-v1", owner.FishID, owner.ID, "bilibili", id)}, nil
 		}
 	}
@@ -121,7 +121,7 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 		app := r.PathValue("app")
 		var a creatorPlatformAccount
 		var err error
-		if app == "bilibili" && r.Method == http.MethodGet {
+		if app == "bilibili" {
 			a, err = c.localBiliRoundAccount(ctx)
 		} else {
 			a, err = c.account(ctx, app)
@@ -183,6 +183,8 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		Replies  *bool               `json:"replies"`
 		Revision int64               `json:"revision"`
 		Account  string              `json:"account_mid"`
+		Round    string              `json:"round_id"`
+		Replace  bool                `json:"replace_drafts"`
 		Drafts   []creatorReplyDraft `json:"drafts"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
@@ -193,9 +195,34 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		websession.Fail(w, 400, "作品编号无效")
 		return
 	}
-	if a.App == "bilibili" && (input.Action == "review-generate" || input.Action == "review-confirm") {
-		c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts)
-		return
+	if a.App == "bilibili" {
+		switch input.Action {
+		case "round-cancel", "round-hide":
+			if input.Account != a.ID || !validCreatorRoundID(input.Round) {
+				websession.Fail(w, 409, "请选择当前账号的执行回合")
+				return
+			}
+			if err := changeCreatorRoundState(ctx, db, a.Scope, input.Round, input.Action); err != nil {
+				websession.Fail(w, 409, err.Error())
+				return
+			}
+			websession.Respond(w, 200, map[string]bool{"ok": true})
+			return
+		case "review-confirm":
+			c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts, false)
+			return
+		case "review-generate", "scan", "batch":
+			verified, err := c.account(ctx, "bilibili")
+			if err != nil || verified.Scope != a.Scope {
+				websession.Fail(w, 409, "B 站登录或应用状态暂不可核对，请刷新后重试")
+				return
+			}
+			a = verified
+			if input.Action == "review-generate" {
+				c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts, input.Replace)
+				return
+			}
+		}
 	}
 	if input.Action == "settings" {
 		if input.Likes == nil || input.Replies == nil {
@@ -524,8 +551,11 @@ func (b *biliWorkbench) creatorPlatformPaused() bool {
 }
 
 func (c *creatorAutomation) executeRound(ctx context.Context, db *sql.DB, a creatorPlatformAccount, settings creatorAutomationSettings, round creatorRound) {
-	_, err := db.ExecContext(ctx, "UPDATE round SET state='running',reason='' WHERE id=? AND scope=?", round.ID, a.Scope)
+	started, err := db.ExecContext(ctx, "UPDATE round SET state='running',reason='' WHERE id=? AND scope=? AND state IN ('pending','running')", round.ID, a.Scope)
 	if err != nil {
+		return
+	}
+	if count, err := started.RowsAffected(); err != nil || count != 1 {
 		return
 	}
 	err = c.advanceRound(ctx, db, a, settings, round)
@@ -536,24 +566,24 @@ func (c *creatorAutomation) executeRound(ctx context.Context, db *sql.DB, a crea
 (like_state='queued' OR reply_state='queued')) OR (manual=0 AND due>?) THEN 'pending' ELSE 'completed' END,
 reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncertain' OR reply_state='uncertain')) THEN '平台回执未确认'
 WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='failed' OR reply_state='failed')) THEN '部分评论互动失败' ELSE '' END,
-next=0,attempts=0 WHERE id=? AND scope=?`,
+next=0,attempts=0 WHERE id=? AND scope=? AND state='running'`,
 			round.ID, time.Now().Unix(), round.ID, round.ID, round.ID, a.Scope)
 		return
 	}
 	if a.App == "bilibili" {
 		b := c.chat.home.biliWorkbench
 		if b.powerCheck() != nil || errors.Is(err, errBiliAppPaused) {
-			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=? WHERE id=? AND scope=?", "哔哩哔哩应用已暂停", round.ID, a.Scope)
+			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=? WHERE id=? AND scope=? AND state='running'", "哔哩哔哩应用已暂停", round.ID, a.Scope)
 			return
 		}
 		if pause, active := b.platformBackoff(time.Now()); active {
-			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=?",
+			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=? AND state='running'",
 				pause.Error(), pause.Until.Unix(), round.ID, a.Scope)
 			return
 		}
 	}
 	if errors.Is(err, errCreatorRoundProgress) && time.Now().Before(time.Unix(round.Due, 0).Add(30*time.Minute)) {
-		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=?",
+		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=? AND state='running'",
 			err.Error(), time.Now().Add(time.Minute).Unix(), round.ID, a.Scope)
 		return
 	}
@@ -568,11 +598,11 @@ next=0,attempts=0 WHERE id=? AND scope=?`,
 	}
 	if countErr := db.QueryRowContext(saveCtx, `SELECT COALESCE(SUM((like_state='queued')+(reply_state='queued')),0)
 FROM event WHERE round=? AND scope=?`, round.ID, a.Scope).Scan(&queuedAfter); countErr == nil && queuedAfter < queuedBefore {
-		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=0 WHERE id=? AND scope=?",
+		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=0 WHERE id=? AND scope=? AND state='running'",
 			err.Error(), time.Now().Add(time.Minute).Unix(), round.ID, a.Scope)
 		return
 	}
-	_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=attempts+1 WHERE id=? AND scope=?",
+	_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=attempts+1 WHERE id=? AND scope=? AND state='running'",
 		err.Error(), time.Now().Add(time.Duration(round.Attempts+1)*time.Minute).Unix(), round.ID, a.Scope)
 	if round.Attempts+1 >= creatorRoundMaxAttempts {
 		_ = settleCreatorRounds(saveCtx, db, a.Scope, time.Now())
@@ -719,11 +749,16 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 				if err != nil {
 					state := ""
 					switch {
+					case biliCommentTargetUnavailable(err):
+						if err := markBiliRoundTargetUnavailable(ctx, db, a.Scope, event); err != nil {
+							return err
+						}
+						continue
 					case errors.Is(err, errBiliReplyAlreadyAccepted):
 						state = "accepted"
 					case biliCommentsClosed(err):
 						state = "comments_closed"
-					case errors.Is(err, errBiliReplyTargetMissing), errors.Is(err, errBiliReplyTargetParent):
+					case errors.Is(err, errBiliReplyTargetParent):
 						state = "skipped"
 					default:
 						return err
@@ -779,6 +814,8 @@ func biliActionQueued(ctx context.Context, db *sql.DB, scope, round string, even
 	return (field == "like_state" && like == "queued") || (field == "reply_state" && reply == "queued"), err
 }
 
+var errCreatorRoundActionWithdrawn = errors.New("回合操作已撤回")
+
 func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, field string) error {
 	after := event.ReplyAfter
 	if field == "like_state" {
@@ -815,6 +852,13 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 			if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
 				return err
 			}
+			queued, err := biliActionQueued(ctx, db, a.Scope, round.ID, event, field)
+			if err != nil {
+				return err
+			}
+			if !queued {
+				return errCreatorRoundActionWithdrawn
+			}
 			lane.nextWrite = time.Now().Add(time.Duration(6+rand.IntN(10)) * time.Second)
 			return nil
 		}}
@@ -829,11 +873,17 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 		return err
 	}
 	receipt := biliMap(out)
+	if receipt["target_unavailable"] == true {
+		return markBiliRoundTargetUnavailable(ctx, db, a.Scope, event)
+	}
 	if receipt["comments_closed"] == true {
 		return saveCreatorOutcome(ctx, db, a.Scope, event, field, "comments_closed")
 	}
 	state := "uncertain"
 	if receipt["state"] == "not_submitted" {
+		if receipt["error"] == errCreatorRoundActionWithdrawn.Error() {
+			return nil
+		}
 		return errors.New(biliString(receipt["error"]))
 	}
 	if receipt["state"] == "accepted" {

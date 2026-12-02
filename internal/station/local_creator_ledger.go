@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,7 +309,7 @@ func listCreatorRounds(ctx context.Context, db *sql.DB, scope string, day time.T
 		return nil, err
 	}
 	const fields = "id,work,start,due,manual,state,reason,attempts"
-	rows, err := db.QueryContext(ctx, "SELECT "+fields+" FROM round WHERE scope=? AND start>=? AND start<? AND (?=0 OR start<?) ORDER BY start DESC,id LIMIT 200",
+	rows, err := db.QueryContext(ctx, "SELECT "+fields+" FROM round WHERE scope=? AND state<>'hidden' AND start>=? AND start<? AND (?=0 OR start<?) ORDER BY start DESC,id LIMIT 200",
 		scope, day.Unix(), day.AddDate(0, 0, 1).Unix(), before, before)
 	if err != nil {
 		return nil, err
@@ -348,6 +349,52 @@ WHERE scope=? AND state IN ('pending','running') AND (attempts>=? OR
 		return err
 	}
 	return tx.Commit()
+}
+
+func validCreatorRoundID(id string) bool {
+	_, err := hex.DecodeString(id)
+	return len(id) == 64 && err == nil
+}
+
+func changeCreatorRoundState(ctx context.Context, db *sql.DB, scope, id, action string) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if action == "round-hide" {
+		result, err := tx.ExecContext(ctx, "UPDATE round SET state='hidden' WHERE scope=? AND id=? AND state IN ('completed','cancelled','hidden')", scope, id)
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count != 1 {
+			return errors.New("请先取消仍在执行的回合")
+		}
+		return tx.Commit()
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE round SET state='cancelled',reason='已取消未提交的互动',next=0 WHERE scope=? AND id=? AND state IN ('pending','running','cancelled')", scope, id)
+	if err != nil {
+		return err
+	}
+	if count, err := result.RowsAffected(); err != nil || count != 1 {
+		return errors.New("回合已结束或不存在，请刷新")
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE event SET
+like_state=CASE WHEN like_state='queued' THEN 'cancelled' ELSE like_state END,
+reply_state=CASE WHEN reply_state='queued' THEN 'cancelled' ELSE reply_state END
+WHERE scope=? AND round=?`, scope, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func markBiliRoundTargetUnavailable(ctx context.Context, db *sql.DB, scope string, event creatorComment) error {
+	_, err := db.ExecContext(ctx, `UPDATE event SET
+like_state=CASE WHEN like_state='queued' THEN 'unavailable' ELSE like_state END,
+reply_state=CASE WHEN reply_state IN ('queued','review','off') THEN 'unavailable' ELSE reply_state END,
+draft=CASE WHEN reply_state IN ('queued','review','off') THEN '' ELSE draft END
+WHERE scope=? AND work=? AND id=? AND operation=''`, scope, event.Work, event.ID)
+	return err
 }
 
 func readCreatorRoundRows(rows *sql.Rows) ([]creatorRound, error) {

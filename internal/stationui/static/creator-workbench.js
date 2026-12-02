@@ -101,7 +101,7 @@
     return new Date(input).getTime();
   };
   const prettyTime = (value, formatter = displayDate) => Number.isFinite(timestamp(value)) ? formatter.format(timestamp(value)) : "时间未记录";
-  const statusText = { pending: "待处理", running: "进行中", completed: "已完成" };
+  const statusText = { pending: "待处理", collecting: "收录中", running: "进行中", completed: "已完成", cancelled: "已取消" };
   const publicationStates = {
     draft: "草稿已保存", local_draft: "本机草稿", awaiting_receipt: "等待平台回执",
     accepted: "平台已受理", published: "已发布", failed: "发布失败", cancelled: "已取消"
@@ -724,7 +724,7 @@
         element("div", "", element("strong", "", "工作站与应用设定"), element("small", "", title + " · 应用内角色优先")),
         usageBoard.node);
       const stats = element("div", "cw-activity-stats");
-      const openRounds = state.groups.filter((group) => roundState(group) === "pending").length;
+      const openRounds = state.groups.filter((group) => group.state === "pending").length;
       const draftCount = state.publications.filter((job) => job.available_actions?.includes("review")).length;
       for (const [label, count] of [
         ["公开作品", state.workLoaded ? state.works.length + (state.workComplete ? "" : "+") : "—"],
@@ -883,7 +883,25 @@
       await loadRounds({ fresh: true });
     }
     function roundState(group) {
+      if (!group.manual && group.state === "pending" && !group.reason && timestamp(group.end) > Date.now() &&
+        !group.comments.some((row) => row.like === "queued" || row.reply === "queued")) return "collecting";
       return statusText[group.state] ? group.state : "pending";
+    }
+
+    async function manageRound(group, hide) {
+      const name = "round-manage-" + group.id;
+      if (!hide && !window.confirm("取消这个回合尚未提交的互动？已提交到平台的互动会保留。")) return;
+      await run(name, async () => {
+        await sendJSON(appURL + "/creator-rounds", {
+          action: hide ? "round-hide" : "round-cancel",
+          round_id: group.id, account_mid: String(state.account?.mid || "")
+        });
+        if (hide) {
+          state.groups = state.groups.filter((row) => row.id !== group.id);
+          if (state.expanded === group.id) state.expanded = "";
+        } else group.state = "cancelled";
+      });
+      if (!state.errors.has(name)) await loadRounds({ fresh: true });
     }
 
     function rounds() {
@@ -980,9 +998,15 @@
         element("ol", "", element("li", "", "作品内容 · " + (work?.cached ? "已缓存" : work ? "已匹配" : "待识别")),
           element("li", "", "已点赞 " + likes + " 条"), element("li", "", "已回复 " + replies + " 条")));
       if (group.reason) context.append(element("p", "muted", group.reason));
-      else if (!group.manual && group.state === "pending" && timestamp(group.end) > Date.now() &&
-        !group.comments.some((row) => row.like === "queued" || row.reply === "queued")) {
-        context.append(element("p", "muted", "继续收录窗口内的新评论。"));
+      else if (roundState(group) === "collecting") {
+        context.append(element("p", "muted", "当前互动已处理，继续收录窗口内的新评论。"));
+      }
+      if (!douyin) {
+        const hide = group.state === "completed" || group.state === "cancelled";
+        const name = "round-manage-" + group.id;
+        const action = button(hide ? "移出列表" : "取消回合", "quiet", () => void manageRound(group, hide));
+        action.disabled = state.busy.has(name);
+        context.append(action, message(name));
       }
       const comments = element("section", "cw-comments", element("h3", "", "主评论与对自己的回复"));
       for (const row of group.comments) {
@@ -997,6 +1021,8 @@
         if (row.reply === "failed") details.append(blank("平台未确认回复。"));
         if (row.reply === "review") details.append(blank("等待在作品评论区确认发送。"));
         if (row.reply === "deleted") details.append(blank("评论已删除。"));
+        if (row.like === "unavailable" || row.reply === "unavailable") details.append(blank("平台原楼层已找不到这条评论，已跳过互动。"));
+        if (row.like === "cancelled" || row.reply === "cancelled") details.append(blank("尚未提交的互动已取消。"));
         comments.append(details);
       }
       return element("div", "cw-panel cw-round-details", context, comments);
@@ -1239,8 +1265,8 @@
       return String(state.account?.mid || "") + "/" + work.id;
     }
 
-    function setWorkReview(key, items) {
-      const previous = new Map((state.reviews.get(key) || []).map((row) => [row.id, row]));
+    function setWorkReview(key, items, replace = false) {
+      const previous = new Map((replace ? [] : state.reviews.get(key) || []).map((row) => [row.id, row]));
       state.reviews.set(key, (items || []).map((row) => {
         const saved = previous.get(row.id);
         const draft = row.draft || "";
@@ -1321,26 +1347,32 @@
       if (!work || !connected()) return;
       const key = reviewKey(work);
       const name = "review-" + key;
+      if (state.busy.has(name)) return;
+      const replacing = action === "review-generate" && (state.reviews.get(key)?.length || 0) > 0;
+      work.reviewAction = action;
       await run(name, async () => {
         const result = await sendJSON(appURL + "/creator-rounds", {
-          action, work_id: work.id, account_mid: String(state.account?.mid || ""), drafts
+          action, work_id: work.id, account_mid: String(state.account?.mid || ""), drafts,
+          ...(action === "review-generate" ? { replace_drafts: true } : {})
         });
         if (reviewKey(work) !== key) return;
         if (action === "review-generate") {
-          setWorkReview(key, result.items);
+          setWorkReview(key, result.items, true);
           const total = result.items?.length || 0;
           const missing = Number(result.missing) || 0;
           work.reviewFeedback = total
             ? "已有 " + (total - missing) + " 条草稿" + (missing ? "，还有 " + missing + " 条待补写。" : "，请审核后确认发送。")
             : "当前没有可生成草稿的未回复评论。";
+          if (replacing && total - missing > 0) work.reviewFeedback += " 已更新待审草稿。";
           if (result.notice) work.reviewFeedback += " " + result.notice;
         } else {
           const queued = Number(result.queued) || 0;
           const skipped = Number(result.skipped) || 0;
+          if (result.round_id) work.reviewRound = { id: result.round_id, start: result.round_start };
           work.reviewFeedback = queued ? "已排入 " + queued + " 条，发送结果可在执行回合查看。" : "所选评论已离开待审列表。";
           if (skipped) work.reviewFeedback += " 已跳过 " + skipped + " 条。";
           state.reviews.set(key, (state.reviews.get(key) || []).filter((row) => !drafts.some((draft) => draft.id === row.id)));
-          await fetchWorkReview(work, key);
+          void loadWorkReview(work);
         }
       });
       if (action === "review-generate") {
@@ -1474,6 +1506,14 @@
           ...target, request_id: requestID, ...(editor ? { message: replyText } : { liked: !row.liked }),
           ...(reviewReply ? { review_reply: true } : {})
         });
+        if (out.target_unavailable === true) {
+          if (editor) editor.requestID = "";
+          if (state.editor === editor) state.editor = null;
+          if (reviewReply) await fetchWorkReview(work, reviewKey(work));
+          state.commentStatus.set(key, "平台原楼层已找不到这条评论。");
+          work.reviewFeedback = "平台原楼层已找不到这条评论。";
+          return;
+        }
         if (out.comments_closed === true) {
           if (editor) editor.requestID = "";
           state.commentStatus.set(key, "B 站已关闭该评论区，互动已跳过。");
@@ -1747,9 +1787,19 @@
             if (draft.id !== draft.root) reviewRoots.get(draft.root).push(draft);
           }
         }
-        const feedback = element("p", "cw-status", waiting ? "正在处理回复草稿…" : work.reviewFeedback || "");
+        const progressText = work.reviewAction === "review-confirm" ? "正在加入执行回合…" : "正在生成回复草稿…";
+        const feedback = element("p", "cw-status", waiting ? progressText : work.reviewFeedback || "");
         feedback.setAttribute("role", "status");
         column.append(feedback, message("review-read-" + key), message("review-" + key));
+        if (work.reviewRound && !waiting) {
+          column.append(button("查看已排队回合", "quiet", () => {
+            state.day = dateKey.format(timestamp(work.reviewRound.start));
+            state.workFilter = work.id;
+            state.statusFilter = "";
+            state.expanded = work.reviewRound.id;
+            showPage("rounds");
+          }));
+        }
         if (state.reviewLoads.get(key)?.all) {
           const progress = element("p", "cw-status", "正在加载全部评论与待审楼层…");
           progress.setAttribute("role", "status");

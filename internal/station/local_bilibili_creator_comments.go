@@ -45,11 +45,15 @@ func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work b
 		if err != nil {
 			return nil, nil, err
 		}
-		root = biliMap(data["root"])
+		rootValue, rootReturned := data["root"]
+		pageRows, _ := data["replies"].([]any)
+		if page == 1 && rootReturned && rootValue == nil && len(pageRows) == 0 {
+			return nil, nil, errBiliReplyTargetMissing
+		}
+		root = biliMap(rootValue)
 		if !validBiliThreadRoot(root, work, rootID) {
 			return nil, nil, errors.New("主评论与该视频不匹配")
 		}
-		pageRows, _ := data["replies"].([]any)
 		before := len(rows)
 		for _, value := range pageRows {
 			item := biliMap(value)
@@ -61,8 +65,8 @@ func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work b
 			seen[id] = true
 			rows = append(rows, item)
 		}
-		count, _ := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
-		if len(pageRows) < biliCommentPageSize || count > 0 && page*biliCommentPageSize >= count {
+		count, countErr := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
+		if countErr == nil && page*biliCommentPageSize >= count || countErr != nil && len(pageRows) < biliCommentPageSize {
 			return root, rows, nil
 		}
 		if before == len(rows) {
@@ -119,7 +123,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 			if childCount > 0 {
 				_, children, err = b.creatorThread(ctx, cookie, work, root)
 				var response *biliResponseError
-				if errors.As(err, &response) && response.code == 12002 {
+				if biliCommentTargetUnavailable(err) || errors.As(err, &response) && response.code == 12002 {
 					continue
 				}
 				if err != nil {
@@ -189,6 +193,11 @@ var (
 	errBiliReplyTargetParent  = errors.New("该回复没有指向本账号的直接子评论")
 )
 
+func biliCommentTargetUnavailable(err error) bool {
+	var response *biliResponseError
+	return errors.Is(err, errBiliReplyTargetMissing) || errors.As(err, &response) && response.code == 12022
+}
+
 func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string]any, children []map[string]any) (map[string]any, bool, error) {
 	target := in.Target
 	if target == "" {
@@ -202,8 +211,11 @@ func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string
 		}
 		row = byID[target]
 		parent := biliCommentID(row, "parent")
-		if parent == target || row == nil {
+		if row == nil {
 			return nil, false, errBiliReplyTargetMissing
+		}
+		if parent == target {
+			return nil, false, errBiliReplyTargetParent
 		}
 		parentRow := byID[parent]
 		if biliParentIsRoot(parent, in.Root) {

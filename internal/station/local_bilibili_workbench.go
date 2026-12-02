@@ -440,8 +440,11 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 				pending["comments_closed"] = true
 				pending["state"] = "comments_closed"
 			}
+			if biliCommentTargetUnavailable(err) {
+				pending["target_unavailable"] = true
+			}
 			var pause biliBackoff
-			if started && (pending["comments_closed"] == true || errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)) {
+			if started && (pending["target_unavailable"] == true || pending["comments_closed"] == true || errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)) {
 				// A platform precondition/rate rejection is definitive. The
 				// worker may retry after the published wait. Other submission
 				// errors retain the existing uncertain receipt.

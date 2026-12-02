@@ -54,7 +54,7 @@ func (c *creatorAutomation) respondBiliReview(w http.ResponseWriter, ctx context
 }
 
 func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount,
-	account, work, action string, drafts []creatorReplyDraft) {
+	account, work, action string, drafts []creatorReplyDraft, replace bool) {
 	if !validCreatorWorkID("bilibili", work) || account != a.ID {
 		websession.Fail(w, 409, "请选择当前 B 站账号的作品")
 		return
@@ -75,6 +75,27 @@ func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.
 			drafts[i] = draft
 		}
 	}
+	b := c.chat.home.biliWorkbench
+	if action == "review-confirm" {
+		if a.Cookie == "" || a.Cookie != b.cookie() || b.powerCheck() != nil {
+			websession.Fail(w, 409, "B 站账号或应用状态已变化")
+			return
+		}
+		now := time.Now()
+		count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, drafts, now)
+		if err != nil {
+			websession.Fail(w, 503, "回复未排入执行回合，请刷新后重试")
+			return
+		}
+		out := map[string]any{"queued": count, "skipped": int64(len(drafts)) - count}
+		if count > 0 {
+			out["round_id"] = biliApprovedRoundID(a.Scope, work, now)
+			out["round_start"] = now.Unix()
+			time.AfterFunc(16*time.Second, func() { c.requestWake(a.App) })
+		}
+		websession.Respond(w, 200, out)
+		return
+	}
 	gate := c.lane(a.App).operationGate()
 	select {
 	case gate <- struct{}{}:
@@ -83,24 +104,11 @@ func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.
 		websession.Fail(w, 504, "等待评论处理队列超时")
 		return
 	}
-	b := c.chat.home.biliWorkbench
 	if !b.interestAccountCurrent(c.chat.home, a) {
 		websession.Fail(w, 409, "B 站账号或应用状态已变化")
 		return
 	}
-	if action == "review-confirm" {
-		count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, drafts, time.Now())
-		if err != nil {
-			websession.Fail(w, 503, "无法保存已确认的回复")
-			return
-		}
-		if count > 0 {
-			c.requestWake(a.App)
-		}
-		websession.Respond(w, 200, map[string]int64{"queued": count, "skipped": int64(len(drafts)) - count})
-		return
-	}
-	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil {
+	if err := c.buildBiliReplyReview(ctx, db, a, work, replace); err != nil {
 		var pause biliBackoff
 		switch {
 		case errors.As(err, &pause):
@@ -121,14 +129,14 @@ func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.
 	c.respondBiliReview(w, ctx, db, a, work)
 }
 
-func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB, a creatorPlatformAccount, workID string) error {
+func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB, a creatorPlatformAccount, workID string, replace ...bool) error {
 	b := c.chat.home.biliWorkbench
 	targets := map[string]creatorReplyTarget{}
 	events, err := b.collectCreatorWork(ctx, a.Cookie, a.ID, biliWorkItem{BVID: workID}, targets)
 	if err != nil {
 		return err
 	}
-	if err := reserveBiliReview(ctx, db, a.Scope, workID, events, targets); err != nil {
+	if err := reserveBiliReview(ctx, db, a.Scope, workID, events, targets, replace...); err != nil {
 		return err
 	}
 	needs, err := readBiliReviewTargets(ctx, db, a.Scope, workID, targets)
@@ -177,7 +185,7 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 	return incomplete
 }
 
-func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, events []creatorComment, targets map[string]creatorReplyTarget) error {
+func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, events []creatorComment, targets map[string]creatorReplyTarget, replace ...bool) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -194,11 +202,11 @@ func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, ev
 	// Reserve the still-unanswered targets while the lane is held. Later scheduler
 	// runs can continue other comments, while this review survives timeouts.
 	if _, err = tx.ExecContext(ctx, `UPDATE event SET
- draft=CASE WHEN reply_state='review' THEN draft ELSE '' END,reply_state='review'
+ draft=CASE WHEN reply_state='review' AND NOT ? THEN draft ELSE '' END,reply_state='review'
  WHERE scope=? AND work=? AND can_reply AND operation=''
- AND reply_state IN ('off','queued','failed','skipped','comments_closed','review')
+ AND reply_state IN ('off','queued','failed','skipped','comments_closed','review','cancelled','unavailable')
  AND (reply_state<>'queued' OR EXISTS(SELECT 1 FROM round WHERE id=event.round AND NOT manual))
- AND id IN (SELECT value FROM json_each(?))`, scope, workID, string(known)); err != nil {
+ AND id IN (SELECT value FROM json_each(?))`, len(replace) != 0 && replace[0], scope, workID, string(known)); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE event SET reply_state='skipped',draft=''
@@ -228,13 +236,17 @@ func readBiliReviewTargets(ctx context.Context, db *sql.DB, scope, work string, 
 	return needs, rows.Err()
 }
 
+func biliApprovedRoundID(scope, work string, now time.Time) string {
+	return localCheckpointKey("bili-approved-review-v1", scope, work, now.UnixNano())
+}
+
 func queueBiliApprovedReplies(ctx context.Context, db *sql.DB, scope, work string, drafts []creatorReplyDraft, now time.Time) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	id := localCheckpointKey("bili-approved-review-v1", scope, work, now.UnixNano())
+	id := biliApprovedRoundID(scope, work, now)
 	const held = "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation=''"
 	var count int64
 	for _, draft := range drafts {
@@ -303,8 +315,12 @@ func (b *biliWorkbench) sendReviewReply(ctx context.Context, data, fish, owner s
 	receipt := biliMap(out)
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
-	switch receipt["state"] {
-	case "accepted":
+	switch {
+	case receipt["target_unavailable"] == true:
+		_, err = db.ExecContext(save, "UPDATE event SET reply_state='unavailable',operation='',draft='' WHERE "+key+
+			" AND (reply_state='review' OR (reply_state='uncertain' AND operation=?))",
+			append(args, operation)...)
+	case receipt["state"] == "accepted":
 		text := strings.TrimSpace(in.Message)
 		if biliMap(receipt["result"])["already_replied"] == true {
 			text = ""
@@ -312,7 +328,7 @@ func (b *biliWorkbench) sendReviewReply(ctx context.Context, data, fish, owner s
 		_, err = db.ExecContext(save, "UPDATE event SET reply_state='accepted',operation='',draft=? WHERE "+key+
 			" AND (reply_state='review' OR reply_state='queued' OR (reply_state='uncertain' AND operation=?))",
 			text, scope, in.BVID, in.Root, in.Target, operation)
-	case "not_submitted", "comments_closed":
+	case receipt["state"] == "not_submitted" || receipt["state"] == "comments_closed":
 		_, err = db.ExecContext(save, "UPDATE event SET reply_state='review',operation='' WHERE "+key+" AND operation=?",
 			append(args, operation)...)
 	}
