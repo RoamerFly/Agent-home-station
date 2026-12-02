@@ -388,8 +388,7 @@
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusKey = focused?.dataset.focusKey;
       const workScroll = panel.querySelector(".cw-work-list")?.scrollTop || 0;
-      const commentList = panel.querySelector(".cw-public-comment-list");
-      const commentScroll = commentList?.scrollTop || 0;
+      const commentViewport = captureCommentViewport(panel);
       const activityScroll = panel.querySelector(".cw-activity-list")?.scrollTop || 0;
       const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
@@ -414,10 +413,7 @@
       generation.setVisible(!state.accountPage && state.page === "works" && state.workTab === "drafts");
       const workList = panel.querySelector(".cw-work-list");
       if (workList) workList.scrollTop = workScroll;
-      const nextComments = panel.querySelector(".cw-public-comment-list");
-      if (nextComments && commentList?.dataset.listKey === nextComments.dataset.listKey) {
-        nextComments.scrollTop = commentScroll;
-      }
+      restoreCommentViewport(commentViewport, panel);
       const activityList = panel.querySelector(".cw-activity-list");
       if (activityList) activityList.scrollTop = activityScroll;
       const nextLog = panel.querySelector(".cw-chat-log");
@@ -1305,6 +1301,33 @@
       if (paint) updateCommentColumn(work);
     }
 
+    function captureCommentViewport(container) {
+      const list = container.querySelector(".cw-public-comment-list");
+      if (!list) return null;
+      const editor = document.activeElement;
+      const top = list.getBoundingClientRect().top;
+      const view = { key: list.dataset.listKey, listScroll: list.scrollTop, panelScroll: panel.scrollTop, top };
+      if (list.contains(editor) && editor.matches(".cw-inline-review textarea")) {
+        view.editorKey = editor.dataset.focusKey;
+        view.editorTop = editor.getBoundingClientRect().top;
+      }
+      return view;
+    }
+
+    function restoreCommentViewport(view, container) {
+      if (!view) return;
+      const list = container.querySelector(".cw-public-comment-list");
+      if (list?.dataset.listKey !== view.key) return;
+      list.scrollTop = view.listScroll;
+      panel.scrollTop = view.panelScroll;
+      if (!view.editorKey) return;
+      const editor = list.querySelector('[data-focus-key="' + CSS.escape(view.editorKey) + '"]');
+      if (!editor) return;
+      // Expanding earlier threads changes the editor's offset in the comment list.
+      panel.scrollTop += list.getBoundingClientRect().top - view.top;
+      list.scrollTop += editor.getBoundingClientRect().top - view.editorTop;
+    }
+
     function updateCommentColumn(work) {
       if (state.page !== "works" || state.workTab !== "public" || currentWork()?.id !== work.id) return;
       const current = panel.querySelector(".cw-public-comments");
@@ -1312,12 +1335,10 @@
       const active = current.contains(document.activeElement) ? document.activeElement : null;
       const focusKey = active?.dataset.focusKey;
       const selection = typeof active?.selectionStart === "number" ? [active.selectionStart, active.selectionEnd] : null;
-      const list = current.querySelector(".cw-public-comment-list");
-      const scrollTop = list?.scrollTop || 0;
+      const viewport = captureCommentViewport(current);
       const next = renderWorkComments(currentWork());
-      const nextList = next.querySelector(".cw-public-comment-list");
       current.replaceWith(next);
-      if (nextList && list?.dataset.listKey === nextList.dataset.listKey) nextList.scrollTop = scrollTop;
+      restoreCommentViewport(viewport, next);
       const focus = focusKey && [...next.querySelectorAll("[data-focus-key]")].find((item) => item.dataset.focusKey === focusKey);
       if (focus) {
         focus.focus({ preventScroll: true });
@@ -1505,9 +1526,13 @@
       send.type = "submit";
       send.disabled = busy || generating || sending || !row.editor.trim();
       input.addEventListener("input", () => {
+        const ready = !!input.value.trim();
+        const viewport = ready !== !!row.editor.trim() ? captureCommentViewport(panel) : null;
         row.editor = input.value;
-        send.disabled = !input.value.trim();
+        state.reviewSelection.set(reviewKey(work), row.id);
+        send.disabled = !ready;
         updateConfirm();
+        restoreCommentViewport(viewport, panel);
       });
       const form = element("form", "cw-comment-form cw-inline-review", input,
         element("div", "cw-inline-review-actions", send),
@@ -1766,12 +1791,18 @@
 
     function reviewNavigation(work, ordered, list, heading) {
       const key = reviewKey(work);
-      const ready = () => ordered.filter((row) => row.editor.trim() && !row.requestID);
+      const isReady = (row) => row.editor.trim() && !row.requestID;
+      const ready = () => ordered.filter(isReady);
       const position = element("span", "cw-review-position");
       position.setAttribute("role", "status");
-      const index = () => ready().findIndex((row) => row.id === state.reviewSelection.get(key));
+      function neighbor(offset) {
+        const active = ordered.findIndex((row) => row.id === state.reviewSelection.get(key));
+        for (let index = active + offset; index >= 0 && index < ordered.length; index += offset) {
+          if (isReady(ordered[index])) return ordered[index];
+        }
+      }
       function jump(offset) {
-        const target = ready()[index() + offset];
+        const target = neighbor(offset);
         if (!target) return;
         state.reviewSelection.set(key, target.id);
         const thread = state.workComments.get(commentKey(work, target.root));
@@ -1802,9 +1833,9 @@
       top.dataset.focusKey = "review-top";
       function paint() {
         const available = ready();
-        const active = index();
-        previous.disabled = active <= 0;
-        next.disabled = active + 1 >= available.length;
+        const active = available.findIndex((row) => row.id === state.reviewSelection.get(key));
+        previous.disabled = !neighbor(-1);
+        next.disabled = !neighbor(1);
         position.textContent = (active + 1) + " / " + available.length;
       }
       paint();
