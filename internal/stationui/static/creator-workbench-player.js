@@ -8,7 +8,7 @@
     return parts.map((part) => String(part).padStart(2, "0")).join(":");
   };
 
-  window.createCreatorWorkbenchPlayer = function (work, { element, button, select, icon }) {
+  window.createCreatorWorkbenchPlayer = function (work, { element, button, select, icon, reloadSource }) {
     const video = element("video");
     video.src = work.video;
     video.preload = "metadata";
@@ -21,8 +21,9 @@
     const status = element("div", "cw-player-status");
     status.setAttribute("role", "status");
     status.hidden = true;
-    function playbackError(text) {
+    function playbackError(text, sourceError = false) {
       status.textContent = text;
+      if (sourceError && reloadSource) status.append(button("重新加载图文", "cw-player-control", reloadSource));
       status.hidden = false;
     }
     function togglePlay() {
@@ -30,7 +31,7 @@
         status.hidden = true;
         if (video.error) video.load();
         return video.play().catch((error) => {
-          if (error.name !== "AbortError") playbackError("暂时无法播放，可重试或打开原作品。");
+          if (error.name !== "AbortError") playbackError("暂时无法播放，可重试或打开原作品。", true);
         });
       }
       video.pause();
@@ -107,7 +108,7 @@
       volume.value = silent ? 0 : video.volume;
       controlState(mute, silent ? "取消静音" : "静音", silent ? "muted" : "volume");
     });
-    video.addEventListener("error", () => playbackError("暂时无法播放，可重试或打开原作品。"));
+    video.addEventListener("error", () => playbackError("暂时无法播放，可重试或打开原作品。", true));
     video.addEventListener("click", togglePlay);
     frame.addEventListener("fullscreenchange", () => {
       const active = document.fullscreenElement === frame;

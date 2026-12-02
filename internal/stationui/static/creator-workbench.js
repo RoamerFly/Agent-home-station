@@ -1214,46 +1214,34 @@
       let player = null;
       const back = button("上一张", "", () => show(index - 1));
       const next = button("下一张", "", () => show(index + 1));
-      const motion = button("播放实况", "", () => {
-        const item = items[index];
-        if (item.motion !== work.galleryURL + "/" + index + "/motion") return;
-        const clip = element("video");
-        clip.poster = item.image;
-        clip.muted = true;
-        clip.controls = true;
-        clip.playsInline = true;
-        clip.setAttribute("aria-label", "第 " + (index + 1) + " 张实况照片");
-        clip.addEventListener("error", () => {
-          show(index);
-          status.textContent += " · 实况暂未加载";
-          frame.append(button("重新加载图文", "", () => void loadWorkGallery(work)));
-        });
-        clip.src = item.motion;
-        player = clip;
-        frame.replaceChildren(clip);
-        void clip.play().catch(() => {});
-      });
       function show(position) {
         if (position < 0 || position >= items.length) return;
         player?.pause();
         player = null;
         index = position;
-        const photo = element("img");
-        photo.alt = work.title + " · 第 " + (index + 1) + " 张";
-        photo.addEventListener("error", () => {
-          frame.replaceChildren(blank("原图暂时无法加载。"), button("重新加载图文", "", () => void loadWorkGallery(work)));
-        });
-        photo.src = items[index].image;
-        frame.replaceChildren(photo);
-        motion.hidden = items[index].motion !== work.galleryURL + "/" + index + "/motion";
+        const item = items[index];
+        const label = work.title + " · 第 " + (index + 1) + " 张";
+        if (item.motion === work.galleryURL + "/" + index + "/motion") {
+          player = window.createCreatorWorkbenchPlayer({
+            title: label + "实况", video: item.motion, cover: item.image
+          }, { element, button, select, icon, reloadSource: () => void loadWorkGallery(work) });
+          frame.replaceChildren(player.node);
+        } else {
+          const photo = element("img");
+          photo.alt = label;
+          photo.addEventListener("error", () => {
+            if (photo.parentElement !== frame) return;
+            frame.replaceChildren(blank("原图暂时无法加载。"), button("重新加载图文", "", () => void loadWorkGallery(work)));
+          });
+          photo.src = item.image;
+          frame.replaceChildren(photo);
+        }
         back.disabled = index === 0;
         next.disabled = index === items.length - 1;
         status.textContent = (index + 1) + " / " + items.length;
       }
-      const controls = element("div", "cw-tools cw-gallery-controls");
-      if (items.length > 1) controls.append(back, status, next);
-      else controls.append(status);
-      controls.append(motion);
+      const controls = items.length > 1 ? element("div", "cw-tools cw-gallery-controls", back, status, next)
+        : element("div", "cw-tools cw-gallery-controls", status);
       const node = element("section", "cw-gallery", frame, controls);
       node.setAttribute("aria-label", "图文预览");
       show(0);
