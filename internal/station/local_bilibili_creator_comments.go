@@ -170,6 +170,11 @@ func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid st
 	return biliCreatorCommentTarget(mid, in, root, children)
 }
 
+var (
+	errBiliReplyTargetMissing = errors.New("目标回复不在该评论楼层")
+	errBiliReplyTargetParent  = errors.New("该回复没有指向本账号的直接子评论")
+)
+
 func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string]any, children []map[string]any) (map[string]any, bool, error) {
 	target := in.Target
 	if target == "" {
@@ -184,10 +189,10 @@ func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string
 		row = byID[target]
 		parent := biliCommentID(row, "parent")
 		if parent == target || row == nil {
-			return nil, false, errors.New("目标回复不在该评论楼层")
+			return nil, false, errBiliReplyTargetMissing
 		}
 		if in.expectedMID != "" && biliCommentAuthor(byID[parent]) != mid {
-			return nil, false, errors.New("该回复没有指向本账号的直接子评论")
+			return nil, false, errBiliReplyTargetParent
 		}
 	}
 	author := biliCommentAuthor(row)

@@ -21,6 +21,7 @@ type creatorWorkContext struct {
 	Recognition   string `json:"recognition"`
 	Audio         string `json:"audio,omitempty"`
 	Understanding string `json:"understanding,omitempty"`
+	OwnerNote     string `json:"-"`
 	SourceKey     string `json:"source_key,omitempty"`
 }
 
@@ -73,8 +74,13 @@ func writeCreatorWorkContext(data string, a creatorPlatformAccount, value creato
 }
 
 func (b *biliWorkbench) creatorReplyContext(ctx context.Context, home *localHomeService, a creatorPlatformAccount, workID string) (creatorWorkContext, error) {
+	note, err := readBiliWorkNote(home.dataDir, a, workID)
+	if err != nil {
+		return creatorWorkContext{}, errors.New("号主备注暂不可读")
+	}
 	if saved, err := readCreatorWorkContext(home.dataDir, a, workID, ""); err == nil {
 		b.mergeCreatorMetadata(a, &saved)
+		saved.OwnerNote = note
 		return saved, nil
 	}
 	work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: workID}, a.Cookie, a.ID)
@@ -90,7 +96,9 @@ func (b *biliWorkbench) creatorReplyContext(ctx context.Context, home *localHome
 	if err != nil {
 		return creatorWorkContext{}, fmt.Errorf("作品内容待识别：%w", err)
 	}
-	return saveBiliCreatorReplyContext(home.dataDir, a, workID, work, recognized.Summary)
+	value, err := saveBiliCreatorReplyContext(home.dataDir, a, workID, work, recognized.Summary)
+	value.OwnerNote = note
+	return value, err
 }
 
 func (b *biliWorkbench) mergeCreatorMetadata(a creatorPlatformAccount, work *creatorWorkContext) {

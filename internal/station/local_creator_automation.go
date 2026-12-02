@@ -690,13 +690,35 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 			return err
 		}
 	}
+	threads := make(map[string]biliReplyThread)
 	for offset := 0; offset < len(events); offset += 30 {
 		batch := events[offset:min(offset+30, len(events))]
 		prompt := make([]creatorReplyTarget, 0, len(batch))
 		for _, event := range batch {
-			if event.Draft == "" {
-				prompt = append(prompt, creatorReplyTarget{ID: event.ID, Text: event.Text, Author: creatorEvidenceText(event.Author, 100)})
+			if event.Draft != "" {
+				continue
 			}
+			target := creatorReplyTarget{ID: event.ID, Text: event.Text, Author: creatorEvidenceText(event.Author, 100)}
+			if a.App == "bilibili" {
+				var err error
+				target, err = c.chat.home.biliWorkbench.replyTargetForEvent(ctx, a, event, threads)
+				if err != nil {
+					state := ""
+					switch {
+					case biliCommentsClosed(err):
+						state = "comments_closed"
+					case errors.Is(err, errBiliReplyTargetMissing), errors.Is(err, errBiliReplyTargetParent):
+						state = "skipped"
+					default:
+						return err
+					}
+					if err := saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", state); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			prompt = append(prompt, target)
 		}
 		if len(prompt) == 0 {
 			continue
@@ -705,16 +727,20 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 		if err != nil {
 			return err
 		}
-		byID := make(map[string]string, len(generated))
+		byID := make(map[string]string, len(prompt))
+		for _, target := range prompt {
+			byID[target.ID] = ""
+		}
 		for _, reply := range generated {
 			byID[reply.ID] = reply.Text
 		}
 		for i := range batch {
 			event := &batch[i]
-			if event.Draft != "" {
+			text, generatedForEvent := byID[event.ID]
+			if !generatedForEvent {
 				continue
 			}
-			event.Draft = byID[event.ID]
+			event.Draft = text
 			field, value := "draft", event.Draft
 			if value == "" {
 				field, value = "reply_state", "skipped"
@@ -848,18 +874,29 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, app str
 	if profile.Persona != "" {
 		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
 	}
-	policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。观众直接问候当前账号时可以第一人称回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制原评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
+	if app == "bilibili" {
+		policy += "\n视频由当前 B 站账号的号主人制作并发布。应用内角色负责回复口吻。号主备注（owner_note）优先解释创作意图、人物和指代，其次参考标题、简介、作品解读和评论链。comment_chain 按回复关系从上游到下游排列，最后一条是本次回复对象；account_owner 标示号主发言。chain_incomplete 表示部分上游评论缺失。按作品称呼区分出镜角色和创作者，例如观众说‘这只小家伙’时，可以称画面里的小肥鱼为‘小肥鱼’或‘它’。"
+	} else {
+		policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。"
+	}
+	policy += "\n观众直接问候当前账号时可以第一人称回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制目标评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
+
+	visual, audio := work.Recognition, work.Audio
+	if app == "bilibili" && work.Understanding != "" {
+		visual, audio = "", ""
+	}
 	wrapped, _ := json.Marshal(struct {
+		OwnerNote     string               `json:"owner_note,omitempty"`
 		Title         string               `json:"title"`
 		Description   string               `json:"description"`
 		Understanding string               `json:"understanding,omitempty"`
-		Recognition   string               `json:"visual_evidence"`
+		Recognition   string               `json:"visual_evidence,omitempty"`
 		Audio         string               `json:"audio_transcript,omitempty"`
 		Comments      []creatorReplyTarget `json:"comments"`
 	}{
-		Title: creatorEvidenceText(work.Title, 500), Description: creatorEvidenceText(work.Description, 4000),
-		Understanding: work.Understanding, Recognition: creatorEvidenceText(work.Recognition, 4500),
-		Audio: creatorEvidenceText(work.Audio, 3500), Comments: comments,
+		OwnerNote: work.OwnerNote, Title: creatorEvidenceText(work.Title, 500), Description: creatorEvidenceText(work.Description, 4000),
+		Understanding: work.Understanding, Recognition: creatorEvidenceText(visual, 4500),
+		Audio: creatorEvidenceText(audio, 3500), Comments: comments,
 	})
 	ids := make(map[string]bool, len(comments))
 	for _, comment := range comments {

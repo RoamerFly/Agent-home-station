@@ -105,17 +105,29 @@ func TestCreatorReplyDraftCorrectsFormatOnce(t *testing.T) {
 }
 
 func TestBiliReplyTargetIncludesOnlyRelevantThreadContext(t *testing.T) {
-	row := func(id, parent, author, text string) map[string]any {
-		return map[string]any{"rpid": id, "parent": parent, "member": map[string]any{"mid": "123", "uname": author},
+	row := func(id, parent, mid, author, text string) map[string]any {
+		return map[string]any{"rpid": id, "parent": parent, "member": map[string]any{"mid": mid, "uname": author},
 			"content": map[string]any{"message": text}}
 	}
-	root := row("100", "0", "观众甲", "视频里的小肥鱼")
-	parent := row("200", "100", "观众乙", "这只会一直陪着人吗")
-	target := row("300", "200", "观众丙", "我也喜欢这个小家伙")
-	other := row("400", "100", "其他人", "无关评论")
-	result, err := biliCreatorReplyTarget("123", biliWorkbenchInput{Root: "100", Target: "300"}, root, []map[string]any{parent, target, other})
-	if err != nil || result.ID != "300" || result.Author != "观众丙" || result.Parent == nil || result.Parent.Author != "观众乙" ||
-		result.Root == nil || result.Root.Text != "视频里的小肥鱼" {
+	root := row("100", "0", "601", "观众甲", "视频里的小肥鱼")
+	first := row("200", "100", "602", "观众乙", "这只会一直陪着人吗")
+	parent := row("300", "200", "123", "号主", "是呀")
+	target := row("400", "300", "603", "观众丙", "我也喜欢这个小家伙")
+	other := row("500", "100", "604", "其他人", "无关评论")
+	children := []map[string]any{target, other, first, parent}
+	result, err := biliCreatorReplyTarget("123", biliWorkbenchInput{Root: "100", Target: "400"}, root, children)
+	if err != nil || result.ID != "400" || len(result.Chain) != 4 || result.Incomplete ||
+		result.Chain[0].ID != "100" || result.Chain[1].ID != "200" || result.Chain[2].ID != "300" ||
+		!result.Chain[2].Owner || result.Chain[3].Text != "我也喜欢这个小家伙" {
 		t.Fatalf("unexpected target or thread evidence: %+v %v", result, err)
+	}
+	main, err := biliCreatorReplyTarget("123", biliWorkbenchInput{Root: "100", Target: "100"}, root, children)
+	if err != nil || len(main.Chain) != 1 || main.Chain[0].Text != "视频里的小肥鱼" {
+		t.Fatalf("unexpected root target: %+v %v", main, err)
+	}
+	parent["parent"] = "400"
+	broken, err := biliCreatorReplyTarget("123", biliWorkbenchInput{Root: "100", Target: "400"}, root, children)
+	if err != nil || !broken.Incomplete || len(broken.Chain) != 2 || broken.Chain[0].ID != "300" {
+		t.Fatalf("cycle was not reported: %+v %v", broken, err)
 	}
 }

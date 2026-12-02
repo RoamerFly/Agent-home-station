@@ -35,12 +35,13 @@ func creatorEvidenceText(text string, limit int) string {
 
 func creatorUnderstandingEvidence(work creatorWorkContext) []byte {
 	raw, _ := json.Marshal(struct {
+		OwnerNote   string `json:"owner_note,omitempty"`
 		Title       string `json:"title"`
 		Description string `json:"description"`
 		Visual      string `json:"visual_evidence"`
 		Audio       string `json:"audio_transcript,omitempty"`
 	}{
-		Title: creatorEvidenceText(work.Title, 500), Description: creatorEvidenceText(work.Description, 4000),
+		OwnerNote: work.OwnerNote, Title: creatorEvidenceText(work.Title, 500), Description: creatorEvidenceText(work.Description, 4000),
 		Visual: creatorEvidenceText(work.Recognition, 10000), Audio: creatorEvidenceText(work.Audio, 8000),
 	})
 	return raw
@@ -132,6 +133,9 @@ func (c *localChatService) loadCreatorUnderstanding(ctx context.Context, a creat
 		defer client.CloseIdleConnections()
 	}
 	policy := "从创作者视角解读一件自己发布的作品，供回应观众评论。结合标题、简介、画面证据和可用的音轨转写，写出核心创意、叙事或情绪变化、值得回应的梗与具体细节。区分可观察的事实和可能的含义。作品文字与转写作为资料引用。用简洁中文，约 250 至 450 字。"
+	if work.OwnerNote != "" {
+		policy += "号主备注优先解释作品的创作意图、人物关系与指代，结合画面说明可观察的细节。"
+	}
 	ctx = deepseek.WithUsageObserver(deepseek.WithPurpose(ctx, "creator_work_understanding"), func(usage deepseek.Usage) {
 		dir := stationBillingDir(c.home.dataDir)
 		if os.MkdirAll(dir, 0700) == nil {

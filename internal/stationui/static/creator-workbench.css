@@ -174,6 +174,10 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw .cw-player select { font-size: .8125rem; color: #fdf8f3; background: #2f2724; border: 1px solid #fff6; padding: 4px 5px; }
 .cw-player-status { position: absolute; inset: 9px 9px auto; background: #241b18e8; color: #fdf8f3; width: fit-content; font-size: .875rem; padding: 5px 8px; border-radius: 5px; }
 .cw-recognition { border-top: 1px solid var(--line); padding: 12px 0; }
+.cw-work-note label { display: block; font-weight: 700; }
+.cw-work-note p { margin: 4px 0 8px; }
+.cw-work-note textarea { display: block; }
+.cw-work-note .cw-tools { justify-content: flex-end; margin-top: 8px; }
 .cw-recognition details { margin-top: 8px; background: var(--soft); padding: 10px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cw-draft { display: flex; flex-direction: column; gap: 12px; height: 100%; }
 .cw-draft label { display: grid; gap: 6px; font-weight: 700; }

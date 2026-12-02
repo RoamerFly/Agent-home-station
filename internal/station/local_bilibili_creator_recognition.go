@@ -129,6 +129,12 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 		a := creatorPlatformAccount{App: "bilibili", Fish: identity.FishID, Owner: identity.ID, ID: mid, Cookie: cookie}
 		respond := func(record biliCreatorRecognition, work creatorWorkContext) {
 			b.mergeCreatorMetadata(a, &work)
+			note, err := readBiliWorkNote(home.dataDir, a, id)
+			if err != nil {
+				websession.Fail(w, http.StatusConflict, "号主备注暂不可读")
+				return
+			}
+			work.OwnerNote = note
 			chat := home.artifacts.chat
 			evidence, err := chat.loadCreatorUnderstanding(ctx, a, work, r.Method == http.MethodPost, func() error {
 				if !b.interestAccountCurrent(home, a) {

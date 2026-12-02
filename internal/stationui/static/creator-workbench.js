@@ -355,13 +355,70 @@
     async function loadWorkUnderstanding(work) {
       if (work.recognitionChecked || state.busy.has("recognition-" + work.id)) return;
       const url = appURL + "/workbench/recognition/" + encodeURIComponent(work.id);
+      const noteVersion = work.ownerNoteVersion;
       await run("recognition-" + work.id, async () => {
         const record = await request(url);
+        if (noteVersion !== work.ownerNoteVersion) return;
         applyWorkUnderstanding(work, record);
         work.recognitionChecked = true;
       });
       if (!douyin && work === state.works[0] && work.recognitionChecked && !work.understanding) await analyzeWork(work);
     }
+    function workNoteURL(work) {
+      return appURL + "/workbench/work-note/" + encodeURIComponent(work.id);
+    }
+
+    async function loadWorkNote(work) {
+      await run("work-note-" + work.id, async () => {
+        const record = await request(workNoteURL(work));
+        work.ownerNote = record.note || "";
+        work.ownerNoteDraft = work.ownerNote;
+      });
+    }
+
+    function renderWorkNote(work) {
+      const key = "work-note-" + work.id;
+      const busy = state.busy.has(key);
+      const section = element("section", "cw-recognition cw-work-note");
+      const noteID = "cw-" + key;
+      const label = element("label", "", "号主备注");
+      label.htmlFor = noteID;
+      const hint = element("p", "muted", "可补充创作意图、人物关系或梗。AI 优先参考这份备注。");
+      hint.id = noteID + "-hint";
+      const note = element("textarea");
+      note.id = noteID;
+      note.dataset.focusKey = key;
+      note.setAttribute("aria-describedby", hint.id);
+      note.rows = 3;
+      note.value = work.ownerNoteDraft ?? "";
+      note.disabled = busy || work.ownerNote === undefined;
+      const save = button(busy ? "处理中…" : "保存备注", "secondary", () => void run(key, async () => {
+        const record = await sendJSON(workNoteURL(work), { note: work.ownerNoteDraft });
+        if (work.ownerNote !== record.note) {
+          work.ownerNoteVersion = (work.ownerNoteVersion || 0) + 1;
+          work.understanding = "";
+        }
+        work.ownerNote = record.note || "";
+        work.ownerNoteDraft = work.ownerNote;
+        work.ownerNoteSaved = true;
+      }));
+      save.disabled = note.disabled || note.value === work.ownerNote;
+      const saved = element("span", "muted", work.ownerNoteSaved ? "已保存" : "");
+      saved.setAttribute("role", "status");
+      note.addEventListener("input", () => {
+        work.ownerNoteDraft = note.value;
+        work.ownerNoteSaved = false;
+        saved.textContent = "";
+        save.disabled = note.value === work.ownerNote;
+      });
+      const actions = element("div", "cw-tools", saved, save);
+      if (!busy && work.ownerNote === undefined) {
+        actions.append(button("重新读取", "quiet", () => void loadWorkNote(work)));
+      }
+      section.append(label, hint, note, actions, message(key));
+      return section;
+    }
+
     function workRecord(item) {
       const id = String(item.id);
       if (douyin && (item.visibility !== "公开" || item.review_status !== "not_reviewing" || !/^\d+$/.test(id))) return null;
@@ -727,6 +784,7 @@
     }
 
     async function analyzeWork(work) {
+      const noteVersion = work.ownerNoteVersion;
       const url = appURL + "/workbench/recognition/" + encodeURIComponent(work.id);
       await run("recognition-" + work.id, async () => {
         let record = await sendJSON(url, {});
@@ -753,6 +811,7 @@
           record = await sendJSON(url, {});
         }
         const updated = state.works.find((item) => item.id === work.id) || work;
+        if (noteVersion !== updated.ownerNoteVersion) return;
         applyWorkUnderstanding(updated, record);
         if (!updated.understanding) throw new Error("作品暂无可用于解读的画面记录。");
         updated.recognitionChecked = true;
@@ -878,6 +937,7 @@
       if (!work) return;
       if (currentWork() === work && state.workTab === "public" && state.page === "works") {
         void loadWorkUnderstanding(work);
+        if (!douyin && work.ownerNote === undefined) void loadWorkNote(work);
       }
       if (!state.workComments.has(commentListKey(work))) await loadWorkComments(work);
     }
@@ -1293,6 +1353,7 @@
         if (work.audio) recognition.append(element("details", "", element("summary", "", "查看音轨转写"), element("p", "", work.audio)));
         middle.append(frame);
         if (work.desc?.trim()) middle.append(element("p", "cw-public-work-description", work.desc));
+        if (!douyin) middle.append(renderWorkNote(work));
         middle.append(recognition, message("recognition-" + work.id), renderWorkComments(work));
       } else middle.append(element("h3", "", "作品预览"), blank("选择一个公开作品查看。"));
       content.append(element("div", "cw-works cw-public-works", side, middle));

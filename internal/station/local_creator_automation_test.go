@@ -275,8 +275,12 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 			modelCalls++
 			if len(history) != 1 || strings.Count(history[0]["content"], "合成作品标题") != 1 ||
 				!strings.Contains(history[0]["content"], "合成子评论") ||
+				!strings.Contains(history[0]["content"], "合成号主上游回复") ||
+				!strings.Contains(history[0]["content"], `"account_owner":true`) ||
+				!strings.Contains(history[0]["content"], `"owner_note":"合成号主解释"`) ||
+				!strings.Contains(policy, "号主人制作并发布") ||
 				strings.Count(history[0]["content"], "合成作品简介") != 1 ||
-				strings.Count(history[0]["content"], "合成视频场景") != 1 ||
+				strings.Contains(history[0]["content"], "合成视频场景") ||
 				strings.Count(history[0]["content"], "合成创意解读") != 1 {
 				t.Fatalf("bad grouped model input %v", history)
 			}
@@ -289,9 +293,9 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 			details++
 			return `{"code":0,"data":{"aid":42,"cid":43,"owner":{"mid":123},"title":"合成作品标题","desc":"合成作品简介"}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":999},"replies":[
-{"rpid":300,"oid":42,"type":1,"root":200,"parent":200,"mid":123},
-{"rpid":400,"oid":42,"type":1,"root":200,"parent":300,"mid":888}]}}`
+			return `{"code":0,"data":{"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":999,"content":{"message":"合成主评论"}},"replies":[
+{"rpid":300,"oid":42,"type":1,"root":200,"parent":200,"mid":123,"content":{"message":"合成号主上游回复"}},
+{"rpid":400,"oid":42,"type":1,"root":200,"parent":300,"mid":888,"content":{"message":"合成子评论"}}]}}`
 		case "/x/v2/reply/action":
 			_ = req.ParseForm()
 			if req.Form.Get("rpid") != "400" || req.Form.Get("action") != "1" {
@@ -314,6 +318,9 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	f.handler.home.biliWorkbench = b
 	service := &creatorAutomation{chat: f.handler.chat}
 	a := creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: "123", Scope: "a", Cookie: b.cookie()}
+	if err := writeBiliWorkNote(f.handler.home.dataDir, a, "BV1GJ411x7h7", "合成号主解释"); err != nil {
+		t.Fatal(err)
+	}
 	raw, err := json.Marshal(biliCreatorRecognition{Video: "BV1GJ411x7h7", CID: "43", SHA256: strings.Repeat("a", 64), Summary: "合成视频场景", Frames: []float64{0, 1}})
 	if err != nil {
 		t.Fatal(err)

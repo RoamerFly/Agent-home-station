@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,26 +19,26 @@ type creatorReplyDraft struct {
 }
 
 type creatorCommentExcerpt struct {
+	ID     string `json:"id,omitempty"`
 	Author string `json:"author,omitempty"`
 	Text   string `json:"text"`
+	Owner  bool   `json:"account_owner,omitempty"`
 }
 
 type creatorReplyTarget struct {
-	ID     string                 `json:"id"`
-	Text   string                 `json:"text"`
-	Author string                 `json:"author,omitempty"`
-	Parent *creatorCommentExcerpt `json:"parent,omitempty"`
-	Root   *creatorCommentExcerpt `json:"thread_root,omitempty"`
+	ID         string                  `json:"id"`
+	Text       string                  `json:"text,omitempty"`
+	Author     string                  `json:"author,omitempty"`
+	Chain      []creatorCommentExcerpt `json:"comment_chain,omitempty"`
+	Incomplete bool                    `json:"chain_incomplete,omitempty"`
 }
 
-func biliReplyExcerpt(row map[string]any) *creatorCommentExcerpt {
-	text := creatorEvidenceText(biliString(biliMap(row["content"])["message"]), 1200)
-	if text == "" {
-		return nil
-	}
-	return &creatorCommentExcerpt{
+func biliReplyExcerpt(mid string, row map[string]any, limit int) creatorCommentExcerpt {
+	return creatorCommentExcerpt{
+		ID:     biliCommentID(row, "rpid"),
 		Author: creatorEvidenceText(biliString(biliMap(row["member"])["uname"]), 100),
-		Text:   text,
+		Text:   creatorEvidenceText(biliString(biliMap(row["content"])["message"]), limit),
+		Owner:  biliCommentAuthor(row) == mid,
 	}
 }
 
@@ -46,26 +47,68 @@ func biliCreatorReplyTarget(mid string, input biliWorkbenchInput, root map[strin
 	if err != nil {
 		return creatorReplyTarget{}, err
 	}
-	result := creatorReplyTarget{
-		ID: input.Target, Text: creatorEvidenceText(biliString(biliMap(row["content"])["message"]), 3500),
-		Author: creatorEvidenceText(biliString(biliMap(row["member"])["uname"]), 100),
-	}
+	result := creatorReplyTarget{ID: input.Target, Chain: []creatorCommentExcerpt{biliReplyExcerpt(mid, row, 3500)}}
 	if input.Target == input.Root {
 		return result, nil
 	}
-	parentID := biliCommentID(row, "parent")
-	if parentID == "" || parentID == "0" || parentID == input.Root {
-		result.Parent = biliReplyExcerpt(root)
-		return result, nil
-	}
-	result.Root = biliReplyExcerpt(root)
+
+	byID := make(map[string]map[string]any, len(children)+1)
 	for _, child := range children {
-		if biliCommentID(child, "rpid") == parentID {
-			result.Parent = biliReplyExcerpt(child)
+		byID[biliCommentID(child, "rpid")] = child
+	}
+	byID[input.Root] = root
+	seen := map[string]bool{input.Target: true}
+	for parent := biliCommentID(row, "parent"); ; parent = biliCommentID(row, "parent") {
+		if parent == "" || parent == "0" {
+			parent = input.Root
+		}
+		row = byID[parent]
+		if row == nil || seen[parent] {
+			result.Incomplete = true
+			break
+		}
+		seen[parent] = true
+		result.Chain = append(result.Chain, biliReplyExcerpt(mid, row, 1200))
+		if parent == input.Root {
 			break
 		}
 	}
+	slices.Reverse(result.Chain)
 	return result, nil
+}
+
+type biliReplyThread struct {
+	root     map[string]any
+	children []map[string]any
+}
+
+func (b *biliWorkbench) replyTargetForEvent(ctx context.Context, a creatorPlatformAccount, event creatorComment,
+	threads map[string]biliReplyThread) (creatorReplyTarget, error) {
+	if event.Root == "" || event.Root == event.ID {
+		return creatorReplyTarget{ID: event.ID, Chain: []creatorCommentExcerpt{{
+			ID: event.ID, Author: creatorEvidenceText(event.Author, 100), Text: creatorEvidenceText(event.Text, 3500),
+		}}}, nil
+	}
+
+	in := biliWorkbenchInput{Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID, expectedMID: a.ID}
+	thread, ok := threads[event.Root]
+	if !ok {
+		work := biliOwnContent{OID: b.catalogWork(a.Cookie, a.ID, event.Work).aid, Type: "1"}
+		if !biliInteger.MatchString(work.OID) {
+			var err error
+			work, err = b.ownedContent(ctx, in, a.Cookie, a.ID)
+			if err != nil {
+				return creatorReplyTarget{}, err
+			}
+		}
+		var err error
+		thread.root, thread.children, err = b.creatorThread(ctx, a.Cookie, work, in.Root)
+		if err != nil {
+			return creatorReplyTarget{}, err
+		}
+		threads[event.Root] = thread
+	}
+	return biliCreatorReplyTarget(a.ID, in, thread.root, thread.children)
 }
 
 func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Request, home *localHomeService) {
@@ -113,7 +156,7 @@ func (b *biliWorkbench) draftCreatorReplies(w http.ResponseWriter, r *http.Reque
 	}
 	targets := make([]creatorReplyTarget, 0, len(in.Comments))
 	for _, row := range in.Comments {
-		targets = append(targets, creatorReplyTarget{ID: row.ID, Text: row.Text})
+		targets = append(targets, creatorReplyTarget{ID: row.ID, Chain: []creatorCommentExcerpt{{Text: creatorEvidenceText(row.Text, 3500)}}})
 	}
 	if single {
 		target := biliWorkbenchInput{Kind: "video", BVID: in.BVID, Root: in.Root, Target: in.Target}
