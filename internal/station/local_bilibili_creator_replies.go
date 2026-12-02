@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"wechat-bot/internal/strictjson"
@@ -19,13 +21,20 @@ type creatorReplyDraft struct {
 	Text string `json:"text"`
 }
 
+type biliMention struct {
+	Name         string `json:"name"`
+	AccountID    string `json:"account_id"`
+	AccountOwner bool   `json:"account_owner"`
+}
+
 type creatorCommentExcerpt struct {
-	ID               string   `json:"id,omitempty"`
-	Author           string   `json:"author,omitempty"`
-	Text             string   `json:"text"`
-	Owner            bool     `json:"account_owner,omitempty"`
-	ImageURLs        []string `json:"-"`
-	ImageObservation string   `json:"image_observation,omitempty"`
+	ID               string        `json:"id,omitempty"`
+	Author           string        `json:"author,omitempty"`
+	Text             string        `json:"text"`
+	Mentions         []biliMention `json:"mentions,omitempty"`
+	Owner            bool          `json:"account_owner,omitempty"`
+	ImageURLs        []string      `json:"-"`
+	ImageObservation string        `json:"image_observation,omitempty"`
 }
 
 type creatorReplyTarget struct {
@@ -50,7 +59,11 @@ func biliReplyIdentityAnswer(persona string, comment creatorReplyTarget) string 
 	}
 	text := comment.Text
 	if len(comment.Chain) != 0 {
-		text = comment.Chain[len(comment.Chain)-1].Text
+		target := comment.Chain[len(comment.Chain)-1]
+		if slices.ContainsFunc(target.Mentions, func(mention biliMention) bool { return !mention.AccountOwner }) {
+			return ""
+		}
+		text = target.Text
 	}
 	options := biliReplyIdentityQuestion.FindStringSubmatch(strings.TrimSpace(text))
 	if options == nil {
@@ -68,11 +81,74 @@ func biliReplyIdentityAnswer(persona string, comment creatorReplyTarget) string 
 	return "这里是" + name + "。"
 }
 
+// Match the actual nickname spans using Bilibili's parsed mention metadata.
+func biliCommentMentions(content map[string]any, text, owner string) []biliMention {
+	if !strings.ContainsAny(text, "@＠") {
+		return nil
+	}
+	accounts := map[string]string{}
+	add := func(name, id string) {
+		if name != "" && biliInteger.MatchString(id) {
+			if _, exists := accounts[name]; !exists {
+				accounts[name] = id
+			}
+		}
+	}
+	for _, field := range []string{"at_name_to_mid_str", "at_name_to_mid"} {
+		for name, id := range biliMap(content[field]) {
+			add(name, biliString(id))
+		}
+	}
+	members, _ := content["members"].([]any)
+	for _, member := range members {
+		row := biliMap(member)
+		add(biliString(row["uname"]), biliCommentID(row, "mid"))
+	}
+	names := make([]string, 0, len(accounts))
+	for name := range accounts {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+
+	var result []biliMention
+	seen := map[string]bool{}
+	for offset := 0; offset < len(text); {
+		start := strings.IndexAny(text[offset:], "@＠")
+		if start < 0 {
+			break
+		}
+		offset += start
+		_, width := utf8.DecodeRuneInString(text[offset:])
+		offset += width
+		for _, name := range names {
+			tail, found := strings.CutPrefix(text[offset:], name)
+			if !found {
+				continue
+			}
+			next, _ := utf8.DecodeRuneInString(tail)
+			if tail != "" && !unicode.IsSpace(next) && !unicode.IsPunct(next) && !unicode.IsSymbol(next) {
+				continue
+			}
+			if !seen[name] {
+				id := accounts[name]
+				result = append(result, biliMention{Name: name, AccountID: id, AccountOwner: id == owner})
+				seen[name] = true
+			}
+			offset += len(name)
+			break
+		}
+	}
+	return result
+}
+
 func biliReplyExcerpt(mid string, row map[string]any, limit int) creatorCommentExcerpt {
+	content := biliMap(row["content"])
+	text := creatorEvidenceText(biliString(content["message"]), limit)
 	return creatorCommentExcerpt{
 		ID:        biliCommentID(row, "rpid"),
 		Author:    creatorEvidenceText(biliString(biliMap(row["member"])["uname"]), 100),
-		Text:      creatorEvidenceText(biliString(biliMap(row["content"])["message"]), limit),
+		Text:      text,
+		Mentions:  biliCommentMentions(content, text, mid),
 		Owner:     biliCommentAuthor(row) == mid,
 		ImageURLs: biliCommentImageURLs(biliMap(row["content"])),
 	}
@@ -124,7 +200,7 @@ func (b *biliWorkbench) replyTargetForEvent(ctx context.Context, a creatorPlatfo
 	threads map[string]biliReplyThread) (creatorReplyTarget, error) {
 	if event.Root == "" || event.Root == event.ID {
 		return creatorReplyTarget{ID: event.ID, Chain: []creatorCommentExcerpt{{
-			ID: event.ID, Author: creatorEvidenceText(event.Author, 100), Text: creatorEvidenceText(event.Text, 3500), ImageURLs: event.Images,
+			ID: event.ID, Author: creatorEvidenceText(event.Author, 100), Text: creatorEvidenceText(event.Text, 3500), ImageURLs: event.Images, Mentions: event.Mentions,
 		}}}, nil
 	}
 

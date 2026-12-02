@@ -75,11 +75,14 @@ func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work b
 	}
 }
 
-func biliEvent(work, id, root string, row map[string]any) creatorComment {
+func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
 	when, _ := strconv.ParseInt(biliString(row["ctime"]), 10, 64)
+	content := biliMap(row["content"])
+	text := strings.TrimSpace(biliString(content["message"]))
 	value := creatorComment{
-		Work: work, ID: id, Root: root, Text: strings.TrimSpace(biliString(biliMap(row["content"])["message"])),
-		Author: biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true, CanReply: true,
+		Work: work, ID: id, Root: root, Text: text,
+		Mentions: biliCommentMentions(content, creatorEvidenceText(text, 3500), mid),
+		Author:   biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true, CanReply: true,
 		Images: biliCommentImageURLs(biliMap(row["content"])),
 	}
 	if biliString(row["action"]) == "1" {
@@ -151,7 +154,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 				}
 			}
 			if author := biliCommentAuthor(row); biliInteger.MatchString(author) && author != mid {
-				event := biliEvent(item.BVID, root, root, row)
+				event := biliEvent(item.BVID, root, root, mid, row)
 				if replied[root] || replied["0"] || replied[""] {
 					event.Reply = "accepted"
 				}
@@ -163,7 +166,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 				if !ownParent || !biliInteger.MatchString(author) || author == mid || id == parent {
 					continue
 				}
-				event := biliEvent(item.BVID, id, root, child)
+				event := biliEvent(item.BVID, id, root, mid, child)
 				if replied[id] {
 					event.Reply = "accepted"
 				}

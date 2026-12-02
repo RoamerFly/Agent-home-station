@@ -2,9 +2,12 @@ package station
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"wechat-bot/internal/companion"
 )
@@ -231,5 +234,72 @@ func TestBiliReplyTargetIncludesOnlyRelevantThreadContext(t *testing.T) {
 	broken, err := biliCreatorReplyTarget("123", biliWorkbenchInput{Root: "100", Target: "400"}, root, children)
 	if err != nil || !broken.Incomplete || len(broken.Chain) != 2 || broken.Chain[0].ID != "300" {
 		t.Fatalf("cycle was not reported: %+v %v", broken, err)
+	}
+}
+
+func TestBiliReplyMentionsPreserveNamesAndOwnerThroughRound(t *testing.T) {
+	f := localChatFixture(t)
+	ctx := t.Context()
+	const mid, work = "123", "BV1GJ411x7h7"
+	row := map[string]any{
+		"rpid_str": "100",
+		"content": map[string]any{
+			"message":            "@你在干什么，快来看！ @塔菲 ＠好 朋友 @你在干什么 @未知昵称",
+			"at_name_to_mid_str": map[string]any{"你在干什么": "9007199254740993", "你在": "99", "塔菲": mid, "未出现在正文": "45"},
+			"at_name_to_mid":     map[string]any{"你在干什么": json.Number("9007199254740992")},
+			"members":            []any{map[string]any{"uname": "好 朋友", "mid": json.Number("456")}},
+		},
+	}
+	want := []biliMention{
+		{Name: "你在干什么", AccountID: "9007199254740993"},
+		{Name: "塔菲", AccountID: mid, AccountOwner: true},
+		{Name: "好 朋友", AccountID: "456"},
+	}
+	excerpt := biliReplyExcerpt(mid, row, 3500)
+	if !reflect.DeepEqual(excerpt.Mentions, want) || !strings.Contains(excerpt.Text, "@你在干什么") {
+		t.Fatalf("mention metadata or original comment lost: %+v", excerpt)
+	}
+
+	db, err := openCreatorLedger(ctx, f.handler.home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	event := biliEvent(work, "100", "100", mid, row)
+	if err := collectCreatorComments(ctx, db, "scope", []creatorComment{event}, now); err != nil {
+		t.Fatal(err)
+	}
+	round := creatorRound{ID: localCheckpointKey("creator-window-v1", "scope", work, "100")}
+	if err := creatorRoundComments(ctx, db, "scope", &round); err != nil || len(round.Comments) != 1 {
+		t.Fatalf("could not reload stored comment: %+v %v", round, err)
+	}
+	a := creatorPlatformAccount{App: "bilibili", ID: mid}
+	target, err := (&biliWorkbench{}).replyTargetForEvent(ctx, a, round.Comments[0], nil)
+	if err != nil || len(target.Chain) != 1 || !reflect.DeepEqual(target.Chain[0].Mentions, want) {
+		t.Fatalf("round lost comment mentions: %+v %v", target, err)
+	}
+	chat := f.handler.chat
+	chat.modelFactory = func() (companion.LanguageModel, error) {
+		return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+			var request struct {
+				Comments []creatorReplyTarget `json:"comments"`
+			}
+			if !strings.Contains(policy, "整个 name 当作一个昵称") ||
+				json.Unmarshal([]byte(history[0]["content"]), &request) != nil ||
+				len(request.Comments) != 1 || len(request.Comments[0].Chain) != 1 ||
+				!reflect.DeepEqual(request.Comments[0].Chain[0].Mentions, want) {
+				t.Fatalf("model request lost mention evidence: %v", history)
+			}
+			return `{"items":[{"id":"100","text":"测试回复"}]}`, nil
+		}), nil
+	}
+	if _, err := generateCreatorReplies(ctx, chat, a, creatorWorkContext{Recognition: "测试画面"}, []creatorReplyTarget{target}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := biliReplyIdentityAnswer("# 永雏塔菲人设", creatorReplyTarget{Chain: []creatorCommentExcerpt{
+		{Text: "回复 @你在干什么 :你是大肥鱼还是塔菲？", Mentions: want[:1]},
+	}}); got != "" {
+		t.Fatalf("answered another user's identity question as the account owner: %q", got)
 	}
 }

@@ -25,23 +25,24 @@ type creatorAutomationSettings struct {
 }
 
 type creatorComment struct {
-	Work       string   `json:"work_id"`
-	ID         string   `json:"id"`
-	Root       string   `json:"root,omitempty"`
-	Text       string   `json:"text"`
-	Author     string   `json:"author"`
-	Time       int64    `json:"time"`
-	Seen       int64    `json:"seen"`
-	Like       string   `json:"like"`
-	Reply      string   `json:"reply"`
-	Draft      string   `json:"draft,omitempty"`
-	Images     []string `json:"-"`
-	ImagePaths []string `json:"image_urls,omitempty"`
-	Operation  string   `json:"-"`
-	CanLike    bool     `json:"-"`
-	CanReply   bool     `json:"-"`
-	LikeAfter  int64    `json:"-"`
-	ReplyAfter int64    `json:"-"`
+	Work       string        `json:"work_id"`
+	ID         string        `json:"id"`
+	Root       string        `json:"root,omitempty"`
+	Text       string        `json:"text"`
+	Author     string        `json:"author"`
+	Time       int64         `json:"time"`
+	Seen       int64         `json:"seen"`
+	Like       string        `json:"like"`
+	Reply      string        `json:"reply"`
+	Draft      string        `json:"draft,omitempty"`
+	Mentions   []biliMention `json:"-"`
+	Images     []string      `json:"-"`
+	ImagePaths []string      `json:"image_urls,omitempty"`
+	Operation  string        `json:"-"`
+	CanLike    bool          `json:"-"`
+	CanReply   bool          `json:"-"`
+	LikeAfter  int64         `json:"-"`
+	ReplyAfter int64         `json:"-"`
 }
 
 type creatorRound struct {
@@ -82,6 +83,10 @@ CREATE TABLE IF NOT EXISTS manual_action_delay(
 );
 CREATE TABLE IF NOT EXISTS bili_comment_media(
  scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, images TEXT NOT NULL,
+ PRIMARY KEY(scope,work,id)
+);
+CREATE TABLE IF NOT EXISTS bili_comment_mentions(
+ scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, mentions TEXT NOT NULL,
  PRIMARY KEY(scope,work,id)
 );
 CREATE TABLE IF NOT EXISTS bili_human_action(
@@ -215,6 +220,13 @@ func saveCollectedCreatorComments(ctx context.Context, tx *sql.Tx, scope string,
 			}
 			if deleted {
 				continue
+			}
+			if len(event.Mentions) > 0 {
+				mentions, _ := json.Marshal(event.Mentions)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO bili_comment_mentions(scope,work,id,mentions) VALUES(?,?,?,?)
+ ON CONFLICT(scope,work,id) DO UPDATE SET mentions=excluded.mentions WHERE mentions<>excluded.mentions`, scope, event.Work, event.ID, string(mentions)); err != nil {
+					return err
+				}
 			}
 			if len(event.Images) > 0 {
 				images, _ := json.Marshal(event.Images)
@@ -412,9 +424,10 @@ func readCreatorRoundRows(rows *sql.Rows) ([]creatorRound, error) {
 
 func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result *creatorRound) error {
 	rows, err := db.QueryContext(ctx, `SELECT e.work,e.id,e.root,e.text,e.author,e.time,e.seen,e.like_state,e.reply_state,e.draft,e.operation,e.can_like,e.can_reply,
- COALESCE(d.like_after,0),COALESCE(d.reply_after,0),COALESCE(m.images,'') FROM event e
+ COALESCE(d.like_after,0),COALESCE(d.reply_after,0),COALESCE(m.images,''),COALESCE(n.mentions,'') FROM event e
  LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  LEFT JOIN bili_comment_media m ON m.scope=e.scope AND m.work=e.work AND m.id=e.id
+ LEFT JOIN bili_comment_mentions n ON n.scope=e.scope AND n.work=e.work AND n.id=e.id
  WHERE e.scope=? AND e.round=? ORDER BY e.seen,e.id`, scope, result.ID)
 	if err != nil {
 		return err
@@ -423,13 +436,16 @@ func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result 
 	result.Comments = []creatorComment{}
 	for rows.Next() {
 		var event creatorComment
-		var images string
+		var images, mentions string
 		if err := rows.Scan(&event.Work, &event.ID, &event.Root, &event.Text, &event.Author, &event.Time, &event.Seen,
-			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply, &event.LikeAfter, &event.ReplyAfter, &images); err != nil {
+			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply, &event.LikeAfter, &event.ReplyAfter, &images, &mentions); err != nil {
 			return err
 		}
 		if images != "" {
 			_ = json.Unmarshal([]byte(images), &event.Images)
+		}
+		if mentions != "" {
+			_ = json.Unmarshal([]byte(mentions), &event.Mentions)
 		}
 		result.Comments = append(result.Comments, event)
 	}
