@@ -309,3 +309,35 @@ function add(k){while(n<data.length&&k-->0){let x=data[n++],e=document.createEle
 		}
 	}))
 }
+
+func TestLocalDouyinCommentsOpensNoteDrawerAndIgnoresHiddenCopy(t *testing.T) {
+	if !Available() {
+		t.Skip("Microsoft Edge unavailable")
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := `<div data-e2e="error-page">暂无评论</div>`
+		if r.URL.Query().Get("items") == "1" {
+			body = `<div data-e2e="comment-item"><div id="tooltip_1234567890123456789"></div>
+<span data-e2e="comment-user-name" data-sec-uid="sec_fixture">评论者</span><p data-e2e="comment-content">图文评论</p></div>
+<div class="Fk1OBkgC">暂时没有更多评论</div>`
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, `<!doctype html><div data-e2e="note-detail">
+<button data-e2e="feed-comment-icon" onclick="document.getElementById('merge-all-comment-container').hidden=false">评论</button>
+<div hidden data-e2e="comment-list" class="comment-mainContent"><div data-e2e="error-page">暂无评论</div></div></div>
+<div id="merge-all-comment-container" hidden><div data-e2e="comment-list" class="comment-mainContent">%s</div></div>`, body)
+	}))
+	defer s.Close()
+	for _, test := range []struct {
+		query string
+		count int
+	}{{"", 0}, {"?items=1", 1}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		profile := t.TempDir() + "\\profile"
+		page, err := readDouyinComments(ctx, profile, s.URL+"/note/123"+test.query, DouyinCommentsRequest{VideoID: "123", Note: true}, func() error { return nil }, true)
+		cancel()
+		if err != nil || !page.Complete || len(page.Comments) != test.count {
+			t.Fatalf("note comment drawer: count=%d page=%+v err=%v", test.count, page, err)
+		}
+	}
+}

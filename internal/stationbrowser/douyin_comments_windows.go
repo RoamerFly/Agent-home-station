@@ -118,8 +118,10 @@ func readDouyinCommentsSession(ctx context.Context, session *cdpSession, target,
 	// completeness proof and otherwise return a resumable partial page.
 	var latest renderedDouyinComments
 	stable, stableCount := "", 0
+	note := strings.Contains(target, "/note/")
+	notePanelOpened := false
 	initialWindow := 6 * time.Second
-	if rootID != "" {
+	if rootID != "" || note {
 		initialWindow = 18 * time.Second
 	}
 	for until := time.Now().Add(initialWindow); time.Now().Before(until); time.Sleep(80 * time.Millisecond) {
@@ -135,6 +137,18 @@ func readDouyinCommentsSession(ctx context.Context, session *cdpSession, target,
 		}
 		if !sameDouyinHomeLocation(page.URL, target) {
 			return DouyinCommentPage{}, ErrDouyinCommentsUnavailable
+		}
+		if note && !page.Loaded && !notePanelOpened {
+			if err := authorize(); err != nil {
+				return DouyinCommentPage{}, err
+			}
+			notePanelOpened, err = openDouyinNoteCommentPanel(ctx, session, attached.SessionID)
+			if err != nil {
+				return DouyinCommentPage{}, err
+			}
+			if notePanelOpened {
+				continue
+			}
 		}
 		if rootID != "" && !page.RootFound {
 			if err := authorize(); err != nil {
@@ -312,6 +326,27 @@ func appendDistinctDouyinComments(existing, incoming []DouyinComment) []DouyinCo
 
 func errorsIsCursorExpired(err error) bool { return err == ErrDouyinCommentsCursorExpired }
 
+func openDouyinNoteCommentPanel(ctx context.Context, session *cdpSession, sessionID string) (bool, error) {
+	const script = `(() => {
+ const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+ if([...document.querySelectorAll('#merge-all-comment-container,[data-e2e="comment-list"]')].some(visible)) return false;
+ const controls=[...document.querySelectorAll('[data-e2e="note-detail"] [data-e2e="feed-comment-icon"]')].filter(visible);
+ if(controls.length!==1 || typeof controls[0].click!=='function') return false;
+ controls[0].click();
+ return true;
+})()`
+	var out struct {
+		Result struct {
+			Type  string `json:"type"`
+			Value bool   `json:"value"`
+		} `json:"result"`
+	}
+	if err := session.Call(ctx, sessionID, "Runtime.evaluate", map[string]any{"expression": script, "returnByValue": true}, &out); err != nil || out.Result.Type != "boolean" {
+		return false, ErrDouyinCommentsUnavailable
+	}
+	return out.Result.Value, nil
+}
+
 func scrollDouyinComments(ctx context.Context, session *cdpSession, id string) error {
 	var out struct {
 		Result struct {
@@ -320,7 +355,7 @@ func scrollDouyinComments(ctx context.Context, session *cdpSession, id string) e
 		} `json:"result"`
 	}
 	err := session.Call(ctx, id, "Runtime.evaluate", map[string]any{
-		"expression":    `(()=>{const c=document.querySelector('#merge-all-comment-container,[data-e2e="comment-list"].comment-mainContent,[data-e2e=comment-list],[data-e2e=comment-container],[data-e2e=comment-panel]');if(c){for(let n=c;n&&n!==document.documentElement;n=n.parentElement){const y=getComputedStyle(n).overflowY;if((y==='auto'||y==='scroll')&&n.scrollHeight>n.clientHeight+1){n.scrollTop=Math.min(n.scrollHeight-n.clientHeight,n.scrollTop+Math.max(n.clientHeight,1));return true}}}window.scrollTo(0,Math.max(document.body.scrollHeight,document.documentElement.scrollHeight));return true})()`,
+		"expression":    `(()=>{const c=[...document.querySelectorAll('#merge-all-comment-container,[data-e2e="comment-list"].comment-mainContent,[data-e2e=comment-list],[data-e2e=comment-container],[data-e2e=comment-panel]')].find(e=>e.getClientRects().length>0);if(c){for(let n=c;n&&n!==document.documentElement;n=n.parentElement){const y=getComputedStyle(n).overflowY;if((y==='auto'||y==='scroll')&&n.scrollHeight>n.clientHeight+1){n.scrollTop=Math.min(n.scrollHeight-n.clientHeight,n.scrollTop+Math.max(n.clientHeight,1));return true}}}window.scrollTo(0,Math.max(document.body.scrollHeight,document.documentElement.scrollHeight));return true})()`,
 		"returnByValue": true,
 		"awaitPromise":  true,
 	}, &out)
@@ -343,7 +378,7 @@ func expandDouyinReplies(ctx context.Context, session *cdpSession, id, rootID st
 			Value bool   `json:"value"`
 		} `json:"result"`
 	}
-	expression := `(() => {const id=` + strconv.Quote(rootID) + `;const own=e=>[...e.querySelectorAll('[id^="tooltip_"]')].some(n=>n.id==='tooltip_'+id&&n.closest('[data-e2e="comment-item"]')===e);const roots=[...document.querySelectorAll('[data-e2e="comment-item"]')].filter(e=>!e.parentElement?.closest('[data-e2e="comment-item"]')&&own(e));if(roots.length!==1)return false;const root=roots[0];const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden';const text=e=>String(e.textContent||'').trim();const buttons=[...root.querySelectorAll('button,[role="button"]')].filter(e=>e.closest('[data-e2e="comment-item"]')===root&&visible(e)&&(/^(?:展开|查看|加载|更多).{0,16}回复|^回复.{0,16}(?:展开|查看|加载|更多)/.test(text(e))||e.getAttribute('data-e2e')==='comment-replies-more'));if(buttons.length!==1)return false;buttons[0].click();return true})()`
+	expression := `(() => {const id=` + strconv.Quote(rootID) + `;const own=e=>[...e.querySelectorAll('[id^="tooltip_"]')].some(n=>n.id==='tooltip_'+id&&n.closest('[data-e2e="comment-item"]')===e);const roots=[...document.querySelectorAll('[data-e2e="comment-item"]')].filter(e=>e.getClientRects().length>0&&!e.parentElement?.closest('[data-e2e="comment-item"]')&&own(e));if(roots.length!==1)return false;const root=roots[0];const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden';const text=e=>String(e.textContent||'').trim();const buttons=[...root.querySelectorAll('button,[role="button"]')].filter(e=>e.closest('[data-e2e="comment-item"]')===root&&visible(e)&&(/^(?:展开|查看|加载|更多).{0,16}回复|^回复.{0,16}(?:展开|查看|加载|更多)/.test(text(e))||e.getAttribute('data-e2e')==='comment-replies-more'));if(buttons.length!==1)return false;buttons[0].click();return true})()`
 	if err := session.Call(ctx, id, "Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "awaitPromise": true}, &out); err != nil || out.Result.Type != "boolean" || !out.Result.Value {
 		return ErrDouyinCommentsUnavailable
 	}
@@ -394,8 +429,11 @@ func renderedDouyinCommentsExpressionForRoot(rootID string, localFixture bool) s
  const fixture=__LOCAL_FIXTURE__;
  const rootID=__ROOT_ID__;
  const comments=[], seen=new Set();
- const outerLists=document.querySelectorAll('#merge-all-comment-container');
- const innerLists=document.querySelectorAll('[data-e2e="comment-list"].comment-mainContent');
+ const note=/^\/note\/[1-9][0-9]{0,19}$/.test(location.pathname);
+ // A photo post may keep an off-screen copy of its comments when the visible
+ // drawer opens. Only the visible layout belongs to the current read.
+ const outerLists=[...document.querySelectorAll('#merge-all-comment-container')].filter(e=>!note||visible(e));
+ const innerLists=[...document.querySelectorAll('[data-e2e="comment-list"].comment-mainContent')].filter(e=>!note||visible(e));
  let nativeList=null;
  let invalid=outerLists.length>1||innerLists.length>1;
  if(!invalid&&innerLists.length===1){
@@ -448,7 +486,7 @@ func renderedDouyinCommentsExpressionForRoot(rootID string, localFixture bool) s
    const hasReplies=!rootID&&[...e.querySelectorAll('button,[role="button"],.replyContainer')].some(node=>own(node)&&(node.classList.contains('replyContainer')&&node.querySelector('[data-e2e="comment-item"]')||node.getAttribute('data-e2e')==='comment-replies-more'||/^(?:展开|查看|加载|更多).{0,16}回复/.test(txt(node))));
    comments.push({id,rootCommentID:rootID,authorID,author:txt(authorEl),text,createdAt,hasReplies});seen.add(id);
  }
- const hasItems=cards.length>0;
+ const hasItems=note?cards.some(visible):cards.length>0;
  const endings=nativeList?[...nativeList.querySelectorAll(':scope > [data-e2e="comments-end"],:scope > .Fk1OBkgC')].filter(visible):fixture?[...document.querySelectorAll('[data-e2e="comments-end"]')].filter(visible):[];
  if(endings.length>1) invalid=true;
  const moreReplies=root?[...root.querySelectorAll('button,[role="button"]')].filter(visible).filter(e=>e.closest('[data-e2e="comment-item"]')===root).filter(e=>/^(?:展开|查看|加载|更多).{0,16}回复|^回复.{0,16}(?:展开|查看|加载|更多)/.test(txt(e))||e.getAttribute('data-e2e')==='comment-replies-more'):[];
