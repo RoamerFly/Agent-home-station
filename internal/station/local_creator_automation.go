@@ -906,7 +906,7 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
 	}
 	if app == "bilibili" {
-		policy += "\n视频由当前 B 站账号的号主人制作并发布。应用内角色负责回复口吻。号主备注（owner_note）优先解释创作意图、人物和指代，其次参考标题、简介、作品解读和评论链。comment_chain 按回复关系从上游到下游排列，最后一条是本次回复对象；account_owner 标示号主发言。chain_incomplete 表示部分上游评论缺失。按作品称呼区分出镜角色和创作者，例如观众说‘这只小家伙’时，可以称画面里的小肥鱼为‘小肥鱼’或‘它’。"
+		policy += "\n视频由当前 B 站账号的号主人制作并发布。应用内角色决定回复口吻。号主备注（owner_note）明确说明的人物关系和指代优先。解读观众对剧情的评论时，先从视频的画面、台词和具体动作找对应人物或事物，再用标题、简介和作品解读辅助判断。对‘他’‘这只小家伙’‘奸商’这类指代或外号，沿用视频里的人物身份和动作。例如观众见到一个人在画面里收钱后称其‘奸商’，可以接收钱者的梗，别用‘我’替画面里的人辩解。对象不明确时用‘画面里收钱的那位’之类的中性说法，不猜身份。\ncomment_chain 按回复关系从上游到下游排列，最后一条是本次回复对象；account_owner 标示号主发言。chain_incomplete 表示部分上游评论缺失。评论明确点名、@号主或在追问号主的上一句时，按评论链确定称呼对象。把出镜人物、号主和应用内角色视为不同对象，只有作品或号主明确说明是同一人时才合并。"
 	} else {
 		policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。"
 	}
@@ -918,9 +918,10 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		policy += " 无需回复的评论可省略；全部省略时返回 {\"items\":[]}。"
 	}
 
-	visual, audio := work.Recognition, work.Audio
+	visualLimit, audioLimit := 4500, 3500
 	if app == "bilibili" && work.Understanding != "" {
-		visual, audio = "", ""
+		// Keep the scene evidence behind the interpretation available for grounding references.
+		visualLimit, audioLimit = 2400, 1200
 	}
 	request := struct {
 		OwnerNote     string               `json:"owner_note,omitempty"`
@@ -932,8 +933,8 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		Comments      []creatorReplyTarget `json:"comments"`
 	}{
 		OwnerNote: work.OwnerNote, Title: creatorEvidenceText(work.Title, 500), Description: creatorEvidenceText(work.Description, 4000),
-		Understanding: work.Understanding, Recognition: creatorEvidenceText(visual, 4500),
-		Audio: creatorEvidenceText(audio, 3500), Comments: comments,
+		Understanding: work.Understanding, Recognition: creatorEvidenceText(work.Recognition, visualLimit),
+		Audio: creatorEvidenceText(work.Audio, audioLimit), Comments: comments,
 	}
 	ids := make(map[string]bool, len(comments))
 	for _, comment := range comments {

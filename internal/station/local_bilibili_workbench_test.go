@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/websession"
@@ -81,6 +82,101 @@ func TestBiliWorkbenchOwnerRoute(t *testing.T) {
 	}
 	if code, out := client.request("POST", power, map[string]any{"enabled": true, "revision": 1}, true); code != 200 || out["enabled"] != true || out["login_saved"] != true {
 		t.Fatalf("resume: %d %v", code, out)
+	}
+}
+
+func TestBiliWorkbenchDefaultVideoReplySharesReviewState(t *testing.T) {
+	f := localChatFixture(t)
+	ctx := t.Context()
+	home := f.handler.home
+	owner, err := home.applicationOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const work, mid, root = "BV1GJ411x7h7", "123", "100"
+	scope := localCheckpointKey("creator-automation-v1", owner.FishID, owner.ID, "bilibili", mid)
+	db, err := openCreatorLedger(ctx, home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	targets := map[string]creatorReplyTarget{}
+	var events []creatorComment
+	for _, id := range []string{"102", "103", "105"} {
+		targets[id] = creatorReplyTarget{ID: id}
+		events = append(events, creatorComment{Work: work, Root: root, ID: id, Text: "合成子评论", CanReply: true})
+	}
+	if err := reserveBiliReview(ctx, db, scope, work, events, targets); err != nil {
+		t.Fatal(err)
+	}
+	posts := make(chan string, 4)
+	platform := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[
+{"rpid":101,"oid":42,"type":1,"root":100,"parent":100,"mid":123},
+{"rpid":102,"oid":42,"type":1,"root":100,"parent":101,"mid":901},
+{"rpid":103,"oid":42,"type":1,"root":100,"parent":101,"mid":902},
+{"rpid":104,"oid":42,"type":1,"root":100,"parent":103,"mid":123},
+{"rpid":105,"oid":42,"type":1,"root":100,"parent":101,"mid":903}]}}`
+		case "/x/v2/reply/add":
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+			}
+			if r.Form.Get("root") != root || r.Form.Get("message") != "合成回复" {
+				t.Errorf("wrong reply destination or message: %v", r.Form)
+			}
+			posts <- r.Form.Get("parent")
+			return `{"code":0,"data":{}}`
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			return ""
+		}
+	})
+	session, err := websession.New("synthetic-local-password", "", "bili-review-test-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/login", session.Login)
+	home.bilibiliWorkbenchRoutes(session, mux, biliapp.New(filepath.Join(t.TempDir(), "bili-policy")))
+	b := home.biliWorkbench
+	b.client, b.dir = platform.client, platform.dir
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	jar, _ := cookiejar.New(nil)
+	client := &localHomeFixture{t: t, server: server, client: &http.Client{Jar: jar}}
+	client.login()
+
+	send := func(target, kind string, reviewed bool) map[string]any {
+		in := map[string]any{"action": "reply", "bvid": work, "root": root, "target": target,
+			"account_mid": mid, "request_id": "review-route-" + target, "message": "合成回复"}
+		if reviewed {
+			in["review_reply"] = true
+		}
+		if kind != "" {
+			in["kind"] = kind
+		}
+		code, result := client.request("POST", "/api/local/apps/bilibili/workbench", in, true)
+		if code != 200 || result["state"] != "accepted" {
+			t.Fatalf("reply to %s returned %d: %v", target, code, result)
+		}
+		return result
+	}
+	send("102", "", true)      // Match the workbench's omitted kind.
+	send("102", "video", true) // An explicit type must reuse the same receipt.
+	if result := send("103", "", true); biliMap(result["result"])["already_replied"] != true {
+		t.Fatalf("a reply sent manually on the platform was not recognized: %v", result)
+	}
+	send("105", "", false) // A plain reply from the workbench also settles the held draft.
+	if len(posts) != 2 || <-posts != "102" || <-posts != "105" {
+		t.Fatal("expected one platform write to 102 and one to 105")
+	}
+	approved := []creatorReplyDraft{{ID: "102", Text: "合成正文"}, {ID: "103", Text: "合成正文"}, {ID: "105", Text: "合成正文"}}
+	if queued, err := queueBiliApprovedReplies(ctx, db, scope, work, approved, time.Now()); err != nil || queued != 0 {
+		t.Fatalf("already answered comments returned to the batch: %d %v", queued, err)
 	}
 }
 

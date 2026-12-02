@@ -65,6 +65,9 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		if !websession.Decode(w, r, &in) {
 			return
 		}
+		if in.Kind == "" {
+			in.Kind = "video"
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		binding, _, _ := s.Lookup(r)

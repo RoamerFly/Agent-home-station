@@ -259,6 +259,7 @@ func TestCreatorDouyinDuplicateNoticeAndExplicitReply(t *testing.T) {
 }
 
 func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
+	const scene = "合成视频场景：摊主伸手收钱"
 	f := localChatFixture(t)
 	ctx := t.Context()
 	owner, err := f.handler.home.applicationOwner()
@@ -280,7 +281,9 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 				!strings.Contains(history[0]["content"], `"owner_note":"合成号主解释"`) ||
 				!strings.Contains(policy, "号主人制作并发布") ||
 				strings.Count(history[0]["content"], "合成作品简介") != 1 ||
-				strings.Contains(history[0]["content"], "合成视频场景") ||
+				strings.Count(history[0]["content"], scene) != 1 ||
+				!strings.Contains(policy, "先从视频的画面、台词和具体动作找对应人物或事物") ||
+				!strings.Contains(policy, "按评论链确定称呼对象") ||
 				strings.Count(history[0]["content"], "合成创意解读") != 1 {
 				t.Fatalf("bad grouped model input %v", history)
 			}
@@ -321,7 +324,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if err := writeBiliWorkNote(f.handler.home.dataDir, a, "BV1GJ411x7h7", "合成号主解释"); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(biliCreatorRecognition{Video: "BV1GJ411x7h7", CID: "43", SHA256: strings.Repeat("a", 64), Summary: "合成视频场景", Frames: []float64{0, 1}})
+	raw, err := json.Marshal(biliCreatorRecognition{Video: "BV1GJ411x7h7", CID: "43", SHA256: strings.Repeat("a", 64), Summary: scene, Frames: []float64{0, 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +379,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	// A fresh workbench instance reads the file and never queries the provider.
 	before := details
 	cached, err := (&biliWorkbench{}).creatorReplyContext(ctx, f.handler.home, a, "BV1GJ411x7h7")
-	if err != nil || cached.Description != "合成作品简介" || cached.Recognition != "合成视频场景" || details != before {
+	if err != nil || cached.Description != "合成作品简介" || cached.Recognition != scene || details != before {
 		t.Fatalf("work context was not reused: %+v %v", cached, err)
 	}
 	other := a
