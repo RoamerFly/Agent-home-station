@@ -77,7 +77,7 @@ func (i *localCreatorWorksIndex) add(profileAccount, grant string, request stati
 		id := douyinapp.WebCreatorWorkPrefix + token
 		ids = append(ids, id)
 		key, count := creatorImageFingerprint(row), len(row.Images)
-		row.Images = nil
+		row.Images, row.LivePhotos, row.CoverURLs = nil, nil, nil
 		i.items[id] = localCreatorWorkSnapshot{work: row, grant: grant, captured: now, request: request,
 			account: page.Account, pageKey: page.PageKey, imageKey: key, imageCount: count}
 	}

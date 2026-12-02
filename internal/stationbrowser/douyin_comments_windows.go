@@ -13,12 +13,15 @@ import (
 )
 
 // ReadDouyinComments reads rendered comment cards from one fixed, official
-// Douyin video URL. It never types, posts, reacts, calls a hidden API, or
+// Douyin video or image-post URL. It never types, posts, reacts, calls a hidden API, or
 // follows links supplied by the page.
 func ReadDouyinComments(ctx context.Context, profile string, req DouyinCommentsRequest, authorize func() error) (DouyinCommentPage, error) {
 	target, err := DouyinVideoURL(req.VideoID)
 	if err != nil {
 		return DouyinCommentPage{}, ErrDouyinCommentsUnavailable
+	}
+	if req.Note {
+		target = "https://www.douyin.com/note/" + req.VideoID
 	}
 	return readDouyinComments(ctx, profile, target, req, authorize, false)
 }
@@ -42,7 +45,7 @@ func readDouyinComments(ctx context.Context, profile, target string, req DouyinC
 	if authorize == nil {
 		return DouyinCommentPage{}, ErrDouyinCommentsUnavailable
 	}
-	if !localFixture && !isDouyinVideoURL(target) {
+	if !localFixture && !(isDouyinVideoURL(target) || req.Note && douyinVideoID.MatchString(req.VideoID) && target == "https://www.douyin.com/note/"+req.VideoID) {
 		return DouyinCommentPage{}, ErrDouyinCommentsUnavailable
 	}
 	lockPath, err := DouyinLoginProfileLockPath(profile)

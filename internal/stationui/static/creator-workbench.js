@@ -359,6 +359,7 @@
       return node;
     }
     function openWork(id) {
+      if (state.workID !== id) currentWork()?.gallery?.pause();
       state.workID = id;
       state.workTab = "public";
       showPage("works");
@@ -373,7 +374,10 @@
         brand.title = name;
         brand.replaceChildren(avatar(name, image), element("span", "cw-brand-name", name));
       }
-      if (state.accountPage || state.page !== "works" || state.workTab !== "public") state.publicPlayer?.pause();
+      if (state.accountPage || state.page !== "works" || state.workTab !== "public") {
+        state.publicPlayer?.pause();
+        currentWork()?.gallery?.pause();
+      }
       for (const [page, node] of navButtons) {
         if (page === state.page) node.setAttribute("aria-current", "page");
         else node.removeAttribute("aria-current");
@@ -625,13 +629,14 @@
     }
 
     function workRecord(item) {
-      const id = String(item.id);
-      if (douyin && (item.visibility !== "公开" || item.review_status !== "not_reviewing" || !/^\d+$/.test(id))) return null;
+      const id = String(item.id ?? "");
+      if (douyin && (item.visibility !== "公开" || item.review_status !== "not_reviewing" || !/^[1-9]\d{0,19}$/.test(id))) return null;
       if (!douyin && !/^BV[A-Za-z0-9]{10}$/.test(id)) return null;
       const media = douyin ? appURL + "/media/" : appURL + "/workbench/media/";
       return {
         id, title: item.title || "未命名作品", desc: item.description ?? item.text ?? "", published: item.published_at ?? item.published,
-        cover: douyin ? item.cover_url : media + id + "/cover",
+        cover: douyin ? item.cover_url && item.cover_url + "?view=public" : media + id + "/cover",
+        galleryURL: douyin && item.media_type === "images" ? appURL + "/works/gallery/" + id : "",
         url: douyin ? "https://www.douyin.com/" + (item.media_type === "images" ? "note/" : "video/") + id : "https://www.bilibili.com/video/" + id + "/",
         video: douyin ? item.media_type === "video" ? media + id : "" : media + id + "/video",
         summary: item.visual_summary || item.image_summary || "", cached: item.visual_complete || item.image_complete
@@ -658,7 +663,7 @@
               refresh = false;
             }
           }
-          const catalog = await request(appURL + "/works");
+          const catalog = await request(appURL + "/works?view=public");
           items = catalog.works ?? [];
           state.workComplete = catalog.coverage?.state === "complete";
         } else {
@@ -1172,7 +1177,7 @@
     }
 
     function douyinCommentsAllowed(work) {
-      return work.video && state.account?.comments_enabled;
+      return (work.video || work.galleryURL) && state.account?.comments_enabled;
     }
 
     async function loadSelectedWork() {
@@ -1181,10 +1186,87 @@
       if (currentWork() === work && state.workTab === "public" && state.page === "works") {
         void loadWorkUnderstanding(work);
         if ((!douyin || work.video) && work.ownerNote === undefined) void loadWorkNote(work);
-        if (connected() && !roundAccess() && !state.reviews.has(reviewKey(work))) void loadWorkReview(work);
+        if (connected() && (!douyin || work.video) && !roundAccess() && !state.reviews.has(reviewKey(work))) void loadWorkReview(work);
         void loadWorkUsage(work);
       }
+      if (work.galleryURL && !work.gallery) await (work.galleryLoad || loadWorkGallery(work));
+      if (currentWork()?.id !== work.id) return;
       if (!state.workComments.has(commentListKey(work))) await loadWorkComments(work);
+    }
+
+    function loadWorkGallery(work) {
+      if (work.galleryLoad) return work.galleryLoad;
+      work.galleryLoad = run("gallery-" + work.id, async () => {
+        const result = await request(work.galleryURL);
+        const items = (result.items || []).filter((item, index) => item.image === work.galleryURL + "/" + index + "/image");
+        if (!items.length) throw new Error("抖音暂未返回这件图文的原图。");
+        work.gallery?.pause();
+        work.gallery = createWorkGallery(work, items);
+      }).finally(() => { work.galleryLoad = null; });
+      return work.galleryLoad;
+    }
+
+    function createWorkGallery(work, items) {
+      const frame = element("div", "cw-gallery-frame");
+      const status = element("span", "cw-gallery-position");
+      status.setAttribute("role", "status");
+      let index = 0;
+      let player = null;
+      const back = button("上一张", "", () => show(index - 1));
+      const next = button("下一张", "", () => show(index + 1));
+      const motion = button("播放实况", "", () => {
+        const item = items[index];
+        if (item.motion !== work.galleryURL + "/" + index + "/motion") return;
+        const clip = element("video");
+        clip.poster = item.image;
+        clip.muted = true;
+        clip.controls = true;
+        clip.playsInline = true;
+        clip.setAttribute("aria-label", "第 " + (index + 1) + " 张实况照片");
+        clip.addEventListener("error", () => {
+          show(index);
+          status.textContent += " · 实况暂未加载";
+          frame.append(button("重新加载图文", "", () => void loadWorkGallery(work)));
+        });
+        clip.src = item.motion;
+        player = clip;
+        frame.replaceChildren(clip);
+        void clip.play().catch(() => {});
+      });
+      function show(position) {
+        if (position < 0 || position >= items.length) return;
+        player?.pause();
+        player = null;
+        index = position;
+        const photo = element("img");
+        photo.alt = work.title + " · 第 " + (index + 1) + " 张";
+        photo.addEventListener("error", () => {
+          frame.replaceChildren(blank("原图暂时无法加载。"), button("重新加载图文", "", () => void loadWorkGallery(work)));
+        });
+        photo.src = items[index].image;
+        frame.replaceChildren(photo);
+        motion.hidden = items[index].motion !== work.galleryURL + "/" + index + "/motion";
+        back.disabled = index === 0;
+        next.disabled = index === items.length - 1;
+        status.textContent = (index + 1) + " / " + items.length;
+      }
+      const controls = element("div", "cw-tools cw-gallery-controls");
+      if (items.length > 1) controls.append(back, status, next);
+      else controls.append(status);
+      controls.append(motion);
+      const node = element("section", "cw-gallery", frame, controls);
+      node.setAttribute("aria-label", "图文预览");
+      show(0);
+      return { node, pause: () => player?.pause() };
+    }
+
+    function renderWorkGallery(work) {
+      if (work.gallery && !state.errors.get("gallery-" + work.id)) return work.gallery.node;
+      const busy = state.busy.has("gallery-" + work.id);
+      const error = message("gallery-" + work.id);
+      const preview = element("div", "cw-gallery", work.cover ? element("div", "cw-gallery-frame", cover(work)) : null,
+        error, busy ? blank("正在读取图文原件…") : button("加载图文", "", () => void loadWorkGallery(work)));
+      return preview;
     }
 
     async function loadWorkComments(work, { refresh = false, root = "", paint = true } = {}) {
@@ -1651,7 +1733,7 @@
         content.append(gallery);
       }
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
-      if (!row.placeholder && connected() && /^[1-9]\d*$/.test(row.id)) {
+      if (!row.placeholder && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
         const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes || 0), "quiet", () => void mutateComment(work, root, row), "like");
         like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
         like.setAttribute("aria-pressed", String(row.liked));
@@ -1750,8 +1832,8 @@
       column.setAttribute("aria-label", "评论区");
       if (!work) { column.append(blank("选择作品后查看评论。")); return column; }
       if (douyin && !douyinCommentsAllowed(work)) {
-        column.append(blank(work.video ? "在账号与授权中开启评论读取后可查看。" : "当前抖音图文评论读取暂不可用。"));
-        if (work.video) column.append(button("评论工作台授权", "", () => openAccount("douyin-comment-workbench")));
+        column.append(blank(work.video || work.galleryURL ? "在账号与授权中开启评论读取后可查看。" : "平台尚未返回可确认的作品类型。"));
+        if (work.video || work.galleryURL) column.append(button("评论工作台授权", "", () => openAccount("douyin-comment-workbench")));
         return column;
       }
       const key = commentListKey(work);
@@ -1783,7 +1865,7 @@
       let updateNavigation = () => {};
       const reviewRoots = new Map();
       const ordered = [];
-      if (!douyin || !roundAccess() || state.reviews.has(reviewKey(work))) {
+      if (!douyin || work.video && (!roundAccess() || state.reviews.has(reviewKey(work)))) {
         heading.id = "cw-comment-heading-" + work.id;
         const key = reviewKey(work);
         const drafts = state.reviews.get(key) || [];
@@ -2009,7 +2091,7 @@
             ...window.createCreatorWorkbenchPlayer(work, { element, button, select, icon }), source: work.video, id: work.id
           };
           frame = state.publicPlayer.node;
-        } else frame = element("div", "cw-preview", cover(work));
+        } else frame = work.galleryURL ? renderWorkGallery(work) : element("div", "cw-preview", cover(work));
         const recognizing = state.busy.has("recognition-" + work.id);
         const analyze = button(recognizing ? "处理中…" : "生成作品解读", "quiet", () => void analyzeWork(work));
         analyze.disabled = recognizing;

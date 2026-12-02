@@ -57,7 +57,7 @@ func (c *creatorAutomation) douyinCommentRoutes(owner *websession.Store, mux *ht
 		if errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired) {
 			websession.Respond(w, http.StatusConflict, map[string]string{
 				"code":  "douyin_video_login_required",
-				"error": "抖音视频页需要登录或网页验证，请在抖音登录窗口完成后刷新评论。",
+				"error": "抖音作品页需要登录或网页验证，请在抖音登录窗口完成后刷新评论。",
 			})
 			return
 		}
@@ -79,7 +79,7 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 	if err != nil {
 		return nil, err
 	}
-	catalog, record, err := m.readWorksCatalog(ctx, owner.FishID, owner.ID)
+	catalog, record, err := m.readWorksCatalogView(ctx, owner.FishID, owner.ID, true)
 	if err != nil || !m.view(record).CommentsEnabled || !validDouyinNoticeAccount(catalog.AccountID) {
 		return nil, errors.New("请先同步本人作品并授权读取抖音评论")
 	}
@@ -90,8 +90,8 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 			break
 		}
 	}
-	if work.ID == "" || douyinAutoCommentLikeWorkReason(work) != "" {
-		return nil, errors.New("当前作品尚未核实为本人公开发布的视频")
+	if !work.publishedPublicly() || work.MediaType != "video" && (work.MediaType != "images" || in.Action != "read") {
+		return nil, errors.New("当前作品尚未核实为本人公开发布的作品，或此操作暂不支持图文")
 	}
 	check := func() error {
 		if ctx.Err() != nil {
@@ -108,9 +108,12 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 		if m.readComments == nil {
 			return nil, errors.New("抖音评论读取服务尚未就绪")
 		}
-		page, err := m.readComments(ctx, profile, stationbrowser.DouyinCommentsRequest{VideoID: work.ID, RootCommentID: in.Root, Cursor: in.Cursor, Limit: 20}, check)
+		page, err := m.readComments(ctx, profile, stationbrowser.DouyinCommentsRequest{VideoID: work.ID, Note: work.MediaType == "images", RootCommentID: in.Root, Cursor: in.Cursor, Limit: 20}, check)
 		if errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired) {
 			return nil, err
+		}
+		if work.MediaType == "images" && errors.Is(err, stationbrowser.ErrDouyinCommentsUnavailable) {
+			return nil, errors.New("暂未从抖音图文页读取到可核实的评论，请刷新或查看原作品")
 		}
 		if err != nil {
 			return nil, localDouyinWebReadError(err)

@@ -65,6 +65,10 @@ type localDouyinCatalogWork struct {
 	VisualError    string `json:"visual_error,omitempty"`
 }
 
+func (w localDouyinCatalogWork) publishedPublicly() bool {
+	return w.Visibility == "公开" && w.ReviewStatus == "not_reviewing"
+}
+
 type localDouyinCatalogCoverage struct {
 	State            string `json:"state"`
 	Loaded           int    `json:"loaded"`
@@ -365,6 +369,10 @@ ON CONFLICT(id) DO UPDATE SET pages=excluded.pages,updated_at=excluded.updated_a
 }
 
 func (m *localDouyinWebLogin) readWorksCatalog(ctx context.Context, fish, owner string) (localDouyinCatalogResponse, localDouyinWebRecord, error) {
+	return m.readWorksCatalogView(ctx, fish, owner, false)
+}
+
+func (m *localDouyinWebLogin) readWorksCatalogView(ctx context.Context, fish, owner string, publicOnly bool) (localDouyinCatalogResponse, localDouyinWebRecord, error) {
 	result := localDouyinCatalogResponse{Works: []localDouyinCatalogWork{}, Coverage: localDouyinCatalogCoverage{State: "unknown"}}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -424,7 +432,14 @@ func (m *localDouyinWebLogin) readWorksCatalog(ctx context.Context, fish, owner 
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
 	}
-	rows, err := db.QueryContext(ctx, "SELECT id,title,description,published_at,visibility,review_status,media_type FROM "+rowsTable+" ORDER BY published_at DESC,id DESC")
+	query := "SELECT id,title,description,published_at,visibility,review_status,media_type FROM " + rowsTable
+	if publicOnly {
+		query += " WHERE visibility='公开' AND review_status='not_reviewing'"
+		if result.Coverage.PreviousComplete {
+			query += " AND NOT EXISTS (SELECT 1 FROM staging_works WHERE staging_works.id=works.id AND (visibility<>'公开' OR review_status<>'not_reviewing'))"
+		}
+	}
+	rows, err := db.QueryContext(ctx, query+" ORDER BY published_at DESC,id DESC")
 	if err != nil {
 		return result, localDouyinWebRecord{}, apphost.ErrObservationWebStorageUnavailable
 	}
@@ -514,7 +529,7 @@ func (m *localDouyinWebLogin) worksCatalogRoutes(owner *websession.Store, mux *h
 			websession.Fail(w, http.StatusForbidden, "本人作品封面当前不可读")
 			return
 		}
-		catalog, record, err := m.readWorksCatalog(r.Context(), identity.FishID, identity.LocalOwner.ID)
+		catalog, record, err := m.readWorksCatalogView(r.Context(), identity.FishID, identity.LocalOwner.ID, r.URL.Query().Get("view") == "public")
 		if err != nil {
 			websession.Fail(w, http.StatusForbidden, "本人作品封面当前不可读")
 			return
@@ -563,7 +578,7 @@ func (m *localDouyinWebLogin) worksCatalogRoutes(owner *websession.Store, mux *h
 			websession.Fail(w, http.StatusConflict, "请先准备本机主人身份")
 			return
 		}
-		catalog, record, err := m.readWorksCatalog(r.Context(), identity.FishID, identity.LocalOwner.ID)
+		catalog, record, err := m.readWorksCatalogView(r.Context(), identity.FishID, identity.LocalOwner.ID, r.URL.Query().Get("view") == "public")
 		if err != nil {
 			if errors.Is(err, apphost.ErrObservationForbidden) {
 				websession.Fail(w, http.StatusForbidden, "本人作品目录当前未获授权")
@@ -604,4 +619,5 @@ func (m *localDouyinWebLogin) worksCatalogRoutes(owner *websession.Store, mux *h
 		}
 		websession.Respond(w, http.StatusOK, catalog)
 	}))
+	m.worksGalleryRoutes(owner, mux)
 }

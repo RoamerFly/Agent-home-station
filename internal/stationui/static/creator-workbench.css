@@ -328,3 +328,10 @@ body.creator-window { margin: 0; overflow: hidden; }
   .cw-work-list { max-height: 290px; overflow: auto; }
   .cw-public-works > :first-child { position: static; }
 }
+
+.cw-gallery { display: grid; gap: 8px; margin-top: 12px; }
+.cw-gallery-frame { display: grid; grid-template-columns: minmax(0,1fr); place-items: center; overflow: hidden; border-radius: 8px; min-height: 140px; background: var(--soft); }
+.cw-gallery-frame > :is(img,video,.cw-cover) { display: block; max-width: 100%; width: auto; height: auto; max-height: 64dvh; object-fit: contain; }
+.cw-gallery-controls { justify-content: center; }
+.cw .cw-gallery-controls .cw-button { min-height: 44px; }
+.cw-gallery-position { font-variant-numeric: tabular-nums; text-align: center; min-width: 3.5rem; }
