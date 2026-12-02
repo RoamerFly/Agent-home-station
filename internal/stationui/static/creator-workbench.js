@@ -117,7 +117,7 @@
   function creatorUsageBoard(appURL, request) {
     const format = usageNumbers;
     const categories = { chat: "应用内聊天", replies: "评论回复", vision: "画面识别", understanding: "作品解读", interests: "创作兴趣" };
-    const heading = element("h2");
+    const heading = element("h2", "", "消耗看板");
     heading.id = "cw-usage-heading";
     const all = element("input");
     all.type = "checkbox";
@@ -125,22 +125,30 @@
     date.type = "date"; date.value = dateKey.format(Date.now());
     const status = element("p", "cw-status");
     status.setAttribute("role", "status");
-    const details = element("div", "cw-usage-details");
-    const dialog = element("dialog", "cw-usage-board");
-    dialog.setAttribute("aria-labelledby", heading.id);
+    const metrics = element("dl", "cw-usage-metrics");
+    const detailBody = element("div", "cw-usage-details");
+    detailBody.tabIndex = 0;
+    detailBody.setAttribute("aria-label", "用量明细");
+    const details = element("details", "cw-usage-breakdown", element("summary", "", "用量明细"), detailBody);
+    details.hidden = true;
+    details.firstElementChild.dataset.focusKey = "usage-breakdown";
+    const board = element("section", "cw-usage-board");
+    board.setAttribute("aria-labelledby", heading.id);
     const refresh = button("刷新用量", "quiet", () => void load());
     const dateLabel = element("label", "", "统计日期", date);
     const balance = element("span");
     balance.setAttribute("role", "status");
     const balanceRefresh = button("刷新余额", "quiet", () => void loadBalance());
+    refresh.dataset.focusKey = "usage-refresh";
+    balanceRefresh.dataset.focusKey = "usage-balance-refresh";
+    date.dataset.focusKey = "usage-date";
+    all.dataset.focusKey = "usage-all";
+    const controls = element("div", "cw-tools cw-usage-date", dateLabel, element("label", "", all, "全部"), refresh);
     const balanceRow = element("div", "cw-tools cw-usage-balance", element("strong", "", "当前聊天模型余额"), balance, balanceRefresh);
-    dialog.append(element("div", "cw-titleline",
-      heading, button("关闭", "quiet", () => dialog.close())),
-      element("div", "cw-tools cw-usage-date", dateLabel, element("label", "", all, "全部"), refresh), balanceRow, status, details);
+    board.append(element("div", "cw-titleline", heading, controls), metrics, balanceRow, status, details);
     let version = 0, balanceVersion = 0;
     date.addEventListener("change", () => void load());
     all.addEventListener("change", () => { date.disabled = all.checked; void load(); });
-    dialog.addEventListener("close", () => { version++; balanceVersion++; });
 
     async function loadBalance() {
       const current = ++balanceVersion;
@@ -148,37 +156,36 @@
       balanceRefresh.disabled = true;
       try {
         const data = await request("/api/local/model/balance");
-        if (current === balanceVersion && dialog.open) {
+        if (current === balanceVersion) {
           balance.textContent = data.balance_infos.map((info) =>
             usageMoney.format(Number(info.total_balance)) + (info.currency === "CNY" ? " 元" : " 美元")).join(" · ");
         }
       } catch (reason) {
-        if (current === balanceVersion && dialog.open) balance.textContent = reason.message || "暂不可查";
+        if (current === balanceVersion) balance.textContent = reason.message || "暂不可查";
       } finally {
         if (current === balanceVersion) balanceRefresh.disabled = false;
       }
     }
 
     function renderUsage({ total, items }) {
+      const token = (row, field) => row.reported_requests ? format.format(row[field]) : "—";
+      const values = [
+        ["Token 总量", total.reported_requests ? format.format(total.input_tokens + total.output_tokens) : "—"],
+        ["估算费用", usageCost(total) || (total.requests ? "未计价" : "—")]
+      ];
+      metrics.replaceChildren(...values.map(([label, value]) => element("div", "", element("dt", "", label), element("dd", "", value))));
       if (!total.requests) {
         status.textContent = all.checked ? "暂无可归属的用量记录。" : "该日期暂无可归属的用量记录。";
+        details.hidden = true;
         return;
       }
-      const token = (row, field) => row.reported_requests ? format.format(row[field]) : "—";
-      const metrics = [
-        ["Token 总量", total.reported_requests ? format.format(total.input_tokens + total.output_tokens) : "—"],
-        ["输入 Token", token(total, "input_tokens")],
-        ["输出 Token", token(total, "output_tokens")],
-        ["缓存命中", total.cache_reported_requests ? format.format(total.cache_hit_tokens) : "—"],
-        ["估算费用", usageCost(total) || "未计价"]
-      ];
       const missing = total.requests - total.reported_requests;
       const unpriced = total.reported_requests - total.priced_cny_requests - total.priced_usd_requests;
       status.textContent = "模型请求 " + format.format(total.requests) + " 次" +
         (missing ? " · " + format.format(missing) + " 次未返回 Token" : "") +
         (unpriced ? " · " + format.format(unpriced) + " 次有用量但未计价" : "");
-      const cards = element("dl", "cw-usage-metrics",
-        ...metrics.map(([label, value]) => element("div", "", element("dt", "", label), element("dd", "", value))));
+      const tokens = element("p", "muted", "输入 " + token(total, "input_tokens") + " · 输出 " + token(total, "output_tokens") +
+        " · 缓存命中 " + (total.cache_reported_requests ? format.format(total.cache_hit_tokens) : "—"));
       const table = element("table", "cw-usage-table", element("caption", "", "按用途"),
         element("thead", "", element("tr", "",
           ...["用途", "请求", "输入 Token", "输出 Token", "估算费用"].map((label) => element("th", "", label)))),
@@ -186,12 +193,14 @@
           element("th", "", categories[row.category] || row.category), element("td", "", format.format(row.requests)),
           element("td", "", token(row, "input_tokens")), element("td", "", token(row, "output_tokens")),
           element("td", "", usageCost(row) || "—")))));
-      details.replaceChildren(cards, table);
+      detailBody.replaceChildren(tokens, table);
+      details.hidden = false;
     }
 
     async function load() {
       const current = ++version;
-      details.replaceChildren();
+      metrics.replaceChildren();
+      details.hidden = true;
       refresh.disabled = true;
       if (!all.checked && !date.value) {
         refresh.disabled = false;
@@ -202,23 +211,15 @@
       const params = new URLSearchParams({ date: all.checked ? "all" : date.value });
       try {
         const result = await request(appURL + "/workbench/usage?" + params);
-        if (current === version && dialog.open) renderUsage(result);
+        if (current === version) renderUsage(result);
       } catch (reason) {
-        if (current === version && dialog.open) status.textContent = reason.message || "读取用量失败，请重试。";
+        if (current === version) status.textContent = reason.message || "读取用量失败，请重试。";
       } finally {
         if (current === version) refresh.disabled = false;
       }
     }
 
-    return { dialog, open() {
-      heading.textContent = "应用消耗看板";
-      all.checked = false;
-      date.disabled = false;
-      date.value = dateKey.format(Date.now());
-      if (!dialog.open) dialog.showModal();
-      void load();
-      void loadBalance();
-    } };
+    return { node: board, refresh: load, refreshBalance: loadBalance };
   }
 
   window.mountCreatorWorkbench = function (root, { app, request, close }) {
@@ -244,7 +245,9 @@
     nav.setAttribute("aria-label", "创作者工作台导航");
     const brand = element("div", "cw-brand");
     const header = element("header", "cw-header");
-    const panel = element("div", "cw-page");
+    const panel = element("div", "cw-page cw-content");
+    panel.tabIndex = 0;
+    panel.setAttribute("aria-label", "工作台内容");
     const main = element("main", "cw-main", header, panel);
     const accountPage = window.createCreatorWorkbenchAccount({
       douyin, request, send: sendJSON, getAccount: () => state.account,
@@ -302,7 +305,7 @@
       nav.append(node);
     }
     const usageBoard = creatorUsageBoard(appURL, request);
-    root.replaceChildren(rail, main, usageBoard.dialog);
+    root.replaceChildren(rail, main);
     root.hidden = false;
 
     function error(name, problem) {
@@ -375,6 +378,7 @@
       const focused = root.contains(document.activeElement) ? document.activeElement : null;
       const focusKey = focused?.dataset.focusKey;
       const workScroll = panel.querySelector(".cw-work-list")?.scrollTop || 0;
+      const activityScroll = panel.querySelector(".cw-activity-list")?.scrollTop || 0;
       const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
       if (state.page === "overview") titleBlock.append(element("p", "muted", "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
@@ -392,6 +396,8 @@
       generation.setVisible(!state.accountPage && state.page === "works" && state.workTab === "drafts");
       const workList = panel.querySelector(".cw-work-list");
       if (workList) workList.scrollTop = workScroll;
+      const activityList = panel.querySelector(".cw-activity-list");
+      if (activityList) activityList.scrollTop = activityScroll;
       const nextLog = panel.querySelector(".cw-chat-log");
       if (nextLog) nextLog.scrollTop = atBottom ? nextLog.scrollHeight : chatScroll;
       if (focusKey) {
@@ -406,9 +412,12 @@
         accountPage.leave();
       }
       state.page = page;
-      main.scrollTop = 0;
+      panel.scrollTop = 0;
       render();
-      if (page === "overview") void loadChat();
+      if (page === "overview") {
+        void loadChat();
+        void usageBoard.refresh();
+      }
       if (page === "rounds") void loadRounds();
       if (page === "settings") {
         if (!state.profile) void loadSettings();
@@ -423,7 +432,7 @@
     function openAccount(section) {
       state.page = "settings";
       state.accountPage = true;
-      main.scrollTop = 0;
+      panel.scrollTop = 0;
       render();
       accountPage.enter(section);
     }
@@ -433,7 +442,9 @@
         return;
       }
       const page = state.page;
-      if (page === "overview") await Promise.all([loadAccount(), loadCatalog(), loadChat(), loadPublications()]);
+      if (page === "overview") await Promise.all([
+        loadAccount(), loadCatalog(), loadChat(), loadPublications(), usageBoard.refresh(), usageBoard.refreshBalance()
+      ]);
       if (page === "rounds") {
         await run("round-refresh", async () => {
           if (roundAccess()) await loadAccount();
@@ -654,24 +665,26 @@
         state.chatRequest = null;
         if (state.chatDraft.trim() === normalized) state.chatDraft = "";
       });
-      await Promise.all([loadChat(), loadPublications()]);
+      await Promise.all([loadChat(), loadPublications(), usageBoard.refresh()]);
     }
     function overview() {
       const strip = element("div", "cw-panel cw-strip",
         element("div", "", element("strong", "", "应用内角色：大肥鱼"), element("small", "", "创作协作 · 评论互动 · 发布协助")),
         element("div", "", element("strong", "", "工作站与应用设定"), element("small", "", title + " · 应用内角色优先")),
-        element("div", "cw-strip-connection", connection()));
+        usageBoard.node);
+      const stats = element("div", "cw-activity-stats");
       const openRounds = state.groups.filter((group) => roundState(group) === "pending").length;
       const draftCount = state.publications.filter((job) => job.available_actions?.includes("review")).length;
       for (const [label, count] of [
         ["公开作品", state.workLoaded ? state.works.length + (state.workComplete ? "" : "+") : "—"],
         ["待处理回合", state.roundsLoaded ? openRounds : "—"],
         ["待审核作品", state.publicationTotalKnown ? draftCount : "—"]
-      ]) strip.append(element("div", "cw-stat", element("span", "", label), element("b", "", String(count))));
+      ]) stats.append(element("div", "cw-stat", element("span", "", label), element("b", "", String(count))));
       const avatar = element("img", "cw-avatar");
       avatar.src = "/assets/whale-girl-cutout.webp";
       avatar.alt = "";
       const log = element("div", "cw-chat-log");
+      log.tabIndex = 0;
       log.setAttribute("aria-label", "应用内聊天记录");
       if (state.chatCursor) log.append(button("查看更早的聊天", "quiet", () => void loadChat(true)));
       for (const item of state.chat) {
@@ -718,20 +731,22 @@
       composer.append(input, action);
       const conversation = element("section", "cw-panel cw-chat",
         element("div", "cw-chat-head", avatar, element("div", "", element("h2", "", "大肥鱼"), element("p", "muted", "创作协作 · 评论互动 · 发布协助")), connection(),
-          element("div", "cw-tools",
-            button("消耗看板", "quiet", () => usageBoard.open()),
-            button("发布审核" + (draftCount ? " " + draftCount : ""), "quiet", () => void reviewer.list(app)))),
+          button("发布审核" + (draftCount ? " " + draftCount : ""), "quiet", () => void reviewer.list(app))),
         log, message("chat-history"), message("chat-send"), composer);
+      const activityList = element("div", "cw-activity-list");
+      activityList.tabIndex = 0;
+      activityList.setAttribute("aria-label", "近期公开作品");
       const activity = element("section", "cw-panel cw-activity",
-        element("div", "cw-titleline", element("h3", "", "最近动态"), button("查看全部 ›", "quiet", () => showPage("works"))));
+        element("div", "cw-titleline", element("h3", "", "最近动态"), button("查看全部 ›", "quiet", () => showPage("works"))),
+        stats, activityList);
       for (const work of state.works.slice(0, 5)) {
         const row = element("button", "cw-event", cover(work), element("div", "", element("strong", "", work.title),
           element("p", "muted", "公开作品"), element("time", "", prettyTime(work.published))));
         row.type = "button";
         row.addEventListener("click", () => openWork(work.id));
-        activity.append(row);
+        activityList.append(row);
       }
-      if (!state.works.length) activity.append(blank(connected() ? "暂无已同步的公开作品。" : "连接账号后显示公开作品。"));
+      if (!state.works.length) activityList.append(blank(connected() ? "暂无已同步的公开作品。" : "连接账号后显示公开作品。"));
       return element("div", "cw-page", strip, message("account"), element("div", "cw-overview", conversation, activity));
     }
 
@@ -1657,6 +1672,8 @@
       const side = element("section", "", element("div", "cw-titleline", element("small", "", label),
         button(douyin ? "同步作品" : "刷新作品", "quiet", () => void loadCatalog(douyin))));
       const list = element("div", "cw-work-list");
+      list.tabIndex = 0;
+      list.setAttribute("aria-label", "公开作品列表");
       for (const work of filtered) {
         const row = element("button", "cw-work-row", cover(work), element("span", "",
           element("strong", "", work.title), element("br"), element("small", "", prettyTime(work.published))));
@@ -1671,10 +1688,9 @@
       const middle = element("section", "cw-public-detail");
       const work = currentWork();
       if (work) {
-        middle.append(element("div", "cw-titleline cw-public-work-heading",
+        middle.append(element("div", "cw-public-work-heading" + (work.video ? " has-usage" : ""),
           element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", prettyTime(work.published))),
-          element("div", "cw-tools",
-            work.video ? element("span", "cw-work-usage", workUsageText(work)) : null, collectionLink(work))));
+          work.video ? element("span", "cw-work-usage", workUsageText(work)) : null, collectionLink(work)));
         let frame;
         if (state.publicPlayer?.source !== work.video || state.publicPlayer?.id !== work.id) {
           state.publicPlayer?.pause();
@@ -1899,6 +1915,8 @@
       if (state.page === "rounds" && !document.hidden) void loadRounds();
     });
     render();
+    void usageBoard.refresh();
+    void usageBoard.refreshBalance();
     void loadAccount().then(() => {
       void loadCatalog();
       if (connected()) void loadRounds();
