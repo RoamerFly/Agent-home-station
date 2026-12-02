@@ -245,3 +245,56 @@ func queueBiliApprovedReplies(ctx context.Context, db *sql.DB, scope, work strin
 	}
 	return count, tx.Commit()
 }
+
+func (b *biliWorkbench) sendReviewReply(ctx context.Context, data, fish, owner string, in biliWorkbenchInput) (any, error) {
+	if in.Action != "reply" || in.Kind != "video" || !validCreatorWorkID("bilibili", in.BVID) ||
+		!biliInteger.MatchString(in.AccountMID) || !biliInteger.MatchString(in.Target) || !biliInteger.MatchString(in.Root) {
+		return nil, errors.New("待审回复目标无效")
+	}
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		return nil, errors.New("待审记录暂不可读")
+	}
+	defer db.Close()
+
+	scope := localCheckpointKey("creator-automation-v1", fish, owner, "bilibili", in.AccountMID)
+	operation := "direct:" + in.RequestID
+	const key = "scope=? AND work=? AND root=? AND id=?"
+	args := []any{scope, in.BVID, in.Root, in.Target}
+	in.expectedMID = in.AccountMID
+	in.beforeWrite = func() error {
+		res, err := db.ExecContext(ctx, "UPDATE event SET reply_state='uncertain',operation=? WHERE "+key+" AND reply_state='review' AND operation=''",
+			operation, scope, in.BVID, in.Root, in.Target)
+		if err != nil {
+			return errors.New("无法登记单条发送")
+		}
+		if count, err := res.RowsAffected(); err != nil || count != 1 {
+			return errors.New("此评论已离开待审列表，请刷新")
+		}
+		return nil
+	}
+	out, err := b.execute(ctx, in)
+	if err != nil {
+		return out, err
+	}
+	receipt := biliMap(out)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+	switch receipt["state"] {
+	case "accepted":
+		text := strings.TrimSpace(in.Message)
+		if biliMap(receipt["result"])["already_replied"] == true {
+			text = ""
+		}
+		_, err = db.ExecContext(save, "UPDATE event SET reply_state='accepted',operation='',draft=? WHERE "+key+
+			" AND (reply_state='review' OR reply_state='queued' OR (reply_state='uncertain' AND operation=?))",
+			text, scope, in.BVID, in.Root, in.Target, operation)
+	case "not_submitted", "comments_closed":
+		_, err = db.ExecContext(save, "UPDATE event SET reply_state='review',operation='' WHERE "+key+" AND operation=?",
+			append(args, operation)...)
+	}
+	if err != nil {
+		receipt["round_warning"] = "发送回执已保留，待审状态暂未同步"
+	}
+	return out, nil
+}

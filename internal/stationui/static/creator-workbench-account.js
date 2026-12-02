@@ -49,11 +49,13 @@
       for (const control of page.querySelectorAll("button,input,select")) control.disabled = true;
       try {
         await run();
+        return true;
       } catch (reason) {
         error(reason.message);
         if (reason.status === 409) {
           try { await refreshState(); } catch { /* Retain the operation error. */ }
         }
+        return false;
       } finally {
         busy = false;
         render();
@@ -291,7 +293,7 @@
     render();
     return { node: page, enter(section) {
       if (section === "douyin-notices") keepOpen.add(section);
-      void perform(refreshState);
+      return perform(refreshState);
     }, leave: stopPoll };
   };
 })();

@@ -74,15 +74,19 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 				out, err = b.login(r.Context(), in, binding)
 			}
 		} else {
-			if in.Kind == "video" && (in.Action == "like" || in.Action == "reply" || in.Action == "delete") {
-				in.afterHumanWrite = func(mid string) error {
-					ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
-					defer cancel()
-					scope := localCheckpointKey("creator-automation-v1", record.FishID, record.LocalOwner.ID, "bilibili", mid)
-					return syncBiliHumanAction(ctx, h.dataDir, scope, in)
+			if in.ReviewReply {
+				out, err = b.sendReviewReply(r.Context(), h.dataDir, record.FishID, record.LocalOwner.ID, in)
+			} else {
+				if in.Kind == "video" && (in.Action == "like" || in.Action == "reply" || in.Action == "delete") {
+					in.afterHumanWrite = func(mid string) error {
+						ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
+						defer cancel()
+						scope := localCheckpointKey("creator-automation-v1", record.FishID, record.LocalOwner.ID, "bilibili", mid)
+						return syncBiliHumanAction(ctx, h.dataDir, scope, in)
+					}
 				}
+				out, err = b.execute(r.Context(), in)
 			}
-			out, err = b.execute(r.Context(), in)
 		}
 		if err != nil {
 			websession.Fail(w, 400, err.Error())
@@ -133,6 +137,7 @@ type biliWorkbenchInput struct {
 	Sort            string `json:"sort,omitempty"`
 	Liked           bool   `json:"liked"`
 	AccountMID      string `json:"account_mid,omitempty"`
+	ReviewReply     bool   `json:"review_reply,omitempty"`
 	expectedMID     string
 	beforeWrite     func() error
 	afterHumanWrite func(mid string) error

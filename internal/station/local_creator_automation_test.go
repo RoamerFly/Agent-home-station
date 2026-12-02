@@ -697,3 +697,70 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 		t.Fatalf("wrong reply count or regenerated at send: writes=%d model=%d", platformWrites, modelCalls)
 	}
 }
+
+func TestBiliReviewDirectSendExcludesLaterBatch(t *testing.T) {
+	const work = "BV1GJ411x7h7"
+	ctx := t.Context()
+	data := t.TempDir()
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	scope := localCheckpointKey("creator-automation-v1", "fish", "owner", "bilibili", "123")
+	events := []creatorComment{
+		{Work: work, Root: "100", ID: "100", Text: "合成评论一", CanReply: true},
+		{Work: work, Root: "200", ID: "200", Text: "合成评论二", CanReply: true},
+	}
+	if err := reserveBiliReview(ctx, db, scope, work, events, map[string]creatorReplyTarget{
+		"100": {ID: "100"}, "200": {ID: "200"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	b := ownBiliFixture(t, func(req *http.Request) string {
+		switch req.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
+		case "/x/v2/reply/add":
+			_ = req.ParseForm()
+			if req.Form.Get("parent") != "100" || req.Form.Get("message") != "合成单发" {
+				t.Fatalf("incorrect direct send: %v", req.Form)
+			}
+			var state, operation string
+			if err := db.QueryRowContext(ctx, "SELECT reply_state,operation FROM event WHERE scope=? AND work=? AND id='100'", scope, work).
+				Scan(&state, &operation); err != nil || state != "uncertain" || operation != "direct:direct-send-test" {
+				t.Fatalf("write started without the direct send claim: %q %q %v", state, operation, err)
+			}
+			writes++
+			return `{"code":0,"data":{"reply":{"rpid":101}}}`
+		default:
+			t.Fatalf("unexpected route %s", req.URL.Path)
+			return ""
+		}
+	})
+	in := biliWorkbenchInput{Action: "reply", Kind: "video", BVID: work, Root: "100", Target: "100", Message: "合成单发",
+		RequestID: "direct-send-test", AccountMID: "123", ReviewReply: true}
+	for range 2 {
+		out, err := b.sendReviewReply(ctx, data, "fish", "owner", in)
+		if err != nil || biliMap(out)["state"] != "accepted" {
+			t.Fatalf("direct send returned %v %v", out, err)
+		}
+	}
+	if writes != 1 {
+		t.Fatalf("direct reply wrote %d times", writes)
+	}
+	count, err := queueBiliApprovedReplies(ctx, db, scope, work, []creatorReplyDraft{
+		{ID: "100", Text: "不应再发"}, {ID: "200", Text: "合成待发"},
+	}, time.Now())
+	if err != nil || count != 1 {
+		t.Fatalf("batch failed to exclude sent reply: %d %v", count, err)
+	}
+	var state, message string
+	if err := db.QueryRowContext(ctx, "SELECT reply_state,draft FROM event WHERE scope=? AND work=? AND id='100'", scope, work).
+		Scan(&state, &message); err != nil || state != "accepted" || message != "合成单发" {
+		t.Fatalf("direct status not retained: %q %q %v", state, message, err)
+	}
+}

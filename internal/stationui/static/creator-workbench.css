@@ -50,6 +50,11 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-header { display: flex; gap: 14px; align-items: center; justify-content: space-between; padding: 17px 6px 15px; border-bottom: 1px solid var(--line); flex: none; }
 .cw-header.intro { border: 0; }
 .cw-header p { font-size: clamp(15px,1.37vw,20px); margin-top: 6px; }
+.cw-header-refresh { position: relative; }
+.cw-refresh-status { position: absolute; inset: 100% 0 auto; white-space: nowrap; text-align: center; font-size: .75rem; color: var(--muted); }
+.cw-refresh-status.running { clip-path: inset(50%); }
+.cw-refresh-status.done { color: var(--green); }
+.cw-refresh-status.failed { color: var(--accent-deep); }
 .cw-tools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .cw-platform { background: var(--soft); color: var(--muted); padding: 4px 9px; border-radius: 5px; }
 .cw-page { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 16px; }
@@ -210,7 +215,7 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-player-volume { width: clamp(40px, 5.7vw, 82px); }
 .cw .cw-player select { font-size: .8125rem; color: #fdf8f3; background: #2f2724; border: 1px solid #fff6; padding: 4px 5px; }
 .cw-player-status { position: absolute; inset: 9px 9px auto; background: #241b18e8; color: #fdf8f3; width: fit-content; font-size: .875rem; padding: 5px 8px; border-radius: 5px; }
-.cw-inline-review label { display: flex; align-items: center; gap: 7px; color: var(--muted); }
+.cw-inline-review-actions { display: flex; justify-content: flex-end; }
 .cw-comment-menu { position: relative; }
 .cw-comment-menu summary { cursor: pointer; padding: 6px; }
 .cw-comment-menu .cw-button { position: absolute; z-index: 2; inset-inline-start: 0; top: 100%; white-space: nowrap; background: var(--paper); border: 1px solid var(--line); }
