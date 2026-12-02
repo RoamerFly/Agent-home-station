@@ -264,6 +264,7 @@ func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/local/chat", s.Protect(h.send))
 	mux.HandleFunc("GET /api/local/model", s.Protect(h.modelView))
 	mux.HandleFunc("GET /api/local/model/models", s.Protect(h.modelChoices))
+	mux.HandleFunc("GET /api/local/model/balance", s.Protect(h.modelBalance))
 	mux.HandleFunc("PUT /api/local/model", s.Protect(h.modelSave))
 	h.personaDocumentRoutes(s, mux)
 	h.toolGrantsRoutes(s, mux)

@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"wechat-bot/internal/billing"
 	"wechat-bot/internal/characterrefs"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/deepseek"
@@ -246,6 +247,17 @@ func (s *localModelStore) clientSnapshotForRole(selection localChatModelSelectio
 		return nil, settings, err
 	}
 	return model, settings, nil
+}
+
+func (s *localModelStore) creatorBillingConfig(settings LocalModelSettings) billing.ModelConfig {
+	config := billing.ModelConfig{Provider: settings.Provider, BaseURL: settings.BaseURL, Model: settings.Model}
+	s.mu.Lock()
+	record, err := s.readLocked()
+	s.mu.Unlock()
+	if err == nil && record.Revision == settings.Revision && record.BaseURL == settings.BaseURL {
+		config.APIKey = record.APIKey
+	}
+	return config
 }
 
 // Models fetches the provider's catalogue only when explicitly requested by

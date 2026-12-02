@@ -193,6 +193,10 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 		}
 		usageErr = errors.Join(usageErr, err)
 	})
+	if creator {
+		ctx = deepseek.WithUsageObserver(ctx, h.creatorTextUsage(settings, creatorPlatformAccount{Fish: in.Account, Owner: in.Sender, App: manifest.AppID}, "", "chat"))
+		ctx = withCreatorVisualUsage(ctx, manifest.AppID, "")
+	}
 	decision, err := engine.Respond(ctx, in)
 	if err != nil {
 		message, code := "本轮聊天处理未完成，原消息保留，可查看后重试", "local_turn_failed"

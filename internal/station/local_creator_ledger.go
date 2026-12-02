@@ -82,6 +82,14 @@ CREATE TABLE IF NOT EXISTS bili_human_action(
  kind TEXT NOT NULL, state TEXT NOT NULL, reply_text TEXT NOT NULL,
  PRIMARY KEY(scope,work,id,root,kind)
 );
+CREATE TABLE IF NOT EXISTS creator_model_usage(
+ scope TEXT NOT NULL, day TEXT NOT NULL, work TEXT NOT NULL, category TEXT NOT NULL,
+ requests INTEGER NOT NULL, reported INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL,
+ cache_hit INTEGER NOT NULL, cache_reported INTEGER NOT NULL,
+ cost_cny REAL NOT NULL, cost_usd REAL NOT NULL, priced_cny INTEGER NOT NULL, priced_usd INTEGER NOT NULL,
+ PRIMARY KEY(scope,day,work,category)
+);
+CREATE INDEX IF NOT EXISTS creator_model_usage_work ON creator_model_usage(scope,work,day);
 CREATE TABLE IF NOT EXISTS work_stage(
  round TEXT NOT NULL, work TEXT NOT NULL, day TEXT NOT NULL, content TEXT NOT NULL, updated INTEGER NOT NULL,
  PRIMARY KEY(round,work,day)

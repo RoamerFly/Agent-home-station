@@ -271,7 +271,7 @@ func (b *biliWorkbench) respondBiliDrafts(w http.ResponseWriter, ctx context.Con
 		websession.Fail(w, http.StatusConflict, "B 站账号或请求状态已变化")
 		return
 	}
-	drafts, err := generateCreatorReplies(ctx, chat, "bilibili", work, targets)
+	drafts, err := generateCreatorReplies(ctx, chat, a, work, targets)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return

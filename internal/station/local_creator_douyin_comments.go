@@ -234,7 +234,7 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 		if err := check(); err != nil {
 			return nil, err
 		}
-		drafts, err := generateCreatorReplies(ctx, c.chat, "douyin", workContext, []creatorReplyTarget{{ID: in.Target, Text: relation.Text}})
+		drafts, err := generateCreatorReplies(ctx, c.chat, ownerAccount, workContext, []creatorReplyTarget{{ID: in.Target, Text: relation.Text}})
 		if err != nil {
 			return nil, err
 		}

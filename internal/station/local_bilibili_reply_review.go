@@ -134,7 +134,7 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 			return err
 		}
 		batch := needs[offset:min(offset+30, len(needs))]
-		drafts, err := generateCreatorReplies(ctx, c.chat, a.App, work, batch)
+		drafts, err := generateCreatorReplies(ctx, c.chat, a, work, batch)
 		if err != nil {
 			return err
 		}

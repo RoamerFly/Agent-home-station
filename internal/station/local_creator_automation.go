@@ -739,7 +739,7 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 		if len(prompt) == 0 {
 			continue
 		}
-		generated, err := generateCreatorReplies(ctx, c.chat, a.App, work, prompt)
+		generated, err := generateCreatorReplies(ctx, c.chat, a, work, prompt)
 		if err != nil {
 			return err
 		}
@@ -857,7 +857,8 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	return nil
 }
 
-func generateCreatorReplies(ctx context.Context, chat *localChatService, app string, work creatorWorkContext, comments []creatorReplyTarget) ([]creatorReplyDraft, error) {
+func generateCreatorReplies(ctx context.Context, chat *localChatService, a creatorPlatformAccount, work creatorWorkContext, comments []creatorReplyTarget) ([]creatorReplyDraft, error) {
+	app := a.App
 	if strings.TrimSpace(work.Recognition) == "" {
 		return nil, errors.New("作品内容待识别")
 	}
@@ -925,6 +926,7 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, app str
 		call = provider.ChatJSONObject
 	}
 	history := []map[string]string{{"role": "user", "content": string(wrapped)}}
+	ctx = deepseek.WithUsageObserver(ctx, chat.creatorTextUsage(config, a, work.WorkID, "replies"))
 	for attempt := 0; attempt < 2; attempt++ {
 		purpose := "creator_comment_draft"
 		if attempt != 0 {

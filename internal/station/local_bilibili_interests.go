@@ -151,7 +151,7 @@ func creatorInterestRoutes(owner *websession.Store, mux *http.ServeMux, home *lo
 			websession.Fail(w, 409, err.Error())
 			return
 		}
-		report, err := analyzeCreatorInterests(ctx, home, app, path, page.Works, current)
+		report, err := analyzeCreatorInterests(ctx, home, a, path, page.Works, current)
 		if err != nil {
 			websession.Fail(w, 409, err.Error())
 			return
@@ -163,7 +163,8 @@ func creatorInterestRoutes(owner *websession.Store, mux *http.ServeMux, home *lo
 	mux.HandleFunc("POST "+path, handle)
 }
 
-func analyzeCreatorInterests(ctx context.Context, home *localHomeService, app, path string, works []creatorWorkContext, current func() bool) (biliInterestReport, error) {
+func analyzeCreatorInterests(ctx context.Context, home *localHomeService, a creatorPlatformAccount, path string, works []creatorWorkContext, current func() bool) (biliInterestReport, error) {
+	app := a.App
 	var report biliInterestReport
 	if len(works) == 0 {
 		return report, errors.New("没有读到该账号的公开作品")
@@ -227,6 +228,7 @@ func analyzeCreatorInterests(ctx context.Context, home *localHomeService, app, p
 			}
 		}
 	})
+	ctx = deepseek.WithUsageObserver(ctx, chat.creatorTextUsage(config, a, "", "interests"))
 	result, err := model.Chat(ctx, policy, []map[string]string{{"role": "user", "content": string(raw)}})
 	report.Analysis = strings.TrimSpace(result)
 	if err != nil || report.Analysis == "" || len(report.Analysis) > 48<<10 {

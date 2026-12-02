@@ -283,7 +283,7 @@ func (b *biliWorkbench) recognizeCreatorVideo(ctx context.Context, home *localHo
 	}
 	hash := hex.EncodeToString(digest.Sum(nil))
 	prompt := fmt.Sprintf("这些是同一视频从头到尾采样的画面，采样时间为 %v 秒，视频长 %.1f 秒。简述可见的场景、人物和事件，供作者回复评论时参考。标记可见的时间段。", times, page.DurationSeconds)
-	text, err := home.observeLocalStationImages(ctx, "bili-creator:"+localCheckpointKey(mid, id, cid, hash, version), prompt, frames, 0, check)
+	text, err := home.observeLocalStationImages(withCreatorVisualUsage(ctx, "bilibili", id), "bili-creator:"+localCheckpointKey(mid, id, cid, hash, version), prompt, frames, 0, check)
 	if err != nil || strings.TrimSpace(text) == "" {
 		return value, errors.New("视觉服务未返回作品识别结果")
 	}

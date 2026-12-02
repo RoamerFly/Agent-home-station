@@ -45,7 +45,7 @@ func TestCreatorBiliInterestsReuseRecognizedOwnWorks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		report, err := analyzeCreatorInterests(t.Context(), home, "bilibili", path, page.Works, func() bool { return b.interestAccountCurrent(home, a) })
+		report, err := analyzeCreatorInterests(t.Context(), home, a, path, page.Works, func() bool { return b.interestAccountCurrent(home, a) })
 		if err != nil || len(report.WorkIDs) != 1 || report.Recognized != 1 || report.Analysis != "## 合成创作兴趣" {
 			t.Fatalf("wrong interest report: %+v %v", report, err)
 		}

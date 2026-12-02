@@ -92,7 +92,7 @@ func TestCreatorReplyDraftCorrectsFormatOnce(t *testing.T) {
 					return tc.second, nil
 				}), nil
 			}
-			drafts, err := generateCreatorReplies(t.Context(), fixture.handler.chat, "bilibili",
+			drafts, err := generateCreatorReplies(t.Context(), fixture.handler.chat, creatorPlatformAccount{App: "bilibili"},
 				creatorWorkContext{Title: "合成作品", Recognition: "合成画面"}, []creatorReplyTarget{{ID: "123", Text: "合成评论"}})
 			if calls != tc.wantCalls || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("unexpected draft outcome: calls=%d drafts=%v error=%v", calls, drafts, err)

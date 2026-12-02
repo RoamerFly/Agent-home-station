@@ -105,6 +105,122 @@
   const pill = (label, tone = "") => element("span", "cw-pill " + tone, label);
   const blank = (text) => element("p", "cw-empty", text);
 
+  const usageNumbers = new Intl.NumberFormat("zh-CN");
+  const usageMoney = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function usageCost(total) {
+    const values = [];
+    if (total.priced_cny_requests) values.push(usageMoney.format(total.estimated_cny) + " 元");
+    if (total.priced_usd_requests) values.push(usageMoney.format(total.estimated_usd) + " 美元");
+    return values.join(" + ");
+  }
+
+  function creatorUsageBoard(appURL, request) {
+    const format = usageNumbers;
+    const categories = { chat: "应用内聊天", replies: "评论回复", vision: "画面识别", understanding: "作品解读", interests: "创作兴趣" };
+    const heading = element("h2");
+    heading.id = "cw-usage-heading";
+    const all = element("input");
+    all.type = "checkbox";
+    const date = element("input");
+    date.type = "date"; date.value = dateKey.format(Date.now());
+    const status = element("p", "cw-status");
+    status.setAttribute("role", "status");
+    const details = element("div", "cw-usage-details");
+    const dialog = element("dialog", "cw-usage-board");
+    dialog.setAttribute("aria-labelledby", heading.id);
+    const refresh = button("刷新用量", "quiet", () => void load());
+    const dateLabel = element("label", "", "统计日期", date);
+    const balance = element("span");
+    balance.setAttribute("role", "status");
+    const balanceRefresh = button("刷新余额", "quiet", () => void loadBalance());
+    const balanceRow = element("div", "cw-tools cw-usage-balance", element("strong", "", "当前聊天模型余额"), balance, balanceRefresh);
+    dialog.append(element("div", "cw-titleline",
+      heading, button("关闭", "quiet", () => dialog.close())),
+      element("div", "cw-tools cw-usage-date", dateLabel, element("label", "", all, "全部"), refresh), balanceRow, status, details);
+    let version = 0, balanceVersion = 0;
+    date.addEventListener("change", () => void load());
+    all.addEventListener("change", () => { date.disabled = all.checked; void load(); });
+    dialog.addEventListener("close", () => { version++; balanceVersion++; });
+
+    async function loadBalance() {
+      const current = ++balanceVersion;
+      balance.textContent = "正在查询…";
+      balanceRefresh.disabled = true;
+      try {
+        const data = await request("/api/local/model/balance");
+        if (current === balanceVersion && dialog.open) {
+          balance.textContent = data.balance_infos.map((info) =>
+            usageMoney.format(Number(info.total_balance)) + (info.currency === "CNY" ? " 元" : " 美元")).join(" · ");
+        }
+      } catch (reason) {
+        if (current === balanceVersion && dialog.open) balance.textContent = reason.message || "暂不可查";
+      } finally {
+        if (current === balanceVersion) balanceRefresh.disabled = false;
+      }
+    }
+
+    function renderUsage({ total, items }) {
+      if (!total.requests) {
+        status.textContent = all.checked ? "暂无可归属的用量记录。" : "该日期暂无可归属的用量记录。";
+        return;
+      }
+      const token = (row, field) => row.reported_requests ? format.format(row[field]) : "—";
+      const metrics = [
+        ["Token 总量", total.reported_requests ? format.format(total.input_tokens + total.output_tokens) : "—"],
+        ["输入 Token", token(total, "input_tokens")],
+        ["输出 Token", token(total, "output_tokens")],
+        ["缓存命中", total.cache_reported_requests ? format.format(total.cache_hit_tokens) : "—"],
+        ["估算费用", usageCost(total) || "未计价"]
+      ];
+      const missing = total.requests - total.reported_requests;
+      const unpriced = total.reported_requests - total.priced_cny_requests - total.priced_usd_requests;
+      status.textContent = "模型请求 " + format.format(total.requests) + " 次" +
+        (missing ? " · " + format.format(missing) + " 次未返回 Token" : "") +
+        (unpriced ? " · " + format.format(unpriced) + " 次有用量但未计价" : "");
+      const cards = element("dl", "cw-usage-metrics",
+        ...metrics.map(([label, value]) => element("div", "", element("dt", "", label), element("dd", "", value))));
+      const table = element("table", "cw-usage-table", element("caption", "", "按用途"),
+        element("thead", "", element("tr", "",
+          ...["用途", "请求", "输入 Token", "输出 Token", "估算费用"].map((label) => element("th", "", label)))),
+        element("tbody", "", ...items.map((row) => element("tr", "",
+          element("th", "", categories[row.category] || row.category), element("td", "", format.format(row.requests)),
+          element("td", "", token(row, "input_tokens")), element("td", "", token(row, "output_tokens")),
+          element("td", "", usageCost(row) || "—")))));
+      details.replaceChildren(cards, table);
+    }
+
+    async function load() {
+      const current = ++version;
+      details.replaceChildren();
+      refresh.disabled = true;
+      if (!all.checked && !date.value) {
+        refresh.disabled = false;
+        status.textContent = "请选择统计日期。";
+        return;
+      }
+      status.textContent = "正在读取用量…";
+      const params = new URLSearchParams({ date: all.checked ? "all" : date.value });
+      try {
+        const result = await request(appURL + "/workbench/usage?" + params);
+        if (current === version && dialog.open) renderUsage(result);
+      } catch (reason) {
+        if (current === version && dialog.open) status.textContent = reason.message || "读取用量失败，请重试。";
+      } finally {
+        if (current === version) refresh.disabled = false;
+      }
+    }
+
+    return { dialog, open() {
+      heading.textContent = "应用消耗看板";
+      all.checked = false;
+      date.disabled = false;
+      date.value = dateKey.format(Date.now());
+      if (!dialog.open) dialog.showModal();
+      void load();
+      void loadBalance();
+    } };
+  }
+
   window.mountCreatorWorkbench = function (root, { app, request, close }) {
     const douyin = app === "douyin";
     const title = douyin ? "抖音" : "哔哩哔哩";
@@ -185,7 +301,8 @@
       navButtons.set(page, node);
       nav.append(node);
     }
-    root.replaceChildren(rail, main);
+    const usageBoard = creatorUsageBoard(appURL, request);
+    root.replaceChildren(rail, main, usageBoard.dialog);
     root.hidden = false;
 
     function error(name, problem) {
@@ -419,6 +536,32 @@
       return section;
     }
 
+    function workUsageText(work) {
+      if (state.errors.get("usage-" + work.id)) return "总消耗暂不可读";
+      if (!work.usage) return "总消耗 · 读取中";
+      if (!work.usage.reported_requests) return "总消耗 · 暂无 Token 记录";
+      const tokens = work.usage.input_tokens + work.usage.output_tokens;
+      const cost = usageCost(work.usage);
+      const partial = work.usage.requests > work.usage.priced_cny_requests + work.usage.priced_usd_requests;
+      return "总消耗 " + usageNumbers.format(tokens) + " Token · " +
+        (cost ? "估算 " + cost + (partial ? "（部分未计价）" : "") : "未计价");
+    }
+
+    async function loadWorkUsage(work) {
+      if (!work?.video) return;
+      const name = "usage-" + work.id;
+      await run(name, async () => {
+        const query = new URLSearchParams({ date: "all", work_id: work.id });
+        const data = await request(appURL + "/workbench/usage?" + query);
+        const updated = state.works.find((item) => item.id === work.id);
+        if (updated) updated.usage = data.total;
+      }, false);
+      if (state.page === "works" && state.workTab === "public" && currentWork()?.id === work.id) {
+        const target = panel.querySelector(".cw-work-usage");
+        if (target) target.textContent = workUsageText(currentWork());
+      }
+    }
+
     function workRecord(item) {
       const id = String(item.id);
       if (douyin && (item.visibility !== "公开" || item.review_status !== "not_reviewing" || !/^\d+$/.test(id))) return null;
@@ -575,7 +718,9 @@
       composer.append(input, action);
       const conversation = element("section", "cw-panel cw-chat",
         element("div", "cw-chat-head", avatar, element("div", "", element("h2", "", "大肥鱼"), element("p", "muted", "创作协作 · 评论互动 · 发布协助")), connection(),
-          button("发布审核" + (draftCount ? " " + draftCount : ""), "quiet", () => void reviewer.list(app))),
+          element("div", "cw-tools",
+            button("消耗看板", "quiet", () => usageBoard.open()),
+            button("发布审核" + (draftCount ? " " + draftCount : ""), "quiet", () => void reviewer.list(app)))),
         log, message("chat-history"), message("chat-send"), composer);
       const activity = element("section", "cw-panel cw-activity",
         element("div", "cw-titleline", element("h3", "", "最近动态"), button("查看全部 ›", "quiet", () => showPage("works"))));
@@ -824,6 +969,7 @@
         if (!updated.understanding) throw new Error("作品暂无可用于解读的画面记录。");
         updated.recognitionChecked = true;
       });
+      void loadWorkUsage(work);
     }
     async function queryMaterials() {
       await run("materials", async () => {
@@ -947,6 +1093,7 @@
         void loadWorkUnderstanding(work);
         if (!douyin && work.ownerNote === undefined) void loadWorkNote(work);
         if (!douyin && connected() && !state.reviews.has(reviewKey(work))) void loadWorkReview(work);
+        void loadWorkUsage(work);
       }
       if (!state.workComments.has(commentListKey(work))) await loadWorkComments(work);
     }
@@ -1067,6 +1214,7 @@
           try { await fetchWorkReview(work, key); } catch {}
           updateCommentColumn(work);
         }
+        void loadWorkUsage(work);
         document.getElementById("cw-comment-heading-" + work.id)?.scrollIntoView({ block: "start" });
       }
     }
@@ -1092,6 +1240,7 @@
       updateCommentColumn(work);
       await task;
       updateCommentColumn(work);
+      void loadWorkUsage(work);
     }
 
     function reviewDrafts(work, rows, busy, updateConfirm) {
@@ -1238,6 +1387,7 @@
       updateCommentColumn(work);
       await task;
       updateCommentColumn(work);
+      void loadWorkUsage(work);
     }
 
     function commentForm(work, root, row, editor, key) {
@@ -1523,7 +1673,8 @@
       if (work) {
         middle.append(element("div", "cw-titleline cw-public-work-heading",
           element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", prettyTime(work.published))),
-          collectionLink(work)));
+          element("div", "cw-tools",
+            work.video ? element("span", "cw-work-usage", workUsageText(work)) : null, collectionLink(work))));
         let frame;
         if (state.publicPlayer?.source !== work.video || state.publicPlayer?.id !== work.id) {
           state.publicPlayer?.pause();
