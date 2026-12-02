@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -263,6 +264,13 @@ func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *
 		if err := c.douyinCheck(ctx, a); err != nil {
 			return err
 		}
+		queued, err := creatorActionQueued(ctx, ledger, a.Scope, round.ID, event, "like_state")
+		if err != nil {
+			return err
+		}
+		if !queued {
+			return errCreatorRoundActionWithdrawn
+		}
 		return c.actionAllowed(ctx, ledger, a, round, "like_state", event.LikeAfter)
 	}
 	if err := guard(); err != nil {
@@ -388,6 +396,10 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 		if currentWork.SourceKey == initial.MediaSHA256 && currentWork.Recognition != "" {
 			workContext = currentWork
 		}
+	}
+	workContext.OwnerNote, err = readBiliWorkNote(c.chat.home.dataDir, understandingAccount, work)
+	if err != nil {
+		return errors.New("号主备注暂不可读")
 	}
 	if err := c.prepareReplies(ctx, db, understandingAccount, workContext, events, targets); err != nil {
 		return err
@@ -585,11 +597,27 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 	if err != nil {
 		return err
 	}
+	perform := func(action string) (apphost.InteractionView, error) {
+		if action == "submit" || action == "resume" {
+			lane := c.lane(a.App)
+			if delay := time.Until(lane.nextWrite); delay > 0 {
+				timer := time.NewTimer(delay)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					return apphost.InteractionView{}, ctx.Err()
+				}
+			}
+			lane.nextWrite = time.Now().Add(time.Duration(6+rand.IntN(10)) * time.Second)
+		}
+		return host.Action(ctx, actor, event.Operation, action)
+	}
 	action := "status"
 	if fresh {
 		action = "submit"
 	}
-	view, err := host.Action(ctx, actor, event.Operation, action)
+	view, err := perform(action)
 	if err != nil {
 		return err
 	}
@@ -599,9 +627,9 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 			if until.After(time.Now()) {
 				return errCreatorRoundProgress
 			}
-			view, err = host.Action(ctx, actor, event.Operation, "resume")
+			view, err = perform("resume")
 		} else if slices.Contains(view.AvailableActions, "submit") {
-			view, err = host.Action(ctx, actor, event.Operation, "submit")
+			view, err = perform("submit")
 		}
 		if err != nil {
 			return err

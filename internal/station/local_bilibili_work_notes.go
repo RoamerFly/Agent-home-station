@@ -68,10 +68,24 @@ func writeBiliWorkNote(data string, a creatorPlatformAccount, id, note string) e
 }
 
 func (b *biliWorkbench) workNote(w http.ResponseWriter, r *http.Request, home *localHomeService) {
+	creatorWorkNote(w, r, home, "bilibili", func(ctx context.Context, id string) (creatorPlatformAccount, error) {
+		a, err := b.interestAccount(ctx, home)
+		if err == nil && !biliInteger.MatchString(b.catalogWork(a.Cookie, a.ID, id).aid) {
+			_, err = b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, a.Cookie, a.ID)
+		}
+		if err == nil && !b.interestAccountCurrent(home, a) {
+			err = errors.New("B 站账号已变化")
+		}
+		return a, err
+	})
+}
+
+func creatorWorkNote(w http.ResponseWriter, r *http.Request, home *localHomeService, app string,
+	verify func(context.Context, string) (creatorPlatformAccount, error)) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := r.PathValue("id")
-	if !validCreatorWorkID("bilibili", id) {
-		websession.Fail(w, http.StatusBadRequest, "请选择一个 B 站作品")
+	if !validCreatorWorkID(app, id) {
+		websession.Fail(w, http.StatusBadRequest, "请选择一个本人作品")
 		return
 	}
 	var note biliWorkNote
@@ -88,16 +102,9 @@ func (b *biliWorkbench) workNote(w http.ResponseWriter, r *http.Request, home *l
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	a, err := b.interestAccount(ctx, home)
-	if err == nil && !biliInteger.MatchString(b.catalogWork(a.Cookie, a.ID, id).aid) {
-		_, err = b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, a.Cookie, a.ID)
-	}
+	a, err := verify(ctx, id)
 	if err != nil {
 		websession.Fail(w, http.StatusConflict, err.Error())
-		return
-	}
-	if !b.interestAccountCurrent(home, a) {
-		websession.Fail(w, http.StatusConflict, "B 站账号已变化")
 		return
 	}
 	if r.Method == http.MethodPost {

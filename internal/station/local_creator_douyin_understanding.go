@@ -31,6 +31,10 @@ func (m *localDouyinWebLogin) creatorWorkEvidence(ctx context.Context, fish, own
 			continue
 		}
 		work.WorkID, work.Title, work.Description = item.ID, item.Title, item.Description
+		work.OwnerNote, err = readBiliWorkNote(m.home.dataDir, account, id)
+		if err != nil {
+			return account, work, check, errors.New("号主备注暂不可读")
+		}
 		video := item.MediaType == "video"
 		target := stationbrowser.DouyinCreatorWork{ID: item.ID, Visibility: item.Visibility, Video: video}
 		saved, err := m.readSavedWorksEvidence(ctx, record, fish, owner, account.ID, []stationbrowser.DouyinCreatorWork{target}, true)
@@ -83,4 +87,29 @@ func (c *creatorAutomation) douyinUnderstandingRoutes(owner *websession.Store, m
 	const path = "/api/local/apps/douyin/workbench/recognition/{id}"
 	mux.HandleFunc("GET "+path, handle)
 	mux.HandleFunc("POST "+path, handle)
+
+	note := owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		home := c.chat.home
+		creatorWorkNote(w, r, home, "douyin", func(ctx context.Context, id string) (creatorPlatformAccount, error) {
+			identity, err := home.applicationOwner()
+			if err != nil || home.douyinWeb == nil {
+				return creatorPlatformAccount{}, errors.New("抖音工作台尚未就绪")
+			}
+			m := home.douyinWeb
+			catalog, record, err := m.readWorksCatalog(ctx, identity.FishID, identity.ID)
+			if err != nil {
+				return creatorPlatformAccount{}, err
+			}
+			for _, work := range catalog.Works {
+				if work.ID == id && douyinAutoCommentLikeWorkReason(work) == "" &&
+					m.worksCatalogStillAuthorized(identity.FishID, identity.ID, record, catalog.AccountID) {
+					return creatorPlatformAccount{App: "douyin", Fish: identity.FishID, Owner: identity.ID, ID: catalog.AccountID}, nil
+				}
+			}
+			return creatorPlatformAccount{}, errors.New("未找到已核实的本人公开视频")
+		})
+	})
+	workNotePath := "/api/local/apps/douyin/workbench/work-note/{id}"
+	mux.HandleFunc("GET "+workNotePath, note)
+	mux.HandleFunc("POST "+workNotePath, note)
 }

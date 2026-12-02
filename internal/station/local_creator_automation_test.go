@@ -476,7 +476,7 @@ func TestCreatorBiliHumanActionsSupersedeQueuedAutomation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, field := range []string{"like_state", "reply_state"} {
-		queued, err := biliActionQueued(ctx, db, "owner", round.ID, child, field)
+		queued, err := creatorActionQueued(ctx, db, "owner", round.ID, child, field)
 		if err != nil || queued {
 			t.Fatalf("stale automated %s still allowed: %t %v", field, queued, err)
 		}
@@ -907,5 +907,85 @@ func TestBiliRoundSkipsTargetMissingFromVerifiedThread(t *testing.T) {
 		Scan(&state, &like, &reply, &draft)
 	if err != nil || state != "completed" || like != "accepted" || reply != "unavailable" || draft != "" {
 		t.Fatalf("missing target did not settle cleanly: %q %q %q %q %v", state, like, reply, draft, err)
+	}
+}
+
+func TestCreatorDouyinReviewUsesCommentIDsAndQueuesWhileBusy(t *testing.T) {
+	f, _, view := syntheticNoticeFixture(t, true)
+	view = enableSyntheticDouyinComments(t, f, view, true)
+	if code, result := f.request("POST", localDouyinWebRoute, map[string]any{"action": "set_interactions", "revision": view["revision"], "allow_replies": true}, true); code != 200 {
+		t.Fatalf("could not authorize fixture: %d %v", code, result)
+	}
+	ctx := t.Context()
+	c := &creatorAutomation{chat: f.handler.chat}
+	a, err := c.account(ctx, "douyin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := openCreatorLedger(ctx, f.handler.home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const work = "200"
+	if !a.Douyin.RepliesEnabled {
+		t.Fatal("test fixture must authorize replies")
+	}
+	if err := collectCreatorComments(ctx, db, a.Scope, []creatorComment{{Work: work, ID: "800", Root: "300", CanReply: true}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	relation := localDouyinRoundRelationResult{CID: "300", ReplyID: "100", Text: "合成回复目标"}
+	if reserved, err := reserveDouyinReview(ctx, db, a.Scope, work, "800", relation, false); !reserved || err != nil {
+		t.Fatalf("could not reserve: %t %v", reserved, err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE event SET draft='旧草稿' WHERE id='800'"); err != nil {
+		t.Fatal(err)
+	}
+	if reserved, err := reserveDouyinReview(ctx, db, a.Scope, work, "800", relation, true); !reserved || err != nil {
+		t.Fatalf("old draft was not marked for regeneration: %t %v", reserved, err)
+	}
+	rc := httptest.NewRecorder()
+	c.respondCreatorReview(rc, ctx, db, a, work)
+	var review struct {
+		Items []creatorComment `json:"items"`
+	}
+	if err := json.Unmarshal(rc.Body.Bytes(), &review); err != nil || len(review.Items) != 1 ||
+		review.Items[0].ID != "300" || review.Items[0].Root != "100" || review.Items[0].Draft != "" {
+		t.Fatalf("wanted platform comment and thread, got %s %v", rc.Body.String(), err)
+	}
+	gate := c.lane("douyin").operationGate()
+	gate <- struct{}{}
+	defer func() { <-gate }()
+	action := func(values map[string]any, status int) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(values)
+		req := httptest.NewRequest(http.MethodPost, "/creator-rounds", strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		short, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		c.handleAction(w, req, short, db, a)
+		var out map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &out) != nil || w.Code != status {
+			t.Fatalf("unexpected action response %d %s", w.Code, w.Body.String())
+		}
+		return out
+	}
+	action(map[string]any{"action": "batch", "work_id": work, "replies": true}, 400)
+	approve := map[string]any{"action": "review-confirm", "work_id": work, "account_revision": a.Douyin.Revision,
+		"drafts": []creatorReplyDraft{{ID: "300", Text: "审核后的草稿"}}}
+	out := action(approve, 200)
+	id, _ := out["round_id"].(string)
+	if !validCreatorRoundID(id) || out["queued"] != float64(1) {
+		t.Fatalf("expected queued round while worker busy: %v", out)
+	}
+	if out = action(approve, 200); out["queued"] != float64(0) {
+		t.Fatalf("approval replay duplicated a reply: %v", out)
+	}
+	action(map[string]any{"action": "round-cancel", "round_id": id, "account_revision": a.Douyin.Revision}, 200)
+	var state, reply string
+	err = db.QueryRowContext(ctx, "SELECT r.state,e.reply_state FROM round r JOIN event e ON e.round=r.id WHERE r.id=? AND e.id='800'", id).Scan(&state, &reply)
+	if err != nil || state != "cancelled" || reply != "cancelled" {
+		t.Fatalf("cancelled reply still runnable: %s %s %v", state, reply, err)
 	}
 }

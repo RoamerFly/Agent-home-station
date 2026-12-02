@@ -85,6 +85,10 @@ CREATE TABLE IF NOT EXISTS bili_comment_media(
  scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, images TEXT NOT NULL,
  PRIMARY KEY(scope,work,id)
 );
+CREATE TABLE IF NOT EXISTS douyin_review_target(
+ scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, thread_root TEXT NOT NULL,
+ PRIMARY KEY(scope,work,id)
+);
 CREATE TABLE IF NOT EXISTS bili_comment_mentions(
  scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, mentions TEXT NOT NULL,
  PRIMARY KEY(scope,work,id)

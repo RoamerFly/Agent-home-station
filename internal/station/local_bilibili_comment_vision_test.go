@@ -55,7 +55,7 @@ func TestBiliImageOnlyMainCommentEntersCreatorRounds(t *testing.T) {
 	}
 	response := httptest.NewRecorder()
 	a.Scope = "fixture"
-	(&creatorAutomation{}).respondBiliReview(response, t.Context(), db, a, id, "合成提示")
+	(&creatorAutomation{}).respondCreatorReview(response, t.Context(), db, a, id, "合成提示")
 	var review struct {
 		Items   []creatorComment `json:"items"`
 		Missing int              `json:"missing"`

@@ -24,6 +24,7 @@ type creatorDouyinCommentInput struct {
 	Root   string `json:"root_id"`
 	Cursor string `json:"cursor"`
 	Text   string `json:"text"`
+	Review bool   `json:"review,omitempty"`
 }
 
 func (c *creatorAutomation) douyinCommentRoutes(owner *websession.Store, mux *http.ServeMux) {
@@ -243,6 +244,21 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 		if err := guard(ctx); err != nil {
 			return nil, err
 		}
+		if in.Review && len(drafts) > 0 {
+			ledger, err := openCreatorLedger(ctx, c.chat.home.dataDir)
+			if err != nil {
+				return nil, err
+			}
+			defer ledger.Close()
+			result, err := ledger.ExecContext(ctx, "UPDATE event SET draft=? WHERE scope=? AND work=? AND root=? AND reply_state='review' AND operation=''",
+				drafts[0].Text, a.Scope, work.ID, in.Target)
+			if err != nil {
+				return nil, err
+			}
+			if count, err := result.RowsAffected(); err != nil || count != 1 {
+				return nil, errors.New("此评论已离开待审列表，请刷新")
+			}
+		}
 		return map[string]any{"items": drafts}, nil
 	}
 	text := strings.TrimSpace(in.Text)
@@ -252,16 +268,10 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 	gate := c.lane("douyin").operationGate()
 	select {
 	case gate <- struct{}{}:
+		defer func() { <-gate }()
 	default:
 		return nil, errors.New("抖音工作台正在处理评论，请稍后再发送")
 	}
-	queued := false
-	defer func() {
-		<-gate
-		if queued {
-			c.requestWake("douyin")
-		}
-	}()
 	if err := guard(ctx); err != nil {
 		return nil, err
 	}
@@ -279,7 +289,7 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 	if err := queueCreatorDouyinManualReply(ctx, ledger, a.Scope, work.ID, in.Target, text, now); err != nil {
 		return nil, err
 	}
-	queued = true
+	c.requestWake("douyin")
 	return map[string]any{"state": "queued"}, nil
 }
 

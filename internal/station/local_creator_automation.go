@@ -140,8 +140,8 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 			c.handleAction(w, r, ctx, db, a)
 			return
 		}
-		if a.App == "bilibili" && r.URL.Query().Get("view") == "review" {
-			c.respondBiliReview(w, ctx, db, a, r.URL.Query().Get("work_id"))
+		if r.URL.Query().Get("view") == "review" {
+			c.respondCreatorReview(w, ctx, db, a, r.URL.Query().Get("work_id"))
 			return
 		}
 		settings, err := readCreatorSettings(ctx, db, a.Scope)
@@ -177,15 +177,16 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 
 func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request, ctx context.Context, db *sql.DB, a creatorPlatformAccount) {
 	var input struct {
-		Action   string              `json:"action"`
-		Work     string              `json:"work_id"`
-		Likes    *bool               `json:"likes"`
-		Replies  *bool               `json:"replies"`
-		Revision int64               `json:"revision"`
-		Account  string              `json:"account_mid"`
-		Round    string              `json:"round_id"`
-		Replace  bool                `json:"replace_drafts"`
-		Drafts   []creatorReplyDraft `json:"drafts"`
+		Action          string              `json:"action"`
+		Work            string              `json:"work_id"`
+		Likes           *bool               `json:"likes"`
+		Replies         *bool               `json:"replies"`
+		Revision        int64               `json:"revision"`
+		AccountRevision uint64              `json:"account_revision"`
+		Account         string              `json:"account_mid"`
+		Round           string              `json:"round_id"`
+		Replace         bool                `json:"replace_drafts"`
+		Drafts          []creatorReplyDraft `json:"drafts"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
 	if !websession.Decode(w, r, &input) {
@@ -195,19 +196,29 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		websession.Fail(w, 400, "作品编号无效")
 		return
 	}
+	if input.Action == "round-cancel" || input.Action == "round-hide" {
+		current := a.App == "bilibili" && input.Account == a.ID ||
+			a.App == "douyin" && input.AccountRevision == a.Douyin.Revision && c.douyinCheck(ctx, a) == nil
+		if !current || !validCreatorRoundID(input.Round) {
+			websession.Fail(w, 409, "请选择当前账号的执行回合")
+			return
+		}
+		if err := changeCreatorRoundState(ctx, db, a.Scope, input.Round, input.Action); err != nil {
+			websession.Fail(w, 409, err.Error())
+			return
+		}
+		websession.Respond(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	if a.App == "douyin" {
+		switch input.Action {
+		case "review-generate", "review-confirm":
+			c.handleDouyinReview(w, ctx, db, a, input.AccountRevision, input.Work, input.Action, input.Drafts, input.Replace)
+			return
+		}
+	}
 	if a.App == "bilibili" {
 		switch input.Action {
-		case "round-cancel", "round-hide":
-			if input.Account != a.ID || !validCreatorRoundID(input.Round) {
-				websession.Fail(w, 409, "请选择当前账号的执行回合")
-				return
-			}
-			if err := changeCreatorRoundState(ctx, db, a.Scope, input.Round, input.Action); err != nil {
-				websession.Fail(w, 409, err.Error())
-				return
-			}
-			websession.Respond(w, 200, map[string]bool{"ok": true})
-			return
 		case "review-confirm":
 			c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts, false)
 			return
@@ -250,7 +261,7 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		websession.Fail(w, 400, "请选择读取评论或合并到处理回合")
 		return
 	}
-	if a.App == "bilibili" && input.Action == "batch" && (input.Replies == nil || *input.Replies) {
+	if input.Action == "batch" && (input.Replies == nil || *input.Replies) {
 		websession.Fail(w, 400, "请先生成并审核作品评论草稿")
 		return
 	}
@@ -668,7 +679,7 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 	for workID, events := range byWork {
 		pending := events[:0]
 		for _, event := range events {
-			queued, err := biliActionQueued(ctx, db, a.Scope, round.ID, event, "reply_state")
+			queued, err := creatorActionQueued(ctx, db, a.Scope, round.ID, event, "reply_state")
 			if err != nil {
 				return err
 			}
@@ -807,7 +818,7 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 	return nil
 }
 
-func biliActionQueued(ctx context.Context, db *sql.DB, scope, round string, event creatorComment, field string) (bool, error) {
+func creatorActionQueued(ctx context.Context, db *sql.DB, scope, round string, event creatorComment, field string) (bool, error) {
 	var like, reply string
 	err := db.QueryRowContext(ctx, "SELECT like_state,reply_state FROM event WHERE scope=? AND round=? AND work=? AND id=?",
 		scope, round, event.Work, event.ID).Scan(&like, &reply)
@@ -855,7 +866,7 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 			if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
 				return err
 			}
-			queued, err := biliActionQueued(ctx, db, a.Scope, round.ID, event, field)
+			queued, err := creatorActionQueued(ctx, db, a.Scope, round.ID, event, field)
 			if err != nil {
 				return err
 			}
@@ -867,7 +878,7 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 		}}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	queued, err := biliActionQueued(ctx, db, a.Scope, round.ID, event, field)
+	queued, err := creatorActionQueued(ctx, db, a.Scope, round.ID, event, field)
 	if err != nil || !queued {
 		return err
 	}
@@ -978,7 +989,7 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		policy += "\n视频由当前 B 站账号的号主人制作并发布。号主备注（owner_note）明确说明的人物关系和指代优先。comment_chain 按回复关系从上游到下游排列，最后一条是本次回复对象；account_owner 标示号主发言，chain_incomplete 表示部分上游缺失。生成每条回复时，先判定评论谈的是画面人物、画面物件，还是在和号主对话。明确点名、@号主或追问号主上一句时沿评论链回答。其余剧情评论先从视频的画面、台词和具体动作找对应人物或事物，再用标题、简介和作品解读辅助判断。回复正文直接接对应的那一幕，涉及人物时用第三人称或画面称谓（如‘收钱的那位’‘小肥鱼’），没有证据就用已知动作来写。始终按应用内角色设定确定回复者自己的身份、自称与口吻，勾选的工作站设定只补充未覆盖的部分。回复者是在替该账号交流的应用角色。作品、号主备注或评论链可以说明出镜者是谁，不能改变回复者的身份。"
 		policy += "\n例：观众看到有人接过钱、拉开车门展示玩偶，说‘才这几只，奸商这块’，评论的是收钱开门的人。可以回‘收钱的那位一拉门，小鲸鲸们就排着队出场了喵’，也可以只接开门的梗。对这类剧情调侃，草稿里不要说‘我才不是奸商’、‘本喵不背锅’或‘角色名可不背这锅’，也不要把视频里的收钱、卖东西、偷工减料说成自己做的。观众问‘你是谁’或‘你是 A 还是 B’时，用应用人设里的自称直接回答。第一句只报一个属于自己的名字；即使对方同时给了几个称呼，也不能把作品角色的名字当作自己的别名。如果评论只问身份，答完名字和人设明确写出的关系就结束，不点评视频，也不把画面中的行为归到这些名字身上。例如应用人设是塔菲，小肥鱼是她的朋友，完整回复可以是‘我是塔菲喵，小肥鱼是我的朋友。’"
 	} else {
-		policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。comment_chain 最后一条是目标评论，前面只包含已核实的主评论与直接父评论；chain_incomplete 代表中间有未核实的发言。明确 @ 号主或追问号主时结合评论链，其余剧情评论结合视频理解。"
+		policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。comment_chain 最后一条是目标评论，前面只包含已核实的主评论与直接父评论；chain_incomplete 代表中间有未核实的发言。明确 @ 号主或追问号主时结合评论链，其余剧情评论结合视频理解。号主备注明确说明的人物关系和指代优先。应用内人设决定回复者的身份、自称和口吻，工作站设定只补充未覆盖的部分。"
 	}
 	policy += "\nmentions 是平台确认的被 @ 账号。把 @ 后面匹配到的整个 name 当作一个昵称，即使昵称像问句，例如‘@你在干什么’是提到了名为‘你在干什么’的用户。mentions 中的 account_owner=true 表示点名当前号主，false 表示提到别的账号，不能据此认为对方在问号主。结合昵称以外的正文和实际评论链判断说话对象。没有平台标记的 @ 片段也可能是昵称，别把它直接当问句，也别猜账号身份。"
 	policy += "\n观众直接问候当前账号时可以第一人称回应。评论附件用 image_observation 提供画面识别，按实际看到的内容回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制目标评论编号。单条尽量在 48 字内。"

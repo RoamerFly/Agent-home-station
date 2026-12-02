@@ -13,14 +13,20 @@ import (
 	"wechat-bot/internal/websession"
 )
 
-func (c *creatorAutomation) respondBiliReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, pending ...string) {
-	if !validCreatorWorkID("bilibili", work) {
+func (c *creatorAutomation) respondCreatorReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, pending ...string) {
+	if !validCreatorWorkID(a.App, work) {
 		websession.Fail(w, 400, "请选择要审核回复的作品")
 		return
 	}
-	rows, err := db.QueryContext(ctx, `SELECT e.id,e.root,e.text,e.author,e.draft,COALESCE(m.images,'') FROM event e
+	query := `SELECT e.id,e.root,e.text,e.author,e.draft,COALESCE(m.images,'') FROM event e
  LEFT JOIN bili_comment_media m ON m.scope=e.scope AND m.work=e.work AND m.id=e.id
- WHERE e.scope=? AND e.work=? AND e.reply_state='review' ORDER BY e.time,e.id`, a.Scope, work)
+ WHERE e.scope=? AND e.work=? AND e.reply_state='review' ORDER BY e.time,e.id`
+	if a.App == "douyin" {
+		query = `SELECT e.root,t.thread_root,e.text,e.author,e.draft,'' FROM event e
+ JOIN douyin_review_target t ON t.scope=e.scope AND t.work=e.work AND t.id=e.id
+ WHERE e.scope=? AND e.work=? AND e.reply_state='review' ORDER BY e.time,e.id`
+	}
+	rows, err := db.QueryContext(ctx, query, a.Scope, work)
 	if err != nil {
 		websession.Fail(w, 503, "待审评论暂不可读")
 		return
@@ -89,7 +95,7 @@ func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.
 		}
 		out := map[string]any{"queued": count, "skipped": int64(len(drafts)) - count}
 		if count > 0 {
-			out["round_id"] = biliApprovedRoundID(a.Scope, work, now)
+			out["round_id"] = creatorApprovedRoundID(a.Scope, work, now)
 			out["round_start"] = now.Unix()
 			time.AfterFunc(16*time.Second, func() { c.requestWake(a.App) })
 		}
@@ -120,13 +126,13 @@ func (c *creatorAutomation) handleBiliReview(w http.ResponseWriter, ctx context.
 			if errors.Is(err, errCreatorCommentImages) {
 				notice = "部分评论的图片或动图暂未识别，可单条重试或手动填写。"
 			}
-			c.respondBiliReview(w, ctx, db, a, work, notice)
+			c.respondCreatorReview(w, ctx, db, a, work, notice)
 		default:
 			websession.Fail(w, 409, err.Error())
 		}
 		return
 	}
-	c.respondBiliReview(w, ctx, db, a, work)
+	c.respondCreatorReview(w, ctx, db, a, work)
 }
 
 func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB, a creatorPlatformAccount, workID string, replace ...bool) error {
@@ -236,18 +242,25 @@ func readBiliReviewTargets(ctx context.Context, db *sql.DB, scope, work string, 
 	return needs, rows.Err()
 }
 
-func biliApprovedRoundID(scope, work string, now time.Time) string {
+func creatorApprovedRoundID(scope, work string, now time.Time) string {
 	return localCheckpointKey("bili-approved-review-v1", scope, work, now.UnixNano())
 }
 
 func queueBiliApprovedReplies(ctx context.Context, db *sql.DB, scope, work string, drafts []creatorReplyDraft, now time.Time) (int64, error) {
+	return queueCreatorApprovedReplies(ctx, db, scope, work, drafts, now, false)
+}
+
+func queueCreatorApprovedReplies(ctx context.Context, db *sql.DB, scope, work string, drafts []creatorReplyDraft, now time.Time, douyin bool) (int64, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	id := biliApprovedRoundID(scope, work, now)
-	const held = "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation=''"
+	id := creatorApprovedRoundID(scope, work, now)
+	held := "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation=''"
+	if douyin {
+		held = "e.scope=? AND e.work=? AND e.root=? AND e.reply_state='review' AND e.operation='' AND EXISTS(SELECT 1 FROM douyin_review_target t WHERE t.scope=e.scope AND t.work=e.work AND t.id=e.id)"
+	}
 	var count int64
 	for _, draft := range drafts {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO manual_action_delay(scope,work,id,like_after,reply_after)
