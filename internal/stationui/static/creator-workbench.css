@@ -210,11 +210,7 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-player-volume { width: clamp(40px, 5.7vw, 82px); }
 .cw .cw-player select { font-size: .8125rem; color: #fdf8f3; background: #2f2724; border: 1px solid #fff6; padding: 4px 5px; }
 .cw-player-status { position: absolute; inset: 9px 9px auto; background: #241b18e8; color: #fdf8f3; width: fit-content; font-size: .875rem; padding: 5px 8px; border-radius: 5px; }
-.cw-review-drafts { display: grid; gap: 8px; margin: 8px 0 18px; }
-.cw-review-item { border: 1px solid var(--line); background: var(--soft); padding: 10px; border-radius: 8px; min-width: 0; }
-.cw-review-item p { overflow-wrap: anywhere; }
-.cw-review-item label { display: flex; align-items: center; gap: 7px; }
-.cw-review-item textarea { display: block; }
+.cw-inline-review label { display: flex; align-items: center; gap: 7px; color: var(--muted); }
 .cw-comment-menu { position: relative; }
 .cw-comment-menu summary { cursor: pointer; padding: 6px; }
 .cw-comment-menu .cw-button { position: absolute; z-index: 2; inset-inline-start: 0; top: 100%; white-space: nowrap; background: var(--paper); border: 1px solid var(--line); }

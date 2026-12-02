@@ -271,7 +271,7 @@ func (b *biliWorkbench) respondBiliDrafts(w http.ResponseWriter, ctx context.Con
 		websession.Fail(w, http.StatusConflict, "B 站账号或请求状态已变化")
 		return
 	}
-	drafts, err := generateCreatorReplies(ctx, chat, a, work, targets)
+	drafts, err := generateCreatorReplies(ctx, chat, a, work, targets, true)
 	if err != nil {
 		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return
@@ -286,8 +286,9 @@ func (b *biliWorkbench) respondBiliDrafts(w http.ResponseWriter, ctx context.Con
 }
 
 var (
-	errCreatorDraftFormat  = errors.New("模型未返回可识别的评论草稿")
-	errCreatorDraftMapping = errors.New("评论草稿与本次评论对应有误")
+	errCreatorDraftFormat     = errors.New("模型未返回可识别的评论草稿")
+	errCreatorDraftMapping    = errors.New("评论草稿与本次评论对应有误")
+	errCreatorDraftIncomplete = errors.New("评论草稿未全部生成")
 )
 
 func parseCreatorReplyDrafts(raw string, ids map[string]bool) ([]creatorReplyDraft, error) {

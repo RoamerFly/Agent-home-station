@@ -129,15 +129,13 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 	interpretCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	work, _ = c.chat.loadCreatorUnderstanding(interpretCtx, a, work, true, check)
 	cancel()
+	var incomplete error
 	for offset := 0; offset < len(needs); offset += 30 {
 		if err := check(); err != nil {
 			return err
 		}
 		batch := needs[offset:min(offset+30, len(needs))]
-		drafts, err := generateCreatorReplies(ctx, c.chat, a, work, batch)
-		if err != nil {
-			return err
-		}
+		drafts, generationErr := generateCreatorReplies(ctx, c.chat, a, work, batch, true)
 		if err := check(); err != nil {
 			return err
 		}
@@ -147,8 +145,13 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 				return err
 			}
 		}
+		if errors.Is(generationErr, errCreatorDraftIncomplete) {
+			incomplete = errCreatorDraftIncomplete
+		} else if generationErr != nil {
+			return generationErr
+		}
 	}
-	return nil
+	return incomplete
 }
 
 func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, events []creatorComment, targets map[string]creatorReplyTarget) error {

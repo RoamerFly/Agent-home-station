@@ -739,7 +739,7 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 		if len(prompt) == 0 {
 			continue
 		}
-		generated, err := generateCreatorReplies(ctx, c.chat, a, work, prompt)
+		generated, err := generateCreatorReplies(ctx, c.chat, a, work, prompt, false)
 		if err != nil {
 			return err
 		}
@@ -857,7 +857,7 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	return nil
 }
 
-func generateCreatorReplies(ctx context.Context, chat *localChatService, a creatorPlatformAccount, work creatorWorkContext, comments []creatorReplyTarget) ([]creatorReplyDraft, error) {
+func generateCreatorReplies(ctx context.Context, chat *localChatService, a creatorPlatformAccount, work creatorWorkContext, comments []creatorReplyTarget, requireAll bool) ([]creatorReplyDraft, error) {
 	app := a.App
 	if strings.TrimSpace(work.Recognition) == "" {
 		return nil, errors.New("作品内容待识别")
@@ -896,13 +896,19 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	} else {
 		policy += "\n将回复者与作品人物视为两个对象。作品标题、简介和同楼层对话里的名字优先确定指代，画面和作品解读用于核实。例如视频标题写小肥鱼，观众说‘这只小家伙’，就写‘小肥鱼’或‘它’；写回复的角色负责说话的语气。画面动作的主语、宾语也沿用作品称呼，如‘婴儿的小手碰到小肥鱼’。"
 	}
-	policy += "\n观众直接问候当前账号时可以第一人称回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制目标评论编号。无需回复的评论可省略；全部省略时返回 {\"items\":[]}。单条尽量在 48 字内。"
+	policy += "\n观众直接问候当前账号时可以第一人称回应。只返回 JSON 对象，格式为 {\"items\":[{\"id\":\"原评论编号\",\"text\":\"回复正文\"}]}。逐字复制目标评论编号。单条尽量在 48 字内。"
+
+	if requireAll {
+		policy += " 为每条目标评论写一条非空待审草稿，逐条覆盖。"
+	} else {
+		policy += " 无需回复的评论可省略；全部省略时返回 {\"items\":[]}。"
+	}
 
 	visual, audio := work.Recognition, work.Audio
 	if app == "bilibili" && work.Understanding != "" {
 		visual, audio = "", ""
 	}
-	wrapped, _ := json.Marshal(struct {
+	request := struct {
 		OwnerNote     string               `json:"owner_note,omitempty"`
 		Title         string               `json:"title"`
 		Description   string               `json:"description"`
@@ -914,7 +920,7 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		OwnerNote: work.OwnerNote, Title: creatorEvidenceText(work.Title, 500), Description: creatorEvidenceText(work.Description, 4000),
 		Understanding: work.Understanding, Recognition: creatorEvidenceText(visual, 4500),
 		Audio: creatorEvidenceText(audio, 3500), Comments: comments,
-	})
+	}
 	ids := make(map[string]bool, len(comments))
 	for _, comment := range comments {
 		ids[comment.ID] = true
@@ -925,26 +931,42 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	}); ok {
 		call = provider.ChatJSONObject
 	}
-	history := []map[string]string{{"role": "user", "content": string(wrapped)}}
+	var collected []creatorReplyDraft
 	ctx = deepseek.WithUsageObserver(ctx, chat.creatorTextUsage(config, a, work.WorkID, "replies"))
 	for attempt := 0; attempt < 2; attempt++ {
 		purpose := "creator_comment_draft"
 		if attempt != 0 {
 			purpose += "_format_repair"
 		}
+		wrapped, _ := json.Marshal(request)
+		history := []map[string]string{{"role": "user", "content": string(wrapped)}}
 		value, callErr := call(deepseek.WithPurpose(ctx, purpose), policy, history)
 		if callErr != nil {
-			return nil, errors.New("评论草稿生成失败：" + deepseek.UserMessage(callErr))
+			return collected, errors.New("评论草稿生成失败：" + deepseek.UserMessage(callErr))
 		}
 		var rows []creatorReplyDraft
 		rows, err = parseCreatorReplyDrafts(value, ids)
 		if err == nil {
-			return rows, nil
+			if !requireAll || len(rows) == len(ids) {
+				return append(collected, rows...), nil
+			}
+			collected = append(collected, rows...)
+			for _, row := range rows {
+				delete(ids, row.ID)
+			}
+			pending := make([]creatorReplyTarget, 0, len(ids))
+			for _, comment := range request.Comments {
+				if ids[comment.ID] {
+					pending = append(pending, comment)
+				}
+			}
+			request.Comments = pending
+			err = fmt.Errorf("还有 %d 条评论未生成草稿：%w", len(ids), errCreatorDraftIncomplete)
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return collected, ctx.Err()
 		}
-		policy += "\n上次校验：" + err.Error() + "。请按 items、id、text 协议重新生成，只使用输入中出现的评论编号。"
+		policy += "\n上次校验：" + err.Error() + "。请按 items、id、text 协议生成当前提供的评论。"
 	}
-	return nil, fmt.Errorf("重试后仍未生成评论草稿：%w", err)
+	return collected, fmt.Errorf("重试后草稿仍未全部生成：%w", err)
 }

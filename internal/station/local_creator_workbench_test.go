@@ -93,7 +93,7 @@ func TestCreatorReplyDraftCorrectsFormatOnce(t *testing.T) {
 				}), nil
 			}
 			drafts, err := generateCreatorReplies(t.Context(), fixture.handler.chat, creatorPlatformAccount{App: "bilibili"},
-				creatorWorkContext{Title: "合成作品", Recognition: "合成画面"}, []creatorReplyTarget{{ID: "123", Text: "合成评论"}})
+				creatorWorkContext{Title: "合成作品", Recognition: "合成画面"}, []creatorReplyTarget{{ID: "123", Text: "合成评论"}}, false)
 			if calls != tc.wantCalls || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("unexpected draft outcome: calls=%d drafts=%v error=%v", calls, drafts, err)
 			}
@@ -101,6 +101,42 @@ func TestCreatorReplyDraftCorrectsFormatOnce(t *testing.T) {
 				t.Fatal("wrong reply target", drafts)
 			}
 		})
+	}
+}
+
+func TestCreatorManualDraftRetriesOnlyMissingComments(t *testing.T) {
+	fixture := localChatFixture(t)
+	for _, complete := range []bool{true, false} {
+		calls := 0
+		fixture.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
+			return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+				calls++
+				if !strings.Contains(policy, "为每条目标评论") || strings.Contains(policy, "无需回复的评论可省略") {
+					t.Fatal("manual draft inherited optional automatic replies")
+				}
+				input := history[0]["content"]
+				if calls == 1 && strings.Contains(input, "第一条") && strings.Contains(input, "第二条") {
+					return `{"items":[{"id":"123","text":"第一条草稿"}]}`, nil
+				}
+				if calls != 2 || strings.Contains(input, "第一条") || !strings.Contains(input, "第二条") {
+					t.Fatalf("retry must include only the missing target: %d %s", calls, input)
+				}
+				if complete {
+					return `{"items":[{"id":"456","text":"第二条草稿"}]}`, nil
+				}
+				return `{"items":[]}`, nil
+			}), nil
+		}
+		comments := []creatorReplyTarget{{ID: "123", Text: "第一条"}, {ID: "456", Text: "第二条"}}
+		rows, err := generateCreatorReplies(t.Context(), fixture.handler.chat, creatorPlatformAccount{App: "bilibili"},
+			creatorWorkContext{Title: "合成作品", Recognition: "合成画面"}, comments, true)
+		if calls != 2 || len(rows) == 0 || rows[0].ID != "123" {
+			t.Fatalf("first valid draft lost: %v %v", rows, err)
+		}
+		if complete && (err != nil || len(rows) != 2 || rows[1].ID != "456") ||
+			!complete && (len(rows) != 1 || !errors.Is(err, errCreatorDraftIncomplete)) {
+			t.Fatalf("unexpected generation result for complete=%t: %v %v", complete, rows, err)
+		}
 	}
 }
 

@@ -238,7 +238,7 @@
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
-      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
+      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), commentLoads: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
 
     const nav = element("nav");
@@ -1119,7 +1119,7 @@
       const key = commentListKey(work, root);
       const previous = state.workComments.get(key);
       const entry = refresh || !previous ? { rows: [], page: 0, more: true } : previous;
-      if (state.busy.has("comments-" + key)) return;
+      if (state.commentLoads.has(key)) return state.commentLoads.get(key);
       const loading = run("comments-" + key, async () => {
         state.workComments.set(key, entry);
         const page = entry.page + 1;
@@ -1135,6 +1135,7 @@
         } else {
           const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size, sort });
           entry.closed = result.comments_closed === true;
+          if (root && result.root) entry.root = biliComment(result.root);
           if (entry.closed) entry.rows = [];
           rows = (result.replies || []).map(biliComment);
           const count = Number(result.page?.count ?? NaN);
@@ -1146,8 +1147,10 @@
         entry.more = more && fresh.length > 0;
         entry.page = page;
       }, false);
+      state.commentLoads.set(key, loading);
       updateCommentColumn(work);
-      await loading;
+      try { await loading; }
+      finally { state.commentLoads.delete(key); }
       updateCommentColumn(work);
     }
 
@@ -1196,11 +1199,50 @@
       if (reviewKey(work) === key && (!readOnly || !state.busy.has("review-" + key))) setWorkReview(key, result.items);
     }
 
+    async function revealReviewThreads(work) {
+      const key = reviewKey(work);
+      const visible = () => state.page === "works" && state.workTab === "public" &&
+        currentWork()?.id === work.id && reviewKey(work) === key;
+      const groups = new Map();
+      for (const draft of state.reviews.get(key) || []) {
+        if (!groups.has(draft.root)) groups.set(draft.root, new Set());
+        if (draft.id !== draft.root) groups.get(draft.root).add(draft.id);
+      }
+      if (!groups.size || !visible()) return;
+      await run("review-reveal-" + key, async () => {
+        const listKey = commentListKey(work);
+        while (visible() && commentListKey(work) === listKey) {
+          const entry = state.workComments.get(listKey);
+          const present = new Set(entry?.rows.map((row) => row.id));
+          if ([...groups.keys()].every((id) => present.has(id)) || entry?.closed || entry?.more === false) break;
+          const prior = entry?.page || 0;
+          await loadWorkComments(work);
+          if ((state.workComments.get(listKey)?.page || 0) <= prior) break;
+        }
+        for (const [root, needed] of groups) {
+          if (!visible()) break;
+          if (!needed.size) continue;
+          const threadKey = commentKey(work, root);
+          let entry = state.workComments.get(threadKey);
+          if (entry) entry.collapsed = false;
+          while (visible() && !entry?.closed && entry?.more !== false &&
+              [...needed].some((id) => !entry?.rows.some((row) => row.id === id))) {
+            const prior = entry?.page || 0;
+            await loadWorkComments(work, { root });
+            entry = state.workComments.get(threadKey);
+            if ((entry?.page || 0) <= prior) break;
+          }
+        }
+      }, false);
+      updateCommentColumn(work);
+    }
+
     async function loadWorkReview(work) {
       const key = reviewKey(work);
       const name = "review-read-" + key;
       await run(name, () => fetchWorkReview(work, key, true), false);
       updateCommentColumn(work);
+      void revealReviewThreads(work);
     }
 
     async function changeWorkReview(work, action, drafts) {
@@ -1230,6 +1272,7 @@
           updateCommentColumn(work);
         }
         void loadWorkUsage(work);
+        void revealReviewThreads(work);
         document.getElementById("cw-comment-heading-" + work.id)?.scrollIntoView({ block: "start" });
       }
     }
@@ -1258,29 +1301,28 @@
       void loadWorkUsage(work);
     }
 
-    function reviewDrafts(work, rows, busy, updateConfirm) {
-      const name = "review-draft-" + reviewKey(work) + "/";
-      const list = element("section", "cw-review-drafts", element("h4", "", "待审回复"));
-      for (const row of rows) {
-        const generating = state.busy.has(name + row.id);
-        const selected = element("input");
-        selected.type = "checkbox";
-        selected.checked = row.selected;
-        selected.disabled = busy || generating;
-        selected.addEventListener("change", () => { row.selected = selected.checked; updateConfirm(); });
-        const input = element("textarea");
-        input.rows = 2; input.maxLength = 1000; input.value = row.editor;
-        input.readOnly = busy || generating;
-        input.setAttribute("aria-label", "回复 " + (row.author || "评论者") + " 的草稿");
-        input.dataset.focusKey = name + row.id;
-        input.addEventListener("input", () => { row.editor = input.value; updateConfirm(); });
-        const ai = button(generating ? "正在生成…" : "AI 回复", "quiet", () => void regenerateWorkReply(work, row), "spark");
-        ai.disabled = busy || generating;
-        list.append(element("article", "cw-review-item",
-          element("div", "cw-titleline", element("label", "", selected, "发送给 " + (row.author || "评论者")), ai),
-          element("p", "", row.text), input, message(name + row.id)));
-      }
-      return list;
+    function reviewDraftForm(work, row, busy, updateConfirm) {
+      const name = "review-draft-" + reviewKey(work) + "/" + row.id;
+      const generating = state.busy.has(name);
+      const selected = element("input");
+      selected.type = "checkbox";
+      selected.checked = row.selected;
+      selected.disabled = busy || generating || !row.editor.trim();
+      const input = element("textarea");
+      input.rows = 2; input.maxLength = 1000; input.value = row.editor;
+      input.readOnly = busy || generating;
+      input.placeholder = generating ? "正在生成草稿…" : "尚未生成草稿，可点 AI 回复或手动填写";
+      input.setAttribute("aria-label", "回复 " + (row.author || "评论者") + " 的草稿");
+      input.dataset.focusKey = name;
+      selected.addEventListener("change", () => { row.selected = selected.checked; updateConfirm(); });
+      input.addEventListener("input", () => {
+        row.editor = input.value;
+        selected.disabled = !input.value.trim();
+        if (selected.disabled) row.selected = selected.checked = false;
+        updateConfirm();
+      });
+      return element("div", "cw-comment-form cw-inline-review", input,
+        element("label", "", selected, "发送给 " + (row.author || "评论者")), message(name));
     }
 
     async function deleteWorkComment(work, root, row) {
@@ -1355,7 +1397,7 @@
         if (out.round_warning) state.commentStatus.set(key, out.round_warning);
         if (!editor) {
           row.liked = !row.liked;
-          row.likes = Math.max(0, row.likes + (row.liked ? 1 : -1));
+          row.likes = Math.max(0, (row.likes || 0) + (row.liked ? 1 : -1));
           return;
         }
         const parent = state.workComments.get(commentListKey(work))?.rows.find((item) => item.id === root);
@@ -1438,9 +1480,9 @@
       return form;
     }
 
-    function commentBody(work, row, root, parentName = "") {
+    function commentBody(work, row, root, parentName = "", review = null) {
       const key = commentKey(work, row.id);
-      const author = row.author || "评论者";
+      const author = row.author || (row.placeholder ? "主评论" : "评论者");
       const content = element("div", "cw-public-comment-body");
       content.append(element("div", "cw-comment-author", element("strong", "", author),
         row.level ? element("small", "cw-comment-level", "LV" + row.level) : null,
@@ -1458,15 +1500,15 @@
         content.append(gallery);
       }
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
-      if (connected() && /^[1-9]\d*$/.test(row.id)) {
-        const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes), "quiet", () => void mutateComment(work, root, row), "like");
+      if (!row.placeholder && connected() && /^[1-9]\d*$/.test(row.id)) {
+        const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes || 0), "quiet", () => void mutateComment(work, root, row), "like");
         like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
         like.setAttribute("aria-pressed", String(row.liked));
         like.disabled = state.busy.has("like-" + key) || (douyin && row.liked);
         function openEditor(ai) {
-          const reviewed = !douyin && state.reviews.get(reviewKey(work))?.find((item) => item.id === row.id);
-          if (ai && reviewed) {
-            void regenerateWorkReply(work, reviewed);
+          if (review) {
+            if (ai) void regenerateWorkReply(work, review.row);
+            else content.querySelector(".cw-inline-review textarea")?.focus();
             return;
           }
           if (state.editor?.key !== key) state.editor = { key, text: "" };
@@ -1477,7 +1519,10 @@
         }
         actions.append(like);
         if (!douyin || state.account?.replies_enabled) {
-          actions.append(button("回复", "quiet", () => openEditor(false)), button("AI 回复", "quiet", () => openEditor(true), "spark"));
+          const drafting = review && state.busy.has("review-draft-" + reviewKey(work) + "/" + row.id);
+          const ai = button(drafting ? "正在生成…" : "AI 回复", "quiet", () => openEditor(true), "spark");
+          ai.disabled = !!(drafting || review?.busy);
+          actions.append(button("回复", "quiet", () => openEditor(false)), ai);
         }
         if (!douyin) {
           const removing = state.busy.has("delete-" + key);
@@ -1493,7 +1538,8 @@
       const status = state.commentStatus.get(key);
       content.append(actions, message("like-" + key), !douyin ? message("delete-" + key) : null);
       if (status) content.append(element("small", "", status));
-      if (state.editor?.key === key) content.append(commentForm(work, root, row, state.editor, key));
+      if (review) content.append(reviewDraftForm(work, review.row, review.busy, review.updateConfirm));
+      else if (state.editor?.key === key) content.append(commentForm(work, root, row, state.editor, key));
       return element("div", "cw-comment-entry", avatar(author, row.avatar), content);
     }
 
@@ -1525,6 +1571,8 @@
         order.dataset.focusKey = "comment-sort";
         tools.append(order);
       }
+      let reviewFor = () => null;
+      const reviewRoots = new Map();
       if (!douyin) {
         heading.id = "cw-comment-heading-" + work.id;
         const key = reviewKey(work);
@@ -1542,30 +1590,44 @@
           };
           updateConfirm();
           tools.prepend(send);
-          column.append(reviewDrafts(work, drafts, waiting, updateConfirm));
+          const byID = new Map(drafts.map((row) => [row.id, { row, busy: waiting, updateConfirm }]));
+          reviewFor = (id) => byID.get(id);
+          for (const draft of drafts) {
+            if (!reviewRoots.has(draft.root)) reviewRoots.set(draft.root, []);
+            if (draft.id !== draft.root) reviewRoots.get(draft.root).push(draft);
+          }
         }
         const feedback = element("p", "cw-status", waiting ? "正在处理回复草稿…" : work.reviewFeedback || "");
         feedback.setAttribute("role", "status");
-        const errors = message("review-" + key);
-        column.insertBefore(errors, header.nextSibling);
-        column.insertBefore(message("review-read-" + key), errors);
-        column.insertBefore(feedback, errors);
+        column.append(feedback, message("review-read-" + key), message("review-" + key));
       }
       header.append(tools, refresh);
       const list = element("div", "cw-public-comment-list");
       list.setAttribute("aria-label", "作品评论");
       list.tabIndex = 0;
-      for (const row of entry?.rows || []) {
-        const article = element("article", "cw-comment", commentBody(work, row, row.id));
-        if (row.replyCount > 0 || row.has_replies) {
-          const root = row.id;
+      const rows = [...(entry?.rows || [])];
+      const present = new Set(rows.map((row) => row.id));
+      for (const root of reviewRoots.keys()) {
+        if (present.has(root)) continue;
+        const cached = state.workComments.get(commentKey(work, root))?.root ||
+          state.workComments.get(commentKey(work) + (state.commentSort === "hot" ? "time" : "hot"))?.rows.find((row) => row.id === root);
+        rows.push(cached || reviewFor(root)?.row || { id: root, placeholder: true, text: "主评论暂未载入" });
+      }
+      for (const row of rows) {
+        const root = row.id;
+        const article = element("article", "cw-comment", commentBody(work, row, root, "", reviewFor(root)));
+        const pending = reviewRoots.get(root) || [];
+        if (row.replyCount > 0 || row.has_replies || pending.length) {
           const threadKey = commentKey(work, root);
           const thread = state.workComments.get(threadKey);
           const threadBusy = state.busy.has("comments-" + threadKey);
-          const expanded = !!thread && !thread.collapsed;
+          const expanded = thread?.collapsed === false || !thread?.collapsed && (!!thread || pending.length > 0);
           const open = button(expanded ? "收起回复" : (row.replyCount ? "查看 " + row.replyCount + " 条回复" : "查看回复"), "quiet", () => {
-            if (thread) { thread.collapsed = !thread.collapsed; updateCommentColumn(work); }
-            if (!thread?.page && !expanded) void loadWorkComments(work, { root });
+            const target = thread || { rows: [], page: 0, more: true };
+            target.collapsed = expanded;
+            state.workComments.set(threadKey, target);
+            updateCommentColumn(work);
+            if (!target.page && !expanded) void loadWorkComments(work, { root });
           });
           open.dataset.focusKey = "comment-thread-" + root;
           open.disabled = threadBusy;
@@ -1573,10 +1635,13 @@
           article.append(element("div", "cw-thread-actions", open));
           if (threadBusy) article.append(element("small", "", "正在读取回复…"));
           if (expanded) {
-            const names = new Map(thread.rows.map((reply) => [reply.id, reply.author]));
+            const children = [...(thread?.rows || [])];
+            const known = new Set(children.map((reply) => reply.id));
+            children.push(...pending.filter((reply) => !known.has(reply.id)));
+            const names = new Map(children.map((reply) => [reply.id, reply.author]));
             const replies = element("div", "cw-public-replies",
-              ...thread.rows.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author)),
-              moreComments(work, root), thread.closed ? blank("B 站已关闭这条评论的回复。") : null, message("comments-" + threadKey));
+              ...children.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author, reviewFor(reply.id))),
+              moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : null, message("comments-" + threadKey));
             article.append(replies);
           }
         }
