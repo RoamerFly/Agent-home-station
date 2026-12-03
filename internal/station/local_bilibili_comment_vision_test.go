@@ -30,8 +30,9 @@ func TestBiliImageOnlyMainCommentEntersCreatorRounds(t *testing.T) {
 	const id = "BV1GJ411x7h7"
 	targets := map[string]creatorReplyTarget{}
 	events, err := b.collectCreatorWork(t.Context(), b.cookie(), "123", biliWorkItem{BVID: id}, targets)
-	if err != nil || len(events) != 1 || events[0].ID != "100" || len(targets["100"].Chain[0].ImageURLs) != 1 {
-		t.Fatalf("image-only comment was discarded: %+v %v", events, err)
+	if err != nil || len(events) != 2 || events[0].ID != "100" || len(targets["100"].Chain[0].ImageURLs) != 1 ||
+		events[1].ID != "200" || !events[1].CanLike || events[1].CanReply || len(targets) != 1 {
+		t.Fatalf("incorrect eligibility for image-only and bodyless comments: %+v %v", events, err)
 	}
 	db, err := openCreatorLedger(t.Context(), t.TempDir())
 	if err != nil {

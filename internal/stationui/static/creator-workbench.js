@@ -1006,7 +1006,7 @@
       const manage = button(hide ? "移出列表" : "取消回合", "quiet", () => void manageRound(group, hide));
       manage.disabled = state.busy.has(actionKey);
       context.append(manage, message(actionKey));
-      const comments = element("section", "cw-comments", element("h3", "", "主评论与对自己的回复"));
+      const comments = element("section", "cw-comments", element("h3", "", douyin ? "主评论与对自己的回复" : "本回合评论"));
       for (const row of group.comments) {
         const details = element("article", "cw-comment", element("div", "", element("b", "", row.author || "互动通知"),
           element("time", "", prettyTime(row.time, displayClock))),
@@ -2273,7 +2273,7 @@
       });
       const interactionReady = connected() && !!state.automation && !state.busy.has("comment-settings");
       const [likes, likeControl] = toggle(!!state.automation?.likes,
-        !interactionReady, "开关即时保存。处理开启后收到的评论。", "评论自动点赞");
+        !interactionReady, douyin ? "开关即时保存。处理开启后收到的评论。" : "点赞开启后收到的主评论和楼中楼新回复。", "评论自动点赞");
       const replyReady = connected() && !!state.automation && (!douyin || !!state.account?.replies_enabled);
       const [replies, replyControl] = toggle(!!state.automation?.replies, !replyReady,
         replyReady ? "开关即时保存。按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");

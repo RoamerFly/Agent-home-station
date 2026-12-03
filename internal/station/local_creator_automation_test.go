@@ -47,6 +47,96 @@ func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
 	}
 }
 
+func TestCreatorBiliNewThirdPartyRepliesReceiveLikesOnly(t *testing.T) {
+	const work = "BV1GJ411x7h7"
+	f := localChatFixture(t)
+	ctx := t.Context()
+	owner, err := f.handler.home.applicationOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old := now.Add(-time.Minute).Unix()
+	root := fmt.Sprintf(`{"rpid":100,"oid":42,"type":1,"root":0,"mid":900,"rcount":5,"ctime":%d,"content":{"message":"旧主评论"}}`, old)
+	thread := fmt.Sprintf(`{"root":%s,"replies":[
+{"rpid":200,"oid":42,"type":1,"root":100,"parent":100,"mid":123,"content":{"message":"号主回复"}},
+{"rpid":300,"oid":42,"type":1,"root":100,"parent":200,"mid":902,"action":1,"ctime":%d,"content":{"message":"已经点赞的追问"}},
+{"rpid":400,"oid":42,"type":1,"root":100,"parent":300,"mid":903,"ctime":%d,"content":{"message":"两位观众之间的新回复"}},
+{"rpid":401,"oid":42,"type":1,"root":100,"parent":100,"mid":904,"ctime":%d,"content":{"message":"旧楼中楼"}},
+{"rpid":500,"oid":99,"type":1,"root":100,"parent":100,"mid":905,"ctime":%d,"content":{"message":"其他作品的评论"}}]}`,
+		root, now.Unix(), now.Unix(), old, now.Unix())
+	liked := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply":
+			return `{"code":0,"data":{"replies":[` + root + `]}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":` + thread + `}`
+		case "/x/v2/reply/action":
+			if err := r.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			if r.Method != http.MethodPost || r.Form.Get("oid") != "42" || r.Form.Get("rpid") != "400" || r.Form.Get("action") != "1" {
+				t.Fatalf("unexpected automatic like: %v", r.Form)
+			}
+			liked++
+			return `{"code":0,"data":{}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	f.handler.home.biliWorkbench = b
+	service := &creatorAutomation{chat: f.handler.chat}
+	a := creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: "123", Scope: "fixture", Cookie: b.cookie()}
+	db, err := openCreatorLedger(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	settings, err := saveCreatorSettings(ctx, db, a.Scope, creatorAutomationSettings{Likes: true, Replies: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := map[string]creatorReplyTarget{}
+	events, err := b.collectCreatorWork(ctx, a.Cookie, a.ID, biliWorkItem{BVID: work}, targets)
+	if err != nil || len(events) != 4 || len(targets) != 1 || targets["300"].ID != "300" {
+		t.Fatalf("wrong comment or reply scope: %+v, targets=%v, err=%v", events, targets, err)
+	}
+	if err := collectCreatorComments(ctx, db, a.Scope, events, now); err != nil {
+		t.Fatal(err)
+	}
+	checkState := func(id, like, reply string) {
+		t.Helper()
+		var actualLike, actualReply string
+		err := db.QueryRowContext(ctx, "SELECT like_state,reply_state FROM event WHERE scope=? AND work=? AND id=?", a.Scope, work, id).Scan(&actualLike, &actualReply)
+		if err != nil || actualLike != like || actualReply != reply {
+			t.Fatalf("event %s: like=%q reply=%q err=%v", id, actualLike, actualReply, err)
+		}
+	}
+	checkState("100", "off", "accepted")
+	checkState("300", "accepted", "queued")
+	checkState("400", "queued", "off")
+	checkState("401", "off", "off")
+	round, err := dueCreatorRound(ctx, db, a.Scope, settings, now)
+	if err != nil || round == nil {
+		t.Fatalf("round not due: %+v %v", round, err)
+	}
+	for _, event := range round.Comments {
+		if event.Like == "queued" {
+			if err := service.performBili(ctx, db, a, *round, event, "like_state"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	checkState("400", "accepted", "off")
+	if liked != 1 {
+		t.Fatalf("platform received %d like operations, want 1", liked)
+	}
+}
+
 func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 	f := localChatFixture(t)
 	const closed = "BV1GJ411x7h7"

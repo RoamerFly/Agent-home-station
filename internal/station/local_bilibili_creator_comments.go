@@ -82,9 +82,10 @@ func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
 	value := creatorComment{
 		Work: work, ID: id, Root: root, Text: text,
 		Mentions: biliCommentMentions(content, creatorEvidenceText(text, 3500), mid),
-		Author:   biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true, CanReply: true,
+		Author:   biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true,
 		Images: biliCommentImageURLs(biliMap(row["content"])),
 	}
+	value.CanReply = value.Text != "" || len(value.Images) > 0
 	if biliString(row["action"]) == "1" {
 		value.Like = "accepted"
 	}
@@ -134,11 +135,8 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 				}
 			}
 			appendEvent := func(event creatorComment) {
-				if event.Text == "" && len(event.Images) == 0 {
-					return
-				}
 				events = append(events, event)
-				if targets != nil && event.Reply != "accepted" {
+				if targets != nil && event.CanReply && event.Reply != "accepted" {
 					in := biliWorkbenchInput{Root: root, Target: event.ID}
 					if target, err := biliCreatorReplyTarget(mid, in, row, children); err == nil {
 						targets[event.ID] = target
@@ -163,10 +161,11 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 			for _, child := range children {
 				id, parent, author := biliCommentID(child, "rpid"), biliCommentID(child, "parent"), biliCommentAuthor(child)
 				ownParent := mine[parent] || biliParentIsRoot(parent, root) && biliCommentAuthor(row) == mid
-				if !ownParent || !biliInteger.MatchString(author) || author == mid || id == parent {
+				if !biliInteger.MatchString(author) || author == mid || id == parent {
 					continue
 				}
 				event := biliEvent(item.BVID, id, root, mid, child)
+				event.CanReply = event.CanReply && ownParent
 				if replied[id] {
 					event.Reply = "accepted"
 				}
@@ -224,7 +223,7 @@ func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string
 		if biliParentIsRoot(parent, in.Root) {
 			parentRow = root
 		}
-		if in.expectedMID != "" && biliCommentAuthor(parentRow) != mid {
+		if in.Action == "reply" && in.expectedMID != "" && biliCommentAuthor(parentRow) != mid {
 			return nil, false, errBiliReplyTargetParent
 		}
 	}
