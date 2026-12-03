@@ -1,11 +1,14 @@
 package station
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -115,4 +118,78 @@ func syncBiliHumanAction(ctx context.Context, data, scope string, in biliWorkben
 		return err
 	}
 	return tx.Commit()
+}
+
+// Recent successful submissions can precede their appearance in the public
+// thread. Keep receipt-backed copies separate from rows returned by the thread.
+func (b *biliWorkbench) recentBiliThreadReplies(ctx context.Context, mid, work, root string, now time.Time) []map[string]any {
+	dir := filepath.Join(b.dir, "operations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	type receipt struct {
+		acceptedAt time.Time
+		row        map[string]any
+	}
+	var found []receipt
+	deleted := map[string]time.Time{}
+	cutoff := now.Add(-24 * time.Hour)
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || info.ModTime().Before(cutoff) || info.Size() > 8<<20 {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var op map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if decoder.Decode(&op) != nil || op["state"] != "accepted" || op["account_mid"] != mid ||
+			op["kind"] != "video" || op["bvid"] != work || op["root"] != root {
+			continue
+		}
+		switch op["action"] {
+		case "reply":
+			reply := biliMap(biliMap(op["result"])["reply"])
+			id := biliCommentID(reply, "rpid")
+			replyRoot := biliCommentID(reply, "root")
+			if !biliInteger.MatchString(id) || replyRoot != "" && replyRoot != root ||
+				strings.TrimSpace(biliString(biliMap(reply["content"])["message"])) == "" {
+				continue
+			}
+			found = append(found, receipt{acceptedAt: info.ModTime(), row: reply})
+		case "delete":
+			target := biliString(op["target"])
+			// Older receipts without a target do not establish which row was removed.
+			if target == "" {
+				target = root
+			}
+			if info.ModTime().After(deleted[target]) {
+				deleted[target] = info.ModTime()
+			}
+		}
+	}
+	sort.SliceStable(found, func(i, j int) bool {
+		return found[i].acceptedAt.Before(found[j].acceptedAt)
+	})
+	var replies []map[string]any
+	seen := map[string]bool{}
+	for _, record := range found {
+		id := biliCommentID(record.row, "rpid")
+		if seen[id] || !record.acceptedAt.After(deleted[id]) || !record.acceptedAt.After(deleted[root]) {
+			continue
+		}
+		seen[id] = true
+		replies = append(replies, biliMap(biliWire(record.row)))
+	}
+	return replies
 }

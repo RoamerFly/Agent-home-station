@@ -414,7 +414,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return nil, err
 		}
-		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "account_mid": mid, "action": in.Action}
+		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "target": in.Target, "account_mid": mid, "action": in.Action}
 		check := in.beforeWrite
 		started := false
 		in.beforeWrite = func() error {
@@ -509,6 +509,23 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if err == nil && in.Action == "comments" && in.Kind == "video" {
 		err = b.recordCreatorCommentReceipts(ctx, mid, bvid, data)
 	}
+	if in.Action == "thread" && in.Kind == "video" && in.Page == 1 {
+		rows, _ := data["replies"].([]any)
+		emptyThread := err == nil && len(rows) == 0 && validBiliThreadRoot(biliMap(data["root"]), content, in.Root)
+		var pause biliBackoff
+		if emptyThread || errors.As(err, &pause) {
+			if local := b.recentBiliThreadReplies(ctx, mid, bvid, in.Root, time.Now()); len(local) > 0 {
+				if data == nil {
+					data = map[string]any{}
+				}
+				data["local_replies"] = local
+				if err != nil {
+					data["thread_warning"] = err.Error()
+					err = nil
+				}
+			}
+		}
+	}
 	rows, _ := data["replies"].([]any)
 	for _, raw := range rows {
 		biliAddCommentMedia(biliMap(raw))
@@ -575,8 +592,17 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	q.Set("message", strings.TrimSpace(in.Message))
 	q.Set("plat", "1")
 	result, err := b.api(ctx, "/x/v2/reply/add", q, cookie, true)
-	if err == nil {
-		biliAddCommentMedia(biliMap(result["reply"]))
+	if err == nil && result != nil {
+		reply := biliMap(result["reply"])
+		if reply == nil && biliInteger.MatchString(biliCommentID(result, "rpid")) {
+			reply = map[string]any{
+				"rpid_str": biliCommentID(result, "rpid"), "root_str": in.Root,
+				"parent_str": target, "ctime": time.Now().Unix(), "mid": mid,
+				"content": map[string]any{"message": strings.TrimSpace(in.Message)},
+			}
+			result["reply"] = reply
+		}
+		biliAddCommentMedia(reply)
 	}
 	return result, err
 }

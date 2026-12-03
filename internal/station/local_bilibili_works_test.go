@@ -185,6 +185,76 @@ func TestBiliWorkbenchManualReplyTargetsAnyVerifiedThreadMember(t *testing.T) {
 	}
 }
 
+func TestBiliThreadCanShowAcceptedReplyReceiptDuringListDelay(t *testing.T) {
+	const posted = "9007199254740993"
+	const root = `{"rpid":100,"oid":42,"type":1,"root":0,"mid":999,"rcount":1}`
+	visible := false
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			if visible {
+				return `{"code":0,"data":{"root":` + root + `,"replies":[{"rpid":` + posted + `,"root":100,"parent":100,"oid":42,"type":1,"mid":123,"content":{"message":"合成回复"}}]}}`
+			}
+			return `{"code":0,"data":{"root":` + root + `,"replies":null}}`
+		case "/x/v2/reply/add":
+			return `{"code":0,"data":{"rpid":` + posted + `}}`
+		case "/x/v2/reply/del":
+			return `{"code":0,"data":{}}`
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	ctx := t.Context()
+	const work = "BV1GJ411x7h7"
+	send := biliWorkbenchInput{Action: "reply", Kind: "video", BVID: work, Root: "100", Target: "100", RequestID: "receipt-reply", Message: "合成回复"}
+	result, err := b.execute(ctx, send)
+	if err != nil || biliMap(result)["state"] != "accepted" {
+		t.Fatalf("send failed: %v %v", result, err)
+	}
+	post := biliMap(biliMap(biliMap(result)["result"])["reply"])
+	if biliCommentID(post, "rpid") != posted || biliString(biliMap(post["content"])["message"]) != send.Message {
+		t.Fatalf("accepted response did not fill sparse receipt: %+v", post)
+	}
+
+	reader := &biliWorkbench{dir: b.dir, client: b.client}
+	read := biliWorkbenchInput{Action: "thread", Kind: "video", BVID: work, Root: "100"}
+	result, err = reader.execute(ctx, read)
+	cached, _ := biliMap(result)["local_replies"].([]map[string]any)
+	if err != nil || len(cached) != 1 || biliCommentID(cached[0], "rpid") != posted {
+		t.Fatalf("reopened workbench lost the accepted reply: %+v %v", result, err)
+	}
+	if foreign := reader.recentBiliThreadReplies(ctx, "321", work, read.Root, time.Now()); len(foreign) != 0 {
+		t.Fatal("accepted reply visible to another account")
+	}
+	paused := &biliWorkbench{dir: b.dir, client: b.client, backoffLoaded: true,
+		backoff: biliBackoff{Until: time.Now().Add(time.Minute), Status: http.StatusPreconditionFailed}}
+	out, err := paused.execute(ctx, read)
+	fallback, _ := biliMap(out)["local_replies"].([]map[string]any)
+	if err != nil || len(fallback) != 1 || !strings.Contains(biliString(biliMap(out)["thread_warning"]), "HTTP 412") {
+		t.Fatalf("comment backoff lost the accepted receipt: %+v %v", out, err)
+	}
+	read.Page = 2
+	if out, err := reader.execute(ctx, read); err != nil || biliMap(out)["local_replies"] != nil {
+		t.Fatalf("receipt repeated on a later page: %v %v", out, err)
+	}
+
+	read.Page, visible = 1, true
+	if out, err := reader.execute(ctx, read); err != nil || biliMap(out)["local_replies"] != nil || len(biliMap(out)["replies"].([]any)) != 1 {
+		t.Fatalf("authoritative thread did not supersede the receipt: %v %v", out, err)
+	}
+	deleteReply := biliWorkbenchInput{Action: "delete", Kind: "video", BVID: work, Root: "100", Target: posted, AccountMID: "123", RequestID: "receipt-delete"}
+	if out, err := reader.execute(ctx, deleteReply); err != nil || biliMap(out)["state"] != "accepted" {
+		t.Fatalf("delete failed: %v %v", out, err)
+	}
+	visible = false
+	if out, err := reader.execute(ctx, read); err != nil || biliMap(out)["local_replies"] != nil {
+		t.Fatalf("deleted reply resurrected from an older receipt: %v %v", out, err)
+	}
+}
+
 func TestBiliWorkbenchReadFailureCanRetrySameOperation(t *testing.T) {
 	reads, posts := 0, 0
 	b := ownBiliFixture(t, func(r *http.Request) string {

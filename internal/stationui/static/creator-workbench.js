@@ -81,6 +81,10 @@
       url.startsWith("/api/local/apps/bilibili/workbench/comment-image?")) : [];
   }
 
+  function optionalText(value) {
+    return typeof value === "string" && value.trim() !== "null" ? value : "";
+  }
+
   function biliComment(row) {
     return {
       id: String(row.rpid_str || row.rpid || ""), parent: String(row.parent_str || row.parent || ""),
@@ -313,7 +317,7 @@
     root.hidden = false;
 
     function error(name, problem) {
-      state.errors.set(name, problem?.message ?? String(problem ?? ""));
+      state.errors.set(name, optionalText(problem?.message ?? String(problem ?? "")));
     }
     function message(name) {
       const text = state.errors.get(name);
@@ -630,7 +634,7 @@
       if (!douyin && !/^BV[A-Za-z0-9]{10}$/.test(id)) return null;
       const media = douyin ? appURL + "/media/" : appURL + "/workbench/media/";
       return {
-        id, title: item.title || "未命名作品", desc: item.description ?? item.text ?? "", published: item.published_at ?? item.published,
+        id, title: item.title || "未命名作品", desc: optionalText(item.description ?? item.text), published: item.published_at ?? item.published,
         cover: douyin ? item.cover_url && item.cover_url + "?view=public" : media + id + "/cover",
         galleryURL: douyin && item.media_type === "images" ? appURL + "/works/gallery/" + id : "",
         url: douyin ? "https://www.douyin.com/" + (item.media_type === "images" ? "note/" : "video/") + id : "https://www.bilibili.com/video/" + id + "/",
@@ -1258,11 +1262,11 @@
       const sort = !douyin && !root ? state.commentSort : undefined;
       const key = commentListKey(work, root);
       const previous = state.workComments.get(key);
-      const entry = refresh || !previous ? { rows: [], page: 0, more: true } : previous;
+      const entry = !previous || refresh && (douyin || !root) ? { rows: [], page: 0, more: true } : previous;
       if (state.commentLoads.has(key)) return state.commentLoads.get(key);
       const loading = run("comments-" + key, async () => {
         state.workComments.set(key, entry);
-        const page = entry.page + 1;
+        const page = refresh ? 1 : entry.page + 1;
         const size = 20;
         let rows, more;
         if (douyin) {
@@ -1283,16 +1287,27 @@
           const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size, sort });
           entry.closed = result.comments_closed === true;
           if (root && result.root) entry.root = biliComment(result.root);
-          if (entry.closed) entry.rows = [];
-          rows = (result.replies || []).map(biliComment);
+          entry.threadWarning = optionalText(result.thread_warning);
+          if (entry.closed || refresh && !entry.threadWarning) entry.rows = [];
+          if (entry.closed) {
+            entry.localReplies?.clear();
+            entry.receiptAccepted = false;
+          }
+          rows = (result.replies || []).filter(Boolean).map(biliComment);
+          if (root && !entry.closed) {
+            for (const reply of (result.local_replies || []).filter(Boolean)) rememberBiliThreadReply(entry, biliComment(reply));
+            for (const reply of rows) entry.localReplies?.delete(reply.id);
+          }
           const count = Number(result.page?.count ?? NaN);
           more = rows.length > 0 && (Number.isFinite(count) ? page * size < count : rows.length >= size);
         }
         const seen = new Set(entry.rows.map((row) => row.id));
         const fresh = rows.filter((row) => row.id && !seen.has(row.id) && seen.add(row.id));
         entry.rows = [...entry.rows, ...fresh];
-        entry.more = more && fresh.length > 0;
-        entry.page = page;
+        if (!entry.threadWarning) {
+          entry.more = more && fresh.length > 0;
+          entry.page = page;
+        }
       }, false);
       state.commentLoads.set(key, loading);
       if (paint) updateCommentColumn(work);
@@ -1463,7 +1478,8 @@
             ? "已有 " + (total - missing) + " 条草稿" + (missing ? "，还有 " + missing + " 条待补写。" : "，请审核后确认发送。")
             : "当前没有可生成草稿的未回复评论。";
           if (replacing && total - missing > 0) work.reviewFeedback += " 已更新待审草稿。";
-          if (result.notice) work.reviewFeedback += " " + result.notice;
+          const notice = optionalText(result.notice);
+          if (notice) work.reviewFeedback += " " + notice;
         } else {
           const queued = Number(result.queued) || 0;
           const skipped = Number(result.skipped) || 0;
@@ -1561,7 +1577,10 @@
           state.workComments.delete(commentKey(work, root));
         } else {
           const entry = state.workComments.get(commentKey(work, root));
-          if (entry) entry.rows = entry.rows.filter((item) => item.id !== row.id);
+          if (entry) {
+            entry.rows = entry.rows.filter((item) => item.id !== row.id);
+            entry.localReplies?.delete(row.id);
+          }
           for (const order of ["hot", "time"]) {
             const parent = state.workComments.get(commentKey(work) + order)?.rows.find((item) => item.id === root);
             if (parent) parent.replyCount = Math.max(0, parent.replyCount - 1);
@@ -1580,6 +1599,15 @@
     function commentTarget(work, root, row) {
       if (douyin) return { work_id: work.id, root_id: root === row.id ? "" : root, comment_id: row.id };
       return { bvid: work.id, root, target: row.id, account_mid: String(state.account?.mid || "") };
+    }
+
+    function rememberBiliThreadReply(thread, reply) {
+      if (!reply?.id || thread.rows.some((item) => item.id === reply.id)) return;
+      thread.localReplies ??= new Map();
+      thread.localReplies.set(reply.id, {
+        ...reply, author: reply.author || state.account?.name || "号主",
+        avatar: reply.avatar || state.account?.avatar, localReceipt: true
+      });
     }
 
     async function mutateComment(work, root, row, editor = null, reviewReply = false) {
@@ -1620,6 +1648,7 @@
           ...target, request_id: requestID, ...(editor ? { message: replyText } : { liked: !row.liked }),
           ...(reviewReply ? { review_reply: true } : {})
         });
+        if (reviewKey(work) !== reviewScope) return;
         if (out.target_unavailable === true) {
           if (editor) editor.requestID = "";
           if (state.editor === editor) state.editor = null;
@@ -1638,28 +1667,26 @@
           if (editor && out.state === "not_submitted") editor.requestID = "";
           throw new Error(out.error || "平台回执待核对，请刷新评论查看。");
         }
-        if (out.round_warning) state.commentStatus.set(key, out.round_warning);
-        else if (reviewReply) state.commentStatus.set(key, out.result?.already_replied ? "已核对到回复。" : "已发送。");
+        const warning = optionalText(out.round_warning);
+        if (warning) state.commentStatus.set(key, warning);
+        else if (editor) state.commentStatus.set(key, out.result?.already_replied ? "已核对到回复。" : "已发送。");
         if (!editor) {
           row.liked = !row.liked;
           row.likes = Math.max(0, (row.likes || 0) + (row.liked ? 1 : -1));
           return;
         }
-        const parent = state.workComments.get(commentListKey(work))?.rows.find((item) => item.id === root);
         const created = out.result?.reply ? biliComment(out.result.reply) : null;
         if (state.editor === editor) state.editor = null;
         const scope = reviewKey(work);
         if (state.reviews.has(scope)) {
           state.reviews.set(scope, state.reviews.get(scope).filter((item) => item.id !== row.id));
         }
-        if (parent && created?.id) {
-          parent.replyCount++;
-          const threadKey = commentKey(work, root);
-          const entry = state.workComments.get(threadKey) || { rows: [], page: 0, more: true };
-          if (!entry.rows.some((item) => item.id === created.id)) entry.rows.push(created);
-          entry.collapsed = false;
-          state.workComments.set(threadKey, entry);
-        }
+        const threadKey = commentKey(work, root);
+        const entry = state.workComments.get(threadKey) || { rows: [], page: 0, more: true };
+        rememberBiliThreadReply(entry, created);
+        entry.receiptAccepted = !created?.id;
+        entry.collapsed = false;
+        state.workComments.set(threadKey, entry);
         await loadWorkComments(work, { refresh: true, root });
       }, false);
       updateCommentColumn(work);
@@ -1746,7 +1773,8 @@
         content.append(gallery);
       }
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
-      if (!row.placeholder && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
+      if (row.localReceipt) actions.append(element("small", "", "发送已受理 · 等待平台列表同步"));
+      if (!row.localReceipt && !row.placeholder && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
         const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes || 0), "quiet", () => void mutateComment(work, root, row), "like");
         like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
         like.setAttribute("aria-pressed", String(row.liked));
@@ -1948,12 +1976,13 @@
         if (parentReview) ordered.push(parentReview.row);
         const article = element("article", "cw-comment", commentBody(work, row, root, "", parentReview));
         const pending = reviewRoots.get(root) || [];
-        if (row.replyCount > 0 || row.has_replies || pending.length) {
-          const threadKey = commentKey(work, root);
-          const thread = state.workComments.get(threadKey);
+        const threadKey = commentKey(work, root);
+        const thread = state.workComments.get(threadKey);
+        const replyCount = Math.max(row.replyCount || 0, thread?.root?.replyCount || 0, thread?.rows.length || 0, thread?.localReplies?.size || 0);
+        if (replyCount || row.has_replies || pending.length || thread?.receiptAccepted) {
           const threadBusy = state.busy.has("comments-" + threadKey);
           const expanded = thread?.collapsed === false || !thread?.collapsed && (!!thread || pending.length > 0);
-          const open = button(expanded ? "收起回复" : (row.replyCount ? "查看 " + row.replyCount + " 条回复" : "查看回复"), "quiet", () => {
+          const open = button(expanded ? "收起回复" : (replyCount ? "查看 " + replyCount + " 条回复" : "查看回复"), "quiet", () => {
             const target = thread || { rows: [], page: 0, more: true };
             target.collapsed = expanded;
             state.workComments.set(threadKey, target);
@@ -1965,7 +1994,7 @@
           open.setAttribute("aria-expanded", String(expanded));
           article.append(element("div", "cw-thread-actions", open));
           if (threadBusy) article.append(element("small", "", "正在读取回复…"));
-          const children = [...(thread?.rows || [])];
+          const children = [...(thread?.rows || []), ...(thread?.localReplies?.values() || [])];
           const known = new Set(children.map((reply) => reply.id));
           children.push(...pending.filter((reply) => !known.has(reply.id)));
           for (const child of children) {
@@ -1974,9 +2003,14 @@
           }
           if (expanded) {
             const names = new Map(children.map((reply) => [reply.id, reply.author]));
+            const empty = !threadBusy && !children.length && !state.errors.get("comments-" + threadKey);
+            const reload = !douyin && !threadBusy && !thread?.closed && (thread?.localReplies?.size || thread?.threadWarning || empty);
             const replies = element("div", "cw-public-replies",
               ...children.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author, reviewFor(reply.id))),
-              moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : null, message("comments-" + threadKey),
+              moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : empty ?
+                blank(thread?.receiptAccepted ? "B 站已受理，评论列表尚未返回这条回复。" : "平台暂未返回楼中楼回复。") : null,
+              thread?.threadWarning ? blank(thread.threadWarning) : null, message("comments-" + threadKey),
+              reload ? button("重新读取回复", "quiet", () => void loadWorkComments(work, { refresh: true, root })) : null,
               thread?.verificationRequired ? button("处理抖音登录或验证", "", () => openAccount("douyin-login")) : null);
             article.append(replies);
           }
