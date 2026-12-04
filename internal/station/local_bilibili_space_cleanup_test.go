@@ -18,11 +18,12 @@ func TestBiliSpaceCleanupUsesActualReverseRelationshipAndOwnRound(t *testing.T) 
 		t.Fatal(err)
 	}
 	now := time.Now()
-	root := fmt.Sprintf(`{"rpid":100,"oid":42,"type":1,"root":0,"rcount":2,"mid":902,"ctime":%d,"member":{"uname":"第三位观众"},"content":{"message":"合成主评论"}}`, now.Unix())
+	root := fmt.Sprintf(`{"rpid":100,"oid":42,"type":1,"root":0,"rcount":3,"mid":902,"ctime":%d,"member":{"uname":"第三位观众"},"content":{"message":"合成主评论"}}`, now.Unix())
 	children := fmt.Sprintf(`[
  {"rpid":200,"oid":42,"type":1,"root":100,"parent":100,"mid":900,"ctime":%d,"member":{"uname":"反向拉黑者"},"content":{"message":"合成子评论"}},
- {"rpid":201,"oid":42,"type":1,"root":100,"parent":100,"mid":901,"ctime":%d,"member":{"uname":"正向拉黑者"},"content":{"message":"合成子评论"}}
- ]`, now.Unix(), now.Unix())
+ {"rpid":201,"oid":42,"type":1,"root":100,"parent":100,"mid":901,"ctime":%d,"member":{"uname":"正向拉黑者"},"content":{"message":"合成子评论"}},
+ {"rpid":203,"oid":42,"type":1,"root":100,"parent":100,"mid":900,"ctime":%d,"member":{"uname":"反向拉黑者"},"content":{"message":"开启之前的合成子评论"}}
+ ]`, now.Unix(), now.Unix(), now.Add(-time.Minute).Unix())
 	var deletes []string
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {

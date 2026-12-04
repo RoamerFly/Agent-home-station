@@ -25,7 +25,13 @@ const rows = [
     let enabled = false;
     let history = [];
     let checks = 0;
-    page.on("dialog", (confirmation) => confirmation.accept());
+    let decline = false;
+    let pauseThread = false;
+    let cleanupConfirmations = 0;
+    page.on("dialog", (confirmation) => {
+      if (confirmation.message().startsWith("一键清理将检索")) cleanupConfirmations++;
+      return decline ? confirmation.dismiss() : confirmation.accept();
+    });
     await page.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -57,9 +63,14 @@ const rows = [
           case "status": return route.fulfill({ json: { logged_in: true, mid: "42" } });
           case "works": return route.fulfill({ json: { items: [{ id: work, title: "合成公开作品" }] } });
           case "comments": return route.fulfill({ json: { replies: rows, page: { count: 2 } } });
-          case "thread": return route.fulfill({ json: { replies: [
-            { rpid_str: "102", mid: "900", member: { uname: "反向拉黑者" }, content: { message: "合成楼中楼" } }
-          ], page: { count: 1 } } });
+          case "thread":
+            if (pauseThread) {
+              pauseThread = false;
+              return route.fulfill({ json: { thread_warning: "合成限流" } });
+            }
+            return route.fulfill({ json: { replies: [
+              { rpid_str: "102", mid: "900", member: { uname: "反向拉黑者" }, content: { message: "合成楼中楼" } }
+            ], page: { count: 1 } } });
           case "cleanup-check":
             checks++;
             return route.fulfill({ json: { relations: { "900": "blocked", "901": "unmarked" } } });
@@ -101,7 +112,25 @@ const rows = [
     assert.equal(written[0].target, "101");
     assert.equal(written[0].cleanup_author, "901");
     assert.equal(written[0].cleanup_by_uid, true);
-    console.log("Space cleanup previews inbound matches, protects nested threads, supports UID, and records only deletion metadata.");
+    await dialog.getByRole("textbox", { name: "要清理的评论作者 UID" }).clear();
+    decline = true;
+    await dialog.getByRole("button", { name: "一键清理", exact: true }).click();
+    assert.equal(cleanupConfirmations, 1);
+    assert.equal(written.length, 1);
+    decline = false;
+    pauseThread = true;
+    await dialog.getByRole("button", { name: "一键清理", exact: true }).click();
+    await dialog.getByText(/合成限流.*检索进度已保留/).waitFor();
+    assert.equal(written.length, 1);
+    await dialog.getByRole("button", { name: "继续一键清理" }).click();
+    await dialog.getByText(/已检索 1 \/ 1 部作品.*匹配 2 条，已删除 1 条。.*一键清理完成/).waitFor();
+    assert.equal(cleanupConfirmations, 2);
+    assert.equal(written.length, 2);
+    assert.equal(written[1].target, "102");
+    assert.equal(written[1].cleanup_author, "900");
+    assert.equal(written[1].cleanup_thread, false);
+    assert.equal(written[1].cleanup_by_uid, false);
+    console.log("Space cleanup supports confirmed one-click execution, suspension and resumption, and protects whole threads.");
   } finally {
     await browser.close();
   }

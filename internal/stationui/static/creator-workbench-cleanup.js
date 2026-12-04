@@ -26,7 +26,10 @@
     let viewer = "";
     let works = [];
     let pending = [];
-    let pages = 0;
+    const finishedWorks = new Set();
+    let workCount = 0;
+    let closedPages = 0;
+    let oneClickRun = false;
     let missingAuthors = 0;
     let busy = false;
     let stop = false;
@@ -51,7 +54,11 @@
     });
 
     const start = button("开始检索", "", () => void scan(false));
-    const resume = button("继续检索", "", () => void scan(true));
+    const oneClick = button("一键清理", "primary", () => void scan(false, true));
+    const resume = button("继续检索", "", () => {
+      if (pending.length) void scan(true);
+      else if (oneClickRun) void removeSelected(true);
+    });
     const stopButton = button("停止", "quiet", () => { stop = true; stopButton.disabled = true; });
     const remove = button("删除所选评论", "primary", () => void removeSelected());
     const close = button("关闭", "quiet", () => dialog.close());
@@ -60,7 +67,7 @@
       element("div", "", element("label", "cw-tools", auto, "自动清理拉黑我的用户"),
         element("small", "", "与点赞同用 30 分钟回合，开启后核对新评论。带楼中楼的主评论需手动确认。")),
       element("div", "cw-tools", element("label", "cw-cleanup-scope", "检索作品", select),
-        element("label", "cw-cleanup-scope", "评论作者 UID", uid), start, resume, stopButton),
+        element("label", "cw-cleanup-scope", "评论作者 UID", uid), start, oneClick, resume, stopButton),
       status, list, element("footer", "cw-tools cw-cleanup-footer", remove), historyPanel);
     dialog.setAttribute("aria-labelledby", title.id);
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
@@ -77,7 +84,9 @@
       relationships.clear();
       seenComments.clear();
       pending = [];
-      pages = 0;
+      finishedWorks.clear();
+      workCount = closedPages = 0;
+      oneClickRun = false;
       missingAuthors = 0;
       note = "";
     }
@@ -162,7 +171,9 @@
       const count = selectedRows().length;
       const deleted = [...byID.values()].filter((row) => row.deleted).length;
       status.textContent = [
-        pages ? "已检查 " + seenComments.size + " 条评论，匹配 " + byID.size + " 条，已删除 " + deleted + " 条。" : "",
+        workCount ? "已检索 " + finishedWorks.size + " / " + workCount + " 部作品，已检查 " +
+          seenComments.size + " 条评论，匹配 " + byID.size + " 条，已删除 " + deleted + " 条。" : "",
+        closedPages ? closedPages + " 个评论区或楼层已关闭。" : "",
         unknown ? unknown + " 个账号的关系无法核实。" : "",
         missingAuthors ? missingAuthors + " 条评论缺少可核对的作者 UID。" : "",
         note
@@ -171,8 +182,9 @@
       auto.disabled = loadingSettings || !settingsReady;
       refreshLog.disabled = moreLog.disabled = loadingSettings;
       select.disabled = uid.disabled = busy;
-      start.disabled = busy || !works.length;
-      resume.hidden = !pending.length;
+      start.disabled = oneClick.disabled = busy || !works.length;
+      resume.hidden = !pending.length && (!oneClickRun || !selectedRows().some((row) => !row.hasChildren));
+      resume.textContent = oneClickRun ? "继续一键清理" : "继续检索";
       resume.disabled = busy;
       stopButton.hidden = !busy;
       stopButton.disabled = stop;
@@ -209,7 +221,10 @@
         kind: "video", bvid: page.work.id, root: page.root, page: page.number, page_size: pageSize,
         account_mid: viewer, ...(page.root ? {} : { sort: "time" })
       });
-      if (data.comments_closed === true) return [];
+      if (data.comments_closed === true) {
+        closedPages++;
+        return [];
+      }
       if (data.thread_warning) throw new Error(data.thread_warning);
       const rows = data.replies ?? [];
       if (!Array.isArray(rows)) throw new Error("B 站返回的评论列表格式无效。");
@@ -252,7 +267,7 @@
       return next;
     }
 
-    async function scan(continuing) {
+    async function scan(continuing, deleteOnCompletion = false) {
       if (busy) return;
       if (!continuing) {
         const value = uid.value.trim();
@@ -261,34 +276,53 @@
           updateControls();
           return;
         }
+        const scope = works.filter((work) => !select.value || work.id === select.value);
+        if (!scope.length) return;
+        const target = value ? "UID " + value + " 的评论" : "B 站确认由拉黑你的用户发送的评论";
+        if (deleteOnCompletion && !window.confirm("一键清理将检索 " + scope.length + " 部公开作品并删除" + target +
+            "。带楼中楼的主评论会保留供单独核对。删除后无法撤销，确认继续？")) return;
         reset();
+        oneClickRun = deleteOnCompletion;
         lookupUID = value;
-        pending = works.filter((work) => !select.value || work.id === select.value)
-          .map((work) => ({ work, root: "", number: 1 }));
+        workCount = scope.length;
+        pending = scope.map((work) => ({ work, root: "", number: 1 }));
       }
       busy = true; stop = false; note = "正在检索评论…";
       render();
+      let finished = false;
       try {
         while (!stop && pending.length) {
-          const next = await inspect(pending[0]);
+          const page = pending[0];
+          const next = await inspect(page);
           pending.splice(0, 1, ...next);
-          pages++;
+          if (!pending.some((remaining) => remaining.work.id === page.work.id)) finishedWorks.add(page.work.id);
           render();
         }
-        note = pending.length ? "已停止检索，可继续。" : byID.size ? "检索完成，请核对待删除的评论。" : "检索完成，未匹配到可清理的评论。";
+        finished = !pending.length && !stop;
+        note = !finished ? "已停止检索，可继续。" : byID.size ? "检索完成，请核对待删除的评论。" : "检索完成，未匹配到可清理的评论。";
       } catch (error) {
         note = error.message + " 检索进度已保留。";
       } finally {
         busy = false;
         render();
       }
+      if (finished && oneClickRun) await removeSelected(true);
     }
 
-    async function removeSelected() {
-      const rows = selectedRows();
+    async function removeSelected(oneClick = false) {
+      if (busy) return;
+      const rows = selectedRows().filter((row) => !oneClick || !row.hasChildren);
+      if (!rows.length) {
+        if (oneClick) {
+          oneClickRun = false;
+          note = byID.size ? "一键清理完成，带楼中楼的主评论可单独核对。" : "一键清理完成，未匹配到可清理的评论。";
+          render();
+        }
+        return;
+      }
       const wholeThreads = rows.filter((row) => row.hasChildren).length;
       const impact = wholeThreads ? "其中 " + wholeThreads + " 条主评论会同时移除所在楼的回复。" : "";
-      if (!rows.length || !window.confirm("确认删除 " + rows.length + " 条所选评论？" + impact + " 删除后无法撤销。")) return;
+      if (!oneClick && !window.confirm("确认删除 " + rows.length + " 条所选评论？" + impact + " 删除后无法撤销。")) return;
       rows.sort((a, b) => Number(a.id === a.root) - Number(b.id === b.root));
       busy = true; stop = false; note = "正在逐条核对并删除…";
       render();
@@ -308,7 +342,9 @@
           if (row.deleted) onDeleted(row.work, row.root, row.id);
           render();
         }
-        note = stop ? "已停止，未处理项仍可选择。" : "本批处理完成，可查看每条结果。";
+        if (oneClick && !stop) oneClickRun = false;
+        note = stop ? "已停止，未处理项仍可选择。" : oneClick ?
+          "一键清理完成，可查看每条结果。" : "本批处理完成，可查看每条结果。";
       } catch (error) {
         note = error.message + " 剩余所选项已保留。";
       } finally {
