@@ -80,7 +80,7 @@ func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
 	content := biliMap(row["content"])
 	text := strings.TrimSpace(biliString(content["message"]))
 	value := creatorComment{
-		Work: work, ID: id, Root: root, Text: text,
+		Work: work, ID: id, Root: root, Text: text, AuthorUID: biliCommentAuthor(row),
 		Mentions: biliCommentMentions(content, creatorEvidenceText(text, 3500), mid),
 		Author:   biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true,
 		Images: biliCommentImageURLs(biliMap(row["content"])),
@@ -186,6 +186,12 @@ func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid st
 	root, children, err := b.creatorThread(ctx, cookie, work, in.Root)
 	if err != nil {
 		return nil, false, err
+	}
+	if in.verifyCleanup != nil && in.Target == in.Root && !in.CleanupThread {
+		count, _ := strconv.Atoi(biliString(root["rcount"]))
+		if count > 0 || len(children) > 0 {
+			return nil, false, errBiliCleanupThread
+		}
 	}
 	return biliCreatorCommentTarget(mid, in, root, children)
 }

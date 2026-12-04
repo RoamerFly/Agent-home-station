@@ -80,7 +80,7 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 			if in.ReviewReply {
 				out, err = b.sendReviewReply(r.Context(), h.dataDir, record.FishID, record.LocalOwner.ID, in)
 			} else {
-				if in.Kind == "video" && (in.Action == "like" || in.Action == "reply" || in.Action == "delete") {
+				if in.Kind == "video" && in.CleanupAuthor == "" && (in.Action == "like" || in.Action == "reply" || in.Action == "delete") {
 					in.afterHumanWrite = func(mid string) error {
 						ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
 						defer cancel()
@@ -89,6 +89,20 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 					}
 				}
 				out, err = b.execute(r.Context(), in)
+				if err == nil && in.CleanupAuthor != "" && biliMap(out)["state"] == "accepted" {
+					ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
+					defer cancel()
+					db, openErr := openCreatorLedger(ctx, h.dataDir)
+					if openErr == nil {
+						defer db.Close()
+						mid := biliString(biliMap(out)["account_mid"])
+						scope := localCheckpointKey("creator-automation-v1", record.FishID, record.LocalOwner.ID, "bilibili", mid)
+						openErr = recordBiliCleanup(ctx, db, scope, in, biliMap(out))
+					}
+					if openErr != nil {
+						biliMap(out)["round_warning"] = "B 站已受理删除，清理记录暂未同步"
+					}
+				}
 			}
 		}
 		if err != nil {
@@ -123,26 +137,31 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 }
 
 type biliWorkbenchInput struct {
-	Action          string `json:"action"`
-	Kind            string `json:"kind"`
-	DynamicID       string `json:"dynamic_id"`
-	Cursor          string `json:"cursor"`
-	Keyword         string `json:"keyword"`
-	LoginID         string `json:"login_id"`
-	Cookie          string `json:"cookie"`
-	BVID            string `json:"bvid"`
-	Root            string `json:"root"`
-	Target          string `json:"target,omitempty"`
-	Message         string `json:"message"`
-	RequestID       string `json:"request_id"`
-	Page            int    `json:"page"`
-	PageSize        int    `json:"page_size"`
-	Sort            string `json:"sort,omitempty"`
-	Liked           bool   `json:"liked"`
-	AccountMID      string `json:"account_mid,omitempty"`
-	ReviewReply     bool   `json:"review_reply,omitempty"`
+	Action          string   `json:"action"`
+	Kind            string   `json:"kind"`
+	DynamicID       string   `json:"dynamic_id"`
+	Cursor          string   `json:"cursor"`
+	Keyword         string   `json:"keyword"`
+	LoginID         string   `json:"login_id"`
+	Cookie          string   `json:"cookie"`
+	BVID            string   `json:"bvid"`
+	Root            string   `json:"root"`
+	Target          string   `json:"target,omitempty"`
+	Message         string   `json:"message"`
+	RequestID       string   `json:"request_id"`
+	Page            int      `json:"page"`
+	PageSize        int      `json:"page_size"`
+	Sort            string   `json:"sort,omitempty"`
+	Liked           bool     `json:"liked"`
+	AccountMID      string   `json:"account_mid,omitempty"`
+	ReviewReply     bool     `json:"review_reply,omitempty"`
+	CleanupAuthors  []string `json:"cleanup_authors,omitempty"`
+	CleanupAuthor   string   `json:"cleanup_author,omitempty"`
+	CleanupByUID    bool     `json:"cleanup_by_uid,omitempty"`
+	CleanupThread   bool     `json:"cleanup_thread,omitempty"`
 	expectedMID     string
 	beforeWrite     func() error
+	verifyCleanup   func(map[string]any) error
 	afterHumanWrite func(mid string) error
 }
 
@@ -191,7 +210,7 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 		return nil, err
 	}
 	comment := strings.HasPrefix(path, "/x/v2/reply")
-	if comment {
+	if comment || path == biliCleanupRelationPath {
 		if pause, active := b.platformBackoff(time.Now()); active {
 			return nil, pause
 		}
@@ -329,7 +348,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		}
 		return map[string]any{"logged_in": false}, nil
 	}
-	if in.Action != "works" && in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" && in.Action != "delete" {
+	if in.Action != "works" && in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" && in.Action != "delete" && in.Action != "cleanup-check" {
 		return nil, errors.New("未知B站操作")
 	}
 	if cookie == "" {
@@ -345,6 +364,36 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	}
 	if in.expectedMID != "" && in.expectedMID != mid || in.AccountMID != "" && in.AccountMID != mid {
 		return nil, errors.New("B 站账号已变化")
+	}
+	if in.Action == "cleanup-check" {
+		if in.AccountMID != mid {
+			return nil, errors.New("请先核对当前 B 站账号")
+		}
+		return b.checkCleanupAuthors(ctx, cookie, mid, nav, in.CleanupAuthors)
+	}
+	var cleanupRecord biliCleanupRecord
+	if in.CleanupAuthor != "" {
+		if in.Action != "delete" || in.Kind != "video" || in.AccountMID != mid ||
+			!validCreatorWorkID("bilibili", in.BVID) || !biliInteger.MatchString(in.CleanupAuthor) || in.CleanupAuthor == mid {
+			return nil, errors.New("空间清理的评论或作者无效")
+		}
+		in.verifyCleanup = func(row map[string]any) error {
+			if biliCommentAuthor(row) != in.CleanupAuthor {
+				return errBiliCleanupChanged
+			}
+			if !in.CleanupByUID {
+				relation, err := b.readCleanupRelation(ctx, cookie, mid, in.CleanupAuthor, nav)
+				if err != nil {
+					return err
+				}
+				if relation != "blocked" {
+					return errBiliCleanupChanged
+				}
+			}
+			event := biliEvent(in.BVID, in.Target, in.Root, mid, row)
+			cleanupRecord = biliCleanupRecord{UID: in.CleanupAuthor, Name: event.Author, SentAt: event.Time}
+			return nil
+		}
 	}
 	if in.Kind == "" {
 		in.Kind = "video"
@@ -388,8 +437,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			return nil, errors.New("请提供主评论编号和回复正文")
 		}
 		// Claim immediately before the platform write, after read-only validation.
-		hash := sha256.Sum256([]byte(in.RequestID))
-		path := filepath.Join(b.dir, "operations", hex.EncodeToString(hash[:])+".json")
+		path := b.operationReceiptPath(in.RequestID)
 		normalized := in
 		normalized.Cookie = ""
 		normalized.BVID = bvid
@@ -436,6 +484,9 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		data, err := b.write(ctx, in, content, cookie, mid)
 		if err != nil {
 			pending["error"] = err.Error()
+			if errors.Is(err, errBiliCleanupChanged) || errors.Is(err, errBiliCleanupThread) {
+				pending["cleanup_skipped"] = true
+			}
 			if biliCommentsClosed(err) {
 				pending["comments_closed"] = true
 				pending["state"] = "comments_closed"
@@ -462,6 +513,10 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		} else {
 			pending["state"] = "accepted"
 			pending["result"] = biliWire(data)
+			if in.verifyCleanup != nil {
+				cleanupRecord.DeletedAt = time.Now().UnixMilli()
+				pending["cleanup_record"] = cleanupRecord
+			}
 		}
 		raw, _ := json.Marshal(pending)
 		if err := hostfile.WritePrivate(path, raw); err != nil {
@@ -533,6 +588,11 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	return biliWire(data), err
 }
 
+func (b *biliWorkbench) operationReceiptPath(requestID string) string {
+	hash := sha256.Sum256([]byte(requestID))
+	return filepath.Join(b.dir, "operations", hex.EncodeToString(hash[:])+".json")
+}
+
 func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, content biliOwnContent, cookie, mid string) (map[string]any, error) {
 	csrf := biliCookieValue(cookie, "bili_jct")
 	if csrf == "" {
@@ -544,6 +604,11 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		row, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
 		if err != nil {
 			return nil, err
+		}
+		if in.verifyCleanup != nil {
+			if err := in.verifyCleanup(row); err != nil {
+				return nil, err
+			}
 		}
 		if already {
 			return map[string]any{"already_replied": true}, nil

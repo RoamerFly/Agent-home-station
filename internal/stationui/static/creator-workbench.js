@@ -313,7 +313,16 @@
       nav.append(node);
     }
     const usageBoard = creatorUsageBoard(appURL, request);
+    const cleanupURL = appURL + "/creator-rounds";
+    const cleanup = !douyin && window.createCreatorWorkbenchCleanup({
+      bili, getContext: () => ({ viewer: connected() ? String(state.account.mid || "") : "", works: state.works }),
+      getSettings: (offset) => request(cleanupURL + "?view=cleanup&offset=" + offset),
+      setEnabled: (viewer, enabled) => sendJSON(cleanupURL, { action: "cleanup-settings", account_mid: viewer, cleanup: enabled }),
+      onDeleted(work, parent, id) { applyDeletedWorkComment(work, parent, id); updateCommentColumn(work); },
+      ui: { element, button }
+    });
     root.replaceChildren(rail, main);
+    if (cleanup) root.append(cleanup.dialog);
     root.hidden = false;
 
     function error(name, problem) {
@@ -1017,6 +1026,10 @@
           element("p", "", row.text || "通知已收取，评论正文待读取"));
         if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
         if (row.reply === "accepted" && !row.draft) details.append(blank("已核对到本账号的回复。"));
+        if (row.cleanup === "queued") details.append(blank("待核对对方拉黑关系。"));
+        if (row.cleanup === "deleted") details.append(blank("已清理。"));
+        if (row.cleanup === "skipped") details.append(blank("已跳过自动删除，可在空间清理中核对。"));
+        if (row.cleanup === "uncertain") details.append(blank("删除回执待核对。"));
         if (row.like === "manual_unliked") details.append(blank("已手动取消点赞。"));
         if (row.like === "comments_closed" || row.reply === "comments_closed") details.append(blank("B 站评论区已关闭，已跳过互动。"));
         if (row.like === "uncertain" || row.reply === "uncertain") details.append(blank("平台回执待核对。"));
@@ -1569,31 +1582,36 @@
           ...commentTarget(work, root, row), request_id: row.deleteRequestID
         });
         if (result.state !== "accepted") throw new Error(result.error || "平台回执待核对，请刷新评论查看。");
-        if (root === row.id) {
-          for (const order of ["hot", "time"]) {
-            const entry = state.workComments.get(commentKey(work) + order);
-            if (entry) entry.rows = entry.rows.filter((item) => item.id !== row.id);
-          }
-          state.workComments.delete(commentKey(work, root));
-        } else {
-          const entry = state.workComments.get(commentKey(work, root));
-          if (entry) {
-            entry.rows = entry.rows.filter((item) => item.id !== row.id);
-            entry.localReplies?.delete(row.id);
-          }
-          for (const order of ["hot", "time"]) {
-            const parent = state.workComments.get(commentKey(work) + order)?.rows.find((item) => item.id === root);
-            if (parent) parent.replyCount = Math.max(0, parent.replyCount - 1);
-          }
-        }
-        const scope = reviewKey(work);
-        state.reviews.set(scope, (state.reviews.get(scope) || []).filter((item) =>
-          item.id !== row.id && (root !== row.id || item.root !== root)));
+        applyDeletedWorkComment(work, root, row.id);
         work.reviewFeedback = result.round_warning || "评论已删除。";
       }, false);
       updateCommentColumn(work);
       await task;
       updateCommentColumn(work);
+    }
+
+    function applyDeletedWorkComment(work, root, id) {
+      if (root === id) {
+        for (const order of ["hot", "time"]) {
+          const entry = state.workComments.get(commentKey(work) + order);
+          if (entry) entry.rows = entry.rows.filter((item) => item.id !== id);
+        }
+        state.workComments.delete(commentKey(work, root));
+      } else {
+        const entry = state.workComments.get(commentKey(work, root));
+        if (entry) {
+          entry.rows = entry.rows.filter((item) => item.id !== id);
+          entry.localReplies?.delete(id);
+          if (entry.root) entry.root.replyCount = Math.max(0, entry.root.replyCount - 1);
+        }
+        for (const order of ["hot", "time"]) {
+          const parent = state.workComments.get(commentKey(work) + order)?.rows.find((item) => item.id === root);
+          if (parent) parent.replyCount = Math.max(0, parent.replyCount - 1);
+        }
+      }
+      const scope = reviewKey(work);
+      state.reviews.set(scope, (state.reviews.get(scope) || []).filter((item) =>
+        item.id !== id && (root !== id || item.root !== root)));
     }
 
     function commentTarget(work, root, row) {
@@ -2099,9 +2117,14 @@
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
+      const clean = cleanup ? button("空间清理", "", cleanup.open) : null;
+      if (clean) {
+        clean.disabled = !connected() || !state.workLoaded;
+        clean.dataset.focusKey = "space-cleanup";
+      }
       bar.append(tabs, element("div", "cw-work-actions",
         state.workTab === "public" ? commentControls() : null,
-        element("div", "cw-tools", state.workTab === "public" ? search : null, newWork)));
+        element("div", "cw-tools", state.workTab === "public" ? search : null, state.workTab === "public" ? clean : null, newWork)));
       content.append(bar);
       if (state.workTab === "drafts") {
         content.append(message("publication-list"), element("div", "cw-works cw-creation-works",

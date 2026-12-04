@@ -26,6 +26,7 @@ var routes = map[string]asset{
 	"/assets/publication-review.js":           {file: "publication-review.js", contentType: "application/javascript; charset=utf-8"},
 	"/assets/publication-review.css":          {file: "publication-review.css", contentType: "text/css; charset=utf-8"},
 	"/assets/creator-workbench-generation.js": {file: "creator-workbench-generation.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-cleanup.js":    {file: "creator-workbench-cleanup.js", contentType: "application/javascript; charset=utf-8"},
 	"/workbench/douyin":                       {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
 	"/workbench/bilibili":                     {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
 	"/assets/creator-workbench-entry.js":      {file: "creator-workbench-entry.js", contentType: "application/javascript; charset=utf-8"},
