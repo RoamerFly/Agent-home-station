@@ -50,11 +50,15 @@ const rows = [
         if (request.method() === "POST") {
           const body = request.postDataJSON();
           assert.equal(body.action, "cleanup-settings");
+          assert.equal(body.account_mid, "42");
           enabled = body.cleanup;
           return route.fulfill({ json: { enabled } });
         }
         if (url.searchParams.get("view") === "cleanup") {
           return route.fulfill({ json: { account_mid: "42", enabled, records: history } });
+        }
+        if (url.searchParams.get("view") === "settings") {
+          return route.fulfill({ json: { likes: true, replies: false, cleanup: enabled, revision: 1 } });
         }
       }
       if (url.pathname === app + "/workbench" && request.method() === "POST") {
@@ -130,7 +134,32 @@ const rows = [
     assert.equal(written[1].cleanup_author, "900");
     assert.equal(written[1].cleanup_thread, false);
     assert.equal(written[1].cleanup_by_uid, false);
-    console.log("Space cleanup supports confirmed one-click execution, suspension and resumption, and protects whole threads.");
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.getByRole("button", { name: "角色及设置", exact: true }).click();
+    const cleanupSwitch = page.getByRole("switch", { name: "评论自动清理" });
+    await page.locator("label.cw-switch").filter({ has: cleanupSwitch }).waitFor();
+    assert.equal(await cleanupSwitch.isChecked(), true);
+    await cleanupSwitch.click();
+    await page.getByRole("status").getByText("自动清理已关闭", { exact: true }).waitFor();
+    assert.equal(enabled, false);
+    decline = true;
+    await cleanupSwitch.click();
+    assert.equal(await cleanupSwitch.isChecked(), false);
+    assert.equal(enabled, false);
+    decline = false;
+    assert.equal(await page.getByRole("switch", { name: "评论自动点赞" }).isChecked(), true);
+    assert.equal(await page.getByRole("switch", { name: "评论自动回复" }).isChecked(), false);
+    await page.getByRole("button", { name: "作品与发布", exact: true }).click();
+    await page.getByRole("button", { name: "空间清理", exact: true }).click();
+    const dialogSwitch = dialog.getByRole("checkbox", { name: "自动清理拉黑我的用户" });
+    await dialogSwitch.and(page.locator(":enabled")).waitFor();
+    assert.equal(await dialogSwitch.isChecked(), false);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.getByRole("button", { name: "角色及设置", exact: true }).click();
+    await cleanupSwitch.click();
+    await page.getByRole("status").getByText("自动清理已开启", { exact: true }).waitFor();
+    assert.equal(enabled, true);
+    console.log("Space cleanup supports confirmed one-click execution, resumption, thread protection, and shared automation settings.");
   } finally {
     await browser.close();
   }

@@ -143,15 +143,12 @@
     }
 
     async function changeEnabled(value) {
-      if (value && !window.confirm("开启后，工作台会在执行回合中自动删除经 B 站确认由拉黑你的用户发送的新评论。确认开启？")) {
-        auto.checked = enabled;
-        return;
-      }
       loadingSettings = true;
       updateControls();
       try {
         requireViewer();
         const result = await setEnabled(viewer, value);
+        if (!result) return;
         enabled = result.enabled === true;
         note = enabled ? "自动清理已开启。" : "自动清理已关闭。";
       } catch (error) {

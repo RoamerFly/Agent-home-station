@@ -317,7 +317,7 @@
     const cleanup = !douyin && window.createCreatorWorkbenchCleanup({
       bili, getContext: () => ({ viewer: connected() ? String(state.account.mid || "") : "", works: state.works }),
       getSettings: (offset) => request(cleanupURL + "?view=cleanup&offset=" + offset),
-      setEnabled: (viewer, enabled) => sendJSON(cleanupURL, { action: "cleanup-settings", account_mid: viewer, cleanup: enabled }),
+      setEnabled: setCommentCleanup,
       onDeleted(work, parent, id) { applyDeletedWorkComment(work, parent, id); updateCommentColumn(work); },
       ui: { element, button }
     });
@@ -2245,10 +2245,24 @@
         throw reason;
       }
     }
+    async function setCommentCleanup(viewer, enabled) {
+      if (!viewer) throw new Error("请先连接当前 B 站账号。");
+      if (enabled && !window.confirm("开启后，工作台会在执行回合中自动删除经 B 站确认由拉黑你的用户发送的新评论。确认开启？")) return null;
+      const result = await sendJSON(cleanupURL, { action: "cleanup-settings", account_mid: viewer, cleanup: enabled });
+      if (state.automation && connected() && String(state.account.mid || "") === viewer) {
+        state.automation.cleanup = result.enabled === true;
+      }
+      return result;
+    }
     async function saveCommentToggle(key, enabled) {
       state.commentSettingsSaved = "";
       await run("comment-settings", async () => {
         if (!state.automation) throw new Error("请先读取评论互动设置。");
+        if (key === "cleanup") {
+          const result = await setCommentCleanup(String(state.account?.mid || ""), enabled);
+          if (result) state.commentSettingsSaved = result.enabled ? "自动清理已开启" : "自动清理已关闭";
+          return;
+        }
         const selection = { likes: state.automation.likes, replies: state.automation.replies, [key]: enabled };
         await updateCommentAutomation(selection.likes, selection.replies);
         state.commentSettingsSaved = (key === "likes" ? "自动点赞" : "自动回复") + (enabled ? "已开启" : "已关闭");
@@ -2335,7 +2349,10 @@
       const [replies, replyControl] = toggle(!!state.automation?.replies, !replyReady,
         replyReady ? "开关即时保存。按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");
       replyControl.disabled ||= !interactionReady;
-      for (const [control, key] of [[likeControl, "likes"], [replyControl, "replies"]]) {
+      const [autoCleanup, cleanupControl] = douyin ? [] : toggle(!!state.automation?.cleanup, !interactionReady,
+        "在执行回合中清理开启后收到的、由拉黑你的用户发送的新评论。", "评论自动清理");
+      for (const [control, key] of [[likeControl, "likes"], [replyControl, "replies"], [cleanupControl, "cleanup"]]) {
+        if (!control) continue;
         control.dataset.focusKey = "settings-auto-" + key;
         control.addEventListener("change", () => void saveCommentToggle(key, control.checked));
       }
@@ -2360,6 +2377,7 @@
         field("工作站模型", element("div", "readonly", state.model ? "沿用工作站配置 · " + state.model : "沿用工作站配置")),
         element("hr"), element("h3", "", "评论互动"),
         field("评论自动点赞", likes), field("评论自动回复", replies),
+        ...(autoCleanup ? [field("评论自动清理", autoCleanup)] : []),
         commentSettingsStatus(), message("comment-settings"),
         field("互动窗口", element("div", "readonly", "同一作品 · 30 分钟内合并新评论并陆续处理")),
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),
