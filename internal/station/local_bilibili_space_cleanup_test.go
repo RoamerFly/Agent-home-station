@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,7 +41,7 @@ func TestBiliSpaceCleanupUsesActualReverseRelationshipAndOwnRound(t *testing.T) 
 			}
 			switch query.Get("mid") {
 			case "900":
-				return `{"code":0,"data":{"relation":{"mid":900,"attribute":0},"be_relation":{"mid":123,"attribute":128}}}`
+				return `{"code":0,"data":{"relation":{"mid":0,"attribute":0},"be_relation":{"mid":123,"attribute":128}}}`
 			case "901":
 				return `{"code":0,"data":{"relation":{"mid":901,"attribute":128},"be_relation":{"mid":0,"attribute":0}}}`
 			case "902":
@@ -137,5 +138,29 @@ func TestBiliSpaceCleanupUsesActualReverseRelationshipAndOwnRound(t *testing.T) 
 	var wire map[string]any
 	if json.Unmarshal(raw, &wire) != nil || len(wire) != 4 {
 		t.Fatalf("unexpected history fields: %s", raw)
+	}
+}
+
+func TestBiliCleanupRelationHandlesNeutralRelationshipSentinel(t *testing.T) {
+	for _, tc := range []struct {
+		name, outgoing, incoming, want string
+	}{
+		{"mutually neutral", `{"mid":0,"attribute":0}`, `{"mid":0,"attribute":0}`, "unmarked"},
+		{"incoming follow", `{"mid":0,"attribute":0}`, `{"mid":123,"attribute":2}`, "unmarked"},
+		{"incoming block", `{"mid":0,"attribute":0}`, `{"mid":123,"attribute":128}`, "blocked"},
+		{"unaddressed incoming block", `{"mid":0,"attribute":0}`, `{"mid":0,"attribute":128}`, "unknown"},
+		{"other outgoing account", `{"mid":999,"attribute":0}`, `{"mid":123,"attribute":128}`, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var data map[string]any
+			decoder := json.NewDecoder(strings.NewReader(`{"relation":` + tc.outgoing + `,"be_relation":` + tc.incoming + "}"))
+			decoder.UseNumber()
+			if err := decoder.Decode(&data); err != nil {
+				t.Fatal(err)
+			}
+			if got := biliCleanupRelation(data, "123", "900"); got != tc.want {
+				t.Fatalf("relation = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

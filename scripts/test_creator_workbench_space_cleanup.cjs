@@ -25,6 +25,9 @@ const rows = [
     let enabled = false;
     let history = [];
     let checks = 0;
+    let rootReads = 0;
+    let threadReads = 0;
+    let pauseRelations = false;
     let decline = false;
     let pauseThread = false;
     let cleanupConfirmations = 0;
@@ -66,8 +69,11 @@ const rows = [
         switch (body.action) {
           case "status": return route.fulfill({ json: { logged_in: true, mid: "42" } });
           case "works": return route.fulfill({ json: { items: [{ id: work, title: "合成公开作品" }] } });
-          case "comments": return route.fulfill({ json: { replies: rows, page: { count: 2 } } });
+          case "comments":
+            rootReads++;
+            return route.fulfill({ json: { replies: rows, page: { count: 2 } } });
           case "thread":
+            threadReads++;
             if (pauseThread) {
               pauseThread = false;
               return route.fulfill({ json: { thread_warning: "合成限流" } });
@@ -77,6 +83,11 @@ const rows = [
             ], page: { count: 1 } } });
           case "cleanup-check":
             checks++;
+            if (pauseRelations) {
+              pauseRelations = false;
+              return route.fulfill({ json: { relations: { "900": "blocked" }, warning: "合成关系限流" } });
+            }
+            if (body.cleanup_authors.length === 1) assert.deepEqual(body.cleanup_authors, ["901"]);
             return route.fulfill({ json: { relations: { "900": "blocked", "901": "unmarked" } } });
           case "delete":
             written.push(body);
@@ -134,6 +145,14 @@ const rows = [
     assert.equal(written[1].cleanup_author, "900");
     assert.equal(written[1].cleanup_thread, false);
     assert.equal(written[1].cleanup_by_uid, false);
+    pauseRelations = true;
+    await dialog.getByRole("button", { name: "开始检索" }).click();
+    await dialog.getByText(/合成关系限流.*检索进度已保留/).waitFor();
+    const commentRequests = [rootReads, threadReads];
+    await dialog.getByRole("button", { name: "继续检索", exact: true }).click();
+    await dialog.getByText("合成楼中楼", { exact: true }).waitFor();
+    assert.deepEqual([rootReads, threadReads], commentRequests);
+    assert.equal(written.length, 2);
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await page.getByRole("button", { name: "角色及设置", exact: true }).click();
     const cleanupSwitch = page.getByRole("switch", { name: "评论自动清理" });

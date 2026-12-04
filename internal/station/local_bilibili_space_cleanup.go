@@ -17,15 +17,15 @@ const biliCleanupRelationPath = "/x/space/wbi/acc/relation"
 func biliCleanupRelation(data map[string]any, viewer, author string) string {
 	outgoing := biliMap(data["relation"])
 	reverse := biliMap(data["be_relation"])
-	if biliString(outgoing["mid"]) != author {
+	matches := func(record map[string]any, expected string) bool {
+		mid := biliString(record["mid"])
+		// Bilibili represents a neutral relationship as mid=0, attribute=0.
+		return mid == expected || (mid == "" || mid == "0") && biliString(record["attribute"]) == "0"
+	}
+	if !matches(outgoing, author) || !matches(reverse, viewer) {
 		return "unknown"
 	}
-	attribute := biliString(reverse["attribute"])
-	mid := biliString(reverse["mid"])
-	if mid != viewer && !(attribute == "0" && (mid == "" || mid == "0")) {
-		return "unknown"
-	}
-	switch attribute {
+	switch biliString(reverse["attribute"]) {
 	case "128":
 		return "blocked"
 	case "0", "1", "2", "6":
@@ -67,7 +67,7 @@ func (b *biliWorkbench) checkCleanupAuthors(ctx context.Context, cookie, viewer 
 			continue
 		}
 		if len(results) > 0 {
-			timer := time.NewTimer(200 * time.Millisecond)
+			timer := time.NewTimer(1500 * time.Millisecond)
 			select {
 			case <-ctx.Done():
 				timer.Stop()

@@ -4,6 +4,8 @@
   window.createCreatorWorkbenchCleanup = function ({ bili, getContext, getSettings, setEnabled, onDeleted, ui }) {
     const { element, button } = ui;
     const pageSize = 20;
+    const relationBatchSize = 5;
+    const readInterval = 3200;
     const validID = (id) => /^[1-9]\d*$/.test(id);
     const commentID = (row) => String(row?.rpid_str || row?.rpid || "");
     const byID = new Map();
@@ -26,6 +28,8 @@
     let viewer = "";
     let works = [];
     let pending = [];
+    let workReview = null;
+    let lastReadAt = 0;
     const finishedWorks = new Set();
     let workCount = 0;
     let closedPages = 0;
@@ -56,7 +60,7 @@
     const start = button("开始检索", "", () => void scan(false));
     const oneClick = button("一键清理", "primary", () => void scan(false, true));
     const resume = button("继续检索", "", () => {
-      if (pending.length) void scan(true);
+      if (pending.length || workReview) void scan(true);
       else if (oneClickRun) void removeSelected(true);
     });
     const stopButton = button("停止", "quiet", () => { stop = true; stopButton.disabled = true; });
@@ -84,6 +88,7 @@
       relationships.clear();
       seenComments.clear();
       pending = [];
+      workReview = null;
       finishedWorks.clear();
       workCount = closedPages = 0;
       oneClickRun = false;
@@ -171,7 +176,7 @@
         workCount ? "已检索 " + finishedWorks.size + " / " + workCount + " 部作品，已检查 " +
           seenComments.size + " 条评论，匹配 " + byID.size + " 条，已删除 " + deleted + " 条。" : "",
         closedPages ? closedPages + " 个评论区或楼层已关闭。" : "",
-        unknown ? unknown + " 个账号的关系无法核实。" : "",
+        unknown ? unknown + " 个账号的反向拉黑关系无法核实，未清理。" : "",
         missingAuthors ? missingAuthors + " 条评论缺少可核对的作者 UID。" : "",
         note
       ].filter(Boolean).join(" ");
@@ -180,7 +185,7 @@
       refreshLog.disabled = moreLog.disabled = loadingSettings;
       select.disabled = uid.disabled = busy;
       start.disabled = oneClick.disabled = busy || !works.length;
-      resume.hidden = !pending.length && (!oneClickRun || !selectedRows().some((row) => !row.hasChildren));
+      resume.hidden = !pending.length && !workReview && (!oneClickRun || !selectedRows().some((row) => !row.hasChildren));
       resume.textContent = oneClickRun ? "继续一键清理" : "继续检索";
       resume.disabled = busy;
       stopButton.hidden = !busy;
@@ -212,12 +217,38 @@
       updateControls();
     }
 
-    async function inspect(page) {
+    async function readForScan(action, fields) {
+      const delay = readInterval - (performance.now() - lastReadAt);
+      if (lastReadAt && delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (stop) return null;
       requireViewer();
-      const data = await bili(page.root ? "thread" : "comments", {
+      try {
+        return await bili(action, { ...fields, account_mid: viewer });
+      } finally {
+        lastReadAt = performance.now();
+      }
+    }
+
+    function rememberComment(work, row, root, hasChildren) {
+      const id = commentID(row);
+      const key = work.id + "/" + id;
+      if (!validID(id) || seenComments.has(key)) return;
+      seenComments.add(key);
+      const author = String(row.mid || row.member?.mid || "");
+      if (!validID(author)) {
+        missingAuthors++;
+        return;
+      }
+      workReview.rows.push({ key, id, root, author, hasChildren, work,
+        name: row.member?.uname || "评论者", text: row.content?.message || "" });
+    }
+
+    async function inspect(page) {
+      const data = await readForScan(page.root ? "thread" : "comments", {
         kind: "video", bvid: page.work.id, root: page.root, page: page.number, page_size: pageSize,
-        account_mid: viewer, ...(page.root ? {} : { sort: "time" })
+        ...(page.root ? {} : { sort: "time" })
       });
+      if (!data) return null;
       if (data.comments_closed === true) {
         closedPages++;
         return [];
@@ -230,38 +261,51 @@
         const id = commentID(row);
         return validID(id) && !seenComments.has(page.work.id + "/" + id) && !distinct.has(id) && distinct.add(id);
       });
-      const authors = [...new Set(fresh.map((row) => String(row.mid || row.member?.mid || "")))];
-      const unchecked = lookupUID ? [] : authors.filter((id) => validID(id) && id !== viewer && !relationships.has(id));
-      if (unchecked.length) {
-        requireViewer();
-        const result = await bili("cleanup-check", { account_mid: viewer, cleanup_authors: unchecked });
-        for (const id of unchecked) {
-          const relation = result.relations?.[id];
-          if (["blocked", "unmarked", "unknown"].includes(relation)) relationships.set(id, relation);
-        }
-        if (result.warning) throw new Error(result.warning);
-        if (unchecked.some((id) => !relationships.has(id))) throw new Error("B 站未返回完整的关系核对结果。");
-      }
       const count = Number(data.page?.count ?? NaN);
       const more = rows.length > 0 && (Number.isFinite(count) ? page.number * pageSize < count : rows.length >= pageSize);
       if (more && !fresh.length) throw new Error("B 站评论分页未前进，请稍后继续。");
       const next = [];
       for (const row of fresh) {
         const id = commentID(row);
-        const key = page.work.id + "/" + id;
-        seenComments.add(key);
-        const author = String(row.mid || row.member?.mid || "");
-        if (!validID(author)) missingAuthors++;
         const root = page.root || id;
-        const hasChildren = !page.root && (Number(row.rcount) > 0 || row.replies?.length > 0);
-        if (hasChildren) next.push({ work: page.work, root, number: 1 });
-        if (lookupUID ? author === lookupUID : relationships.get(author) === "blocked") {
-          byID.set(key, { work: page.work, root, id, author, name: row.member?.uname || "评论者",
-            text: row.content?.message || "", hasChildren, byUID: !!lookupUID, selected: !hasChildren, requestID: crypto.randomUUID() });
+        const inline = Array.isArray(row.replies) ? row.replies : [];
+        const childCount = Number(row.rcount) || 0;
+        const hasChildren = !page.root && (childCount > 0 || inline.length > 0);
+        rememberComment(page.work, row, root, hasChildren);
+        if (!hasChildren) continue;
+        const inlineIDs = new Set(inline.map(commentID).filter(validID));
+        if (childCount > 0 && inlineIDs.size >= childCount) {
+          for (const child of inline) rememberComment(page.work, child, root, false);
+        } else {
+          next.push({ work: page.work, root, number: 1 });
         }
       }
       if (more) next.push({ ...page, number: page.number + 1 });
       return next;
+    }
+
+    async function classifyWork() {
+      if (!lookupUID) {
+        const authors = [...new Set(workReview.rows.map((row) => row.author))];
+        const unchecked = authors.filter((author) => author !== viewer && !relationships.has(author));
+        for (let from = 0; from < unchecked.length; from += relationBatchSize) {
+          const batch = unchecked.slice(from, from + relationBatchSize);
+          const result = await readForScan("cleanup-check", { cleanup_authors: batch });
+          if (!result) return false;
+          for (const id of batch) {
+            const relation = result.relations?.[id];
+            if (["blocked", "unmarked", "unknown"].includes(relation)) relationships.set(id, relation);
+          }
+          if (result.warning) throw new Error(result.warning);
+          if (batch.some((id) => !relationships.has(id))) throw new Error("B 站未返回完整的关系核对结果。");
+        }
+      }
+      for (const { key, ...row } of workReview.rows) {
+        if (lookupUID ? row.author === lookupUID : relationships.get(row.author) === "blocked") {
+          byID.set(key, { ...row, byUID: !!lookupUID, selected: !row.hasChildren, requestID: crypto.randomUUID() });
+        }
+      }
+      return true;
     }
 
     async function scan(continuing, deleteOnCompletion = false) {
@@ -288,14 +332,25 @@
       render();
       let finished = false;
       try {
-        while (!stop && pending.length) {
+        while (!stop && (pending.length || workReview)) {
           const page = pending[0];
+          if (workReview && page?.work.id !== workReview.id) {
+            note = "已读取本作品的评论，正在核对评论者关系…";
+            updateControls();
+            if (!await classifyWork()) break;
+            finishedWorks.add(workReview.id);
+            workReview = null;
+            render();
+            continue;
+          }
+          workReview ||= { id: page.work.id, rows: [] };
+          note = "正在按页读取当前作品的评论…";
+          updateControls();
           const next = await inspect(page);
+          if (!next) break;
           pending.splice(0, 1, ...next);
-          if (!pending.some((remaining) => remaining.work.id === page.work.id)) finishedWorks.add(page.work.id);
-          render();
         }
-        finished = !pending.length && !stop;
+        finished = !pending.length && !workReview && !stop;
         note = !finished ? "已停止检索，可继续。" : byID.size ? "检索完成，请核对待删除的评论。" : "检索完成，未匹配到可清理的评论。";
       } catch (error) {
         note = error.message + " 检索进度已保留。";
