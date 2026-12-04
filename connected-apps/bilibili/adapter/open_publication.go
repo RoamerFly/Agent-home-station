@@ -20,6 +20,7 @@ type ArchiveMetadata struct {
 	Copyright   int
 	NoReprint   bool
 	Source      string
+	CoverURL    string
 }
 
 // Validate checks the fields that this adapter can establish locally. It does
@@ -45,6 +46,13 @@ func (m ArchiveMetadata) Validate() error {
 	// require it rather than sending an ambiguous reprint declaration.
 	if m.Copyright == 2 && strings.TrimSpace(m.Source) == "" {
 		return ErrOpenUploadInvalid
+	}
+	if m.CoverURL != "" {
+		cover, err := url.Parse(m.CoverURL)
+		if err != nil || cover.Scheme != "https" || (cover.Host != "archive.biliimg.com" && cover.Host != "ua.hdslb.com") ||
+			cover.User != nil || cover.RawQuery != "" || cover.Fragment != "" || !strings.HasPrefix(cover.Path, "/bfs/archive/") {
+			return ErrOpenUploadInvalid
+		}
 	}
 	return nil
 }
@@ -73,10 +81,12 @@ func (c *OpenUploadClient) Post(ctx context.Context, uploadToken string, metadat
 		Copyright   int    `json:"copyright"`
 		NoReprint   int    `json:"no_reprint"`
 		Source      string `json:"source,omitempty"`
+		Cover       string `json:"cover,omitempty"`
 	}{
 		Title: metadata.Title, Description: metadata.Description, CategoryID: metadata.CategoryID,
 		Tags: strings.Join(metadata.Tags, ","), Copyright: metadata.Copyright,
 		NoReprint: boolToOpenAPIInt(metadata.NoReprint), Source: metadata.Source,
+		Cover: metadata.CoverURL,
 	})
 	if err != nil {
 		return "", ErrOpenUploadInvalid

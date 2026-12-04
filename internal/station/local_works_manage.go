@@ -38,10 +38,9 @@ func validWorkName(name string) bool {
 	return !slices.Contains([]string{"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"}, base)
 }
 
-func (s *localArtifactStore) editableWork(ref localWorkRef, grant localWorkspaceGrant) (*os.Root, os.FileInfo, error) {
-	if ref.kind != "file" || !slices.Contains(s.workApplications(), ref.app) {
-		return nil, nil, os.ErrNotExist
-	}
+// The handlers resolve application visibility before entering GuardHome.
+// Resolving it in this helper would read the already-locked identity registry.
+func (s *localArtifactStore) editableWork(ref localWorkRef) (*os.Root, os.FileInfo, error) {
 	visible, manage := classifiedWork(ref.app, ref.rel)
 	if !visible || !manage {
 		return nil, nil, errors.New("此作品只支持查看，不能移动或重命名")
@@ -90,7 +89,7 @@ func (s *localArtifactStore) renameWork(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ref, ok := parseWorkID(r.PathValue("id"))
-	if !ok || ref.kind != "file" {
+	if !ok || ref.kind != "file" || !slices.Contains(s.workApplications(), ref.app) {
 		websession.Fail(w, 404, "作品不存在")
 		return
 	}
@@ -104,7 +103,7 @@ func (s *localArtifactStore) renameWork(w http.ResponseWriter, r *http.Request) 
 	defer s.worksMu.Unlock()
 	var item localWorkItem
 	err = access.withCurrentWriteGrant(grant, func() error {
-		root, info, e := s.editableWork(ref, grant)
+		root, info, e := s.editableWork(ref)
 		if e != nil {
 			return e
 		}
@@ -163,7 +162,7 @@ func (s *localArtifactStore) trashWork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref, ok := parseWorkID(r.PathValue("id"))
-	if !ok || ref.kind != "file" {
+	if !ok || ref.kind != "file" || !slices.Contains(s.workApplications(), ref.app) {
 		websession.Fail(w, 404, "作品不存在")
 		return
 	}
@@ -189,7 +188,7 @@ func (s *localArtifactStore) trashWork(w http.ResponseWriter, r *http.Request) {
 func (s *localArtifactStore) trashWorkOne(access *localWorkspaceAccess, grant localWorkspaceGrant, ref localWorkRef, expectedVersion string) (localWorkItem, error) {
 	var item localWorkItem
 	err := access.withCurrentWriteGrant(grant, func() error {
-		root, info, e := s.editableWork(ref, grant)
+		root, info, e := s.editableWork(ref)
 		if e != nil {
 			return e
 		}

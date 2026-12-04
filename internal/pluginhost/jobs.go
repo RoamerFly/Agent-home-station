@@ -199,6 +199,22 @@ func (s *Store) ClaimJob(ctx context.Context, id string, revision int) (Job, err
 	return s.ClaimJobWithSubmission(ctx, id, revision, nil)
 }
 
+// ApprovePublicationDraft changes the effective publication payload without
+// changing the original request fingerprint or creating a second job.
+func (s *Store) ApprovePublicationDraft(ctx context.Context, candidate Job) (Job, error) {
+	if len(candidate.Arguments) > 1<<20 || !json.Valid(candidate.Arguments) {
+		return Job{}, errors.New("invalid reviewed publication")
+	}
+	return s.mutateJob(ctx, candidate.ID, candidate.Revision, func(j *Job) error {
+		if !strings.HasPrefix(j.Plugin, "application/") || j.Tool != "publication" || j.State != "pending" || j.CancelRequested {
+			return ErrRevision
+		}
+		j.Arguments = candidate.Arguments
+		j.Version, j.PackageDigest, j.ConfigRevision = candidate.Version, candidate.PackageDigest, candidate.ConfigRevision
+		return nil
+	})
+}
+
 // ClaimJobWithSubmission commits host-verified effective parameters before
 // any backend submission. The request fingerprint remains the original intent.
 func (s *Store) ClaimJobWithSubmission(ctx context.Context, id string, revision int, submission json.RawMessage) (Job, error) {

@@ -61,6 +61,7 @@ func publicationMetadata(draft apphost.PublicationDraft) (ArchiveMetadata, error
 		Copyright  int      `json:"copyright"`
 		NoReprint  bool     `json:"no_reprint"`
 		Source     string   `json:"source"`
+		CoverURL   string   `json:"cover_url"`
 	}
 	if err := decodePublicationJSON(draft.Options, &options); err != nil {
 		return ArchiveMetadata{}, apphost.ErrPublicationInvalidDraft
@@ -68,6 +69,7 @@ func publicationMetadata(draft apphost.PublicationDraft) (ArchiveMetadata, error
 	metadata := ArchiveMetadata{
 		Title: draft.Title, Description: draft.Body, CategoryID: options.CategoryID,
 		Tags: options.Tags, Copyright: options.Copyright, NoReprint: options.NoReprint, Source: options.Source,
+		CoverURL: options.CoverURL,
 	}
 	if metadata.Validate() != nil {
 		return ArchiveMetadata{}, apphost.ErrPublicationInvalidDraft

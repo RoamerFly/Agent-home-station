@@ -30,6 +30,7 @@ type localToolSet struct {
 	python                      string
 	run                         *companion.LocalToolRun
 	traceID                     string
+	threadID                    string
 	inspectOnly                 bool
 	store                       *companion.Store
 	wechat                      *stationWechat
@@ -45,6 +46,7 @@ type localToolSet struct {
 	wechatMemoryPages           map[string]localWechatMemoryPage
 	douyinMemoryRequested       bool
 	douyinMemoryOrigin          func(context.Context) error
+	creatorNoticeOrigin         func(context.Context) error
 	douyinMemoryProofs          map[localDouyinMemoryProof]struct{}
 	douyinMemoryRefs            map[string]localDouyinMemoryReference
 	douyinMemoryPages           map[string]localDouyinMemoryPage
@@ -67,6 +69,13 @@ type localToolSet struct {
 // runner's existing autonomous loop instead of a zero/default tool-call quota.
 func (*localToolSet) AutonomousActions() bool { return true }
 
+func (t *localToolSet) localThread(owner string) string {
+	if companion.IsLocalOwnerThread(owner, t.threadID) {
+		return t.threadID
+	}
+	return owner
+}
+
 func (t *localToolSet) RequestScopedMemory() bool {
 	return t.memoryLinked || len(t.wechatMemoryProofs) > 0 || len(t.douyinMemoryProofs) > 0 || len(t.noticeReads) > 0 || len(t.douyinRoundProofs) > 0 || len(t.douyinVideoCheckProofs) > 0
 }
@@ -86,10 +95,10 @@ func (h *localChatService) tools(store *companion.Store, in companion.Input) *lo
 	h.mu.Unlock()
 	tools := &localToolSet{
 		memory: newLocalMemoryTools(store, in), files: newLocalFileTools(access), process: process,
-		access: access, processError: err, python: python, traceID: in.TraceID,
+		access: access, processError: err, python: python, traceID: in.TraceID, threadID: in.Thread,
 		store: store, grants: h.grants.View(),
 	}
-	if in.Channel == "local" && in.Mode == "direct" && in.Directed && in.Thread == in.Sender && !in.Preview && !in.Surf && !in.ReportOnly {
+	if in.Channel == "local" && in.Mode == "direct" && in.Directed && companion.IsLocalOwnerThread(in.Sender, in.Thread) && !in.Preview && !in.Surf && !in.ReportOnly {
 		// A switched-off application is not at home: its memory, contacts and
 		// group tools are not attached at all. The catalog still lists it as
 		// off so the companion remembers that the home has it.

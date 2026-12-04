@@ -210,3 +210,117 @@ func TestLegacyGlobalRoleMovesToWeChatOnlyWhenUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestCreatorWorkbenchChatKeepsSeparateHistoryAndRoles(t *testing.T) {
+	f := localChatFixture(t)
+	roles := localAppPersonaStore{dir: f.dir}
+	for _, app := range []string{"douyin", "bilibili"} {
+		if _, err := roles.Save(app, localAppPersona{Persona: "角色-" + app}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var systems []string
+	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
+		return localModelFunc(func(_ context.Context, system string, _ []map[string]string) (string, error) {
+			systems = append(systems, system)
+			return `{"action":"reply","messages":["已处理。"]}`, nil
+		}), nil
+	}
+	cases := []struct{ app, text, endpoint string }{
+		{"", "首页合成消息", "/api/local/chat"},
+		{"douyin", "抖音合成消息", "/api/local/chat?app_id=douyin"},
+		{"bilibili", "B站合成消息", "/api/local/chat?app_id=bilibili"},
+	}
+	for i, tc := range cases {
+		request := map[string]any{"request_id": "creator-test-" + tc.app, "text": tc.text}
+		if tc.app != "" {
+			request["app_id"], request["workbench"] = tc.app, true
+		}
+		if code, out := f.request("POST", "/api/local/chat", request, true); code != 200 || out["status"] != "completed" {
+			t.Fatalf("scope %q: %d %v", tc.app, code, out)
+		}
+		for _, app := range []string{"douyin", "bilibili"} {
+			if strings.Contains(systems[i], "角色-"+app) != (tc.app == app) {
+				t.Fatalf("role %q did not match scope %q", app, tc.app)
+			}
+		}
+		if tc.app != "" && (!strings.Contains(systems[i], "偏好中优先") || strings.Contains(systems[i], "以主角色为准")) {
+			t.Fatalf("wrong role precedence for %q", tc.app)
+		}
+	}
+	if strings.Contains(systems[2], defaultLocalModelSettings().Persona) {
+		t.Fatal("B 站默认带入了工作站角色")
+	}
+	profile, err := roles.View("bilibili")
+	if err != nil || profile.IncludeWorkstation {
+		t.Fatalf("B 站角色默认未关闭共享角色: %+v %v", profile, err)
+	}
+	profile.IncludeWorkstation = true
+	if _, err := roles.Save("bilibili", profile); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.request("POST", "/api/local/chat", map[string]any{"request_id": "creator-shared-on", "text": "角色叠加测试", "app_id": "bilibili", "workbench": true}, true); code != 200 || out["status"] != "completed" {
+		t.Fatalf("B 站角色叠加测试请求失败: %d %v", code, out)
+	}
+	if !strings.Contains(systems[3], defaultLocalModelSettings().Persona) || !strings.Contains(systems[3], "角色-bilibili") {
+		t.Fatal("勾选后没有同时带入两个角色")
+	}
+	for _, tc := range cases {
+		code, out := f.request("GET", tc.endpoint, nil, true)
+		items, _ := out["items"].([]any)
+		expected := 2
+		if tc.app == "bilibili" {
+			expected = 4
+		}
+		if code != 200 || len(items) != expected || items[0].(map[string]any)["text"] != tc.text {
+			t.Fatalf("unexpected history for %q: %d %v", tc.app, code, out)
+		}
+	}
+}
+
+func TestCreatorBiliPersonaFollowsExternalMarkdownEdits(t *testing.T) {
+	store := localAppPersonaStore{dir: t.TempDir()}
+	saved, err := store.Save("bilibili", localAppPersona{Persona: "# 合成人格\n\n- 创作爱好\n", IncludeWorkstation: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(store.creatorPersonaPath("bilibili"))
+	if err != nil || !strings.Contains(string(raw), saved.Persona) {
+		t.Fatalf("保存没有写入 Markdown: %v", err)
+	}
+	const edited = "# 外部编辑角色\n"
+	if err := os.WriteFile(store.creatorPersonaPath("bilibili"), []byte(edited), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Save("bilibili", saved); !errors.Is(err, errAppPersonaRevision) {
+		t.Fatalf("过期保存覆盖了文件: %v", err)
+	}
+	actual, err := store.View("bilibili")
+	if err != nil || actual.Persona != edited || actual.IncludeWorkstation {
+		t.Fatalf("未采用最新文件: %+v %v", actual, err)
+	}
+}
+
+func TestCreatorDouyinRolePreservesLegacyDefaultAndPersistsStandalone(t *testing.T) {
+	store := localAppPersonaStore{dir: t.TempDir()}
+	legacy := `{"version":1,"apps":{"douyin":{"revision":7,"persona":"合成旧抖音角色"}}}`
+	if err := os.WriteFile(filepath.Join(store.dir, localAppPersonasFile), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := store.View("douyin")
+	if err != nil || !original.IncludeWorkstation || original.Persona != "合成旧抖音角色" {
+		t.Fatalf("legacy role was lost: %+v %v", original, err)
+	}
+	saved, err := store.Save("douyin", localAppPersona{Revision: original.Revision, Persona: "# 合成角色\n"})
+	if err != nil || saved.IncludeWorkstation || saved.Revision == original.Revision {
+		t.Fatalf("standalone Markdown save failed: %+v %v", saved, err)
+	}
+	raw, err := os.ReadFile(store.creatorPersonaPath("douyin"))
+	if err != nil || !strings.Contains(string(raw), creatorPersonaStandalone) {
+		t.Fatalf("standalone choice not persisted: %v", err)
+	}
+	current, err := store.View("douyin")
+	if err != nil || current != saved {
+		t.Fatalf("role reread changed the saved selection: %+v %v", current, err)
+	}
+}

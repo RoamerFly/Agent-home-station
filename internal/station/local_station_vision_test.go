@@ -79,8 +79,10 @@ func TestLocalStationVisionUsesFishToolAndReusesCompletedObservation(t *testing.
 		}
 		return nil
 	}
+	const work = "BV1GJ411x7h7"
+	ctx := withCreatorVisualUsage(t.Context(), "bilibili", work)
 	for i := 0; i < 2; i++ {
-		text, err := home.observeLocalStationImages(t.Context(), "app:offline/video:1/frame:3", "Describe this exact synthetic frame", images, 120, origin)
+		text, err := home.observeLocalStationImages(ctx, "app:offline/video:1/frame:3", "Describe this exact synthetic frame", images, 120, origin)
 		if err != nil || text != "synthetic visible image" {
 			t.Fatalf("observation %d: %q %v", i, text, err)
 		}
@@ -98,6 +100,15 @@ func TestLocalStationVisionUsesFishToolAndReusesCompletedObservation(t *testing.
 	ledger, err := home.projectTools.localVisionUsage(b.fish)
 	if err != nil || ledger.Totals().Requests != 1 {
 		t.Fatal("actual attempts not counted once", err)
+	}
+	db, err := openCreatorLedger(ctx, home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	usage, err := queryCreatorUsage(ctx, db, creatorUsageScope(b.fish, b.owner, "bilibili"), time.Now().In(creatorUsageZone).Format(time.DateOnly), work)
+	if err != nil || usage.Total.Requests != 1 || usage.Total.Input != 2 || usage.Total.Output != 3 || len(usage.Items) != 1 || usage.Items[0].Category != "vision" {
+		t.Fatalf("visual observation was not attributed once: %+v %v", usage, err)
 	}
 	if _, err := home.projectTools.localVisionUsage("other-fish"); err == nil {
 		t.Fatal("reused another fish billing scope")

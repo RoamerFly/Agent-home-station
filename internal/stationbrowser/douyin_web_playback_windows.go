@@ -236,6 +236,10 @@ func openDouyinWebDetailPage(ctx context.Context, session *cdpSession, target, v
 		case <-ctx.Done():
 			return douyinWebDetailPage{}, ctx.Err()
 		case <-ready.C:
+			state, _, err := renderedDouyinText(ctx, session, attached.SessionID, target, fixture)
+			if err == nil && sameDouyinHomeLocation(state.URL, target) && (state.LoginForm || state.Challenge) {
+				return douyinWebDetailPage{}, ErrDouyinWebLoginRequired
+			}
 			return douyinWebDetailPage{}, ErrPlaybackUnavailable
 		case <-time.After(80 * time.Millisecond):
 		}

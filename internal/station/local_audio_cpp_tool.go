@@ -86,7 +86,7 @@ func (t *localToolSet) callLocalAudioCpp(ctx context.Context, name string, raw j
 		if len(in.Text) > localTTSTextLimit || !utf8.ValidString(in.Text) || strings.ContainsRune(in.Text, 0) {
 			return "", mcptools.ArgumentError("$.text", "正文需要是有效 UTF-8 且不超过 12000 字节")
 		}
-		source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+		source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 		if !ok {
 			return "", errors.New("本轮来源已变化")
 		}

@@ -22,8 +22,9 @@ import (
 const localAppPersonasFile = "app-personas.json"
 
 type localAppPersona struct {
-	Revision uint64 `json:"revision"`
-	Persona  string `json:"persona"`
+	Revision           uint64 `json:"revision"`
+	Persona            string `json:"persona"`
+	IncludeWorkstation bool   `json:"include_workstation,omitempty"`
 }
 
 type localAppPersonaRecord struct {
@@ -82,6 +83,9 @@ func (s localAppPersonaStore) View(id string) (localAppPersona, error) {
 	if !validLocalAppID(id) {
 		return localAppPersona{}, errors.New("应用标识无效")
 	}
+	if isCreatorPersonaApp(id) {
+		return s.viewCreatorPersona(id)
+	}
 	record, err := s.read()
 	return record.Apps[id], err
 }
@@ -89,6 +93,9 @@ func (s localAppPersonaStore) View(id string) (localAppPersona, error) {
 func (s localAppPersonaStore) Save(id string, input localAppPersona) (localAppPersona, error) {
 	if !validLocalAppID(id) || input.Revision == ^uint64(0) {
 		return localAppPersona{}, errors.New("应用子角色版本或标识无效")
+	}
+	if isCreatorPersonaApp(id) {
+		return s.saveCreatorPersona(id, input)
 	}
 	next := localAppPersona{Revision: input.Revision + 1, Persona: strings.TrimSpace(input.Persona)}
 	if !validAppPersona(next) {
@@ -144,7 +151,7 @@ func (h *localHomeService) appPersonaRoutes(s *websession.Store, mux *http.Serve
 		var value localAppPersona
 		var err error
 		if r.Method == http.MethodPut {
-			r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 			var input localAppPersona
 			if !websession.Decode(w, r, &input) {
 				return

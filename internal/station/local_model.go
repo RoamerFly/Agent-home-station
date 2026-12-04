@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"wechat-bot/internal/billing"
 	"wechat-bot/internal/characterrefs"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/deepseek"
@@ -199,6 +200,10 @@ func (s *localModelStore) ClientSnapshot(onUsage ...func(deepseek.Usage)) (compa
 // while applying a model/thinking choice to this client only. The returned
 // settings describe the effective request for usage accounting.
 func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSelection, onUsage ...func(deepseek.Usage)) (companion.LanguageModel, LocalModelSettings, error) {
+	return s.clientSnapshotForRole(selection, true, onUsage...)
+}
+
+func (s *localModelStore) clientSnapshotForRole(selection localChatModelSelection, includeWorkstation bool, onUsage ...func(deepseek.Usage)) (companion.LanguageModel, LocalModelSettings, error) {
 	s.mu.Lock()
 	record, err := s.readLocked()
 	s.mu.Unlock()
@@ -210,7 +215,9 @@ func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSel
 		return nil, settings, err
 	}
 	record.LocalModelSettings = settings
-	if s.personaPath != "" {
+	if !includeWorkstation {
+		settings.Persona, record.Persona = "", ""
+	} else if s.personaPath != "" {
 		content, _, readErr := readSharedPersonaDocument(s.personaPath)
 		if readErr != nil {
 			return nil, settings, errors.New("角色文档不可读")
@@ -240,6 +247,17 @@ func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSel
 		return nil, settings, err
 	}
 	return model, settings, nil
+}
+
+func (s *localModelStore) creatorBillingConfig(settings LocalModelSettings) billing.ModelConfig {
+	config := billing.ModelConfig{Provider: settings.Provider, BaseURL: settings.BaseURL, Model: settings.Model}
+	s.mu.Lock()
+	record, err := s.readLocked()
+	s.mu.Unlock()
+	if err == nil && record.Revision == settings.Revision && record.BaseURL == settings.BaseURL {
+		config.APIKey = record.APIKey
+	}
+	return config
 }
 
 // Models fetches the provider's catalogue only when explicitly requested by

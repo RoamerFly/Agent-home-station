@@ -83,7 +83,14 @@ func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID 
 		view["recent_jobs"] = items
 		return view, nil
 	}
-	return liveComfyJobSnapshot(ctx, h.projectTools.comfy, job), nil
+	view := liveComfyJobSnapshot(ctx, h.projectTools.comfy, job)
+	if view["state"] == "completed" && !job.CancelRequested && len(job.Artifacts) > 0 {
+		view["artifact_ids"] = job.Artifacts
+		if len(job.Artifacts) == 1 {
+			view["artifact_id"] = job.Artifacts[0]
+		}
+	}
+	return view, nil
 }
 
 func liveComfyJobSnapshot(ctx context.Context, backend localComfyBackend, job pluginhost.Job) map[string]any {

@@ -87,6 +87,49 @@ func TestPublicationDisabledOrExpiredKeepsLocalCredentialsForReconciliation(t *t
 	}
 }
 
+func TestBilibiliPowerPausesCapabilitiesWithoutReplacingGrants(t *testing.T) {
+	app, settings := publicationFixture(t, true, time.Now().Add(time.Hour))
+	ctx := t.Context()
+	const id = "BV1GJ411x7h7"
+	ref := publicationRef(settings)
+	access := apphost.ObservationAccess{
+		ConnectionRef: apphost.ConnectionRef{AppID: ID, InstallationID: installationID, ConnectionID: connectionID, AccountID: accountID},
+		ContentID:     id, Field: apphost.ObservationTitle,
+	}
+	public, err := app.View()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public.Enabled, public.Videos = true, []string{id}
+	public, err = app.Save(public.Revision, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pause, err := app.SetPower(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		if enabled {
+			if _, err := app.SetPower(pause.Revision, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader, err := app.ObservationGrant(ctx, access)
+		if err != nil || reader.Allowed != enabled {
+			t.Fatalf("reader enabled=%v grant=%+v err=%v", enabled, reader, err)
+		}
+		publisher, err := app.PublicationGrant(ctx, ref)
+		if err != nil || publisher.Allowed != enabled {
+			t.Fatalf("publisher enabled=%v grant=%+v err=%v", enabled, publisher, err)
+		}
+	}
+	saved, err := app.View()
+	if err != nil || saved.Revision != public.Revision || !saved.Enabled || len(saved.Videos) != 1 || saved.Videos[0] != id {
+		t.Fatalf("switch changed public settings: %+v %v", saved, err)
+	}
+}
+
 func TestPublicationRevocationStopsNewGrantButRetainsLocalReconciliationAccess(t *testing.T) {
 	app, settings := publicationFixture(t, true, time.Now().Add(time.Hour))
 	ref := publicationRef(settings)

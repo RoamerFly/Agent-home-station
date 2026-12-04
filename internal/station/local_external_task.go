@@ -65,7 +65,7 @@ func (t *localToolSet) externalTaskEnvironment(ctx context.Context) (localExtern
 	if err != nil {
 		return env, errLocalExternalTaskAuthority
 	}
-	env.in = companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID}
+	env.in = companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID}
 	source, err := t.store.LocalRequestSource(ctx, env.in, t.traceID)
 	if err != nil {
 		return env, errLocalExternalTaskAuthority

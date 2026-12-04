@@ -76,6 +76,39 @@ func TestCompressionCompatibleProviderWithoutJSONMode(t *testing.T) {
 	}
 }
 
+func TestChatJSONObjectRequestsStructuredOutputWithCompatibleFallback(t *testing.T) {
+	for _, compatible := range []bool{false, true} {
+		var formats []bool
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var input struct {
+				Format map[string]string `json:"response_format"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+			}
+			structured := input.Format["type"] == "json_object"
+			formats = append(formats, structured)
+			if structured && compatible {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"{\"items\":[]}"},"finish_reason":"stop"}]}`)
+		}))
+		client, err := NewWithAPIKey(Config{BaseURL: server.URL, Compatible: compatible, MaxTokens: 768}, "synthetic-test-key")
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		client.http = server.Client()
+		reply, err := client.ChatJSONObject(t.Context(), "Return a JSON object", []map[string]string{{"role": "user", "content": "synthetic input"}})
+		server.Close()
+		if err != nil || reply != `{"items":[]}` || len(formats) == 0 || !formats[0] ||
+			!compatible && len(formats) != 1 || compatible && (len(formats) != 2 || formats[1]) {
+			t.Fatalf("unexpected JSON mode and fallback: compatible=%v, modes=%v, reply=%q, error=%v", compatible, formats, reply, err)
+		}
+	}
+}
+
 func TestCompressionHTTP200LongResponseUsesBoundedContinuation(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

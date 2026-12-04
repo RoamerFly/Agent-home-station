@@ -338,6 +338,18 @@ func (m *localDouyinWebLogin) commentLikeStep(ctx context.Context, mode string) 
 	}
 	fish, owner := identity.FishID, identity.LocalOwner.ID
 	catalog, record, _, err := m.commentLikeCatalog(ctx, fish, owner, mode == "auto")
+	if err == nil && mode == "auto" && record.NoticeAgent && record.NoticeAccount != "" {
+		db, openErr := openCreatorLedger(ctx, m.home.dataDir)
+		if openErr != nil {
+			return false, openErr
+		}
+		scope := localCheckpointKey("creator-automation-v1", fish, owner, "douyin", record.NoticeAccount)
+		settings, settingsErr := readCreatorSettings(ctx, db, scope)
+		_ = db.Close()
+		if settingsErr != nil || settings.Likes {
+			return false, settingsErr
+		}
+	}
 	if err != nil {
 		if errors.Is(err, errLocalDouyinNoticeGrant) {
 			return false, nil

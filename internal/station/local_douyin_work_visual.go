@@ -21,6 +21,7 @@ import (
 // current, account-checked creator list; the works-memory grant is checked here.
 type localDouyinSavedWorkVisual struct {
 	VideoSummary  string `json:"video_summary,omitempty"`
+	AudioSummary  string `json:"-"`
 	ImageSummary  string `json:"image_summary,omitempty"`
 	VideoCoverage string `json:"video_coverage,omitempty"`
 	ImageCoverage string `json:"image_coverage,omitempty"`
@@ -87,6 +88,11 @@ func (m *localDouyinWebLogin) readSavedWorkVisual(ctx context.Context, record lo
 // still needs its own retained creator row and the matching media permission.
 func (m *localDouyinWebLogin) readSavedWorksVisual(ctx context.Context, record localDouyinWebRecord,
 	fish, owner, creatorAccount string, works []stationbrowser.DouyinCreatorWork) (map[string]localDouyinSavedWorkVisual, error) {
+	return m.readSavedWorksEvidence(ctx, record, fish, owner, creatorAccount, works, false)
+}
+
+func (m *localDouyinWebLogin) readSavedWorksEvidence(ctx context.Context, record localDouyinWebRecord,
+	fish, owner, creatorAccount string, works []stationbrowser.DouyinCreatorWork, withAudio bool) (map[string]localDouyinSavedWorkVisual, error) {
 	result := map[string]localDouyinSavedWorkVisual{}
 	if creatorAccount == "" || len(works) == 0 {
 		return result, nil
@@ -152,6 +158,13 @@ func (m *localDouyinWebLogin) readSavedWorksVisual(ctx context.Context, record l
 			if err := readSavedDouyinVideoVisual(ctx, db, source, work.ID, &item); err != nil {
 				return map[string]localDouyinSavedWorkVisual{}, err
 			}
+			if withAudio && record.AudioEnabled && item.VideoSHA256 != "" {
+				audio, err := readSavedDouyinWorkAudio(ctx, db, source, work.ID, item.VideoSHA256)
+				if err != nil {
+					return nil, err
+				}
+				item.AudioSummary = audio
+			}
 		}
 		if !work.Video && imageAllowed {
 			if err := readSavedDouyinImageVisual(ctx, db, source, work.ID, &item); err != nil {
@@ -169,6 +182,38 @@ func (m *localDouyinWebLogin) readSavedWorksVisual(ctx context.Context, record l
 		return map[string]localDouyinSavedWorkVisual{}, nil
 	}
 	return result, nil
+}
+
+func readSavedDouyinWorkAudio(ctx context.Context, db *sql.DB, source localDouyinMemorySource, work, hash string) (string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id,text,observed_at FROM records WHERE scope=? AND work=? AND id LIKE ?`,
+		source.Scope, work, "media:audio:"+hash+":%")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var pages []localDouyinStoredWorkMedia
+	for rows.Next() {
+		var id, raw, seen string
+		if err := rows.Scan(&id, &raw, &seen); err != nil {
+			return "", err
+		}
+		page, ok := decodeLocalDouyinWorkMedia(id, raw, seen, work)
+		if ok && page.hash == hash && page.page.AudioProof != nil && strings.TrimSpace(page.page.Text) != "" {
+			pages = append(pages, page)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	sort.Slice(pages, func(i, j int) bool { return pages[i].startAudio < pages[j].startAudio })
+	var transcript strings.Builder
+	for _, page := range pages {
+		if transcript.Len() >= 32<<10 {
+			break
+		}
+		fmt.Fprintf(&transcript, "%.1f–%.1f 秒：%s\n", page.startAudio, page.endAudio, page.page.Text)
+	}
+	return strings.TrimSpace(transcript.String()), nil
 }
 
 func readSavedDouyinVideoVisual(ctx context.Context, db *sql.DB, source localDouyinMemorySource,

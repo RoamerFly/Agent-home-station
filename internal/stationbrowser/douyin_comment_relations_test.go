@@ -65,3 +65,27 @@ func TestParseDouyinCommentRelationsRejectsAmbiguousSource(t *testing.T) {
 		})
 	}
 }
+
+func TestParseDouyinCommentRelationsKeepsMentionSpans(t *testing.T) {
+	raw := []byte(`{"status_code":0,"comments":[
+		{"cid":"400","reply_id":"0","reply_to_reply_id":"0","user":{"uid":"901","nickname":"观众"},
+		 "text":"🐳@你在干什么？ ＠好 朋友 @未核对",
+		 "text_extra":[
+		  {"start":2,"end":8,"user_id":"9007199254740993"},
+		  {"start":10,"end":15,"user_id":900},
+		  {"start":1,"end":8,"user_id":"5"},
+		  {"start":16,"end":20,"user_id":"0"},
+		  {"start":2,"end":100,"user_id":"7"}
+		 ]},
+		{"cid":"401","reply_id":"0","reply_to_reply_id":"0","user":{"uid":"902"},"text":"普通评论","text_extra":{}}
+	]}`)
+	rows, err := parseDouyinCommentRelations(raw, "200", "")
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("parse: %v %v", rows, err)
+	}
+	want := []DouyinCommentMention{{Name: "你在干什么", UID: "9007199254740993"}, {Name: "好 朋友", UID: "900"}}
+	got := rows[0]
+	if got.AuthorName != "观众" || len(got.Mentions) != len(want) || got.Mentions[0] != want[0] || got.Mentions[1] != want[1] || len(rows[1].Mentions) != 0 {
+		t.Fatalf("bad mention spans: %+v", rows)
+	}
+}

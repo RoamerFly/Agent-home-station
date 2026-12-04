@@ -1,8 +1,6 @@
 (() => {
   "use strict";
   const $ = (selector) => document.querySelector(selector);
-  const workbenchQuery = new URLSearchParams(window.location.search).get("workbench");
-  const standaloneWorkbenchApp = ["douyin", "bilibili"].includes(workbenchQuery) ? workbenchQuery : "";
   const state = { csrf: "", home: null, model: null, personaDocument: { content: "", revision: 0, path: "", loaded: false, loading: false, saving: false, dirty: false }, busy: false, chat: newChatView(), toolGrants: null };
   const tabs = ["chat", "memory", "apps", "works", "project-tools", "settings"];
   let activeView = "chat";
@@ -38,6 +36,7 @@
     if (status === 502) return "模型暂时没有返回结果。可以稍后手动重试这条消息。";
     return "暂时无法完成操作，请确认本机服务后再试。";
   }
+  let sessionRefresh;
   async function request(url, options = {}) {
     const headers = new Headers(options.headers || {});
     headers.set("Accept", "application/json");
@@ -47,21 +46,25 @@
       delete fetchOptions.formData;
       headers.delete("Content-Type");
     } else if (options.body) headers.set("Content-Type", "application/json");
-    if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
-    let response;
-    try { response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" }); }
-    catch (_) { const error = new Error("无法连接本机服务。"); error.status = 0; throw error; }
-    if (response.status === 401 && url !== "/api/session") {
-      const renewal = await fetch("/api/session", { headers: { Accept: "application/json" }, credentials: "same-origin" });
-      if (renewal.ok) {
-        const session = await renewal.json();
-        state.csrf = String(session.csrf || "");
-        if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
-        response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" });
-      }
+    const send = async () => {
+      if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
+      let response;
+      try { response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" }); }
+      catch (_) { const error = new Error("无法连接本机服务。"); error.status = 0; throw error; }
+      const body = await response.json().catch(() => null);
+      return { response, body };
+    };
+    let { response, body } = await send();
+    if (url !== "/api/session" &&
+        ((response.status === 401 && body?.code === "session_required") ||
+         (response.status === 403 && body?.code === "csrf_mismatch"))) {
+      sessionRefresh ??= request("/api/session", { cache: "no-store" }).then((session) => {
+        if (!session.csrf) return false;
+        state.csrf = session.csrf;
+        return true;
+      }).finally(() => { sessionRefresh = undefined; });
+      if (await sessionRefresh) ({ response, body } = await send());
     }
-    let body = null;
-    try { body = await response.json(); } catch (_) { /* Do not render non-JSON error bodies. */ }
     if (!response.ok) { const error = new Error(safeServerMessage(body, responseMessage(response.status))); error.status = response.status; error.body = body; throw error; }
     return body || {};
   }
@@ -106,6 +109,7 @@
       wechatArchiveDrafts: new Map(),
       douyinWebLogin: { value: null, loaded: false, loading: false, applying: "", error: "", poll: 0, generation: 0, autoAttempt: "" },
       power: { value: null, loaded: false, loading: false, applying: false, error: "" },
+      bilibiliPower: { value: null, applying: false },
       douyinLiveClient: { path: "", manual: false, result: null, busy: false, error: "", generation: 0, controller: null },
       bilibiliPublic: null, bilibiliDraft: null, bilibiliSaving: false, bilibiliError: "", bilibiliAuthorization: null, bilibiliAuthorizationError: "", bilibiliAuthorizationSaving: false,
       bilibiliOAuth: { saving: false, authorizeURL: "", expiresAt: "" },
@@ -205,6 +209,29 @@
     } finally {
       power.applying = false;
       renderAppConfiguration();
+    }
+  }
+  async function setBilibiliPower(enabled) {
+    const current = apps, power = current.bilibiliPower;
+    if (!power.value || power.applying) return;
+    const path = "/api/local/apps/bilibili/power";
+    power.applying = true;
+    renderApps(false);
+    try {
+      power.value = await request(path, { method: "POST", body: JSON.stringify({ enabled, revision: power.value.revision }) });
+      if (current === apps) appFeedback(enabled ? "哔哩哔哩已启用。" : "哔哩哔哩已暂停，登录资料和任务记录已保留。");
+    } catch (error) {
+      if (current !== apps || appSessionExpired([{ status: "rejected", reason: error }])) return;
+      if (error.status === 409) {
+        try { power.value = await request(path); } catch { power.value = null; }
+      }
+      appFeedback(error.message || "哔哩哔哩应用开关暂不可用。", true);
+    } finally {
+      power.applying = false;
+      if (current === apps) {
+        renderApps(false);
+        $("#apps-list [data-app-power='bilibili']")?.focus({ preventScroll: true });
+      }
     }
   }
   function projectToolsFeedback(text, warn = false) {
@@ -1577,21 +1604,27 @@
   }
   async function trashWork(item, button) {
     button.disabled = true;
+    const signal = AbortSignal.timeout(30000);
+    workActionNotice(`正在移动 ${item.name || "文件"}…`);
     try {
-      const value = await request(`/api/local/works/${encodeURIComponent(item.id)}/trash`, { method: "POST", body: JSON.stringify({ expected_version: item.version }) });
+      const value = await request(`/api/local/works/${encodeURIComponent(item.id)}/trash`, { method: "POST", body: JSON.stringify({ expected_version: item.version }), signal });
       workActionNotice(`${item.name || "文件"}已移至待删除。`, false, value.item?.can_restore ? value.item : null);
       works.selectedIDs.delete(item.id);
       if (works.selected === item.id) renderWorkPreview(null);
       await loadWorks();
-    } catch (error) { workActionNotice(error.message || "移至待删除失败，请重试。", true); button.disabled = false; }
+    } catch (error) {
+      workActionNotice(signal.aborted ? "等待移动结果超时，请刷新列表确认作品位置。" : error.message || "移至待删除失败，请重试。", true);
+    } finally { button.disabled = false; }
   }
   async function revealWork(item, button) {
     button.disabled = true;
+    const signal = AbortSignal.timeout(120000);
+    workActionNotice(`正在打开 ${item.name || "文件"} 所在目录…`);
     try {
-      await request(`/api/local/works/${encodeURIComponent(item.id)}/reveal`, { method: "POST" });
+      await request(`/api/local/works/${encodeURIComponent(item.id)}/reveal`, { method: "POST", signal });
       workActionNotice(`${item.name || "文件"}已在文件夹中选中。`);
     } catch (error) {
-      workActionNotice(error.message || "打开所在文件夹失败，请重试。", true);
+      workActionNotice(signal.aborted ? "等待 Windows 打开目录超时，请重试。" : error.message || "打开所在文件夹失败，请重试。", true);
     } finally { button.disabled = false; }
   }
   function focusWorkRow(id) {
@@ -2433,7 +2466,7 @@
             replies.disabled = busy || (!replies.checked && (!available || !douyinWebCommentsEnabled(value)));
             replies.setAttribute("aria-label", "保留回复评论许可，当前暂停发送");
             replies.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_interactions", { allowReplies: replies.checked }); });
-            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "保留回复许可（当前暂停发送）"));
+            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "允许按作品与评论关系提交回复"));
             interactionActions.append(repliesLabel);
             if ((!section || section === "browse") && value.visual_ready !== true) detail.append(appElement("p", "画面分析需先启用媒体理解工具。", "publication-authorization-note"));
           }
@@ -3051,16 +3084,26 @@
       };
     }
     const registered = apps.registered?.some((item) => item.id === id);
-    const authorization = id === "bilibili" ? apps.bilibiliAuthorization : null;
-    let state = registered ? "on" : "not_connected";
-    if (authorization && authorization.state !== "ready") state = "off";
+    if (id === "bilibili") {
+      const power = apps.bilibiliPower.value;
+      const authorization = apps.bilibiliAuthorization;
+      const grant = authorization ? publicationAuthorizationSummary(authorization)[0] : unknown;
+      return {
+        service: !registered ? "待登记" : power?.enabled === true ? "可用" : power?.enabled === false ? "已暂停" : unknown,
+        account: !power ? unknown : power.login_saved ? "登录资料已保存" : "待登录",
+        grant,
+        state: !power ? "not_connected" : power.enabled ? "on" : "off",
+        connected: power?.login_saved === true,
+        capabilities: [["作品发布", grant, "发布结果按任务核对。"]],
+      };
+    }
     return {
       service: registered ? "已登记" : apps.registered ? "待登记" : unknown,
-      account: authorization?.state === "ready" ? "授权资料可用" : unknown,
-      grant: authorization ? publicationAuthorizationSummary(authorization)[0] : unknown,
-      state,
-      connected: state !== "not_connected",
-      capabilities: id === "bilibili" ? [["作品发布", authorization ? publicationAuthorizationSummary(authorization)[0] : unknown, "发布结果按任务核对。"]] : [],
+      account: unknown,
+      grant: unknown,
+      state: registered ? "on" : "not_connected",
+      connected: Boolean(registered),
+      capabilities: [],
     };
   }
   function appEvidenceRows(evidence) {
@@ -3071,31 +3114,39 @@
     return rows;
   }
   function appPowerSwitch(record) {
-    if (!record || !["wechat", "douyin"].includes(record.id)) return null;
+    if (!record || !["wechat", "douyin", "bilibili"].includes(record.id)) return null;
     const control = appElement("label", "", "app-power-control");
     const input = document.createElement("input");
     input.type = "checkbox"; input.setAttribute("role", "switch");
     input.setAttribute("aria-label", (record.name || record.id) + "应用开关");
+    input.dataset.appPower = record.id;
     let enabled = null, busy = false, note = "读取中…";
     if (record.id === "wechat") {
       enabled = apps.power.loaded && typeof apps.power.value?.enabled === "boolean" ? apps.power.value.enabled : null;
       busy = apps.power.loading || apps.power.applying;
       note = enabled === null ? "读取中…" : enabled ? "已开启" : "已暂停";
-    } else {
+    } else if (record.id === "douyin") {
       const value = apps.douyinWebLogin.value;
       enabled = apps.douyinWebLogin.loaded && value?.state === "saved" && !value.detached ? value.paused !== true : null;
       busy = apps.douyinWebLogin.loading || Boolean(apps.douyinWebLogin.applying);
       note = enabled === null ? (value?.detached ? "已撤下" : "读取中…") : enabled ? "已开启" : "已暂停";
+    } else {
+      const { value, applying } = apps.bilibiliPower;
+      enabled = typeof value?.enabled === "boolean" ? value.enabled : null;
+      busy = apps.loading || applying;
+      note = enabled === null ? (apps.loading ? "读取中…" : "暂不可读") : enabled ? "已开启" : "已暂停";
     }
     input.checked = enabled === true;
     input.disabled = enabled === null || busy;
     input.addEventListener("change", () => {
       if (record.id === "wechat") void setWechatPower(input.checked);
-      else void updateDouyinWebLogin(apps, input.checked ? "resume" : "pause");
+      else if (record.id === "douyin") void updateDouyinWebLogin(apps, input.checked ? "resume" : "pause");
+      else void setBilibiliPower(input.checked);
     });
     const track = appElement("span", "", "app-power-track");
     track.append(appElement("span", "", "app-power-thumb"));
-    control.append(input, track, appElement("span", "应用开关 · " + note + (enabled === true ? "（自主功能另行授权）" : ""), "app-power-label"));
+    const text = record.id === "bilibili" && enabled === false ? "启用哔哩哔哩" : "应用开关 · " + note + (enabled === true ? "（自主功能另行授权）" : "");
+    control.append(input, track, appElement("span", text, "app-power-label"));
     return control;
   }
   function openLegacyWechatConsole() {
@@ -3113,7 +3164,7 @@
       window.chrome.webview.postMessage({ type: "application-workbench-open", app_id: id });
       return;
     }
-    window.location.href = "/?workbench=" + encodeURIComponent(id);
+    window.location.href = "/workbench/" + encodeURIComponent(id);
   }
   function renderApps(renderDetail = true) {
     const list = $("#apps-list");
@@ -5876,101 +5927,8 @@
     }
     return nodes;
   }
-  const douyinConsoleGroups = [
-    { label: "总览", icon: "overview", sections: ["overview"] },
-    { label: "活动", icon: "activity", sections: ["rounds", "interactions"] },
-    { label: "内容与创作", icon: "content", sections: ["browse", "publications"] },
-    { label: "账号与服务", icon: "account", sections: ["account", "persona", "live", "source"] },
-  ];
-  function douyinConsoleIcon(name) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "18");
-    svg.setAttribute("height", "18");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.8");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-    svg.innerHTML = ({
-      overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-      activity: '<path d="M5 3h10l4 4v14H5Z"/><path d="M14 3v5h5M8 12h8m-8 4h6"/>',
-      content: '<path d="M4 4h16v16H4zM8 4v16M12 9h5m-5 4h5m-5 4h3"/>',
-      account: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M6 16c1-3 5-3 6 0M15 9h3m-3 5h3"/>',
-      refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.3 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.3 3A7.5 7.5 0 0 0 18.7 16"/>',
-      light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>',
-      dark: '<path d="M20.1 15.5A8 8 0 0 1 8.5 3.9 8 8 0 1 0 20.1 15.5Z"/>',
-    })[name];
-    return svg;
-  }
-  function douyinConsoleTheme() {
-    try { return localStorage.getItem("douyin-console-theme") === "dark" ? "dark" : "light"; }
-    catch { return "light"; }
-  }
-  function renderDouyinConsoleNavigation(view, nav, contextNav) {
-    const available = new Map(view.sections.map((item) => [item.id, item]));
-    const currentGroup = douyinConsoleGroups.find((group) => group.sections.includes(view.section)) || douyinConsoleGroups[0];
-    const brand = appElement("div", "", "douyin-console-brand");
-    const avatar = document.createElement("img");
-    avatar.src = "/assets/whale-girl-cutout.png";
-    avatar.alt = "";
-    avatar.width = 68;
-    avatar.height = 68;
-    const brandName = document.createElement("b");
-    brandName.append("Agent-home-", document.createElement("br"), "station");
-    brand.append(avatar, brandName);
-    const primary = appElement("div", "", "douyin-console-primary-nav");
-    for (const group of douyinConsoleGroups) {
-      const target = group.sections.find((id) => available.has(id));
-      const active = group === currentGroup;
-      const button = memoryButton("", "douyin-console-nav-link" + (active ? " is-active" : ""), () => {
-        if (target && view.section !== target) selectAppConfiguration(view, target);
-      });
-      button.append(douyinConsoleIcon(group.icon), appElement("span", group.label));
-      button.disabled = !target;
-      button.setAttribute("aria-pressed", String(active));
-      button.setAttribute("aria-controls", "app-configuration-body");
-      if (active) button.setAttribute("aria-current", "page");
-      primary.append(button);
-    }
-    const bottom = appElement("div", "", "douyin-console-sidebar-bottom");
-    const refresh = memoryButton("", "douyin-console-refresh", () => $("#app-configuration-refresh").click());
-    refresh.append(douyinConsoleIcon("refresh"), appElement("span", "刷新"));
-    refresh.setAttribute("aria-label", "刷新抖音工作台");
-    const themeControl = appElement("div", "", "douyin-console-theme-control");
-    const dialog = $("#app-configuration");
-    const selectedTheme = dialog.dataset.consoleTheme || douyinConsoleTheme();
-    dialog.dataset.consoleTheme = selectedTheme;
-    for (const [theme, label] of [["light", "浅色主题"], ["dark", "深色主题"]]) {
-      const button = memoryButton("", "douyin-console-theme-button", () => {
-        dialog.dataset.consoleTheme = theme;
-        try { localStorage.setItem("douyin-console-theme", theme); } catch { /* storage may be unavailable */ }
-        themeControl.querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
-      });
-      button.append(douyinConsoleIcon(theme));
-      button.setAttribute("aria-label", label);
-      button.setAttribute("title", label);
-      button.setAttribute("aria-pressed", String(selectedTheme === theme));
-      themeControl.append(button);
-    }
-    bottom.append(refresh, themeControl);
-    nav.replaceChildren(brand, primary, bottom);
-    contextNav.replaceChildren(...currentGroup.sections.filter((id) => available.has(id)).map((id) => {
-      const active = id === view.section;
-      const button = memoryButton(available.get(id).title, "local-tab douyin-console-context-link" + (active ? " is-active" : ""), () => {
-        if (!active) selectAppConfiguration(view, id);
-      });
-      button.setAttribute("aria-pressed", String(active));
-      button.setAttribute("aria-controls", "app-configuration-body");
-      if (active) button.setAttribute("aria-current", "page");
-      return button;
-    }));
-    contextNav.hidden = false;
-    $("#app-configuration-title").textContent = currentGroup.label;
-  }
   function prepareDouyinWorkbenchChat(raw) {
-    if (standaloneWorkbenchApp || !state.home?.initialized || state.home.chat_available === false || typeof raw !== "string" || !raw.trim() || raw.length > 6000) return false;
+    if (!state.home?.initialized || state.home.chat_available === false || typeof raw !== "string" || !raw.trim() || raw.length > 6000) return false;
     if ($("#app-configuration").open) $("#app-configuration").close();
     if ($("#app-dialog").open) $("#app-dialog").close();
     setActiveView("chat");
@@ -5983,14 +5941,8 @@
     showMessage("请求已放入聊天输入框，请核对后手动发送。", "success");
     return true;
   }
-  function handoffDouyinWorkbenchChat(draft, feedback, fallbackInput = null) {
-    if (window.chrome?.webview && standaloneWorkbenchApp) {
-      window.chrome.webview.postMessage({ type: "application-workbench-chat-draft", text: draft });
-      feedback.textContent = "正在交给主工作站聊天框…";
-    } else if (standaloneWorkbenchApp) {
-      try { window.sessionStorage.setItem("douyin-creation-chat-draft", draft); window.location.href = "/"; }
-      catch (_) { feedback.textContent = "无法暂存请求，请复制草稿后在主工作站粘贴。"; fallbackInput?.focus(); fallbackInput?.select(); }
-    } else if (!prepareDouyinWorkbenchChat(draft)) feedback.textContent = "主聊天尚未就绪，请稍后重试。";
+  function handoffDouyinWorkbenchChat(draft, feedback) {
+    if (!prepareDouyinWorkbenchChat(draft)) feedback.textContent = "主聊天尚未就绪，请稍后重试。";
   }
   function douyinCreationRow(view) {
     const row = appElement("section", "", "app-layer publication-layer douyin-creation-row");
@@ -6008,14 +5960,12 @@
     const openChat = memoryButton("带到主聊天", "button compact primary", () => {
       const draft = input.value.trim();
       if (!draft) { feedback.textContent = "请先填写创作请求。"; input.focus(); return; }
-      handoffDouyinWorkbenchChat(draft, feedback, input);
+      handoffDouyinWorkbenchChat(draft, feedback);
     });
     const openTools = memoryButton("打开项目工具", "button compact secondary", () => {
-      if (window.chrome?.webview && standaloneWorkbenchApp) window.chrome.webview.postMessage({ type: "application-workbench-project-tools" });
-      else if (standaloneWorkbenchApp) {
-        try { window.sessionStorage.setItem("douyin-open-project-tools", "1"); window.location.href = "/"; }
-        catch (_) { feedback.textContent = "无法切换页面，请在主工作站打开项目工具。"; }
-      } else { if ($("#app-configuration").open) $("#app-configuration").close(); if ($("#app-dialog").open) $("#app-dialog").close(); setActiveView("project-tools"); }
+      if ($("#app-configuration").open) $("#app-configuration").close();
+      if ($("#app-dialog").open) $("#app-dialog").close();
+      setActiveView("project-tools");
     });
     actions.append(openChat, openTools, feedback);
     detail.append(field, actions);
@@ -6038,12 +5988,9 @@
     const selected = connections.find((row) => row.id === view.connection);
     $("#app-configuration-status").textContent = [evidence.service, selected?.label || evidence.account, evidence.grant].join(" · ");
     $("#app-configuration-feedback").append($("#apps-feedback"));
-    if (standaloneWorkbenchApp === "douyin" && record.id === "douyin") renderDouyinConsoleNavigation(view, nav, contextNav);
-    else {
-      nav.replaceChildren(...appConfigurationNavigation(view));
-      contextNav.replaceChildren();
-      contextNav.hidden = true;
-    }
+    nav.replaceChildren(...appConfigurationNavigation(view));
+    contextNav.replaceChildren();
+    contextNav.hidden = true;
     if (focusSection) nav.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     if (focusContext) contextNav.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     const listing = apps.catalog?.find((row) => row.id === record.id);
@@ -6322,7 +6269,6 @@
     // their sections and operations remain specific to the selected app.
     dialog.classList.toggle("wechat-legacy-skin", id === "wechat" || id === "douyin" || id === "bilibili");
     dialog.classList.toggle("douyin-workbench-skin", id === "douyin");
-    document.body.classList.toggle("standalone-workbench", Boolean(standaloneWorkbenchApp));
     $("#app-dialog-body").replaceChildren();
     $("#app-configuration-title").replaceChildren(appMark(id, record.name || id), document.createTextNode((record.name || id) + "工作台"));
     dialog.showModal();
@@ -6538,20 +6484,31 @@
       const hasBilibili = registered?.some((app) => app.id === "bilibili");
       let bilibili = null;
       let authorization = null;
+      let bilibiliPower = null;
       // Douyin activity is loaded only when the owner opens its application
       // detail and selects a record tab. A catalogue refresh never reads it.
       if (hasBilibili) {
         const result = await Promise.allSettled([
           request("/api/local/apps/bilibili/public"),
           request("/api/local/apps/bilibili/publication-authorization"),
+          request("/api/local/apps/bilibili/power"),
           loadBilibiliWork(current, current.bilibiliWork.cursors)
         ]);
         if (current !== apps || appSessionExpired(result)) return;
         bilibili = result[0];
         authorization = result[1];
+        bilibiliPower = result[2];
       }
       current.catalog = appRows(result[0], "applications");
       current.registered = registered;
+      if (!current.bilibiliPower.applying) {
+        const incoming = bilibiliPower?.status === "fulfilled" ? bilibiliPower.value : null;
+        if (typeof incoming?.enabled === "boolean" && incoming.revision >= (current.bilibiliPower.value?.revision ?? 0)) {
+          current.bilibiliPower.value = incoming;
+        } else if (!hasBilibili || !current.bilibiliPower.value) {
+          current.bilibiliPower.value = null;
+        }
+      }
       current.connections = connectionMap;
       current.accountStatuses = new Map(nativeAccounts.map((account, index) => {
         const entry = statuses[index];
@@ -6622,7 +6579,12 @@
     posting: ["投稿结果待核对", "平台尚未返回原投稿的稿件编号。"],
     part_pending: ["分片结果待核对", "有一个分片没有回执，后续上传已暂停。"],
   };
-  const publicationActions = { submit: "提交投稿", resume: "继续任务", status: "查询状态", cancel: "停止后续" };
+  const publicationActions = { review: "审核作品", resume: "继续任务", status: "查询状态", cancel: "停止后续" };
+  const publicationReview = window.createPublicationReview({ request, onChange: (updated) => {
+    const app = updated.target?.app_id;
+    if (app) return loadPublicationWork(apps, app, publicationWork(apps, app).cursors);
+  } });
+  $("#chat-publication-review").addEventListener("click", () => void publicationReview.list());
   function publicationStatus(task) {
     if (task.state === "failed" && task.progress?.stage === "rejected") return ["未提交成功", "本次发布已被拒绝。"];
     const normal = publicationStates[task.state] || publicationStates.awaiting_receipt;
@@ -7119,12 +7081,12 @@
       if (!available.includes(action)) continue;
       if (appID === "douyin" && douyinIsDetached(current) && action !== "cancel") continue;
       if (action === "resume" && task.progress?.stage === "part_pending") continue;
-      const button = appElement("button", label, `button compact ${action === "submit" ? "primary" : "quiet"}`);
+      const button = appElement("button", label, `button compact ${action === "review" ? "primary" : "quiet"}`);
       button.type = "button";
       button.dataset.action = action;
       // Cancellation remains possible while an upload request is running.
       button.disabled = Boolean(pending?.has(action) || (pending?.size && action !== "cancel"));
-      button.addEventListener("click", () => applyPublicationAction(current, task, action, appID));
+      button.addEventListener("click", () => action === "review" ? publicationReview.open(appID, task.job_id) : applyPublicationAction(current, task, action, appID));
       buttons.append(button);
     }
     if (appID === "bilibili" && available.includes("reconcile") && task.state === "awaiting_receipt" && task.progress?.stage === "posting" && !task.remote_id) {
@@ -8929,7 +8891,7 @@
     if (home.initialized && home.chat_available !== false) {
       void refreshLiveSafety();
       if (activeView === "chat") void loadRecentMemory();
-      await Promise.all([standaloneWorkbenchApp ? undefined : loadModel(state.model === null), standaloneWorkbenchApp ? undefined : loadChat(true), activeView === "apps" ? loadApps() : undefined, activeView === "works" ? loadWorks() : undefined, activeView === "project-tools" ? loadProjectTools() : undefined]);
+      await Promise.all([loadModel(state.model === null), loadChat(true), activeView === "apps" ? loadApps() : undefined, activeView === "works" ? loadWorks() : undefined, activeView === "project-tools" ? loadProjectTools() : undefined]);
     }
   }
   // General capabilities are the owner's to hand over. The list is explicit so
@@ -9418,9 +9380,8 @@
     try {
       const session = await request("/api/session"); state.csrf = String(session.csrf || session.csrf_token || "");
       if (!authenticated(session)) { showConnection(); return; }
-      if (standaloneWorkbenchApp) activeView = "apps";
       await loadHome();
-      if (!standaloneWorkbenchApp && state.home?.initialized) {
+      if (state.home?.initialized) {
         try {
           const draft = window.sessionStorage.getItem("douyin-creation-chat-draft");
           if (draft && prepareDouyinWorkbenchChat(draft)) window.sessionStorage.removeItem("douyin-creation-chat-draft");
@@ -9429,12 +9390,6 @@
             setActiveView("project-tools"); selectToolPanel("public");
           }
         } catch (_) { /* Browser storage may be unavailable; keep the page usable. */ }
-      }
-      if (standaloneWorkbenchApp && state.home?.initialized) {
-        apps.openID = standaloneWorkbenchApp;
-        $("#app-configuration-close").textContent = "关闭工作台";
-        openAppConfiguration("overview");
-        if (!$("#app-configuration").open) showMessage("应用工作台暂时无法读取，请稍后刷新。", "error");
       }
     } catch (error) { if (error.status === 401 || error.status === 403) { state.csrf = ""; showConnection(); return; } showConnection(); showMessage("暂时无法连接本机服务，请稍后再试。", "error"); }
   }
@@ -9539,14 +9494,7 @@
     if (opener && activeView === "project-tools") opener.focus({ preventScroll: true });
   });
   $("#app-configuration-open").addEventListener("click", openAppConfiguration);
-  $("#app-configuration-close").addEventListener("click", () => {
-    if (standaloneWorkbenchApp && window.chrome?.webview) {
-      window.chrome.webview.postMessage({ type: "application-workbench-close" });
-      return;
-    }
-    if (standaloneWorkbenchApp) { window.location.href = "/"; return; }
-    $("#app-configuration").close();
-  });
+  $("#app-configuration-close").addEventListener("click", () => $("#app-configuration").close());
   $("#app-configuration-refresh").addEventListener("click", async () => {
     const view = appConfiguration;
     if (!view) return;
@@ -9555,12 +9503,6 @@
   });
   $("#app-configuration").addEventListener("close", () => {
     if ($("#app-configuration").open) return;
-    document.body.classList.remove("standalone-workbench");
-    if (standaloneWorkbenchApp && state.home?.initialized) {
-      if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "application-workbench-close" });
-      else window.location.href = "/";
-      return;
-    }
     const closed = appConfiguration;
     appConfiguration?.controller.abort();
     appConfiguration?.douyinReadAbort?.abort();
@@ -9707,7 +9649,7 @@
     window.chrome.webview.addEventListener("message", (event) => {
       const value = event.data || {};
       if (value.type === "open-public-tools") { setActiveView("project-tools"); selectToolPanel("public"); return; }
-      if (value.type === "open-douyin-project-tools" && !standaloneWorkbenchApp) {
+      if (value.type === "open-douyin-project-tools") {
         if ($("#app-configuration").open) $("#app-configuration").close();
         if ($("#app-dialog").open) $("#app-dialog").close();
         setActiveView("project-tools"); selectToolPanel("public");

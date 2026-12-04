@@ -29,6 +29,14 @@ func TestDouyinHomeLoginChallengeAndLoginTopic(t *testing.T) {
 	}
 }
 
+func TestDouyinVideoPageResourcesUseExactHosts(t *testing.T) {
+	for _, host := range []string{"lf-douyin-pc-web.douyinstatic.com", "sf1-cdn-tos.douyinstatic.com", douyinSecurityHost, "lf-cdn-tos.bytescm.com"} {
+		if !isDouyinHomeHost(host) || isDouyinHomeHost(host+".example.invalid") || isDouyinWebMediaHost(host) {
+			t.Errorf("unexpected page or media permission for %s", host)
+		}
+	}
+}
+
 func TestLocalDouyinHomeWaitsForDelayedVisibleBody(t *testing.T) {
 	if !Available() {
 		t.Skip("Microsoft Edge is not installed in Program Files")

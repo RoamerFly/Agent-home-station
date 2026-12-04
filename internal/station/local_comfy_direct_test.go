@@ -48,6 +48,56 @@ func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
 	if code != http.StatusOK || again["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
 		t.Fatalf("status published twice: %d %#v fetches=%d", code, again, backend.fetches)
 	}
+	statusRequest["request_id"] = "comfy-reload-after-complete"
+	code, restored := f.request("POST", route, statusRequest, true)
+	if code != http.StatusOK || restored["result"].(map[string]any)["artifact_ids"] == nil || backend.fetches != 2 {
+		t.Fatalf("completed artifact not restored from snapshot: %d %#v fetches=%d", code, restored, backend.fetches)
+	}
+}
+
+func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
+	f, registration := comfyDeploymentFixture(t)
+	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, result)
+	}
+	record, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewNRGBA(image.Rect(0, 0, 48, 24))); err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID,
+		image: comfyui.Image{Data: pngBytes.Bytes(), SHA256: localComfyDigest(pngBytes.Bytes()), Width: 48, Height: 24}}
+	setUpLocalComfyChat(t, f, backend)
+	const route = "/api/local/project-tools/comfyui/action"
+	id := "bili-comfy-creation-test"
+	request := map[string]any{"request_id": id, "app_id": "bilibili", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}
+	code, started := f.request("POST", route, request, true)
+	if code != http.StatusOK || backend.submits != 1 {
+		t.Fatalf("start: %d %#v submits=%d", code, started, backend.submits)
+	}
+	store, in, err := f.handler.chat.conversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := store.LocalConversationRequest(t.Context(), in, id); err != nil || saved != nil {
+		t.Fatalf("creation leaked into main chat: %#v %v", saved, err)
+	}
+	in.Thread = companion.LocalCreatorThread(in.Sender, "bilibili")
+	if saved, err := store.LocalConversationRequest(t.Context(), in, id); err != nil || saved == nil || !saved.Completed {
+		t.Fatalf("creator request missing: %#v %v", saved, err)
+	}
+	if code, reused := f.request("POST", route, request, true); code != http.StatusOK || reused["reused"] != true || backend.submits != 1 {
+		t.Fatalf("creator replay: %d %#v submits=%d", code, reused, backend.submits)
+	}
+	jobID := started["result"].(map[string]any)["job_id"]
+	backend.state = comfyui.Completed
+	code, final := f.request("POST", route, map[string]any{"request_id": "bili-comfy-creation-status", "app_id": "bilibili", "action": "job", "job_id": jobID}, true)
+	if code != http.StatusOK || final["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
+		t.Fatalf("application output could not be registered: %d %#v fetches=%d", code, final, backend.fetches)
+	}
 }
 
 func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {

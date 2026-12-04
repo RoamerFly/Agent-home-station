@@ -167,7 +167,7 @@ func (t *localToolSet) memoryEvidenceInput(ctx context.Context) (companion.Input
 	if t.publications == nil || t.store == nil || t.access == nil {
 		return companion.Input{}, errors.New("本机来源证明服务不可用")
 	}
-	in := companion.Input{Channel: "local", Account: t.access.fishID, Thread: t.access.ownerID, Sender: t.access.ownerID, TraceID: t.traceID}
+	in := companion.Input{Channel: "local", Account: t.access.fishID, Thread: t.localThread(t.access.ownerID), Sender: t.access.ownerID, TraceID: t.traceID}
 	var err error
 	in.Source, err = t.store.LocalRequestSource(ctx, in, t.traceID)
 	if err != nil {

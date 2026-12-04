@@ -88,7 +88,7 @@ func (p *PublicApp) publicationAccess(ref apphost.ConnectionRef) (publicationSet
 	if !publicationRefMatches(ref, settings) {
 		return settings, apphost.PublicationGrant{Allowed: false}, nil
 	}
-	if !settings.Enabled || settings.RefreshPending || !time.Now().UTC().Before(loaded.expiresAt) {
+	if !p.powered() || !settings.Enabled || settings.RefreshPending || !time.Now().UTC().Before(loaded.expiresAt) {
 		return settings, apphost.PublicationGrant{Allowed: false, Version: loaded.version}, nil
 	}
 	return settings, apphost.PublicationGrant{Allowed: true, Version: loaded.version}, nil
@@ -105,7 +105,7 @@ func (p *PublicApp) publicationConnection() (apphost.Connection, bool) {
 	}
 	connection.AccountID = publicationAccountID(loaded.AccountID)
 	switch {
-	case !loaded.Enabled:
+	case !p.powered() || !loaded.Enabled:
 		connection.Configuration = "disabled"
 	case loaded.RefreshPending:
 		connection.Configuration = "refresh-pending"

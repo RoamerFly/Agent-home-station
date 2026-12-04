@@ -185,7 +185,7 @@ func (t *localToolSet) callLocalExternalMCP(ctx context.Context, name string, ra
 	if err != nil {
 		return "", err
 	}
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 	if !ok || source.EventID == "" {
 		return "", errors.New("本轮 MCP 来源已变化")
 	}

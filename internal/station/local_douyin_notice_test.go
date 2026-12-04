@@ -185,3 +185,130 @@ func TestLocalDouyinNoticeRequiresSeparateOwnerConsentAndSingleUseRead(t *testin
 		t.Fatalf("revocation not persisted: %v", view)
 	}
 }
+
+func TestLocalDouyinNoticeEnableUsesSavedLoginInOneRequest(t *testing.T) {
+	f, manager := newLocalDouyinWebFixture(t)
+	initializeDouyinWeb(t, f)
+	_, login := f.request("POST", localDouyinWebRoute, map[string]any{"action": "begin", "revision": 0, "approve_profile": true}, true)
+	_, login = f.request("POST", localDouyinWebRoute, map[string]any{"action": "confirm", "revision": login["revision"], "attempt_id": login["attempt_id"]}, true)
+	revision := login["revision"]
+	failProbe := true
+	probes, reads := 0, 0
+	manager.probeNotice = func(_ context.Context, _ string, authorize func() error) (string, error) {
+		probes++
+		if failProbe {
+			return "", stationbrowser.ErrDouyinWebLoginRequired
+		}
+		return strings.Repeat("a", 64), authorize()
+	}
+	manager.readNotice = func(context.Context, string, stationbrowser.DouyinNoticeRequest, func() error) (stationbrowser.DouyinNoticePage, error) {
+		reads++
+		return stationbrowser.DouyinNoticePage{}, errors.New("enable must not read notices")
+	}
+	enable := func(csrf, markRead bool) (int, map[string]any) {
+		return f.request("POST", localDouyinNoticePath, map[string]any{
+			"action": "enable", "revision": revision, "allow_mark_read": markRead,
+		}, csrf)
+	}
+	if code, _ := enable(false, true); code != 403 || probes != 0 {
+		t.Fatalf("missing CSRF reached the probe: %d", code)
+	}
+	if code, _ := enable(true, false); code != 403 || probes != 0 {
+		t.Fatalf("missing consent reached the probe: %d", code)
+	}
+	if code, _ := enable(true, true); code != 409 || probes != 1 {
+		t.Fatalf("login failure returned %d", code)
+	}
+	_, view := f.request("GET", localDouyinWebRoute, nil, false)
+	if view["notice_bound"] != false || view["notice_agent_enabled"] != false || view["revision"] != revision {
+		t.Fatalf("failed probe changed the saved grant: %v", view)
+	}
+	failProbe = false
+	code, effective := enable(true, true)
+	if code != 200 || effective["notice_bound"] != true || effective["notice_agent_enabled"] != true ||
+		effective["revision"] != revision.(float64)+1 || probes != 2 || reads != 0 ||
+		effective["notice_account"] != nil || effective["replies_enabled"] != false || effective["auto_comment_likes_enabled"] != false {
+		t.Fatalf("enable = %d, view=%v, probes=%d reads=%d", code, effective, probes, reads)
+	}
+	code, disabled := f.request("POST", localDouyinWebRoute, map[string]any{
+		"action": "set_notice_agent", "revision": effective["revision"], "allow_notice_agent": false,
+	}, true)
+	if code != 200 || disabled["notice_agent_enabled"] != false {
+		t.Fatalf("disable = %d %v", code, disabled)
+	}
+	revision = disabled["revision"]
+	code, effective = enable(true, true)
+	if code != 200 || effective["notice_agent_enabled"] != true || probes != 2 || reads != 0 {
+		t.Fatalf("enable reused binding incorrectly: %d %v probes=%d reads=%d", code, effective, probes, reads)
+	}
+}
+
+func TestLocalDouyinCommentWorkbenchAuthorization(t *testing.T) {
+	f, manager := newLocalDouyinWebFixture(t)
+	initializeDouyinWeb(t, f)
+	_, login := f.request("POST", localDouyinWebRoute, map[string]any{"action": "begin", "revision": 0, "approve_profile": true}, true)
+	_, login = f.request("POST", localDouyinWebRoute, map[string]any{"action": "confirm", "revision": login["revision"], "attempt_id": login["attempt_id"]}, true)
+	_, login = f.request("POST", localDouyinWebRoute, map[string]any{"action": "set_works", "revision": login["revision"], "allow_works": false}, true)
+	_, login = f.request("POST", localDouyinWebRoute, map[string]any{"action": "set_read", "revision": login["revision"], "allow_read": false}, true)
+	revision := login["revision"].(float64)
+	probes := 0
+	var probeErr error = stationbrowser.ErrDouyinWebLoginRequired
+	account := strings.Repeat("a", 64)
+	manager.probeNotice = func(_ context.Context, _ string, authorize func() error) (string, error) {
+		probes++
+		if probeErr != nil {
+			return "", probeErr
+		}
+		return account, authorize()
+	}
+	manager.readNotice = func(context.Context, string, stationbrowser.DouyinNoticeRequest, func() error) (stationbrowser.DouyinNoticePage, error) {
+		t.Error("granting access must not read notifications")
+		return stationbrowser.DouyinNoticePage{}, errors.New("unexpected read")
+	}
+	enable := func(markRead, replies bool) (int, map[string]any) {
+		return f.request("POST", localDouyinNoticePath, map[string]any{
+			"action": "enable_comment_workbench", "revision": revision, "allow_mark_read": markRead, "allow_replies": replies,
+		}, true)
+	}
+	if code, _ := enable(false, false); code != 403 || probes != 0 {
+		t.Fatalf("request without notification consent reached browser: status=%d", code)
+	}
+	if code, _ := enable(true, true); code != 409 || probes != 1 {
+		t.Fatalf("failed verification should block all new grants: status=%d", code)
+	}
+	_, afterFailure := f.request("GET", localDouyinWebRoute, nil, false)
+	for _, field := range []string{"works_enabled", "read_enabled", "comments_enabled", "notice_agent_enabled", "replies_enabled"} {
+		if afterFailure[field] != false || afterFailure["revision"] != revision {
+			t.Fatalf("failed verification changed %s: %v", field, afterFailure)
+		}
+	}
+	probeErr = nil
+	code, granted := enable(true, false)
+	if code != 200 || granted["revision"] != revision+1 || granted["read_scope"] != "home_and_videos" || probes != 2 {
+		t.Fatalf("combined authorization: status=%d view=%v probes=%d", code, granted, probes)
+	}
+	for _, field := range []string{"works_enabled", "read_enabled", "comments_enabled", "notice_bound", "notice_agent_enabled"} {
+		if granted[field] != true {
+			t.Errorf("missing %s: %v", field, granted)
+		}
+	}
+	for _, field := range []string{"replies_enabled", "likes_enabled", "auto_comment_likes_enabled", "publish_enabled"} {
+		if granted[field] != false {
+			t.Errorf("unexpected %s: %v", field, granted)
+		}
+	}
+	revision++
+	code, granted = enable(true, true)
+	if code != 200 || granted["replies_enabled"] != true || granted["revision"] != revision+1 {
+		t.Fatalf("explicit reply grant: status=%d view=%v", code, granted)
+	}
+	revision++
+	code, granted = enable(true, false)
+	if code != 200 || granted["replies_enabled"] != true || granted["revision"] != revision {
+		t.Fatalf("repeat authorization changed existing grants: status=%d view=%v", code, granted)
+	}
+	account = strings.Repeat("b", 64)
+	if code, _ := enable(true, true); code != 409 {
+		t.Fatalf("different account used the old confirmation: status=%d", code)
+	}
+}

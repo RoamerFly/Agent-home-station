@@ -26,10 +26,19 @@ func (h *localChatService) attachApplications(registry apphost.Registry) (apphos
 	if err != nil {
 		return apphost.Registry{}, nil, err
 	}
+	h.creator = &creatorAutomation{chat: h,
+		bilibili: creatorAutomationLane{wake: make(chan struct{}, 1)}, douyin: creatorAutomationLane{wake: make(chan struct{}, 1)},
+		scanPage: map[string]int{}}
 	apps := []stationhost.Attachment{{Mount: func(owner *websession.Store, mux *http.ServeMux) {
 		h.home.appPersonaRoutes(owner, mux, registry)
 		h.home.bilibiliRoutes(owner, mux, registry)
 		h.home.douyinRoutes(owner, mux, registry, h.ctx)
+		h.creator.routes(owner, mux)
+		h.home.creatorUsageRoutes(owner, mux)
+		h.creator.douyinCommentRoutes(owner, mux)
+		h.creator.douyinUnderstandingRoutes(owner, mux)
+		go h.creator.run(h.ctx, "bilibili")
+		go h.creator.run(h.ctx, "douyin")
 	}}}
 	if h.wechat != nil {
 		h.wechat.stationConversation = h.conversation

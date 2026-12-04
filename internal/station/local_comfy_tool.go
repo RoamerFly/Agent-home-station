@@ -250,8 +250,8 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		return "", errors.New("ComfyUI 标题须为不超过 100 字的单行文字")
 	}
 	t, g := e.tool, e.grant
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: g.FishID, Thread: g.OwnerID, Sender: g.OwnerID, TraceID: t.traceID})
-	if !ok {
+	source, ok := t.artifactSource(g)
+	if !ok || source == nil {
 		return "", errors.New("本轮来源已变化，未提交 ComfyUI")
 	}
 	args := localComfyJobInput{Origin: source, Trace: t.traceID, Binding: e.deployment.Binding, Workflow: in.Workflow,

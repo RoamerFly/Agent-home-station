@@ -218,13 +218,10 @@ func creatorPublicationChat(t *testing.T, lost, revoke, actualProcess bool) (*lo
 				}
 				return localToolCall(localPublicationToolName, map[string]any{"action": "submit", "job_id": job}), nil
 			}
-			if !lost && !revoke && !strings.Contains(history, "7391234567890123456") {
-				t.Fatal("accepted work ID absent")
-			}
 			if strings.Contains(history, "publication-staging") || strings.Contains(history, "web-login") {
 				t.Fatal("host-only staging or profile escaped into model")
 			}
-			return `{"action":"reply","messages":["已登记合成发布流程，按原任务核对。"]}`, nil
+			return `{"action":"reply","messages":["作品已送审。"]}`, nil
 		}}, nil
 	}
 	text := "将已制作的合成视频以仅自己可见发布，并保留原任务回执"
@@ -256,6 +253,36 @@ func creatorPublicationChat(t *testing.T, lost, revoke, actualProcess bool) (*lo
 	}
 	if code, _ := sendWhenIdle(); code != 200 || calls != 5 {
 		t.Fatal("request replay invoked model or upload")
+	}
+	if s.uploads != 0 || s.submits != 0 {
+		t.Fatalf("agent bypassed publication approval: upload=%d submit=%d", s.uploads, s.submits)
+	}
+	const reviewPath = "/api/local/publications/review"
+	code, review := f.request("GET", reviewPath+"?app_id=douyin&job_id="+job, nil, false)
+	if code != 200 {
+		t.Fatalf("read owner review: %d %#v", code, review)
+	}
+	approval := map[string]any{
+		"app_id": "douyin", "job_id": job, "revision": review["revision"], "manifest_sha256": review["task"].(map[string]any)["manifest_sha256"],
+		"connection_id": "web-page-text", "title": review["title"], "body": review["body"], "platform_options": review["platform_options"],
+	}
+	if code, _ := f.request("POST", reviewPath, approval, false); code != 403 {
+		t.Fatalf("approval accepted without CSRF: %d", code)
+	}
+	if code, _ := f.request("POST", "/api/local/publications", map[string]any{"action": "submit", "job_id": job}, true); code != 403 {
+		t.Fatalf("unreviewed submission accepted: %d", code)
+	}
+	old := approval["revision"]
+	approval["revision"] = old.(float64) + 1
+	if code, _ := f.request("POST", reviewPath, approval, true); code != 409 {
+		t.Fatalf("stale approval accepted: %d", code)
+	}
+	approval["revision"] = old
+	if code, received := f.request("POST", reviewPath, approval, true); code != 200 && !(revoke && code == 409) {
+		t.Fatalf("owner-approved publication: %d %#v", code, received)
+	}
+	if code, _ := f.request("POST", reviewPath, approval, true); code != 409 {
+		t.Fatalf("replayed approval submitted: %d", code)
 	}
 	return f, s, job, artifact
 }
