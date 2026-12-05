@@ -315,14 +315,21 @@
     const usageBoard = creatorUsageBoard(appURL, request);
     const cleanupURL = appURL + "/creator-rounds";
     const cleanup = !douyin && window.createCreatorWorkbenchCleanup({
-      bili, getContext: () => ({ viewer: connected() ? String(state.account.mid || "") : "", works: state.works }),
+      bili,
+      getContext: () => ({
+        viewer: connected() ? String(state.account.mid || "") : "", works: state.works, loaded: state.workLoaded,
+        loading: state.busy.has("works"), error: state.errors.get("works"),
+        accountProblem: state.busy.has("account") ? "正在核对 B 站账号…" :
+          state.errors.get("account") || "请在角色及设置中连接 B 站账号。"
+      }),
+      loadWorks: loadCatalog,
       getSettings: (offset) => request(cleanupURL + "?view=cleanup&offset=" + offset),
       setEnabled: setCommentCleanup,
       onDeleted(work, parent, id) { applyDeletedWorkComment(work, parent, id); updateCommentColumn(work); },
       ui: { element, button }
     });
     root.replaceChildren(rail, main);
-    if (cleanup) root.append(cleanup.dialog);
+    if (cleanup) root.append(cleanup.dialog, cleanup.confirmation);
     root.hidden = false;
 
     function error(name, problem) {
@@ -424,6 +431,7 @@
       const content = state.accountPage ? accountPage.node : ({ overview, rounds, works, settings })[state.page]();
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
       generation.setVisible(!state.accountPage && state.page === "works" && state.workTab === "drafts");
+      if (cleanup?.dialog.open) cleanup.syncCatalog();
       const workList = panel.querySelector(".cw-work-list");
       if (workList) workList.scrollTop = workScroll;
       restoreCommentViewport(commentViewport, panel);
@@ -2118,10 +2126,7 @@
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
       const clean = cleanup ? button("空间清理", "", cleanup.open) : null;
-      if (clean) {
-        clean.disabled = !connected() || !state.workLoaded;
-        clean.dataset.focusKey = "space-cleanup";
-      }
+      if (clean) clean.dataset.focusKey = "space-cleanup";
       bar.append(tabs, element("div", "cw-work-actions",
         state.workTab === "public" ? commentControls() : null,
         element("div", "cw-tools", state.workTab === "public" ? search : null, state.workTab === "public" ? clean : null, newWork)));
@@ -2247,7 +2252,9 @@
     }
     async function setCommentCleanup(viewer, enabled) {
       if (!viewer) throw new Error("请先连接当前 B 站账号。");
-      if (enabled && !window.confirm("开启后，工作台会在执行回合中自动删除经 B 站确认由拉黑你的用户发送的新评论。确认开启？")) return null;
+      if (enabled && !(await cleanup.confirmAction(
+        "工作台将在执行回合中自动删除经 B 站确认由拉黑你的用户发送的新评论。", "开启自动清理"
+      ))) return null;
       const result = await sendJSON(cleanupURL, { action: "cleanup-settings", account_mid: viewer, cleanup: enabled });
       if (state.automation && connected() && String(state.account.mid || "") === viewer) {
         state.automation.cleanup = result.enabled === true;

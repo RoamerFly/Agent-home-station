@@ -1,8 +1,31 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchCleanup = function ({ bili, getContext, getSettings, setEnabled, onDeleted, ui }) {
+  window.createCreatorWorkbenchCleanup = function ({ bili, getContext, loadWorks, getSettings, setEnabled, onDeleted, ui }) {
     const { element, button } = ui;
+    const confirmTitle = element("h2", "", "确认空间清理");
+    confirmTitle.id = "cw-cleanup-confirm-title";
+    const confirmText = element("p");
+    confirmText.id = "cw-cleanup-confirm-text";
+    const cancelConfirm = button("取消", "", () => confirmation.close("cancel"));
+    cancelConfirm.autofocus = true;
+    const approve = button("", "primary", () => confirmation.close("approve"));
+    const confirmation = element("dialog", "cw-cleanup cw-cleanup-confirm", confirmTitle, confirmText,
+      element("footer", "cw-tools cw-cleanup-footer", cancelConfirm, approve));
+    confirmation.setAttribute("aria-labelledby", confirmTitle.id);
+    confirmation.setAttribute("aria-describedby", confirmText.id);
+
+    function confirmAction(text, label) {
+      if (confirmation.open) return Promise.resolve(false);
+      confirmText.textContent = text;
+      approve.textContent = label;
+      confirmation.returnValue = "";
+      return new Promise((resolve) => {
+        confirmation.addEventListener("close", () => resolve(confirmation.returnValue === "approve"), { once: true });
+        confirmation.showModal();
+      });
+    }
+
     const pageSize = 20;
     const relationBatchSize = 5;
     const readInterval = 3200;
@@ -23,10 +46,13 @@
     title.id = "cw-cleanup-title";
     const status = element("p", "cw-cleanup-status");
     status.setAttribute("role", "status");
+    const catalogStatus = element("p", "cw-cleanup-status");
+    catalogStatus.setAttribute("role", "status");
+    const retryWorks = button("重试读取作品", "quiet", () => void loadWorks());
     const list = element("div", "cw-cleanup-results");
     list.setAttribute("aria-label", "待清理评论");
     let viewer = "";
-    let works = [];
+    let works = null;
     let pending = [];
     let workReview = null;
     let lastReadAt = 0;
@@ -63,7 +89,11 @@
       if (pending.length || workReview) void scan(true);
       else if (oneClickRun) void removeSelected(true);
     });
-    const stopButton = button("停止", "quiet", () => { stop = true; stopButton.disabled = true; });
+    const stopButton = button("停止", "quiet", () => {
+      stop = true;
+      note = "正在停止，等待当前请求结束…";
+      updateControls();
+    });
     const remove = button("删除所选评论", "primary", () => void removeSelected());
     const close = button("关闭", "quiet", () => dialog.close());
     const dialog = element("dialog", "cw-cleanup",
@@ -72,7 +102,8 @@
         element("small", "", "与点赞同用 30 分钟回合，开启后核对新评论。带楼中楼的主评论需手动确认。")),
       element("div", "cw-tools", element("label", "cw-cleanup-scope", "检索作品", select),
         element("label", "cw-cleanup-scope", "评论作者 UID", uid), start, oneClick, resume, stopButton),
-      status, list, element("footer", "cw-tools cw-cleanup-footer", remove), historyPanel);
+      element("div", "cw-tools cw-cleanup-catalog", catalogStatus, retryWorks), status, list,
+      element("footer", "cw-tools cw-cleanup-footer", remove), historyPanel);
     dialog.setAttribute("aria-labelledby", title.id);
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
     const resetFilters = () => { reset(); render(); };
@@ -96,26 +127,49 @@
       note = "";
     }
 
+    function syncCatalog(context = getContext()) {
+      if (!viewer && context.viewer && dialog.open) {
+        viewer = context.viewer;
+        void readHistory(false);
+      }
+      if (works !== context.works) {
+        works = context.works;
+        const selected = select.value;
+        const option = (label, value) => {
+          const node = element("option", "", label);
+          node.value = value;
+          return node;
+        };
+        select.replaceChildren(option("全部公开作品", ""), ...works.map((work) => option(work.title, work.id)));
+        if (works.some((work) => work.id === selected)) select.value = selected;
+      }
+      catalogStatus.textContent = !context.viewer ? context.accountProblem :
+        context.viewer !== viewer ? "当前 B 站账号已变化，请重新打开空间清理。" :
+        context.loading ? "正在读取公开作品…" :
+        context.error ? "公开作品加载失败。" + context.error :
+        !works.length ? "当前账号没有可清理的公开作品。" : "";
+      retryWorks.hidden = !context.viewer || context.viewer !== viewer || context.loading || (!context.error && works.length > 0);
+      updateControls();
+    }
+
     function open() {
       const context = getContext();
       if (viewer !== context.viewer) {
         reset();
         history = [];
+        showHistory(false);
+        logStatus.textContent = "";
         settingsReady = false;
+        enabled = false;
         uid.value = "";
+        select.value = "";
       }
       viewer = context.viewer;
-      works = context.works;
-      const selected = select.value;
-      const option = (label, value) => {
-        const node = element("option", "", label);
-        node.value = value;
-        return node;
-      };
-      select.replaceChildren(option("全部公开作品", ""), ...works.map((work) => option(work.title, work.id)));
-      if (works.some((work) => work.id === selected)) select.value = selected;
+      syncCatalog(context);
       render();
       if (!dialog.open) dialog.showModal();
+      if (!viewer) return;
+      if (!context.loaded && !context.loading && !context.error) void loadWorks();
       void readHistory(false);
     }
 
@@ -184,14 +238,17 @@
       auto.disabled = loadingSettings || !settingsReady;
       refreshLog.disabled = moreLog.disabled = loadingSettings;
       select.disabled = uid.disabled = busy;
-      start.disabled = oneClick.disabled = busy || !works.length;
+      const context = getContext();
+      const unavailable = !viewer || context.viewer !== viewer || context.loading || !!context.error;
+      start.disabled = oneClick.disabled = busy || unavailable || !works?.length;
+      retryWorks.disabled = busy;
       resume.hidden = !pending.length && !workReview && (!oneClickRun || !selectedRows().some((row) => !row.hasChildren));
       resume.textContent = oneClickRun ? "继续一键清理" : "继续检索";
-      resume.disabled = busy;
+      resume.disabled = busy || !viewer || context.viewer !== viewer;
       stopButton.hidden = !busy;
       stopButton.disabled = stop;
       close.disabled = busy;
-      remove.disabled = busy || !count;
+      remove.disabled = busy || !viewer || context.viewer !== viewer || !count;
       remove.textContent = count ? "删除所选评论（" + count + "）" : "删除所选评论";
     }
 
@@ -223,7 +280,9 @@
       if (stop) return null;
       requireViewer();
       try {
-        return await bili(action, { ...fields, account_mid: viewer });
+        const result = await bili(action, { ...fields, account_mid: viewer });
+        requireViewer();
+        return result;
       } finally {
         lastReadAt = performance.now();
       }
@@ -319,9 +378,9 @@
         }
         const scope = works.filter((work) => !select.value || work.id === select.value);
         if (!scope.length) return;
-        const target = value ? "UID " + value + " 的评论" : "B 站确认由拉黑你的用户发送的评论";
-        if (deleteOnCompletion && !window.confirm("一键清理将检索 " + scope.length + " 部公开作品并删除" + target +
-            "。带楼中楼的主评论会保留供单独核对。删除后无法撤销，确认继续？")) return;
+        const target = value ? " UID " + value + " 的评论" : "经 B 站确认由拉黑你的用户发送的评论";
+        if (deleteOnCompletion && !(await confirmAction("将检索 " + scope.length + " 部公开作品，并删除" + target +
+            "。带楼中楼的主评论会留待单独核对。删除后无法撤销。", "确认并开始"))) return;
         reset();
         oneClickRun = deleteOnCompletion;
         lookupUID = value;
@@ -334,17 +393,17 @@
       try {
         while (!stop && (pending.length || workReview)) {
           const page = pending[0];
-          if (workReview && page?.work.id !== workReview.id) {
-            note = "已读取本作品的评论，正在核对评论者关系…";
+          if (workReview && page?.work.id !== workReview.work.id) {
+            note = "正在核对《" + workReview.work.title + "》的评论者关系…";
             updateControls();
             if (!await classifyWork()) break;
-            finishedWorks.add(workReview.id);
+            finishedWorks.add(workReview.work.id);
             workReview = null;
             render();
             continue;
           }
-          workReview ||= { id: page.work.id, rows: [] };
-          note = "正在按页读取当前作品的评论…";
+          workReview ||= { work: page.work, rows: [] };
+          note = "正在读取《" + page.work.title + "》" + (page.root ? "楼中楼" : "主评论") + "第 " + page.number + " 页…";
           updateControls();
           const next = await inspect(page);
           if (!next) break;
@@ -374,7 +433,7 @@
       }
       const wholeThreads = rows.filter((row) => row.hasChildren).length;
       const impact = wholeThreads ? "其中 " + wholeThreads + " 条主评论会同时移除所在楼的回复。" : "";
-      if (!oneClick && !window.confirm("确认删除 " + rows.length + " 条所选评论？" + impact + " 删除后无法撤销。")) return;
+      if (!oneClick && !(await confirmAction("将删除 " + rows.length + " 条所选评论。" + impact + " 删除后无法撤销。", "确认删除"))) return;
       rows.sort((a, b) => Number(a.id === a.root) - Number(b.id === b.root));
       busy = true; stop = false; note = "正在逐条核对并删除…";
       render();
@@ -407,6 +466,6 @@
     }
 
     moreLog.hidden = true;
-    return { dialog, open };
+    return { dialog, confirmation, confirmAction, open, syncCatalog };
   };
 })();

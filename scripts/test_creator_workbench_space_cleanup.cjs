@@ -28,13 +28,16 @@ const rows = [
     let rootReads = 0;
     let threadReads = 0;
     let pauseRelations = false;
-    let decline = false;
     let pauseThread = false;
-    let cleanupConfirmations = 0;
-    page.on("dialog", (confirmation) => {
-      if (confirmation.message().startsWith("一键清理将检索")) cleanupConfirmations++;
-      return decline ? confirmation.dismiss() : confirmation.accept();
+    let catalogError = true;
+    let allowCatalog = () => {};
+    const catalogReleased = new Promise((resolve) => { allowCatalog = resolve; });
+    await page.addInitScript(() => {
+      window.confirm = () => false; // Windows WebView2 suppresses native script dialogs.
     });
+    const confirmation = page.getByRole("dialog", { name: "确认空间清理" });
+    const approve = (name) => confirmation.getByRole("button", { name, exact: true }).click();
+    const cancel = () => confirmation.getByRole("button", { name: "取消", exact: true }).click();
     await page.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -68,7 +71,13 @@ const rows = [
         const body = request.postDataJSON();
         switch (body.action) {
           case "status": return route.fulfill({ json: { logged_in: true, mid: "42" } });
-          case "works": return route.fulfill({ json: { items: [{ id: work, title: "合成公开作品" }] } });
+          case "works":
+            if (catalogError) {
+              await catalogReleased;
+              catalogError = false;
+              return route.fulfill({ status: 502, json: { error: "合成作品读取异常" } });
+            }
+            return route.fulfill({ json: { items: [{ id: work, title: "合成公开作品" }] } });
           case "comments":
             rootReads++;
             return route.fulfill({ json: { replies: rows, page: { count: 2 } } });
@@ -104,7 +113,13 @@ const rows = [
     await page.getByRole("button", { name: "作品与发布", exact: true }).click();
     await page.getByRole("button", { name: "空间清理", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "空间清理" });
+    await dialog.getByText("正在读取公开作品…", { exact: true }).waitFor();
+    allowCatalog();
+    await dialog.getByText(/公开作品加载失败.*合成作品读取异常/).waitFor();
+    await dialog.getByRole("button", { name: "重试读取作品", exact: true }).click();
+    await dialog.getByRole("option", { name: "合成公开作品" }).waitFor({ state: "attached" });
     await dialog.getByRole("checkbox", { name: "自动清理拉黑我的用户" }).click();
+    await approve("开启自动清理");
     await dialog.getByText("自动清理已开启。", { exact: true }).waitFor();
     assert.equal(enabled, true);
     await dialog.getByRole("button", { name: "开始检索" }).click();
@@ -119,6 +134,8 @@ const rows = [
     await dialog.getByRole("button", { name: "开始检索" }).click();
     await dialog.getByText("合成 UID 目标", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: "删除所选评论（1）" }).click();
+    assert.equal(written.length, 0);
+    await approve("确认删除");
     await dialog.getByText("本批处理完成，可查看每条结果。", { exact: false }).waitFor();
     await dialog.getByText("删除记录", { exact: true }).click();
     await dialog.getByText(/指定作者 · UID 901 · 评论 .* · 删除/).waitFor();
@@ -128,18 +145,20 @@ const rows = [
     assert.equal(written[0].cleanup_author, "901");
     assert.equal(written[0].cleanup_by_uid, true);
     await dialog.getByRole("textbox", { name: "要清理的评论作者 UID" }).clear();
-    decline = true;
+    const readCountBeforeConfirm = rootReads;
     await dialog.getByRole("button", { name: "一键清理", exact: true }).click();
-    assert.equal(cleanupConfirmations, 1);
+    await confirmation.getByText(/检索 1 部公开作品/).waitFor();
+    await cancel();
+    await confirmation.waitFor({ state: "hidden" });
     assert.equal(written.length, 1);
-    decline = false;
+    assert.equal(rootReads, readCountBeforeConfirm);
     pauseThread = true;
     await dialog.getByRole("button", { name: "一键清理", exact: true }).click();
+    await approve("确认并开始");
     await dialog.getByText(/合成限流.*检索进度已保留/).waitFor();
     assert.equal(written.length, 1);
     await dialog.getByRole("button", { name: "继续一键清理" }).click();
     await dialog.getByText(/已检索 1 \/ 1 部作品.*匹配 2 条，已删除 1 条。.*一键清理完成/).waitFor();
-    assert.equal(cleanupConfirmations, 2);
     assert.equal(written.length, 2);
     assert.equal(written[1].target, "102");
     assert.equal(written[1].cleanup_author, "900");
@@ -161,11 +180,11 @@ const rows = [
     await cleanupSwitch.click();
     await page.getByRole("status").getByText("自动清理已关闭", { exact: true }).waitFor();
     assert.equal(enabled, false);
-    decline = true;
     await cleanupSwitch.click();
+    await cancel();
+    await confirmation.waitFor({ state: "hidden" });
     assert.equal(await cleanupSwitch.isChecked(), false);
     assert.equal(enabled, false);
-    decline = false;
     assert.equal(await page.getByRole("switch", { name: "评论自动点赞" }).isChecked(), true);
     assert.equal(await page.getByRole("switch", { name: "评论自动回复" }).isChecked(), false);
     await page.getByRole("button", { name: "作品与发布", exact: true }).click();
@@ -176,6 +195,7 @@ const rows = [
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await page.getByRole("button", { name: "角色及设置", exact: true }).click();
     await cleanupSwitch.click();
+    await approve("开启自动清理");
     await page.getByRole("status").getByText("自动清理已开启", { exact: true }).waitFor();
     assert.equal(enabled, true);
     console.log("Space cleanup supports confirmed one-click execution, resumption, thread protection, and shared automation settings.");

@@ -340,6 +340,8 @@ body.creator-window { margin: 0; overflow: hidden; }
   border: 1px solid var(--line); border-radius: 12px; background: var(--paper); color: var(--ink); }
 .cw-cleanup::backdrop { background: #10233a62; }
 .cw-cleanup[open] { display: grid; gap: 12px; }
+.cw-cleanup-confirm { width: min(460px, calc(100vw - 32px)); }
+.cw-cleanup-confirm p { margin: 0; }
 .cw-cleanup header { justify-content: space-between; }
 .cw-cleanup .cw-tools { flex-wrap: wrap; }
 .cw-cleanup .cw-button { min-height: 44px; }
