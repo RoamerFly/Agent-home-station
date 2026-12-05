@@ -77,7 +77,9 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 				out, err = b.login(r.Context(), in, binding)
 			}
 		} else {
-			if in.ReviewReply {
+			if in.Action == "cleanup-block" {
+				out, err = b.blockCleanedAuthor(r.Context(), h.dataDir, record.FishID, record.LocalOwner.ID, in)
+			} else if in.ReviewReply {
 				out, err = b.sendReviewReply(r.Context(), h.dataDir, record.FishID, record.LocalOwner.ID, in)
 			} else {
 				if in.Kind == "video" && in.CleanupAuthor == "" && (in.Action == "like" || in.Action == "reply" || in.Action == "delete") {
@@ -210,7 +212,7 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 		return nil, err
 	}
 	comment := strings.HasPrefix(path, "/x/v2/reply")
-	if comment || path == biliCleanupRelationPath {
+	if comment || path == biliCleanupRelationPath || path == biliCleanupBlockPath {
 		if pause, active := b.platformBackoff(time.Now()); active {
 			return nil, pause
 		}

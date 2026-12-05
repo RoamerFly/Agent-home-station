@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -162,5 +164,93 @@ func TestBiliCleanupRelationHandlesNeutralRelationshipSentinel(t *testing.T) {
 				t.Fatalf("relation = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBiliCleanupBlockRequiresAcceptedDeletionAndCurrentReverseBlock(t *testing.T) {
+	const work = "BV1GJ411x7h7"
+	var blocks int
+	outgoing := "{\"mid\":0,\"attribute\":0}"
+	reverse := "{\"mid\":123,\"attribute\":128}"
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case biliCleanupRelationPath:
+			if r.URL.Query().Get("mid") != "900" {
+				t.Fatalf("unexpected author: %v", r.URL.Query())
+			}
+			return "{\"code\":0,\"data\":{\"relation\":" + outgoing + ",\"be_relation\":" + reverse + "}}"
+		case biliCleanupBlockPath:
+			if err := r.ParseForm(); err != nil || r.Method != "POST" || r.Form.Get("act") != "5" ||
+				r.Form.Get("fid") != "900" || r.Form.Get("csrf") == "" {
+				t.Fatalf("unexpected block request: %v %v", r.Form, err)
+			}
+			blocks++
+			outgoing = "{\"mid\":900,\"attribute\":128}"
+			return "{\"code\":0}"
+		default:
+			t.Fatalf("unexpected request %s", r.URL.Path)
+			return ""
+		}
+	})
+	ctx := t.Context()
+	data := t.TempDir()
+	const fish, owner, viewer = "fish", "owner", "123"
+	scope := localCheckpointKey("creator-automation-v1", fish, owner, "bilibili", viewer)
+	in := biliWorkbenchInput{Action: "cleanup-block", AccountMID: viewer, CleanupAuthor: "900", RequestID: "cleaned-comment",
+		BVID: work, Root: "400", Target: "401"}
+	if _, err := b.blockCleanedAuthor(ctx, data, fish, owner, in); err == nil {
+		t.Fatal("missing receipt allowed")
+	}
+	deletion := map[string]any{"action": "delete", "state": "accepted", "account_mid": viewer,
+		"cleanup_record": biliCleanupRecord{UID: "900", Name: "Synthetic", SentAt: 1000, DeletedAt: 2000}}
+	path := b.operationReceiptPath(in.RequestID)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	save := func() {
+		t.Helper()
+		raw, err := json.Marshal(deletion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	if _, err := b.blockCleanedAuthor(ctx, data, fish, owner, in); err == nil {
+		t.Fatal("receipt absent in owner's cleanup history was allowed")
+	}
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordBiliCleanup(ctx, db, scope, in, deletion); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	deletion["result"] = map[string]any{"already_deleted": true}
+	save()
+	if _, err := b.blockCleanedAuthor(ctx, data, fish, owner, in); err == nil {
+		t.Fatal("already missing comment allowed a block")
+	}
+	delete(deletion, "result")
+	save()
+	wrongAuthor := in
+	wrongAuthor.CleanupAuthor = "901"
+	if _, err := b.blockCleanedAuthor(ctx, data, fish, owner, wrongAuthor); err == nil {
+		t.Fatal("unrelated author allowed")
+	}
+	reverse = "{\"mid\":0,\"attribute\":0}"
+	if got, err := b.blockCleanedAuthor(ctx, data, fish, owner, in); err != nil || got["state"] != "skipped" || blocks != 0 {
+		t.Fatalf("removed reverse block was not skipped: %v %v %d", got, err, blocks)
+	}
+	reverse = "{\"mid\":123,\"attribute\":128}"
+	if got, err := b.blockCleanedAuthor(ctx, data, fish, owner, in); err != nil || got["state"] != "accepted" || blocks != 1 {
+		t.Fatalf("authorized block: %v %v %d", got, err, blocks)
+	}
+	if got, err := b.blockCleanedAuthor(ctx, data, fish, owner, in); err != nil || got["state"] != "already_blocked" || blocks != 1 {
+		t.Fatalf("block replay: %v %v %d", got, err, blocks)
 	}
 }

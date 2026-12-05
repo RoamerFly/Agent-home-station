@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-const biliCleanupRelationPath = "/x/space/wbi/acc/relation"
+const (
+	biliCleanupRelationPath = "/x/space/wbi/acc/relation"
+	biliCleanupBlockPath    = "/x/relation/modify"
+)
 
 // An outgoing block is in relation. Only the reverse record, addressed to
 // the signed-in viewer, can establish a block by the comment author.
@@ -36,11 +39,7 @@ func biliCleanupRelation(data map[string]any, viewer, author string) string {
 }
 
 func (b *biliWorkbench) readCleanupRelation(ctx context.Context, cookie, viewer, author string, nav map[string]any) (string, error) {
-	q := url.Values{"mid": {author}}
-	if err := biliSignSpace(q, nav, time.Now().Unix()); err != nil {
-		return "", err
-	}
-	data, err := b.api(ctx, biliCleanupRelationPath, q, cookie, false)
+	data, err := b.cleanupRelationship(ctx, cookie, author, nav)
 	if err != nil {
 		var response *biliResponseError
 		if errors.As(err, &response) && response.code == -404 {
@@ -49,6 +48,82 @@ func (b *biliWorkbench) readCleanupRelation(ctx context.Context, cookie, viewer,
 		return "", err
 	}
 	return biliCleanupRelation(data, viewer, author), nil
+}
+
+func (b *biliWorkbench) cleanupRelationship(ctx context.Context, cookie, author string, nav map[string]any) (map[string]any, error) {
+	q := url.Values{"mid": {author}}
+	if err := biliSignSpace(q, nav, time.Now().Unix()); err != nil {
+		return nil, err
+	}
+	return b.api(ctx, biliCleanupRelationPath, q, cookie, false)
+}
+
+func (b *biliWorkbench) blockCleanedAuthor(ctx context.Context, dataDir, fish, owner string, in biliWorkbenchInput) (map[string]any, error) {
+	if !biliRequestID.MatchString(in.RequestID) || !biliInteger.MatchString(in.AccountMID) {
+		return nil, errors.New("需要当前 B 站账号及成功删除的清理回执")
+	}
+	cookie := b.cookie()
+	csrf := biliCookieValue(cookie, "bili_jct")
+	if csrf == "" {
+		return nil, errors.New("请先连接 B 站账号")
+	}
+	nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+	if err != nil {
+		return nil, err
+	}
+	if nav["isLogin"] != true || biliString(nav["mid"]) != in.AccountMID {
+		return nil, errors.New("B 站账号已变化")
+	}
+	var receipt struct {
+		State   string            `json:"state"`
+		Action  string            `json:"action"`
+		Account string            `json:"account_mid"`
+		Record  biliCleanupRecord `json:"cleanup_record"`
+		Result  struct {
+			AlreadyDeleted bool `json:"already_deleted"`
+		} `json:"result"`
+	}
+	raw, err := os.ReadFile(b.operationReceiptPath(in.RequestID))
+	if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.State != "accepted" || receipt.Action != "delete" ||
+		receipt.Account != in.AccountMID || receipt.Record.DeletedAt == 0 || receipt.Result.AlreadyDeleted {
+		return nil, errors.New("找不到此账号已成功删除的清理回执")
+	}
+	author := receipt.Record.UID
+	if !biliInteger.MatchString(author) || author == in.AccountMID || in.CleanupAuthor != author {
+		return nil, errors.New("清理回执的评论作者不匹配")
+	}
+	db, err := openCreatorLedger(ctx, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	scope := localCheckpointKey("creator-automation-v1", fish, owner, "bilibili", in.AccountMID)
+	var logged bool
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bili_cleanup_log WHERE scope=? AND uid=? AND sent_at=? AND deleted_at=?)`,
+		scope, author, receipt.Record.SentAt, receipt.Record.DeletedAt).Scan(&logged)
+	if err != nil {
+		return nil, err
+	}
+	if !logged {
+		return nil, errors.New("删除回执尚未同步到当前账号的清理记录")
+	}
+
+	data, err := b.cleanupRelationship(ctx, cookie, author, nav)
+	if err != nil {
+		return nil, err
+	}
+	outgoing := biliMap(data["relation"])
+	if biliString(outgoing["mid"]) == author && biliString(outgoing["attribute"]) == "128" {
+		return map[string]any{"state": "already_blocked"}, nil
+	}
+	if biliCleanupRelation(data, in.AccountMID, author) != "blocked" {
+		return map[string]any{"state": "skipped", "reason": "B 站未确认对方仍拉黑当前账号"}, nil
+	}
+	form := url.Values{"fid": {author}, "act": {"5"}, "re_src": {"11"}, "csrf": {csrf}}
+	if _, err := b.api(ctx, biliCleanupBlockPath, form, cookie, true); err != nil {
+		return nil, err
+	}
+	return map[string]any{"state": "accepted"}, nil
 }
 
 func (b *biliWorkbench) checkCleanupAuthors(ctx context.Context, cookie, viewer string, nav map[string]any, authors []string) (map[string]any, error) {

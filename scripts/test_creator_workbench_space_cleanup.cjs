@@ -22,6 +22,7 @@ const rows = [
   try {
     const page = await browser.newPage({ viewport: { width: 1050, height: 760 } });
     const written = [];
+    const blocked = [];
     let enabled = false;
     let history = [];
     let checks = 0;
@@ -29,6 +30,7 @@ const rows = [
     let threadReads = 0;
     let pauseRelations = false;
     let pauseThread = false;
+    let pauseBlock = true;
     let catalogError = true;
     let allowCatalog = () => {};
     const catalogReleased = new Promise((resolve) => { allowCatalog = resolve; });
@@ -98,6 +100,16 @@ const rows = [
             }
             if (body.cleanup_authors.length === 1) assert.deepEqual(body.cleanup_authors, ["901"]);
             return route.fulfill({ json: { relations: { "900": "blocked", "901": "unmarked" } } });
+          case "cleanup-block":
+            assert.equal(written.length, 2);
+            assert.equal(body.cleanup_author, "900");
+            assert.equal(body.request_id, written[1].request_id);
+            if (pauseBlock) {
+              pauseBlock = false;
+              return route.fulfill({ status: 400, json: { error: "合成拉黑限流" } });
+            }
+            blocked.push(body);
+            return route.fulfill({ json: { state: "accepted" } });
           case "delete":
             written.push(body);
             history = [{ uid: "901", name: "指定作者", sent_at: 1796306400, deleted_at: 1796392800000 }];
@@ -130,7 +142,10 @@ const rows = [
     assert.equal(await candidates.last().isChecked(), true);
     assert.equal(checks, 1);
     assert.equal(written.length, 0);
+    const blockOption = dialog.getByRole("checkbox", { name: "一键清理后拉黑已删除评论的作者" });
+    assert.equal(await blockOption.isChecked(), false);
     await dialog.getByRole("textbox", { name: "要清理的评论作者 UID" }).fill("901");
+    assert.equal(await blockOption.isDisabled(), true);
     await dialog.getByRole("button", { name: "开始检索" }).click();
     await dialog.getByText("合成 UID 目标", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: "删除所选评论（1）" }).click();
@@ -152,13 +167,21 @@ const rows = [
     await confirmation.waitFor({ state: "hidden" });
     assert.equal(written.length, 1);
     assert.equal(rootReads, readCountBeforeConfirm);
+    await blockOption.check();
     pauseThread = true;
     await dialog.getByRole("button", { name: "一键清理", exact: true }).click();
+    await confirmation.getByText(/将回拉黑已成功删除评论/).waitFor();
     await approve("确认并开始");
     await dialog.getByText(/合成限流.*检索进度已保留/).waitFor();
     assert.equal(written.length, 1);
     await dialog.getByRole("button", { name: "继续一键清理" }).click();
+    await dialog.getByText(/合成拉黑限流.*待回拉黑作者已保留/).waitFor();
+    assert.equal(written.length, 2);
+    assert.equal(blocked.length, 0);
+    await dialog.getByRole("button", { name: "继续一键清理", exact: true }).click();
     await dialog.getByText(/已检索 1 \/ 1 部作品.*匹配 2 条，已删除 1 条。.*一键清理完成/).waitFor();
+    await dialog.getByText("B 站已受理拉黑", { exact: true }).waitFor();
+    assert.equal(blocked.length, 1);
     assert.equal(written.length, 2);
     assert.equal(written[1].target, "102");
     assert.equal(written[1].cleanup_author, "900");
