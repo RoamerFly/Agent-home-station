@@ -12,14 +12,9 @@ import (
 	"time"
 )
 
-func TestBiliSpaceCleanupUsesActualReverseRelationshipAndOwnRound(t *testing.T) {
+func TestBiliSpaceCleanupManualDeleteVerifiesAuthorAndKeepsHistory(t *testing.T) {
 	const work = "BV1GJ411x7h7"
-	f := localChatFixture(t)
 	ctx := t.Context()
-	owner, err := f.handler.home.applicationOwner()
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := time.Now()
 	root := fmt.Sprintf(`{"rpid":100,"oid":42,"type":1,"root":0,"rcount":3,"mid":902,"ctime":%d,"member":{"uname":"第三位观众"},"content":{"message":"合成主评论"}}`, now.Unix())
 	children := fmt.Sprintf(`[
@@ -59,42 +54,21 @@ func TestBiliSpaceCleanupUsesActualReverseRelationshipAndOwnRound(t *testing.T) 
 		t.Fatalf("unexpected request %s", r.URL.Path)
 		return ""
 	})
-	f.handler.home.biliWorkbench = b
-	service := &creatorAutomation{chat: f.handler.chat}
-	a := creatorPlatformAccount{App: "bilibili", Fish: owner.FishID, Owner: owner.ID, ID: "123", Scope: "fixture", Cookie: b.cookie()}
-	a.Nav, err = b.api(ctx, "/x/web-interface/nav", nil, a.Cookie, false)
-	if err != nil {
-		t.Fatal(err)
-	}
 	data := t.TempDir()
 	db, err := openCreatorLedger(ctx, data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := setBiliCleanupEnabled(ctx, db, a.Scope, true, now); err != nil {
+	const scope = "fixture"
+	reverseDelete := biliWorkbenchInput{Action: "delete", Kind: "video", BVID: work, Root: "100", Target: "200",
+		CleanupAuthor: "900", AccountMID: "123", RequestID: "manual-reverse-cleanup"}
+	receipt, err := b.execute(ctx, reverseDelete)
+	if err != nil || biliMap(receipt)["state"] != "accepted" {
+		t.Fatalf("manual reverse cleanup failed: %v %v", receipt, err)
+	}
+	if err := recordBiliCleanup(ctx, db, scope, reverseDelete, biliMap(receipt)); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := service.collect(ctx, db, a, work, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := settleCreatorRounds(ctx, db, a.Scope, now); err != nil {
-		t.Fatal(err)
-	}
-	settings, err := readCreatorSettings(ctx, db, a.Scope)
-	if err != nil || !settings.Cleanup || settings.Likes || settings.Replies {
-		t.Fatalf("incorrect independent setting: %+v %v", settings, err)
-	}
-	round, err := dueCreatorRound(ctx, db, a.Scope, settings, time.Now())
-	if err != nil || round == nil || round.Due-round.Start != int64(creatorRoundWindow/time.Second) {
-		t.Fatalf("cleanup not queued in the existing window: %+v %v", round, err)
-	}
-	service.executeRound(ctx, db, a, settings, *round)
-	if !reflect.DeepEqual(deletes, []string{"200"}) {
-		t.Fatalf("automatic cleanup deleted the wrong targets: %v", deletes)
-	}
-	if round, err := dueCreatorRound(ctx, db, a.Scope, settings, time.Now()); err != nil || round != nil {
-		t.Fatalf("finished cleanup was queued again: %+v %v", round, err)
 	}
 
 	in := biliWorkbenchInput{Action: "delete", Kind: "video", BVID: work, Root: "100", Target: "100", AccountMID: "123",
@@ -112,7 +86,7 @@ func TestBiliSpaceCleanupUsesActualReverseRelationshipAndOwnRound(t *testing.T) 
 		if err != nil || biliMap(result)["state"] != "accepted" {
 			t.Fatalf("UID deletion failed: %v %v", result, err)
 		}
-		if err := recordBiliCleanup(ctx, db, a.Scope, in, biliMap(result)); err != nil {
+		if err := recordBiliCleanup(ctx, db, scope, in, biliMap(result)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,11 +98,7 @@ func TestBiliSpaceCleanupUsesActualReverseRelationshipAndOwnRound(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	persisted, err := readCreatorSettings(ctx, reopened, a.Scope)
-	if err != nil || !persisted.Cleanup {
-		t.Fatalf("cleanup preference did not survive reopening: %+v %v", persisted, err)
-	}
-	logs, err := biliCleanupHistory(ctx, reopened, a.Scope, 0)
+	logs, err := biliCleanupHistory(ctx, reopened, scope, 0)
 	if err != nil || len(logs) != 2 {
 		t.Fatalf("missing cleanup history: %+v %v", logs, err)
 	}
@@ -252,5 +222,67 @@ func TestBiliCleanupBlockRequiresAcceptedDeletionAndCurrentReverseBlock(t *testi
 	}
 	if got, err := b.blockCleanedAuthor(ctx, data, fish, owner, in); err != nil || got["state"] != "already_blocked" || blocks != 1 {
 		t.Fatalf("block replay: %v %v %d", got, err, blocks)
+	}
+}
+
+func TestBiliCleanupRetiresOnlyAutomaticModeration(t *testing.T) {
+	ctx := t.Context()
+	data := t.TempDir()
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.ExecContext(ctx, `PRAGMA user_version=0;
+INSERT INTO settings VALUES ('bili',1,1,7,10,10);
+INSERT INTO round(id,scope,work,start,due,manual,state) VALUES
+ ('clean','bili','BV1GJ411x7h7',1,12,0,'pending'),
+ ('mixed','bili','BV1GJ411x7h7',1,12,0,'pending'),
+ ('historical-mixed','bili','BV1GJ411x7h7',1,12,0,'completed'),
+ ('normal','bili','BV1GJ411x7h7',1,12,0,'pending'),
+ ('douyin','dy','123456',1,12,0,'pending');
+INSERT INTO event(scope,work,id,root,text,author,time,seen,round,like_state,reply_state,can_like,can_reply) VALUES
+ ('bili','BV1GJ411x7h7','100','100','','',1,1,'clean','off','off',1,1),
+ ('bili','BV1GJ411x7h7','101','101','','',1,1,'mixed','queued','queued',1,1),
+ ('bili','BV1GJ411x7h7','102','102','','',1,1,'historical-mixed','accepted','accepted',1,1),
+ ('bili','BV1GJ411x7h7','103','103','','',1,1,'normal','off','off',1,1),
+ ('dy','123456','104','104','','',1,1,'douyin','queued','queued',1,1);
+INSERT INTO bili_cleanup_config VALUES ('bili',1,1);
+INSERT INTO bili_cleanup_target VALUES ('bili','BV1GJ411x7h7','100','900','queued'),
+ ('bili','BV1GJ411x7h7','101','901','queued'),('bili','BV1GJ411x7h7','102','902','deleted');
+INSERT INTO bili_cleanup_log VALUES ('bili','902','Synthetic',10,2000);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := retireBiliAutomaticCleanup(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{"clean": "hidden", "mixed": "pending", "historical-mixed": "completed", "normal": "pending", "douyin": "pending"} {
+		var state string
+		if err := db.QueryRowContext(ctx, "SELECT state FROM round WHERE id=?", id).Scan(&state); err != nil || state != want {
+			t.Fatalf("round %s: got %s, want %s (%v)", id, state, want, err)
+		}
+	}
+	var enabled, queued int
+	if err := db.QueryRowContext(ctx, "SELECT enabled FROM bili_cleanup_config").Scan(&enabled); err != nil || enabled != 0 {
+		t.Fatalf("legacy cleanup still enabled: %d %v", enabled, err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM bili_cleanup_target WHERE state='queued'").Scan(&queued); err != nil || queued != 0 {
+		t.Fatalf("cleanup items still queued: %d %v", queued, err)
+	}
+	settings, err := readCreatorSettings(ctx, db, "bili")
+	if err != nil || !settings.Likes || !settings.Replies || settings.Revision != 7 {
+		t.Fatalf("other settings changed: %+v %v", settings, err)
+	}
+	round, err := dueCreatorRound(ctx, db, "bili", settings, time.Now())
+	if err != nil || round == nil || round.ID != "mixed" || len(round.Comments) != 1 ||
+		round.Comments[0].Like != "queued" || round.Comments[0].Reply != "queued" {
+		t.Fatalf("mixed round lost unrelated work: %+v %v", round, err)
+	}
+	rows, err := biliCleanupHistory(ctx, db, "bili", 0)
+	if err != nil || len(rows) != 1 || rows[0].UID != "902" {
+		t.Fatalf("history lost: %+v %v", rows, err)
 	}
 }

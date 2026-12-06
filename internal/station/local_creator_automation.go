@@ -147,17 +147,12 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 				websession.Fail(w, 400, "清理记录页码无效")
 				return
 			}
-			settings, err := readCreatorSettings(ctx, db, a.Scope)
-			if err != nil {
-				websession.Fail(w, 503, "清理设置暂不可读")
-				return
-			}
 			records, err := biliCleanupHistory(ctx, db, a.Scope, offset)
 			if err != nil {
 				websession.Fail(w, 503, "清理记录暂不可读")
 				return
 			}
-			websession.Respond(w, 200, map[string]any{"enabled": settings.Cleanup, "account_mid": a.ID,
+			websession.Respond(w, 200, map[string]any{"enabled": false, "account_mid": a.ID,
 				"records": records[:min(50, len(records))], "has_more": len(records) > 50})
 			return
 		}
@@ -202,7 +197,6 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		Work            string              `json:"work_id"`
 		Likes           *bool               `json:"likes"`
 		Replies         *bool               `json:"replies"`
-		Cleanup         *bool               `json:"cleanup"`
 		Revision        int64               `json:"revision"`
 		AccountRevision uint64              `json:"account_revision"`
 		Account         string              `json:"account_mid"`
@@ -219,16 +213,7 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if input.Action == "cleanup-settings" {
-		if a.App != "bilibili" || input.Account != a.ID || input.Cleanup == nil {
-			websession.Fail(w, 409, "请选择当前 B 站账号的自动清理设置")
-			return
-		}
-		if err := setBiliCleanupEnabled(ctx, db, a.Scope, *input.Cleanup, time.Now()); err != nil {
-			websession.Fail(w, 503, "自动清理设置暂未保存")
-			return
-		}
-		c.requestWake(a.App)
-		websession.Respond(w, 200, map[string]any{"enabled": *input.Cleanup})
+		websession.Fail(w, 409, "空间清理已改为手动，请从作品与发布打开空间清理。")
 		return
 	}
 	if input.Action == "round-cancel" || input.Action == "round-hide" {
@@ -433,13 +418,6 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	if err != nil {
 		return
 	}
-	if bili && setting.Cleanup && a.Nav == nil {
-		verified, err := c.account(ctx, app)
-		if err != nil || verified.Scope != a.Scope {
-			return
-		}
-		a = verified
-	}
 	now := time.Now()
 	if err := settleCreatorRounds(ctx, db, a.Scope, now); err != nil {
 		return
@@ -448,7 +426,7 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	if err != nil {
 		return
 	}
-	if round == nil && !setting.Likes && !setting.Replies && !setting.Cleanup {
+	if round == nil && !setting.Likes && !setting.Replies {
 		// Discovery needs only the enabled Bilibili account's latest work.
 		// Interaction settings from other accounts or platforms are irrelevant.
 		if b := c.chat.home.biliWorkbench; bili && b != nil && b.onLatestWork != nil && time.Now().After(lane.nextCatalog) {
@@ -463,7 +441,7 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 		c.executeRound(ctx, db, a, setting, *round)
 		return
 	}
-	if setting.Likes || setting.Replies || setting.Cleanup {
+	if setting.Likes || setting.Replies {
 		if bili && a.Nav == nil {
 			verified, err := c.account(ctx, app)
 			if err != nil || verified.Scope != a.Scope {
@@ -616,8 +594,7 @@ func (c *creatorAutomation) executeRound(ctx context.Context, db *sql.DB, a crea
 	defer cancel()
 	if err == nil {
 		_, _ = db.ExecContext(saveCtx, `UPDATE round SET state=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND
-(like_state='queued' OR reply_state='queued' OR EXISTS(SELECT 1 FROM bili_cleanup_target c
- WHERE c.scope=event.scope AND c.work=event.work AND c.id=event.id AND c.state='queued'))) OR (manual=0 AND due>?) THEN 'pending' ELSE 'completed' END,
+(like_state='queued' OR reply_state='queued')) OR (manual=0 AND due>?) THEN 'pending' ELSE 'completed' END,
 reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncertain' OR reply_state='uncertain')) THEN '平台回执未确认'
 WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='failed' OR reply_state='failed')) THEN '部分评论互动失败' ELSE '' END,
 next=0,attempts=0 WHERE id=? AND scope=? AND state='running'`,
@@ -649,12 +626,8 @@ next=0,attempts=0 WHERE id=? AND scope=? AND state='running'`,
 		if event.Reply == "queued" {
 			queuedBefore++
 		}
-		if event.Cleanup == "queued" {
-			queuedBefore++
-		}
 	}
-	if countErr := db.QueryRowContext(saveCtx, `SELECT COALESCE(SUM((like_state='queued')+(reply_state='queued')+
- EXISTS(SELECT 1 FROM bili_cleanup_target c WHERE c.scope=event.scope AND c.work=event.work AND c.id=event.id AND c.state='queued')),0)
+	if countErr := db.QueryRowContext(saveCtx, `SELECT COALESCE(SUM((like_state='queued')+(reply_state='queued')),0)
 FROM event WHERE round=? AND scope=?`, round.ID, a.Scope).Scan(&queuedAfter); countErr == nil && queuedAfter < queuedBefore {
 		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=0 WHERE id=? AND scope=? AND state='running'",
 			err.Error(), time.Now().Add(time.Minute).Unix(), round.ID, a.Scope)
@@ -713,17 +686,7 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 		}
 		return ctx.Err() != nil || b.creatorPlatformPaused()
 	}
-	knownRelations := make(map[string]string)
 	for _, event := range round.Comments {
-		if settings.Cleanup && event.Cleanup == "queued" {
-			deleted, err := c.performBiliCleanup(ctx, db, a, round, event, knownRelations)
-			if recordError(err) {
-				return firstError
-			}
-			if deleted || err != nil {
-				continue
-			}
-		}
 		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, settings.Likes, time.Now()) {
 			if recordError(c.performBili(ctx, db, a, round, event, "like_state")) {
 				return firstError

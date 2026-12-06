@@ -323,8 +323,7 @@
           state.errors.get("account") || "请在角色及设置中连接 B 站账号。"
       }),
       loadWorks: loadCatalog,
-      getSettings: (offset) => request(cleanupURL + "?view=cleanup&offset=" + offset),
-      setEnabled: setCommentCleanup,
+      getHistory: (offset) => request(cleanupURL + "?view=cleanup&offset=" + offset),
       onDeleted(work, parent, id) { applyDeletedWorkComment(work, parent, id); updateCommentColumn(work); },
       ui: { element, button }
     });
@@ -1034,10 +1033,6 @@
           element("p", "", row.text || "通知已收取，评论正文待读取"));
         if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
         if (row.reply === "accepted" && !row.draft) details.append(blank("已核对到本账号的回复。"));
-        if (row.cleanup === "queued") details.append(blank("待核对对方拉黑关系。"));
-        if (row.cleanup === "deleted") details.append(blank("已清理。"));
-        if (row.cleanup === "skipped") details.append(blank("已跳过自动删除，可在空间清理中核对。"));
-        if (row.cleanup === "uncertain") details.append(blank("删除回执待核对。"));
         if (row.like === "manual_unliked") details.append(blank("已手动取消点赞。"));
         if (row.like === "comments_closed" || row.reply === "comments_closed") details.append(blank("B 站评论区已关闭，已跳过互动。"));
         if (row.like === "uncertain" || row.reply === "uncertain") details.append(blank("平台回执待核对。"));
@@ -2250,26 +2245,10 @@
         throw reason;
       }
     }
-    async function setCommentCleanup(viewer, enabled) {
-      if (!viewer) throw new Error("请先连接当前 B 站账号。");
-      if (enabled && !(await cleanup.confirmAction(
-        "工作台将在执行回合中自动删除经 B 站确认由拉黑你的用户发送的新评论。", "开启自动清理"
-      ))) return null;
-      const result = await sendJSON(cleanupURL, { action: "cleanup-settings", account_mid: viewer, cleanup: enabled });
-      if (state.automation && connected() && String(state.account.mid || "") === viewer) {
-        state.automation.cleanup = result.enabled === true;
-      }
-      return result;
-    }
     async function saveCommentToggle(key, enabled) {
       state.commentSettingsSaved = "";
       await run("comment-settings", async () => {
         if (!state.automation) throw new Error("请先读取评论互动设置。");
-        if (key === "cleanup") {
-          const result = await setCommentCleanup(String(state.account?.mid || ""), enabled);
-          if (result) state.commentSettingsSaved = result.enabled ? "自动清理已开启" : "自动清理已关闭";
-          return;
-        }
         const selection = { likes: state.automation.likes, replies: state.automation.replies, [key]: enabled };
         await updateCommentAutomation(selection.likes, selection.replies);
         state.commentSettingsSaved = (key === "likes" ? "自动点赞" : "自动回复") + (enabled ? "已开启" : "已关闭");
@@ -2356,10 +2335,7 @@
       const [replies, replyControl] = toggle(!!state.automation?.replies, !replyReady,
         replyReady ? "开关即时保存。按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");
       replyControl.disabled ||= !interactionReady;
-      const [autoCleanup, cleanupControl] = douyin ? [] : toggle(!!state.automation?.cleanup, !interactionReady,
-        "在执行回合中清理开启后收到的、由拉黑你的用户发送的新评论。", "评论自动清理");
-      for (const [control, key] of [[likeControl, "likes"], [replyControl, "replies"], [cleanupControl, "cleanup"]]) {
-        if (!control) continue;
+      for (const [control, key] of [[likeControl, "likes"], [replyControl, "replies"]]) {
         control.dataset.focusKey = "settings-auto-" + key;
         control.addEventListener("change", () => void saveCommentToggle(key, control.checked));
       }
@@ -2384,7 +2360,6 @@
         field("工作站模型", element("div", "readonly", state.model ? "沿用工作站配置 · " + state.model : "沿用工作站配置")),
         element("hr"), element("h3", "", "评论互动"),
         field("评论自动点赞", likes), field("评论自动回复", replies),
-        ...(autoCleanup ? [field("评论自动清理", autoCleanup)] : []),
         commentSettingsStatus(), message("comment-settings"),
         field("互动窗口", element("div", "readonly", "同一作品 · 30 分钟内合并新评论并陆续处理")),
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),

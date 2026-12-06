@@ -23,7 +23,6 @@ const rows = [
     const page = await browser.newPage({ viewport: { width: 1050, height: 760 } });
     const written = [];
     const blocked = [];
-    let enabled = false;
     let history = [];
     let checks = 0;
     let rootReads = 0;
@@ -55,18 +54,12 @@ const rows = [
       }
       if (url.pathname === "/api/session") return route.fulfill({ json: { csrf: "fixture" } });
       if (url.pathname === app + "/creator-rounds") {
-        if (request.method() === "POST") {
-          const body = request.postDataJSON();
-          assert.equal(body.action, "cleanup-settings");
-          assert.equal(body.account_mid, "42");
-          enabled = body.cleanup;
-          return route.fulfill({ json: { enabled } });
-        }
+        assert.equal(request.method(), "GET", "space cleanup must not write creator rounds");
         if (url.searchParams.get("view") === "cleanup") {
-          return route.fulfill({ json: { account_mid: "42", enabled, records: history } });
+          return route.fulfill({ json: { account_mid: "42", records: history } });
         }
         if (url.searchParams.get("view") === "settings") {
-          return route.fulfill({ json: { likes: true, replies: false, cleanup: enabled, revision: 1 } });
+          return route.fulfill({ json: { likes: true, replies: false, revision: 1 } });
         }
       }
       if (url.pathname === app + "/workbench" && request.method() === "POST") {
@@ -130,10 +123,8 @@ const rows = [
     await dialog.getByText(/公开作品加载失败.*合成作品读取异常/).waitFor();
     await dialog.getByRole("button", { name: "重试读取作品", exact: true }).click();
     await dialog.getByRole("option", { name: "合成公开作品" }).waitFor({ state: "attached" });
-    await dialog.getByRole("checkbox", { name: "自动清理拉黑我的用户" }).click();
-    await approve("开启自动清理");
-    await dialog.getByText("自动清理已开启。", { exact: true }).waitFor();
-    assert.equal(enabled, true);
+    assert.equal(await dialog.getByRole("checkbox", { name: "自动清理拉黑我的用户" }).count(), 0);
+    await dialog.getByText(/空间清理仅在手动确认后执行/).waitFor();
     await dialog.getByRole("button", { name: "开始检索" }).click();
     await dialog.getByText("合成楼中楼", { exact: true }).waitFor();
     const candidates = dialog.getByRole("checkbox", { name: "选择 反向拉黑者 的评论" });
@@ -197,31 +188,12 @@ const rows = [
     assert.equal(written.length, 2);
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await page.getByRole("button", { name: "角色及设置", exact: true }).click();
-    const cleanupSwitch = page.getByRole("switch", { name: "评论自动清理" });
-    await page.locator("label.cw-switch").filter({ has: cleanupSwitch }).waitFor();
-    assert.equal(await cleanupSwitch.isChecked(), true);
-    await cleanupSwitch.click();
-    await page.getByRole("status").getByText("自动清理已关闭", { exact: true }).waitFor();
-    assert.equal(enabled, false);
-    await cleanupSwitch.click();
-    await cancel();
-    await confirmation.waitFor({ state: "hidden" });
-    assert.equal(await cleanupSwitch.isChecked(), false);
-    assert.equal(enabled, false);
-    assert.equal(await page.getByRole("switch", { name: "评论自动点赞" }).isChecked(), true);
+    const likeSwitch = page.getByRole("switch", { name: "评论自动点赞" });
+    await likeSwitch.waitFor();
+    assert.equal(await likeSwitch.isChecked(), true);
     assert.equal(await page.getByRole("switch", { name: "评论自动回复" }).isChecked(), false);
-    await page.getByRole("button", { name: "作品与发布", exact: true }).click();
-    await page.getByRole("button", { name: "空间清理", exact: true }).click();
-    const dialogSwitch = dialog.getByRole("checkbox", { name: "自动清理拉黑我的用户" });
-    await dialogSwitch.and(page.locator(":enabled")).waitFor();
-    assert.equal(await dialogSwitch.isChecked(), false);
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-    await page.getByRole("button", { name: "角色及设置", exact: true }).click();
-    await cleanupSwitch.click();
-    await approve("开启自动清理");
-    await page.getByRole("status").getByText("自动清理已开启", { exact: true }).waitFor();
-    assert.equal(enabled, true);
-    console.log("Space cleanup supports confirmed one-click execution, resumption, thread protection, and shared automation settings.");
+    assert.equal(await page.getByRole("switch", { name: "评论自动清理" }).count(), 0);
+    console.log("Space cleanup supports confirmed one-click execution, resumption, thread protection, and manual-only moderation.");
   } finally {
     await browser.close();
   }

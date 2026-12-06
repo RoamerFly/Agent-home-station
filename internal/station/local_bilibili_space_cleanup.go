@@ -172,22 +172,27 @@ var (
 	errBiliCleanupThread  = errors.New("主评论带有楼中楼，需单独勾选确认")
 )
 
-func setBiliCleanupEnabled(ctx context.Context, db *sql.DB, scope string, enabled bool, now time.Time) error {
+// Only legacy Bilibili cleanup records identify these rounds. Leave mixed rounds and the four-field deletion log intact.
+func retireBiliAutomaticCleanup(ctx context.Context, db *sql.DB) error {
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version >= 1 {
+		return err
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO bili_cleanup_config(scope,enabled,since) VALUES(?,?,?)
- ON CONFLICT(scope) DO UPDATE SET enabled=excluded.enabled,
- since=CASE WHEN bili_cleanup_config.enabled=0 AND excluded.enabled THEN excluded.since ELSE bili_cleanup_config.since END`, scope, enabled, now.Unix())
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE round SET state='hidden',next=0,reason='空间清理改为手动'
+ WHERE manual=0 AND state<>'hidden'
+ AND EXISTS (SELECT 1 FROM event e JOIN bili_cleanup_target c ON c.scope=e.scope AND c.work=e.work AND c.id=e.id
+             WHERE e.scope=round.scope AND e.round=round.id)
+ AND NOT EXISTS (SELECT 1 FROM event e WHERE e.scope=round.scope AND e.round=round.id
+                 AND (e.like_state<>'off' OR e.reply_state NOT IN ('off','deleted') OR e.draft<>'' OR e.operation<>''));
+ UPDATE bili_cleanup_target SET state='retired' WHERE state='queued';
+ UPDATE bili_cleanup_config SET enabled=0 WHERE enabled<>0;
+ PRAGMA user_version=1;`); err != nil {
 		return err
-	}
-	if !enabled {
-		if _, err := tx.ExecContext(ctx, "UPDATE bili_cleanup_target SET state='off' WHERE scope=? AND state='queued'", scope); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
@@ -210,19 +215,8 @@ func biliCleanupHistory(ctx context.Context, db *sql.DB, scope string, offset in
 	return records, rows.Err()
 }
 
-func queueBiliCleanupComment(ctx context.Context, tx *sql.Tx, scope string, event creatorComment, settings creatorAutomationSettings) error {
-	if !settings.Cleanup || event.Time < settings.CleanupSince || !biliInteger.MatchString(event.AuthorUID) {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO bili_cleanup_target(scope,work,id,uid,state)
- SELECT e.scope,e.work,e.id,?,'queued' FROM event e JOIN round r ON r.id=e.round
- WHERE e.scope=? AND e.work=? AND e.id=? AND r.state IN ('pending','running')
- ON CONFLICT(scope,work,id) DO NOTHING`, event.AuthorUID, scope, event.Work, event.ID)
-	return err
-}
-
 // The existing deletion claim deduplicates the four-field history row if
-// the browser or scheduler retries after an accepted platform receipt.
+// the browser retries after an accepted platform receipt.
 func recordBiliCleanup(ctx context.Context, db *sql.DB, scope string, in biliWorkbenchInput, receipt map[string]any) error {
 	if receipt["state"] != "accepted" {
 		return nil
@@ -263,86 +257,4 @@ func recordBiliCleanup(ctx context.Context, db *sql.DB, scope string, in biliWor
 		return err
 	}
 	return tx.Commit()
-}
-
-func (c *creatorAutomation) performBiliCleanup(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, known map[string]string) (bool, error) {
-	b := c.chat.home.biliWorkbench
-	requestID := localCheckpointKey("creator-cleanup-v1", a.Scope, event.Work, event.ID)
-	relation, found := known[event.AuthorUID]
-	if _, err := os.Stat(b.operationReceiptPath(requestID)); err == nil {
-		// Reconcile a persisted submission even if the relationship subsequently changed.
-		relation, found = "blocked", true
-	}
-	if !found {
-		if pause, active := b.platformBackoff(time.Now()); active {
-			return false, pause
-		}
-		var err error
-		relation, err = b.readCleanupRelation(ctx, a.Cookie, a.ID, event.AuthorUID, a.Nav)
-		if err != nil {
-			return false, err
-		}
-		known[event.AuthorUID] = relation
-	}
-	state := relation
-	if relation == "blocked" {
-		lane := c.lane(a.App)
-		if delay := time.Until(lane.nextWrite); delay > 0 {
-			timer := time.NewTimer(delay)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-timer.C:
-			}
-		}
-		in := biliWorkbenchInput{Action: "delete", Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID,
-			CleanupAuthor: event.AuthorUID, AccountMID: a.ID,
-			RequestID: requestID,
-			beforeWrite: func() error {
-				var enabled bool
-				err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bili_cleanup_config s
- JOIN bili_cleanup_target t ON t.scope=s.scope JOIN event e ON e.scope=t.scope AND e.work=t.work AND e.id=t.id
- JOIN round r ON r.id=e.round WHERE s.scope=? AND s.enabled AND t.work=? AND t.id=? AND t.state='queued'
- AND r.id=? AND r.state='running' AND e.operation='')`, a.Scope, event.Work, event.ID, round.ID).Scan(&enabled)
-				if err != nil {
-					return err
-				}
-				owner, ownerErr := c.chat.home.applicationOwner()
-				if !enabled || c.chat.stopping.Load() || ownerErr != nil || owner.ID != a.Owner || owner.FishID != a.Fish {
-					return errCreatorRoundActionWithdrawn
-				}
-				lane.nextWrite = time.Now().Add(6 * time.Second)
-				return nil
-			},
-		}
-		b.mu.Lock()
-		out, err := b.execute(ctx, in)
-		b.mu.Unlock()
-		if err != nil {
-			return false, err
-		}
-		receipt := biliMap(out)
-		switch {
-		case receipt["state"] == "accepted":
-			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-			defer cancel()
-			return true, recordBiliCleanup(save, db, a.Scope, in, receipt)
-		case receipt["cleanup_skipped"] == true:
-			state = "skipped"
-		case receipt["target_unavailable"] == true:
-			state = "unavailable"
-		case receipt["comments_closed"] == true:
-			state = "skipped"
-		case receipt["error"] == errCreatorRoundActionWithdrawn.Error():
-			return false, nil
-		case receipt["state"] == "not_submitted":
-			return false, errors.New(biliString(receipt["error"]))
-		default:
-			state = "uncertain"
-		}
-	}
-	_, err := db.ExecContext(ctx, "UPDATE bili_cleanup_target SET state=? WHERE scope=? AND work=? AND id=? AND state='queued'",
-		state, a.Scope, event.Work, event.ID)
-	return false, err
 }

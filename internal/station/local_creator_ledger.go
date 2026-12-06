@@ -17,13 +17,11 @@ import (
 const creatorRoundWindow = 30 * time.Minute
 
 type creatorAutomationSettings struct {
-	Likes        bool  `json:"likes"`
-	Replies      bool  `json:"replies"`
-	Cleanup      bool  `json:"cleanup,omitempty"`
-	CleanupSince int64 `json:"-"`
-	Revision     int64 `json:"revision"`
-	LikeSince    int64 `json:"-"`
-	ReplySince   int64 `json:"-"`
+	Likes      bool  `json:"likes"`
+	Replies    bool  `json:"replies"`
+	Revision   int64 `json:"revision"`
+	LikeSince  int64 `json:"-"`
+	ReplySince int64 `json:"-"`
 }
 
 type creatorComment struct {
@@ -32,8 +30,6 @@ type creatorComment struct {
 	Root       string           `json:"root,omitempty"`
 	Text       string           `json:"text"`
 	Author     string           `json:"author"`
-	AuthorUID  string           `json:"-"`
-	Cleanup    string           `json:"cleanup,omitempty"`
 	Time       int64            `json:"time"`
 	Seen       int64            `json:"seen"`
 	Like       string           `json:"like"`
@@ -151,6 +147,10 @@ func openCreatorLedger(ctx context.Context, dataDir string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := retireBiliAutomaticCleanup(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return db, nil
 }
 
@@ -161,9 +161,9 @@ type creatorSettingsReader interface {
 func readCreatorSettings(ctx context.Context, db creatorSettingsReader, scope string) (creatorAutomationSettings, error) {
 	var value creatorAutomationSettings
 	err := db.QueryRowContext(ctx, `SELECT COALESCE(s.likes,0),COALESCE(s.replies,0),COALESCE(s.revision,0),
- COALESCE(s.like_since,0),COALESCE(s.reply_since,0),COALESCE(c.enabled,0),COALESCE(c.since,0)
- FROM (SELECT ? AS scope) AS a LEFT JOIN settings s ON s.scope=a.scope LEFT JOIN bili_cleanup_config c ON c.scope=a.scope`, scope).
-		Scan(&value.Likes, &value.Replies, &value.Revision, &value.LikeSince, &value.ReplySince, &value.Cleanup, &value.CleanupSince)
+ COALESCE(s.like_since,0),COALESCE(s.reply_since,0)
+ FROM (SELECT ? AS scope) AS a LEFT JOIN settings s ON s.scope=a.scope`, scope).
+		Scan(&value.Likes, &value.Replies, &value.Revision, &value.LikeSince, &value.ReplySince)
 	return value, err
 }
 
@@ -181,7 +181,6 @@ func saveCreatorSettings(ctx context.Context, db *sql.DB, scope string, next cre
 		return next, errors.New("互动设置已变化，请刷新")
 	}
 	next.Revision++
-	next.Cleanup, next.CleanupSince = old.Cleanup, old.CleanupSince
 	next.LikeSince, next.ReplySince = old.LikeSince, old.ReplySince
 	if !old.Likes && next.Likes {
 		next.LikeSince = now.Unix()
@@ -282,9 +281,6 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 					return err
 				}
 			}
-			if err := queueBiliCleanupComment(ctx, tx, scope, event, setting); err != nil {
-				return err
-			}
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -334,9 +330,6 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 		if err != nil {
 			return err
 		}
-		if err := queueBiliCleanupComment(ctx, tx, scope, event, setting); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -375,20 +368,13 @@ reply_state=CASE WHEN reply_state='queued' THEN CASE WHEN operation='' THEN 'fai
 WHERE scope=? AND round IN (SELECT id FROM round WHERE scope=? AND state IN ('pending','running') AND attempts>=?)`, scope, scope, creatorRoundMaxAttempts); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE bili_cleanup_target SET state='failed' WHERE scope=? AND state='queued'
- AND EXISTS(SELECT 1 FROM event e JOIN round r ON r.id=e.round WHERE e.scope=bili_cleanup_target.scope
- AND e.work=bili_cleanup_target.work AND e.id=bili_cleanup_target.id AND r.state IN ('pending','running') AND r.attempts>=?)`,
-		scope, creatorRoundMaxAttempts); err != nil {
-		return err
-	}
 	if _, err := tx.ExecContext(ctx, `UPDATE round SET state='completed',next=0,reason=CASE
 WHEN attempts>=? THEN '自动处理已停止：' || COALESCE(NULLIF(reason,''),'重试次数已用完')
 WHEN EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='uncertain' OR reply_state='uncertain')) THEN '已停止自动处理，平台回执未确认'
 WHEN EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='failed' OR reply_state='failed')) THEN '部分评论互动失败'
 ELSE '' END
 WHERE scope=? AND state IN ('pending','running') AND (attempts>=? OR
- (due<=? AND NOT EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='queued' OR reply_state='queued'
- OR EXISTS(SELECT 1 FROM bili_cleanup_target c WHERE c.scope=event.scope AND c.work=event.work AND c.id=event.id AND c.state='queued')))))`,
+ (due<=? AND NOT EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='queued' OR reply_state='queued'))))`,
 		creatorRoundMaxAttempts, scope, creatorRoundMaxAttempts, now.Unix()); err != nil {
 		return err
 	}
@@ -429,10 +415,6 @@ reply_state=CASE WHEN reply_state='queued' THEN 'cancelled' ELSE reply_state END
 WHERE scope=? AND round=?`, scope, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE bili_cleanup_target SET state='cancelled' WHERE scope=? AND state='queued'
- AND EXISTS(SELECT 1 FROM event e WHERE e.scope=bili_cleanup_target.scope AND e.work=bili_cleanup_target.work AND e.id=bili_cleanup_target.id AND e.round=?)`, scope, id); err != nil {
-		return err
-	}
 	return tx.Commit()
 }
 
@@ -460,11 +442,10 @@ func readCreatorRoundRows(rows *sql.Rows) ([]creatorRound, error) {
 
 func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result *creatorRound) error {
 	rows, err := db.QueryContext(ctx, `SELECT e.work,e.id,e.root,e.text,e.author,e.time,e.seen,e.like_state,e.reply_state,e.draft,e.operation,e.can_like,e.can_reply,
- COALESCE(d.like_after,0),COALESCE(d.reply_after,0),COALESCE(m.images,''),COALESCE(n.mentions,''),COALESCE(c.uid,''),COALESCE(c.state,'') FROM event e
+ COALESCE(d.like_after,0),COALESCE(d.reply_after,0),COALESCE(m.images,''),COALESCE(n.mentions,'') FROM event e
  LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  LEFT JOIN bili_comment_media m ON m.scope=e.scope AND m.work=e.work AND m.id=e.id
  LEFT JOIN bili_comment_mentions n ON n.scope=e.scope AND n.work=e.work AND n.id=e.id
- LEFT JOIN bili_cleanup_target c ON c.scope=e.scope AND c.work=e.work AND c.id=e.id
  WHERE e.scope=? AND e.round=? ORDER BY e.seen,e.id`, scope, result.ID)
 	if err != nil {
 		return err
@@ -475,7 +456,7 @@ func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result 
 		var event creatorComment
 		var images, mentions string
 		if err := rows.Scan(&event.Work, &event.ID, &event.Root, &event.Text, &event.Author, &event.Time, &event.Seen,
-			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply, &event.LikeAfter, &event.ReplyAfter, &images, &mentions, &event.AuthorUID, &event.Cleanup); err != nil {
+			&event.Like, &event.Reply, &event.Draft, &event.Operation, &event.CanLike, &event.CanReply, &event.LikeAfter, &event.ReplyAfter, &images, &mentions); err != nil {
 			return err
 		}
 		if images != "" {
@@ -494,9 +475,8 @@ func dueCreatorRound(ctx context.Context, db *sql.DB, scope string, setting crea
 WHERE r.scope=? AND r.state IN ('running','pending') AND r.start<=? AND r.next<=? AND r.attempts<?
 AND EXISTS(SELECT 1 FROM event e LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  WHERE e.round=r.id AND ((e.like_state='queued' AND ((r.manual AND COALESCE(d.like_after,0)=0) OR (? AND COALESCE(d.like_after,0)<=?)))
- OR (e.reply_state='queued' AND (e.operation<>'' OR (r.manual AND COALESCE(d.reply_after,0)=0) OR (? AND COALESCE(d.reply_after,0)<=?)))
- OR (? AND EXISTS(SELECT 1 FROM bili_cleanup_target c WHERE c.scope=e.scope AND c.work=e.work AND c.id=e.id AND c.state='queued'))))
-ORDER BY r.manual DESC,r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), creatorRoundMaxAttempts, setting.Likes, now.Unix(), setting.Replies, now.Unix(), setting.Cleanup)
+ OR (e.reply_state='queued' AND (e.operation<>'' OR (r.manual AND COALESCE(d.reply_after,0)=0) OR (? AND COALESCE(d.reply_after,0)<=?)))))
+ORDER BY r.manual DESC,r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), creatorRoundMaxAttempts, setting.Likes, now.Unix(), setting.Replies, now.Unix())
 	if err != nil {
 		return nil, err
 	}

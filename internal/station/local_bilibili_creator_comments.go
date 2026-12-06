@@ -80,7 +80,7 @@ func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
 	content := biliMap(row["content"])
 	text := strings.TrimSpace(biliString(content["message"]))
 	value := creatorComment{
-		Work: work, ID: id, Root: root, Text: text, AuthorUID: biliCommentAuthor(row),
+		Work: work, ID: id, Root: root, Text: text,
 		Mentions: biliCommentMentions(content, creatorEvidenceText(text, 3500), mid),
 		Author:   biliString(biliMap(row["member"])["uname"]), Time: when, CanLike: true,
 		Images: biliCommentImageURLs(biliMap(row["content"])),

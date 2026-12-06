@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchCleanup = function ({ bili, getContext, loadWorks, getSettings, setEnabled, onDeleted, ui }) {
+  window.createCreatorWorkbenchCleanup = function ({ bili, getContext, loadWorks, getHistory, onDeleted, ui }) {
     const { element, button } = ui;
     const confirmTitle = element("h2", "", "确认空间清理");
     confirmTitle.id = "cw-cleanup-confirm-title";
@@ -68,16 +68,11 @@
     let stop = false;
     let note = "";
     let lookupUID = "";
-    let enabled = false;
-    let loadingSettings = false;
-    let settingsReady = false;
+    let loadingHistory = false;
     let history = [];
     const blockOption = element("input");
     blockOption.type = "checkbox";
     const blockLabel = element("label", "cw-tools", blockOption, "一键清理后拉黑已删除评论的作者");
-    const auto = element("input");
-    auto.type = "checkbox";
-    auto.addEventListener("change", () => void changeEnabled(auto.checked));
     const logStatus = element("small");
     logStatus.setAttribute("role", "status");
     const log = element("ul");
@@ -104,8 +99,7 @@
     const close = button("关闭", "quiet", () => dialog.close());
     const dialog = element("dialog", "cw-cleanup",
       element("header", "cw-titleline", title, close),
-      element("div", "", element("label", "cw-tools", auto, "自动清理拉黑我的用户"),
-        element("small", "", "与点赞同用 30 分钟回合，开启后核对新评论。带楼中楼的主评论需手动确认。")),
+      element("small", "", "空间清理仅在手动确认后执行，按执行当时的拉黑关系判断。带楼中楼的主评论需单独确认。"),
       element("div", "cw-tools", element("label", "cw-cleanup-scope", "检索作品", select),
         element("label", "cw-cleanup-scope", "评论作者 UID", uid), start, oneClick, resume, stopButton),
       blockLabel, element("div", "cw-tools cw-cleanup-catalog", catalogStatus, retryWorks), status, list,
@@ -172,8 +166,6 @@
         history = [];
         showHistory(false);
         logStatus.textContent = "";
-        settingsReady = false;
-        enabled = false;
         uid.value = "";
         blockOption.checked = false;
         select.value = "";
@@ -194,40 +186,21 @@
     }
 
     async function readHistory(append) {
-      if (loadingSettings) return;
-      loadingSettings = true;
+      if (loadingHistory) return;
+      loadingHistory = true;
       updateControls();
       try {
         requireViewer();
-        const result = await getSettings(append ? history.length : 0);
+        const result = await getHistory(append ? history.length : 0);
         requireViewer();
         if (String(result.account_mid || "") !== viewer) throw new Error("清理记录所属账号已变化。");
-        enabled = result.enabled === true;
-        settingsReady = true;
         history = append ? [...history, ...(result.records || [])] : result.records || [];
         showHistory(result.has_more);
         logStatus.textContent = history.length ? "" : "暂无删除记录。";
       } catch (error) {
         logStatus.textContent = error.message;
       } finally {
-        loadingSettings = false;
-        updateControls();
-      }
-    }
-
-    async function changeEnabled(value) {
-      loadingSettings = true;
-      updateControls();
-      try {
-        requireViewer();
-        const result = await setEnabled(viewer, value);
-        if (!result) return;
-        enabled = result.enabled === true;
-        note = enabled ? "自动清理已开启。" : "自动清理已关闭。";
-      } catch (error) {
-        note = error.message;
-      } finally {
-        loadingSettings = false;
+        loadingHistory = false;
         updateControls();
       }
     }
@@ -254,9 +227,7 @@
             " 人，已跳过 " + skippedBlocks + " 人，待处理 " + pendingBlocks.size + " 人。" : "",
         note
       ].filter(Boolean).join(" ");
-      auto.checked = enabled;
-      auto.disabled = loadingSettings || !settingsReady;
-      refreshLog.disabled = moreLog.disabled = loadingSettings;
+      refreshLog.disabled = moreLog.disabled = loadingHistory;
       select.disabled = uid.disabled = busy;
       blockOption.disabled = busy || !!uid.value.trim();
       const context = getContext();
@@ -520,6 +491,6 @@
     }
 
     moreLog.hidden = true;
-    return { dialog, confirmation, confirmAction, open, syncCatalog };
+    return { dialog, confirmation, open, syncCatalog };
   };
 })();
