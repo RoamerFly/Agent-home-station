@@ -20,10 +20,11 @@ import (
 )
 
 type creatorAutomation struct {
-	chat     *localChatService
-	bilibili creatorAutomationLane
-	douyin   creatorAutomationLane
-	scanPage map[string]int
+	chat            *localChatService
+	bilibili        creatorAutomationLane
+	douyin          creatorAutomationLane
+	scanPage        map[string]int
+	biliCleanupJobs biliCleanupJobs
 }
 
 type creatorAutomationLane struct {

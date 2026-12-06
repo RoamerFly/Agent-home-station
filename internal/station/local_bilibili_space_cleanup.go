@@ -119,6 +119,11 @@ func (b *biliWorkbench) blockCleanedAuthor(ctx context.Context, dataDir, fish, o
 	if biliCleanupRelation(data, in.AccountMID, author) != "blocked" {
 		return map[string]any{"state": "skipped", "reason": "B 站未确认对方仍拉黑当前账号"}, nil
 	}
+	if in.beforeWrite != nil {
+		if err := in.beforeWrite(); err != nil {
+			return nil, err
+		}
+	}
 	form := url.Values{"fid": {author}, "act": {"5"}, "re_src": {"11"}, "csrf": {csrf}}
 	if _, err := b.api(ctx, biliCleanupBlockPath, form, cookie, true); err != nil {
 		return nil, err

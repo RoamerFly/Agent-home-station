@@ -22,7 +22,6 @@ const rows = [
   try {
     const page = await browser.newPage({ viewport: { width: 1050, height: 760 } });
     const written = [];
-    const blocked = [];
     let history = [
       { uid: "555", name: "历史用户", sent_at: 1796306400, deleted_at: 1796392800000, text: "隐私正文" },
       { uid: "555", name: "旧昵称", text: "旧记录正文" },
@@ -30,10 +29,10 @@ const rows = [
     ];
     let checks = 0;
     let rootReads = 0;
+    let backgroundJob = { status: "none" };
+    let startedJobs = 0;
     let threadReads = 0;
     let pauseRelations = false;
-    let pauseThread = false;
-    let pauseBlock = true;
     let catalogError = true;
     let allowCatalog = () => {};
     const catalogReleased = new Promise((resolve) => { allowCatalog = resolve; });
@@ -57,6 +56,24 @@ const rows = [
         });
       }
       if (url.pathname === "/api/session") return route.fulfill({ json: { csrf: "fixture" } });
+      if (url.pathname === app + "/space-cleanup") {
+        if (request.method() === "POST") {
+          const input = request.postDataJSON();
+          assert.equal(input.account_mid, "42");
+          if (input.action === "start") {
+            assert.deepEqual(input.works, [work]);
+            assert.equal(input.block_after, true);
+            startedJobs++;
+            backgroundJob = { id: input.id, status: "running", phase: "scan", read_works: 0, total_works: 1,
+              deleted: 0, authors: [] };
+          } else {
+            assert.equal(input.id, backgroundJob.id);
+            backgroundJob.status = { pause: "paused", resume: "running", cancel: "cancelled" }[input.action];
+            backgroundJob.reason = "";
+          }
+        }
+        return route.fulfill({ json: backgroundJob });
+      }
       if (url.pathname === app + "/creator-rounds") {
         assert.equal(request.method(), "GET", "space cleanup must not write creator rounds");
         if (url.searchParams.get("view") === "cleanup") {
@@ -84,10 +101,6 @@ const rows = [
             return route.fulfill({ json: { replies: rows, page: { count: 2 } } });
           case "thread":
             threadReads++;
-            if (pauseThread) {
-              pauseThread = false;
-              return route.fulfill({ json: { thread_warning: "合成限流" } });
-            }
             return route.fulfill({ json: { replies: [
               { rpid_str: "102", mid: "900", member: { uname: "反向拉黑者" }, content: { message: "合成楼中楼" } }
             ], page: { count: 1 } } });
@@ -99,16 +112,6 @@ const rows = [
             }
             if (body.cleanup_authors.length === 1) assert.deepEqual(body.cleanup_authors, ["901"]);
             return route.fulfill({ json: { relations: { "900": "blocked", "901": "unmarked" } } });
-          case "cleanup-block":
-            assert.equal(written.length, 2);
-            assert.equal(body.cleanup_author, "900");
-            assert.equal(body.request_id, written[1].request_id);
-            if (pauseBlock) {
-              pauseBlock = false;
-              return route.fulfill({ status: 400, json: { error: "合成拉黑限流" } });
-            }
-            blocked.push(body);
-            return route.fulfill({ json: { state: "accepted" } });
           case "delete":
             written.push(body);
             history = [{ uid: "901", name: "指定作者", sent_at: 1796306400, deleted_at: 1796392800000 }];
@@ -153,7 +156,7 @@ const rows = [
     assert.equal(checks, 1);
     assert.equal(written.length, 0);
     const blockOption = dialog.getByRole("checkbox", { name: "一键清理后拉黑已删除评论的作者" });
-    assert.equal(await blockOption.isChecked(), false);
+    assert.equal(await blockOption.isChecked(), true);
     await dialog.getByRole("textbox", { name: "要清理的评论作者 UID" }).fill("901");
     assert.equal(await blockOption.isDisabled(), true);
     await dialog.getByRole("button", { name: "开始检索" }).click();
@@ -176,26 +179,29 @@ const rows = [
     await confirmation.waitFor({ state: "hidden" });
     assert.equal(written.length, 1);
     assert.equal(rootReads, readCountBeforeConfirm);
-    await blockOption.check();
-    pauseThread = true;
+    assert.equal(startedJobs, 0);
+    assert.equal(await blockOption.isChecked(), true);
     await dialog.getByRole("button", { name: "一键清理", exact: true }).click();
-    await confirmation.getByText(/将回拉黑已成功删除评论/).waitFor();
+    await confirmation.getByText(/全部作品清理并复核后/).waitFor();
     await approve("确认并开始");
-    await dialog.getByText(/合成限流.*检索进度已保留/).waitFor();
-    assert.equal(written.length, 1);
-    await dialog.getByRole("button", { name: "继续一键清理" }).click();
-    await dialog.getByText(/合成拉黑限流.*待回拉黑作者已保留/).waitFor();
-    assert.equal(written.length, 2);
-    assert.equal(blocked.length, 0);
-    await dialog.getByRole("button", { name: "继续一键清理", exact: true }).click();
-    await dialog.getByText(/已检索 1 \/ 1 部作品.*匹配 2 条，已删除 1 条。.*一键清理完成/).waitFor();
-    await dialog.getByText("B 站已受理拉黑", { exact: true }).waitFor();
-    assert.equal(blocked.length, 1);
-    assert.equal(written.length, 2);
-    assert.equal(written[1].target, "102");
-    assert.equal(written[1].cleanup_author, "900");
-    assert.equal(written[1].cleanup_thread, false);
-    assert.equal(written[1].cleanup_by_uid, false);
+    await dialog.getByRole("button", { name: "后台运行", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(startedJobs, 1);
+    Object.assign(backgroundJob, { status: "cooldown", reason: "合成平台限流", read_works: 1,
+      authors: [{ uid: "900", name: "反向拉黑者" }] });
+    await page.reload();
+    await page.getByRole("button", { name: "角色及设置", exact: true }).click();
+    await section.getByText(/平台冷却/).waitFor();
+    await section.getByRole("button", { name: "打开清理工具" }).click();
+    await dialog.getByText("合成平台限流", { exact: false }).waitFor();
+    const jobAuthors = dialog.getByRole("list", { name: "本次清理作者" });
+    assert.deepEqual(await jobAuthors.getByRole("listitem").allTextContents(), ["反向拉黑者UID 900"]);
+    await dialog.getByRole("button", { name: "暂停任务" }).click();
+    await dialog.getByRole("button", { name: "继续任务" }).click();
+    await dialog.getByRole("button", { name: "中断任务" }).click();
+    await approve("确认中断");
+    await dialog.getByText(/已中断.*已读取/).waitFor();
+    assert.equal(await jobAuthors.getByText("UID 900").count(), 1);
     pauseRelations = true;
     await dialog.getByRole("button", { name: "开始检索" }).click();
     await dialog.getByText(/合成关系限流.*检索进度已保留/).waitFor();
@@ -203,7 +209,7 @@ const rows = [
     await dialog.getByRole("button", { name: "继续检索", exact: true }).click();
     await dialog.getByText("合成楼中楼", { exact: true }).waitFor();
     assert.deepEqual([rootReads, threadReads], commentRequests);
-    assert.equal(written.length, 2);
+    assert.equal(written.length, 1);
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await log.getByText("UID 901", { exact: true }).waitFor();
     assert.deepEqual(await log.getByRole("listitem").allTextContents(), ["指定作者UID 901"]);
@@ -212,7 +218,7 @@ const rows = [
     assert.equal(await likeSwitch.isChecked(), true);
     assert.equal(await page.getByRole("switch", { name: "评论自动回复" }).isChecked(), false);
     assert.equal(await page.getByRole("switch", { name: "评论自动清理" }).count(), 0);
-    console.log("Space cleanup supports confirmed one-click execution, resumption, thread protection, and manual-only moderation.");
+    console.log("Space cleanup supports default block-back, background and reload, pause, interruption, and retained author identities.");
   } finally {
     await browser.close();
   }

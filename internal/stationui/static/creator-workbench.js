@@ -314,6 +314,7 @@
     }
     const usageBoard = creatorUsageBoard(appURL, request);
     const cleanupURL = appURL + "/creator-rounds";
+    const cleanupJobURL = appURL + "/space-cleanup";
     const cleanup = !douyin && window.createCreatorWorkbenchCleanup({
       bili,
       getContext: () => ({
@@ -324,6 +325,8 @@
       }),
       loadWorks: loadCatalog,
       getHistory: (offset) => request(cleanupURL + "?view=cleanup&offset=" + offset),
+      getJob: () => request(cleanupJobURL),
+      changeJob: (input) => sendJSON(cleanupJobURL, input),
       onDeleted(work, parent, id) { applyDeletedWorkComment(work, parent, id); updateCommentColumn(work); },
       ui: { element, button }
     });
@@ -431,7 +434,7 @@
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
       generation.setVisible(!state.accountPage && state.page === "works" && state.workTab === "drafts");
       if (cleanup?.dialog.open) cleanup.syncCatalog();
-      cleanup?.syncHistory(state.page === "settings" && !state.accountPage);
+      cleanup?.syncSettings(state.page === "settings" && !state.accountPage);
       const workList = panel.querySelector(".cw-work-list");
       if (workList) workList.scrollTop = workScroll;
       restoreCommentViewport(commentViewport, panel);
