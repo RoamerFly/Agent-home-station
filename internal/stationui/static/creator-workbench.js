@@ -2373,7 +2373,7 @@
         element("div", "cw-side-heading", "账号与授权"), connection(),
         element("div", "cw-account-tools",
           button("管理账号与授权", "", openAccount)), creativeInterests());
-      return element("div", "cw-page", intro, element("div", "cw-settings", form, preview), cleanup?.section);
+      return element("div", "cw-page", intro, cleanup?.section, element("div", "cw-settings", form, preview));
     }
 
     document.addEventListener("visibilitychange", () => {

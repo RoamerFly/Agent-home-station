@@ -125,6 +125,10 @@ const rows = [
     assert.equal(await page.getByRole("button", { name: "空间清理", exact: true }).count(), 0);
     await page.getByRole("button", { name: "角色及设置", exact: true }).click();
     const section = page.getByRole("region", { name: "空间清理", exact: true });
+    await section.waitFor();
+    const entry = await section.getByRole("button", { name: "打开清理工具" }).boundingBox();
+    assert.ok(entry && entry.y >= 0 && entry.y + entry.height <= page.viewportSize().height,
+      "settings must expose space cleanup before scrolling");
     const log = section.getByRole("list", { name: "历史清理用户" });
     await log.getByText("UID 555", { exact: true }).waitFor();
     assert.equal(await log.getByRole("listitem").count(), 1);
