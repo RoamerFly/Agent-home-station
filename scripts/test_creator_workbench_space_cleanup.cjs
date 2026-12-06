@@ -23,7 +23,11 @@ const rows = [
     const page = await browser.newPage({ viewport: { width: 1050, height: 760 } });
     const written = [];
     const blocked = [];
-    let history = [];
+    let history = [
+      { uid: "555", name: "历史用户", sent_at: 1796306400, deleted_at: 1796392800000, text: "隐私正文" },
+      { uid: "555", name: "旧昵称", text: "旧记录正文" },
+      { uid: "777", name: "第二页用户", text: "第二页正文" }
+    ];
     let checks = 0;
     let rootReads = 0;
     let threadReads = 0;
@@ -56,7 +60,9 @@ const rows = [
       if (url.pathname === app + "/creator-rounds") {
         assert.equal(request.method(), "GET", "space cleanup must not write creator rounds");
         if (url.searchParams.get("view") === "cleanup") {
-          return route.fulfill({ json: { account_mid: "42", records: history } });
+          const offset = Number(url.searchParams.get("offset") || 0);
+          const end = offset + 2;
+          return route.fulfill({ json: { account_mid: "42", records: history.slice(offset, end), has_more: end < history.length } });
         }
         if (url.searchParams.get("view") === "settings") {
           return route.fulfill({ json: { likes: true, replies: false, revision: 1 } });
@@ -116,7 +122,16 @@ const rows = [
     });
     await page.goto(base + "/workbench/bilibili");
     await page.getByRole("button", { name: "作品与发布", exact: true }).click();
-    await page.getByRole("button", { name: "空间清理", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "空间清理", exact: true }).count(), 0);
+    await page.getByRole("button", { name: "角色及设置", exact: true }).click();
+    const section = page.getByRole("region", { name: "空间清理", exact: true });
+    const log = section.getByRole("list", { name: "历史清理用户" });
+    await log.getByText("UID 555", { exact: true }).waitFor();
+    assert.equal(await log.getByRole("listitem").count(), 1);
+    await section.getByRole("button", { name: "更多记录" }).click();
+    await log.getByText("UID 777", { exact: true }).waitFor();
+    assert.deepEqual(await log.getByRole("listitem").allTextContents(), ["历史用户UID 555", "第二页用户UID 777"]);
+    await section.getByRole("button", { name: "打开清理工具" }).click();
     const dialog = page.getByRole("dialog", { name: "空间清理" });
     await dialog.getByText("正在读取公开作品…", { exact: true }).waitFor();
     allowCatalog();
@@ -143,8 +158,7 @@ const rows = [
     assert.equal(written.length, 0);
     await approve("确认删除");
     await dialog.getByText("本批处理完成，可查看每条结果。", { exact: false }).waitFor();
-    await dialog.getByText("删除记录", { exact: true }).click();
-    await dialog.getByText(/指定作者 · UID 901 · 评论 .* · 删除/).waitFor();
+    await section.locator("li").filter({ hasText: "UID 901" }).getByText("指定作者", { exact: true }).waitFor({ state: "attached" });
     assert.equal(checks, 1);
     assert.equal(written.length, 1);
     assert.equal(written[0].target, "101");
@@ -187,7 +201,8 @@ const rows = [
     assert.deepEqual([rootReads, threadReads], commentRequests);
     assert.equal(written.length, 2);
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-    await page.getByRole("button", { name: "角色及设置", exact: true }).click();
+    await log.getByText("UID 901", { exact: true }).waitFor();
+    assert.deepEqual(await log.getByRole("listitem").allTextContents(), ["指定作者UID 901"]);
     const likeSwitch = page.getByRole("switch", { name: "评论自动点赞" });
     await likeSwitch.waitFor();
     assert.equal(await likeSwitch.isChecked(), true);

@@ -68,21 +68,32 @@
     let stop = false;
     let note = "";
     let lookupUID = "";
+    let historyViewer = null;
     let loadingHistory = false;
-    let history = [];
+    let historyOffset = 0;
+    let historyRevision = 0;
+    const history = new Map();
     const blockOption = element("input");
     blockOption.type = "checkbox";
     const blockLabel = element("label", "cw-tools", blockOption, "一键清理后拉黑已删除评论的作者");
     const logStatus = element("small");
     logStatus.setAttribute("role", "status");
     const log = element("ul");
+    log.setAttribute("aria-label", "历史清理用户");
     const moreLog = button("更多记录", "quiet", () => void readHistory(true));
+    moreLog.hidden = true;
+    moreLog.dataset.focusKey = "space-cleanup-history-more";
     const refreshLog = button("刷新记录", "quiet", () => void readHistory(false));
-    const historyPanel = element("details", "cw-cleanup-log", element("summary", "", "删除记录"),
-      logStatus, log, element("div", "cw-tools", refreshLog, moreLog));
-    const statusText = new Intl.DateTimeFormat("zh-CN", {
-      timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "medium", hourCycle: "h23"
-    });
+    refreshLog.dataset.focusKey = "space-cleanup-history-refresh";
+    const openCleanup = button("打开清理工具", "", open);
+    openCleanup.dataset.focusKey = "space-cleanup";
+    const sectionTitle = element("h3", "", "空间清理");
+    sectionTitle.id = "cw-cleanup-settings-title";
+    const section = element("section", "cw-panel cw-cleanup-settings",
+      element("div", "cw-titleline", sectionTitle, openCleanup),
+      element("div", "cw-cleanup-log", element("h4", "", "历史清理用户"),
+        logStatus, log, element("div", "cw-tools", refreshLog, moreLog)));
+    section.setAttribute("aria-labelledby", sectionTitle.id);
 
     const start = button("开始检索", "", () => void scan(false));
     const oneClick = button("一键清理", "primary", () => void scan(false, true));
@@ -103,7 +114,7 @@
       element("div", "cw-tools", element("label", "cw-cleanup-scope", "检索作品", select),
         element("label", "cw-cleanup-scope", "评论作者 UID", uid), start, oneClick, resume, stopButton),
       blockLabel, element("div", "cw-tools cw-cleanup-catalog", catalogStatus, retryWorks), status, list,
-      element("footer", "cw-tools cw-cleanup-footer", remove), historyPanel);
+      element("footer", "cw-tools cw-cleanup-footer", remove));
     dialog.setAttribute("aria-labelledby", title.id);
     dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
     const resetFilters = () => {
@@ -135,10 +146,7 @@
     }
 
     function syncCatalog(context = getContext()) {
-      if (!viewer && context.viewer && dialog.open) {
-        viewer = context.viewer;
-        void readHistory(false);
-      }
+      if (!viewer && context.viewer && dialog.open) viewer = context.viewer;
       if (works !== context.works) {
         works = context.works;
         const selected = select.value;
@@ -163,9 +171,6 @@
       const context = getContext();
       if (viewer !== context.viewer) {
         reset();
-        history = [];
-        showHistory(false);
-        logStatus.textContent = "";
         uid.value = "";
         blockOption.checked = false;
         select.value = "";
@@ -176,32 +181,60 @@
       if (!dialog.open) dialog.showModal();
       if (!viewer) return;
       if (!context.loaded && !context.loading && !context.error) void loadWorks();
-      void readHistory(false);
     }
 
     function showHistory(hasMore) {
-      log.replaceChildren(...history.map((row) => element("li", "", row.name + " · UID " + row.uid + " · 评论 " +
-        (row.sent_at ? statusText.format(row.sent_at * 1000) : "时间未知") + " · 删除 " + statusText.format(row.deleted_at))));
+      log.replaceChildren(...Array.from(history, ([id, name]) => element("li", "",
+        element("strong", "", name || "名称未知"), element("span", "", "UID " + id))));
       moreLog.hidden = !hasMore;
     }
 
+    function syncHistory(visible) {
+      const context = getContext();
+      if (historyViewer === context.viewer) {
+        if (!historyViewer) logStatus.textContent = context.accountProblem;
+        if (visible && historyViewer && !historyOffset && !logStatus.textContent) void readHistory(false);
+        return;
+      }
+      historyViewer = context.viewer;
+      historyRevision++;
+      loadingHistory = false;
+      historyOffset = 0;
+      history.clear();
+      showHistory(false);
+      refreshLog.disabled = moreLog.disabled = !historyViewer;
+      logStatus.textContent = historyViewer ? "" : context.accountProblem;
+      if (visible && historyViewer) void readHistory(false);
+    }
+
     async function readHistory(append) {
-      if (loadingHistory) return;
+      const account = historyViewer;
+      if (loadingHistory || !account || getContext().viewer !== account) return;
+      const revision = historyRevision;
+      const offset = append ? historyOffset : 0;
       loadingHistory = true;
-      updateControls();
+      refreshLog.disabled = moreLog.disabled = true;
+      logStatus.textContent = "正在读取清理记录…";
       try {
-        requireViewer();
-        const result = await getHistory(append ? history.length : 0);
-        requireViewer();
-        if (String(result.account_mid || "") !== viewer) throw new Error("清理记录所属账号已变化。");
-        history = append ? [...history, ...(result.records || [])] : result.records || [];
-        showHistory(result.has_more);
-        logStatus.textContent = history.length ? "" : "暂无删除记录。";
+        const result = await getHistory(offset);
+        if (getContext().viewer !== account || revision !== historyRevision) return;
+        if (String(result.account_mid || "") !== account) throw new Error("清理记录所属账号已变化。");
+        const records = result.records || [];
+        if (!append) history.clear();
+        for (const { uid, name } of records) {
+          const id = String(uid || "");
+          if (validID(id) && !history.has(id)) history.set(id, name);
+        }
+        historyOffset = offset + records.length;
+        showHistory(result.has_more && records.length > 0);
+        logStatus.textContent = history.size ? "" : "暂无清理记录。";
       } catch (error) {
-        logStatus.textContent = error.message;
+        if (revision === historyRevision) logStatus.textContent = error.message;
       } finally {
-        loadingHistory = false;
-        updateControls();
+        if (revision === historyRevision) {
+          loadingHistory = false;
+          refreshLog.disabled = moreLog.disabled = false;
+        }
       }
     }
 
@@ -227,7 +260,6 @@
             " 人，已跳过 " + skippedBlocks + " 人，待处理 " + pendingBlocks.size + " 人。" : "",
         note
       ].filter(Boolean).join(" ");
-      refreshLog.disabled = moreLog.disabled = loadingHistory;
       select.disabled = uid.disabled = busy;
       blockOption.disabled = busy || !!uid.value.trim();
       const context = getContext();
@@ -490,7 +522,6 @@
       }
     }
 
-    moreLog.hidden = true;
-    return { dialog, confirmation, open, syncCatalog };
+    return { dialog, confirmation, section, syncCatalog, syncHistory };
   };
 })();

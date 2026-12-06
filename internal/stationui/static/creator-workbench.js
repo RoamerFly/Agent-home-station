@@ -431,6 +431,7 @@
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
       generation.setVisible(!state.accountPage && state.page === "works" && state.workTab === "drafts");
       if (cleanup?.dialog.open) cleanup.syncCatalog();
+      cleanup?.syncHistory(state.page === "settings" && !state.accountPage);
       const workList = panel.querySelector(".cw-work-list");
       if (workList) workList.scrollTop = workScroll;
       restoreCommentViewport(commentViewport, panel);
@@ -2120,11 +2121,9 @@
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
-      const clean = cleanup ? button("空间清理", "", cleanup.open) : null;
-      if (clean) clean.dataset.focusKey = "space-cleanup";
       bar.append(tabs, element("div", "cw-work-actions",
         state.workTab === "public" ? commentControls() : null,
-        element("div", "cw-tools", state.workTab === "public" ? search : null, state.workTab === "public" ? clean : null, newWork)));
+        element("div", "cw-tools", state.workTab === "public" ? search : null, newWork)));
       content.append(bar);
       if (state.workTab === "drafts") {
         content.append(message("publication-list"), element("div", "cw-works cw-creation-works",
@@ -2374,7 +2373,7 @@
         element("div", "cw-side-heading", "账号与授权"), connection(),
         element("div", "cw-account-tools",
           button("管理账号与授权", "", openAccount)), creativeInterests());
-      return element("div", "cw-page", intro, element("div", "cw-settings", form, preview));
+      return element("div", "cw-page", intro, element("div", "cw-settings", form, preview), cleanup?.section);
     }
 
     document.addEventListener("visibilitychange", () => {
