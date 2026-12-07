@@ -282,8 +282,8 @@ func isDouyinHomeHost(host string) bool {
 	// Douyin's public video route loads its page bundle from these CDN hosts.
 	// Keep the video-byte downloader's separate host policy unchanged.
 	switch host {
-	case "lf-douyin-pc-web.douyinstatic.com", "sf1-cdn-tos.douyinstatic.com",
-		douyinSecurityHost, "lf-cdn-tos.bytescm.com":
+	case "lf-douyin-pc-web.douyinstatic.com", "lf-douyin-pc-web-back.douyinstatic.com", "sf1-cdn-tos.douyinstatic.com",
+		douyinSecurityHost, "lf-security.bytegoofy.com", "lf-security-backup.bytegoofy.com", "lf-cdn-tos.bytescm.com":
 		return true
 	}
 	return host == "www.douyin.com" || strings.HasSuffix(host, ".douyin.com") || strings.HasSuffix(host, ".douyinvod.com") || strings.HasSuffix(host, ".bytednsdoc.com") || strings.HasSuffix(host, ".byteimg.com") || strings.HasSuffix(host, ".ibytedtos.com")
