@@ -198,6 +198,7 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		Work            string              `json:"work_id"`
 		Likes           *bool               `json:"likes"`
 		Replies         *bool               `json:"replies"`
+		Keywords        *string             `json:"keywords"`
 		Revision        int64               `json:"revision"`
 		AccountRevision uint64              `json:"account_revision"`
 		Account         string              `json:"account_mid"`
@@ -269,7 +270,19 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 			websession.Fail(w, 409, "请先在抖音账号设置中开启评论回复许可")
 			return
 		}
-		settings, err := saveCreatorSettings(ctx, db, a.Scope, creatorAutomationSettings{Likes: *input.Likes, Replies: *input.Replies, Revision: input.Revision}, time.Now())
+		var keywords []string
+		if input.Keywords != nil {
+			if a.App != "bilibili" || len([]rune(*input.Keywords)) > 1000 {
+				websession.Fail(w, 400, "B 站互动关键词最多可填写 1000 个字符")
+				return
+			}
+			if input.Account != a.ID {
+				websession.Fail(w, 409, "B 站账号已变化，请刷新后保存关键词")
+				return
+			}
+			keywords = append(keywords, *input.Keywords)
+		}
+		settings, err := saveCreatorSettings(ctx, db, a.Scope, creatorAutomationSettings{Likes: *input.Likes, Replies: *input.Replies, Revision: input.Revision}, time.Now(), keywords...)
 		if err != nil {
 			websession.Fail(w, 409, err.Error())
 			return
@@ -852,6 +865,10 @@ func creatorActionQueued(ctx context.Context, db *sql.DB, scope, round string, e
 var errCreatorRoundActionWithdrawn = errors.New("回合操作已撤回")
 
 func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, field string) error {
+	queued, err := creatorActionQueued(ctx, db, a.Scope, round.ID, event, field)
+	if err != nil || !queued {
+		return err
+	}
 	after := event.ReplyAfter
 	if field == "like_state" {
 		after = event.LikeAfter
@@ -899,7 +916,7 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 		}}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	queued, err := creatorActionQueued(ctx, db, a.Scope, round.ID, event, field)
+	queued, err = creatorActionQueued(ctx, db, a.Scope, round.ID, event, field)
 	if err != nil || !queued {
 		return err
 	}

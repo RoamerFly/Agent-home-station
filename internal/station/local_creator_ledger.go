@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"wechat-bot/internal/workspacefs"
@@ -17,11 +18,12 @@ import (
 const creatorRoundWindow = 30 * time.Minute
 
 type creatorAutomationSettings struct {
-	Likes      bool  `json:"likes"`
-	Replies    bool  `json:"replies"`
-	Revision   int64 `json:"revision"`
-	LikeSince  int64 `json:"-"`
-	ReplySince int64 `json:"-"`
+	Keywords   string `json:"keywords"`
+	Likes      bool   `json:"likes"`
+	Replies    bool   `json:"replies"`
+	Revision   int64  `json:"revision"`
+	LikeSince  int64  `json:"-"`
+	ReplySince int64  `json:"-"`
 }
 
 type creatorComment struct {
@@ -62,6 +64,9 @@ const creatorRoundMaxAttempts = 5
 const creatorLedgerSchema = `
 CREATE TABLE IF NOT EXISTS settings(
  scope TEXT PRIMARY KEY, likes BOOLEAN NOT NULL, replies BOOLEAN NOT NULL, revision INTEGER NOT NULL, like_since INTEGER NOT NULL, reply_since INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS creator_keyword_filter(
+ scope TEXT PRIMARY KEY, keywords TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS round(
  id TEXT PRIMARY KEY, scope TEXT NOT NULL, work TEXT NOT NULL, start INTEGER NOT NULL, due INTEGER NOT NULL,
@@ -160,14 +165,24 @@ type creatorSettingsReader interface {
 
 func readCreatorSettings(ctx context.Context, db creatorSettingsReader, scope string) (creatorAutomationSettings, error) {
 	var value creatorAutomationSettings
+	var encoded string
 	err := db.QueryRowContext(ctx, `SELECT COALESCE(s.likes,0),COALESCE(s.replies,0),COALESCE(s.revision,0),
- COALESCE(s.like_since,0),COALESCE(s.reply_since,0)
- FROM (SELECT ? AS scope) AS a LEFT JOIN settings s ON s.scope=a.scope`, scope).
-		Scan(&value.Likes, &value.Replies, &value.Revision, &value.LikeSince, &value.ReplySince)
+ COALESCE(s.like_since,0),COALESCE(s.reply_since,0),COALESCE(f.keywords,'[]')
+ FROM (SELECT ? AS scope) AS a LEFT JOIN settings s ON s.scope=a.scope
+ LEFT JOIN creator_keyword_filter f ON f.scope=a.scope`, scope).
+		Scan(&value.Likes, &value.Replies, &value.Revision, &value.LikeSince, &value.ReplySince, &encoded)
+	if err == nil {
+		var words []string
+		err = json.Unmarshal([]byte(encoded), &words)
+		value.Keywords = strings.Join(words, " ")
+	}
 	return value, err
 }
 
-func saveCreatorSettings(ctx context.Context, db *sql.DB, scope string, next creatorAutomationSettings, now time.Time) (creatorAutomationSettings, error) {
+const creatorKeywordMatchSQL = `EXISTS(SELECT 1 FROM creator_keyword_filter f, json_each(f.keywords) k
+ WHERE f.scope=e.scope AND k.value<>'' AND instr(e.text,k.value)>0)`
+
+func saveCreatorSettings(ctx context.Context, db *sql.DB, scope string, next creatorAutomationSettings, now time.Time, keywords ...string) (creatorAutomationSettings, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return next, err
@@ -205,6 +220,23 @@ WHERE scope=? AND (like_state='queued' OR reply_state='queued')`, old.Likes && !
 	if err != nil {
 		return next, err
 	}
+	next.Keywords = old.Keywords
+	if len(keywords) != 0 {
+		words := strings.Fields(keywords[0])
+		next.Keywords = strings.Join(words, " ")
+		encoded, _ := json.Marshal(words)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO creator_keyword_filter(scope,keywords) VALUES(?,?)
+ ON CONFLICT(scope) DO UPDATE SET keywords=excluded.keywords`, scope, string(encoded)); err != nil {
+			return next, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE event AS e SET
+ like_state=CASE WHEN like_state='queued' THEN 'filtered' ELSE like_state END,
+ reply_state=CASE WHEN reply_state IN ('queued','review') THEN 'filtered' ELSE reply_state END,
+ draft=CASE WHEN reply_state IN ('queued','review') THEN '' ELSE draft END
+ WHERE scope=? AND operation='' AND (like_state='queued' OR reply_state IN ('queued','review')) AND `+creatorKeywordMatchSQL, scope); err != nil {
+			return next, err
+		}
+	}
 	return next, tx.Commit()
 }
 
@@ -225,6 +257,7 @@ func saveCollectedCreatorComments(ctx context.Context, tx *sql.Tx, scope string,
 	if err != nil {
 		return err
 	}
+	keywords := strings.Fields(setting.Keywords)
 	for _, event := range events {
 		if event.ID == "" || event.Work == "" {
 			continue
@@ -306,6 +339,12 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 		}
 		if event.CanReply && setting.Replies && setting.ReplySince > 0 && event.Time >= setting.ReplySince {
 			reply = "queued"
+		}
+		for _, keyword := range keywords {
+			if strings.Contains(event.Text, keyword) {
+				like, reply = "filtered", "filtered"
+				break
+			}
 		}
 		if event.Like == "accepted" {
 			like = "accepted"
@@ -498,8 +537,9 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	closed, _ := json.Marshal(append([]string{}, closedWorks...))
 	const eligible = `e.scope=? AND (?='' OR e.work=?) AND e.operation='' AND r.state<>'running'
  AND e.work NOT IN (SELECT value FROM json_each(?))
+ AND NOT ` + creatorKeywordMatchSQL + `
  AND NOT (substr(e.work,1,2)='BV' AND r.manual AND e.reply_state='queued')
- AND ((? AND e.can_like AND e.like_state IN ('off','queued','failed','comments_closed') AND e.reply_state<>'accepted') OR (? AND e.can_reply AND e.reply_state IN ('off','queued','failed','comments_closed')))`
+ AND ((? AND e.can_like AND e.like_state IN ('off','queued','failed','comments_closed','filtered') AND e.reply_state<>'accepted') OR (? AND e.can_reply AND e.reply_state IN ('off','queued','failed','comments_closed','filtered')))`
 	// Moving a comment into a manual round must not expedite the other
 	// pre-existing automatic action. Retain its original retry time.
 	_, err = tx.ExecContext(ctx, `INSERT INTO manual_action_delay(scope,work,id,like_after,reply_after)
@@ -512,8 +552,8 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE event SET round=?,like_state=CASE WHEN ? AND can_like AND like_state IN ('off','failed','comments_closed') THEN 'queued' ELSE like_state END,
- reply_state=CASE WHEN ? AND can_reply AND reply_state IN ('off','failed','comments_closed') THEN 'queued' ELSE reply_state END
+	res, err := tx.ExecContext(ctx, `UPDATE event SET round=?,like_state=CASE WHEN ? AND can_like AND like_state IN ('off','failed','comments_closed','filtered') THEN 'queued' ELSE like_state END,
+ reply_state=CASE WHEN ? AND can_reply AND reply_state IN ('off','failed','comments_closed','filtered') THEN 'queued' ELSE reply_state END
  WHERE (scope,work,id) IN (SELECT e.scope,e.work,e.id FROM event e JOIN round r ON r.id=e.round WHERE `+eligible+`)`,
 		id, likes, replies, scope, work, work, string(closed), likes, replies)
 	if err != nil {

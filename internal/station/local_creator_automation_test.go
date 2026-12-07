@@ -858,6 +858,55 @@ func TestBiliReviewDirectSendExcludesLaterBatch(t *testing.T) {
 	}
 }
 
+func TestBiliCreatorKeywordFilterSkipsQueuedAndBatchInteractions(t *testing.T) {
+	ctx := t.Context()
+	db, err := openCreatorLedger(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := time.Now()
+	const scope, work = "bili-owner", "BV1GJ411x7h7"
+	setting, err := saveCreatorSettings(ctx, db, scope, creatorAutomationSettings{Likes: true, Replies: true}, now, "广告")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := creatorComment{Work: work, ID: "100", Root: "100", Text: "这是广告", Time: now.Unix(), CanLike: true, CanReply: true}
+	second := creatorComment{Work: work, ID: "200", Root: "200", Text: "有人刷屏", Time: now.Unix(), CanLike: true, CanReply: true}
+	third := creatorComment{Work: work, ID: "300", Root: "300", Text: "正常评论", Time: now.Unix(), CanLike: true, CanReply: true}
+	events := []creatorComment{first, second, third}
+	if err := collectCreatorComments(ctx, db, scope, events, now); err != nil {
+		t.Fatal(err)
+	}
+	setting, err = saveCreatorSettings(ctx, db, scope, setting, now, "  广告\t刷屏　带\"引号 ")
+	if err != nil || setting.Keywords != "广告 刷屏 带\"引号" {
+		t.Fatalf("saved settings: %+v %v", setting, err)
+	}
+	if n, err := queueCreatorManualRound(ctx, db, scope, work, true, false, now); err != nil || n != 1 {
+		t.Fatalf("manual like queued %d, err %v", n, err)
+	}
+	targets := map[string]creatorReplyTarget{"100": {ID: "100"}, "200": {ID: "200"}, "300": {ID: "300"}}
+	if err := reserveBiliReview(ctx, db, scope, work, events, targets); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := queueBiliApprovedReplies(ctx, db, scope, work, []creatorReplyDraft{{ID: "100", Text: "回复"}, {ID: "200", Text: "回复"}}, now); err != nil || n != 0 {
+		t.Fatalf("filtered replies queued %d, err %v", n, err)
+	}
+	for _, id := range []string{"100", "200"} {
+		var like, reply string
+		err := db.QueryRowContext(ctx, "SELECT like_state,reply_state FROM event WHERE scope=? AND id=?", scope, id).Scan(&like, &reply)
+		if err != nil || like != "filtered" || reply != "filtered" {
+			t.Fatalf("comment %s outcome %q/%q, %v", id, like, reply, err)
+		}
+	}
+	if _, err := saveCreatorSettings(ctx, db, scope, setting, now, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := queueCreatorManualRound(ctx, db, scope, work, true, false, now.Add(time.Second)); err != nil || n != 2 {
+		t.Fatalf("after clearing filter queued %d, err %v", n, err)
+	}
+}
+
 func TestBiliReviewEnqueuesAndCanCancelWhileWorkerBusy(t *testing.T) {
 	f := localChatFixture(t)
 	ctx := t.Context()

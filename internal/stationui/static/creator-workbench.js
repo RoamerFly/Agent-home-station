@@ -332,6 +332,15 @@
     });
     root.replaceChildren(rail, main);
     if (cleanup) root.append(cleanup.dialog, cleanup.confirmation);
+    const cancelRoundDialog = element("dialog", "cw-cleanup cw-cleanup-confirm");
+    const cancelRoundTitle = element("h3", "", "取消执行回合");
+    cancelRoundTitle.id = "cw-cancel-round-title";
+    cancelRoundDialog.setAttribute("aria-labelledby", cancelRoundTitle.id);
+    const keepRound = button("保留回合", "", () => cancelRoundDialog.close());
+    keepRound.autofocus = true;
+    cancelRoundDialog.append(cancelRoundTitle, element("p", "", "取消尚未提交的点赞和回复。已提交到平台的互动会保留。"),
+      element("div", "cw-tools", keepRound, button("确认取消回合", "primary", () => cancelRoundDialog.close("cancel-round"))));
+    root.append(cancelRoundDialog);
     root.hidden = false;
 
     function error(name, problem) {
@@ -915,7 +924,15 @@
 
     async function manageRound(group, hide) {
       const name = "round-manage-" + group.id;
-      if (!hide && !window.confirm("取消这个回合尚未提交的互动？已提交到平台的互动会保留。")) return;
+      if (!hide) {
+        if (cancelRoundDialog.open) return;
+        cancelRoundDialog.returnValue = "";
+        const decision = new Promise((resolve) => {
+          cancelRoundDialog.addEventListener("close", () => resolve(cancelRoundDialog.returnValue), { once: true });
+        });
+        cancelRoundDialog.showModal();
+        if (await decision !== "cancel-round") return;
+      }
       await run(name, async () => {
         await sendJSON(appURL + "/creator-rounds", {
           action: hide ? "round-hide" : "round-cancel",
@@ -924,7 +941,14 @@
         if (hide) {
           state.groups = state.groups.filter((row) => row.id !== group.id);
           if (state.expanded === group.id) state.expanded = "";
-        } else group.state = "cancelled";
+        } else {
+          group.state = "cancelled";
+          group.reason = "已取消未提交的互动";
+          for (const row of group.comments) {
+            if (row.like === "queued") row.like = "cancelled";
+            if (row.reply === "queued") row.reply = "cancelled";
+          }
+        }
       });
       if (!state.errors.has(name)) await loadRounds({ fresh: true });
     }
@@ -1027,7 +1051,7 @@
       }
       const hide = group.state === "completed" || group.state === "cancelled";
       const actionKey = "round-manage-" + group.id;
-      const manage = button(hide ? "移出列表" : "取消回合", "quiet", () => void manageRound(group, hide));
+      const manage = button(state.busy.has(actionKey) ? "正在处理…" : hide ? "移出列表" : "取消回合", "quiet", () => void manageRound(group, hide));
       manage.disabled = state.busy.has(actionKey);
       context.append(manage, message(actionKey));
       const comments = element("section", "cw-comments", element("h3", "", douyin ? "主评论与对自己的回复" : "本回合评论"));
@@ -1045,6 +1069,7 @@
         if (row.reply === "deleted") details.append(blank("评论已删除。"));
         if (row.like === "unavailable" || row.reply === "unavailable") details.append(blank("平台原楼层已找不到这条评论，已跳过互动。"));
         if (row.like === "cancelled" || row.reply === "cancelled") details.append(blank("尚未提交的互动已取消。"));
+        if (row.like === "filtered" || row.reply === "filtered") details.append(blank("命中互动过滤关键词，已跳过。"));
         comments.append(details);
       }
       return element("div", "cw-panel cw-round-details", context, comments);
@@ -2217,7 +2242,7 @@
         if (!state.automation || settings.revision >= state.automation.revision) state.automation = settings;
       });
     }
-    async function updateCommentAutomation(likes, replies) {
+    async function updateCommentAutomation(likes, replies, keywords) {
       const current = state.automation;
       if (!current) throw new Error("请先读取评论互动设置。");
       const originalLikeGrant = !!state.account?.auto_comment_likes_enabled;
@@ -2226,10 +2251,11 @@
         state.account = await sendJSON(loginURL, { action: "set_auto_comment_likes", revision: state.account.revision, allow_auto_comment_likes: enabled });
       };
       if (changeLikeGrant) await changeGrant(likes);
-      if (likes === !!current.likes && replies === !!current.replies) return;
+      if (likes === !!current.likes && replies === !!current.replies && keywords === undefined) return;
       try {
         state.automation = await sendJSON(appURL + "/creator-rounds", {
-          action: "settings", revision: current.revision, likes, replies
+          action: "settings", revision: current.revision, likes, replies, keywords,
+          ...(keywords === undefined ? {} : reviewAccount())
         });
       } catch (reason) {
         if (reason.status === 409) {
@@ -2261,6 +2287,31 @@
       const status = element("small", "cw-status", text || "");
       status.setAttribute("role", "status");
       return status;
+    }
+    const keywordDrafts = new Map();
+    function commentKeywords(interactionReady) {
+      if (douyin) return null;
+      const input = element("input");
+      input.type = "text";
+      input.maxLength = 1000;
+      input.dataset.focusKey = "interaction-keywords";
+      input.setAttribute("aria-label", "点赞及回复过滤关键词");
+      input.disabled = !interactionReady;
+      const account = reviewAccount().account_mid;
+      input.value = keywordDrafts.get(account) ?? state.automation?.keywords ?? "";
+      input.addEventListener("input", () => { keywordDrafts.set(account, input.value); });
+      const save = button("保存关键词", "", () => {
+        const value = input.value;
+        state.commentSettingsSaved = "";
+        void run("comment-settings", async () => {
+          await updateCommentAutomation(!!state.automation.likes, !!state.automation.replies, value);
+          keywordDrafts.delete(account);
+          state.commentSettingsSaved = "互动过滤关键词已保存。";
+        });
+      });
+      save.disabled = !interactionReady;
+      return field("点赞及回复过滤关键词", element("div", "", element("div", "cw-tools", input, save),
+        element("small", "muted", "用空格分隔。评论正文包含任一关键词时，跳过自动互动和一键批量互动。留空关闭过滤。")));
     }
     async function saveSettings() {
       await run("settings-save", async () => {
@@ -2362,6 +2413,7 @@
         field("工作站模型", element("div", "readonly", state.model ? "沿用工作站配置 · " + state.model : "沿用工作站配置")),
         element("hr"), element("h3", "", "评论互动"),
         field("评论自动点赞", likes), field("评论自动回复", replies),
+        commentKeywords(interactionReady),
         commentSettingsStatus(), message("comment-settings"),
         field("互动窗口", element("div", "readonly", "同一作品 · 30 分钟内合并新评论并陆续处理")),
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),

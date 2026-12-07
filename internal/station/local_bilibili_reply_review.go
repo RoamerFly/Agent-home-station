@@ -207,11 +207,12 @@ func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, ev
 	known, _ := json.Marshal(ids)
 	// Reserve the still-unanswered targets while the lane is held. Later scheduler
 	// runs can continue other comments, while this review survives timeouts.
-	if _, err = tx.ExecContext(ctx, `UPDATE event SET
+	if _, err = tx.ExecContext(ctx, `UPDATE event AS e SET
  draft=CASE WHEN reply_state='review' AND NOT ? THEN draft ELSE '' END,reply_state='review'
  WHERE scope=? AND work=? AND can_reply AND operation=''
- AND reply_state IN ('off','queued','failed','skipped','comments_closed','review','cancelled','unavailable')
- AND (reply_state<>'queued' OR EXISTS(SELECT 1 FROM round WHERE id=event.round AND NOT manual))
+ AND reply_state IN ('off','queued','failed','skipped','comments_closed','review','cancelled','unavailable','filtered')
+ AND NOT `+creatorKeywordMatchSQL+`
+ AND (reply_state<>'queued' OR EXISTS(SELECT 1 FROM round WHERE id=e.round AND NOT manual))
  AND id IN (SELECT value FROM json_each(?))`, len(replace) != 0 && replace[0], scope, workID, string(known)); err != nil {
 		return err
 	}
@@ -257,7 +258,7 @@ func queueCreatorApprovedReplies(ctx context.Context, db *sql.DB, scope, work st
 	}
 	defer tx.Rollback()
 	id := creatorApprovedRoundID(scope, work, now)
-	held := "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation=''"
+	held := "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation='' AND NOT " + creatorKeywordMatchSQL
 	if douyin {
 		held = "e.scope=? AND e.work=? AND e.root=? AND e.reply_state='review' AND e.operation='' AND EXISTS(SELECT 1 FROM douyin_review_target t WHERE t.scope=e.scope AND t.work=e.work AND t.id=e.id)"
 	}

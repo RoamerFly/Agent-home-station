@@ -32,6 +32,10 @@ const rows = [
     let backgroundJob = { status: "none" };
     let startedJobs = 0;
     let threadReads = 0;
+    let settings = { likes: true, replies: false, revision: 1, keywords: "" };
+    const round = { id: "f".repeat(64), work_id: work, manual: true, state: "pending",
+      comments: [{ id: "101", text: "合成评论", like: "accepted", reply: "queued" }] };
+    let roundWrites = 0;
     let pauseRelations = false;
     let catalogError = true;
     let allowCatalog = () => {};
@@ -75,14 +79,29 @@ const rows = [
         return route.fulfill({ json: backgroundJob });
       }
       if (url.pathname === app + "/creator-rounds") {
-        assert.equal(request.method(), "GET", "space cleanup must not write creator rounds");
+        if (request.method() === "POST") {
+          const input = request.postDataJSON();
+          if (input.action === "settings") {
+            assert.deepEqual(input, { action: "settings", likes: true, replies: false, revision: 1, keywords: "刷屏 广告", account_mid: "42" });
+            settings = { ...settings, revision: 2, keywords: input.keywords };
+            return route.fulfill({ json: settings });
+          }
+          assert.deepEqual(input, { action: "round-cancel", account_mid: "42", round_id: round.id });
+          roundWrites++;
+          round.state = "cancelled";
+          round.comments[0].reply = "cancelled";
+          return route.fulfill({ json: { ok: true } });
+        }
         if (url.searchParams.get("view") === "cleanup") {
           const offset = Number(url.searchParams.get("offset") || 0);
           const end = offset + 2;
           return route.fulfill({ json: { account_mid: "42", records: history.slice(offset, end), has_more: end < history.length } });
         }
         if (url.searchParams.get("view") === "settings") {
-          return route.fulfill({ json: { likes: true, replies: false, revision: 1 } });
+          return route.fulfill({ json: settings });
+        }
+        if (url.searchParams.has("date")) {
+          return route.fulfill({ json: { settings, rounds: [round] } });
         }
       }
       if (url.pathname === app + "/workbench" && request.method() === "POST") {
@@ -218,6 +237,22 @@ const rows = [
     assert.equal(await likeSwitch.isChecked(), true);
     assert.equal(await page.getByRole("switch", { name: "评论自动回复" }).isChecked(), false);
     assert.equal(await page.getByRole("switch", { name: "评论自动清理" }).count(), 0);
+    assert.equal(roundWrites, 0);
+    const keywords = page.getByRole("textbox", { name: "点赞及回复过滤关键词" });
+    await keywords.fill("刷屏 广告");
+    await page.getByRole("button", { name: "保存关键词" }).click();
+    await page.getByText("互动过滤关键词已保存。").waitFor();
+    assert.equal(await keywords.inputValue(), "刷屏 广告");
+    await page.getByRole("button", { name: "执行回合", exact: true }).click();
+    await page.locator(".cw-round-row").click();
+    await page.getByRole("button", { name: "取消回合", exact: true }).click();
+    const cancelRound = page.getByRole("dialog", { name: "取消执行回合" });
+    await cancelRound.getByRole("button", { name: "保留回合" }).click();
+    assert.equal(roundWrites, 0);
+    await page.getByRole("button", { name: "取消回合", exact: true }).click();
+    await cancelRound.getByRole("button", { name: "确认取消回合" }).click();
+    await page.locator(".cw-round-row").getByText("已取消", { exact: true }).waitFor();
+    assert.equal(roundWrites, 1);
     console.log("Space cleanup supports default block-back, background and reload, pause, interruption, and retained author identities.");
   } finally {
     await browser.close();
