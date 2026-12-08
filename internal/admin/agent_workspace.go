@@ -12,6 +12,7 @@ import (
 
 func (m *Manager) initializeWorkspace() error {
 	docs := map[string]string{
+		"tool-development.md":     "# 自主开发与故障恢复\n用 agent_diagnostics 获取失败阶段和建议动作。已启用服务未就绪时用 station_tool_manage(ensure_ready)，复查后续办原 ID。解析或代码缺陷用 project_checkout_plugin 创建隔离副本，复现、修改、测试并交主人审核。做公开数据小工具时用 web_search 找第一方、用 project_public_input 保存原始输入，用 server_write/edit 编写解析器并在受管进程验证。把使用方法、来源、口径、时间和失效条件写入 README。\n",
 		"music-local-first.md":    "# 歌曲本地优先\n先用 music_library_search 查共享原曲，再用 media_recent 查本会话附件；按标题、歌手和来源匹配，准确命中时复用 asset_id。没有合适原曲或用户要求时再联网。保存原件与产物的关系；转换或重发复用原素材，生成翻唱和伴奏不当作原曲。\n",
 		"conversation-privacy.md": "# 会话与表达\n只在当前会话回应；跨会话资料仅用于主人明确的任务，不向群里提私聊内容或私人素材。群聊自然表达，技术诊断私聊主人。发送和撤回先查原任务、真实消息 ID 与会话，再核对回执。\nWindows GPU 任务用 server_windows_process(gpu=true) 和 project_read 指定的 CUDA Python。GPT-SoVITS 与 RVC 声线使用各自引擎。\n",
 		"self-tools.md":           "# 自主编写与修复工具\n新项目用 project_create，已登记项目先用 project_list/project_read；server_status 确认节点和目录，server_read 查实现。在当前工作区或授权项目中用 server_write/edit 编写脚本；Windows 用 server_windows_process，Linux 用 server_exec/server_process。按输出和成品验证，复用方法写入 README。公共项目可在 public_workspace/projects 登记 manifests。音乐服务用 music_service_start，查就绪后续办原 job_id。\n",

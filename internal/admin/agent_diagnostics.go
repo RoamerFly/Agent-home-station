@@ -50,7 +50,12 @@ func (p *permittedTools) callDiagnostics(raw json.RawMessage) (string, error) {
 		if item.ThreadID != in.Thread || in.Message != "" && item.MessageID != in.Message {
 			continue
 		}
-		rows = append(rows, map[string]any{"at": item.Time, "event": diagnosticCode(item.Event), "status": diagnosticCode(item.Status), "message_id": item.MessageID, "tool": diagnosticCode(item.Tool), "provider_code": diagnosticCode(item.ToolCode), "http_status": item.ToolHTTPStatus, "stage": diagnosticCode(item.ToolStage)})
+		row := map[string]any{"at": item.Time, "event": diagnosticCode(item.Event), "status": diagnosticCode(item.Status), "message_id": item.MessageID, "tool": diagnosticCode(item.Tool), "provider_code": diagnosticCode(item.ToolCode), "http_status": item.ToolHTTPStatus, "stage": diagnosticCode(item.ToolStage)}
+		if diagnostic, ok := publicShareFailureActions[item.ToolCode]; ok {
+			row["next_action"] = diagnostic.action
+			row["detail"] = diagnostic.message
+		}
+		rows = append(rows, row)
 	}
 	if in.Offset > len(rows) {
 		return "", toolInputError("offset out of range")

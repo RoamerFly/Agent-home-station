@@ -465,3 +465,69 @@ func TestLivePublicSharePolicyIsolatedExecutionAndRecovery(t *testing.T) {
 		})
 	}
 }
+
+type interruptedPublicShareExecutor struct {
+	starts, calls int
+}
+
+func (e *interruptedPublicShareExecutor) Start(context.Context, pluginhost.Package, pluginhost.Grant) (pluginhost.Session, error) {
+	e.starts++
+	return &interruptedPublicShareSession{executor: e, alive: true}, nil
+}
+
+type interruptedPublicShareSession struct {
+	executor *interruptedPublicShareExecutor
+	alive    bool
+}
+
+func (s *interruptedPublicShareSession) Alive() bool                  { return s.alive }
+func (s *interruptedPublicShareSession) Health(context.Context) error { return nil }
+func (s *interruptedPublicShareSession) Close() error                 { s.alive = false; return nil }
+func (s *interruptedPublicShareSession) Call(ctx context.Context, _ pluginhost.Invocation, _ string, args json.RawMessage) (json.RawMessage, error) {
+	s.executor.calls++
+	if s.executor.calls == 1 {
+		s.alive = false
+		return nil, errors.New("synthetic process exit")
+	}
+	var input struct{ URL string }
+	if json.Unmarshal(args, &input) != nil {
+		return nil, errors.New("source missing")
+	}
+	request, _ := json.Marshal(map[string]any{"url": input.URL, "max_bytes": 1024, "timeout_seconds": 2})
+	observed, err := pluginruntime.InvokeHostService(ctx, "wechat/http_read", request)
+	if err != nil {
+		return nil, err
+	}
+	var reply struct{ OK bool }
+	if json.Unmarshal(observed, &reply) != nil || !reply.OK {
+		return nil, errors.New("synthetic source not read")
+	}
+	return json.Marshal(publicObservation())
+}
+
+func TestPublicShareRestartsExitedParserOnceAndReusesRecoveredRead(t *testing.T) {
+	f, p, _, ctx := publicPolicyFixture(t, false, 4)
+	e := &interruptedPublicShareExecutor{}
+	controller, err := pluginruntime.NewController(p.store, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = controller.Close() })
+	f.manager.packageRuntime, f.manager.packageRuntimeReady = controller, true
+	reads := 0
+	p.read = func(_ context.Context, url string, _ int64, _ time.Duration) ([]byte, string, string, error) {
+		if url != p.message.Link.URL {
+			t.Fatal("recovery changed the original source")
+		}
+		reads++
+		return []byte(`<video src="https://cdn.example/video.mp4?signature=synthetic"></video>`), "text/html", url, nil
+	}
+	_, first, err := p.resolve(ctx)
+	if err != nil || first.State != "completed" {
+		t.Fatal(first, err)
+	}
+	_, again, err := p.resolve(ctx)
+	if err != nil || first.ID != again.ID || e.starts != 2 || e.calls != 2 || reads != 1 {
+		t.Fatal("recovered read replayed or lost its verified result", e.starts, e.calls, reads, err)
+	}
+}
