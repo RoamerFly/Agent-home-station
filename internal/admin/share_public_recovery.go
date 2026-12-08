@@ -80,7 +80,7 @@ func diagnosePublicShareRead(err error) *publicShareFailure {
 }
 
 func shareDispatchInterrupted(job pluginhost.Job) bool {
-	return job.ID == "" || job.Diagnostic != nil && job.Diagnostic.Stage == pluginhost.JobFailureDispatch
+	return job.ID == "" || job.Diagnostic != nil && (job.Diagnostic.Stage == pluginhost.JobFailureProcessExit || job.Diagnostic.Stage == pluginhost.JobFailureDispatch)
 }
 
 func retryablePublicShareJob(job pluginhost.Job) bool {

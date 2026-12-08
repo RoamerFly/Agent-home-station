@@ -41,8 +41,10 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	tools = append(tools, p.documentTools()...)
 	tools = append(tools, p.memoryTools()...)
 	tools = append(tools, p.voiceTools()...)
-	if p.workspaceExecutionAllowed() {
+	if p.diagnosticsAllowed() {
 		tools = append(tools, diagnosticsTool())
+	}
+	if p.workspaceExecutionAllowed() {
 		tools = append(tools, agentTool("station_comfy", "使用 ComfyUI：run 提交工作流；入队失败时用 files 列出实际模型目录和工作流、读取图文件，再用 files/write 修改与 register 更新登记。files/register 的具体参数放 arguments；files 用 root=model_library 查询 F 盘模型，或 root=home、path=templates/comfyui/... 读写工作流，修改已有文件需 expected_sha256。models 查模型，workflows 查工作流参数，status 直接查询最近作业；job 可指定 job_id 查询队列位置、当前节点和采样步数，取消必须指定 job_id；进度百分比只表示当前节点，不代表整段作品，attach 暂存微信附件。run 可用 source_message_id、source_path 或 own_mini 上传参考图，可传 duration_seconds。h3-image-to-video 用原图作首帧；h3-universal-single 可同时传 source_message_id 参考图与 source_video_message_id 参考视频，h3-universal-multi 可上传多张图并传 inputs.input_image_2/3；h3-image-reference-to-video 用角色参考。模型清单与本地路径仅向管理员披露。", `{"type":"object","properties":{"action":{"type":"string","enum":["workflows","models","files","register","author","upload","run","job","status","attach"]},"arguments":{"type":"object","additionalProperties":true},"source_message_id":{"type":"string"},"source_path":{"type":"string"},"source_video_message_id":{"type":"string"},"source_video_path":{"type":"string"},"own_mini":{"type":"boolean"},"fish_home":{"type":"boolean"},"duration_seconds":{"type":"number","minimum":0.1},"workflow_id":{"type":"string"},"inputs":{"type":"object","additionalProperties":{"type":["string","integer","number","boolean"]}},"job_id":{"type":"string"},"job_action":{"type":"string","enum":["status","cancel"]},"artifact_id":{"type":"string"},"category":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0},"goal":{"type":"string"}},"required":["action"],"additionalProperties":false}`))
 	}
 	if p.privileged() || p.workspaceExecutionAllowed() {
@@ -58,6 +60,9 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	}
 	if p.workspaceExecutionAllowed() && (c.Host.Mode == "files" || c.Host.Mode == "full") && projectWriteVisible {
 		tools = append(tools, agentTool("project_checkout_plugin", "Create or reopen an editable source copy of an installed plugin in the fish's conversation workspace. Copies verified package files only and preserves existing edits. Input {plugin_id:string}.", `{"type":"object","properties":{"plugin_id":{"type":"string"}},"required":["plugin_id"],"additionalProperties":false}`))
+	}
+	if projectWriteVisible && p.privileged() {
+		tools = append(tools, projectReviewPluginTool())
 	}
 	if snapshotWriteVisible && p.servicePluginsAllowed() && p.serviceWebAllowed("web.read") && p.installedWebCapability(context.Background(), "web.read") == nil {
 		tools = append(tools, projectPublicInputTool())
@@ -123,7 +128,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 	if !p.agentToolEnabled(name) {
 		return "", toolInputError("当前用户、会话或预演没有此项权限")
 	}
-	if strings.HasPrefix(name, "server_") || strings.HasPrefix(name, "voice_library_") || name == "agent_owner_report" || name == projectPublicInputName {
+	if strings.HasPrefix(name, "server_") || strings.HasPrefix(name, "voice_library_") || name == "agent_owner_report" || name == projectPublicInputName || name == projectReviewPluginName {
 		p.privateDiagnostics = true
 	}
 	if err := ctx.Err(); err != nil {
@@ -165,6 +170,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 	}
 	if name == projectPublicInputName {
 		return p.callProjectPublicInput(ctx, args)
+	}
+	if name == projectReviewPluginName {
+		return p.reviewPluginCheckout(ctx, args)
 	}
 	if name == "project_checkout_plugin" {
 		return p.checkoutPluginSource(ctx, args)

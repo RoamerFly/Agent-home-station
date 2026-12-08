@@ -310,7 +310,7 @@ func (s *Store) FinishJob(ctx context.Context, id string, revision int, state st
 // It uses the same transaction and revision CAS as other job transitions.
 func (s *Store) ReviewJobFailure(ctx context.Context, id string, revision int, stage JobFailureStage) (Job, error) {
 	switch stage {
-	case JobFailureDispatch, JobFailureAuthority, JobFailureValidation, JobFailureResultMode:
+	case JobFailureDispatch, JobFailureProcessExit, JobFailureAuthority, JobFailureValidation, JobFailureResultMode:
 	default:
 		return Job{}, errors.New("invalid host job failure stage")
 	}

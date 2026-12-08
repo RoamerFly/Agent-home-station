@@ -280,7 +280,12 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 		if e = h.EnsureStarted(ctx, in.Plugin, installed.Revision); e != nil {
 			return "", e
 		}
-		out, e := h.Invoke(ctx, request, invokePolicy)
+		var out pluginruntime.CallResult
+		if in.Plugin == "web-search" && in.Capability == "web.read" {
+			out, e = p.invokeRecoverableWebRead(ctx, store, h, installed, request, policy)
+		} else {
+			out, e = h.Invoke(ctx, request, invokePolicy)
+		}
 		if e != nil {
 			if out.Job.ID != "" {
 				// The runner discards a tool's result when it returns an error.
@@ -300,6 +305,9 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 			}
 			b, _ := json.Marshal(out)
 			return string(b), &mcptools.WebError{Code: failure.Error, Stage: "plugin"}
+		}
+		if in.Plugin == "web-search" && out.Job.State == "needs_review" {
+			return "", &serviceTaskError{jobID: out.Job.ID}
 		}
 		result = out
 	default:

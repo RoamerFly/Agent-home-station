@@ -303,7 +303,10 @@ func (p *permittedTools) AgentContext(ctx context.Context) string {
 		return ""
 	}
 	index, total, err := p.manager.workspace.Names("shared", 12)
-	context := map[string]any{"kind": "agent_workspace_index", "workspace_policy": "本会话独立；群成员只读本群。跨会话仅管理员获准任务。项目与工具按需发现。", "requester_is_trusted_owner": p.privileged(), "wechat_directory_tool": "管理员跨会话任务先用wechat_conversations解析真实名称和ID。", "shared_guide_index": index, "shared_guides_total": total, "shared_guide_has_more": total > len(index), "instruction": "普通聊天直接回应。任务需资料时按需读工作区或项目；跨会话仅管理员授权。投递以真实回执为准。"}
+	context := map[string]any{"kind": "agent_workspace_index", "workspace_policy": "本会话独立；群成员只读本群。跨会话仅管理员获准任务。项目与工具按需发现。", "requester_is_trusted_owner": p.privileged(), "wechat_directory_tool": "管理员跨会话任务先用wechat_conversations解析真实名称和ID。", "shared_guide_index": index, "shared_guides_total": total, "shared_guide_has_more": total > len(index), "instruction": "普通聊天直接回应。任务需资料时用 workspace_read/search 或查项目；跨会话仅管理员授权。投递以真实回执为准。"}
+	if p.hasOfficialRateProject(ctx) {
+		context["registered_tool_hint"] = "用 project_read(id=official-rate) 读取本机已验证的中国银行牌价工具用法。支持 USD 和 EUR 的银行现汇买卖牌价，按说明采集最新快照并复用工具。默认汇率查询可用这个明确标注的参考口径。遇到其他币种、即期、离岸或中间价，按请求口径查证。"
+	}
 	if err != nil {
 		context["shared_guide_index_unavailable"] = true
 		context["shared_guides_total"] = nil
