@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,9 @@ func TestProjectPublicInputRequiresBothGrantsAndPersistsVerifiedInput(t *testing
 	directory := filepath.Join(p.executionContext().Conversation, "scratch", "public-input")
 	if filepath.Dir(receipt.Path) != directory || receipt.SHA256 != hex.EncodeToString(expected[:]) || receipt.MaxBytes != 2500 || receipt.FetchedAt.IsZero() {
 		t.Fatal(receipt)
+	}
+	if runtime.GOOS == "windows" && !strings.HasPrefix(receipt.ProcessPath, `\\?\`) {
+		t.Fatal("missing Windows extended path for process arguments", receipt)
 	}
 	data, err := os.ReadFile(receipt.Path)
 	var saved struct {

@@ -107,7 +107,7 @@ func TestLiveAgentAuthorsOfficialRateToolWindows(t *testing.T) {
 	engine.MaxToolCalls = 28
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
-	input := companion.Input{Channel: "wechat", Account: "test", Thread: "wxid_owner", Sender: "wxid_owner", TraceID: "author-official-rate-tool", Mode: "direct", Directed: true, MustReply: true, Text: "请你自己做一个可复用的查询小工具。先联网查找中国银行官方发布的外汇牌价，找到第一方页面后用 project_public_input 保存原文快照。用 project_create 在当前会话新建项目 official-rate，在里面用 server_write 自己写 rate.py 和 README.md。用 Python 标准库，命令行 rate.py <快照绝对路径> <货币代码>。先支持 USD 和 EUR。输出 JSON（单行），包含 currency、source_url、published_at（带时区）、buy_cny_per_unit、sell_cny_per_unit、observed_at、stale。注明现汇买卖方向及每百单位换算，检测旧报告与无效数据。用 server_windows_process 启动实际运行并用 status 检查退出码和输出，Python 路径为 " + python + "。使用数据快照作为输入。你可用 server_read 分页查看快照结构。完成后报告真实结果。禁止操作生产资料和发送消息。"}
+	input := companion.Input{Channel: "wechat", Account: "test", Thread: "wxid_owner", Sender: "wxid_owner", TraceID: "author-official-rate-tool", Mode: "direct", Directed: true, MustReply: true, Text: "请你自己做一个可复用的查询小工具。先联网查找中国银行官方发布的外汇牌价，找到第一方页面后用 project_public_input 保存原文快照。用 project_create 在当前会话新建项目 official-rate，在里面用 server_write 自己写 rate.py 和 README.md。用 Python 标准库，命令行 rate.py <快照绝对路径> <货币代码>。先支持 USD 和 EUR。输出 JSON（单行），包含 currency、source_url、published_at（带时区）、buy_cny_per_unit、sell_cny_per_unit、observed_at、stale。注明现汇买卖方向及每百单位换算，检测旧报告与无效数据。用 server_windows_process 启动实际运行并用 status 检查退出码和输出，Python 路径为 " + python + "。采集回执的 path 用于读取文本，process_path 原样传入进程 argv（Windows 长路径）。你可用 server_read 分页查看快照结构。完成后报告真实结果。禁止操作生产资料和发送消息。"}
 	input.Source = &companion.SourceRef{MessageID: input.TraceID, ServerID: "isolated-probe", Account: input.Account, Thread: input.Thread, Sender: input.Sender, Integrity: "verified", BodyHash: namedSpeechSHA([]byte(input.Text)), OccurredAt: time.Now().Format(time.RFC3339Nano)}
 	decision, err := engine.Respond(ctx, input)
 	t.Logf("decision=%s tools=%v", decision.Action, probe.calls)
@@ -126,7 +126,7 @@ func TestLiveAgentAuthorsOfficialRateToolWindows(t *testing.T) {
 	}
 	report := make(map[string]json.RawMessage)
 	for _, currency := range []string{"USD", "EUR"} {
-		args, _ := json.Marshal(map[string]any{"action": "start", "path": project, "argv": []string{python, "rate.py", probe.snapshot.Path, currency}, "request_key": "independent-rate-verification-" + currency, "timeout_seconds": 15})
+		args, _ := json.Marshal(map[string]any{"action": "start", "path": project, "argv": []string{python, "rate.py", probe.snapshot.ProcessPath, currency}, "request_key": "independent-rate-verification-" + currency, "timeout_seconds": 15})
 		run, err := p.callProjectPlugin(ctx, "server_windows_process", args)
 		if err != nil {
 			t.Fatal(err)
