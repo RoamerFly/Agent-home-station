@@ -3,6 +3,8 @@
   const $ = (selector) => document.querySelector(selector);
   const state = { csrf: "", home: null, model: null, personaDocument: { content: "", revision: 0, path: "", loaded: false, loading: false, saving: false, dirty: false }, busy: false, chat: newChatView(), toolGrants: null };
   const tabs = ["chat", "memory", "apps", "works", "project-tools", "settings"];
+  const projectToolTabs = [["tool-catalog-tab", "public"], ["app-tools-tab", "applications"], ["agent-tools-tab", "agent"]];
+  const agentToolsRoute = "/api/local/project-tools/agent";
   let activeView = "chat";
   let apps = newAppView();
   let works = newWorksView();
@@ -122,7 +124,7 @@
     return { items: [], nextCursor: "", hasMore: false, loading: false, application: "all", status: "active", category: "works", query: "", filterKey: "", generation: 0, controller: null, selected: "", focusedItem: null, focusID: "", selectedIDs: new Set(), batchBusy: false };
   }
   function newProjectToolsView() {
-    return { loading: false, applying: "", tools: [], panel: "public", catalogPanel: "public", appToolsLoading: false, aliyunBalance: null, vision: { loading: false, saving: false, generation: 0, server: null, draft: null, apiKey: "", clearKey: false, approved: false, error: "", notice: "" }, comfyDeployment: newDeploymentState(), yueDeployment: newDeploymentState(), obsDeployment: { generation: 0, loading: false, saving: false, readable: false, server: null, archivePath: "", approved: false, needsRefresh: false, error: "", notice: "" }, obsPreview: { loading: false, applying: false, polling: false, starting: false, stopping: false, timer: 0, generation: 0, configured: false, port: 4455, configRevision: 0, active: false, enabled: false, scene: "", observedAt: "", imageURL: "", error: "" } };
+    return { loading: false, applying: "", tools: [], panel: "public", catalogPanel: "public", appToolsLoading: false, agent: { items: [], selected: "", tool: null, run: null, busy: false, loading: false, runner: false, timer: 0, detailRequest: 0 }, aliyunBalance: null, vision: { loading: false, saving: false, generation: 0, server: null, draft: null, apiKey: "", clearKey: false, approved: false, error: "", notice: "" }, comfyDeployment: newDeploymentState(), yueDeployment: newDeploymentState(), obsDeployment: { generation: 0, loading: false, saving: false, readable: false, server: null, archivePath: "", approved: false, needsRefresh: false, error: "", notice: "" }, obsPreview: { loading: false, applying: false, polling: false, starting: false, stopping: false, timer: 0, generation: 0, configured: false, port: 4455, configRevision: 0, active: false, enabled: false, scene: "", observedAt: "", imageURL: "", error: "" } };
   }
   function appElement(tag, text, className = "") {
     const node = document.createElement(tag);
@@ -8464,17 +8466,226 @@
     $("#tool-files-panel").hidden = panel !== "files";
     $("#project-tools-list").hidden = panel !== "public";
     $("#app-tools-panel").hidden = panel !== "applications";
+    $("#agent-tools-panel").hidden = panel !== "agent";
     $("#tool-files-tab").textContent = panel === "files" ? "返回工具列表" : "工具缓存与产物";
     $("#tool-files-tab").setAttribute("aria-expanded", String(panel === "files"));
-    for (const [id, selected] of [["tool-catalog-tab", panel === "public"], ["app-tools-tab", panel === "applications"]]) {
+    for (const [id, name] of projectToolTabs) {
+      const selected = panel === name;
       $("#" + id).setAttribute("aria-selected", String(selected)); $("#" + id).tabIndex = selected ? 0 : -1;
     }
     refreshProjectToolsPanel();
   }
   function refreshProjectToolsPanel() {
+    if (projectTools.panel === "agent") return loadAgentTools();
     if (projectTools.panel === "files") return loadToolFiles(false);
     if (projectTools.panel === "applications") return loadApplicationTools();
     return loadProjectTools();
+  }
+  function renderAgentToolsList(view) {
+    const list = $("#agent-tools-list");
+    list.replaceChildren(...view.items.map((item) => {
+      const button = appElement("button", "", "button secondary");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(item.id === view.selected));
+      button.append(appElement("strong", item.name), appElement("small", item.script || "未找到 Python 入口"));
+      button.dataset.agentTool = item.id;
+      button.addEventListener("click", () => { void selectAgentTool(view, item.id); });
+      return button;
+    }));
+  }
+  async function loadAgentTools() {
+    const view = projectTools.agent, status = $("#agent-tools-status"), refresh = $("#project-tools-refresh");
+    if (view.loading || !state.home?.initialized) return;
+    view.loading = true;
+    refresh.disabled = true;
+    refresh.textContent = "读取中…";
+    status.textContent = "正在读取自制工具…";
+    try {
+      const data = await request(agentToolsRoute);
+      if (view !== projectTools.agent) return;
+      view.items = data.tools || [];
+      view.runner = Boolean(data.runner_available);
+      const selected = view.items.find((item) => item.id === view.selected)?.id || view.items[0]?.id || "";
+      const count = view.items.length ? `已登记 ${view.items.length} 项` : "还没有登记的自制工具。让 Agent 创建并登记共享工具后，可在这里查看。";
+      status.textContent = count + (data.skipped ? ` · ${data.skipped} 项登记或目录无法读取` : "");
+      if (selected) {
+        if (!view.busy || view.selected !== selected) await selectAgentTool(view, selected);
+        else renderAgentToolResult(view);
+      } else {
+        view.selected = "";
+        view.detailRequest++;
+        window.clearTimeout(view.timer);
+        renderAgentToolsList(view);
+        $("#agent-tool-detail").hidden = true;
+      }
+    } catch (error) {
+      if (view === projectTools.agent) status.textContent = error.message;
+    } finally {
+      view.loading = false;
+      if (view === projectTools.agent && projectTools.panel === "agent") {
+        refresh.disabled = false;
+        refresh.textContent = "刷新";
+      }
+    }
+  }
+  async function selectAgentTool(view, id) {
+    if (view.busy && view.selected === id) return;
+    const current = ++view.detailRequest;
+    const restore = view.tool?.id === id;
+    const script = restore ? $("#agent-tool-script").value : "";
+    const currency = restore ? $("#agent-tool-currency").value : "";
+    window.clearTimeout(view.timer);
+    view.selected = id;
+    view.tool = null;
+    view.busy = false;
+    const focused = document.activeElement?.dataset.agentTool;
+    renderAgentToolsList(view);
+    if (focused) {
+      const target = [...$("#agent-tools-list").children].find((button) => button.dataset.agentTool === focused);
+      target?.focus({ preventScroll: true });
+    }
+    $("#agent-tool-detail").hidden = true;
+    try {
+      const data = await request(`${agentToolsRoute}/${encodeURIComponent(id)}`);
+      if (view !== projectTools.agent || current !== view.detailRequest) return;
+      view.tool = data.tool;
+      view.run = data.latest;
+      const tool = view.tool;
+      $("#agent-tool-name").textContent = tool.name;
+      $("#agent-tool-entry").textContent = tool.entry;
+      $("#agent-tool-script").replaceChildren(...(tool.scripts || []).map((name) => new Option(name, name)));
+      $("#agent-tool-script").value = tool.scripts?.includes(script) ? script : tool.script || "";
+      const currencies = tool.currencies || [];
+      $("#agent-tool-currency").replaceChildren(...currencies.map((code) => new Option({ USD: "USD · 美元", EUR: "EUR · 欧元" }[code] || code, code)));
+      if (currencies.includes(currency)) $("#agent-tool-currency").value = currency;
+      if (!restore) $("#agent-tool-args").value = "";
+      $("#agent-tool-usage").textContent = tool.usage || "";
+      $("#agent-tool-usage").hidden = !tool.usage;
+      $("#agent-tool-readme").textContent = tool.readme || "";
+      $("#agent-tool-readme").hidden = !tool.readme;
+      $("#agent-tool-docs").hidden = !tool.readme && !tool.usage;
+      if (!restore) $("#agent-tool-docs").open = false;
+      $("#agent-tool-source").hidden = !tool.script;
+      if (!restore) $("#agent-tool-source").open = false;
+      $("#agent-tool-detail").hidden = false;
+      agentToolNotice("");
+      renderAgentToolResult(view);
+      if ($("#agent-tool-source").open) void loadAgentToolSource(view);
+      scheduleAgentToolRun(view);
+    } catch (error) {
+      if (view === projectTools.agent && current === view.detailRequest) $("#agent-tools-status").textContent = error.message;
+    }
+  }
+  async function loadAgentToolSource(view) {
+    const script = $("#agent-tool-script").value, current = view.detailRequest;
+    const status = $("#agent-tool-source-status"), code = $("#agent-tool-source-code");
+    if (!view.tool || !script || $("#agent-tool-source").hidden) return;
+    code.hidden = true;
+    status.hidden = false;
+    status.textContent = "正在读取入口源码…";
+    const stillSelected = () => view === projectTools.agent && view.detailRequest === current && $("#agent-tool-script").value === script;
+    try {
+      const data = await request(`${agentToolsRoute}/${encodeURIComponent(view.selected)}/source?script=${encodeURIComponent(script)}`);
+      if (!stillSelected()) return;
+      code.textContent = data.source;
+      code.hidden = false;
+      status.hidden = true;
+    } catch (error) {
+      if (stillSelected()) status.textContent = error.message;
+    }
+  }
+  function agentToolUsesRate(view) {
+    return Boolean(view.tool?.source_url && $("#agent-tool-script").value === view.tool.script);
+  }
+  function agentToolNotice(text, error = false) {
+    const notice = $("#agent-tool-notice");
+    notice.textContent = text;
+    notice.hidden = !text;
+    notice.dataset.error = String(error);
+  }
+  function renderAgentToolResult(view) {
+    if (!view.tool) return;
+    const running = view.run?.state === "running", locked = view.busy || running;
+    const runnable = Boolean(view.tool.script && view.runner), rate = agentToolUsesRate(view);
+    $("#agent-tool-currency-field").hidden = !rate;
+    $("#agent-tool-args-field").hidden = rate || !view.tool.script;
+    $("#agent-tool-script").disabled = locked || !view.tool.script;
+    $("#agent-tool-currency").disabled = locked;
+    $("#agent-tool-args").disabled = locked;
+    $("#agent-tool-run").disabled = locked || !runnable;
+    $("#agent-tool-cancel").hidden = !running;
+    $("#agent-tool-cancel").disabled = view.busy;
+    $("#agent-tool-availability").textContent = !view.tool.script ? "项目中暂未找到可执行的 Python 脚本。" :
+      !view.runner ? "Windows 隔离 Python 或测试记录暂不可用。" :
+      rate ? "测试时读取中国银行公开牌价，再交给脚本离线解析。" : "脚本在独立临时目录内运行，项目文件只读。";
+    const result = $("#agent-tool-result");
+    result.hidden = !view.run;
+    if (!view.run) return;
+    const run = view.run;
+    const labels = { running: "运行中", completed: "执行成功", failed: "执行失败", cancelled: "已停止", timed_out: "运行超时", interrupted: "因工作站重启中断", needs_review: "测试记录保存失败" };
+    result.dataset.state = run.state;
+    const exit = ["completed", "failed"].includes(run.state) ? ` · 退出码 ${run.exit_code}` : "";
+    const details = labels[run.state] || "状态待确认";
+    const status = `${details}${exit}${run.truncated ? " · 仅显示输出末尾" : ""}`;
+    if ($("#agent-tool-result-state").textContent !== status) $("#agent-tool-result-state").textContent = status;
+    const output = $("#agent-tool-output");
+    if (output.textContent !== (run.output || "")) output.textContent = run.output || "";
+    output.hidden = !run.output;
+  }
+  function scheduleAgentToolRun(view) {
+    window.clearTimeout(view.timer);
+    if (activeView !== "project-tools" || projectTools.panel !== "agent" || view.run?.state !== "running") return;
+    view.timer = window.setTimeout(() => { void updateAgentToolRun(view, false); }, 900);
+  }
+  async function updateAgentToolRun(view, cancel) {
+    const current = view.detailRequest;
+    if (!view.run || view.busy) return;
+    const url = `${agentToolsRoute}/${encodeURIComponent(view.selected)}/runs/${encodeURIComponent(view.run.id)}`;
+    if (cancel) {
+      view.busy = true;
+      renderAgentToolResult(view);
+    }
+    try {
+      const run = await request(url, { method: cancel ? "DELETE" : "GET" });
+      if (view !== projectTools.agent || view.detailRequest !== current || (!cancel && view.busy)) return;
+      view.run = run;
+      agentToolNotice(cancel && run.state === "running" ? "正在停止测试…" : "");
+    } catch (error) {
+      if (view === projectTools.agent && view.detailRequest === current) agentToolNotice(error.message, true);
+    } finally {
+      if (view === projectTools.agent && view.detailRequest === current && (cancel || !view.busy)) {
+        view.busy = false;
+        renderAgentToolResult(view);
+        scheduleAgentToolRun(view);
+      }
+    }
+  }
+  async function startAgentToolRun(event) {
+    event.preventDefault();
+    const view = projectTools.agent, current = view.detailRequest;
+    if (!view.tool?.script || !view.runner || view.busy || view.run?.state === "running") return;
+    const rate = agentToolUsesRate(view);
+    const argLines = $("#agent-tool-args").value;
+    const body = { request_key: newRequestID(), script: $("#agent-tool-script").value };
+    if (rate) body.currency = $("#agent-tool-currency").value;
+    else if (argLines) body.args = argLines.replace(/\n$/, "").split("\n");
+    view.busy = true;
+    agentToolNotice(rate ? "正在读取牌价并准备测试…" : "正在启动隔离测试…");
+    renderAgentToolResult(view);
+    try {
+      const run = await request(`${agentToolsRoute}/${encodeURIComponent(view.selected)}/runs`, { method: "POST", body: JSON.stringify(body) });
+      if (view !== projectTools.agent || view.detailRequest !== current) return;
+      view.run = run;
+      agentToolNotice("");
+    } catch (error) {
+      if (view === projectTools.agent && view.detailRequest === current) agentToolNotice(error.message, true);
+    } finally {
+      if (view === projectTools.agent && view.detailRequest === current) {
+        view.busy = false;
+        renderAgentToolResult(view);
+        scheduleAgentToolRun(view);
+      }
+    }
   }
   async function loadApplicationTools() {
     const current = projectTools, panel = $("#app-tools-panel");
@@ -8563,8 +8774,10 @@
   function renderProjectTools() {
     const list = $("#project-tools-list"), current = projectTools;
     list.setAttribute("aria-busy", String(current.loading || Boolean(current.applying)));
-    $("#project-tools-refresh").disabled = current.loading || Boolean(current.applying);
-    $("#project-tools-refresh").textContent = current.loading ? "扫描中…" : "扫描 / 重载";
+    if (current.panel === "public") {
+      $("#project-tools-refresh").disabled = current.loading || Boolean(current.applying);
+      $("#project-tools-refresh").textContent = current.loading ? "扫描中…" : "扫描 / 重载";
+    }
     if (current.loading && !current.tools.length) {
       list.replaceChildren(appElement("p", "正在扫描公共工具目录…", "project-tools-empty"));
       return;
@@ -9559,17 +9772,28 @@
     }catch(error){$("#tool-files-status").textContent=error.message;}finally{updateFileSelection();}
   });
   $("#tool-files-tab").addEventListener("click", () => selectToolPanel(projectTools.panel === "files" ? projectTools.catalogPanel : "files"));
-  for (const [id, panel] of [["tool-catalog-tab", "public"], ["app-tools-tab", "applications"]]) {
+  for (const [index, [id, panel]] of projectToolTabs.entries()) {
     const tab = $("#" + id);
     tab.addEventListener("click", () => selectToolPanel(panel));
     tab.addEventListener("keydown", (event) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
-      const next = event.key === "Home" ? "public" : event.key === "End" ? "applications" : panel === "public" ? "applications" : "public";
+      const length = projectToolTabs.length;
+      const offset = event.key === "ArrowRight" ? 1 : -1;
+      const [nextID, next] = projectToolTabs[event.key === "Home" ? 0 : event.key === "End" ? length - 1 : (index + offset + length) % length];
       selectToolPanel(next);
-      $(next === "public" ? "#tool-catalog-tab" : "#app-tools-tab").focus();
+      $("#" + nextID).focus();
     });
   }
+  $("#agent-tool-form").addEventListener("submit", startAgentToolRun);
+  $("#agent-tool-script").addEventListener("change", () => {
+    renderAgentToolResult(projectTools.agent);
+    if ($("#agent-tool-source").open) void loadAgentToolSource(projectTools.agent);
+  });
+  $("#agent-tool-source").addEventListener("toggle", (event) => {
+    if (event.currentTarget.open) void loadAgentToolSource(projectTools.agent);
+  });
+  $("#agent-tool-cancel").addEventListener("click", () => { void updateAgentToolRun(projectTools.agent, true); });
   $("#tool-files-refresh").addEventListener("click", () => loadToolFiles(false));
   $("#tool-files-more").addEventListener("click", () => loadToolFiles(true));
   $("#tool-files-query").addEventListener("keydown", (event) => { if (event.key === "Enter") loadToolFiles(false); });

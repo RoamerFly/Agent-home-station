@@ -248,6 +248,7 @@
               <div id="project-tool-tabs" class="project-tool-actions project-tool-tabs" role="tablist" aria-label="项目工具栏目">
                 <button id="tool-catalog-tab" class="button compact secondary" role="tab" aria-selected="true" aria-controls="project-tools-list" type="button">公共工具</button>
                 <button id="app-tools-tab" class="button compact secondary" role="tab" aria-selected="false" aria-controls="app-tools-panel" tabindex="-1" type="button">应用内工具</button>
+                <button id="agent-tools-tab" class="button compact secondary" role="tab" aria-selected="false" aria-controls="agent-tools-panel" tabindex="-1" type="button">Agent 自制工具</button>
               </div>
               <section id="tool-files-panel" aria-labelledby="tool-files-tab" hidden>
                 <div class="project-tool-actions"><label>搜索文件或来源 <input id="tool-files-query" type="search" placeholder="文件名、路径、任务编号"></label><label>类别 <select id="tool-files-kind"><option value="">全部</option><option>素材</option><option>产物</option></select></label><button id="tool-files-refresh" class="button compact secondary" type="button">查询 / 刷新</button></div>
@@ -256,6 +257,50 @@
                 <button id="tool-files-more" class="button compact secondary" type="button" hidden>加载更多</button>
               </section>
               <div id="app-tools-panel" role="tabpanel" aria-labelledby="app-tools-tab" class="project-tools-list" hidden></div>
+              <section id="agent-tools-panel" role="tabpanel" aria-labelledby="agent-tools-tab" hidden>
+                <p id="agent-tools-status" class="agent-tool-hint" role="status"></p>
+                <div class="agent-tools-layout">
+                  <div id="agent-tools-list" class="agent-tools-list" role="group" aria-label="已登记的自制工具"></div>
+                  <article id="agent-tool-detail" class="agent-tool-detail" aria-labelledby="agent-tool-name" hidden>
+                    <header class="agent-tool-header">
+                      <div>
+                        <h4 id="agent-tool-name"></h4>
+                        <p id="agent-tool-entry" class="agent-tool-hint"></p>
+                      </div>
+                    </header>
+                    <form id="agent-tool-form" class="agent-tool-form">
+                      <div class="agent-tool-fields">
+                        <label>运行入口 <select id="agent-tool-script"></select></label>
+                        <label id="agent-tool-currency-field" hidden>货币 <select id="agent-tool-currency"></select></label>
+                        <label id="agent-tool-args-field">命令行参数（每行一个，可留空）
+                          <textarea id="agent-tool-args" rows="3" spellcheck="false"></textarea>
+                        </label>
+                      </div>
+                      <p id="agent-tool-availability" class="agent-tool-hint"></p>
+                      <div class="project-tool-actions">
+                        <button id="agent-tool-run" class="button compact primary" type="submit">测试执行</button>
+                        <button id="agent-tool-cancel" class="button compact secondary" type="button" hidden>停止测试</button>
+                      </div>
+                    </form>
+                    <p id="agent-tool-notice" class="agent-tool-hint" role="status" hidden></p>
+                    <section id="agent-tool-result" class="agent-tool-result" aria-labelledby="agent-tool-result-heading" hidden>
+                      <h4 id="agent-tool-result-heading">最近一次测试</h4>
+                      <p id="agent-tool-result-state" class="agent-tool-hint" role="status"></p>
+                      <pre id="agent-tool-output" aria-label="测试输出" tabindex="0" hidden></pre>
+                    </section>
+                    <details id="agent-tool-docs" class="agent-tool-docs" hidden>
+                      <summary>使用说明</summary>
+                      <p id="agent-tool-usage"></p>
+                      <pre id="agent-tool-readme" tabindex="0"></pre>
+                    </details>
+                    <details id="agent-tool-source" class="agent-tool-docs" hidden>
+                      <summary>查看入口源码</summary>
+                      <p id="agent-tool-source-status" class="agent-tool-hint" role="status" hidden></p>
+                      <pre id="agent-tool-source-code" aria-label="入口源码" tabindex="0" hidden></pre>
+                    </details>
+                  </article>
+                </div>
+              </section>
               <div id="project-tools-list" role="tabpanel" aria-labelledby="tool-catalog-tab" class="project-tools-list" aria-busy="false"></div>
             </section>
 

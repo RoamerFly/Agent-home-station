@@ -40,6 +40,7 @@ type localChatService struct {
 	cancel       context.CancelFunc
 	windows      *agenthost.WindowsConfig
 	processes    *localProcessTools
+	agentTools   *localAgentToolService
 	projectTools *localProjectTools
 	wechat       *stationWechat
 	observations *apphost.Observer
@@ -121,6 +122,9 @@ func (h *localChatService) BeginShutdown() {
 	// cancels existing child contexts while holding its own registry mutex.
 	if processes != nil {
 		processes.BeginShutdown()
+	}
+	if h.agentTools != nil {
+		h.agentTools.beginShutdown()
 	}
 }
 
@@ -207,6 +211,9 @@ func (h *localChatService) closeOwnedResources() {
 	// durable record is closed. Do not replay any interrupted request.
 	if processes != nil {
 		failures = append(failures, processes.Close())
+	}
+	if h.agentTools != nil {
+		h.agentTools.close()
 	}
 	if h.projectTools != nil {
 		if h.surfActions != nil && h.surfActions.started.Load() {

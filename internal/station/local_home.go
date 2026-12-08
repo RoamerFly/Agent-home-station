@@ -156,6 +156,8 @@ func NewLocalHomeHandlerWithPackageDirectories(dir, workspaceRoot, password, ori
 	home.registerHomeRoutes(auth, mux)
 	chat := newLocalChatService(home)
 	chat.windows = runner
+	chat.agentTools = newLocalAgentToolService(home)
+	chat.agentTools.routes(auth, mux)
 	home.projectTools = chat.projectTools
 	if record, e := home.identity.Read(); e == nil && record.LocalOwner != nil && record.LocalOwner.HomeAccess && home.toolPackages != "" {
 		if host, e := chat.projectTools.forFish(record.FishID); e == nil {
