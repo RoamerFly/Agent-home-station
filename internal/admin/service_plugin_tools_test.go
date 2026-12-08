@@ -312,6 +312,27 @@ func TestServiceDeepSeekRouteBindsProviderAndResult(t *testing.T) {
 	}
 }
 
+func TestServicePublicSearchAcceptsFallbackMatchQuality(t *testing.T) {
+	_, p, _, job, cap := deepSeekWebJob(t)
+	const source = "https://example.test/search"
+	policy := servicePluginPolicy{p: p, observed: map[string]bool{source: true}}
+	exact := `{"ok":true,"backend":"public","query":"  synthetic search  ","source":"https://example.test/search","items":[{"url":"https://example.test/a","title":"Synthetic","summary":"first result"}],"match_quality":"exact","requires_candidate_check":false,"untrusted_external_content":true}`
+	for _, result := range []string{exact, strings.Replace(exact, `"exact","requires_candidate_check":false`, `"partial_title_match","requires_candidate_check":true`, 1)} {
+		out, err := policy.Validate(t.Context(), job, cap, json.RawMessage(result))
+		if err != nil || string(out.Result) != result {
+			t.Fatalf("search match evidence rejected: %v", err)
+		}
+	}
+	for _, result := range []string{
+		strings.Replace(exact, source, "https://example.test/unobserved", 1),
+		strings.Replace(exact, "exact", "partial_title_match", 1),
+	} {
+		if _, err := policy.Validate(t.Context(), job, cap, json.RawMessage(result)); err == nil {
+			t.Fatal("unverified search result accepted")
+		}
+	}
+}
+
 func TestServiceDeepSeekRouteRejectsPublicConfigAndMismatchedBody(t *testing.T) {
 	_, p, store, job, cap := deepSeekWebJob(t)
 	ctx := context.Background()
