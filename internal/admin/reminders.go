@@ -34,7 +34,25 @@ type reminderSpec struct {
 }
 
 func reminderTool() mcptools.Tool {
-	return agentTool("agent_reminder", "管理用户明确指定时间的提醒：create/list/update/cancel/delete。先用 agent_clock 取本地时间并查询已有提醒；即时工作当轮处理。kind=notify 发送文字，kind=execute 到时执行。仅在主人明确要求每天执行时使用 daily={time:HH:MM,timezone:IANA}，与 run_at/delay_seconds 互斥。delivery_group 绑定唯一同名群。列表默认 active，history 查已结束记录，delete 删除历史；scope=account 仅主人可用。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete"]},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"daily":{"type":"object","properties":{"time":{"type":"string"},"timezone":{"type":"string"}},"required":["time","timezone"],"additionalProperties":false},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"}},"required":["action"],"additionalProperties":false}`)
+	return agentTool("agent_reminder", "管理定时提醒：create/list/update/cancel/delete。安排时间前用 agent_clock 核对当前时间。kind=notify 到时发文字，kind=execute 到时执行。查找或修改旧提醒先 list，用返回的 id 执行 update。获跨会话授权的主人从本人私聊管理时默认查名下所有会话，可传 scope=current 缩小范围。其他会话默认只查当前会话。查询漏项时清除 query 并检查 status=all 和分页。用户已说出目标群名时，执行类提醒直接传 delivery_group，工具会核对唯一同名群；改正文或时间时保留已绑定的群。只有工具报群名未找到或重名时再核对名称。即时工作当轮处理。每日执行传 daily={time:HH:MM,timezone:IANA}，与 run_at/delay_seconds 互斥。只有用户明确要求新建时才使用 create。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete"]},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"daily":{"type":"object","properties":{"time":{"type":"string"},"timezone":{"type":"string"}},"required":["time","timezone"],"additionalProperties":false},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128,"description":"用户已说出的微信目标群名，例如亲子群。留空且字段省略时，更新沿用原目标。"},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string","description":"可按标题、正文、目标群名筛选。"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"},"expected_updated":{"type":"string","description":"可选，列表返回的 updated 时间。"}},"required":["action"],"additionalProperties":false}`)
+}
+
+func (p *permittedTools) managesAccountReminders() bool {
+	return p.privileged() && p.manager.agent.config().CrossConversation
+}
+
+func reminderDelivery(t agentTask, names map[string]string) (id, name string) {
+	id = t.Reminder.Target
+	if t.Reminder.ResultGroup != "" {
+		id = t.Reminder.ResultGroup
+	}
+	if strings.HasSuffix(id, "@chatroom") {
+		return id, names[id]
+	}
+	if id == t.Sender {
+		return id, "本人私聊"
+	}
+	return id, "原私聊"
 }
 
 func sameReminderFingerprint(t agentTask, account, sender, kind, target, resultGroup, text, runAt string, delay *int64, daily *dailyReminder) bool {
@@ -97,11 +115,14 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		defer m.remindersMu.Unlock()
 	}
 	encode := func(v any) (string, error) { b, e := json.Marshal(v); return string(b), e }
+	if in.Scope == "" && in.Action != "create" && p.trace.Thread == p.trace.Sender && p.managesAccountReminders() {
+		in.Scope = "account"
+	}
 	thread := p.trace.Thread
 	switch in.Scope {
 	case "", "current":
 	case "account":
-		if !p.privileged() || !m.agent.config().CrossConversation {
+		if !p.managesAccountReminders() {
 			return "", toolInputError("只有已授权的主人可以查询或修改本人跨会话的提醒")
 		}
 		thread = ""
@@ -110,6 +131,10 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 	}
 	own := func(t agentTask) bool {
 		return t.Reminder != nil && t.Account == p.trace.Account && (thread == "" || t.Thread == thread) && t.Sender == p.trace.Sender
+	}
+	notFound := "当前会话未找到这条本人提醒。获准的主人可以在私聊查询跨会话提醒"
+	if thread == "" {
+		notFound = "本账号所有会话中未找到这条本人提醒，请核对列表中的 id"
 	}
 	switch in.Action {
 	case "list":
@@ -123,6 +148,10 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 			return "", mcptools.ArgumentError("$.status", "请选择 active、history 或 all")
 		}
 		query := strings.ToLower(strings.TrimSpace(in.Query))
+		var names map[string]string
+		if thread == "" && m.agent.config().ReadConversations {
+			names, _ = m.storedAccountConversations()
+		}
 		items := []map[string]any{}
 		all := m.agent.list(p.trace.Account, thread)
 		byID := map[string]agentTask{}
@@ -130,7 +159,11 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 			byID[task.ID] = task
 		}
 		for _, t := range all {
-			if !own(t) || query != "" && !strings.Contains(strings.ToLower(t.Title+" "+t.RequestedText), query) {
+			if !own(t) {
+				continue
+			}
+			delivery, deliveryName := reminderDelivery(t, names)
+			if query != "" && !strings.Contains(strings.ToLower(t.Title+" "+t.RequestedText+" "+deliveryName), query) {
 				continue
 			}
 			history := historicalReminderSettled(t)
@@ -141,7 +174,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 			if in.Status == "active" && history || in.Status == "history" && !history {
 				continue
 			}
-			items = append(items, map[string]any{"id": t.ID, "title": t.Title, "state": t.State, "updated": t.Updated, "due_at": t.Reminder.Due, "kind": t.Reminder.Kind, "text": t.RequestedText, "target": t.Reminder.Target, "result_group": t.Reminder.ResultGroup, "follow_up_task_id": t.Reminder.FollowUpTaskID, "follow_up_state": followUp.State, "daily": t.Reminder.Daily})
+			items = append(items, map[string]any{"id": t.ID, "title": t.Title, "state": t.State, "updated": t.Updated, "due_at": t.Reminder.Due, "kind": t.Reminder.Kind, "text": t.RequestedText, "target": t.Reminder.Target, "result_group": t.Reminder.ResultGroup, "origin_thread": t.Thread, "delivery_thread": delivery, "delivery_name": deliveryName, "follow_up_task_id": t.Reminder.FollowUpTaskID, "follow_up_state": followUp.State, "daily": t.Reminder.Daily})
 		}
 		start := min(in.Offset, len(items))
 		limit := in.Limit
@@ -149,7 +182,11 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 			limit = 30
 		}
 		end := start + min(limit, len(items)-start)
-		return encode(map[string]any{"tasks": items[start:end], "total": len(items), "next_offset": end, "has_more": end < len(items), "status": in.Status})
+		scope := "current"
+		if thread == "" {
+			scope = "account"
+		}
+		return encode(map[string]any{"tasks": items[start:end], "total": len(items), "next_offset": end, "has_more": end < len(items), "status": in.Status, "scope": scope})
 	case "delete":
 		for _, t := range m.agent.list(p.trace.Account, thread) {
 			if t.ID == in.ID && own(t) {
@@ -160,7 +197,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 				return encode(map[string]any{"deleted": ids})
 			}
 		}
-		return "", toolInputError("未找到你在本会话创建的提醒")
+		return "", toolInputError(notFound)
 	case "update":
 		if in.Destination != "" || in.Key != "" || in.Kind != "" {
 			return "", mcptools.ArgumentError("$", "更新时请提供 id 和要改动的时间、标题、正文或群名")
@@ -171,10 +208,15 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 				if err != nil {
 					return "", err
 				}
-				return encode(map[string]any{"id": t.ID, "state": updated.State, "due_at": updated.Reminder.Due, "updated_existing": true, "task": updated})
+				var names map[string]string
+				if p.managesAccountReminders() && m.agent.config().ReadConversations {
+					names, _ = m.storedAccountConversations()
+				}
+				delivery, deliveryName := reminderDelivery(updated, names)
+				return encode(map[string]any{"id": t.ID, "state": updated.State, "due_at": updated.Reminder.Due, "updated_existing": true, "delivery_thread": delivery, "delivery_name": deliveryName, "task": updated})
 			}
 		}
-		return "", toolInputError("未找到你在本会话创建的提醒")
+		return "", toolInputError(notFound)
 	case "cancel":
 		for _, t := range m.agent.list(p.trace.Account, thread) {
 			if t.ID == in.ID && own(t) {
@@ -195,7 +237,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 				return encode(map[string]any{"state": t.State, "id": t.ID})
 			}
 		}
-		return "", toolInputError("未找到你在本会话创建的提醒")
+		return "", toolInputError(notFound)
 	case "create":
 		if p.trace.TaskID != "" {
 			if task, ok := m.agent.lookupTask(p.trace.TaskID, p.trace.Account, p.trace.Thread); ok && task.DailyOccurrence != nil {

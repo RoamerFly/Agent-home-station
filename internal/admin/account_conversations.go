@@ -184,6 +184,9 @@ func (p *permittedTools) resolveNamedGroup(ctx context.Context, name string) (st
 		return "", toolInputError("当前微信后台暂时无法读取群目录")
 	}
 	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", toolInputError("请提供目标群名")
+	}
 	matches := map[string]string{}
 	cursor := ""
 	seen := map[string]bool{}
@@ -193,7 +196,7 @@ func (p *permittedTools) resolveNamedGroup(ctx context.Context, name string) (st
 			return "", toolInputError("当前微信后台暂时无法读取群目录")
 		}
 		for id, label := range nativeConversationNames("groups", page) {
-			if name != "" && strings.EqualFold(strings.TrimSpace(label), name) {
+			if strings.EqualFold(strings.TrimSpace(label), name) {
 				matches[id] = label
 			}
 		}
@@ -206,8 +209,11 @@ func (p *permittedTools) resolveNamedGroup(ctx context.Context, name string) (st
 		}
 		seen[cursor] = true
 	}
-	if len(matches) != 1 {
-		return "", toolInputError("群目录未找到唯一同名群，请用wechat_conversations核对群名和群ID")
+	if len(matches) == 0 {
+		return "", toolInputError("群目录里没有这个名称的群，请用 wechat_conversations 核对名称")
+	}
+	if len(matches) > 1 {
+		return "", toolInputError("群目录里有多个同名群，请核对具体群聊")
 	}
 	if err := p.manager.rememberNativeConversations(matches); err != nil {
 		return "", err
