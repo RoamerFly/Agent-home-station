@@ -114,7 +114,7 @@ func (t agentTask) deliveryInstruction() string {
 func (p *permittedTools) taskDeliveryAllowed(target string) bool {
 	if p.trace.TaskID != "" {
 		if t, ok := p.manager.agent.lookupTask(p.trace.TaskID, p.trace.Account, p.trace.Thread); ok &&
-			t.DeliveryThread != "" && t.DeliveryThread != t.Thread {
+			t.DeliveryThread != "" && (t.DailyOccurrence != nil || t.DeliveryThread != t.Thread) {
 			return t.DeliveryThread == target
 		}
 	}
@@ -126,7 +126,7 @@ func (p *permittedTools) inheritTaskDelivery(t *agentTask) {
 		return
 	}
 	if parent, ok := p.manager.agent.lookupTask(p.trace.TaskID, p.trace.Account, p.trace.Thread); ok &&
-		parent.DeliveryThread != "" && parent.DeliveryThread != parent.Thread {
+		parent.DeliveryThread != "" && (parent.DailyOccurrence != nil || parent.DeliveryThread != parent.Thread) {
 		t.DeliveryThread = parent.DeliveryThread
 		t.Constraints.DeliveryThread = parent.DeliveryThread
 		t.QuoteServerID = ""

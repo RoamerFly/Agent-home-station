@@ -24,3 +24,10 @@ Agent可以通过基础文件与执行能力实现未封装的业务：读取项
 测试没有真实微信发送能力，不修改生产源码、权限、聊天或登录态。测试中模型输出不作为唯一成功依据，断言还核对磁盘文件、真实报错和独立运行结果。
 
 Windows 的真实汇率工具验收可运行 `TestLiveAgentAuthorsOfficialRateToolWindows`。设置 `WECHAT_SELF_TOOL_ADMIN` 指向本地管理配置目录，`WECHAT_PLUGIN_TEST_PYTHON` 指向受管 Python，`WECHAT_SELF_TOOL_EVIDENCE` 可指定输出目录。实测使用当前模型配置，独立检查 USD 和 EUR 的进程退出码和结构化输出。
+
+
+## 每日定时执行
+
+主人可以在已授权的微信会话要求大肥鱼每天执行一件事。用 `agent_reminder` 创建 `kind=execute`，填写 `daily.time`（如 07:00）和 `daily.timezone`（如 Asia/Shanghai）。跨群发送时用 `delivery_group` 指定完整群名，由工作站核对唯一群并保存实际群 ID。
+
+提醒任务页可核对下次时间、最近一轮结果、修改计划和取消。每个本地日期至多创建一个执行回合，日报文字沿用该回合的一个发送编号。已排队的报告会在原编号下核对回执，离线遗漏的日期跳过。源消息失效或投递授权撤销时进入待审核。需要当日汇率时，报告必须列出数据发布时间，旧报价明确标记为上次发布。

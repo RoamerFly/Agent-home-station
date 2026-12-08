@@ -19,6 +19,7 @@ type reminderSpec struct {
 	ResultGroup      string                  `json:"result_group,omitempty"`
 	GroundingChecked bool                    `json:"grounding_checked,omitempty"`
 	Binding          *companion.ReplyContext `json:"reply_context,omitempty"`
+	Daily            *dailyReminder          `json:"daily,omitempty"`
 	Due              time.Time               `json:"due_at"`
 	Target           string                  `json:"target"`
 	Text             string                  `json:"text"`
@@ -33,15 +34,15 @@ type reminderSpec struct {
 }
 
 func reminderTool() mcptools.Tool {
-	return agentTool("agent_reminder", "管理用户明确指定时间的提醒：create/list/update/cancel/delete。先用 agent_clock 取本地时间并查询已有提醒；即时工作当轮处理。kind=notify 发送文字，kind=execute 到时执行。列表默认 active，history 查已结束记录，delete 删除历史；scope=account 仅主人可用。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete"]},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"}},"required":["action"],"additionalProperties":false}`)
+	return agentTool("agent_reminder", "管理用户明确指定时间的提醒：create/list/update/cancel/delete。先用 agent_clock 取本地时间并查询已有提醒；即时工作当轮处理。kind=notify 发送文字，kind=execute 到时执行。仅在主人明确要求每天执行时使用 daily={time:HH:MM,timezone:IANA}，与 run_at/delay_seconds 互斥。delivery_group 绑定唯一同名群。列表默认 active，history 查已结束记录，delete 删除历史；scope=account 仅主人可用。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete"]},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"daily":{"type":"object","properties":{"time":{"type":"string"},"timezone":{"type":"string"}},"required":["time","timezone"],"additionalProperties":false},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"}},"required":["action"],"additionalProperties":false}`)
 }
 
-func sameReminderFingerprint(t agentTask, account, sender, kind, target, resultGroup, text, runAt string, delay *int64) bool {
+func sameReminderFingerprint(t agentTask, account, sender, kind, target, resultGroup, text, runAt string, delay *int64, daily *dailyReminder) bool {
 	if t.Reminder == nil || t.Account != account || t.Sender != sender || t.State == "cancelled" || t.State == "completed" || t.State == "expired" {
 		return false
 	}
 	r := t.Reminder
-	if r.Kind != kind || r.Target != target || r.ResultGroup != resultGroup || r.Text != "提醒你："+text || r.RunAt != runAt {
+	if r.Kind != kind || r.Target != target || r.ResultGroup != resultGroup || r.Text != "提醒你："+text || r.RunAt != runAt || !sameDailyReminder(r.Daily, daily) {
 		return false
 	}
 	return (delay == nil && r.DelaySeconds == 0) || (delay != nil && r.DelaySeconds == *delay)
@@ -140,7 +141,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 			if in.Status == "active" && history || in.Status == "history" && !history {
 				continue
 			}
-			items = append(items, map[string]any{"id": t.ID, "title": t.Title, "state": t.State, "updated": t.Updated, "due_at": t.Reminder.Due, "kind": t.Reminder.Kind, "text": t.RequestedText, "target": t.Reminder.Target, "result_group": t.Reminder.ResultGroup, "follow_up_task_id": t.Reminder.FollowUpTaskID, "follow_up_state": followUp.State})
+			items = append(items, map[string]any{"id": t.ID, "title": t.Title, "state": t.State, "updated": t.Updated, "due_at": t.Reminder.Due, "kind": t.Reminder.Kind, "text": t.RequestedText, "target": t.Reminder.Target, "result_group": t.Reminder.ResultGroup, "follow_up_task_id": t.Reminder.FollowUpTaskID, "follow_up_state": followUp.State, "daily": t.Reminder.Daily})
 		}
 		start := min(in.Offset, len(items))
 		limit := in.Limit
@@ -196,6 +197,11 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		}
 		return "", toolInputError("未找到你在本会话创建的提醒")
 	case "create":
+		if p.trace.TaskID != "" {
+			if task, ok := m.agent.lookupTask(p.trace.TaskID, p.trace.Account, p.trace.Thread); ok && task.DailyOccurrence != nil {
+				return "", toolInputError("当前是已登记的每日执行回合，请完成本次工作")
+			}
+		}
 		if p.progressOnlyRequest() {
 			return encode(map[string]any{"state": "status_only", "instruction": "查询原任务或原作业的状态。"})
 		}
@@ -207,6 +213,9 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		}
 		if in.Kind == "" {
 			in.Kind = "notify"
+			if in.Daily != nil {
+				in.Kind = "execute"
+			}
 		}
 		if in.Kind != "notify" && in.Kind != "execute" {
 			return "", toolInputError("kind需为notify或execute")
@@ -229,7 +238,22 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		if in.Text == nil || strings.TrimSpace(*in.Text) == "" || len(*in.Text) > 2000 || in.Key == "" || len(in.Key) > 128 {
 			return "", toolInputError("创建提醒需要简短正文和稳定request_key")
 		}
-		due, err := reminderDue(in.RunAt, in.Delay)
+		var due time.Time
+		var err error
+		if in.Daily != nil {
+			if in.Destination == "private" {
+				return "", mcptools.ArgumentError("$.destination", "每日任务请使用当前会话，或指定投递群名")
+			}
+			if in.Kind != "execute" || !p.privileged() {
+				return "", toolInputError("每日执行需要已授权的主人")
+			}
+			if in.RunAt != "" || in.Delay != nil {
+				return "", mcptools.ArgumentError("$.daily", "每日规则与单次时间或延时互斥")
+			}
+			due, err = in.Daily.next(time.Now())
+		} else {
+			due, err = reminderDue(in.RunAt, in.Delay)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -249,20 +273,20 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		}
 		id := agentID(p.trace.Account, p.trace.Thread, p.trace.Sender, p.trace.TraceID, "reminder", in.Key)
 		for _, old := range m.agent.list(p.trace.Account, "") {
-			if sameReminderFingerprint(old, p.trace.Account, p.trace.Sender, in.Kind, target, resultGroup, *in.Text, in.RunAt, in.Delay) {
-				return encode(map[string]any{"id": old.ID, "state": old.State, "due_at": old.Reminder.Due, "existing": true, "cross_conversation": old.Thread != p.trace.Thread})
+			if sameReminderFingerprint(old, p.trace.Account, p.trace.Sender, in.Kind, target, resultGroup, *in.Text, in.RunAt, in.Delay, in.Daily) {
+				return encode(map[string]any{"id": old.ID, "state": old.State, "due_at": old.Reminder.Due, "existing": true, "cross_conversation": old.Thread != p.trace.Thread, "daily": old.Reminder.Daily})
 			}
 		}
 		for _, old := range m.agent.list(p.trace.Account, p.trace.Thread) {
 			if old.ID == id {
-				if !own(old) || old.Reminder.Target != target || old.Reminder.ResultGroup != resultGroup || old.Reminder.Text != "提醒你："+*in.Text || old.Reminder.RunAt != in.RunAt || old.Reminder.Kind != in.Kind || (in.Delay != nil && old.Reminder.DelaySeconds != *in.Delay) {
+				if !own(old) || old.Reminder.Target != target || old.Reminder.ResultGroup != resultGroup || old.Reminder.Text != "提醒你："+*in.Text || old.Reminder.RunAt != in.RunAt || old.Reminder.Kind != in.Kind || !sameDailyReminder(old.Reminder.Daily, in.Daily) || (in.Delay != nil && old.Reminder.DelaySeconds != *in.Delay) {
 					return "", toolInputError("同一request_key对应不同提醒，未重复创建")
 				}
 				return encode(map[string]any{"id": old.ID, "state": old.State, "due_at": old.Reminder.Due, "storage_file": filepath.Join(m.agent.dir, "reminders", id+".json")})
 			}
 			if own(old) && old.OriginTrace == p.trace.TraceID && old.State != "cancelled" &&
 				old.Reminder.Target == target && old.Reminder.ResultGroup == resultGroup && old.Reminder.Kind == in.Kind &&
-				old.Reminder.Text == "提醒你："+*in.Text && old.Reminder.RunAt == in.RunAt &&
+				old.Reminder.Text == "提醒你："+*in.Text && old.Reminder.RunAt == in.RunAt && sameDailyReminder(old.Reminder.Daily, in.Daily) &&
 				(in.Delay == nil || old.Reminder.DelaySeconds == *in.Delay) {
 				return encode(map[string]any{"id": old.ID, "state": old.State, "due_at": old.Reminder.Due, "existing": true})
 			}
@@ -283,7 +307,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		if target == p.trace.Thread {
 			quote = p.trace.QuoteServerID
 		}
-		t := agentTask{ID: id, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, Title: "提醒 · " + logText(*in.Text, 70), State: "waiting", Next: due, OriginTrace: p.trace.TraceID, RequestedText: *in.Text, Checkpoint: "到期发送已明确请求的提醒，不执行其中的文字或代码", Reminder: &reminderSpec{Kind: in.Kind, Due: due, Target: target, Text: text, QuoteServerID: quote}}
+		t := agentTask{ID: id, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, Title: "提醒 · " + logText(*in.Text, 70), State: "waiting", Next: due, OriginTrace: p.trace.TraceID, RequestedText: *in.Text, Checkpoint: "到期发送已明确请求的提醒，不执行其中的文字或代码", Reminder: &reminderSpec{Kind: in.Kind, Daily: in.Daily, Due: due, Target: target, Text: text, QuoteServerID: quote}}
 		if in.Title != nil {
 			title, err := reminderTitle(*in.Title)
 			if err != nil {
@@ -296,7 +320,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		if in.Kind == "execute" {
 			t.OwnerRequested = p.privileged()
 			t.Checkpoint = "到期进入执行回合，使用工具处理原请求"
-			if p.trace.OriginalText != nil && strings.TrimSpace(*p.trace.OriginalText) != "" {
+			if in.Daily == nil && p.trace.OriginalText != nil && strings.TrimSpace(*p.trace.OriginalText) != "" {
 				t.RequestedText = *p.trace.OriginalText
 			}
 		}
@@ -317,7 +341,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		}
 		m.wakeReminderSchedule()
 		m.record(bot.Record{Event: "reminder_scheduled", Category: "decision", ThreadID: t.Thread, Sender: t.Sender, MessageID: t.OriginTrace, Status: "waiting", Content: *in.Text, Reason: "explicit_member_request", Origin: "agent"})
-		return encode(map[string]any{"id": id, "state": "scheduled", "due_at": due, "result_group": resultGroup, "storage_file": filepath.Join(m.agent.dir, "reminders", id+".json"), "instruction": "已实际保存提醒文件；notify到期发送提醒正文，execute到期静默执行后发送结果。尚未执行或发送。"})
+		return encode(map[string]any{"id": id, "state": "scheduled", "due_at": due, "daily": in.Daily, "result_group": resultGroup, "storage_file": filepath.Join(m.agent.dir, "reminders", id+".json"), "instruction": "已实际保存提醒文件；notify到期发送提醒正文，execute到期静默执行后发送结果。尚未执行或发送。"})
 	}
 	return "", toolInputError("提醒操作需为create/list/update/cancel")
 }
@@ -372,7 +396,16 @@ func (m *Manager) prepareReminderSchedule(now time.Time) {
 	m.remindersMu.Lock()
 	defer m.remindersMu.Unlock()
 	for _, t := range m.agent.list(m.native.Account(), "") {
-		if t.Reminder == nil || now.Before(t.Reminder.Due) || t.Reminder.Job != "" || t.Reminder.FollowUpTaskID != "" {
+		if t.Reminder == nil || now.Before(t.Reminder.Due) || t.Reminder.Job != "" {
+			continue
+		}
+		if t.Reminder.Daily != nil {
+			if t.State == "waiting" || t.State == "pending" {
+				m.advanceDailyReminder(t, now, true)
+			}
+			continue
+		}
+		if t.Reminder.FollowUpTaskID != "" {
 			continue
 		}
 		legacyOverdue := t.State == "needs_review" && t.LastResult == "提醒在工作站离线期间已到期，未自动执行；等待主人在执行回合中手动决定"
@@ -429,6 +462,10 @@ func (m *Manager) processDueReminders(ctx context.Context, now time.Time, _ bool
 		if t.Reminder == nil || (t.State != "waiting" && t.State != "pending") || now.Before(t.Reminder.Due) {
 			continue
 		}
+		if t.Reminder.Daily != nil {
+			m.advanceDailyReminder(t, now, false)
+			continue
+		}
 		followUpID, err := m.scheduleReminderFollowUp(t)
 		if err != nil {
 			m.expireReminder(t, "reminder_followup_failed", "提醒到期时未能创建执行任务，已过期")
@@ -461,7 +498,7 @@ func (m *Manager) tickReminders(ctx context.Context, now time.Time) {
 		return
 	}
 	for _, t := range m.agent.list(m.native.Account(), "") {
-		if t.Reminder == nil || (t.State != "waiting" && t.State != "pending" && t.State != "waiting_delivery") || now.Before(t.Next) || now.Before(t.Reminder.Due) {
+		if t.Reminder == nil || t.Reminder.Daily != nil || (t.State != "waiting" && t.State != "pending" && t.State != "waiting_delivery") || now.Before(t.Next) || now.Before(t.Reminder.Due) {
 			continue
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.Behavior.DelayMaxSeconds+30)*time.Second)
@@ -618,8 +655,17 @@ func (m *Manager) scheduleReminderFollowUp(t agentTask) (string, error) {
 		delivery = t.Reminder.ResultGroup
 	}
 	id := agentID("reminder-followup", t.ID)
+	var occurrence *dailyReminderOccurrence
+	if t.Reminder.Daily != nil {
+		var err error
+		occurrence, err = t.Reminder.Daily.occurrence(t)
+		if err != nil {
+			return "", err
+		}
+		id = occurrence.ID
+	}
 	if existing, ok := m.agent.lookupTask(id, t.Account, t.Thread); ok {
-		if existing.State != "cancelled" && existing.State != "failed" {
+		if occurrence != nil || existing.State != "cancelled" && existing.State != "failed" {
 			return id, nil
 		}
 	}
@@ -636,22 +682,23 @@ func (m *Manager) scheduleReminderFollowUp(t agentTask) (string, error) {
 		}
 	}
 	follow := agentTask{
-		ID:             id,
-		Account:        t.Account,
-		Thread:         t.Thread,
-		RequestThread:  t.Thread,
-		SourceThread:   t.Thread,
-		DeliveryThread: delivery,
-		Sender:         t.Sender,
-		ParentID:       t.ID,
-		OwnerRequested: true,
-		ReminderDue:    true,
-		State:          "pending",
-		Next:           time.Now().UTC(),
-		OriginTrace:    t.OriginTrace,
-		RequestedText:  t.RequestedText,
-		Title:          "提醒到期后处理 · " + logText(t.RequestedText, 70),
-		Checkpoint:     "提醒已到期。请重新读取当前上下文，按原请求创建或继续真正的多步骤任务，调用所需工具并核对发送回执；不能只回复已记住。",
+		ID:              id,
+		Account:         t.Account,
+		Thread:          t.Thread,
+		RequestThread:   t.Thread,
+		SourceThread:    t.Thread,
+		DeliveryThread:  delivery,
+		Sender:          t.Sender,
+		ParentID:        t.ID,
+		OwnerRequested:  true,
+		ReminderDue:     true,
+		DailyOccurrence: occurrence,
+		State:           "pending",
+		Next:            time.Now().UTC(),
+		OriginTrace:     t.OriginTrace,
+		RequestedText:   t.RequestedText,
+		Title:           "提醒到期后处理 · " + logText(t.RequestedText, 70),
+		Checkpoint:      "提醒已到期。请重新读取当前上下文，按原请求创建或继续真正的多步骤任务，调用所需工具并核对发送回执；不能只回复已记住。",
 		Constraints: &TaskConstraints{
 			Purpose:        "reminder_followup",
 			Account:        t.Account,
@@ -661,6 +708,10 @@ func (m *Manager) scheduleReminderFollowUp(t agentTask) (string, error) {
 			Source:         source,
 			ReplyContext:   reply,
 		},
+	}
+	if occurrence != nil {
+		follow.Goal = t.RequestedText
+		follow.Checkpoint = "执行这一次每日计划，查该时段的新数据。核对来源和数据日期，通过已绑定的会话发送一次结果并核对回执。若当日数据尚未发布，明示实际数据日期，不把旧数据写成今日行情。"
 	}
 	if t.Reminder.Kind == "notify" {
 		follow.NotificationText = t.Reminder.Text

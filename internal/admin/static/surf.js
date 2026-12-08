@@ -29,7 +29,7 @@
   const all = state.reminders.slice();
   const tasks = new Map(all.map(item => [item.id, item]));
   const children = new Set(all.filter(item => item.reminder?.follow_up_task_id).map(item => item.reminder.follow_up_task_id));
-  const items = all.filter(item => !children.has(item.id)).sort((a,b) => new Date(b.updated || 0) - new Date(a.updated || 0));
+  const items = all.filter(item => !children.has(item.id) && !item.daily_occurrence).sort((a,b) => new Date(b.updated || 0) - new Date(a.updated || 0));
   $('#reminder-state').textContent = items.length ? '共 ' + items.length + ' 条提醒任务' : '暂无提醒任务';
   if (!items.length) {
    node(box, 'p', '还没有保存的提醒任务。', 'empty');
@@ -41,9 +41,10 @@
    node(head, 'strong', item.title || '提醒任务');
    const status = reminderStatus(item, tasks);
    node(head, 'small', status.label, status.completed ? 'reminder-completed' : '');
-   node(card, 'p', '类型：' + (item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
+   const daily = item.reminder?.daily;
+   node(card, 'p', '类型：' + (daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
    const due = item.reminder?.due_at || item.next;
-   if (due) node(card, 'p', '到期：' + time(due));
+   if (due && (!daily || ['waiting','pending'].includes(item.state))) node(card, 'p', (daily ? '下次执行（北京时间）：' : '到期：') + time(due));
    const followUp = item.reminder?.follow_up_task_id && tasks.get(item.reminder.follow_up_task_id);
    if (followUp && ['waiting','pending'].includes(followUp.state) && followUp.next) node(card, 'p', '下次检查：' + time(followUp.next));
    if (item.reminder?.result_group) {
@@ -51,37 +52,40 @@
    }
    node(card, 'p', item.requested_text || item.checkpoint || '未记录提醒内容');
    if (item.last_result) node(card, 'p', item.last_result, 'hint');
-   if (followUp?.checkpoint) node(card, 'p', followUp.checkpoint, 'hint');
+   if (followUp && daily) node(card, 'p', '最近一轮：' + time(followUp.daily_occurrence?.scheduled_at) + ' · ' + reminderStatus(followUp, tasks).label, 'hint');
+   else if (followUp?.checkpoint) node(card, 'p', followUp.checkpoint, 'hint');
    const actions = node(card, 'div', undefined, 'inline-actions');
-   const target = followUp || item;
+   const target = daily ? item : followUp || item;
    const terminal = ['completed','cancelled','stopped'].includes(target.state);
    const unsettled = !!(target.pending_operations?.length || target.delivery && target.delivery.state !== 'accepted');
    const toolActive = !!(target.plugin_job || target.process_id || target.device_task);
-   const canEdit = ['waiting','pending','needs_review','expired'].includes(target.state) && !unsettled && !target.delivery && !target.plugin_job && !target.process_id && !target.reminder?.job_id && !target.reminder?.follow_up_task_id;
+   const canEdit = ['waiting','pending','needs_review','expired'].includes(target.state) && !unsettled && !target.delivery && !target.plugin_job && !target.process_id && !target.reminder?.job_id && (daily || !target.reminder?.follow_up_task_id);
    const edit = node(actions, 'button', '修改时间', 'secondary');
    edit.type = 'button';edit.disabled = !canEdit;
    if (canEdit) edit.addEventListener('click', () => editReminder(card, target, edit, target.reminder?.due_at || target.next));
    else edit.title = terminal ? '已结束任务不能改期' : '当前执行或投递阶段不能改期';
-   const cancel = node(actions, 'button', '取消任务', 'secondary');
+   const cancel = node(actions, 'button', daily ? '取消每日计划' : '取消任务', 'secondary');
    cancel.type = 'button';cancel.disabled = terminal || target.state === 'running' && !target.plugin_job;
    if (!cancel.disabled) cancel.addEventListener('click', () => changeReminder(target.id, 'cancel', cancel));
    else cancel.title = terminal ? '任务已经结束' : '执行中请等待本轮结束';
-   const complete = node(actions, 'button', '设为完成', 'secondary');
-   complete.type = 'button';complete.disabled = terminal || target.state === 'running' || toolActive || unsettled;
-   if (!complete.disabled) complete.addEventListener('click', () => changeReminder(target.id, 'complete', complete));
-   else complete.title = terminal ? '任务已经结束' : '仍有执行或发送结果需要核对';
+   if (!daily) {
+    const complete = node(actions, 'button', '设为完成', 'secondary');
+    complete.type = 'button';complete.disabled = terminal || target.state === 'running' || toolActive || unsettled;
+    if (!complete.disabled) complete.addEventListener('click', () => changeReminder(target.id, 'complete', complete));
+    else complete.title = terminal ? '任务已经结束' : '仍有执行或发送结果需要核对';
+   }
    const ended = task => task.state === 'cancelled' || ['completed','stopped','expired'].includes(task.state) && !task.pending_operations?.length && (!task.delivery || task.delivery.state === 'accepted');
-   if (ended(item) && ended(target)) {
+   if (ended(item) && ended(daily && followUp ? followUp : target)) {
     const remove = node(actions, 'button', '删除任务', 'secondary');
     remove.type = 'button';
     remove.addEventListener('click', () => changeReminder(item.id, 'delete', remove));
    }
-   if (target.state === 'needs_review' && !target.reminder_due) {
+   if (!daily && target.state === 'needs_review' && !target.reminder_due) {
     const resume = node(actions, 'button', '处理提醒', 'primary');
     resume.type = 'button';
     resume.addEventListener('click', () => changeReminder(target.id, 'resume', resume));
    }
-   if (item.reminder_due || ['pending','running'].includes(item.state)) {
+   if (item.reminder_due || daily && followUp || ['pending','running'].includes(item.state)) {
     const open = node(actions, 'button', '查看执行回合', 'secondary');
     open.type = 'button';
     open.addEventListener('click', () => window.WechatAdmin.nav('logs'));
@@ -107,7 +111,11 @@
   }
   const date = new Date(due);
   const localDue = Number.isFinite(date.getTime()) ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16) : '';
-  const timeInput = field('run_at', '到期时间（本机时区）', {type:'datetime-local', value:localDue, required:true});
+  const daily = item.reminder?.daily;
+  const timeInput = daily
+   ? field('daily_time', '每日执行时间', {type:'time', value:daily.time, required:true})
+   : field('run_at', '到期时间（本机时区）', {type:'datetime-local', value:localDue, required:true});
+  if (daily) field('daily_timezone', '时区', {value:daily.timezone, max:64, required:true});
   if (item.reminder) {
    field('title', '标题', {value:item.title, max:120, required:true});
    field('text', '提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:650, required:true});
@@ -141,7 +149,12 @@
     input.removeAttribute('aria-invalid');
     if (input.value !== initial) payload[name] = name === 'run_at' ? new Date(input.value).toISOString() : input.value;
    }
-   if (![...fields.keys()].some(name => name in payload)) {
+   if (daily && ('daily_time' in payload || 'daily_timezone' in payload)) {
+    payload.daily = {time: fields.get('daily_time').input.value, timezone: fields.get('daily_timezone').input.value};
+    delete payload.daily_time;
+    delete payload.daily_timezone;
+   }
+   if (!payload.daily && ![...fields.keys()].some(name => name in payload)) {
     status.textContent = '没有改动要保存。';
     return;
    }
@@ -153,7 +166,7 @@
     closeEditor();
     await refreshReminders();
    } catch (err) {
-    const name = (err.message.match(/参数 \$\.([a-z_]+)/) || [])[1];
+    const name = (err.message.match(/参数 \$\.([a-z_.]+)/) || [])[1]?.replace('.', '_');
     const entry = fields.get(name);
     if (entry) {
      entry.error.textContent = err.message;
