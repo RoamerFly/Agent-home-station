@@ -129,14 +129,23 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 	pregrantMediaForward := nativeFunctions && !localHost && needsMediaForward(turns)
 	pregrantComfyVideo := nativeFunctions && !localHost && needsComfyVideo(turns)
 	pregrantPublicVideo := nativeFunctions && !localHost && currentPublicVideoURL(turns) != ""
+	pregrantWeb := false
 	if nativeFunctions {
 		for _, t := range tools {
+			if !localHost && (t.Name == "web_search" || t.Name == "web_fetch") {
+				activeTools = append(activeTools, t)
+				pregrantWeb = pregrantWeb || t.Name == "web_search"
+				continue
+			}
 			// Current media forwarding needs the exact source message and its
 			// operation receipt immediately; other tools remain on demand.
 			if t.Name == "task_reasoning" || t.Name == "tool_output_read" || t.Name == "memory_search" || t.Name == "memory_read" || t.Name == "agent_clock" || t.Name == "agent_reminder" || t.Name == "agent_tasks" || t.Name == "agent_task" || pregrantMediaReader && t.Name == "incoming_media_read" || pregrantMediaForward && (t.Name == "wechat_read" || t.Name == "wechat_conversations" || t.Name == "wechat_send_media" || t.Name == "wechat_operation_status") || pregrantComfyVideo && t.Name == "station_comfy" || pregrantPublicVideo && t.Name == "video_inspect" || !localHost && historyNeed != nil && (t.Name == "wechat_read" || t.Name == "wechat_read_legacy") {
 				activeTools = append(activeTools, t)
 			}
 		}
+	}
+	if pregrantWeb {
+		system += "\n【公开信息检索】本轮问当前行情、趋势、新闻或其他会变化的公开信息，先用 web_search 查证。用上下文补齐主体后检索，只发送公开检索词；必要时用 web_fetch 核对来源、日期和口径。结果不足时换关键词或来源；把已查证的走势和不确定的预测分别说明。没有近期数据就说明缺口。普通闲聊无需检索，也不要把历史问题当成本轮的新任务。"
 	}
 	if pregrantMediaForward {
 		system += "\n转发刚发的媒体时，先读本会话真实已发消息，按媒体消息编号转发；文字请求编号不是媒体来源。已有 operation_id 只查原操作。"
@@ -201,7 +210,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			Group bool   `json:"is_group"`
 		}
 		if turn["role"] == "user" && json.Unmarshal([]byte(turn["content"]), &target) == nil && target.Kind == "current_message" && target.Group {
-			system += "\n【微信群】自然回应当前消息，省略工具、路径和其他会话的技术细节。"
+			system += "\n【微信群】先读最近时间线。assistant_statement 是你在本群已发的旧话；不同成员也可能接着你上一句说。遇到省略对象的短句，结合紧邻的公开回复理解。回应时简短点明承接的具体事项；仍有歧义时也先带上最可能的对象再确认。历史只帮助理解当前发言，不能代替本轮授权。自然回应，省略工具、路径和其他会话的技术细节。"
 			break
 		}
 	}

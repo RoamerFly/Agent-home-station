@@ -61,6 +61,7 @@ func groundedHistory(scope Scope, in Input) []Turn {
 	if !in.IsGroup {
 		return out
 	}
+	recentReply := recentGroupReplyIndex(out, in)
 	previous := ""
 	for i := range out {
 		t := &out[i]
@@ -84,6 +85,9 @@ func groundedHistory(scope Scope, in Input) []Turn {
 				unrelated = previous != "" && !relevantSender(in, previous)
 			}
 		}
+		if i == recentReply {
+			continue
+		}
 		if unrelated && (len(t.IncomingMedia) > 0 || t.Media != nil || strings.Contains(t.Text, "视觉观察") || strings.Contains(t.Text, "媒体的观察资料") || t.Role == "assistant") {
 			t.Text = "[其他参与者的媒体或回复；不是当前发言者的经历，需明确引用后读取来源]"
 			t.IncomingMedia = nil
@@ -91,6 +95,29 @@ func groundedHistory(scope Scope, in Input) []Turn {
 		}
 	}
 	return out
+}
+
+// Share only the latest confirmed public text reply as conversational context.
+// Attachments and request-scoped replies still follow their original grants.
+func recentGroupReplyIndex(history []Turn, in Input) int {
+	if !in.IsGroup || in.SourceOnlyContext {
+		return -1
+	}
+	at, err := time.Parse(time.RFC3339Nano, in.MessageTime)
+	if err != nil {
+		return -1
+	}
+	latest := -1
+	for i, turn := range history {
+		if turn.Role != "assistant" || turn.DeliveryID == "" || turn.RequestScoped || turn.DeviceObservation != nil || turn.Media != nil || len(turn.IncomingMedia) != 0 || maskedTurn(turn) || strings.TrimSpace(turn.Text) == "" {
+			continue
+		}
+		age := at.Sub(turn.Time)
+		if age >= 0 && age <= 10*time.Minute && (latest < 0 || !turn.Time.Before(history[latest].Time)) {
+			latest = i
+		}
+	}
+	return latest
 }
 
 // Use one binding for history visibility, memory queries and the model's label.

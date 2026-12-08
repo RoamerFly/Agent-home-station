@@ -675,10 +675,13 @@ func prioritizeContextHistory(history []Turn, input Input, limit int) []Turn {
 
 // contextPriorityIndexes marks evidence which must be considered before newer
 // unrelated chatter consumes the byte/token allowance. It is intentionally
-// limited to a current quote and one previous same-member request with an
-// identity-bound media receipt; all output is still restored to chronology.
+// limited to a current quote, the latest public group reply and one previous
+// same-member request with its media receipts. Output stays chronological.
 func contextPriorityIndexes(history []Turn, input Input) map[int]bool {
 	priority := map[int]bool{}
+	if i := recentGroupReplyIndex(history, input); i >= 0 {
+		priority[i] = true
+	}
 	anchors := []int{}
 	if input.QuotedSource != nil {
 		for _, i := range sourceIndexes(history, input.QuotedSource) {

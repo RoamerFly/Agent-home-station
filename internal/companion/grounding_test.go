@@ -509,3 +509,30 @@ func TestMediaReviewSeparatesUploaderObservationAndLiteralWords(t *testing.T) {
 		t.Fatal("unrelated personal media resurrected")
 	}
 }
+
+func TestGroupFollowupSeesLastPublicReplyAcrossSpeakers(t *testing.T) {
+	at := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	in := Input{IsGroup: true, Sender: "beta", TraceID: "followup", MessageTime: at.Format(time.RFC3339Nano)}
+	cfg := enabledConfig()
+	cfg.Context = &ContextSettings{false, 1, 60, 8000}
+	e := &Engine{Config: cfg, model: &capturePolicyModel{}}
+	scope := Scope{Messages: []Turn{
+		{Role: "user", Sender: "alpha", TraceID: "first", Text: "有最新行情吗", Time: at.Add(-8 * time.Minute)},
+		{Role: "assistant", DeliveryID: "old", Text: "更早的回复", Time: at.Add(-7 * time.Minute)},
+		{Role: "assistant", DeliveryID: "public", Text: "行情接口还没接", ReplyContext: &ReplyContext{TargetIDs: []string{"alpha"}}, Time: at.Add(-5 * time.Minute)},
+		{Role: "assistant", DeliveryID: "private", RequestScoped: true, Text: "私密答复", Time: at.Add(-4 * time.Minute)},
+		{Role: "assistant", DeliveryID: "attachment", Media: &MediaMemory{RequesterID: "alpha"}, Text: "别人的附件", Time: at.Add(-3 * time.Minute)},
+		{Role: "user", Sender: "gamma", TraceID: "noise", Text: "另一个话题", Time: at.Add(-time.Minute)},
+	}}
+	turns := e.contextTurns(scope, in)
+	if len(turns) != 1 || !strings.Contains(turns[0]["content"], "行情接口还没接") ||
+		!strings.Contains(turns[0]["content"], "assistant_statement") ||
+		strings.Contains(turns[0]["content"], "更早的回复") || strings.Contains(turns[0]["content"], "私密答复") ||
+		strings.Contains(turns[0]["content"], "别人的附件") {
+		t.Fatalf("incorrect context: %v", turns)
+	}
+	in.MessageTime = at.Add(15 * time.Minute).Format(time.RFC3339Nano)
+	if got := e.contextTurns(scope, in); len(got) != 1 || strings.Contains(got[0]["content"], "行情接口还没接") {
+		t.Fatalf("stale reply treated as recent: %v", got)
+	}
+}

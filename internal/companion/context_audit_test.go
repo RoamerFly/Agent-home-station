@@ -22,13 +22,15 @@ func (p *policyContextTools) ContextPrepared(r ContextReport) { p.reports = appe
 type capturePolicyModel struct {
 	system string
 	turns  []map[string]string
+	tools  []mcptools.Tool
 }
 
 func (m *capturePolicyModel) Chat(_ context.Context, s string, turns []map[string]string) (string, error) {
 	m.system, m.turns = s, turns
 	return `{"action":"silent","messages":[]}`, nil
 }
-func (m *capturePolicyModel) ChatFunctions(ctx context.Context, s string, turns []map[string]string, _ []mcptools.Tool) (string, error) {
+func (m *capturePolicyModel) ChatFunctions(ctx context.Context, s string, turns []map[string]string, tools []mcptools.Tool) (string, error) {
+	m.tools = tools
 	return m.Chat(ctx, s, turns)
 }
 
@@ -114,5 +116,27 @@ func TestContextReportMeasuresAnonymousHistoryMediaAndToolSizes(t *testing.T) {
 	encoded, _ := json.Marshal(report.ComponentBytes)
 	if toolParts != 1 || strings.Contains(string(encoded), "private-") {
 		t.Fatalf("metric leaked content or lost tool schema: %s", encoded)
+	}
+}
+
+func TestFirstNativeDecisionCanUseAuthorizedPublicSearch(t *testing.T) {
+	model := &capturePolicyModel{}
+	e, err := NewPreview(enabledConfig(), model, "base persona")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Tools = &policyContextTools{}
+	if _, err := e.Respond(t.Context(), Input{Mode: "direct", IsGroup: true, Directed: true, Text: "美元兑人民币现在怎么样", Preview: true}); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range model.tools {
+		found = found || tool.Name == "web_search"
+		if tool.Name == "web_fetch" {
+			t.Fatal("ungranted web_fetch exposed")
+		}
+	}
+	if !found || !strings.Contains(model.system, "先用 web_search 查证") {
+		t.Fatal("authorized web search missing from first model call")
 	}
 }
