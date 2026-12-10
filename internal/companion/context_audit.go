@@ -84,6 +84,7 @@ func packetContextParts(content string) map[string]contextPartSize {
 			addContextPart(parts, "current_media", packet[key])
 		}
 		addContextPart(parts, "current_unread", packet["unread_messages"])
+		addContextPart(parts, "current_continuation", packet["conversation_continuation"])
 	}
 	return parts
 }

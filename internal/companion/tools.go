@@ -129,6 +129,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 	pregrantMediaForward := nativeFunctions && !localHost && needsMediaForward(turns)
 	pregrantComfyVideo := nativeFunctions && !localHost && needsComfyVideo(turns)
 	pregrantPublicVideo := nativeFunctions && !localHost && currentPublicVideoURL(turns) != ""
+	resumeVideo := !localHost && hasVideoContinuation(turns)
 	pregrantWeb := false
 	if nativeFunctions {
 		for _, t := range tools {
@@ -139,7 +140,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			}
 			// Current media forwarding needs the exact source message and its
 			// operation receipt immediately; other tools remain on demand.
-			if t.Name == "task_reasoning" || t.Name == "tool_output_read" || t.Name == "memory_search" || t.Name == "memory_read" || t.Name == "agent_clock" || t.Name == "agent_reminder" || t.Name == "agent_tasks" || t.Name == "agent_task" || pregrantMediaReader && t.Name == "incoming_media_read" || pregrantMediaForward && (t.Name == "wechat_read" || t.Name == "wechat_conversations" || t.Name == "wechat_send_media" || t.Name == "wechat_operation_status") || pregrantComfyVideo && t.Name == "station_comfy" || pregrantPublicVideo && t.Name == "video_inspect" || !localHost && historyNeed != nil && (t.Name == "wechat_read" || t.Name == "wechat_read_legacy") {
+			if t.Name == "task_reasoning" || t.Name == "tool_output_read" || t.Name == "memory_search" || t.Name == "memory_read" || t.Name == "agent_clock" || t.Name == "agent_reminder" || t.Name == "agent_tasks" || t.Name == "agent_task" || pregrantMediaReader && t.Name == "incoming_media_read" || pregrantMediaForward && (t.Name == "wechat_read" || t.Name == "wechat_conversations" || t.Name == "wechat_send_media" || t.Name == "wechat_operation_status") || pregrantComfyVideo && t.Name == "station_comfy" || (pregrantPublicVideo || resumeVideo) && t.Name == "video_inspect" || !localHost && historyNeed != nil && (t.Name == "wechat_read" || t.Name == "wechat_read_legacy") {
 				activeTools = append(activeTools, t)
 			}
 		}
@@ -158,6 +159,9 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 	}
 	if pregrantPublicVideo {
 		system += "\n当前消息正文有公开视频链接；读取视频画面和音轨可直接用 video_inspect(action=observe,url=当前正文链接)，视频会保存到微信工作目录并返回 asset_id。引用消息里的旧链接只作背景。"
+	}
+	if resumeVideo {
+		system += "\n这是对原视频的短追问。用 video_inspect(action=audio,message_id=conversation_continuation.original_message_id,start_seconds=conversation_continuation.video.next_audio_start_seconds) 补读未覆盖音轨；按返回的下一位置分页。先用原视频工具，工具不可用或读取未完成时说明实际范围。"
 	}
 	// Preserve request-specific hints when native function mode replaces the
 	// generic tool catalog below with its compact discovery contract.
