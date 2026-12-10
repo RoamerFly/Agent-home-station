@@ -162,7 +162,7 @@ func TestVideoWithoutAudioStillKeepsVisualObservation(t *testing.T) {
 	}
 }
 
-func TestVideoAudioLimitsActualTrackTo180Seconds(t *testing.T) {
+func TestVideoAudioReadsRequestedSliceAndContinuesAcross180Seconds(t *testing.T) {
 	video := observationFixture(t, "181")
 	f := setup(t)
 	var submittedBytes int
@@ -184,9 +184,30 @@ func TestVideoAudioLimitsActualTrackTo180Seconds(t *testing.T) {
 	if err != nil || text == "" || seconds < .9 || seconds > 1.1 || submittedBytes > 40000 {
 		t.Fatal("could not read audio beyond former180s cutoff", seconds, submittedBytes, err)
 	}
+	var starts []float64
+	text, seconds, err = readVideoAudioToEnd(t.Context(), 181, func(ctx context.Context, start, length float64) (string, float64, error) {
+		starts = append(starts, start)
+		return a.videoAudioRangeTimedWith(ctx, video, start, length, 60, transcribe)
+	})
+	if err != nil || len(starts) != 2 || starts[1] < 179.9 || seconds < 180.9 || strings.Count(text, "\n") != 1 {
+		t.Fatal("default whole-video read stopped early", seconds, starts, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	if _, _, err := a.videoAudioRangeTimedWith(ctx, video, 0, 180, 60, transcribe); err == nil || err.Error() != "video_audio_time_budget_exhausted" {
 		t.Fatal("exhausted deadline still attempted extraction", err)
+	}
+}
+
+func TestFullVideoAudioReadPreservesPartialTranscriptOnFailure(t *testing.T) {
+	unavailable := errors.New("synthetic provider failure")
+	text, end, err := readVideoAudioToEnd(t.Context(), 470.875, func(_ context.Context, start, length float64) (string, float64, error) {
+		if start == 0 {
+			return "verified first part", length, nil
+		}
+		return "", length, unavailable
+	})
+	if !errors.Is(err, unavailable) || end != 180 || text != "verified first part" {
+		t.Fatal("failed segment changed claimed coverage", text, end, err)
 	}
 }

@@ -85,7 +85,8 @@ func groundedHistory(scope Scope, in Input) []Turn {
 				unrelated = previous != "" && !relevantSender(in, previous)
 			}
 		}
-		if i == recentReply {
+		if i == recentReply || in.Channel == "wechat" && t.Role == "assistant" && t.DeliveryID != "" &&
+			!t.RequestScoped && t.Media == nil && t.DeviceObservation == nil && len(t.IncomingMedia) == 0 {
 			continue
 		}
 		if unrelated && (len(t.IncomingMedia) > 0 || t.Media != nil || strings.Contains(t.Text, "视觉观察") || strings.Contains(t.Text, "媒体的观察资料") || t.Role == "assistant") {
@@ -113,7 +114,11 @@ func recentGroupReplyIndex(history []Turn, in Input) int {
 			continue
 		}
 		age := at.Sub(turn.Time)
-		if age >= 0 && age <= 10*time.Minute && (latest < 0 || !turn.Time.Before(history[latest].Time)) {
+		window := 10 * time.Minute
+		if in.Channel == "wechat" {
+			window = 24 * time.Hour
+		}
+		if age >= 0 && age <= window && (latest < 0 || !turn.Time.Before(history[latest].Time)) {
 			latest = i
 		}
 	}

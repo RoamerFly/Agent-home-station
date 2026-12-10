@@ -69,9 +69,15 @@ func (e *Engine) conversationContinuation(ctx context.Context, scope Scope, in I
 		return nil
 	}
 	if in.IsGroup {
-		for _, row := range in.UnreadMessages {
+		for _, row := range append(append([]ConversationEvent(nil), in.UnreadMessages...), in.GroupTimeline...) {
 			stamp, err := time.Parse(time.RFC3339Nano, row.At)
 			if err != nil || !stamp.After(reply.Time) || stamp.After(at) || row.MessageID == in.TraceID {
+				continue
+			}
+			// The native bubble may be recorded just after the accepted receipt.
+			// Its exact text is already represented by that reply.
+			if row.NativeWindow && row.Direction == "outgoing" && stamp.Sub(reply.Time) <= 15*time.Second &&
+				strings.TrimSpace(row.Text) == strings.TrimSpace(reply.Text) {
 				continue
 			}
 			if row.Direction == "outgoing" || row.Sender == in.Sender || mediaSourceType(row.Source) {

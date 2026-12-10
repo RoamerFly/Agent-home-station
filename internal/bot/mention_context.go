@@ -14,6 +14,48 @@ type mentionWindowSource interface {
 	MessageWindow(context.Context, string, string, int, int) (linuxnative.MessageWindow, error)
 }
 
+// Ordinary group replies use the same native read checks as mention replies.
+// The host asks only for predecessors, so a later unrelated message cannot
+// become a second request in the round currently being generated.
+func (w *Worker) addOrdinaryGroupContext(ctx context.Context, c *companion.Engine, current linuxnative.Message, in *companion.Input) {
+	source, ok := w.source.(mentionWindowSource)
+	if !ok || in.HistoricalReview || !w.allowed[current.ThreadID] {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	epoch, err := c.Store.RecallEpoch(ctx)
+	if err != nil {
+		return
+	}
+	window, err := source.MessageWindow(ctx, current.ThreadID, current.ID, 8, 0)
+	if err != nil || window.Anchor.ID != current.ID || window.Anchor.AccountID != in.Account || window.Anchor.ThreadID != in.Thread {
+		return
+	}
+	generation := c.Store.NativeRecallGeneration(in.Account, in.Thread)
+	at, err := time.Parse(time.RFC3339Nano, current.CreatedAt)
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{current.ID: true}
+	rows := make([]companion.ConversationEvent, 0, len(window.Before))
+	for _, message := range window.Before {
+		stamp, err := time.Parse(time.RFC3339Nano, message.CreatedAt)
+		if err != nil || stamp.After(at) || seen[message.ID] || !w.mentionHistoryVisible(ctx, message, in.Thread) {
+			continue
+		}
+		seen[message.ID] = true
+		event := conversationEvent(message, false)
+		event.Relation, event.Direction = "request_before_"+message.Direction, message.Direction
+		event.NativeWindow, event.NativeRecallGeneration = true, generation
+		rows = append(rows, event)
+	}
+	after, err := c.Store.RecallEpoch(ctx)
+	if err == nil && after == epoch {
+		in.GroupTimeline = rows
+	}
+}
+
 // An unseen native message may be used as context only while all current
 // host grants and memory barriers still admit that exact source.
 func (w *Worker) mentionHistoryVisible(ctx context.Context, m linuxnative.Message, thread string) bool {

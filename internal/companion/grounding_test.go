@@ -535,4 +535,10 @@ func TestGroupFollowupSeesLastPublicReplyAcrossSpeakers(t *testing.T) {
 	if got := e.contextTurns(scope, in); len(got) != 1 || strings.Contains(got[0]["content"], "行情接口还没接") {
 		t.Fatalf("stale reply treated as recent: %v", got)
 	}
+	in.Channel = "wechat"
+	in.MessageTime = at.Add(10 * time.Hour).Format(time.RFC3339Nano)
+	if got := e.contextTurns(scope, in); len(got) != 1 || !strings.Contains(got[0]["content"], "行情接口还没接") ||
+		strings.Contains(got[0]["content"], "私密答复") || strings.Contains(got[0]["content"], "别人的附件") {
+		t.Fatalf("overnight group context lost public reply or exposed private evidence: %v", got)
+	}
 }
