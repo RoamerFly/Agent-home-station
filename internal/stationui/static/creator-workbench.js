@@ -246,7 +246,7 @@
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
-      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), commentLoads: new Map(), reviewLoads: new Map(), fullReviewLists: new Set(), reviewSelection: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
+      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), reviewJobs: new Map(), reviewPolls: new Set(), commentLoads: new Map(), reviewLoads: new Map(), fullReviewLists: new Set(), reviewSelection: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
 
     const nav = element("nav");
@@ -1435,10 +1435,110 @@
       }));
     }
 
+    function workReviewURL(work, view = "review") {
+      return appURL + "/creator-rounds?view=" + view + "&work_id=" + encodeURIComponent(work.id);
+    }
+
+    function workReviewBusy(work) {
+      const key = reviewKey(work);
+      return state.busy.has("review-" + key) || state.reviewJobs.get(key)?.state === "running";
+    }
+
     async function fetchWorkReview(work, key, readOnly = false) {
-      const url = appURL + "/creator-rounds?view=review&work_id=" + encodeURIComponent(work.id);
-      const result = await request(url);
-      if (reviewKey(work) === key && (!readOnly || !state.busy.has("review-" + key))) setWorkReview(key, result.items);
+      const result = await request(workReviewURL(work));
+      if (reviewKey(work) === key && (!readOnly || !state.busy.has("review-" + key) && !state.reviewPolls.has(key))) {
+        setWorkReview(key, result.items);
+        if (!douyin) {
+          state.reviewJobs.set(key, result.job || null);
+          if (timestamp(result.job?.retry_at) > (timestamp(state.platformRetryAt) || 0)) state.platformRetryAt = result.job.retry_at;
+          if (result.job?.state === "running") void trackBiliReview(work, key);
+        }
+      }
+      return result;
+    }
+
+    async function trackBiliReview(work, key) {
+      if (state.reviewPolls.has(key)) return;
+      state.reviewPolls.add(key);
+      const name = "review-progress-" + key;
+      error(name);
+      let failures = 0;
+      try {
+        while (reviewKey(work) === key) {
+          await new Promise((resolve) => setTimeout(resolve, failures ? 3000 : 1200));
+          if (reviewKey(work) !== key) break;
+          try {
+            const { job } = await request(workReviewURL(work, "review-progress"));
+            if (reviewKey(work) !== key) break;
+            if (job?.state === "running") {
+              state.reviewJobs.set(key, job);
+              const current = currentWork();
+              if (current?.id === work.id) {
+                const status = panel.querySelector(".cw-review-progress");
+                if (status) {
+                  const next = renderReviewProgress(work, key);
+                  if (next.textContent !== status.textContent) status.replaceWith(next);
+                }
+              }
+              failures = 0;
+              continue;
+            }
+            const result = await fetchWorkReview(work, key);
+            if (reviewKey(work) !== key) break;
+            if (result.job?.state === "running") continue;
+            if (!job) work.reviewFeedback = "任务已结束或工作站已重启。已读取本机保存的草稿。";
+            const fill = !!result.items?.length && !roundsPaused();
+            if (fill) state.fullReviewLists.add(key);
+            if (currentWork()?.id === work.id && state.page === "works" && state.workTab === "public") render();
+            if (!roundsPaused()) void revealReviewThreads(work, fill);
+            void loadWorkUsage(work);
+            break;
+          } catch {
+            if (++failures < 3) continue;
+            error(name, "暂时无法读取生成进度，刷新工作台可重新连接。");
+            updateCommentColumn(work);
+            break;
+          }
+        }
+      } finally {
+        state.reviewPolls.delete(key);
+      }
+    }
+
+    function renderReviewProgress(work, key) {
+      const status = element("div", "cw-review-progress");
+      const items = state.reviews.get(key) || [];
+      const ready = items.filter((row) => row.draft?.trim()).length;
+      const missing = items.length - ready;
+      const job = state.reviewJobs.get(key) || (missing ? { state: "partial" } : null);
+      if (!job) return status;
+      const running = job.state === "running";
+      const phases = { checking: "正在核对 B 站账号", waiting: "正在等待评论读取",
+        scanning: "正在检查未回复的评论", understanding: "正在读取作品解读", drafting: "正在生成回复草稿" };
+      const title = running ? (phases[job.phase] || "正在生成回复草稿")
+        : ready ? "已保存 " + ready + " 条草稿" : job.state === "completed" && !items.length ? "当前没有可生成草稿的未回复评论" : "目前没有可审核的草稿";
+      const summary = element("div", "cw-review-progress-text", element("strong", "", title),
+        running && job.total ? element("span", "", "已处理 " + job.processed + " / " + job.total + " 条")
+          : !running && missing ? element("span", "", "还有 " + missing + " 条待补写") : null);
+      if (job.notice) summary.append(element("span", "cw-review-notice", job.notice));
+      summary.setAttribute("role", "status");
+      if (running) {
+        const progress = element("progress", "", "");
+        progress.setAttribute("aria-label", "回复草稿生成进度");
+        if (job.total > 0) {
+          progress.max = job.total;
+          progress.value = job.processed;
+        }
+        summary.append(progress);
+      }
+      status.append(summary);
+      if (!running && (missing > 0 || job.state === "failed")) {
+        const retry = button(missing ? "继续补写" : "重试生成", "", () => void changeWorkReview(work, "review-generate", undefined, !missing));
+        retry.dataset.focusKey = "review-resume-" + key;
+        retry.disabled = workReviewBusy(work) || roundsPaused() || !connected();
+        status.append(retry);
+      }
+      return status;
     }
 
     async function revealReviewThreads(work, all = false) {
@@ -1499,24 +1599,34 @@
       const name = "review-read-" + key;
       await run(name, () => fetchWorkReview(work, key, true), false);
       updateCommentColumn(work);
-      void revealReviewThreads(work, state.fullReviewLists.has(key));
+      if (!workReviewBusy(work)) void revealReviewThreads(work, state.fullReviewLists.has(key));
     }
 
-    async function changeWorkReview(work, action, drafts) {
+    async function changeWorkReview(work, action, drafts, replace = true) {
       if (!work || !connected()) return;
       const key = reviewKey(work);
       const name = "review-" + key;
-      if (state.busy.has(name)) return;
-      const replacing = action === "review-generate" && (state.reviews.get(key)?.length || 0) > 0;
+      if (workReviewBusy(work)) return;
+      const replacing = replace && action === "review-generate" && (state.reviews.get(key)?.length || 0) > 0;
       work.reviewAction = action;
       await run(name, async () => {
         const result = await sendJSON(appURL + "/creator-rounds", {
           action, work_id: work.id, ...reviewAccount(), drafts,
-          ...(action === "review-generate" ? { replace_drafts: true } : {})
+          ...(action === "review-generate" ? { replace_drafts: replace } : {})
         });
         if (reviewKey(work) !== key) return;
         if (action === "review-generate") {
-          setWorkReview(key, result.items, true);
+          if (!douyin && result.job) {
+            state.reviewJobs.set(key, result.job);
+            state.reviewSelection.delete(key);
+            if (currentWork()?.id === work.id && replace) {
+              updateCommentColumn(work);
+              document.getElementById("cw-comment-heading-" + work.id)?.scrollIntoView({ block: "start" });
+            }
+            void trackBiliReview(work, key);
+            return;
+          }
+          setWorkReview(key, result.items, replace);
           const total = result.items?.length || 0;
           const missing = Number(result.missing) || 0;
           work.reviewFeedback = total
@@ -1536,6 +1646,7 @@
         }
       });
       if (action === "review-generate") {
+        if (!douyin && state.reviewJobs.get(key)?.state === "running") return;
         if (state.errors.get(name) && reviewKey(work) === key) {
           try { await fetchWorkReview(work, key); } catch {}
           updateCommentColumn(work);
@@ -1940,7 +2051,8 @@
       const filling = state.reviewLoads.get(reviewKey(work))?.all;
       const refresh = button("刷新评论", "quiet", async () => {
         await loadWorkComments(work, { refresh: true });
-        if (fullReview && !state.errors.has("comments-" + key)) await revealReviewThreads(work, true);
+        if (!douyin) await loadWorkReview(work);
+        if (fullReview && !state.errors.get("comments-" + key)) await revealReviewThreads(work, true);
       });
       refresh.dataset.focusKey = "comment-refresh";
       refresh.disabled = busy || filling;
@@ -1966,7 +2078,7 @@
         heading.id = "cw-comment-heading-" + work.id;
         const key = reviewKey(work);
         const drafts = state.reviews.get(key) || [];
-        const waiting = state.busy.has("review-" + key);
+        const waiting = workReviewBusy(work);
         const ready = () => drafts.filter((row) => row.editor.trim() && !row.requestID);
         if (drafts.length) {
           const send = button("确认发送", "primary", () => void changeWorkReview(work, "review-confirm",
@@ -1989,9 +2101,11 @@
           }
         }
         const progressText = work.reviewAction === "review-confirm" ? "正在加入执行回合…" : "正在生成回复草稿…";
-        const feedback = element("p", "cw-status", waiting ? progressText : work.reviewFeedback || "");
+        const job = state.reviewJobs.get(key);
+        const feedback = element("p", "cw-status", waiting && (douyin || job?.state !== "running") ? progressText : work.reviewFeedback || "");
         feedback.setAttribute("role", "status");
         column.append(feedback, message("review-read-" + key), message("review-" + key));
+        if (!douyin) column.append(renderReviewProgress(work, key), message("review-progress-" + key));
         if (work.reviewRound && !waiting) {
           column.append(button("查看已排队回合", "quiet", () => {
             state.day = dateKey.format(timestamp(work.reviewRound.start));
@@ -2107,14 +2221,16 @@
         controls.append(control);
       }
       for (const [label, likes, replies] of [["一键点赞", true, false], ["一键回复", false, true]]) {
-        const control = button(label, "", () => {
+        const generating = replies && work && state.reviewJobs.get(reviewKey(work))?.state === "running";
+        const control = button(generating ? "正在生成…" : label, "", () => {
           state.roundFeedback = "";
           if (replies) void generateWorkReview(work);
           else void submitCommentRound("batch", likes, replies, work.id);
         });
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
+        if (generating) control.setAttribute("aria-busy", "true");
         control.title = work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
-        control.disabled = !ready || (replies && work && state.busy.has("review-" + reviewKey(work))) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
+        control.disabled = !ready || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;

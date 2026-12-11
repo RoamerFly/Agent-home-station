@@ -25,6 +25,7 @@ type creatorAutomation struct {
 	douyin          creatorAutomationLane
 	scanPage        map[string]int
 	biliCleanupJobs biliCleanupJobs
+	biliReviewJobs  biliReviewJobs
 }
 
 type creatorAutomationLane struct {
@@ -130,6 +131,15 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 		}
 		if err != nil {
 			websession.Fail(w, 409, err.Error())
+			return
+		}
+		if r.Method == http.MethodGet && app == "bilibili" && r.URL.Query().Get("view") == "review-progress" {
+			work := r.URL.Query().Get("work_id")
+			if !validCreatorWorkID(app, work) {
+				websession.Fail(w, 400, "请选择要审核回复的作品")
+				return
+			}
+			websession.Respond(w, 200, map[string]any{"job": c.biliReviewJobs.view(a.Scope, work)})
 			return
 		}
 		db, err := openCreatorLedger(ctx, c.chat.home.dataDir)
@@ -241,20 +251,16 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	}
 	if a.App == "bilibili" {
 		switch input.Action {
-		case "review-confirm":
-			c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts, false)
+		case "review-generate", "review-confirm":
+			c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts, input.Replace)
 			return
-		case "review-generate", "scan", "batch":
+		case "scan", "batch":
 			verified, err := c.account(ctx, "bilibili")
 			if err != nil || verified.Scope != a.Scope {
 				websession.Fail(w, 409, "B 站登录或应用状态暂不可核对，请刷新后重试")
 				return
 			}
 			a = verified
-			if input.Action == "review-generate" {
-				c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts, input.Replace)
-				return
-			}
 		}
 	}
 	if input.Action == "settings" {
@@ -1076,6 +1082,12 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		history := []map[string]string{{"role": "user", "content": string(wrapped)}}
 		value, callErr := call(deepseek.WithPurpose(ctx, purpose), policy, history)
 		if callErr != nil {
+			if ctx.Err() != nil {
+				return collected, ctx.Err()
+			}
+			if errors.Is(callErr, context.DeadlineExceeded) {
+				return collected, context.DeadlineExceeded
+			}
 			return collected, errors.New("评论草稿生成失败：" + deepseek.UserMessage(callErr))
 		}
 		var rows []creatorReplyDraft

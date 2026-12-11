@@ -685,6 +685,8 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	const work = "BV1GJ411x7h7"
 	posted := time.Now().Unix()
 	platformWrites, modelCalls := 0, 0
+	enteredModel := make(chan struct{})
+	finishModel := make(chan struct{})
 	b := ownBiliFixture(t, func(req *http.Request) string {
 		switch req.URL.Path {
 		case "/x/web-interface/view":
@@ -718,11 +720,19 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	})
 	f.handler.home.biliWorkbench = b
 	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
-		return localModelFunc(func(_ context.Context, policy string, history []map[string]string) (string, error) {
+		return localModelFunc(func(modelCtx context.Context, policy string, history []map[string]string) (string, error) {
 			if strings.Contains(policy, "从创作者视角解读") {
 				return "合成作品解读", nil
 			}
 			modelCalls++
+			if modelCalls == 1 {
+				close(enteredModel)
+				select {
+				case <-finishModel:
+				case <-modelCtx.Done():
+					return "", modelCtx.Err()
+				}
+			}
 			var input struct {
 				Comments []creatorReplyTarget `json:"comments"`
 			}
@@ -755,10 +765,48 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil {
-		t.Fatal(err)
+	requestCtx, cancelRequest := context.WithCancel(ctx)
+	response := httptest.NewRecorder()
+	c.handleBiliReview(response, requestCtx, db, a, a.ID, work, "review-generate", nil, false)
+	cancelRequest()
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("generation did not return an accepted job: %d %s", response.Code, response.Body)
 	}
-	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil || modelCalls != 1 || platformWrites != 0 {
+	select {
+	case <-enteredModel:
+	case <-time.After(5 * time.Second):
+		t.Fatal("model phase did not continue after closing the request")
+	}
+	gate := c.lane(a.App).operationGate()
+	select {
+	case gate <- struct{}{}:
+		<-gate
+	default:
+		t.Fatal("model generation held the platform scan lane")
+	}
+	if status, err := c.startBiliReplyReview(a, work, true); err != nil || status.Phase != "drafting" || status.Total != 2 {
+		t.Fatalf("retry did not reattach to active job: %+v %v", status, err)
+	}
+	close(finishModel)
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		status := c.biliReviewJobs.view(a.Scope, work)
+		if status.State != "running" {
+			if status.State != "completed" || status.Processed != 2 {
+				t.Fatalf("unexpected terminal progress: %+v", status)
+			}
+			break
+		}
+		select {
+		case <-deadline.C:
+			t.Fatal("draft job did not finish")
+		case <-tick.C:
+		}
+	}
+	if err := c.buildBiliReplyReview(ctx, db, a, work, false, func(string, int, int) {}); err != nil || modelCalls != 1 || platformWrites != 0 {
 		t.Fatalf("review was regenerated or sent: model=%d writes=%d err=%v", modelCalls, platformWrites, err)
 	}
 	if due, err := dueCreatorRound(ctx, db, a.Scope, settings, now.Add(time.Minute)); due != nil || err != nil {
@@ -775,7 +823,7 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	if count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, approved, now.Add(time.Second)); count != 0 || err != nil {
 		t.Fatalf("repeat approval queued twice: %d %v", count, err)
 	}
-	if err := c.buildBiliReplyReview(ctx, db, a, work); err != nil || modelCalls != 1 {
+	if err := c.buildBiliReplyReview(ctx, db, a, work, false, func(string, int, int) {}); err != nil || modelCalls != 1 {
 		t.Fatalf("generate took a confirmed reply back out of the sending queue: %v", err)
 	}
 	if due, err := dueCreatorRound(ctx, db, a.Scope, settings, now.Add(time.Second)); due != nil || err != nil {
@@ -938,10 +986,13 @@ func TestBiliReviewEnqueuesAndCanCancelWhileWorkerBusy(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "UPDATE event SET draft='旧草稿',like_state='accepted' WHERE id='100'"); err != nil {
 		t.Fatal(err)
 	}
-	if err := reserveBiliReview(ctx, db, a.Scope, work, events, targets, true); err != nil {
+	if err := reserveBiliReview(ctx, db, a.Scope, work, events, targets); err != nil {
 		t.Fatal(err)
 	}
-	if needs, err := readBiliReviewTargets(ctx, db, a.Scope, work, targets); err != nil || len(needs) != 1 {
+	if needs, err := readBiliReviewTargets(ctx, db, a.Scope, work, targets, false); err != nil || len(needs) != 0 {
+		t.Fatalf("continuation must preserve existing draft: %v %v", needs, err)
+	}
+	if needs, err := readBiliReviewTargets(ctx, db, a.Scope, work, targets, true); err != nil || len(needs) != 1 {
 		t.Fatalf("existing draft was not marked for regeneration: %v %v", needs, err)
 	}
 	if _, err := db.ExecContext(ctx, "UPDATE round SET state='running' WHERE scope=?", a.Scope); err != nil {
@@ -1126,5 +1177,37 @@ func TestCreatorDouyinReviewUsesCommentIDsAndQueuesWhileBusy(t *testing.T) {
 	err = db.QueryRowContext(ctx, "SELECT r.state,e.reply_state FROM round r JOIN event e ON e.round=r.id WHERE r.id=? AND e.id='800'", id).Scan(&state, &reply)
 	if err != nil || state != "cancelled" || reply != "cancelled" {
 		t.Fatalf("cancelled reply still runnable: %s %s %v", state, reply, err)
+	}
+}
+
+func TestBiliReviewTimeoutPersistsPartialBatchAndRetriesOnlyUnfinished(t *testing.T) {
+	targets := []creatorReplyTarget{{ID: "1"}, {ID: "2"}, {ID: "3"}, {ID: "4"}}
+	var batches, saved []string
+	var processed int
+	err := fillBiliReplyDrafts(t.Context(), targets, 4,
+		func(ctx context.Context, batch []creatorReplyTarget) ([]creatorReplyDraft, error) {
+			if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+				t.Fatal("model batch must have its own timeout")
+			}
+			var ids string
+			var result []creatorReplyDraft
+			for _, row := range batch {
+				ids += row.ID
+				result = append(result, creatorReplyDraft{ID: row.ID, Text: "合成草稿"})
+			}
+			batches = append(batches, ids)
+			if len(batches) == 1 {
+				return result[1:2], context.DeadlineExceeded
+			}
+			return result, nil
+		},
+		func(drafts []creatorReplyDraft) error {
+			for _, draft := range drafts {
+				saved = append(saved, draft.ID)
+			}
+			return nil
+		}, func(count int) { processed = count })
+	if err != nil || processed != 4 || strings.Join(batches, ",") != "1234,13,4" || strings.Join(saved, "") != "2134" {
+		t.Fatalf("unexpected timeout recovery: batches=%v saved=%v processed=%d err=%v", batches, saved, processed, err)
 	}
 }

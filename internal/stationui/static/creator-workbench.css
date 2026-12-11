@@ -170,6 +170,15 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-public-comments { margin-top: 12px; }
 .cw-public-comments > .cw-titleline { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .cw-public-comments .cw-comments-count { margin-left: auto; }
+.cw-review-progress:empty { display: none; }
+.cw-review-progress { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 8px 16px; margin: 10px 0; padding: 10px 12px; background: var(--soft);
+  border-inline-start: 3px solid var(--accent); border-radius: 5px; }
+.cw-review-progress-text { display: grid; flex: 1 1 220px; min-width: 0; gap: 3px; }
+.cw-review-progress-text span { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.cw-review-progress-text .cw-review-notice { color: var(--accent); }
+.cw-review-progress progress { width: min(100%, 300px); height: 7px; margin-top: 4px; accent-color: var(--accent); }
+
 .cw-comment-viewport { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; }
 .cw-comment-viewport.has-review { grid-template-columns: minmax(0,1fr) auto; gap: 12px; align-items: start; }
 .cw-public-comment-list { min-width: 0; max-height: clamp(300px, 64dvh, 900px); overflow: auto;

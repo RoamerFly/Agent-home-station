@@ -21,7 +21,8 @@ const replies = Array.from({ length: 12 }, (_, i) => comment(201 + i));
 const drafts = [
   { id: "201", root: "100", author: "测试用户201", draft: "第一条待审草稿" },
   { id: "108", root: "108", author: "测试用户108", draft: "即将清空的草稿" },
-  { id: "114", root: "114", author: "测试用户114", draft: "另一条待审草稿" }
+  { id: "114", root: "114", author: "测试用户114", draft: "另一条待审草稿" },
+  { id: "119", root: "119", author: "测试用户119", draft: "" }
 ];
 
 (async () => {
@@ -31,6 +32,9 @@ const drafts = [
     let completeThread;
     const pendingThread = new Promise((resolve) => { completeThread = resolve; });
     let threadRequested = false;
+    let job;
+    let finishGeneration = false;
+    const starts = [];
     await page.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -59,10 +63,27 @@ const drafts = [
         }
       }
       if (pathname === app + "/creator-rounds" && request.method() === "POST") {
-        assert.equal(request.postDataJSON().action, "review-generate");
-        return route.fulfill({ json: { items: drafts } });
+        const body = request.postDataJSON();
+        assert.equal(body.action, "review-generate");
+        starts.push(body.replace_drafts);
+        job = { state: "running", phase: "checking", total: 0, processed: 0 };
+        return route.fulfill({ status: 202, json: { job } });
       }
       if (request.method() !== "GET" || !pathname.startsWith("/api/")) return route.abort();
+      if (pathname === app + "/creator-rounds" && url.searchParams.get("view") === "review-progress") {
+        if (starts.length === 2) {
+          drafts[3].draft = "继续补写的草稿";
+          job = { state: "completed", phase: "drafting", total: 1, processed: 1 };
+        } else {
+          job = finishGeneration
+            ? { state: "failed", phase: "drafting", total: 4, processed: 3, notice: "模型生成草稿超时，已保存此前生成的草稿" }
+            : { state: "running", phase: "drafting", total: 4, processed: 1 };
+        }
+        return route.fulfill({ json: { job } });
+      }
+      if (pathname === app + "/creator-rounds" && url.searchParams.get("view") === "review") {
+        return route.fulfill({ json: { job, items: job && job.state !== "running" ? drafts : [] } });
+      }
       if (pathname.startsWith(app + "/workbench/recognition/")) return route.fulfill({ json: { understanding: "合成解读" } });
       if (pathname.startsWith(app + "/workbench/media/")) return route.abort();
       return route.fulfill({ json: {} });
@@ -72,6 +93,13 @@ const drafts = [
     await page.getByRole("button", { name: "作品与发布", exact: true }).click();
     await page.getByText("已载入 20 条主评论").waitFor();
     await page.getByRole("button", { name: "一键回复", exact: true }).click();
+    await page.getByText("已处理 1 / 4 条").waitFor();
+    assert.ok(await page.getByRole("button", { name: "正在生成…", exact: true }).isDisabled());
+    await page.reload();
+    await page.getByRole("button", { name: "作品与发布", exact: true }).click();
+    await page.getByText("已处理 1 / 4 条").waitFor();
+    finishGeneration = true;
+    await page.getByText("模型生成草稿超时，已保存此前生成的草稿").waitFor();
     await page.getByRole("button", { name: "确认发送（3）", exact: true }).waitFor();
     const navigation = page.getByRole("navigation", { name: "回复草稿导航" });
     const next = navigation.getByRole("button", { name: /下一条/ });
@@ -105,7 +133,12 @@ const drafts = [
     assert.ok(await following.evaluate((input) => document.activeElement === input));
     await navigation.getByRole("button", { name: "回顶部" }).click();
     assert.equal(await page.locator(".cw-public-comment-list").evaluate((list) => list.scrollTop), 0);
-    console.log("Batch reply review preserves the editor viewport and navigates past cleared drafts.");
+    await page.getByRole("button", { name: "继续补写", exact: true }).click();
+    await page.getByRole("textbox", { name: "回复 测试用户119 的草稿" }).waitFor();
+    await page.getByRole("button", { name: "确认发送（3）", exact: true }).waitFor();
+    assert.equal(await editor.inputValue(), "");
+    assert.deepEqual(starts, [true, false]);
+    console.log("Batch reply progress reconnects after reload, keeps drafts after timeout, resumes only missing drafts and preserves the editor viewport.");
   } finally {
     await browser.close();
   }
