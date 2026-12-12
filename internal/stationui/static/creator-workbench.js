@@ -473,6 +473,7 @@
       if (page === "settings") {
         if (!state.profile) void loadSettings();
         void loadAutomationSettings();
+        if (!douyin) void loadDanmaku();
         if (connected() && (!douyin || state.account?.works_enabled) && !state.interestReport) void readInterests();
       }
       if (page === "works" && state.workTab === "public") {
@@ -545,14 +546,20 @@
       if (page === "settings") {
         await Promise.all([loadAccount(), loadSettings()]);
         await loadAutomationSettings();
-        calls = ["account", "settings", "automation"];
+        if (!douyin) await loadDanmaku();
+        calls = ["account", "settings", "automation", "danmaku"];
       }
       return !calls.some((name) => state.errors.get(name));
     }
     async function loadAccount() {
+      const previous = state.account?.mid;
       await run("account", async () => {
         state.account = await (douyin ? request(loginURL) : bili("status"));
       });
+      if (!douyin && previous !== state.account?.mid) {
+        state.danmaku = null;
+        if (state.page === "settings" && !state.accountPage) void loadDanmaku();
+      }
     }
     function applyWorkUnderstanding(work, record) {
       const result = record.work || record;
@@ -866,7 +873,7 @@
           reason: !douyin && /^B站接口 HTTP (412|429)$/.test(group.reason || "") ? "" : group.reason,
           comments: (group.comments || []).map((row) => ({
             id: row.id, workID: row.work_id, author: row.author, text: row.text, time: row.time || row.seen,
-            like: row.like, reply: row.reply, draft: row.draft
+            like: row.like, reply: row.reply, draft: row.draft, danmaku: !!row.danmaku
           }))
         }));
         state.roundsLoaded = true;
@@ -874,7 +881,7 @@
       if (day !== state.day) {
         roundTimer = setTimeout(() => { if (state.page === "rounds") void loadRounds(); }, 0);
       } else if (state.page === "rounds" && !document.hidden) {
-        const active = state.groups.some((group) => group.state === "running") || state.automation?.likes || state.automation?.replies;
+        const active = state.groups.some((group) => group.state === "running") || state.automation?.likes || state.automation?.replies || state.automation?.danmaku_likes;
         const delay = roundsPaused() ? Math.max(1000, timestamp(state.platformRetryAt) - Date.now()) : active ? 12000 : 25000;
         roundTimer = setTimeout(() => { if (state.page === "rounds" && !document.hidden) void loadRounds(); }, Math.min(delay, 2147483647));
       }
@@ -1004,7 +1011,7 @@
         const time = group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
           element("span", "", time), pill(statusText[status], status === "completed" ? "green" : ""),
-          element("span", "", "评论 " + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
+          element("span", "", (group.comments.some((item) => item.danmaku) ? "互动 " : "评论 ") + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
             " · 已回复 " + group.comments.filter((item) => item.reply === "accepted").length));
         row.type = "button";
         row.setAttribute("aria-expanded", String(expanded));
@@ -1047,18 +1054,18 @@
           element("li", "", "已点赞 " + likes + " 条"), element("li", "", "已回复 " + replies + " 条")));
       if (group.reason) context.append(element("p", "muted", group.reason));
       else if (roundState(group) === "collecting") {
-        context.append(element("p", "muted", "当前互动已处理，继续收录窗口内的新评论。"));
+        context.append(element("p", "muted", "当前互动已处理，继续收录窗口内的新互动。"));
       }
       const hide = group.state === "completed" || group.state === "cancelled";
       const actionKey = "round-manage-" + group.id;
       const manage = button(state.busy.has(actionKey) ? "正在处理…" : hide ? "移出列表" : "取消回合", "quiet", () => void manageRound(group, hide));
       manage.disabled = state.busy.has(actionKey);
       context.append(manage, message(actionKey));
-      const comments = element("section", "cw-comments", element("h3", "", douyin ? "主评论与对自己的回复" : "本回合评论"));
+      const comments = element("section", "cw-comments", element("h3", "", douyin ? "主评论与对自己的回复" : group.comments.some((row) => row.danmaku) ? "本回合互动" : "本回合评论"));
       for (const row of group.comments) {
-        const details = element("article", "cw-comment", element("div", "", element("b", "", row.author || "互动通知"),
+        const details = element("article", "cw-comment", element("div", "", element("b", "", row.danmaku ? "弹幕" : row.author || "互动通知"),
           element("time", "", prettyTime(row.time, displayClock))),
-          element("p", "", row.text || "通知已收取，评论正文待读取"));
+          element("p", "", row.text || (row.danmaku ? "弹幕正文不可用" : "通知已收取，评论正文待读取")));
         if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
         if (row.reply === "accepted" && !row.draft) details.append(blank("已核对到本账号的回复。"));
         if (row.like === "manual_unliked") details.append(blank("已手动取消点赞。"));
@@ -1067,7 +1074,7 @@
         if (row.reply === "failed") details.append(blank("平台未确认回复。"));
         if (row.reply === "review") details.append(blank("等待在作品评论区确认发送。"));
         if (row.reply === "deleted") details.append(blank("评论已删除。"));
-        if (row.like === "unavailable" || row.reply === "unavailable") details.append(blank("平台原楼层已找不到这条评论，已跳过互动。"));
+        if (row.like === "unavailable" || row.reply === "unavailable") details.append(blank(row.danmaku ? "B 站已无法对此弹幕点赞。" : "平台原楼层已找不到这条评论，已跳过互动。"));
         if (row.like === "cancelled" || row.reply === "cancelled") details.append(blank("尚未提交的互动已取消。"));
         if (row.like === "filtered" || row.reply === "filtered") details.append(blank("命中互动过滤关键词，已跳过。"));
         comments.append(details);
@@ -2358,6 +2365,77 @@
         if (!state.automation || settings.revision >= state.automation.revision) state.automation = settings;
       });
     }
+    const danmakuURL = appURL + "/danmaku-likes";
+    let danmakuTimer;
+    state.danmakuMonth = dateKey.format(Date.now()).slice(0, 7);
+
+    function scheduleDanmakuRefresh() {
+      clearTimeout(danmakuTimer);
+      if (["scanning", "liking"].includes(state.danmaku?.batch?.state)) {
+        danmakuTimer = setTimeout(() => {
+          if (state.page === "settings" && !state.accountPage) void loadDanmaku();
+        }, 4000);
+      }
+    }
+
+    async function loadDanmaku() {
+      if (!connected()) return;
+      await run("danmaku", async () => {
+        const account = state.account?.mid;
+        const result = await request(danmakuURL);
+        if (account === state.account?.mid) state.danmaku = result;
+      });
+      scheduleDanmakuRefresh();
+    }
+
+    async function changeDanmaku(action, options) {
+      await run("danmaku", async () => {
+        state.danmaku = await sendJSON(danmakuURL, { action, ...reviewAccount(), ...options });
+      });
+      scheduleDanmakuRefresh();
+    }
+
+    function danmakuSettings(interactionReady) {
+      const data = state.danmaku;
+      const job = data?.batch;
+      const running = ["scanning", "liking"].includes(job?.state);
+      const busy = state.busy.has("danmaku");
+      const name = "弹幕自动点赞";
+      const [control, input] = toggle(!!data?.enabled, !data || !interactionReady || busy,
+        "对开启后收到的弹幕点赞，按作品计入 30 分钟互动回合。", name);
+      input.dataset.focusKey = "danmaku-enabled";
+      input.addEventListener("change", () => void changeDanmaku("settings", { enabled: input.checked }));
+      const month = element("input");
+      month.type = "month";
+      month.required = true;
+      month.value = state.danmakuMonth;
+      month.max = dateKey.format(Date.now()).slice(0, 7);
+      month.setAttribute("aria-label", "弹幕发送月份");
+      month.dataset.focusKey = "danmaku-month";
+      month.addEventListener("change", () => { state.danmakuMonth = month.value; });
+      const start = button("按月补跑点赞", "", () => {
+        if (month.reportValidity() && month.value) {
+          void changeDanmaku("start", { id: crypto.randomUUID(), month: month.value });
+        }
+      });
+      start.dataset.focusKey = "danmaku-start";
+      month.disabled = start.disabled = !data || busy || running;
+      const cancel = running ? button("停止补跑", "quiet", () => void changeDanmaku("cancel", { id: job.id })) : null;
+      if (cancel) cancel.disabled = busy;
+      const labels = { scanning: "正在读取弹幕", liking: "正在点赞", completed: "已完成", partial: "已结束，部分未完成", cancelled: "已停止" };
+      const status = job ? element("div", "cw-review-progress", element("div", "cw-review-progress-text",
+        element("strong", "", job.month + " · " + (labels[job.state] || job.state)),
+        element("span", "", "已检查 " + job.scanned + " / " + job.works + " 部作品 · 已确认点赞 " +
+          (job.liked + job.already) + " / " + job.total + " 条 · 待处理 " + job.pending + " 条"),
+        job.scan_errors || job.limited || job.failed || job.unavailable ? element("span", "",
+          "读取失败 " + job.scan_errors + " 部 · 历史覆盖未确认 " + job.limited + " 部 · 点赞未完成 " + (job.failed + job.unavailable) + " 条") : null,
+        job.reason ? element("span", "cw-review-notice", job.reason) : null,
+        timestamp(data.retry_at) > Date.now() ? element("span", "", "平台暂缓，预计 " + prettyTime(data.retry_at) + " 后继续") : null)) : null;
+      status?.setAttribute("role", "status");
+      return element("section", "", element("h3", "", "弹幕互动"), field(name, control),
+        field("历史弹幕", element("div", "cw-tools", month, start, cancel)), status, message("danmaku"));
+    }
+
     async function updateCommentAutomation(likes, replies, keywords) {
       const current = state.automation;
       if (!current) throw new Error("请先读取评论互动设置。");
@@ -2533,6 +2611,7 @@
         commentSettingsStatus(), message("comment-settings"),
         field("互动窗口", element("div", "readonly", "同一作品 · 30 分钟内合并新评论并陆续处理")),
         field("自动回复范围", element("div", "readonly", "主评论、对自己评论的直接回复")),
+        !douyin ? danmakuSettings(interactionReady) : null,
         element("hr"),
         element("div", "cw-tools", save, state.settingsSaved ? pill("✓ 已保存", "green") : null),
         message("settings"), message("settings-save"), message("account"), message("automation"));

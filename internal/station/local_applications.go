@@ -35,6 +35,8 @@ func (h *localChatService) attachApplications(registry apphost.Registry) (apphos
 		h.home.douyinRoutes(owner, mux, registry, h.ctx)
 		h.creator.routes(owner, mux)
 		h.creator.biliCleanupJobRoutes(owner, mux)
+		h.creator.biliDanmakuRoutes(owner, mux)
+		go h.creator.runBiliDanmaku(h.ctx)
 		go h.creator.runBiliCleanupJobs(h.ctx)
 		h.home.creatorUsageRoutes(owner, mux)
 		h.creator.douyinCommentRoutes(owner, mux)

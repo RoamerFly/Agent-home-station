@@ -212,7 +212,7 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 		return nil, err
 	}
 	comment := strings.HasPrefix(path, "/x/v2/reply")
-	if comment || path == biliCleanupRelationPath || path == biliCleanupBlockPath {
+	if comment || strings.HasPrefix(path, "/x/v2/dm/") || path == biliCleanupRelationPath || path == biliCleanupBlockPath {
 		if pause, active := b.platformBackoff(time.Now()); active {
 			return nil, pause
 		}

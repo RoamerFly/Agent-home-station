@@ -18,12 +18,14 @@ import (
 const creatorRoundWindow = 30 * time.Minute
 
 type creatorAutomationSettings struct {
-	Keywords   string `json:"keywords"`
-	Likes      bool   `json:"likes"`
-	Replies    bool   `json:"replies"`
-	Revision   int64  `json:"revision"`
-	LikeSince  int64  `json:"-"`
-	ReplySince int64  `json:"-"`
+	Keywords     string `json:"keywords"`
+	Likes        bool   `json:"likes"`
+	Replies      bool   `json:"replies"`
+	Revision     int64  `json:"revision"`
+	LikeSince    int64  `json:"-"`
+	DanmakuLikes bool   `json:"danmaku_likes"`
+	DanmakuSince int64  `json:"-"`
+	ReplySince   int64  `json:"-"`
 }
 
 type creatorComment struct {
@@ -41,6 +43,7 @@ type creatorComment struct {
 	Images     []string         `json:"-"`
 	ImagePaths []string         `json:"image_urls,omitempty"`
 	Operation  string           `json:"-"`
+	Danmaku    bool             `json:"danmaku,omitempty"`
 	CanLike    bool             `json:"-"`
 	CanReply   bool             `json:"-"`
 	LikeAfter  int64            `json:"-"`
@@ -67,6 +70,16 @@ CREATE TABLE IF NOT EXISTS settings(
 );
 CREATE TABLE IF NOT EXISTS creator_keyword_filter(
  scope TEXT PRIMARY KEY, keywords TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bili_danmaku_settings(
+ scope TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL, since INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bili_danmaku_batch(
+ scope TEXT PRIMARY KEY, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bili_danmaku_batch_target(
+ scope TEXT NOT NULL, batch TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, already BOOLEAN NOT NULL,
+ PRIMARY KEY(scope,batch,work,id)
 );
 CREATE TABLE IF NOT EXISTS round(
  id TEXT PRIMARY KEY, scope TEXT NOT NULL, work TEXT NOT NULL, start INTEGER NOT NULL, due INTEGER NOT NULL,
@@ -167,10 +180,10 @@ func readCreatorSettings(ctx context.Context, db creatorSettingsReader, scope st
 	var value creatorAutomationSettings
 	var encoded string
 	err := db.QueryRowContext(ctx, `SELECT COALESCE(s.likes,0),COALESCE(s.replies,0),COALESCE(s.revision,0),
- COALESCE(s.like_since,0),COALESCE(s.reply_since,0),COALESCE(f.keywords,'[]')
+ COALESCE(s.like_since,0),COALESCE(s.reply_since,0),COALESCE(f.keywords,'[]'),COALESCE(dm.enabled,0),COALESCE(dm.since,0)
  FROM (SELECT ? AS scope) AS a LEFT JOIN settings s ON s.scope=a.scope
- LEFT JOIN creator_keyword_filter f ON f.scope=a.scope`, scope).
-		Scan(&value.Likes, &value.Replies, &value.Revision, &value.LikeSince, &value.ReplySince, &encoded)
+ LEFT JOIN creator_keyword_filter f ON f.scope=a.scope LEFT JOIN bili_danmaku_settings dm ON dm.scope=a.scope`, scope).
+		Scan(&value.Likes, &value.Replies, &value.Revision, &value.LikeSince, &value.ReplySince, &encoded, &value.DanmakuLikes, &value.DanmakuSince)
 	if err == nil {
 		var words []string
 		err = json.Unmarshal([]byte(encoded), &words)
@@ -197,6 +210,7 @@ func saveCreatorSettings(ctx context.Context, db *sql.DB, scope string, next cre
 	}
 	next.Revision++
 	next.LikeSince, next.ReplySince = old.LikeSince, old.ReplySince
+	next.DanmakuLikes, next.DanmakuSince = old.DanmakuLikes, old.DanmakuSince
 	if !old.Likes && next.Likes {
 		next.LikeSince = now.Unix()
 	}
@@ -211,7 +225,7 @@ like_state=CASE WHEN ? AND like_state='queued' AND EXISTS(SELECT 1 FROM round r 
 ON d.scope=e.scope AND d.work=e.work AND d.id=e.id WHERE r.id=e.round AND (r.manual=0 OR COALESCE(d.like_after,0)>0)) THEN 'off' ELSE like_state END,
 reply_state=CASE WHEN ? AND reply_state='queued' AND operation='' AND EXISTS(SELECT 1 FROM round r LEFT JOIN manual_action_delay d
 ON d.scope=e.scope AND d.work=e.work AND d.id=e.id WHERE r.id=e.round AND (r.manual=0 OR COALESCE(d.reply_after,0)>0)) THEN 'off' ELSE reply_state END
-WHERE scope=? AND (like_state='queued' OR reply_state='queued')`, old.Likes && !next.Likes, old.Replies && !next.Replies, scope)
+WHERE scope=? AND id NOT LIKE 'dm:%' AND (like_state='queued' OR reply_state='queued')`, old.Likes && !next.Likes, old.Replies && !next.Replies, scope)
 		if err != nil {
 			return next, err
 		}
@@ -233,7 +247,7 @@ WHERE scope=? AND (like_state='queued' OR reply_state='queued')`, old.Likes && !
  like_state=CASE WHEN like_state='queued' THEN 'filtered' ELSE like_state END,
  reply_state=CASE WHEN reply_state IN ('queued','review') THEN 'filtered' ELSE reply_state END,
  draft=CASE WHEN reply_state IN ('queued','review') THEN '' ELSE draft END
- WHERE scope=? AND operation='' AND (like_state='queued' OR reply_state IN ('queued','review')) AND `+creatorKeywordMatchSQL, scope); err != nil {
+ WHERE scope=? AND id NOT LIKE 'dm:%' AND operation='' AND (like_state='queued' OR reply_state IN ('queued','review')) AND `+creatorKeywordMatchSQL, scope); err != nil {
 			return next, err
 		}
 	}
@@ -262,7 +276,7 @@ func saveCollectedCreatorComments(ctx context.Context, tx *sql.Tx, scope string,
 		if event.ID == "" || event.Work == "" {
 			continue
 		}
-		if validCreatorWorkID("bilibili", event.Work) {
+		if !event.Danmaku && validCreatorWorkID("bilibili", event.Work) {
 			var deleted bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM bili_human_action
  WHERE scope=? AND work=? AND root=? AND kind='delete' AND (id=? OR id=root))`,
@@ -334,14 +348,18 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 			return err
 		}
 		like, reply := "off", "off"
-		if event.CanLike && setting.Likes && setting.LikeSince > 0 && event.Time >= setting.LikeSince {
+		likes, since := setting.Likes, setting.LikeSince
+		if event.Danmaku {
+			likes, since = setting.DanmakuLikes, setting.DanmakuSince
+		}
+		if event.CanLike && likes && since > 0 && event.Time >= since {
 			like = "queued"
 		}
 		if event.CanReply && setting.Replies && setting.ReplySince > 0 && event.Time >= setting.ReplySince {
 			reply = "queued"
 		}
 		for _, keyword := range keywords {
-			if strings.Contains(event.Text, keyword) {
+			if !event.Danmaku && strings.Contains(event.Text, keyword) {
 				like, reply = "filtered", "filtered"
 				break
 			}
@@ -353,7 +371,7 @@ ORDER BY CASE WHEN operation<>'' OR reply_state IN ('accepted','uncertain') THEN
 			reply = "accepted"
 		}
 		draft := ""
-		if validCreatorWorkID("bilibili", event.Work) {
+		if !event.Danmaku && validCreatorWorkID("bilibili", event.Work) {
 			err := tx.QueryRowContext(ctx, `SELECT
  COALESCE(MAX(CASE WHEN kind='like' THEN state END),?),
  COALESCE(MAX(CASE WHEN kind='reply' THEN state END),?),
@@ -410,7 +428,7 @@ WHERE scope=? AND round IN (SELECT id FROM round WHERE scope=? AND state IN ('pe
 	if _, err := tx.ExecContext(ctx, `UPDATE round SET state='completed',next=0,reason=CASE
 WHEN attempts>=? THEN '自动处理已停止：' || COALESCE(NULLIF(reason,''),'重试次数已用完')
 WHEN EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='uncertain' OR reply_state='uncertain')) THEN '已停止自动处理，平台回执未确认'
-WHEN EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='failed' OR reply_state='failed')) THEN '部分评论互动失败'
+WHEN EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='failed' OR reply_state='failed')) THEN '部分互动失败'
 ELSE '' END
 WHERE scope=? AND state IN ('pending','running') AND (attempts>=? OR
  (due<=? AND NOT EXISTS(SELECT 1 FROM event WHERE event.round=round.id AND (like_state='queued' OR reply_state='queued'))))`,
@@ -504,6 +522,7 @@ func creatorRoundComments(ctx context.Context, db *sql.DB, scope string, result 
 		if mentions != "" {
 			_ = json.Unmarshal([]byte(mentions), &event.Mentions)
 		}
+		_, _, event.Danmaku = biliDanmakuTarget(event.ID)
 		result.Comments = append(result.Comments, event)
 	}
 	return rows.Err()
@@ -513,9 +532,9 @@ func dueCreatorRound(ctx context.Context, db *sql.DB, scope string, setting crea
 	rows, err := db.QueryContext(ctx, `SELECT r.id,r.work,r.start,r.due,r.manual,r.state,r.reason,r.attempts FROM round r
 WHERE r.scope=? AND r.state IN ('running','pending') AND r.start<=? AND r.next<=? AND r.attempts<?
 AND EXISTS(SELECT 1 FROM event e LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
- WHERE e.round=r.id AND ((e.like_state='queued' AND ((r.manual AND COALESCE(d.like_after,0)=0) OR (? AND COALESCE(d.like_after,0)<=?)))
+ WHERE e.round=r.id AND ((e.like_state='queued' AND ((r.manual AND COALESCE(d.like_after,0)=0) OR ((CASE WHEN e.id LIKE 'dm:%' THEN ? ELSE ? END) AND COALESCE(d.like_after,0)<=?)))
  OR (e.reply_state='queued' AND (e.operation<>'' OR (r.manual AND COALESCE(d.reply_after,0)=0) OR (? AND COALESCE(d.reply_after,0)<=?)))))
-ORDER BY r.manual DESC,r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), creatorRoundMaxAttempts, setting.Likes, now.Unix(), setting.Replies, now.Unix())
+ORDER BY r.manual DESC,r.due,r.id LIMIT 1`, scope, now.Unix(), now.Unix(), creatorRoundMaxAttempts, setting.DanmakuLikes, setting.Likes, now.Unix(), setting.Replies, now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -535,7 +554,7 @@ func queueCreatorManualRound(ctx context.Context, db *sql.DB, scope, work string
 	defer tx.Rollback()
 	id := localCheckpointKey("creator-manual-v1", scope, work, now.UnixNano())
 	closed, _ := json.Marshal(append([]string{}, closedWorks...))
-	const eligible = `e.scope=? AND (?='' OR e.work=?) AND e.operation='' AND r.state<>'running'
+	const eligible = `e.scope=? AND e.id NOT LIKE 'dm:%' AND (?='' OR e.work=?) AND e.operation='' AND r.state<>'running'
  AND e.work NOT IN (SELECT value FROM json_each(?))
  AND NOT ` + creatorKeywordMatchSQL + `
  AND NOT (substr(e.work,1,2)='BV' AND r.manual AND e.reply_state='queued')

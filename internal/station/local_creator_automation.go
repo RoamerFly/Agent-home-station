@@ -26,6 +26,7 @@ type creatorAutomation struct {
 	scanPage        map[string]int
 	biliCleanupJobs biliCleanupJobs
 	biliReviewJobs  biliReviewJobs
+	biliDanmaku     biliDanmakuWorker
 }
 
 type creatorAutomationLane struct {
@@ -517,7 +518,7 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 			_, writeErr := db.ExecContext(ctx, `UPDATE event SET
 like_state=CASE WHEN like_state='queued' THEN 'comments_closed' ELSE like_state END,
 reply_state=CASE WHEN reply_state='queued' THEN 'comments_closed' ELSE reply_state END
-WHERE scope=? AND work=? AND (like_state='queued' OR reply_state='queued')`, a.Scope, item.BVID)
+WHERE scope=? AND work=? AND id NOT LIKE 'dm:%' AND (like_state='queued' OR reply_state='queued')`, a.Scope, item.BVID)
 			return writeErr
 		}
 		return err
@@ -616,7 +617,7 @@ func (c *creatorAutomation) executeRound(ctx context.Context, db *sql.DB, a crea
 		_, _ = db.ExecContext(saveCtx, `UPDATE round SET state=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND
 (like_state='queued' OR reply_state='queued')) OR (manual=0 AND due>?) THEN 'pending' ELSE 'completed' END,
 reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncertain' OR reply_state='uncertain')) THEN '平台回执未确认'
-WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='failed' OR reply_state='failed')) THEN '部分评论互动失败' ELSE '' END,
+WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='failed' OR reply_state='failed')) THEN '部分互动失败' ELSE '' END,
 next=0,attempts=0 WHERE id=? AND scope=? AND state='running'`,
 			round.ID, time.Now().Unix(), round.ID, round.ID, round.ID, a.Scope)
 		return
@@ -707,7 +708,11 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 		return ctx.Err() != nil || b.creatorPlatformPaused()
 	}
 	for _, event := range round.Comments {
-		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, settings.Likes, time.Now()) {
+		likes := settings.Likes
+		if event.Danmaku {
+			likes = settings.DanmakuLikes
+		}
+		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, likes, time.Now()) {
 			if recordError(c.performBili(ctx, db, a, round, event, "like_state")) {
 				return firstError
 			}
@@ -878,6 +883,9 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 	after := event.ReplyAfter
 	if field == "like_state" {
 		after = event.LikeAfter
+	}
+	if event.Danmaku {
+		return c.performBiliDanmaku(ctx, db, a, round, event)
 	}
 	if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
 		return err
