@@ -129,8 +129,16 @@ func TestBiliDanmakuOwnRoundsAndBatchReceipts(t *testing.T) {
 	if err != nil || round == nil || len(round.Comments) != 2 || !round.Comments[0].Danmaku || round.Comments[0].Like != "off" || round.Comments[1].Like != "queued" {
 		t.Fatalf("unexpected automatic round: %+v %v", round, err)
 	}
+	if !c.canScanBiliComments(ctx, db, a.Scope, now) {
+		t.Fatal("ordinary comment discovery must continue without a historical batch")
+	}
 	if err := changeBiliDanmaku(ctx, db, a.Scope, biliDanmakuBatch{}, "start", "2026-12", "test-batch", nil, now); err != nil {
 		t.Fatal(err)
+	}
+	if c.canScanBiliComments(ctx, db, a.Scope, now) ||
+		c.canScanBiliComments(ctx, db, a.Scope, now.Add(time.Minute)) ||
+		!c.canScanBiliComments(ctx, db, a.Scope, now.Add(5*time.Minute)) {
+		t.Fatal("comment discovery should be spaced while the historical batch is scanning")
 	}
 	job, err := readBiliDanmakuBatch(ctx, db, a.Scope)
 	if err != nil || job.ID == "" || job.Until != now.Unix()+1 {

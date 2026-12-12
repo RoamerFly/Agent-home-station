@@ -30,11 +30,12 @@ type creatorAutomation struct {
 }
 
 type creatorAutomationLane struct {
-	wake        chan struct{}
-	gateOnce    sync.Once
-	gate        chan struct{}
-	nextWrite   time.Time
-	nextCatalog time.Time
+	wake            chan struct{}
+	gateOnce        sync.Once
+	gate            chan struct{}
+	nextWrite       time.Time
+	nextCatalog     time.Time
+	nextCommentScan time.Time
 }
 
 // A waiting manual request can take the slot before the next background tick.
@@ -462,7 +463,7 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 		c.executeRound(ctx, db, a, setting, *round)
 		return
 	}
-	if setting.Likes || setting.Replies {
+	if (setting.Likes || setting.Replies) && (!bili || c.canScanBiliComments(ctx, db, a.Scope, now)) {
 		if bili && a.Nav == nil {
 			verified, err := c.account(ctx, app)
 			if err != nil || verified.Scope != a.Scope {

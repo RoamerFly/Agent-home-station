@@ -28,6 +28,14 @@ func (b *biliWorkbench) danmakuRead(ctx context.Context, cookie, path string, qu
 	if pause, active := b.platformBackoff(time.Now()); active {
 		return nil, pause
 	}
+	// Leave a gap between the successive player and history reads of each work.
+	timer := time.NewTimer(350 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com"+path+"?"+query.Encode(), nil)
 	if err != nil {
 		return nil, err

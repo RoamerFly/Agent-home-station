@@ -231,6 +231,27 @@ func changeBiliDanmaku(ctx context.Context, db *sql.DB, scope string, job biliDa
 	return tx.Commit()
 }
 
+// Historical backfill already reads several Bilibili endpoints per work.
+// Space only automatic comment discovery while the batch scans. Due rounds
+// and explicit comment actions still run, as does the shared platform backoff.
+func (c *creatorAutomation) canScanBiliComments(ctx context.Context, db *sql.DB, scope string, now time.Time) bool {
+	lane := c.lane("bilibili")
+	job, err := readBiliDanmakuBatch(ctx, db, scope)
+	if err != nil || job.State != "scanning" {
+		lane.nextCommentScan = time.Time{}
+		return true
+	}
+	if lane.nextCommentScan.IsZero() {
+		lane.nextCommentScan = now.Add(5 * time.Minute)
+		return false
+	}
+	if now.Before(lane.nextCommentScan) {
+		return false
+	}
+	lane.nextCommentScan = now.Add(5 * time.Minute)
+	return true
+}
+
 func (c *creatorAutomation) runBiliDanmaku(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
