@@ -357,8 +357,9 @@ func (b *biliWorkbench) readBrowseComments(ctx context.Context, db *sql.DB, scop
 		return out, nil
 	}
 	actions, err := db.QueryContext(ctx, `SELECT id,kind,state FROM bili_human_action WHERE scope=? AND work=? AND kind IN ('delete','like')
- UNION ALL SELECT id,'round-like',like_state FROM event WHERE scope=? AND work=? AND id NOT LIKE 'dm:%' AND like_state='accepted'`,
-		scope, in.BVID, scope, in.BVID)
+ UNION ALL SELECT id,'round-like',like_state FROM event WHERE scope=? AND work=? AND id NOT LIKE 'dm:%' AND like_state='accepted'
+ UNION ALL SELECT id,'delete','accepted' FROM event WHERE scope=? AND work=? AND reply_state='unavailable'`,
+		scope, in.BVID, scope, in.BVID, scope, in.BVID)
 	if err != nil {
 		return nil, err
 	}

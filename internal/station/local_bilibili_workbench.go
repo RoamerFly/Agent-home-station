@@ -647,7 +647,7 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		q.Set("rpid", target)
 		data, err := b.api(ctx, "/x/v2/reply/del", q, cookie, true)
 		var response *biliResponseError
-		if errors.As(err, &response) && response.code == 12022 {
+		if errors.As(err, &response) && (response.code == 12022 || response.code == 12006) {
 			return map[string]any{"already_deleted": true}, nil
 		}
 		return data, err

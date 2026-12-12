@@ -1050,9 +1050,11 @@
     function roundDetail(group, work) {
       const likes = group.comments.filter((row) => row.like === "accepted").length;
       const replies = group.comments.filter((row) => row.reply === "accepted").length;
+      const unavailable = group.comments.filter((row) => row.like === "unavailable" || row.reply === "unavailable").length;
       const context = element("section", "cw-timeline", element("h3", "", "回合执行"),
         element("ol", "", element("li", "", "作品内容 · " + (work?.cached ? "已缓存" : work ? "已匹配" : "待识别")),
           element("li", "", "已点赞 " + likes + " 条"), element("li", "", "已回复 " + replies + " 条")));
+      if (unavailable) context.append(element("p", "muted", "已跳过 " + unavailable + " 条平台已无法读取的目标。"));
       if (group.reason) context.append(element("p", "muted", group.reason));
       else if (roundState(group) === "collecting") {
         context.append(element("p", "muted", "当前互动已处理，继续收录窗口内的新互动。"));

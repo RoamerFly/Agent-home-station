@@ -481,9 +481,9 @@ WHERE scope=? AND round=?`, scope, id); err != nil {
 
 func markBiliRoundTargetUnavailable(ctx context.Context, db *sql.DB, scope string, event creatorComment) error {
 	_, err := db.ExecContext(ctx, `UPDATE event SET
-like_state=CASE WHEN like_state='queued' THEN 'unavailable' ELSE like_state END,
-reply_state=CASE WHEN reply_state IN ('queued','review','off') THEN 'unavailable' ELSE reply_state END,
-draft=CASE WHEN reply_state IN ('queued','review','off') THEN '' ELSE draft END
+like_state=CASE WHEN like_state IN ('queued','failed') THEN 'unavailable' ELSE like_state END,
+reply_state=CASE WHEN reply_state IN ('queued','review','off','failed') THEN 'unavailable' ELSE reply_state END,
+draft=CASE WHEN reply_state IN ('queued','review','off','failed') THEN '' ELSE draft END
 WHERE scope=? AND work=? AND id=? AND operation=''`, scope, event.Work, event.ID)
 	return err
 }

@@ -206,7 +206,7 @@ var (
 
 func biliCommentTargetUnavailable(err error) bool {
 	var response *biliResponseError
-	return errors.Is(err, errBiliReplyTargetMissing) || errors.As(err, &response) && response.code == 12022
+	return errors.Is(err, errBiliReplyTargetMissing) || errors.As(err, &response) && (response.code == 12022 || response.code == 12006)
 }
 
 func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string]any, children []map[string]any) (map[string]any, bool, error) {

@@ -1211,3 +1211,103 @@ func TestBiliReviewTimeoutPersistsPartialBatchAndRetriesOnlyUnfinished(t *testin
 		t.Fatalf("unexpected timeout recovery: batches=%v saved=%v processed=%d err=%v", batches, saved, processed, err)
 	}
 }
+
+func TestBiliRoundSkips12006FromThreadWithoutRetry(t *testing.T) {
+	f := localChatFixture(t)
+	ctx := t.Context()
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":12006,"message":"没有该评论"}`
+		default:
+			t.Errorf("unexpected platform operation: %s", r.URL.Path)
+			return ""
+		}
+	})
+	f.handler.home.biliWorkbench = b
+	owner, err := f.handler.home.applicationOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := creatorPlatformAccount{App: "bilibili", ID: "123", Fish: owner.FishID, Owner: owner.ID, Scope: "test-scope"}
+	db, err := openCreatorLedger(ctx, f.handler.home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const work = "BV1GJ411x7h7"
+	event := creatorComment{Work: work, ID: "101", Root: "100", CanReply: true, Like: "accepted"}
+	if err := reserveBiliReview(ctx, db, a.Scope, work, []creatorComment{event}, map[string]creatorReplyTarget{"101": {ID: "101"}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Minute)
+	if _, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, []creatorReplyDraft{{ID: "101", Text: "合成草稿"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	setting := creatorAutomationSettings{}
+	due, err := dueCreatorRound(ctx, db, a.Scope, setting, time.Now())
+	if err != nil || due == nil {
+		t.Fatalf("round missing: %v %v", due, err)
+	}
+	c := &creatorAutomation{chat: f.handler.chat}
+	c.executeRound(ctx, db, a, setting, *due)
+	var state, like, reply, draft string
+	err = db.QueryRowContext(ctx, "SELECT r.state,e.like_state,e.reply_state,e.draft FROM round r JOIN event e ON e.round=r.id WHERE r.id=?", due.ID).
+		Scan(&state, &like, &reply, &draft)
+	if err != nil || state != "completed" || like != "accepted" || reply != "unavailable" || draft != "" {
+		t.Fatalf("missing target did not settle cleanly: %q %q %q %q %v", state, like, reply, draft, err)
+	}
+}
+
+func TestBiliRoundSkips12006WhenTargetDisappearsDuringSubmission(t *testing.T) {
+	f := localChatFixture(t)
+	ctx := t.Context()
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":123},"replies":[{"rpid":101,"oid":42,"type":1,"root":100,"parent":100,"mid":901}]}}`
+		case "/x/v2/reply/add":
+			return `{"code":12006,"message":"没有该评论"}`
+		default:
+			t.Errorf("unexpected platform operation: %s", r.URL.Path)
+			return ""
+		}
+	})
+	f.handler.home.biliWorkbench = b
+	owner, err := f.handler.home.applicationOwner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := creatorPlatformAccount{App: "bilibili", ID: "123", Fish: owner.FishID, Owner: owner.ID, Scope: "test-scope"}
+	db, err := openCreatorLedger(ctx, f.handler.home.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const work = "BV1GJ411x7h7"
+	event := creatorComment{Work: work, ID: "101", Root: "100", CanReply: true, Like: "accepted"}
+	if err := reserveBiliReview(ctx, db, a.Scope, work, []creatorComment{event}, map[string]creatorReplyTarget{"101": {ID: "101"}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Minute)
+	if _, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, []creatorReplyDraft{{ID: "101", Text: "合成草稿"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	setting := creatorAutomationSettings{}
+	due, err := dueCreatorRound(ctx, db, a.Scope, setting, time.Now())
+	if err != nil || due == nil {
+		t.Fatalf("round missing: %v %v", due, err)
+	}
+	c := &creatorAutomation{chat: f.handler.chat}
+	c.executeRound(ctx, db, a, setting, *due)
+	var state, like, reply, draft string
+	err = db.QueryRowContext(ctx, "SELECT r.state,e.like_state,e.reply_state,e.draft FROM round r JOIN event e ON e.round=r.id WHERE r.id=?", due.ID).
+		Scan(&state, &like, &reply, &draft)
+	if err != nil || state != "completed" || like != "accepted" || reply != "unavailable" || draft != "" {
+		t.Fatalf("missing target did not settle cleanly: %q %q %q %q %v", state, like, reply, draft, err)
+	}
+}
