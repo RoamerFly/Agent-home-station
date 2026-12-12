@@ -1,0 +1,89 @@
+package apphost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"wechat-bot/internal/pluginhost"
+)
+
+// PublicationApproval is supplied only by the owner session after previewing
+// the immutable media. Title and options are persisted before submission.
+type PublicationApproval struct {
+	AppID        string          `json:"app_id"`
+	JobID        string          `json:"job_id"`
+	Revision     int             `json:"revision"`
+	Manifest     string          `json:"manifest_sha256"`
+	ConnectionID string          `json:"connection_id"`
+	Title        string          `json:"title"`
+	Body         string          `json:"body"`
+	Options      json.RawMessage `json:"platform_options"`
+}
+
+func (p *Publisher) ApproveAndSubmit(ctx context.Context, actor pluginhost.Invocation, review PublicationApproval) (PublicationView, error) {
+	if p == nil || p.store == nil {
+		return PublicationView{}, ErrPublicationUnavailable
+	}
+	job, err := p.store.Job(ctx, review.JobID)
+	if err != nil {
+		return PublicationView{}, ErrNotFound
+	}
+	record, err := publicationFromJob(job)
+	if err != nil {
+		return PublicationView{}, err
+	}
+	if !sameActor(actor, job.Context) {
+		return PublicationView{}, ErrPublicationOwnership
+	}
+	draft := record.Draft
+	if draft.CreatorApp != review.AppID && draft.Target.AppID != review.AppID {
+		return PublicationView{}, ErrNotFound
+	}
+	if job.Revision != review.Revision || record.Manifest != review.Manifest || job.State != "pending" || job.CancelRequested {
+		return PublicationView{}, ErrPublicationConflict
+	}
+	target, err := p.ResolveTarget(ctx, review.AppID, review.ConnectionID)
+	if err != nil {
+		return PublicationView{}, err
+	}
+	if !isLocal(draft.Target) && draft.Target != target {
+		return PublicationView{}, ErrPublicationDenied
+	}
+	draft.Target, draft.Title, draft.Body, draft.Options = target, strings.TrimSpace(review.Title), strings.TrimSpace(review.Body), review.Options
+	if !validDraft(draft) || draft.Title == "" {
+		return PublicationView{}, ErrPublicationInvalidDraft
+	}
+	_, version, digest, registration, err := p.draftContract(ctx, target)
+	if err != nil {
+		return PublicationView{}, err
+	}
+	if registration == "unauthorised" {
+		return PublicationView{}, ErrPublicationDenied
+	}
+	entry, _ := p.registry.Lookup(target.AppID)
+	if workflow, ok := entry.Provider.(CheckpointedPublicationProvider); ok {
+		if err := workflow.ValidatePublicationDraft(draft); err != nil {
+			return PublicationView{}, ErrPublicationInvalidDraft
+		}
+	}
+	if p.validate != nil && p.validate(ctx, job, draft) != nil {
+		return PublicationView{}, ErrPublicationInvalidDraft
+	}
+	manifest := publicationManifest(draft)
+	record = publicationRecord{Draft: draft, Manifest: manifest, Approval: manifest}
+	job.Arguments, err = json.Marshal(record)
+	if err != nil {
+		return PublicationView{}, err
+	}
+	job.Version, job.PackageDigest, job.ConfigRevision = version, digest, registration
+	job, err = p.store.ApprovePublicationDraft(ctx, job)
+	if errors.Is(err, pluginhost.ErrRevision) {
+		return PublicationView{}, ErrPublicationConflict
+	}
+	if err != nil {
+		return PublicationView{}, err
+	}
+	return p.submit(ctx, job, record)
+}

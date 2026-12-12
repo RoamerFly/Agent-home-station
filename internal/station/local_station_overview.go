@@ -91,6 +91,9 @@ func (h *localChatService) applicationOverview(ctx context.Context, appID string
 		if h.wechat != nil && app.ID == "wechat" {
 			item["switch"] = h.wechat.appPower().state()
 		}
+		if app.ID == "bilibili" && h.home != nil && h.home.biliWorkbench != nil {
+			item["switch"] = h.home.biliWorkbench.powerState()
+		}
 		connections, err := entry.Provider.Connections(ctx)
 		if err != nil {
 			item["state"] = "unavailable"

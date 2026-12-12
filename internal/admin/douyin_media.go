@@ -138,6 +138,8 @@ func (p *permittedTools) stationDouyinVideo(ctx context.Context, id string) ([]b
 			return nil, "", douyinFailure("douyin_profile_paused", "抖音网页连接已暂停，可在抖音工作台恢复后重试", response.StatusCode)
 		case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
 			return nil, "", douyinFailure("douyin_station_unauthorized", "工作站未授权读取该抖音视频", response.StatusCode)
+		case response.StatusCode == http.StatusUnprocessableEntity:
+			return nil, "", douyinFailure("douyin_video_audit_blocked", "抖音标记该作品审核未通过，暂未提供视频文件", response.StatusCode)
 		default:
 			return nil, "", douyinFailure("douyin_video_unavailable", "抖音工作台未取得该作品的视频文件", response.StatusCode)
 		}

@@ -23,10 +23,21 @@ type asset struct {
 }
 
 var routes = map[string]asset{
-	"/assets/bilibili-workbench.js": {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
-	"/":                             {file: "local-home.html", contentType: "text/html; charset=utf-8"},
-	"/assets/local-home.js":         {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
-	"/assets/local-home.css":        {file: "local-home.css", contentType: "text/css; charset=utf-8"},
+	"/assets/publication-review.js":           {file: "publication-review.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/publication-review.css":          {file: "publication-review.css", contentType: "text/css; charset=utf-8"},
+	"/assets/creator-workbench-generation.js": {file: "creator-workbench-generation.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-cleanup.js":    {file: "creator-workbench-cleanup.js", contentType: "application/javascript; charset=utf-8"},
+	"/workbench/douyin":                       {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
+	"/workbench/bilibili":                     {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
+	"/assets/creator-workbench-entry.js":      {file: "creator-workbench-entry.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-account.js":    {file: "creator-workbench-account.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-player.js":     {file: "creator-workbench-player.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench.js":            {file: "creator-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench.css":           {file: "creator-workbench.css", contentType: "text/css; charset=utf-8"},
+	"/assets/bilibili-workbench.js":           {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/":                                       {file: "local-home.html", contentType: "text/html; charset=utf-8"},
+	"/assets/local-home.js":                   {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/local-home.css":                  {file: "local-home.css", contentType: "text/css; charset=utf-8"},
 	// The station shell uses the smaller WebP; the PNG stays as the legacy
 	// console's fallback because that page still links to it.
 	"/assets/whale-girl-cutout.webp": {file: "whale-girl-cutout.webp", contentType: "image/webp"},
@@ -35,7 +46,7 @@ var routes = map[string]asset{
 	"/assets/tide-atlas.webp":        {file: "tide-atlas.webp", contentType: "image/webp"},
 }
 
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: https://archive.biliimg.com https://ua.hdslb.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 // Register mounts the station's public shell. It intentionally includes only
 // static assets; all state-changing station endpoints remain in the host.
@@ -80,6 +91,12 @@ var assetDigests = func() map[string]string {
 }()
 
 func serve(w http.ResponseWriter, r *http.Request, path string) bool {
+	if path == "/" && r != nil {
+		switch app := r.URL.Query().Get("workbench"); app {
+		case "douyin", "bilibili":
+			path = "/workbench/" + app
+		}
+	}
 	entry, ok := routes[path]
 	if !ok {
 		return false

@@ -60,6 +60,8 @@ type DouyinCreatorWork struct {
 	// Images contains the ordered image candidates from the creator
 	// response. These CDN URLs are private to the host.
 	Images []string
+	// LivePhotos aligns with Images. Empty entries represent a static image.
+	LivePhotos []string
 	// CoverURLs are freshly observed thumbnail candidates. They are used only
 	// for a bounded local download and must never be stored in the catalog.
 	CoverURLs []string
@@ -75,26 +77,36 @@ type creatorWorksStatus struct {
 }
 
 type creatorWorksRecord struct {
-	ID          json.RawMessage `json:"id"`
-	ItemID      json.RawMessage `json:"item_id"`
-	AwemeID     json.RawMessage `json:"aweme_id"`
-	Title       string          `json:"item_title"`
-	Caption     string          `json:"caption"`
-	Description string          `json:"description"`
-	Desc        string          `json:"desc"`
-	Created     int64           `json:"create_time"`
-	Duration    int64           `json:"duration"`
-	Video       json.RawMessage `json:"video"`
-	Cover       json.RawMessage `json:"cover"`
-	Images      []struct {
-		URLs []string `json:"url_list"`
-	} `json:"images"`
-	Author struct {
+	ID          json.RawMessage     `json:"id"`
+	ItemID      json.RawMessage     `json:"item_id"`
+	AwemeID     json.RawMessage     `json:"aweme_id"`
+	Title       string              `json:"item_title"`
+	Caption     string              `json:"caption"`
+	Description string              `json:"description"`
+	Desc        string              `json:"desc"`
+	Created     int64               `json:"create_time"`
+	Duration    int64               `json:"duration"`
+	Video       json.RawMessage     `json:"video"`
+	Cover       json.RawMessage     `json:"cover"`
+	Images      []creatorWorksImage `json:"images"`
+	Author      struct {
 		UID json.RawMessage `json:"uid"`
 	} `json:"author"`
 	AuthorUID json.RawMessage     `json:"author_uid"`
 	AuthorID  json.RawMessage     `json:"author_user_id"`
 	Status    *creatorWorksStatus `json:"status"`
+}
+
+type creatorWorksImage struct {
+	URLs  []string `json:"url_list"`
+	Video struct {
+		Play struct {
+			URLs []string `json:"url_list"`
+		} `json:"play_addr"`
+		Download struct {
+			URLs []string `json:"url_list"`
+		} `json:"download_addr"`
+	} `json:"video"`
 }
 
 func creatorWorksCoverCandidates(records ...*creatorWorksRecord) []string {
@@ -401,14 +413,14 @@ func creatorWorksPage(raw []byte) (DouyinCreatorWorksPage, error) {
 		if aweme != nil {
 			videoConfirmed = videoConfirmed || aweme.Duration > 0 || json.Unmarshal(aweme.Video, &video) == nil && video.Duration > 0
 		}
+		images := metadata.Images
+		if len(images) == 0 && aweme != nil {
+			images = aweme.Images
+		}
 		work := DouyinCreatorWork{ID: id, Title: title, Caption: caption, CreatedAt: created,
-			Visibility: visibility, ReviewStatus: reviewStatus, Reviewing: reviewing, Video: videoConfirmed}
+			Visibility: visibility, ReviewStatus: reviewStatus, Reviewing: reviewing, Video: videoConfirmed && len(images) == 0}
 		work.CoverURLs = creatorWorksCoverCandidates(item, aweme)
-		if visibility == "公开" && !work.Reviewing && !videoConfirmed {
-			images := metadata.Images
-			if len(images) == 0 && aweme != nil {
-				images = aweme.Images
-			}
+		if visibility == "公开" && reviewStatus == "not_reviewing" {
 			for _, image := range images {
 				url := ""
 				for _, candidate := range image.URLs {
@@ -418,10 +430,23 @@ func creatorWorksPage(raw []byte) (DouyinCreatorWorksPage, error) {
 					}
 				}
 				if url == "" {
-					work.Images = nil
+					work.Images, work.LivePhotos = nil, nil
 					break
 				}
 				work.Images = append(work.Images, url)
+				live := ""
+				for _, candidates := range [][]string{image.Video.Play.URLs, image.Video.Download.URLs} {
+					for _, candidate := range candidates {
+						if validDouyinLivePhotoURL(candidate) {
+							live = candidate
+							break
+						}
+					}
+					if live != "" {
+						break
+					}
+				}
+				work.LivePhotos = append(work.LivePhotos, live)
 			}
 		}
 		result.Works = append(result.Works, work)

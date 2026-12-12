@@ -119,18 +119,18 @@ func Sample(ctx context.Context, dir string, data []byte) (SampleResult, error) 
 
 // Probe inspects the first video stream using the existing local-only protocol.
 func Probe(ctx context.Context, path string) (Metadata, error) {
-	return probeVideo(ctx, path, true)
+	return probeVideo(ctx, path, "mov,matroska,webm", true)
 }
 
 // ProbeMetadata reads the first video stream's container metadata without
 // counting frames across the video. It does not prove complete decoding;
 // callers can separately decode the frames needed for their operation.
 func ProbeMetadata(ctx context.Context, path string) (Metadata, error) {
-	return probeVideo(ctx, path, false)
+	return probeVideo(ctx, path, "mov,matroska,webm", false)
 }
 
-func probeVideo(ctx context.Context, path string, countFrames bool) (Metadata, error) {
-	arguments := []string{"-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm", "-select_streams", "v:0"}
+func probeVideo(ctx context.Context, path, formats string, countFrames bool) (Metadata, error) {
+	arguments := []string{"-v", "error", "-protocol_whitelist", "file", "-format_whitelist", formats, "-select_streams", "v:0"}
 	if countFrames {
 		arguments = append(arguments, "-count_frames")
 	}
@@ -188,11 +188,30 @@ var framePTS = regexp.MustCompile(`pts_time:([0-9.+eE-]+)`)
 // ExtractFramesSized decodes exactly the requested frame indexes. The caller
 // owns dir and is responsible for removing its per-batch staging directory.
 func ExtractFramesSized(ctx context.Context, path, dir string, start, count, step, dimension int) ([]Image, []float64, error) {
+	return extractFramesSized(ctx, path, dir, "mov,matroska,webm", start, count, step, dimension)
+}
+
+// SampleGIF decodes up to limit evenly spaced frames from a local GIF.
+func SampleGIF(ctx context.Context, path, dir string, limit int) ([]Image, error) {
+	if limit < 2 {
+		return nil, errors.New("gif_sample_limit_invalid")
+	}
+	meta, err := probeVideo(ctx, path, "gif", true)
+	if err != nil {
+		return nil, err
+	}
+	step := max(1, (meta.Frames-1)/(limit-1))
+	count := min(limit, 1+(meta.Frames-1)/step)
+	frames, _, err := extractFramesSized(ctx, path, dir, "gif", 0, count, step, 640)
+	return frames, err
+}
+
+func extractFramesSized(ctx context.Context, path, dir, formats string, start, count, step, dimension int) ([]Image, []float64, error) {
 	end := start + (count-1)*step
 	filter := fmt.Sprintf("select=between(n\\,%d\\,%d)*not(mod(n-%d\\,%d)),showinfo,scale=%d:%d:force_original_aspect_ratio=decrease", start, end, start, step, dimension, dimension)
 	// Only one output video stream is mapped. The bundled Windows FFmpeg also
 	// predates -fps_mode, so use the equivalent output sync option it supports.
-	command := exec.CommandContext(ctx, "ffmpeg", "-v", "info", "-nostdin", "-y", "-max_alloc", "67108864", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm", "-threads", "1", "-i", decoderPath(path), "-map", "0:v:0", "-vf", filter, "-vsync", "vfr", "-frames:v", strconv.Itoa(count), "-threads", "1", "-filter_threads", "1", "-q:v", "4", decoderPath(filepath.Join(dir, "frame-%06d.jpg")))
+	command := exec.CommandContext(ctx, "ffmpeg", "-v", "info", "-nostdin", "-y", "-max_alloc", "67108864", "-protocol_whitelist", "file", "-format_whitelist", formats, "-threads", "1", "-i", decoderPath(path), "-map", "0:v:0", "-vf", filter, "-vsync", "vfr", "-frames:v", strconv.Itoa(count), "-threads", "1", "-filter_threads", "1", "-q:v", "4", decoderPath(filepath.Join(dir, "frame-%06d.jpg")))
 	hideDecoderWindow(command)
 	log, err := command.CombinedOutput()
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 
 func (m *Manager) initializeWorkspace() error {
 	docs := map[string]string{
+		"tool-development.md":     "# 自主开发与故障恢复\n用 agent_diagnostics 获取失败阶段和建议动作。已启用服务未就绪时用 station_tool_manage(ensure_ready)，复查后续办原 ID。解析或代码缺陷用 project_checkout_plugin 创建隔离副本，复现、修改、测试并交主人审核。做公开数据小工具时用 web_search 找第一方、用 project_public_input 保存原始输入，用 server_write/edit 编写解析器并在受管进程验证。把使用方法、来源、口径、时间和失效条件写入 README。\n",
 		"music-local-first.md":    "# 歌曲本地优先\n先用 music_library_search 查共享原曲，再用 media_recent 查本会话附件；按标题、歌手和来源匹配，准确命中时复用 asset_id。没有合适原曲或用户要求时再联网。保存原件与产物的关系；转换或重发复用原素材，生成翻唱和伴奏不当作原曲。\n",
 		"conversation-privacy.md": "# 会话与表达\n只在当前会话回应；跨会话资料仅用于主人明确的任务，不向群里提私聊内容或私人素材。群聊自然表达，技术诊断私聊主人。发送和撤回先查原任务、真实消息 ID 与会话，再核对回执。\nWindows GPU 任务用 server_windows_process(gpu=true) 和 project_read 指定的 CUDA Python。GPT-SoVITS 与 RVC 声线使用各自引擎。\n",
 		"self-tools.md":           "# 自主编写与修复工具\n新项目用 project_create，已登记项目先用 project_list/project_read；server_status 确认节点和目录，server_read 查实现。在当前工作区或授权项目中用 server_write/edit 编写脚本；Windows 用 server_windows_process，Linux 用 server_exec/server_process。按输出和成品验证，复用方法写入 README。公共项目可在 public_workspace/projects 登记 manifests。音乐服务用 music_service_start，查就绪后续办原 job_id。\n",
@@ -25,7 +26,7 @@ func (m *Manager) initializeWorkspace() error {
 		"managed-execution.md":        "# 受管执行\n先用 project_list/project_read 定位项目，server_status 确认节点和权限。Windows 用 LPAC CMD，Linux 用 Bubblewrap。普通成员在当前会话工作区创作并读取公共项目；管理员可修改公共项目，global=true 仅用于本次账号私有调用。跨会话媒体用 wechat_send_media 指定来源和目标，并核对回执。\n",
 		"tool-defaults.md":            "# 工具参数\n根据任务调整 schema 中的精度、范围、分页、批次和超时，默认值不是上限。部分完成时按返回的有效参数和游标续办；遇到实际传输或提供商限制就分批或换方法。保留授权、取消和真实投递检查。\n",
 		"tool-reading.md":             "# 按需读取与分页\nvideo_inspect(info) 查帧数；frames(start_frame,step,page_size) 按 next_start_frame 续读，step=1 为连续帧；audio 从 start_seconds 按 next_start_seconds 续读。优先复用 asset_id，跨会话注明 source_thread_id。server_search 用 next_cursor，其他列表用 next_offset；server_read 可带 expected_sha256。media_recent(offset=0) 分页，大结果用 tool_output_read。长任务在 agent_task 保存游标与进度。\n",
-		"member-reminders.md":         "# 群友提醒\n当前会话发言者可用 agent_reminder(create) 建本人提醒；相对时间传 delay_seconds，绝对时间先用 agent_clock 再传带时区 run_at。list/update/cancel 管理本人提醒，history 查已结束记录，delete 清理历史。到期提醒进入执行回合；离线过期由主人处理。即时请求当轮处理；已有异步作业或待投递回执才用 agent_task 续办。\n",
+		"member-reminders.md":         "# 群友提醒\n当前会话发言者可用 agent_reminder(create) 建本人提醒；相对时间传 delay_seconds，绝对时间先用 agent_clock 再传带时区 run_at。主人明确安排每日任务时用 kind=execute、daily.time 和 daily.timezone，可指定 delivery_group。到期执行本期，离线跳过错过的日期。list/update/cancel 管理本人提醒，history 查已结束记录，delete 清理历史。到期提醒进入执行回合；离线过期由主人处理。即时请求当轮处理；已有异步作业或待投递回执才用 agent_task 续办。\n",
 		"windows-hidden-execution.md": "# Windows 受管执行\nserver_status 确认 windows_hidden_executor 后用 server_windows_process(action=start/status/cancel/list)。command 用 CMD 语法，Python 解释器从 project_read 获取；path 可用盘符或 /mnt 映射。start 返回进程 ID，status 读输出与退出码，cancel 停进程树。失败读日志更正；结果不明先查原进程。界面按用户明确要求处理。\n",
 		"host-execution.md":           "# 自主执行与定时\nserver_status 确认节点和权限；server_read/list/search 查文件，server_write 新建，server_edit 按哈希修改。Windows、Linux、WSL 路径对应实际节点；长程序用受管进程工具查询和取消。修改前重现，修改后验证。定时先用 agent_clock；已有异步 job 用 agent_task 记录 ID 和 delay_seconds，到期续办。wechat_send_text 后用 wechat_operation_status 查回执，已发内容不在 reply 重复。查询失败先在本轮修复或说明，不为失败创建延时任务。\n",
 		"delivery-recovery.md":        "# 发送与恢复\n按工具反馈修复；需要等待时保存任务检查点。结果不确定时查 wechat_delivery_status 和 wechat_read；以服务端回执或匹配的已发消息确认送达。wechat_delivery_retry 续办原 job_id，已接收分段不重发；wechat_send_media 复用原 request_key。\nComfyUI 成品先用 station_comfy(job) 取 artifact_id，再用 attach 暂存，最后用 wechat_send_media 发送返回的 media.id 并核对回执。取消或撤权时停止。\n",
@@ -59,7 +60,7 @@ func (m *Manager) initializeWorkspace() error {
 	// administrator edits have different revisions and remain untouched.
 	managedGuideRevisions := map[string][]string{
 		"managed-execution.md":        {"4f6a6da167a2579f6972c0a6dd949f02a7c91b15e5a3cce7a9e5750a8475fe54", "1305b16969c9504af740fd78bc343fb420ee3a6348826326b37449bdedbe44b9"},
-		"member-reminders.md":         {"83b0ca6553a685bc098590d5b50be0403a8c985c6a6e9e65e5710f7778e5c0bc", "1df34c39e7967f23ef36e646770492f8a23746e3b7d9d312f45001f95d29ad81", "13717eee3e3399cb8eb0557091840ab5c2a7e004d88c521763310b865f45af5e"},
+		"member-reminders.md":         {"92cbe9cb7c34f4f86097d8f04bad6a187009a4af099c5b8b629fca9a1b5e253d", "83b0ca6553a685bc098590d5b50be0403a8c985c6a6e9e65e5710f7778e5c0bc", "1df34c39e7967f23ef36e646770492f8a23746e3b7d9d312f45001f95d29ad81", "13717eee3e3399cb8eb0557091840ab5c2a7e004d88c521763310b865f45af5e"},
 		"self-tools.md":               {"66d78b8def3d374879172b7ed7dc4f6c9c3e24f60ed3f3fa749ed1cc7b699632", "8a304ff2467797d4f2d13920068dc99bd6f6e0c44b372effb8ddbebb2e090d37"},
 		"comfyui-workflow.md":         {"409788bc72618aa66b821d91516836ad38745d0b2d20d884338cd30026bf9ced", "a71f916c45ef24198c3e7d64670d286ffa0c11721d1c1a243e3120e85dad14b1", "d70832d0e2482d64b2ac39f6d76ddb79b48ec0af68cf345497835a0c5ebfc214"},
 		"account-global.md":           {"2c796a4eb65139bba64fba483967eda6dffaf9cd31a0ebd03ba90c87877aa338"},
@@ -302,7 +303,10 @@ func (p *permittedTools) AgentContext(ctx context.Context) string {
 		return ""
 	}
 	index, total, err := p.manager.workspace.Names("shared", 12)
-	context := map[string]any{"kind": "agent_workspace_index", "workspace_policy": "本会话独立；群成员只读本群。跨会话仅管理员获准任务。项目与工具按需发现。", "requester_is_trusted_owner": p.privileged(), "wechat_directory_tool": "管理员跨会话任务先用wechat_conversations解析真实名称和ID。", "shared_guide_index": index, "shared_guides_total": total, "shared_guide_has_more": total > len(index), "instruction": "普通聊天直接回应。任务需资料时按需读工作区或项目；跨会话仅管理员授权。投递以真实回执为准。"}
+	context := map[string]any{"kind": "agent_workspace_index", "workspace_policy": "本会话独立；群成员只读本群。跨会话仅管理员获准任务。项目与工具按需发现。", "requester_is_trusted_owner": p.privileged(), "wechat_directory_tool": "管理员跨会话任务先用wechat_conversations解析真实名称和ID。", "shared_guide_index": index, "shared_guides_total": total, "shared_guide_has_more": total > len(index), "instruction": "普通聊天直接回应。任务需资料时用 workspace_read/search 或查项目；跨会话仅管理员授权。投递以真实回执为准。"}
+	if p.hasOfficialRateProject(ctx) {
+		context["registered_tool_hint"] = "用 project_read(id=official-rate) 读取本机已验证的中国银行牌价工具用法。支持 USD 和 EUR 的银行现汇买卖牌价，按说明采集最新快照并复用工具。默认汇率查询可用这个明确标注的参考口径。遇到其他币种、即期、离岸或中间价，按请求口径查证。"
+	}
 	if err != nil {
 		context["shared_guide_index_unavailable"] = true
 		context["shared_guides_total"] = nil

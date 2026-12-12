@@ -64,8 +64,7 @@ func (s *Server) replyShare(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "请先等待当前机器人任务收尾，再手动回复分享")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
-	defer cancel()
+	ctx := r.Context()
 	message, err := m.native.Message(ctx, in.MessageID)
 	if err != nil || message.ID != in.MessageID || message.AccountID != scope.Account || message.ThreadID != scope.Thread || message.Direction != "incoming" || message.Type != 49 || message.IsQuotedText() || message.Link == nil {
 		fail(w, 400, "无法重新读取该会话的原分享资料")

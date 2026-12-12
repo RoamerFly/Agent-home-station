@@ -120,13 +120,13 @@ func (p *localDouyinWebPublication) ContinuePublication(ctx context.Context, req
 	if err != nil {
 		return apphost.PublicationReceipt{}, err
 	}
-	visibility, err := localDouyinPublicationVisibility(req.Draft.Options)
+	options, err := localDouyinPublicationOptions(req.Draft.Options)
 	if err != nil {
 		return apphost.PublicationReceipt{}, apphost.ErrPublicationInvalidDraft
 	}
 	result, err := p.home.douyinWeb.submitWork(ctx, a.profile, stationbrowser.CreatorPublicationRequest{
 		TaskID: req.Reference.TaskID, ManifestSHA256: req.Reference.ManifestSHA256,
-		Title: req.Draft.Title, Body: req.Draft.Body, Visibility: visibility, MediaPath: media,
+		Title: req.Draft.Title, Body: options.caption(req.Draft.Body), Visibility: options.Visibility, MediaPath: media,
 		Progress: func(progressCtx context.Context, stage string) error {
 			checkpoint.BrowserStage = stage
 			return req.SaveCheckpoint(progressCtx, mustLocalDouyinJSON(checkpoint))
@@ -258,7 +258,7 @@ func (p *localDouyinWebPublication) RecoverPublication(ctx context.Context, req 
 		(checkpoint.MediaSHA256 != "" && (checkpoint.MediaSHA256 != req.Draft.Artifacts[0].SHA256 || checkpoint.Bytes != req.Draft.Artifacts[0].Bytes)) {
 		return apphost.PublicationReceipt{}, apphost.ErrPublicationConflict
 	}
-	visibility, err := localDouyinPublicationVisibility(req.Draft.Options)
+	options, err := localDouyinPublicationOptions(req.Draft.Options)
 	if err != nil {
 		return apphost.PublicationReceipt{}, apphost.ErrPublicationInvalidDraft
 	}
@@ -297,7 +297,7 @@ func (p *localDouyinWebPublication) RecoverPublication(ctx context.Context, req 
 		return apphost.PublicationReceipt{}, err
 	}
 	result, err := p.home.douyinWeb.findWork(ctx, a.profile, stationbrowser.CreatorPublicationQuery{
-		Title: req.Draft.Title, Body: req.Draft.Body, Visibility: visibility, CreatedAt: checkpoint.SubmittedAt,
+		Title: req.Draft.Title, Body: options.caption(req.Draft.Body), Visibility: options.Visibility, CreatedAt: checkpoint.SubmittedAt,
 		CreatedBefore: submitted.Add(stationbrowser.DouyinCreatorPublicationTimeout).Format(time.RFC3339Nano),
 	}, authorize)
 	if errors.Is(err, apphost.ErrPublicationDenied) {
@@ -400,13 +400,35 @@ func localDouyinPublicationCheckpointFrom(raw json.RawMessage, reference apphost
 }
 
 func localDouyinPublicationVisibility(raw json.RawMessage) (string, error) {
-	var value struct {
-		Visibility string `json:"visibility"`
+	value, err := localDouyinPublicationOptions(raw)
+	return value.Visibility, err
+}
+
+type douyinPublicationOptions struct {
+	Visibility string   `json:"visibility"`
+	Tags       []string `json:"tags,omitempty"`
+}
+
+func localDouyinPublicationOptions(raw json.RawMessage) (douyinPublicationOptions, error) {
+	var value douyinPublicationOptions
+	if strictLocalMemoryDecode(raw, &value) != nil || (value.Visibility != "public" && value.Visibility != "private" && value.Visibility != "friends") {
+		return value, errors.New("visibility invalid")
 	}
-	if json.Unmarshal(raw, &value) != nil || (value.Visibility != "public" && value.Visibility != "private" && value.Visibility != "friends") {
-		return "", errors.New("visibility invalid")
+	for i, tag := range value.Tags {
+		tag = strings.TrimPrefix(strings.TrimSpace(tag), "#")
+		if tag == "" || strings.ContainsAny(tag, " #\t\r\n,，") {
+			return value, errors.New("tag invalid")
+		}
+		value.Tags[i] = tag
 	}
-	return value.Visibility, nil
+	return value, nil
+}
+
+func (o douyinPublicationOptions) caption(body string) string {
+	if len(o.Tags) == 0 {
+		return body
+	}
+	return strings.TrimSpace(body + "\n#" + strings.Join(o.Tags, " #"))
 }
 
 func localDouyinPublicationReceipt(reference apphost.PublicationReference, result stationbrowser.CreatorPublicationResult) apphost.PublicationReceipt {

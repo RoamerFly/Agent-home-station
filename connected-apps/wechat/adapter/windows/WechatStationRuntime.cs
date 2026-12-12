@@ -12,6 +12,7 @@ namespace WechatAgent.Desktop {
     // Owns only the WeChat child launched for this station. The host supplies
     // the deployment and reports when its own server has drained.
     internal sealed class WechatStationRuntime : IDisposable {
+        static readonly TimeSpan NativeStartupTimeout = TimeSpan.FromSeconds(60);
         readonly Deployment d;
         readonly HttpClient nativeApi = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(3) };
         OwnedProcess native;
@@ -139,32 +140,41 @@ namespace WechatAgent.Desktop {
             if (body != null) request.Content = new StringContent(Deployment.Json.Serialize(body), Encoding.UTF8, "application/json");
             return request;
         }
-        async Task<Dictionary<string, object>> NativeRequest(string path, object body) {
-            using (var request = NativeMessage(path, body)) using (var response = await nativeApi.SendAsync(request)) {
+        async Task<Dictionary<string, object>> NativeRequest(string path, object body, CancellationToken cancel = default(CancellationToken)) {
+            using (var request = NativeMessage(path, body)) using (var response = await nativeApi.SendAsync(request, cancel)) {
                 response.EnsureSuccessStatusCode();
                 return Deployment.Json.Deserialize<Dictionary<string, object>>(await response.Content.ReadAsStringAsync());
             }
         }
         async Task WaitForNative(CancellationToken cancel) {
-            var deadline = DateTime.UtcNow.AddSeconds(20);
-            while (true) {
-                cancel.ThrowIfCancellationRequested();
-                if (native == null || !native.Alive) throw new InvalidOperationException("本机成长站微信原生服务启动失败，请查看 data/station/logs/wechat-native.log。没有创建或登录微信账号。");
+            // An existing profile can take longer to open than a fresh store.
+            using (var startup = CancellationTokenSource.CreateLinkedTokenSource(cancel)) {
+                startup.CancelAfter(NativeStartupTimeout);
                 try {
-                    var value = await NativeRequest("/v1/status", null);
-                    if (Convert.ToInt32(value["pid"]) != native.ID || !String.Equals(WindowsRuntime.ComparablePath(Deployment.Text(value, "dataDir")), WindowsRuntime.ComparablePath(d.StationNativeRoot), StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("微信原生服务实例身份或数据目录不匹配，拒绝接管。");
-                    nativeServerId = Deployment.Text(value, "serverId"); nativeGeneration = Deployment.Text(value, "ownershipGeneration");
-                    if (nativeServerId == "" || nativeGeneration == "") throw new InvalidOperationException("微信原生服务缺少归属信息，拒绝接管。");
-                    nativeAdmitted = true;
-                    return;
-                } catch (HttpRequestException) { } catch (TaskCanceledException) { } catch (FileNotFoundException) { }
-                // The owned daemon can still be writing its newly created token.
-                catch (IOException error) {
-                    if (error.HResult != unchecked((int)0x80070020) && error.HResult != unchecked((int)0x80070021)) throw;
+                    while (true) {
+                        startup.Token.ThrowIfCancellationRequested();
+                        if (native == null || !native.Alive) throw new InvalidOperationException("本机成长站微信原生服务启动失败，请查看 data/main_setting/logs/wechat-native.log。");
+                        try {
+                            var value = await NativeRequest("/v1/status", null, startup.Token);
+                            startup.Token.ThrowIfCancellationRequested();
+                            if (Convert.ToInt32(value["pid"]) != native.ID || !String.Equals(WindowsRuntime.ComparablePath(Deployment.Text(value, "dataDir")), WindowsRuntime.ComparablePath(d.StationNativeRoot), StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidOperationException("微信原生服务实例身份或数据目录不匹配，拒绝接管。");
+                            nativeServerId = Deployment.Text(value, "serverId"); nativeGeneration = Deployment.Text(value, "ownershipGeneration");
+                            if (nativeServerId == "" || nativeGeneration == "") throw new InvalidOperationException("微信原生服务缺少归属信息，拒绝接管。");
+                            nativeAdmitted = true;
+                            return;
+                        } catch (HttpRequestException) { } catch (TaskCanceledException) { } catch (FileNotFoundException) { }
+                        // The owned daemon can still be writing its newly created token.
+                        catch (IOException error) {
+                            if (error.HResult != unchecked((int)0x80070020) && error.HResult != unchecked((int)0x80070021)) throw;
+                        }
+                        await Task.Delay(300, startup.Token);
+                    }
+                } catch (OperationCanceledException) {
+                    if (cancel.IsCancellationRequested || !startup.IsCancellationRequested) throw;
+                    throw new InvalidOperationException("等待微信原生服务就绪超时（" + NativeStartupTimeout.TotalSeconds +
+                        " 秒），请查看 data/main_setting/logs/wechat-native.log。");
                 }
-                if (DateTime.UtcNow > deadline) throw new InvalidOperationException("本机成长站微信原生服务未就绪，请检查 data/station/logs/wechat-native.log。");
-                await Task.Delay(300, cancel);
             }
         }
         async Task<bool> StopNative(bool startupFailure) {

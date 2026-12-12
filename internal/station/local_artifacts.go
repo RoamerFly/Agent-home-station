@@ -88,6 +88,10 @@ func (s *localArtifactStore) sourceValid(a localArtifact) bool {
 	if err != nil || in.Account != a.Fish || in.Sender != a.Owner {
 		return false
 	}
+	if !companion.IsLocalOwnerThread(in.Sender, a.Source.Thread) {
+		return false
+	}
+	in.Thread = a.Source.Thread
 	in.TraceID, in.Source = a.Request, a.Source
 	in.MessageTime = a.Source.OccurredAt
 	_, ok := store.SourceForInput(in)

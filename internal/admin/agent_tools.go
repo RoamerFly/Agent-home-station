@@ -41,7 +41,7 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	tools = append(tools, p.documentTools()...)
 	tools = append(tools, p.memoryTools()...)
 	tools = append(tools, p.voiceTools()...)
-	if p.workspaceExecutionAllowed() {
+	if p.diagnosticsAllowed() {
 		tools = append(tools, diagnosticsTool())
 	}
 	if p.workspaceExecutionAllowed() {
@@ -53,12 +53,19 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	}
 	projectTools := p.projectPluginTools(context.Background())
 	tools = append(tools, projectTools...)
-	projectWriteVisible := false
+	projectWriteVisible, snapshotWriteVisible := false, false
 	for _, tool := range projectTools {
 		projectWriteVisible = projectWriteVisible || tool.Name == "project_create"
+		snapshotWriteVisible = snapshotWriteVisible || tool.Name == "server_write"
 	}
 	if p.workspaceExecutionAllowed() && (c.Host.Mode == "files" || c.Host.Mode == "full") && projectWriteVisible {
 		tools = append(tools, agentTool("project_checkout_plugin", "Create or reopen an editable source copy of an installed plugin in the fish's conversation workspace. Copies verified package files only and preserves existing edits. Input {plugin_id:string}.", `{"type":"object","properties":{"plugin_id":{"type":"string"}},"required":["plugin_id"],"additionalProperties":false}`))
+	}
+	if projectWriteVisible && p.privileged() {
+		tools = append(tools, projectReviewPluginTool())
+	}
+	if snapshotWriteVisible && p.servicePluginsAllowed() && p.serviceWebAllowed("web.read") && p.installedWebCapability(context.Background(), "web.read") == nil {
+		tools = append(tools, projectPublicInputTool())
 	}
 	for _, tool := range p.projectTools() {
 		if tool.Name == "project_create" && (!p.workspaceExecutionAllowed() || (c.Host.Mode != "files" && c.Host.Mode != "full")) {
@@ -121,7 +128,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 	if !p.agentToolEnabled(name) {
 		return "", toolInputError("当前用户、会话或预演没有此项权限")
 	}
-	if strings.HasPrefix(name, "server_") || strings.HasPrefix(name, "voice_library_") || name == "agent_owner_report" {
+	if strings.HasPrefix(name, "server_") || strings.HasPrefix(name, "voice_library_") || name == "agent_owner_report" || name == projectPublicInputName || name == projectReviewPluginName {
 		p.privateDiagnostics = true
 	}
 	if err := ctx.Err(); err != nil {
@@ -160,6 +167,12 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 	}
 	if name == "station_comfy" {
 		return p.callStationComfy(ctx, args)
+	}
+	if name == projectPublicInputName {
+		return p.callProjectPublicInput(ctx, args)
+	}
+	if name == projectReviewPluginName {
+		return p.reviewPluginCheckout(ctx, args)
 	}
 	if name == "project_checkout_plugin" {
 		return p.checkoutPluginSource(ctx, args)

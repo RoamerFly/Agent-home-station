@@ -22,6 +22,7 @@ import (
 )
 
 type localChatService struct {
+	creator      *creatorAutomation
 	home         *localHomeService
 	models       *localModelStore
 	mu           sync.Mutex
@@ -39,6 +40,7 @@ type localChatService struct {
 	cancel       context.CancelFunc
 	windows      *agenthost.WindowsConfig
 	processes    *localProcessTools
+	agentTools   *localAgentToolService
 	projectTools *localProjectTools
 	wechat       *stationWechat
 	observations *apphost.Observer
@@ -120,6 +122,9 @@ func (h *localChatService) BeginShutdown() {
 	// cancels existing child contexts while holding its own registry mutex.
 	if processes != nil {
 		processes.BeginShutdown()
+	}
+	if h.agentTools != nil {
+		h.agentTools.beginShutdown()
 	}
 }
 
@@ -207,6 +212,9 @@ func (h *localChatService) closeOwnedResources() {
 	if processes != nil {
 		failures = append(failures, processes.Close())
 	}
+	if h.agentTools != nil {
+		h.agentTools.close()
+	}
 	if h.projectTools != nil {
 		if h.surfActions != nil && h.surfActions.started.Load() {
 			<-h.surfActions.done
@@ -263,6 +271,7 @@ func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/local/chat", s.Protect(h.send))
 	mux.HandleFunc("GET /api/local/model", s.Protect(h.modelView))
 	mux.HandleFunc("GET /api/local/model/models", s.Protect(h.modelChoices))
+	mux.HandleFunc("GET /api/local/model/balance", s.Protect(h.modelBalance))
 	mux.HandleFunc("PUT /api/local/model", s.Protect(h.modelSave))
 	h.personaDocumentRoutes(s, mux)
 	h.toolGrantsRoutes(s, mux)
@@ -316,7 +325,15 @@ func (h *localChatService) modelSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *localChatService) history(w http.ResponseWriter, r *http.Request) {
+	app := r.URL.Query().Get("app_id")
+	if app != "" && app != "douyin" && app != "bilibili" {
+		websession.Fail(w, 400, "创作者工作台应用无效")
+		return
+	}
 	store, in, err := h.conversation()
+	if app != "" {
+		in.Thread = companion.LocalCreatorThread(in.Sender, app)
+	}
 	if err != nil {
 		websession.Fail(w, 409, err.Error())
 		return
@@ -388,6 +405,7 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 		RequestID         string                  `json:"request_id"`
 		Text              string                  `json:"text"`
 		AppID             string                  `json:"app_id"`
+		Workbench         bool                    `json:"workbench"`
 		ContinueRequestID string                  `json:"continue_request_id"`
 		Attachments       []string                `json:"attachments"`
 		ModelSelection    localChatModelSelection `json:"model_selection"`
@@ -395,7 +413,7 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 	if !websession.Decode(w, r, &request) {
 		return
 	}
-	if !identity.ValidPathID(request.RequestID) || request.AppID != "" && request.AppID != "douyin" || request.ContinueRequestID != "" && (!identity.ValidPathID(request.ContinueRequestID) || request.ContinueRequestID == request.RequestID) || strings.TrimSpace(request.Text) == "" && len(request.Attachments) == 0 || !utf8.ValidString(request.Text) || len(request.Text) > 64<<10 || strings.ContainsRune(request.Text, 0) || len(request.Attachments) > 64 {
+	if !identity.ValidPathID(request.RequestID) || request.AppID != "" && request.AppID != "douyin" && request.AppID != "bilibili" || request.Workbench && (request.AppID == "" || request.ContinueRequestID != "") || request.ContinueRequestID != "" && (!identity.ValidPathID(request.ContinueRequestID) || request.ContinueRequestID == request.RequestID) || strings.TrimSpace(request.Text) == "" && len(request.Attachments) == 0 || !utf8.ValidString(request.Text) || len(request.Text) > 64<<10 || strings.ContainsRune(request.Text, 0) || len(request.Attachments) > 64 {
 		websession.Fail(w, 400, "请提供稳定请求编号以及有效正文或附件；正文最多 65536 字节，单轮最多 64 个附件")
 		return
 	}
@@ -426,6 +444,9 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		websession.Fail(w, 409, err.Error())
 		return
+	}
+	if request.Workbench {
+		in.Thread = companion.LocalCreatorThread(in.Sender, request.AppID)
 	}
 	prior, err := store.LocalConversationRequest(r.Context(), in, request.RequestID)
 	if err != nil {

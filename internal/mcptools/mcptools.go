@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -725,7 +726,13 @@ func newPublicTransport() *http.Transport {
 		if e != nil {
 			return nil, e
 		}
-		ips, e := net.DefaultResolver.LookupIPAddr(ctx, host)
+		resolver := net.DefaultResolver
+		if runtime.GOOS == "windows" && port == "443" && strings.EqualFold(host, "api.bilibili.com") {
+			// Resolve the official public API using configured DNS rather than
+			// Windows name-resolution providers that can inject proxy addresses.
+			resolver = &net.Resolver{PreferGo: true}
+		}
+		ips, e := resolver.LookupIPAddr(ctx, host)
 		if e != nil {
 			return nil, e
 		}

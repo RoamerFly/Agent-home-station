@@ -76,6 +76,7 @@ func (t *localToolSet) callFollowup(ctx context.Context, raw json.RawMessage) (s
 	if err != nil || in.Account != t.access.fishID || in.Sender != t.access.ownerID {
 		return "", errors.New("本机任务身份已变化")
 	}
+	in.Thread = t.localThread(in.Sender)
 	in.TraceID = t.traceID
 	hasTarget := args.ProcessID != "" || args.JobID != "" || args.ResultTool != ""
 	var value any
@@ -300,7 +301,15 @@ func (w *localTaskFollowupWorker) tick(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	jobs, err := store.DueLocalTaskFollowups(ctx, in, time.Now().UTC(), 1)
+	now := time.Now().UTC()
+	jobs, err := store.DueLocalTaskFollowups(ctx, in, now, 1)
+	for _, app := range []string{"douyin", "bilibili"} {
+		if err != nil || len(jobs) != 0 {
+			break
+		}
+		in.Thread = companion.LocalCreatorThread(in.Sender, app)
+		jobs, err = store.DueLocalTaskFollowups(ctx, in, now, 1)
+	}
 	if err != nil || len(jobs) == 0 {
 		return
 	}

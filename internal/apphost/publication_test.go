@@ -147,6 +147,53 @@ func publicationActor(key string) pluginhost.Invocation {
 func publicationArtifact() PublicationArtifact {
 	return PublicationArtifact{ID: "asset-1", SHA256: strings.Repeat("a", 64), Name: "work.mp4", Bytes: 42}
 }
+
+func TestPublicationReviewPromotesOfflineDraftWithoutNewTask(t *testing.T) {
+	ctx := t.Context()
+	_, provider, store, _ := newPublicationFixture(t)
+	registry, err := New(Registration{
+		Application: Application{ID: "bilibili", Name: "Bilibili", InstallationID: "bili-install", Registration: "adapter-v1"},
+		Provider:    provider,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := NewPublisher(registry, store, nil, nil).RequireOwnerReview()
+	actor := publicationActor("creator-review")
+	draft := publicationDraft(ConnectionRef{})
+	draft.CreatorApp = "bilibili"
+	pending, err := publisher.Draft(ctx, actor, draft)
+	if err != nil || pending.State != "local_draft" {
+		t.Fatalf("offline draft: %#v %v", pending, err)
+	}
+	if _, err := publisher.Action(ctx, actor, pending.JobID, "submit"); !errors.Is(err, ErrPublicationReviewRequired) || provider.submits != 0 {
+		t.Fatalf("direct submission crossed approval boundary: %v", err)
+	}
+	review, err := publisher.ReviewForOwner(ctx, actor, "bilibili", pending.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.submit = func(request PublicationRequest) PublicationReceipt {
+		if request.Draft.Title != "owner title" || request.Draft.Body != "owner description" ||
+			string(request.Draft.Options) != `{"tags":["animation"]}` || request.Draft.Artifacts[0] != publicationArtifact() {
+			t.Fatalf("provider received different publication parameters: %#v", request.Draft)
+		}
+		return PublicationReceipt{Reference: withRemote(request.Reference, "owner-review-receipt"), State: "accepted"}
+	}
+	approval := PublicationApproval{AppID: "bilibili", JobID: pending.JobID, Revision: review.Revision, Manifest: pending.ManifestSHA256,
+		ConnectionID: "account-1", Title: "owner title", Body: "owner description", Options: []byte(`{"tags":["animation"]}`)}
+	result, err := publisher.ApproveAndSubmit(ctx, actor, approval)
+	if err != nil || result.JobID != pending.JobID || result.State != "accepted" || result.ManifestSHA256 == pending.ManifestSHA256 || provider.submits != 1 {
+		t.Fatalf("approved submission: %#v %v, submits=%d", result, err, provider.submits)
+	}
+	if _, err := publisher.ApproveAndSubmit(ctx, actor, approval); !errors.Is(err, ErrPublicationConflict) || provider.submits != 1 {
+		t.Fatalf("approval replay submitted again: %v", err)
+	}
+	replayed, err := publisher.Draft(ctx, actor, draft)
+	if err != nil || replayed.ManifestSHA256 != result.ManifestSHA256 || replayed.State != result.State {
+		t.Fatalf("original draft replay lost approved state: %#v %v", replayed, err)
+	}
+}
 func publicationDraft(target ConnectionRef) PublicationDraft {
 	// Deliberately non-canonical/nested: pluginhost canonicalises Arguments;
 	// the manifest must remain stable after that durable round trip.

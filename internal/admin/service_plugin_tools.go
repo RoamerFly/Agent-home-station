@@ -280,7 +280,12 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 		if e = h.EnsureStarted(ctx, in.Plugin, installed.Revision); e != nil {
 			return "", e
 		}
-		out, e := h.Invoke(ctx, request, invokePolicy)
+		var out pluginruntime.CallResult
+		if in.Plugin == "web-search" && in.Capability == "web.read" {
+			out, e = p.invokeRecoverableWebRead(ctx, store, h, installed, request, policy)
+		} else {
+			out, e = h.Invoke(ctx, request, invokePolicy)
+		}
 		if e != nil {
 			if out.Job.ID != "" {
 				// The runner discards a tool's result when it returns an error.
@@ -300,6 +305,9 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 			}
 			b, _ := json.Marshal(out)
 			return string(b), &mcptools.WebError{Code: failure.Error, Stage: "plugin"}
+		}
+		if in.Plugin == "web-search" && out.Job.State == "needs_review" {
+			return "", &serviceTaskError{jobID: out.Job.ID}
 		}
 		result = out
 	default:
@@ -383,6 +391,8 @@ type serviceWebResult struct {
 	EffectiveCount     int                      `json:"effective_provider_count"`
 	ProviderExhausted  bool                     `json:"provider_page_exhausted"`
 	Fallback           bool                     `json:"fallback_used"`
+	MatchQuality       string                   `json:"match_quality"`
+	CandidateCheck     *bool                    `json:"requires_candidate_check"`
 	Candidates         []mcptools.DiscoveryItem `json:"candidates"`
 	MetadataOnly       bool                     `json:"metadata_only"`
 	TotalItems         int                      `json:"total_items"`
@@ -749,6 +759,13 @@ func (s servicePluginPolicy) Validate(ctx context.Context, j pluginhost.Job, cap
 		}
 		if strictServicePluginJSON(j.Arguments, &args) != nil || args.Query != result.Query {
 			return pluginruntime.VerifiedResult{}, errors.New("plugin query binding changed")
+		}
+		if result.MatchQuality != "" || result.CandidateCheck != nil {
+			if (result.Backend != "public" && result.Backend != "bilibili") ||
+				(result.MatchQuality != "exact" && result.MatchQuality != "partial_title_match") ||
+				result.CandidateCheck == nil || *result.CandidateCheck != (result.MatchQuality == "partial_title_match") {
+				return pluginruntime.VerifiedResult{}, errors.New("plugin search match quality invalid")
+			}
 		}
 		if args.Source == "bilibili" {
 			if result.Backend != "bilibili" || !s.observed[result.Source] {

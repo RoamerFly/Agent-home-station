@@ -25,6 +25,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	var request struct {
 		RequestID  string                     `json:"request_id"`
+		AppID      string                     `json:"app_id,omitempty"`
 		Action     string                     `json:"action"`
 		WorkflowID string                     `json:"workflow_id"`
 		Inputs     map[string]json.RawMessage `json:"inputs"`
@@ -38,6 +39,10 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	if !identity.ValidPathID(request.RequestID) || len(request.RequestID) > 128 {
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 请求编号无效")
+		return
+	}
+	if request.AppID != "" && companion.LocalCreatorThread("owner", request.AppID) == "" {
+		websession.Fail(w, http.StatusBadRequest, "创作者工作台标识无效")
 		return
 	}
 	var tool string
@@ -128,10 +133,16 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusConflict, "本机身份或记录不可用")
 		return
 	}
+	if request.AppID != "" {
+		input.Thread = companion.LocalCreatorThread(input.Sender, request.AppID)
+	}
 	// Keep only a digest in the local transcript. The actual arguments remain
 	// in the tool checkpoint and project job rather than bloating future chats.
 	digest := sha256.Sum256(append([]byte(request.Action+":"), args...))
 	text := "微信 ComfyUI 工具调用 " + request.Action + " " + hex.EncodeToString(digest[:])
+	if request.AppID != "" {
+		text = "创作者工作台 ComfyUI " + request.Action + " " + hex.EncodeToString(digest[:])
+	}
 	input.Text, input.OriginalText, input.TraceID = text, &text, request.RequestID
 	input.MessageTime = time.Now().UTC().Format(time.RFC3339Nano)
 	input.Source = &companion.SourceRef{MessageID: request.RequestID}

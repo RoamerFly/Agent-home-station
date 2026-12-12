@@ -164,6 +164,7 @@ type agentTask struct {
 	WorkCompleted          bool                          `json:"work_completed,omitempty"`
 	Reminder               *reminderSpec                 `json:"reminder,omitempty"`
 	NotificationText       string                        `json:"notification_text,omitempty"`
+	DailyOccurrence        *dailyReminderOccurrence      `json:"daily_occurrence,omitempty"`
 	ReminderDue            bool                          `json:"reminder_due,omitempty"`
 	OwnerRequest           bool                          `json:"owner_request,omitempty"`
 	ParentID               string                        `json:"parent_task_id,omitempty"`
@@ -549,6 +550,10 @@ func (a *agentControl) saveTask(t agentTask) (agentTask, error) {
 		if !found {
 			parent, found = a.archived[t.ParentID]
 		}
+		if found && parent.DailyOccurrence != nil {
+			slot := *parent.DailyOccurrence
+			t.DailyOccurrence = &slot
+		}
 		if found && (parent.RoundRetry || parent.RoundRetryLineage) {
 			t.RoundRetryLineage = true
 		}
@@ -866,6 +871,15 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 	}
 	seenProcessWatchers := map[[4]string]bool{}
 	for _, t := range m.agent.active(m.native.Account(), "") {
+		if t.DailyOccurrence != nil && (t.State == "pending" || t.State == "waiting") && !now.Before(t.Next) {
+			handled, err := m.reconcileDailyText(t, now)
+			if err != nil {
+				return nil, err
+			}
+			if handled {
+				continue
+			}
+		}
 		if t.State == "waiting_delivery" && t.WorkCompleted && t.correctedWorkPrepared() && t.Delivery == nil && len(t.PendingOperations) == 0 &&
 			(t.Next.IsZero() || !now.Before(t.Next)) {
 			t.State = "waiting"
@@ -969,6 +983,13 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 		// Recheck identity and owner authority before dispatching any specialized
 		// continuation, including music/process jobs that return earlier below.
 		access := &permittedTools{manager: m, trace: companion.Input{Account: t.Account, Thread: t.Thread, Sender: t.Sender}}
+		if t.DailyOccurrence != nil && !m.dailyOccurrenceAllowed(t, now) {
+			t.State, t.LastResult = "stopped", "此每日时段已结束或计划已取消"
+			if _, err := m.agent.updateSnapshot(t); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if constraintErr := m.validateTaskSource(t); constraintErr != nil || t.OwnerRequested && !access.privileged() {
 			t.State = "needs_review"
 			t.LastResult = "任务身份、素材或主人授权已变化，停止自动续办并保留原任务"
@@ -1152,6 +1173,9 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 				in.Text = "管理员要求重新处理这条原消息。先前执行记录仍可用于判断；重新完成原请求：\n" + t.RequestedText
 			}
 		}
+		if t.DailyOccurrence != nil {
+			in.Text += "\n当前每日时段为 " + t.DailyOccurrence.ScheduledAt.Format(time.RFC3339) + "。将当天的结果合成一条文字，用 wechat_send_text 投递至 " + taskDeliveryThread(t) + "，核对回执后选择 silent。不要新建每日提醒。"
+		}
 		in.Text += t.deliveryInstruction()
 		if t.OwnerRequest && t.Runs == 1 && !t.RoundRetry {
 			in.Text = "【管理端已认证主人新请求；正常执行与交付】\n时间：" + t.Updated.Format(time.RFC3339Nano) + "。\n" + t.RequestedText + "\n任务ID：" + t.ID + "。完成后标 completed，等待时保存任务。"
@@ -1241,6 +1265,15 @@ func (m *Manager) finishAgentTask(in companion.Input, state string) (finishErr e
 	for _, t := range m.agent.list(in.Account, in.Thread) {
 		if t.ID != in.TaskID {
 			continue
+		}
+		if t.DailyOccurrence != nil && (t.State == "running" || t.State == "waiting") {
+			handled, err := m.reconcileDailyText(t, time.Now())
+			if err != nil {
+				saveFailure("daily_reminder_receipt_save_failed", err)
+			}
+			if handled {
+				return
+			}
 		}
 		if (t.State == "waiting" || t.State == "pending") && !t.CrossThreadChildWait && t.Runs > 0 && !t.Next.IsZero() {
 			if t.stopRepeatedNoProgress("saved_checkpoint") || t.NoProgressObservedRun == t.Runs {
@@ -1590,6 +1623,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				return
 			}
 			if in.Action == "complete" {
+				if t.Reminder != nil && t.Reminder.Daily != nil {
+					fail(w, 409, "每日计划需使用取消来停止后续时段")
+					return
+				}
 				if t.State == "running" || t.PluginJob != nil || t.ProcessID != "" || t.DeviceTask != "" {
 					fail(w, 409, "任务正在执行或有工具任务，暂不能手动设为完成")
 					return
@@ -1627,6 +1664,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				return
 			}
 			if t.Reminder != nil && in.Action == "resume" {
+				if t.Reminder.Daily != nil {
+					fail(w, 409, "请修改每日规则后恢复未来时段")
+					return
+				}
 				followUpID, err := s.manager.scheduleReminderFollowUp(t)
 				if err != nil {
 					fail(w, 409, err.Error())
@@ -1883,6 +1924,11 @@ func (p *permittedTools) claimPrivilegedCall(ctx context.Context, name string, a
 }
 
 func (p *permittedTools) operationID(name string, args json.RawMessage) string {
+	if name == "wechat_send_text" && p.trace.TaskID != "" {
+		if task, ok := p.manager.agent.lookupTask(p.trace.TaskID, p.trace.Account, p.trace.Thread); ok && task.DailyOccurrence != nil {
+			return task.dailyTextKey()
+		}
+	}
 	identity := string(args)
 	if name == "wechat_send_text" || name == "wechat_forward_file" || name == "wechat_send_media" {
 		var v struct {

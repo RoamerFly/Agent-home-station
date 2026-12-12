@@ -12,6 +12,9 @@ func (m *Manager) taskReplyReady(in companion.Input, d companion.Decision) bool 
 	if !ok {
 		return false
 	}
+	if t.DailyOccurrence != nil {
+		return d.Action == "silent"
+	}
 	if children := m.agent.crossThreadChildren(t); children.found {
 		// Keep the task running until the reply plan is persisted and bound to
 		// its receipt. A child that has already failed must not suppress the

@@ -47,7 +47,9 @@ func readDouyinWebMedia(ctx context.Context, profile, target, videoID string, au
 	if fixture {
 		session, err = openCDP(readCtx, profile)
 	} else {
-		session, err = openRestrictedCDP(readCtx, profile, isDouyinHomeHost)
+		// The full video page loads assets concurrently. The embed proxy
+		// budget counts both ends of each tunnel and can reject player scripts.
+		session, err = openRestrictedCDPWithCapacity(readCtx, profile, isDouyinHomeHost, 128)
 	}
 	if err != nil {
 		return DouyinWebMedia{}, ErrBrowserUnavailable

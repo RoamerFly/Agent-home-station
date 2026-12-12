@@ -126,3 +126,22 @@ func TestCreatorWorksExtractsOwnerBoundCoverCandidates(t *testing.T) {
 		t.Fatalf("private cover was not isolated from public image evidence: %+v %v", page, err)
 	}
 }
+
+func TestCreatorWorksReadsLivePhotoAsImagePost(t *testing.T) {
+	raw := []byte(`{"status_code":0,"has_more":false,"aweme_list":[{
+		"aweme_id":"7391234567890123456","author":{"uid":"123456789012345678"},"duration":4000,
+		"status":{"is_private":false,"private_status":0,"in_reviewing":false,"is_delete":false,"is_prohibited":false},
+		"images":[{"url_list":["https://p3.douyinpic.com/synthetic/still.gif"]},
+			{"url_list":["https://p3.douyinpic.com/synthetic/cover.jpg"],
+			"video":{"play_addr":{"url_list":["https://invalid.example/live.mp4","https://v3.douyinvod.com/synthetic/live.mp4"]}}}]
+	}]}`)
+	page, err := creatorWorksPage(raw)
+	if err != nil || len(page.Works) != 1 {
+		t.Fatalf("creator page: %+v %v", page, err)
+	}
+	work := page.Works[0]
+	if work.Video || len(work.Images) != 2 || len(work.LivePhotos) != 2 || work.LivePhotos[0] != "" ||
+		work.LivePhotos[1] != "https://v3.douyinvod.com/synthetic/live.mp4" {
+		t.Fatalf("gallery media: %+v", work)
+	}
+}

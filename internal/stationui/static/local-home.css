@@ -553,6 +553,29 @@ p.publication-authorization-note,
 .tool-backend-fields dt { color: var(--text-muted); }
 .tool-backend-fields dd { margin: 0; overflow-wrap: anywhere; }
 #project-tool-tabs .button[aria-selected="true"] { color: var(--accent-deep); background: var(--accent-soft); border-color: var(--accent); }
+#project-tool-tabs { flex-wrap: wrap; }
+.agent-tools-layout { display: grid; grid-template-columns: minmax(178px, 1fr) minmax(0, 2.3fr); align-items: start; gap: var(--s-4); }
+.agent-tools-list { display: grid; gap: var(--s-2); max-height: 65vh; overflow: auto; padding: 3px; }
+.agent-tools-list .button { display: grid; justify-items: start; gap: var(--s-1); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+#agent-tools-list .button[aria-pressed="true"] { color: var(--accent-deep); background: var(--accent-soft); border-color: var(--accent); }
+.agent-tools-list small, .agent-tool-hint { color: var(--muted); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.agent-tool-detail { min-width: 0; padding: var(--s-5); border: 1px solid var(--border); background: var(--surface); border-radius: var(--r-lg); }
+.agent-tool-header h4, .agent-tool-result h4 { margin: 0; overflow-wrap: anywhere; }
+.agent-tool-header h4 { font-size: var(--fs-title); }
+.agent-tool-header p { margin: var(--s-1) 0 0; }
+.agent-tool-form, .agent-tool-result, .agent-tool-docs { margin-top: var(--s-4); padding-top: var(--s-4); border-top: 1px solid var(--border); }
+.agent-tool-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); }
+.agent-tool-fields label { display: grid; align-content: start; gap: var(--s-1); min-width: 0; }
+.agent-tool-fields textarea, .agent-tool-fields select { width: 100%; min-width: 0; }
+#agent-tool-args-field { grid-column: 1 / -1; }
+.agent-tool-detail pre { max-height: 25rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--s-3); background: var(--bg-sunken); border: 1px solid var(--border); border-radius: var(--r-md); font-size: var(--fs-caption); }
+.agent-tool-result[data-state="failed"] .agent-tool-hint, #agent-tool-notice[data-error="true"] { color: var(--danger); }
+.agent-tool-docs summary { cursor: pointer; }
+@media (max-width: 960px) {
+  .agent-tools-layout { grid-template-columns: minmax(0, 1fr); }
+  .agent-tools-list { max-height: 12rem; }
+  .agent-tool-detail { padding: var(--s-3); }
+}
 #app-tools-panel { align-items: start; }
 .app-tool-group { min-width: 0; padding: var(--s-4); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-raised); }
 .app-tool-group-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2); }

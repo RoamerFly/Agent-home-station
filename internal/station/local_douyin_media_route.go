@@ -151,6 +151,10 @@ func localDouyinMediaFailure(err error) (int, string) {
 		return http.StatusForbidden, "抖音视频读取许可已变化"
 	case errors.Is(err, stationbrowser.ErrDouyinLoginActive):
 		return http.StatusConflict, "抖音登录窗口仍在使用该资料"
+	case errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired):
+		return http.StatusConflict, "抖音视频页需要登录或网页验证，请在工作台的账号与授权中处理"
+	case errors.Is(err, stationbrowser.ErrDouyinWebMediaAuditBlocked):
+		return http.StatusUnprocessableEntity, "抖音标记该作品审核未通过，暂未提供视频文件"
 	case errors.Is(err, stationbrowser.ErrDouyinWebMediaTooLarge):
 		return http.StatusRequestEntityTooLarge, "抖音视频超过当前读取容量"
 	case errors.Is(err, stationbrowser.ErrBrowserUnavailable):

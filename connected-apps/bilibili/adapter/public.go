@@ -218,7 +218,7 @@ func (p *PublicApp) Inspect(ctx context.Context, id string) (apphost.ConnectionS
 	worker := "disabled"
 	capability := "owner_allowlist_disabled"
 	actions := []string{}
-	if settings.Enabled {
+	if settings.Enabled && p.powered() {
 		worker = "ready"
 		capability = "ready"
 		actions = []string{"content.observe"}
@@ -254,7 +254,7 @@ func (p *PublicApp) ObservationTargets(ctx context.Context, id string) ([]apphos
 	if err != nil {
 		return nil, apphost.ErrUnavailable
 	}
-	if !settings.Enabled {
+	if !settings.Enabled || !p.powered() {
 		return []apphost.ObservationTarget{}, nil
 	}
 	result := make([]apphost.ObservationTarget, 0, len(settings.Videos))
@@ -332,7 +332,15 @@ func (p *PublicApp) ReadObservation(ctx context.Context, request apphost.Observa
 	if request.Field == apphost.ObservationComments {
 		return p.readComments(ctx, request, settings.Revision)
 	}
-	data, err := p.fetch(ctx, request.ContentID)
+	readCtx, authorize, finish := p.observationReadScope(ctx, request.ObservationAccess, settings.Revision)
+	defer finish()
+	if err := authorize(); err != nil {
+		return apphost.ObservationPage{}, err
+	}
+	data, err := p.fetch(readCtx, request.ContentID)
+	if authErr := authorize(); authErr != nil {
+		return apphost.ObservationPage{}, authErr
+	}
 	if err != nil {
 		return apphost.ObservationPage{}, err
 	}
@@ -353,7 +361,7 @@ func (p *PublicApp) ReadObservation(ctx context.Context, request apphost.Observa
 }
 
 func (p *PublicApp) allowed(settings Settings, access apphost.ObservationAccess) bool {
-	if !settings.Enabled || access.AppID != ID || access.InstallationID != installationID || access.ConnectionID != connectionID || access.AccountID != accountID ||
+	if !settings.Enabled || !p.powered() || access.AppID != ID || access.InstallationID != installationID || access.ConnectionID != connectionID || access.AccountID != accountID ||
 		!canonicalBV.MatchString(access.ContentID) {
 		return false
 	}

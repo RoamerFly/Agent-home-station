@@ -105,9 +105,14 @@ func (a mediaUnderstanding) Analyze(ctx context.Context, m linuxnative.Message) 
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			a.manager.record(bot.Record{Event: "shared_video_observation_unavailable", Category: "decision", ThreadID: m.ThreadID, MessageID: m.ID, Status: "unavailable", Reason: sharedVideoReadReason(err), Origin: "media"})
-			text = shareMessageDescription(m) + "\n[分享正文尚未读到。可使用当前消息ID和分享链接自动换方法读取；不要根据卡片标题推断正文。]"
-			return text, &bot.ObservationUnavailableError{Observation: text, Reason: sharedVideoReadReason(err)}
+			reason := sharedVideoReadReason(err)
+			a.manager.record(bot.Record{Event: "shared_video_observation_unavailable", Category: "decision", ThreadID: m.ThreadID, MessageID: m.ID, Status: "unavailable", Reason: reason, Origin: "media"})
+			instruction := "可用当前消息 ID 和分享链接核对原来源。"
+			if diagnostic, ok := publicShareFailureActions[reason]; ok {
+				instruction = diagnostic.message
+			}
+			text = shareMessageDescription(m) + "\n[分享正文尚未读到。" + instruction + "不要根据卡片标题推断正文。]"
+			return text, &bot.ObservationUnavailableError{Observation: text, Reason: reason}
 		}
 		return shareMessageDescription(m), nil
 	}
@@ -219,6 +224,10 @@ func sharedVideoReadReason(err error) string {
 	var channelsFailure *channelsObservationFailure
 	if errors.As(err, &channelsFailure) {
 		return "shared_video_read_failed"
+	}
+	var publicFailure *publicShareFailure
+	if errors.As(err, &publicFailure) {
+		return publicFailure.code
 	}
 	if err != nil && err.Error() == "share_public_read_failed" {
 		return "share_public_read_failed"

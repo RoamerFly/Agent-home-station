@@ -240,6 +240,9 @@ func (s *Server) retryTaskFromRound(ctx context.Context, in roundActionRequest) 
 		if !ok {
 			return agentTask{}, errors.New("原持久任务不存在")
 		}
+		if previous.DailyOccurrence != nil {
+			return agentTask{}, errors.New("每日执行回合沿用原作业和发送编号，请从提醒任务核对本次结果")
+		}
 		originalID = previous.OriginTrace
 	} else {
 		originalID = in.MessageID

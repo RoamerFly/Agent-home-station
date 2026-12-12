@@ -18,7 +18,7 @@ namespace WechatAgent.Desktop {
         readonly ServiceController controller;
         readonly string appID;
         readonly Action closed;
-        readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
+        readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(250, 248, 245) };
         DouyinAuthorizationDialog authorization;
         bool terminal;
         internal Func<string, bool> ChatDraftRequested;
@@ -45,13 +45,13 @@ namespace WechatAgent.Desktop {
             MinimumSize = new Size(1024, 700);
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true; MinimizeBox = false; ShowInTaskbar = false;
-            BackColor = Color.White;
+            BackColor = Color.FromArgb(250, 248, 245);
             Controls.Add(view);
             FormClosed += delegate { if (!terminal) Finish(); };
             Shown += async delegate { await StartView(); };
         }
 
-        string WorkbenchUrl { get { return deployment.Url.TrimEnd('/') + "/?workbench=" + appID; } }
+        string WorkbenchUrl { get { return deployment.Url.TrimEnd('/') + "/workbench/" + appID; } }
 
         async Task StartView() {
             try {
@@ -119,7 +119,7 @@ namespace WechatAgent.Desktop {
             Uri uri, expected;
             if (!Uri.TryCreate(value, UriKind.Absolute, out uri) || !Uri.TryCreate(WorkbenchUrl, UriKind.Absolute, out expected)) return false;
             return uri.Scheme == expected.Scheme && uri.Host.Equals(expected.Host, StringComparison.OrdinalIgnoreCase) && uri.Port == expected.Port &&
-                uri.UserInfo == "" && uri.AbsolutePath == "/" && uri.Query == expected.Query && uri.Fragment == "";
+                uri.UserInfo == "" && uri.AbsolutePath == expected.AbsolutePath && uri.Query == expected.Query && uri.Fragment == "";
         }
 
         void HandleWebMessage(CoreWebView2WebMessageReceivedEventArgs message) {

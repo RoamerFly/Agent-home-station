@@ -103,6 +103,9 @@ func (e *Engine) groundingReviewState(ctx context.Context, in Input, d Decision,
 	}
 	now := time.Now().In(location(e.Config.Timezone))
 	state := map[string]any{"current": e.safeCurrentEvidence(in), "candidate": d, "quote_role_bindings": e.quoteRoleEvidence(ctx, in, d), "review_settings": e.Config.GroundingConfig(), "review_transport": e.groundingTransport(), "evidence_scope": map[string]any{"coverage": "bounded_authorized_current_request_snapshot", "complete_external_world": false, "complete_history": false, "missing_evidence": "unavailable_in_this_snapshot_not_false_in_the_world", "availability_basis": "only_actual_supplied_sources_observations_recalled_evidence_and_execution_results"}, "sources": packets, "participant_utterances": e.participantUtterances(in, scope, packets), "outgoing_audiences": replyAudiencesForInput(in, d), "recalled_evidence": recalled, "execution_evidence": execution, "request_knowledge_state": requestKnowledgeState(in, execution, now), "evidence_event_ids": evidenceIDs, "privacy_review": privacy, "unresolved_addressee": unresolvedKinship(in), "must_reply": in.MustReply, "expected_voice_id": voice, "expected_voice_profile": profile, "current_time": now.Format(time.RFC3339), "timezone": e.Config.Timezone}
+	if timeline := e.groupTimelineEvidence(in, scope); len(timeline) > 0 {
+		state["current"].(map[string]any)["group_timeline"] = timeline
+	}
 	if e.Store != nil {
 		if source, ok := e.Store.SourceForInput(in); ok {
 			// Enrich only the projection's current envelope with the verified

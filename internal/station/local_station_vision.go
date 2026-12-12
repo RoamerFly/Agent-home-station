@@ -169,8 +169,18 @@ func (h *localHomeService) observeLocalStationImages(ctx context.Context, source
 	if err != nil {
 		return "", errors.New("local_vision_usage_unavailable")
 	}
+	scope, _ := ctx.Value(creatorVisualUsageKey{}).([2]string)
+	record := creatorUsageObserver(h.dataDir, b.fish, b.owner, scope[0], scope[1], "vision")
+	var observer func(billing.ModelConfig, deepseek.Usage)
+	if record != nil {
+		observer = func(config billing.ModelConfig, u deepseek.Usage) {
+			costs, _, _ := usage.Estimate(config, u)
+			record(u, costs)
+		}
+	}
 	visual.Bind(mediaobserve.VisualBinding{
-		Invocation: func() pluginhost.Invocation { return inv }, CheckOrigin: check,
+		UsageObserver: observer,
+		Invocation:    func() pluginhost.Invocation { return inv }, CheckOrigin: check,
 		Controller:   func() (*pluginruntime.Controller, error) { return b.host.controller, nil },
 		CheckAccount: func(account string) bool { return account == b.fish }, Billing: usage, Transport: post,
 	})

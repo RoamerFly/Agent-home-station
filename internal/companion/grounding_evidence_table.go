@@ -160,7 +160,7 @@ func projectGroundingCheckState(state map[string]any) (*GroundingReviewBinding, 
 }
 
 func (b *groundingTableBuilder) message(row map[string]any) error {
-	for _, key := range []string{"timeline", "unread_messages", "events"} {
+	for _, key := range []string{"timeline", "unread_messages", "group_timeline", "events"} {
 		for _, nested := range groundingMaps(row[key]) {
 			if err := b.message(nested); err != nil {
 				return err
@@ -175,7 +175,7 @@ func (b *groundingTableBuilder) message(row map[string]any) error {
 	ref := b.messageRef(row)
 	refs := b.refs([]string{ref})
 	metadata := map[string]any{}
-	for _, key := range []string{"source", "scope", "account", "thread", "channel", "message_id", "at", "message_time", "speaker_id", "speaker", "message_sender_id", "message_sender_name", "request_actor_id", "addressees", "quoted_source", "quote_chain", "user_text_state", "text_excerpted", "temporal_precision", "personal_context_redacted", "uploader_id", "voice_speaker_id", "voice_speaker_state"} {
+	for _, key := range []string{"source", "scope", "account", "thread", "channel", "message_id", "at", "message_time", "speaker_id", "speaker", "message_sender_id", "message_sender_name", "request_actor_id", "addressees", "quoted_source", "quote_chain", "user_text_state", "text_excerpted", "temporal_precision", "personal_context_redacted", "direction", "participant_relation", "uploader_id", "voice_speaker_id", "voice_speaker_state"} {
 		if value, ok := row[key]; ok {
 			metadata[key] = value
 		}

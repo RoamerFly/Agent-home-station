@@ -10,6 +10,8 @@ import (
 // opaque value copied from the web site.
 type DouyinCommentsRequest struct {
 	VideoID string
+	// Note selects the public image post route for this work ID.
+	Note bool
 	// RootCommentID selects the replies of one verified main comment. An empty
 	// value selects main comments only.
 	RootCommentID string
@@ -26,6 +28,7 @@ type DouyinComment struct {
 	Author        string
 	Text          string
 	CreatedAt     string // RFC3339 only; relative page labels are deliberately omitted.
+	HasReplies    bool
 }
 
 // DouyinCommentPage is deliberately explicit about incomplete reads.  When

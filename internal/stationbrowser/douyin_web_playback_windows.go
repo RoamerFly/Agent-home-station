@@ -236,6 +236,10 @@ func openDouyinWebDetailPage(ctx context.Context, session *cdpSession, target, v
 		case <-ctx.Done():
 			return douyinWebDetailPage{}, ctx.Err()
 		case <-ready.C:
+			state, _, err := renderedDouyinText(ctx, session, attached.SessionID, target, fixture)
+			if err == nil && sameDouyinHomeLocation(state.URL, target) && (state.LoginForm || state.Challenge) {
+				return douyinWebDetailPage{}, ErrDouyinWebLoginRequired
+			}
 			return douyinWebDetailPage{}, ErrPlaybackUnavailable
 		case <-time.After(80 * time.Millisecond):
 		}
@@ -383,6 +387,10 @@ func (g *douyinWebDetailListener) parseDetail(raw []byte) ([]string, error) {
 	}
 	var data struct {
 		Status int `json:"status_code"`
+		Filter struct {
+			ID     string `json:"aweme_id"`
+			Reason string `json:"filter_reason"`
+		} `json:"filter_detail"`
 		Detail struct {
 			ID    string `json:"aweme_id"`
 			Video struct {
@@ -395,7 +403,13 @@ func (g *douyinWebDetailListener) parseDetail(raw []byte) ([]string, error) {
 			} `json:"video"`
 		} `json:"aweme_detail"`
 	}
-	if json.Unmarshal(raw, &data) != nil || data.Status != 0 || data.Detail.ID != g.videoID {
+	if json.Unmarshal(raw, &data) != nil || data.Status != 0 {
+		return nil, ErrPlaybackUnavailable
+	}
+	if data.Detail.ID != g.videoID {
+		if data.Detail.ID == "" && data.Filter.ID == g.videoID && data.Filter.Reason == "status_audit_not_pass" {
+			return nil, ErrDouyinWebMediaAuditBlocked
+		}
 		return nil, ErrPlaybackUnavailable
 	}
 	all := append(append(append([]string{}, data.Detail.Video.Play.URLs...), data.Detail.Video.H264.URLs...), data.Detail.Video.H265.URLs...)

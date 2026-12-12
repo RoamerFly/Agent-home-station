@@ -59,13 +59,14 @@ type Visual struct {
 // Invocation is evaluated again before each boundary so a trusted caller can
 // distinguish continuation windows without replacing their source proof.
 type VisualBinding struct {
-	Invocation   func() pluginhost.Invocation
-	CheckOrigin  func(context.Context, pluginhost.Job, pluginhost.Capability) error
-	CheckAccount func(string) bool
-	Configured   func(context.Context) bool
-	Controller   func() (*pluginruntime.Controller, error)
-	Billing      *billing.Store
-	Transport    pluginruntime.RouteTransport
+	Invocation    func() pluginhost.Invocation
+	CheckOrigin   func(context.Context, pluginhost.Job, pluginhost.Capability) error
+	CheckAccount  func(string) bool
+	Configured    func(context.Context) bool
+	Controller    func() (*pluginruntime.Controller, error)
+	Billing       *billing.Store
+	UsageObserver func(billing.ModelConfig, deepseek.Usage)
+	Transport     pluginruntime.RouteTransport
 }
 
 // Bind attaches authority and runtime services before use.
@@ -304,6 +305,9 @@ func (p *Visual) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.C
 			usage := deepseek.ReportedUsage(reply, time.Now().UTC())
 			usage.Model, usage.Purpose = p.model, "plugin_media_observation"
 			c := billing.ModelConfig{Provider: p.backend, BaseURL: strings.TrimSuffix(endpoint, "/chat/completions"), Model: p.model, APIKey: strings.TrimPrefix(headers["Authorization"], "Bearer ")}
+			if p.binding.UsageObserver != nil {
+				p.binding.UsageObserver(c, usage)
+			}
 			if p.binding.Billing == nil || p.binding.Billing.Record(c, usage) != nil {
 				return nil, errors.New("media_usage_record_failed")
 			}

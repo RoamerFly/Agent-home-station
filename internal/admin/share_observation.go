@@ -1,10 +1,8 @@
 package admin
 
 import (
-	"context"
 	"net/http"
 	"strings"
-	"time"
 	"wechat-bot/internal/companion"
 )
 
@@ -41,8 +39,7 @@ func (s *Server) observeShare(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 150*time.Second)
-	defer cancel()
+	ctx := r.Context()
 	message, err := m.native.Message(ctx, in.MessageID)
 	if err != nil || message.ID != in.MessageID || message.Type != 49 || message.IsQuotedText() || message.ThreadID != scope.Thread || message.AccountID != scope.Account || message.Direction != "incoming" {
 		fail(w, 400, "无法核实原分享消息")

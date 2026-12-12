@@ -44,6 +44,24 @@ func SampleFramePage(ctx context.Context, path, dir string, start, limit int) (F
 	if start >= meta.Frames || start%step != 0 {
 		return page, ErrFrameSamplePosition
 	}
+	return sampleFrameSelection(ctx, path, dir, meta, start, step, limit)
+}
+
+// SampleOverviewFrames distributes a bounded set of frames across the video.
+func SampleOverviewFrames(ctx context.Context, path, dir string, limit int) (FrameSamplePage, error) {
+	if limit < 2 {
+		return FrameSamplePage{}, ErrFrameSamplePosition
+	}
+	meta, err := mediadecode.Probe(ctx, path)
+	if err != nil {
+		return FrameSamplePage{}, err
+	}
+	step := max(1, (meta.Frames-1+limit-2)/(limit-1))
+	return sampleFrameSelection(ctx, path, dir, meta, 0, step, limit)
+}
+
+func sampleFrameSelection(ctx context.Context, path, dir string, meta mediadecode.Metadata, start, step, limit int) (FrameSamplePage, error) {
+	var page FrameSamplePage
 	count := min(limit, RemainingFrames(meta.Frames, start, step))
 	images, times, err := ExtractFrames(ctx, path, dir, start, count, step, 960)
 	if err != nil {

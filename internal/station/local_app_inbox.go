@@ -56,7 +56,14 @@ func (t *localToolSet) checkNoticeProof(ctx context.Context, proof localDouyinNo
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if t.run == nil || t.publications == nil || t.access == nil || t.access.home != t.publications.home || t.run.CheckSource(ctx) != nil || t.checkAppObservationIdentity() != nil {
+	if t.publications == nil || t.access == nil || t.access.home != t.publications.home || t.checkAppObservationIdentity() != nil {
+		return errLocalDouyinNoticeGrant
+	}
+	if t.creatorNoticeOrigin != nil {
+		if err := t.creatorNoticeOrigin(ctx); err != nil {
+			return err
+		}
+	} else if t.run == nil || t.run.CheckSource(ctx) != nil {
 		return errLocalDouyinNoticeGrant
 	}
 	m := t.publications.home.douyinWeb

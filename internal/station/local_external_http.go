@@ -176,7 +176,7 @@ func (t *localToolSet) callLocalExternalHTTP(ctx context.Context, name string, r
 	if err != nil {
 		return "", err
 	}
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 	if !ok || source.EventID == "" {
 		return "", errors.New("本轮外部工具请求来源已变化")
 	}
@@ -219,7 +219,7 @@ func (t *localToolSet) localExternalHost(ctx context.Context) *localProjectToolH
 	if err != nil {
 		return nil
 	}
-	_, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	_, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 	if !ok {
 		return nil
 	}

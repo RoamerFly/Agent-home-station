@@ -42,6 +42,23 @@ func TestLegacyAliasIsStillAvailable(t *testing.T) {
 	}
 }
 
+func TestCreatorWorkbenchServesDedicatedFirstFrame(t *testing.T) {
+	mux := http.NewServeMux()
+	Register(mux)
+	for _, app := range []string{"douyin", "bilibili"} {
+		for _, path := range []string{"/workbench/" + app, "/?workbench=" + app} {
+			res := httptest.NewRecorder()
+			mux.ServeHTTP(res, httptest.NewRequest(http.MethodGet, path, nil))
+			body := res.Body.String()
+			if res.Code != http.StatusOK || !strings.Contains(body, "creator-workbench-entry.js") ||
+				!strings.Contains(body, "creator-workbench-account.js") || strings.Contains(body, "local-home.js") ||
+				strings.Contains(body, "app-configuration") {
+				t.Fatalf("%s: expected only the dedicated creator shell, status=%d", path, res.Code)
+			}
+		}
+	}
+}
+
 func TestHomeChatDoesNotExposeApplicationRoleToggle(t *testing.T) {
 	for _, path := range []string{"/", "/assets/local-home.js"} {
 		res := httptest.NewRecorder()

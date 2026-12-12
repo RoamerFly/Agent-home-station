@@ -584,6 +584,9 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 			w.addMentionContext(ctx, character, message, mention, &input)
 		} else {
 			w.aggregateConversation(ctx, character, message, &input)
+			if input.IsGroup && character.Config.Permissions.ObserveGroups {
+				w.addOrdinaryGroupContext(ctx, character, message, &input)
+			}
 		}
 		if w.persistErr != nil {
 			return
