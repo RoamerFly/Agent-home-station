@@ -112,21 +112,18 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 		defer cancel()
-		b.mu.Lock()
-		cookie := b.cookie()
-		b.mu.Unlock()
-		nav, err := b.creatorAccount(ctx, cookie)
+		var a creatorPlatformAccount
+		var err error
+		if r.Method == http.MethodGet {
+			a, err = b.localBrowseAccount(home)
+		} else {
+			a, err = b.interestAccount(ctx, home)
+		}
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, err.Error())
 			return
 		}
-		mid := biliString(nav["mid"])
-		identity, err := home.applicationOwner()
-		if err != nil {
-			websession.Fail(w, http.StatusConflict, err.Error())
-			return
-		}
-		a := creatorPlatformAccount{App: "bilibili", Fish: identity.FishID, Owner: identity.ID, ID: mid, Cookie: cookie}
+		mid, cookie := a.ID, a.Cookie
 		respond := func(record biliCreatorRecognition, work creatorWorkContext) {
 			b.mergeCreatorMetadata(a, &work)
 			note, err := readBiliWorkNote(home.dataDir, a, id)
@@ -157,6 +154,10 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 			respond(biliCreatorRecognition{Video: id, Summary: saved.Recognition}, saved)
 			return
 		}
+		if r.Method == http.MethodGet {
+			websession.Respond(w, http.StatusOK, map[string]string{"state": "not_recognized"})
+			return
+		}
 		work, err := b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, cookie, mid)
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, err.Error())
@@ -179,10 +180,6 @@ func (b *biliWorkbench) recognitionRoutes(owner *websession.Store, mux *http.Ser
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			websession.Fail(w, http.StatusConflict, "作品识别缓存不可读")
-			return
-		}
-		if r.Method == http.MethodGet {
-			websession.Respond(w, http.StatusOK, map[string]string{"state": "not_recognized"})
 			return
 		}
 		record, err = b.recognizeCreatorVideo(ctx, home, cookie, mid, id, work)

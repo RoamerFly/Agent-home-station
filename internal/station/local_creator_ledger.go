@@ -65,6 +65,10 @@ type creatorRound struct {
 const creatorRoundMaxAttempts = 5
 
 const creatorLedgerSchema = `
+CREATE TABLE IF NOT EXISTS creator_browse(
+ scope TEXT NOT NULL, kind TEXT NOT NULL, work TEXT NOT NULL, page TEXT NOT NULL, payload BLOB NOT NULL, checked INTEGER NOT NULL,
+ PRIMARY KEY(scope,kind,work,page)
+);
 CREATE TABLE IF NOT EXISTS settings(
  scope TEXT PRIMARY KEY, likes BOOLEAN NOT NULL, replies BOOLEAN NOT NULL, revision INTEGER NOT NULL, like_since INTEGER NOT NULL, reply_since INTEGER NOT NULL
 );

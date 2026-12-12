@@ -155,7 +155,9 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 		scan, cancel := context.WithTimeout(ctx, 8*time.Minute)
 		defer cancel()
 		targets := map[string]creatorReplyTarget{}
-		events, err := b.collectCreatorWork(scan, a.Cookie, a.ID, biliWorkItem{BVID: workID}, targets)
+		snapshot := biliBrowseComments{}
+		observed := time.Now().UnixMilli()
+		events, err := b.collectCreatorWork(scan, a.Cookie, a.ID, biliWorkItem{BVID: workID}, targets, &snapshot)
 		if scan.Err() != nil {
 			return nil, scan.Err()
 		}
@@ -163,6 +165,9 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 			return nil, err
 		}
 		if err := check(); err != nil {
+			return nil, err
+		}
+		if err := saveBiliBrowseComments(scan, db, a.Scope, workID, snapshot, observed, nil); err != nil {
 			return nil, err
 		}
 		return targets, reserveBiliReview(scan, db, a.Scope, workID, events, targets)

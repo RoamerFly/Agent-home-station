@@ -18,13 +18,14 @@ import (
 )
 
 type creatorDouyinCommentInput struct {
-	Action string `json:"action"`
-	Work   string `json:"work_id"`
-	Target string `json:"comment_id"`
-	Root   string `json:"root_id"`
-	Cursor string `json:"cursor"`
-	Text   string `json:"text"`
-	Review bool   `json:"review,omitempty"`
+	CacheMode string `json:"cache_mode,omitempty"`
+	Action    string `json:"action"`
+	Work      string `json:"work_id"`
+	Target    string `json:"comment_id"`
+	Root      string `json:"root_id"`
+	Cursor    string `json:"cursor"`
+	Text      string `json:"text"`
+	Review    bool   `json:"review,omitempty"`
 }
 
 func (c *creatorAutomation) douyinCommentRoutes(owner *websession.Store, mux *http.ServeMux) {
@@ -46,7 +47,8 @@ func (c *creatorAutomation) douyinCommentRoutes(owner *websession.Store, mux *ht
 		if !websession.Decode(w, r, &in) {
 			return
 		}
-		if !validLocalDouyinCommentID(in.Work) || in.Root != "" && !validLocalDouyinCommentID(in.Root) ||
+		if in.CacheMode != "" && (in.Action != "read" || in.CacheMode != "local" && in.CacheMode != "sync") ||
+			!validLocalDouyinCommentID(in.Work) || in.Root != "" && !validLocalDouyinCommentID(in.Root) ||
 			in.Cursor != "" && !validLocalDouyinCommentID(in.Cursor) || in.Action != "read" && !validLocalDouyinCommentID(in.Target) {
 			websession.Fail(w, 400, "抖音作品或评论编号无效")
 			return
@@ -105,10 +107,60 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 	profile := filepath.Join(filepath.Dir(douyinWorksCatalogPath(h, owner.FishID)), record.Profile)
 	switch in.Action {
 	case "read":
+		var cache *sql.DB
+		cacheScope := localCheckpointKey("douyin-comment-browser", owner.FishID, owner.ID, catalog.AccountID,
+			douyinWorksCatalogGrant(record), record.ProfileEpoch, record.Revision)
+		cachePage := in.Root + "/" + in.Cursor
+		access := (&localDouyinWebObservation{home: h}).access(owner.FishID, owner.ID, record, localDouyinWebView{})
+		liked := func(likes *sql.DB, id string) bool {
+			if likes == nil {
+				return false
+			}
+			var state string
+			_ = likes.QueryRowContext(ctx, `SELECT state FROM comment_likes WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_id=?`,
+				owner.ID, access.connection.AccountID, douyinWorksCatalogGrant(record), catalog.AccountID, work.ID, id).Scan(&state)
+			return state == "applied"
+		}
+		if in.CacheMode != "" {
+			cache, err = openCreatorLedger(ctx, h.dataDir)
+			if err != nil {
+				return nil, errors.New("本机评论数据库暂不可用")
+			}
+			defer cache.Close()
+		}
+		cached := func() (map[string]any, error) {
+			result := map[string]any{}
+			at, err := readCreatorBrowse(ctx, cache, cacheScope, "douyin-comments", work.ID, cachePage, &result)
+			if err != nil {
+				return nil, err
+			}
+			if err := check(); err != nil {
+				return nil, err
+			}
+			if items, ok := result["items"].([]any); ok && len(items) > 0 {
+				if likes, _ := openDouyinAutoCommentLikes(ctx, h, owner.FishID, false); likes != nil {
+					defer likes.Close()
+					for _, item := range items {
+						row := biliMap(item)
+						if liked(likes, biliString(row["id"])) {
+							row["liked"] = true
+						}
+					}
+				}
+			}
+			result["synced_at"], result["not_synced"] = at, at == 0
+			return result, nil
+		}
+		if in.CacheMode == "local" {
+			return cached()
+		}
 		if m.readComments == nil {
 			return nil, errors.New("抖音评论读取服务尚未就绪")
 		}
-		page, err := m.readComments(ctx, profile, stationbrowser.DouyinCommentsRequest{VideoID: work.ID, Note: work.MediaType == "images", RootCommentID: in.Root, Cursor: in.Cursor, Limit: 20}, check)
+		observed := time.Now().UnixMilli()
+		readCtx, stopRead := context.WithTimeout(ctx, 78*time.Second)
+		page, err := m.readComments(readCtx, profile, stationbrowser.DouyinCommentsRequest{VideoID: work.ID, Note: work.MediaType == "images", RootCommentID: in.Root, Cursor: in.Cursor, Limit: 20}, check)
+		stopRead()
 		if errors.Is(err, stationbrowser.ErrDouyinWebLoginRequired) {
 			return nil, err
 		}
@@ -134,18 +186,18 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 		if likes != nil {
 			defer likes.Close()
 		}
-		access := (&localDouyinWebObservation{home: h}).access(owner.FishID, owner.ID, record, localDouyinWebView{})
 		for _, item := range page.Comments {
-			row := comment{ID: item.ID, Author: item.Author, Text: item.Text, Time: item.CreatedAt, HasReplies: item.HasReplies}
-			if likes != nil {
-				var state string
-				_ = likes.QueryRowContext(ctx, `SELECT state FROM comment_likes WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_id=?`,
-					owner.ID, access.connection.AccountID, douyinWorksCatalogGrant(record), catalog.AccountID, work.ID, item.ID).Scan(&state)
-				row.Liked = state == "applied"
-			}
+			row := comment{ID: item.ID, Author: item.Author, Text: item.Text, Time: item.CreatedAt, HasReplies: item.HasReplies, Liked: liked(likes, item.ID)}
 			rows = append(rows, row)
 		}
-		return map[string]any{"items": rows, "next_cursor": page.NextCursor, "complete": page.Complete}, nil
+		result := map[string]any{"items": rows, "next_cursor": page.NextCursor, "complete": page.Complete}
+		if cache != nil {
+			if err := writeCreatorBrowse(ctx, cache, cacheScope, "douyin-comments", work.ID, cachePage, result, observed); err != nil {
+				return nil, errors.New("本机评论暂时无法保存")
+			}
+			result["synced_at"] = observed
+		}
+		return result, nil
 	case "like":
 		input := localDouyinAutoCommentLikeInput{Action: "creator_manual", Revision: record.Revision, WorkID: work.ID, RootCommentID: in.Root, targetComment: in.Target, beforeWrite: check}
 		state, err := c.douyinLikeTarget(ctx, owner.FishID, owner.ID, record, catalog.AccountID, input)

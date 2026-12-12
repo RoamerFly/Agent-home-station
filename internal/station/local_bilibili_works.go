@@ -175,6 +175,21 @@ func (b *biliWorkbench) myWorks(ctx context.Context, in biliWorkbenchInput, cook
 	return map[string]any{"items": items, "kind": "video", "account_mid": mid, "page": in.Page, "page_size": in.PageSize, "total": total, "has_more": int64(in.Page)*int64(in.PageSize) < count}, nil
 }
 
+func (b *biliWorkbench) restoreBrowseCatalog(cookie, mid string, works []biliBrowseWork) {
+	b.publicWorksMu.Lock()
+	defer b.publicWorksMu.Unlock()
+	session := sha256.Sum256([]byte(cookie))
+	if b.publicWorks == nil || b.publicWorksSession != session || b.publicWorksMID != mid {
+		b.publicWorks = make(map[string]biliPublicWork, len(works))
+		b.publicWorksSession, b.publicWorksMID = session, mid
+	}
+	for _, work := range works {
+		if _, current := b.publicWorks[work.BVID]; !current {
+			b.publicWorks[work.BVID] = biliPublicWork{aid: work.AID, cover: work.Cover, title: work.Title, description: work.Text, hasDescription: work.Text != ""}
+		}
+	}
+}
+
 func (b *biliWorkbench) catalogWork(cookie, mid, id string) biliPublicWork {
 	b.publicWorksMu.RLock()
 	defer b.publicWorksMu.RUnlock()

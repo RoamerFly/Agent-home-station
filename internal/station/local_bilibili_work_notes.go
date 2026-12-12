@@ -69,6 +69,9 @@ func writeBiliWorkNote(data string, a creatorPlatformAccount, id, note string) e
 
 func (b *biliWorkbench) workNote(w http.ResponseWriter, r *http.Request, home *localHomeService) {
 	creatorWorkNote(w, r, home, "bilibili", func(ctx context.Context, id string) (creatorPlatformAccount, error) {
+		if r.Method == http.MethodGet {
+			return b.localBrowseAccount(home)
+		}
 		a, err := b.interestAccount(ctx, home)
 		if err == nil && !biliInteger.MatchString(b.catalogWork(a.Cookie, a.ID, id).aid) {
 			_, err = b.ownedContent(ctx, biliWorkbenchInput{Kind: "video", BVID: id}, a.Cookie, a.ID)

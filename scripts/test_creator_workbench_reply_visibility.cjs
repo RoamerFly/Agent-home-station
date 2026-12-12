@@ -82,7 +82,7 @@ const receiptLabel = "发送已受理 · 等待平台列表同步";
     assert.equal(await page.getByText("null", { exact: true }).count(), 0);
 
     thread = "synced";
-    await list.getByRole("button", { name: "重新读取回复" }).click();
+    await list.getByRole("button", { name: "刷新回复" }).click();
     await list.getByText(receiptLabel, { exact: true }).waitFor({ state: "hidden" });
     assert.equal(await list.getByText(reply.content.message, { exact: true }).count(), 1);
     assert.equal(await list.getByRole("button", { name: "回复", exact: true }).count(), 2);

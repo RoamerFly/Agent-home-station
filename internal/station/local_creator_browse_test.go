@@ -1,0 +1,74 @@
+package station
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestBiliBrowseReadsSQLiteWithoutPlatformAndKeepsLastGoodSync(t *testing.T) {
+	f := localChatFixture(t)
+	const work = "BV1GJ411x7h7"
+	calls := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		calls++
+		switch r.URL.Path {
+		case "/x/space/wbi/arc/search":
+			return `{"code":0,"data":{"page":{"count":1},"list":{"vlist":[{"bvid":"BV1GJ411x7h7","aid":42,"mid":123,"title":"示例作品"}]}}}`
+		case "/x/v2/reply":
+			return `{"code":0,"data":{"page":{"count":2},"replies":[{"rpid":100,"oid":42,"type":1,"root":0,"mid":200,"ctime":10,"like":15,"rcount":1,"content":{"message":"较热门"}},{"rpid":101,"oid":42,"type":1,"root":0,"mid":500,"ctime":20,"like":1,"content":{"message":"较新"}}]}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":100,"oid":42,"type":1,"root":0},"replies":[{"rpid":102,"oid":42,"type":1,"root":100,"parent":100,"ctime":30,"content":{"message":"楼中楼"}}]}}`
+		default:
+			t.Fatalf("unexpected platform request: %s", r.URL.Path)
+			return ""
+		}
+	})
+	raw, _ := json.Marshal(biliSavedSession{MID: "123", Cookie: b.cookie()})
+	if err := os.WriteFile(filepath.Join(b.dir, "session.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	request := func(b *biliWorkbench, action, mode, order, root string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/browse", nil).WithContext(t.Context())
+		b.browse(rec, req, f.handler.home, biliWorkbenchInput{Kind: "video", Action: action, CacheMode: mode, Sort: order,
+			BVID: work, Root: root, Page: 1, PageSize: 1})
+		var result map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != 200 {
+			t.Fatalf("unexpected browse response %d: %s", rec.Code, rec.Body.String())
+		}
+		return result
+	}
+	if out := request(b, "works", "local", "", ""); out["not_synced"] != true || calls != 0 {
+		t.Fatalf("cache miss requested the platform: %v calls=%d", out, calls)
+	}
+	if out := request(b, "works", "sync", "", ""); out["not_synced"] != false || calls != 1 {
+		t.Fatalf("catalog not persisted: %v calls=%d", out, calls)
+	}
+	if out := request(b, "comments", "sync", "hot", ""); out["not_synced"] != false || calls != 3 {
+		t.Fatalf("comment snapshot not persisted: %v calls=%d", out, calls)
+	}
+	cold := &biliWorkbench{dir: b.dir}
+	if out := request(cold, "works", "local", "", ""); len(out["items"].([]any)) != 1 || cold.catalogWork(cold.cookie(), "123", work).aid != "42" {
+		t.Fatalf("catalog could not be reopened: %v", out)
+	}
+	for order, id := range map[string]string{"hot": "100", "time": "101"} {
+		out := request(cold, "comments", "local", order, "")
+		if row := biliMap(out["replies"].([]any)[0]); row["rpid_str"] != id {
+			t.Fatalf("sort %s selected wrong row: %v", order, row)
+		}
+	}
+	if out := request(cold, "thread", "local", "", "100"); len(out["replies"].([]any)) != 1 {
+		t.Fatalf("saved thread lost: %+v", out)
+	}
+	b.throttlePlatform(time.Now(), 412, "")
+	out := request(b, "comments", "sync", "time", "")
+	if biliString(out["sync_warning"]) == "" || len(out["replies"].([]any)) != 1 {
+		t.Fatalf("failed refresh did not retain the last snapshot: %+v", out)
+	}
+}

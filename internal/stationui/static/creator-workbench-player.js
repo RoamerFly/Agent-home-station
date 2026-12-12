@@ -11,7 +11,7 @@
   window.createCreatorWorkbenchPlayer = function (work, { element, button, select, icon, reloadSource }) {
     const video = element("video");
     video.src = work.video;
-    video.preload = "metadata";
+    video.preload = "none";
     video.playsInline = true;
     video.setAttribute("aria-label", work.title + "视频");
     if (work.cover?.startsWith("/api/local/")) video.poster = work.cover;

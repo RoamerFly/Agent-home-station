@@ -55,7 +55,9 @@ func TestCreatorDouyinCommentsRouteKeepsExactThreadAndReusesLikeReceipt(t *testi
 	m.readWorks = func(_ context.Context, _ string, _ stationbrowser.DouyinCreatorWorksRequest, check func() error) (stationbrowser.DouyinCreatorWorksPage, error) {
 		return catalog, check()
 	}
+	reads := 0
 	m.readComments = func(_ context.Context, _ string, in stationbrowser.DouyinCommentsRequest, check func() error) (stationbrowser.DouyinCommentPage, error) {
+		reads++
 		if in.VideoID != work || in.RootCommentID != "" && in.RootCommentID != root || in.Limit != 20 {
 			t.Fatalf("unexpected comments request: %+v", in)
 		}
@@ -81,7 +83,7 @@ func TestCreatorDouyinCommentsRouteKeepsExactThreadAndReusesLikeReceipt(t *testi
 	}
 	const path = "/api/local/apps/douyin/workbench/comments"
 	for _, in := range []struct{ root, want string }{{"", root}, {root, child}} {
-		code, out := f.request(http.MethodPost, path, map[string]any{"action": "read", "work_id": work, "root_id": in.root}, true)
+		code, out := f.request(http.MethodPost, path, map[string]any{"action": "read", "work_id": work, "root_id": in.root, "cache_mode": "sync"}, true)
 		rows, _ := out["items"].([]any)
 		if code != 200 || len(rows) != 1 || rows[0].(map[string]any)["id"] != in.want || rows[0].(map[string]any)["has_replies"] != (in.root == "") {
 			t.Fatalf("incorrect thread read: %d %v", code, out)
@@ -94,6 +96,14 @@ func TestCreatorDouyinCommentsRouteKeepsExactThreadAndReusesLikeReceipt(t *testi
 	for i := 0; i < 2; i++ {
 		if code, out := f.request(http.MethodPost, path, input, true); code != 200 || out["state"] != "accepted" || writes != 1 {
 			t.Fatalf("missing or duplicate like receipt: %d %v writes=%d", code, out, writes)
+		}
+	}
+	beforeCache := reads
+	for _, id := range []string{"", root} {
+		code, out := f.request(http.MethodPost, path, map[string]any{"action": "read", "work_id": work, "root_id": id, "cache_mode": "local"}, true)
+		rows, _ := out["items"].([]any)
+		if code != 200 || len(rows) != 1 || reads != beforeCache || rows[0].(map[string]any)["liked"] != (id == root) {
+			t.Fatalf("local cache reopened the page or lost the like receipt: %d %v reads=%d", code, out, reads)
 		}
 	}
 	m.readComments = func(context.Context, string, stationbrowser.DouyinCommentsRequest, func() error) (stationbrowser.DouyinCommentPage, error) {

@@ -510,7 +510,8 @@
       const page = state.page;
       let calls = [];
       if (page === "overview") {
-        await Promise.all([loadAccount(), loadCatalog(), loadChat(), loadPublications(), usageBoard.refresh(), usageBoard.refreshBalance()]);
+        await loadCatalog(true);
+        await Promise.all([loadAccount(), loadChat(), loadPublications(), usageBoard.refresh(), usageBoard.refreshBalance()]);
         calls = ["account", "works", "chat-history", "publication-list"];
       }
       if (page === "rounds") {
@@ -530,11 +531,11 @@
           await loadPublications();
           calls = ["publication-list"];
         } else {
-          await loadCatalog();
+          await loadCatalog(true);
           const work = currentWork();
           calls = ["works"];
           if (work) {
-            await loadWorkComments(work, { refresh: true });
+            await loadWorkComments(work, { refresh: true, sync: true });
             calls.push("comments-" + commentListKey(work));
             if (!douyin && connected()) {
               await loadWorkReview(work);
@@ -544,19 +545,23 @@
         }
       }
       if (page === "settings") {
-        await Promise.all([loadAccount(), loadSettings()]);
+        await Promise.all([loadAccount(true), loadSettings()]);
         await loadAutomationSettings();
         if (!douyin) await loadDanmaku();
         calls = ["account", "settings", "automation", "danmaku"];
       }
       return !calls.some((name) => state.errors.get(name));
     }
-    async function loadAccount() {
+    async function loadAccount(sync = false) {
       const previous = state.account?.mid;
       await run("account", async () => {
-        state.account = await (douyin ? request(loginURL) : bili("status"));
+        state.account = await (douyin ? request(loginURL) : bili("status", { cache_mode: sync ? "sync" : "local" }));
+        if (state.account?.sync_warning) error("account", state.account.sync_warning);
       });
       if (!douyin && previous !== state.account?.mid) {
+        state.works = [];
+        state.workLoaded = state.workComplete = false;
+        state.workID = "";
         state.danmaku = null;
         if (state.page === "settings" && !state.accountPage) void loadDanmaku();
       }
@@ -581,7 +586,6 @@
         applyWorkUnderstanding(work, record);
         work.recognitionChecked = true;
       });
-      if (!douyin && work === state.works[0] && work.recognitionChecked && !work.understanding) await analyzeWork(work);
     }
     function workNoteURL(work) {
       return appURL + "/workbench/work-note/" + encodeURIComponent(work.id);
@@ -704,18 +708,15 @@
           state.workComplete = catalog.coverage?.state === "complete";
         } else {
           if (!connected()) return;
-          state.workComplete = false;
-          const found = new Map();
-          for (let page = 1; ; page++) {
-            const result = await bili("works", { kind: "video", page, page_size: 50 });
-            const size = found.size;
-            for (const item of result.items || []) found.set(item.id, item);
-            if (!result.has_more) { state.workComplete = true; break; }
-            if (found.size === size) throw new Error("B 站未返回下一页公开作品。");
-          }
-          items = [...found.values()];
+          const result = await bili("works", { kind: "video", cache_mode: sync ? "sync" : "local" });
+          items = result.items ?? [];
+          state.workComplete = !result.not_synced;
+          state.workSyncedAt = result.synced_at;
+          if (result.sync_warning) error("works", result.sync_warning);
         }
-        state.works = items.map(workRecord).filter(Boolean).sort((a, b) => (timestamp(b.published) || 0) - (timestamp(a.published) || 0));
+        const previous = new Map(state.works.map((work) => [work.id, work]));
+        state.works = items.map(workRecord).filter(Boolean).map((work) =>
+          Object.assign(previous.get(work.id) || {}, work)).sort((a, b) => (timestamp(b.published) || 0) - (timestamp(a.published) || 0));
         state.workLoaded = true;
         if (!currentWork()) state.workID = state.works[0]?.id ?? "";
       });
@@ -1221,7 +1222,7 @@
       return list;
     }
     function commentKey(work, root = "") {
-      return work.id + "/" + root;
+      return reviewKey(work) + "/" + root;
     }
 
     function commentListKey(work, root = "") {
@@ -1243,7 +1244,8 @@
       }
       if (work.galleryURL && !work.gallery) await (work.galleryLoad || loadWorkGallery(work));
       if (currentWork()?.id !== work.id) return;
-      if (!state.workComments.has(commentListKey(work))) await loadWorkComments(work);
+      const comments = state.workComments.get(commentListKey(work));
+      if (!comments || comments.notSynced) await loadWorkComments(work, { refresh: true });
     }
 
     function loadWorkGallery(work) {
@@ -1309,40 +1311,59 @@
       return preview;
     }
 
-    async function loadWorkComments(work, { refresh = false, root = "", paint = true } = {}) {
+    async function loadWorkComments(work, { refresh = false, root = "", paint = true, sync = false } = {}) {
       if (douyin && !douyinCommentsAllowed(work)) return;
       const sort = !douyin && !root ? state.commentSort : undefined;
       const key = commentListKey(work, root);
       const previous = state.workComments.get(key);
-      const entry = !previous || refresh && (douyin || !root) ? { rows: [], page: 0, more: true } : previous;
-      if (state.commentLoads.has(key)) return state.commentLoads.get(key);
+      if (state.commentLoads.has(key)) {
+        await state.commentLoads.get(key);
+        return sync ? loadWorkComments(work, { refresh, root, paint, sync }) : undefined;
+      }
+      const scope = reviewKey(work);
       const loading = run("comments-" + key, async () => {
-        state.workComments.set(key, entry);
+        const entry = { ...previous, rows: [...(previous?.rows || [])], page: previous?.page || 0 };
         const page = refresh ? 1 : entry.page + 1;
+        const cursor = refresh ? "" : entry.cursor || "";
         const size = 20;
+        const cache_mode = sync ? "sync" : "local";
+        let result;
+        try {
+          result = douyin ? await sendJSON(appURL + "/workbench/comments", {
+            action: "read", work_id: work.id, root_id: root, cursor, cache_mode
+          }) : await bili(root ? "thread" : "comments", {
+            kind: "video", bvid: work.id, root, page, page_size: size, sort, cache_mode, ...reviewAccount()
+          });
+        } catch (reason) {
+          if (douyin && reason.body?.code === "douyin_video_login_required" && reviewKey(work) === scope) {
+            state.workComments.set(key, { ...entry, verificationRequired: true });
+          }
+          throw reason;
+        }
+        if (reviewKey(work) !== scope) return;
+        if (result.sync_warning) {
+          error("comments-" + key, result.sync_warning);
+          if (previous?.page && refresh) return;
+        }
+        entry.verificationRequired = false;
+        entry.notSynced = result.not_synced === true && page === 1;
+        entry.needNextSync = douyin && result.not_synced === true && page > 1;
+        entry.syncedAt = result.synced_at || entry.syncedAt;
+        if (entry.needNextSync) {
+          state.workComments.set(key, entry);
+          return;
+        }
         let rows, more;
         if (douyin) {
-          entry.verificationRequired = false;
-          let result;
-          try {
-            result = await sendJSON(appURL + "/workbench/comments", {
-              action: "read", work_id: work.id, root_id: root, cursor: entry.cursor || ""
-            });
-          } catch (reason) {
-            entry.verificationRequired = reason.body?.code === "douyin_video_login_required";
-            throw reason;
-          }
           rows = result.items || [];
-          more = result.complete === false && !!result.next_cursor && result.next_cursor !== entry.cursor;
+          more = result.complete === false && !!result.next_cursor && result.next_cursor !== cursor;
           entry.cursor = result.next_cursor;
         } else {
-          const result = await bili(root ? "thread" : "comments", { kind: "video", bvid: work.id, root, page, page_size: size, sort });
           entry.closed = result.comments_closed === true;
           if (root && result.root) entry.root = biliComment(result.root);
           entry.threadWarning = optionalText(result.thread_warning);
-          if (entry.closed || refresh && !entry.threadWarning) entry.rows = [];
           if (entry.closed) {
-            entry.localReplies?.clear();
+            entry.localReplies = undefined;
             entry.receiptAccepted = false;
           }
           rows = (result.replies || []).filter(Boolean).map(biliComment);
@@ -1353,6 +1374,7 @@
           const count = Number(result.page?.count ?? NaN);
           more = rows.length > 0 && (Number.isFinite(count) ? page * size < count : rows.length >= size);
         }
+        if (entry.closed || refresh && !entry.threadWarning) entry.rows = [];
         const seen = new Set(entry.rows.map((row) => row.id));
         const fresh = rows.filter((row) => row.id && !seen.has(row.id) && seen.add(row.id));
         entry.rows = [...entry.rows, ...fresh];
@@ -1360,6 +1382,7 @@
           entry.more = more && fresh.length > 0;
           entry.page = page;
         }
+        state.workComments.set(key, entry);
       }, false);
       state.commentLoads.set(key, loading);
       if (paint) updateCommentColumn(work);
@@ -1417,7 +1440,8 @@
       const key = commentListKey(work, root);
       const entry = state.workComments.get(key);
       if (state.reviewLoads.get(reviewKey(work))?.all) return null;
-      const control = button("加载更多", "quiet", () => void loadWorkComments(work, { root }));
+      const control = button(entry?.needNextSync ? "同步更多" : "加载更多", "quiet",
+        () => void loadWorkComments(work, { root, sync: !!entry?.needNextSync }));
       control.dataset.focusKey = "comment-more-" + key;
       control.disabled = state.busy.has("comments-" + key);
       return entry?.page && entry.more ? control : null;
@@ -1494,10 +1518,13 @@
             if (reviewKey(work) !== key) break;
             if (result.job?.state === "running") continue;
             if (!job) work.reviewFeedback = "任务已结束或工作站已重启。已读取本机保存的草稿。";
-            const fill = !!result.items?.length && !roundsPaused();
-            if (fill) state.fullReviewLists.add(key);
+            const fill = !!result.items?.length;
+            if (fill) {
+              state.fullReviewLists.add(key);
+              await loadWorkComments(work, { refresh: true, paint: false });
+            }
             if (currentWork()?.id === work.id && state.page === "works" && state.workTab === "public") render();
-            if (!roundsPaused()) void revealReviewThreads(work, fill);
+            void revealReviewThreads(work, fill);
             void loadWorkUsage(work);
             break;
           } catch {
@@ -1978,7 +2005,8 @@
         }
       } else if (row.likes) actions.append(element("small", "", row.likes + " 赞"));
       const status = state.commentStatus.get(key);
-      content.append(actions, message("like-" + key), !douyin ? message("delete-" + key) : null);
+      content.append(actions, message("like-" + key));
+      if (!douyin) content.append(message("delete-" + key));
       if (status) content.append(element("small", "", status));
       if (review) content.append(reviewDraftForm(work, root, row, review.row, review.busy, review.updateConfirm));
       else if (state.editor?.key === key) content.append(commentForm(work, root, row, state.editor, key));
@@ -2057,14 +2085,15 @@
       const fullReview = state.fullReviewLists.has(reviewKey(work));
       const filling = state.reviewLoads.get(reviewKey(work))?.all;
       const refresh = button("刷新评论", "quiet", async () => {
-        await loadWorkComments(work, { refresh: true });
+        await loadWorkComments(work, { refresh: true, sync: true });
         if (!douyin) await loadWorkReview(work);
         if (fullReview && !state.errors.get("comments-" + key)) await revealReviewThreads(work, true);
       });
       refresh.dataset.focusKey = "comment-refresh";
       refresh.disabled = busy || filling;
       const tools = element("div", "cw-tools cw-comments-count",
-        element("small", "", entry?.page ? "已载入 " + entry.rows.length + " 条主评论" : ""));
+        element("small", "", entry?.page && !entry.notSynced ? "已载入 " + entry.rows.length + " 条主评论" : ""),
+        entry?.syncedAt ? element("small", "", "同步于 " + prettyTime(entry.syncedAt)) : null);
       if (!douyin) {
         const order = select([["hot", "按热度"], ["time", "按时间"]], state.commentSort, (value) => {
           state.commentSort = value;
@@ -2175,13 +2204,14 @@
           if (expanded) {
             const names = new Map(children.map((reply) => [reply.id, reply.author]));
             const empty = !threadBusy && !children.length && !state.errors.get("comments-" + threadKey);
-            const reload = !douyin && !threadBusy && !thread?.closed && (thread?.localReplies?.size || thread?.threadWarning || empty);
+            const reload = !threadBusy && !thread?.closed && (thread?.notSynced || thread?.localReplies?.size || thread?.threadWarning || empty);
             const replies = element("div", "cw-public-replies",
               ...children.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author, reviewFor(reply.id))),
               moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : empty ?
-                blank(thread?.receiptAccepted ? "B 站已受理，评论列表尚未返回这条回复。" : "平台暂未返回楼中楼回复。") : null,
+                blank(thread?.receiptAccepted ? "B 站已受理，评论列表尚未返回这条回复。" : thread?.notSynced ?
+                  "本机尚未同步此楼层。" : "暂无已同步的楼中楼回复。") : null,
               thread?.threadWarning ? blank(thread.threadWarning) : null, message("comments-" + threadKey),
-              reload ? button("重新读取回复", "quiet", () => void loadWorkComments(work, { refresh: true, root })) : null,
+              reload ? button("刷新回复", "quiet", () => void loadWorkComments(work, { refresh: true, root, sync: true })) : null,
               thread?.verificationRequired ? button("处理抖音登录或验证", "", () => openAccount("douyin-login")) : null);
             article.append(replies);
           }
@@ -2190,6 +2220,9 @@
       }
       if (busy) list.append(blank("正在读取评论…"));
       else if (entry?.closed) list.append(blank("B 站已关闭此作品的评论。"));
+      else if (entry?.notSynced) list.append(blank(entry.rows.length
+        ? "当前显示工作站已记录的评论，刷新可同步完整评论区。"
+        : "本机尚未同步这件作品的评论。"));
       else if (entry?.page && !entry.rows.length) list.append(blank("这件作品暂无评论。"));
       const more = moreComments(work);
       if (more) list.append(more);
@@ -2200,8 +2233,9 @@
         viewport.classList.add("has-review");
         viewport.append(navigation.nav);
       }
-      column.append(message("comments-" + key),
-        entry?.verificationRequired ? button("处理抖音登录或验证", "", () => openAccount("douyin-login")) : null, viewport);
+      column.append(message("comments-" + key));
+      if (entry?.verificationRequired) column.append(button("处理抖音登录或验证", "", () => openAccount("douyin-login")));
+      column.append(viewport);
       return column;
     }
 
@@ -2286,7 +2320,7 @@
       const filtered = state.works.filter((item) => (item.title + " " + item.desc).toLocaleLowerCase().includes(state.query.toLocaleLowerCase().trim()));
       const label = state.workComplete ? "共 " + state.works.length + " 个公开作品" : "已读取 " + state.works.length + " 个公开作品";
       const side = element("section", "", element("div", "cw-titleline", element("small", "", label),
-        button(douyin ? "同步作品" : "刷新作品", "quiet", () => void loadCatalog(douyin))));
+        button(douyin ? "同步作品" : "刷新作品", "quiet", () => void loadCatalog(true))));
       const list = element("div", "cw-work-list");
       list.tabIndex = 0;
       list.setAttribute("aria-label", "公开作品列表");
@@ -2299,7 +2333,8 @@
         row.addEventListener("click", () => openWork(work.id));
         list.append(row);
       }
-      if (!filtered.length) list.append(blank(state.busy.has("works") ? "正在同步公开作品…" : "没有匹配的公开作品。"));
+      if (!filtered.length) list.append(blank(state.busy.has("works") ? "正在读取公开作品…" : !state.workComplete && !state.works.length ?
+        "本机尚未同步公开作品。" : "没有匹配的公开作品。"));
       side.append(message("works"), list);
       const middle = element("section", "cw-public-detail");
       const work = currentWork();

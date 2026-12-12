@@ -92,7 +92,7 @@ func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
 	return value
 }
 
-func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid string, item biliWorkItem, targets map[string]creatorReplyTarget) ([]creatorComment, error) {
+func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid string, item biliWorkItem, targets map[string]creatorReplyTarget, snapshots ...*biliBrowseComments) ([]creatorComment, error) {
 	work := biliOwnContent{OID: b.catalogWork(cookie, mid, item.BVID).aid, Type: "1"}
 	if !biliInteger.MatchString(work.OID) {
 		var err error
@@ -133,6 +133,9 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 				if err != nil {
 					return events, err
 				}
+			}
+			if len(snapshots) != 0 {
+				snapshots[0].add(row, children)
 			}
 			appendEvent := func(event creatorComment) {
 				events = append(events, event)

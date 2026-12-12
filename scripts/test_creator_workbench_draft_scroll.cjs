@@ -35,6 +35,7 @@ const drafts = [
     let job;
     let finishGeneration = false;
     const starts = [];
+    const browseModes = [];
     await page.route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -53,6 +54,7 @@ const drafts = [
       if (pathname === "/api/session") return route.fulfill({ json: { csrf: "local-fixture" } });
       if (pathname === app + "/workbench" && request.method() === "POST") {
         const body = request.postDataJSON();
+        if (["works", "comments", "thread"].includes(body.action)) browseModes.push(body.cache_mode);
         if (body.action === "status") return route.fulfill({ json: { logged_in: true, mid: "42" } });
         if (body.action === "works") return route.fulfill({ json: { items: [{ id: work, title: "合成公开作品" }] } });
         if (body.action === "comments") return route.fulfill({ json: { replies: roots, page: { count: roots.length } } });
@@ -92,6 +94,10 @@ const drafts = [
     await page.goto(base + "/workbench/bilibili");
     await page.getByRole("button", { name: "作品与发布", exact: true }).click();
     await page.getByText("已载入 20 条主评论").waitFor();
+    await page.getByRole("button", { name: "刷新评论", exact: true }).click();
+    await page.getByText("已载入 20 条主评论").waitFor();
+    assert.ok(browseModes.includes("sync"), "explicit comment refresh should ask the platform to sync");
+    browseModes.length = 0;
     await page.getByRole("button", { name: "一键回复", exact: true }).click();
     await page.getByText("已处理 1 / 4 条").waitFor();
     assert.ok(await page.getByRole("button", { name: "正在生成…", exact: true }).isDisabled());
@@ -138,6 +144,10 @@ const drafts = [
     await page.getByRole("button", { name: "确认发送（3）", exact: true }).waitFor();
     assert.equal(await editor.inputValue(), "");
     assert.deepEqual(starts, [true, false]);
+    assert.ok(browseModes.length && browseModes.every((mode) => mode === "local"), "reload and review expansion must read local data");
+    const textNodes = await page.locator(".cw-public-comments").evaluate((node) =>
+      [...node.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent === "null"));
+    assert.equal(textNodes, false, "an omitted optional button must not render null");
     console.log("Batch reply progress reconnects after reload, keeps drafts after timeout, resumes only missing drafts and preserves the editor viewport.");
   } finally {
     await browser.close();

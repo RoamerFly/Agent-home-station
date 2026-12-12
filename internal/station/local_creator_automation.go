@@ -510,7 +510,14 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 			workCtx, cancel = context.WithTimeout(ctx, 20*time.Second)
 			defer cancel()
 		}
-		events, err := b.collectCreatorWork(workCtx, a.Cookie, a.ID, item, nil)
+		snapshot := biliBrowseComments{}
+		observed := time.Now().UnixMilli()
+		events, err := b.collectCreatorWork(workCtx, a.Cookie, a.ID, item, nil, &snapshot)
+		if err == nil || biliCommentsClosed(err) {
+			if saveErr := saveBiliBrowseComments(ctx, db, a.Scope, item.BVID, snapshot, observed, err); saveErr != nil {
+				return saveErr
+			}
+		}
 		if saveErr := collectCreatorComments(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
 			return saveErr
 		}

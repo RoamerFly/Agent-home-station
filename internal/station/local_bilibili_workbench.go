@@ -26,6 +26,7 @@ import (
 // Only the authenticated workstation owner can access this local controller.
 type biliWorkbench struct {
 	mu                 sync.Mutex
+	browseSync         sync.Mutex
 	app                *biliapp.PublicApp
 	dir                string
 	client             *http.Client
@@ -67,6 +68,10 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		}
 		if in.Kind == "" {
 			in.Kind = "video"
+		}
+		if in.CacheMode != "" {
+			b.browse(w, r, h, in)
+			return
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -140,6 +145,7 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 
 type biliWorkbenchInput struct {
 	Action          string   `json:"action"`
+	CacheMode       string   `json:"cache_mode,omitempty"`
 	Kind            string   `json:"kind"`
 	DynamicID       string   `json:"dynamic_id"`
 	Cursor          string   `json:"cursor"`
