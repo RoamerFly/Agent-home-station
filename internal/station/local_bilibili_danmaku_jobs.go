@@ -19,6 +19,8 @@ import (
 
 const biliDanmakuRoute = "/api/local/apps/bilibili/danmaku-likes"
 
+var errBiliDanmakuWriteScheduled = errors.New("等待下次弹幕点赞")
+
 type biliDanmakuBatch struct {
 	ID      string   `json:"id"`
 	Month   string   `json:"month"`
@@ -295,7 +297,12 @@ func (c *creatorAutomation) stepBiliDanmaku(parent context.Context) {
 	gate := c.lane("bilibili").operationGate()
 	select {
 	case gate <- struct{}{}:
-		defer func() { <-gate }()
+		defer func() {
+			<-gate
+			if manual {
+				c.requestWake("bilibili")
+			}
+		}()
 	default:
 		return
 	}
@@ -469,14 +476,8 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 	}
 	b := c.chat.home.biliWorkbench
 	lane := c.lane("bilibili")
-	if delay := time.Until(lane.nextWrite); delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-		}
+	if time.Now().Before(lane.nextWrite) {
+		return errBiliDanmakuWriteScheduled
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

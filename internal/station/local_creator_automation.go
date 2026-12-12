@@ -623,6 +623,21 @@ next=0,attempts=0 WHERE id=? AND scope=? AND state='running'`,
 			round.ID, time.Now().Unix(), round.ID, round.ID, round.ID, a.Scope)
 		return
 	}
+	if errors.Is(err, errBiliDanmakuWriteScheduled) {
+		next := c.lane(a.App).nextWrite
+		// The ledger uses second precision. Round up to avoid waking before
+		// the existing account-wide write interval has elapsed.
+		next = next.Truncate(time.Second).Add(time.Second)
+		if _, writeErr := db.ExecContext(saveCtx, "UPDATE round SET state='pending',next=?,attempts=0 WHERE id=? AND scope=? AND state='running'",
+			next.Unix(), round.ID, a.Scope); writeErr == nil {
+			time.AfterFunc(time.Until(next), func() {
+				if c.chat.ctx.Err() == nil {
+					c.requestWake(a.App)
+				}
+			})
+		}
+		return
+	}
 	if a.App == "bilibili" {
 		b := c.chat.home.biliWorkbench
 		if b.powerCheck() != nil || errors.Is(err, errBiliAppPaused) {
@@ -714,7 +729,11 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 			likes = settings.DanmakuLikes
 		}
 		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, likes, time.Now()) {
-			if recordError(c.performBili(ctx, db, a, round, event, "like_state")) {
+			err := c.performBili(ctx, db, a, round, event, "like_state")
+			if errors.Is(err, errBiliDanmakuWriteScheduled) {
+				return err
+			}
+			if recordError(err) {
 				return firstError
 			}
 		}

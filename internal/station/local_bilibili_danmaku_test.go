@@ -2,6 +2,7 @@ package station
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"net/http"
@@ -150,6 +151,11 @@ func TestBiliDanmakuOwnRoundsAndBatchReceipts(t *testing.T) {
 	if err != nil || round == nil || !round.Manual || len(round.Comments) != 2 {
 		t.Fatalf("unexpected historical round: %+v %v", round, err)
 	}
+	c.lane(a.App).nextWrite = time.Now().Add(time.Minute)
+	if err := c.performBiliDanmaku(ctx, db, a, *round, round.Comments[0]); !errors.Is(err, errBiliDanmakuWriteScheduled) || writes != 0 {
+		t.Fatalf("write pacing should yield the lane without submitting: %v writes=%d", err, writes)
+	}
+	c.lane(a.App).nextWrite = time.Time{}
 	for _, event := range round.Comments {
 		if err := c.performBiliDanmaku(ctx, db, a, *round, event); err != nil {
 			t.Fatal(err)
