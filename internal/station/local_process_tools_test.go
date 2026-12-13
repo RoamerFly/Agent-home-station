@@ -69,7 +69,7 @@ func TestLocalProcessToolsKeepOwnerJobsVisibleAfterPauseAndInterruptOnRestart(t 
 	}
 	owned := "process-owned"
 	writeLocalProcessRecord(t, processDir, map[string]any{
-		"id": owned, "scope": localProcessScope(grant.FishID, grant.OwnerID), "request_key": "one", "request_hash": "hash", "state": "running", "started": time.Now().UTC(), "updated": time.Now().UTC(),
+		"id": owned, "scope": localProcessScope(grant.FishID, grant.OwnerID), "request_key": "one", "request_hash": "hash", "output": "private-legacy-output", "state": "running", "started": time.Now().UTC(), "updated": time.Now().UTC(),
 	})
 	writeLocalProcessRecord(t, processDir, map[string]any{
 		"id": "process-other", "scope": localProcessScope("fish-other", grant.OwnerID), "request_key": "other", "request_hash": "hash", "state": "completed", "started": time.Now().UTC(), "updated": time.Now().UTC(),
@@ -80,6 +80,10 @@ func TestLocalProcessToolsKeepOwnerJobsVisibleAfterPauseAndInterruptOnRestart(t 
 	}
 	t.Cleanup(func() { _ = tools.Close() })
 
+	legacy := localWorkspaceToolCall(t, tools, localProcessTool, map[string]any{"action": "status", "id": owned})
+	if strings.Contains(legacy, "private-legacy-output") {
+		t.Fatal(legacy)
+	}
 	paused, err := home.identity.SetHomeAccess(grant.Revision, false)
 	if err != nil || paused.LocalOwner.HomeAccess {
 		t.Fatalf("pause = %#v, %v", paused, err)
@@ -99,6 +103,57 @@ func TestLocalProcessToolsKeepOwnerJobsVisibleAfterPauseAndInterruptOnRestart(t 
 	if _, err = tools.Call(context.Background(), "server_windows_process", localProcessInputJSON(t, map[string]any{"action": "start", "path": grant.Directory, "argv": []string{filepath.Join(grant.Directory, "tool.exe")}, "request_key": "paused"})); err == nil || !strings.Contains(err.Error(), "授权已暂停") {
 		t.Fatalf("paused start = %v, want authorization denial", err)
 	}
+}
+
+func TestLocalProcessOutputRequiresOriginalGrants(t *testing.T) {
+	f := localChatFixture(t)
+	_, _, id := syntheticFollowupProcess(t, f, "history-output")
+	main := noticeToolSet(t, f, "read-process-output", true)
+	ask := func(action string) map[string]any { return map[string]any{"action": action, "id": id} }
+	checkState := func(tools *localToolSet, action string) {
+		t.Helper()
+		out := localWorkspaceToolCall(t, tools, localProcessTool, ask(action))
+		if !strings.Contains(out, id) || !strings.Contains(out, `"output_included":false`) || strings.Contains(out, "SYNTHETIC") || strings.Contains(out, "request_key") || strings.Contains(out, "request_hash") {
+			t.Fatal(action, out)
+		}
+	}
+	for _, action := range []string{"read", "status"} {
+		if out := localWorkspaceToolCall(t, main, localProcessTool, ask(action)); !strings.Contains(out, "SYNTHETIC VERIFIED RESULT") {
+			t.Fatal(action, out)
+		}
+	}
+	checkState(main, "list")
+	checkState(main, "cancel")
+	if err := main.ValidateGenerationSources(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, app := range []string{"bilibili", "douyin"} {
+		tool := creatorDirectoryTools(t, f, app, "process-"+app)
+		for _, action := range []string{"read", "list", "status", "cancel", "start"} {
+			denyDirectoryCall(t, tool, localProcessTool, ask(action))
+		}
+	}
+	identity := f.handler.home.identity
+	paused, err := identity.SetHomeAccess(main.homeRevision, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if main.ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("stale output accepted")
+	}
+	denyDirectoryCall(t, main, localProcessTool, ask("status"))
+	pausedTurn := noticeToolSet(t, f, "paused-process-control", true)
+	for _, action := range []string{"list", "status", "cancel"} {
+		checkState(pausedTurn, action)
+	}
+	denyDirectoryCall(t, pausedTurn, localProcessTool, ask("read"))
+	if _, err := identity.SetHomeAccess(paused.LocalOwner.Revision, true); err != nil {
+		t.Fatal(err)
+	}
+	f = localRestartChat(t, f)
+	fresh := noticeToolSet(t, f, "process-after-resume", true)
+	checkState(fresh, "status")
+	denyDirectoryCall(t, fresh, localProcessTool, ask("read"))
 }
 
 func TestLocalProcessPathsCannotEscapeHome(t *testing.T) {

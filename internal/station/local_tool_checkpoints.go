@@ -294,7 +294,7 @@ func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant lo
 		return view
 	}
 	if op.Tool == localProcessTool {
-		if t.process == nil {
+		if !t.processAvailable(context.Background()) {
 			return view
 		}
 		scope, err := t.process.ownerScope()
@@ -306,7 +306,7 @@ func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant lo
 			return view
 		}
 		if op.Result != "" && op.Result != "registered" {
-			view["state"], view["previous_result"] = "not_started", json.RawMessage(op.Result)
+			view["state"] = "not_started"
 		}
 		return view
 	}

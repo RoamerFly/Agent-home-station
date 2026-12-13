@@ -17,16 +17,17 @@ import (
 )
 
 // localProcessTools is deliberately independent from an application Manager.
-// The local owner owns a stable process namespace, while an active home grant
-// is required only to start new work.  This lets a paused owner inspect and
-// stop an already-created process without granting the home back.
+// The owner can inspect state or stop a process after pausing home access.
+// Only the original active home and tool grants may expose process output.
 type localProcessTools struct {
-	access      *localWorkspaceAccess
-	jobs        *agenthost.Jobs
-	cfg         *agenthost.WindowsConfig
-	privateDir  string
-	authority   *localToolGrantsStore
-	permissions localToolGrants
+	access       *localWorkspaceAccess
+	jobs         *agenthost.Jobs
+	cfg          *agenthost.WindowsConfig
+	privateDir   string
+	authority    *localToolGrantsStore
+	permissions  localToolGrants
+	homeRevision uint64
+	outputGrant  *localWorkspaceGrant
 }
 
 type localProcessInput struct {
@@ -78,7 +79,7 @@ func (t *localProcessTools) BeginShutdown() {
 }
 
 func (t *localProcessTools) List(context.Context) ([]mcptools.Tool, error) {
-	return []mcptools.Tool{mcptools.NewTool("server_windows_process", "在大肥鱼家目录启动、查看、读取或取消持久 Windows 进程。start 用可执行文件绝对路径 argv；同一 request_key 关联原进程。", `{"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","read","cancel"]},"id":{"type":"string"},"path":{"type":"string"},"argv":{"type":"array","items":{"type":"string"},"minItems":1},"request_key":{"type":"string","minLength":1,"maxLength":128},"timeout_seconds":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}`)}, nil
+	return []mcptools.Tool{mcptools.NewTool("server_windows_process", "在大肥鱼家目录启动、查看、读取或取消持久 Windows 进程。start 用可执行文件绝对路径 argv；同一 request_key 关联原进程。list 和 cancel 仅返回状态，read 需要启动时的家目录与工具授权。", `{"type":"object","properties":{"action":{"type":"string","enum":["start","list","status","read","cancel"]},"id":{"type":"string"},"path":{"type":"string"},"argv":{"type":"array","items":{"type":"string"},"minItems":1},"request_key":{"type":"string","minLength":1,"maxLength":128},"timeout_seconds":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}`)}, nil
 }
 
 func (t *localProcessTools) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
@@ -105,9 +106,9 @@ func (t *localProcessTools) Call(ctx context.Context, name string, raw json.RawM
 	case "list":
 		return t.list()
 	case "status", "read":
-		return t.status(in.ID, false)
+		return t.status(in.ID, in.Action)
 	case "cancel":
-		return t.status(in.ID, true)
+		return t.status(in.ID, in.Action)
 	default:
 		return "", errors.New("程序操作须为start、list、status、read或cancel")
 	}
@@ -169,13 +170,42 @@ func (t *localProcessTools) startPrepared(ctx context.Context, in localProcessIn
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	cfg.ProcessAdmission = localProcessAdmission(grant, t.permissions.Revision)
 	value, err := t.jobs.StartWindowsArgv(cfg, localProcessScope(grant.FishID, grant.OwnerID), in.Key, in.Path, in.Argv, in.Seconds, func() bool {
-		return (t.authority == nil || t.authority.View().equal(t.permissions) && t.permissions.Files && t.permissions.Process) && t.access.current(grant)
+		return t.currentProcessGrant(grant)
 	})
 	if err != nil {
 		return "", err
 	}
-	return localProcessJSON(value)
+	body := t.canReadProcess(grant, value)
+	if body && value.Output != "" {
+		t.outputGrant = &grant
+	}
+	return localProcessJSON(processView(value, body))
+}
+
+func localProcessAdmission(g localWorkspaceGrant, revision uint64) string {
+	return localCheckpointKey("local-process-output-v1", g.projectJobAuthorization(), revision)
+}
+
+func (t *localProcessTools) currentProcessGrant(g localWorkspaceGrant) bool {
+	return g.AppID == "" && (t.authority == nil || t.homeRevision == g.Revision &&
+		t.permissions.Files && t.permissions.Process && t.authority.View().equal(t.permissions)) && t.access.current(g)
+}
+
+func (t *localProcessTools) canReadProcess(g localWorkspaceGrant, p agenthost.Process) bool {
+	return p.Scope == localProcessScope(g.FishID, g.OwnerID) &&
+		p.Admission == localProcessAdmission(g, t.permissions.Revision) && t.currentProcessGrant(g)
+}
+
+// Use an allowlist so future private record fields cannot become status data.
+func processView(p agenthost.Process, body bool) map[string]any {
+	view := map[string]any{"id": p.ID, "state": p.State, "started": p.Started, "updated": p.Updated,
+		"exit_code": p.ExitCode, "reason": p.Reason, "output_included": body}
+	if body {
+		view["output"], view["truncated"] = p.Output, p.Truncated
+	}
+	return view
 }
 
 func (t *localProcessTools) list() (string, error) {
@@ -183,10 +213,14 @@ func (t *localProcessTools) list() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return localProcessJSON(t.jobs.List(scope))
+	rows := make([]map[string]any, 0)
+	for _, p := range t.jobs.List(scope) {
+		rows = append(rows, processView(p, false))
+	}
+	return localProcessJSON(rows)
 }
 
-func (t *localProcessTools) status(id string, cancel bool) (string, error) {
+func (t *localProcessTools) status(id, action string) (string, error) {
 	if strings.TrimSpace(id) == "" {
 		return "", errors.New("需要程序id")
 	}
@@ -194,11 +228,22 @@ func (t *localProcessTools) status(id string, cancel bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	value, err := t.jobs.Status(scope, id, cancel)
+	value, err := t.jobs.Status(scope, id, action == "cancel")
 	if err != nil {
 		return "", err
 	}
-	return localProcessJSON(value)
+	body := false
+	if action != "cancel" {
+		g, err := t.access.resolve()
+		body = err == nil && t.canReadProcess(g, value)
+		if body && value.Output != "" {
+			t.outputGrant = &g
+		}
+		if !body && action == "read" {
+			return "", errDirectoryDenied
+		}
+	}
+	return localProcessJSON(processView(value, body))
 }
 
 func (t *localProcessTools) ownerScope() (string, error) {

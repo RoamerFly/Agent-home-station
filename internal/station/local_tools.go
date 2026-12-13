@@ -130,6 +130,7 @@ func (h *localChatService) tools(store *companion.Store, in companion.Input) *lo
 			perTurn.access = &scoped
 			perTurn.authority = h.grants
 			perTurn.permissions = tools.grants
+			perTurn.homeRevision = tools.homeRevision
 			tools.process = &perTurn
 		}
 		if tools.creatorApp == "" && h.wechat != nil && !h.wechat.appPower().off() {
@@ -180,6 +181,11 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 	if t.comfyEvidence != nil {
 		if err := t.comfyEvidence.check(ctx, t); err != nil {
 			return err
+		}
+	}
+	if t.process != nil && t.process.outputGrant != nil {
+		if !t.processAvailable(ctx) || t.checkDirectory(ctx, *t.process.outputGrant) != nil {
+			return errDirectoryDenied
 		}
 	}
 	if t.fileEvidence != nil {
@@ -305,7 +311,7 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	for _, access := range accesses {
 		tools, err := access.List(ctx)
 		if t.run != nil && access == t.process && len(tools) > 0 {
-			tools[0].Description = "在大肥鱼家目录中启动、查看或取消 Windows 隔离进程。启动只接受绝对 exe 路径与 argv。聊天宿主按原请求和实际命令绑定启动编号，旧参数 request_key 可省略。跨请求查看或取消旧程序请用已有 id。"
+			tools[0].Description = "在大肥鱼家目录中启动、查看或取消 Windows 隔离进程。启动只接受绝对 exe 路径与 argv。聊天宿主按原请求和实际命令绑定启动编号，旧参数 request_key 可省略。跨请求查看或取消旧程序请用已有 id。list 和 cancel 仅返回状态。status 仅在启动时的家目录和工具授权仍有效时包含输出，read 需要原授权。"
 		}
 		all = append(all, tools...)
 		failures = errors.Join(failures, err)
