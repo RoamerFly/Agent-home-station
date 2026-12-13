@@ -10,7 +10,7 @@
 
 **2026-12-13 · 阶段 1 进行中。** 开发分支为 `codex/creator-workbench-b-20261130`。1.1 至 1.3 和 1.4a 已有验证。工作站样本中的应用和工具仍分别为源码及宿主适配器，独立业务尚未验收。
 
-**下一项为 1.4b 应用直接发现。** 先从干净提交新建 B 站与项目开发组合，复查接口版本和更新后清单一致性。再对照[离线检查器](../../scripts/check_portable_release.py)、[包协议](../../internal/pluginhost/package.go)及实际应用入口实现独立应用可复用的工具发现，不要求工作站进程或全局 Python。
+**下一项为 1.4b 应用直接发现。** 已从干净提交 `d47e8bf9` 核验新组合与临时更新。接下来对照[离线检查器](../../scripts/check_portable_release.py)、[包协议](../../internal/pluginhost/package.go)及实际应用入口实现独立应用可复用的工具发现，不要求工作站进程或全局 Python。
 
 ### 持续目标如何读取和回写
 
@@ -25,7 +25,8 @@
 - 2026-12-13，Windows 构建选择已拆分，见 `ec7f8d77` 和[构建参数](../windows-release-layout.md)。三个新目录实测通过发行及迁移清单校验。基础包为 0 个应用、0 个工具。单选微信只带 1 份应用源码。单选项目开发只带 1 个工具，已准备包内 Python。三者都是工作站构建组合，工作台与工具的脱离主体运行仍待验收。
 - 2026-12-13，`90dd252a` · [基础包冷启动验证](../../scripts/test_windows_base_station.py)。基础包服务在独立临时目录、随机本机端口启动两次，通过真实 HTTP 验证身份、家目录、日记文件和未配置模型时的原文保留。复现命令为 `python -B scripts/test_windows_base_station.py --package <基础包目录>`。聊天引擎另用模拟模型验证真实历史组装和幂等。未验证新机器图形界面、付费模型回复或真实平台。
 - 2026-12-13，`c916575e` · [目录冲突与兼容性测试](../../internal/station/catalog_path_test.go)、[外部工具生命周期](../../internal/station/local_drop_in_tool_test.go)。已为应用目录和项目工具接口增加 `catalog_state`。源码与安装副本、兼容声明与运行状态分开报告。同一 ID 重复时跳过自动登记，手动解析也拒绝选取，Agent 状态与工作站接口返回冲突 ID。旧布局新建外部工具配置归入工具目录，已有旧配置仍可读取。用本轮独立准备的 Windows Python 在临时目录验证外部示例工具发现、配置、启停与升级。
-- 2026-12-13，1.4a · [清单生成与依赖规则](../../scripts/windows_component_catalog.py)、[更新逻辑](../../scripts/update_windows_release.py)、[检查器测试](../../scripts/test_check_portable_release.py)。在 scripts 目录运行 `python -B -X utf8 -m unittest test_check_portable_release test_update_windows_release`，27 项通过。合成样本覆盖缺件、版本冲突、循环、错误架构、重复 ID、未登记入口、接口版本与二进制的绑定，以及包内 Python 的更新和回滚。离线复查旧构建，基础包 0 应用 0 工具，单选微信为源码且旧接口版本未知，单选项目开发为宿主适配器，包内 Python 3.13.13 索引通过。原始源码中 3 个应用、17 个工具可解析，10 个 Python 源码包缺构建期运行时，旧 speech 四项能力均为待迁移。独立 EXE 分类只用合成文件头检验，尚无真实独立任务证据。首次组合构建因工作树未提交且程序未带 Git 标记停在版本核验，待干净提交后复查。
+- 2026-12-13，1.4a · [清单生成与依赖规则](../../scripts/windows_component_catalog.py)、[更新逻辑](../../scripts/update_windows_release.py)、[检查器测试](../../scripts/test_check_portable_release.py)。在 scripts 目录运行 `python -B -X utf8 -m unittest test_check_portable_release test_update_windows_release`，27 项通过。合成样本覆盖缺件、版本冲突、循环、错误架构、重复 ID、未登记入口、接口版本与二进制的绑定，以及包内 Python 的更新和回滚。离线复查旧构建，基础包 0 应用 0 工具，单选微信为源码且旧接口版本未知，单选项目开发为宿主适配器，包内 Python 3.13.13 索引通过。原始源码中 3 个应用、17 个工具可解析，10 个 Python 源码包缺构建期运行时，旧 speech 四项能力均为待迁移。独立 EXE 分类只用合成文件头检验，尚无真实独立任务证据。首次组合构建因工作树未提交且程序未带 Git 标记停在版本核验，复查见下一条。
+- 2026-12-13，`d47e8bf9` · 在干净工作树以 `-LocalStation -WithBilibiliApp -WithProjectDevelopment` 和全新输出目录构建，发行、迁移清单检查均通过。宿主接入接口 0.1.0 符合 B 站 0.9.2 声明，B 站仍为源码，项目开发 0.2.5 仍为宿主适配器。在旧基础包临时副本上用更新脚本的 `payload`、`Replacement` 和清单生成函数替换 134 项，核对更新清单与新构建逐字段相同，保留测试数据。回滚后 13 个原文件的路径和摘要均与操作前相同。仅验证程序文件及清单事务，未运行正式更新、重启登录或真实业务。
 
 ## 一、十项缺口与验收目标
 
