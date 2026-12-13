@@ -10,11 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
+	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/strictjson"
 )
 
 const Protocol = 1
@@ -88,17 +90,68 @@ var (
 )
 
 func Decode(raw []byte, to any) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if d.Decode(to) != nil || d.Decode(new(any)) != io.EOF {
+	if _, err := taskJSON(raw); err != nil || strictjson.DecodeKnownFields(raw, to) != nil {
 		return ErrInvalid
 	}
 	return nil
 }
 
+// encoding/json also matches struct fields case-insensitively. A caller
+// cannot specify two spellings and leave the resolved action to field order.
+func taskJSON(raw json.RawMessage) (any, error) {
+	v, err := strictjson.Decode(raw)
+	if err != nil || !uniqueFields(v) {
+		return nil, ErrInvalid
+	}
+	return v, nil
+}
+
+func uniqueFields(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		seen := make(map[string]bool, len(v))
+		for k, child := range v {
+			fold := strings.ToUpper(k)
+			if seen[fold] || !uniqueFields(child) {
+				return false
+			}
+			seen[fold] = true
+		}
+	case []any:
+		for _, child := range v {
+			if !uniqueFields(child) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func object(raw json.RawMessage) bool {
-	var fields map[string]json.RawMessage
-	return json.Unmarshal(raw, &fields) == nil && fields != nil
+	value, err := taskJSON(raw)
+	_, ok := value.(map[string]any)
+	return err == nil && ok
+}
+
+// Keep exact JSON numbers, including byte offsets above 2^53. Persisted
+// requests may have their object keys reordered by the ledger.
+func sameParameters(before, now json.RawMessage) bool {
+	if bytes.Equal(before, now) {
+		return true
+	}
+	a, err := taskJSON(before)
+	if err != nil {
+		return false
+	}
+	b, err := taskJSON(now)
+	return err == nil && reflect.DeepEqual(a, b)
+}
+
+func (s Service) owns(j pluginhost.Job, req Request) bool {
+	c := j.Context
+	return j.Version == s.Version && j.PackageDigest == s.Digest && j.ConfigRevision == s.ConfigRevision &&
+		c.Account == s.Store.Account() && c.Thread == s.Caller && c.Requester == s.Caller && c.RequestKey == req.TaskID &&
+		c.Purpose == req.Operation && j.Tool == req.Operation
 }
 
 func rejection(req Request, err error) Receipt {
@@ -110,8 +163,12 @@ func rejection(req Request, err error) Receipt {
 		code = "task_not_found"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		code = "interrupted"
-	case errors.Is(err, ErrInvalid), errors.Is(err, ErrChanged), errors.Is(err, ErrDenied):
-		code = err.Error()
+	case errors.Is(err, ErrInvalid):
+		code = ErrInvalid.Error()
+	case errors.Is(err, ErrChanged):
+		code = ErrChanged.Error()
+	case errors.Is(err, ErrDenied):
+		code = ErrDenied.Error()
 	}
 	r := Receipt{Protocol: Protocol, State: "rejected", Outcome: Outcome{ErrorCode: code}}
 	if token.MatchString(req.TaskID) {
@@ -153,6 +210,10 @@ func (s Service) run(ctx context.Context, req Request) (Receipt, error) {
 			original.Tool != s.Tool || original.Protocol != Protocol || original.Action != "submit" {
 			return empty, ErrDenied
 		}
+		// Do not even resolve the old file references under a new program.
+		if !s.owns(j, original) {
+			return empty, ErrChanged
+		}
 		req = original
 	} else if action != "submit" {
 		return empty, ErrInvalid
@@ -192,11 +253,18 @@ func (s Service) run(ctx context.Context, req Request) (Receipt, error) {
 		}
 		reused = !created
 	}
-	if j.Context.Authorization != plan.Authorization || !plan.Check() {
+	current := func(job pluginhost.Job) bool {
+		return s.owns(job, req) && job.Context.Authorization == plan.Authorization &&
+			(len(job.Submission) == 0 || sameParameters(job.Submission, plan.Effective))
+	}
+	if !current(j) || !plan.Check() {
 		return empty, ErrChanged
 	}
 	if action == "cancel" {
 		for j.Recovery() != "terminal" && !j.CancelRequested {
+			if !current(j) || !plan.Check() {
+				return empty, ErrDenied
+			}
 			updated, err := s.Store.RequestJobCancel(ctx, j.ID, j.Revision)
 			if errors.Is(err, pluginhost.ErrRevision) {
 				j, err = s.Store.Job(ctx, j.ID)
@@ -226,7 +294,7 @@ func (s Service) run(ctx context.Context, req Request) (Receipt, error) {
 			return empty, err
 		}
 	}
-	if !plan.Check() {
+	if !current(j) || !plan.Check() {
 		return empty, ErrDenied
 	}
 	return receipt(j, reused)

@@ -159,3 +159,72 @@ func TestUnverifiedAndRevokedTasksNeverReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestControlRequiresOriginalComponentBeforeResolving(t *testing.T) {
+	ctx := t.Context()
+	s, r := synthetic(t, Plan{Check: func() bool { return true }, Execute: func(context.Context, func(Progress) error) Outcome {
+		return Outcome{Progress: Progress{Unit: "bytes", Processed: 5, Total: 10}, Continuation: json.RawMessage(`{"offset":5}`)}
+	}})
+	if got := s.Run(ctx, r); got.State != "partial" {
+		t.Fatal(got)
+	}
+	for _, field := range []string{"program", "version", "configuration", "caller", "effective"} {
+		next := s
+		switch field {
+		case "program":
+			next.Digest = "different"
+		case "version":
+			next.Version = "2"
+		case "configuration":
+			next.ConfigRevision = "2"
+		case "caller":
+			next.Caller = "wechat"
+		}
+		resolved := false
+		next.Resolve = func(req Request) (Plan, error) {
+			resolved = true
+			plan, err := s.Resolve(req)
+			plan.Effective = json.RawMessage(`{"other":true}`)
+			return plan, err
+		}
+		for _, action := range []string{"status", "cancel"} {
+			q := control(r, action)
+			q.Caller = next.Caller
+			got := next.Run(ctx, q)
+			if got.State != "rejected" || got.Effective != nil || got.Progress.Unit != "" || got.Continuation != nil || got.Artifacts != nil || resolved != (field == "effective") {
+				t.Errorf("%s/%s returned data or touched unapproved resource: %+v resolved=%v", field, action, got, resolved)
+			}
+		}
+	}
+	if got := s.Run(ctx, control(r, "status")); got.State != "partial" || got.CancelRequested {
+		t.Fatal(got)
+	}
+}
+
+func TestChangedComponentCannotCancelPendingTask(t *testing.T) {
+	s, r := synthetic(t, Plan{Check: func() bool { return true }, Execute: func(context.Context, func(Progress) error) Outcome { return Outcome{} }})
+	args, _ := json.Marshal(r)
+	j, _, err := s.Store.CreateComponentJob(t.Context(), s.Tool, pluginhost.Job{Version: s.Version, PackageDigest: s.Digest, ConfigRevision: s.ConfigRevision, Tool: r.Operation, Arguments: args, Context: pluginhost.Invocation{Account: s.Store.Account(), Thread: s.Caller, Requester: s.Caller, Purpose: r.Operation, RequestKey: r.TaskID, Authorization: "grant-1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := s
+	next.ConfigRevision = "2"
+	got := next.Run(t.Context(), control(r, "cancel"))
+	current, err := s.Store.Job(t.Context(), j.ID)
+	if err != nil || current.State != "pending" || current.CancelRequested || got.State != "rejected" {
+		t.Fatal("foreign cancellation", current.State, got, err)
+	}
+	if got := s.Run(t.Context(), control(r, "cancel")); got.State != "cancelled" || !got.CancelRequested {
+		t.Fatal(got)
+	}
+}
+
+func TestRejectAmbiguousTask(t *testing.T) {
+	for _, raw := range []string{`{"caller":"wechat","caller":"station"}`, `{"parameters":{"length":20,"length":5}}`, `{"parameters":{"offset":0,"Offset":1}}`, `{"caller":"wechat","Caller":"station"}`} {
+		var req Request
+		if Decode([]byte(raw), &req) == nil {
+			t.Error("ambiguous task accepted", raw)
+		}
+	}
+}

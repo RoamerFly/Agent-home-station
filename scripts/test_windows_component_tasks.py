@@ -120,6 +120,21 @@ def verify(package=None):
                 "incorrect continuation digest")
         control = dict(protocol=1, caller="local-owner", tool=request["tool"], action="status", task_id="read-1")
         require(invoke(native, root, control) == repeated, "status lost")
+        # A different build still understands the format. It must not obtain
+        # old receipts or cancel work created under the original executable.
+        other_build = root / "另一个版本.exe"
+        subprocess.run(["go", "build", "-ldflags=-buildid=component-test-alt",
+                        "-o", other_build, "./cmd/project-tool"], cwd=SOURCE, check=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW, timeout=180)
+        require(digest(other_build) != digest(native), "second build has the same digest")
+        require(invoke(other_build, root, dict(request, task_id="other-build"))["state"] == "partial",
+                "second build did not work on its own request")
+        for action in ("status", "cancel"):
+            denied = invoke(other_build, root, dict(control, action=action))
+            require(denied["state"] == "rejected" and denied["error_code"] == "resource_changed" and
+                    not any(k in denied for k in ("artifacts", "effective_parameters", "continuation")) and
+                    not denied["progress"]["processed"], "different build obtained old receipt")
+        require(invoke(native, root, control) == repeated, "other build changed original receipt")
         denied = invoke(native, root, dict(request, task_id="bad", parameters={"path": "not-an-input"}))
         require(denied["error_code"] == "invalid_request", "ambient path accepted")
         pin = digest(native)
@@ -151,6 +166,9 @@ def verify(package=None):
             connected = invoke(app, root, app_request, *flags, pin)
             require(connected == dict(direct, caller=key), "workbench result differs from direct call")
             require(invoke(app, root, app_request, *flags, pin)["reused"], "workbench replay failed")
+            for action in ("status", "cancel"):
+                checked = invoke(app, root, dict(control, caller=key, action=action), *flags, pin)
+                require(checked == dict(connected, reused=True), "terminal receipt changed on control")
         combined = check_components(tools, root / "applications", require_runtimes=True)
         require(combined["ok"] and not combined["warnings"], "native component dependency mismatch")
         native = tools / "项目开发" / native.name
@@ -163,7 +181,7 @@ def verify(package=None):
         sample.write_bytes(raw + b"changed")
         stale = invoke(native, root, dict(resume, task_id="stale"))
         require(stale["error_code"] == "resource_changed", "stale continuation accepted")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":
