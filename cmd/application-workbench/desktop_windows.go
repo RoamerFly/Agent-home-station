@@ -62,6 +62,7 @@ func init() {
 		lifetime, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		drafts.RegisterReview(lifetime, api, library)
+		library.RegisterCleanup(lifetime, api)
 		api.Handle("POST /api/library", library)
 		api.HandleFunc("GET "+bilidesktop.MediaPath+"{key}/{id}/{kind}", library.Media)
 		api.HandleFunc("POST /api/comments", commentPage)

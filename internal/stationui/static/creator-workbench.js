@@ -319,18 +319,22 @@
     const usageBoard = creatorUsageBoard(appURL, request, standalone);
     const cleanupURL = appURL + "/creator-rounds";
     const cleanupJobURL = appURL + "/space-cleanup";
-    const cleanup = standalone || douyin ? undefined : window.createCreatorWorkbenchCleanup({
-      bili,
+    const cleanup = douyin ? undefined : window.createCreatorWorkbenchCleanup({
+      standalone: !!standalone,
+      bili: standalone ? standalone.cleanup : bili,
       getContext: () => ({
-        viewer: connected() ? String(state.account.mid || "") : "", works: state.works, loaded: state.workLoaded,
-        loading: state.busy.has("works"), error: state.errors.get("works"),
+        viewer: connected() ? String(state.account.mid || "") : "",
+        works: standalone ? state.works.filter(work => work.account && work.account === state.account.mid) : state.works,
+        loaded: state.workLoaded,
+        loading: standalone ? standalone.syncing() : state.busy.has("works"),
+        error: standalone && !state.workLoaded ? "" : state.errors.get("works"),
         accountProblem: state.busy.has("account") ? "正在核对 B 站账号…" :
           state.errors.get("account") || "请在角色及设置中连接 B 站账号。"
       }),
-      loadWorks: loadCatalog,
-      getHistory: (offset) => request(cleanupURL + "?view=cleanup&offset=" + offset),
-      getJob: () => request(cleanupJobURL),
-      changeJob: (input) => sendJSON(cleanupJobURL, input),
+      loadWorks: standalone ? standalone.refreshCatalog : loadCatalog,
+      getHistory: (offset) => standalone ? standalone.cleanup("history", {offset}) : request(cleanupURL + "?view=cleanup&offset=" + offset),
+      getJob: () => standalone ? standalone.cleanup("job") : request(cleanupJobURL),
+      changeJob: (input) => standalone ? standalone.cleanup(input.action, input) : sendJSON(cleanupJobURL, input),
       onDeleted(work, parent, id) { applyDeletedWorkComment(work, parent, id); updateCommentColumn(work); },
       ui: { element, button }
     });
@@ -2863,7 +2867,7 @@
           field("自动回复范围", element("div", "readonly", "未回复的主评论及直接回复号主的楼层。跳过未识图和已有人工草稿的评论。")),
           danmakuSettings(interactionReady)
         ];
-        return standalone.settings({intro, form, appRole, count, controls});
+        return standalone.settings({intro, form, appRole, count, controls, cleanup: cleanup?.section});
       }
       const save = button("保存角色设定", "primary");
       save.type = "submit";

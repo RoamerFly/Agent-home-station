@@ -27,6 +27,7 @@ var (
 )
 
 type State struct {
+	Delete string `json:"delete,omitempty"`
 	Reply  string `json:"reply,omitempty"`
 	Like   string `json:"like,omitempty"`
 	LikeAt int64  `json:"like_at,omitempty"`
@@ -166,6 +167,11 @@ func (l *Lease) Reserve(work, id, kind string, batch bool, checked int64) (*Rese
 	old := l.Get(work, id)
 	next := old
 	switch kind {
+	case "delete":
+		if old.Delete != "" {
+			return nil, errors.New("此评论已有删除回执或结果待核对，未重复提交")
+		}
+		next.Delete = "uncertain"
 	case "reply":
 		if old.Reply != "" {
 			return nil, errors.New("本机已有回复回执或结果待核对，已停止重复提交")
@@ -198,7 +204,9 @@ func (r *Reservation) Finish(state string) error {
 	next := r.before
 	switch state {
 	case "accepted", "matched":
-		if r.kind == "reply" {
+		if r.kind == "delete" {
+			next.Delete = "accepted"
+		} else if r.kind == "reply" {
 			next.Reply = "accepted"
 		} else {
 			next.Like = "accepted"

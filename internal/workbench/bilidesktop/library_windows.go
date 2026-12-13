@@ -35,6 +35,7 @@ func (l *Library) applyLikes(mid, work string, snap *bilibili.Snapshot) error {
 }
 
 type Library struct {
+	base         string
 	ApplyLikes   func(string, string, *bilibili.Snapshot) error
 	dir          string
 	client       *http.Client
@@ -71,7 +72,7 @@ var errStorage = errors.New("无法读写本机 B 站数据，请检查当前用
 var positive = regexp.MustCompile("^[1-9][0-9]*$")
 
 func New(base string, beforeChange func() error) *Library {
-	return &Library{
+	return &Library{base: base,
 		dir:     filepath.Join(base, "AgentHome", "Workbenches", "bilibili", "Library"),
 		binding: rand.Text(), beforeChange: beforeChange,
 		client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},

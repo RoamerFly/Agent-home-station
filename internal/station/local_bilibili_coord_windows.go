@@ -37,9 +37,6 @@ func (p *stationVideoPermit) Prior() string {
 }
 
 func (p *stationVideoPermit) Reserve() error {
-	if p.kind == "delete" {
-		return nil
-	}
 	claim, err := p.Lease.Reserve(p.work, p.id, p.kind, p.batch, 0)
 	p.claim = claim
 	return err

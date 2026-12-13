@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchCleanup = function ({ bili, getContext, loadWorks, getHistory, getJob, changeJob, onDeleted, ui }) {
+  window.createCreatorWorkbenchCleanup = function ({ standalone = false, bili, getContext, loadWorks, getHistory, getJob, changeJob, onDeleted, ui }) {
     const { element, button } = ui;
     const confirmTitle = element("h2", "", "确认空间清理");
     confirmTitle.id = "cw-cleanup-confirm-title";
@@ -48,7 +48,7 @@
     status.setAttribute("role", "status");
     const catalogStatus = element("p", "cw-cleanup-status");
     catalogStatus.setAttribute("role", "status");
-    const retryWorks = button("重试读取作品", "quiet", () => void loadWorks());
+    const retryWorks = button(standalone ? "刷新作品" : "重试读取作品", "quiet", () => void loadWorks());
     const list = element("div", "cw-cleanup-results");
     list.setAttribute("aria-label", "待清理评论");
     let viewer = "";
@@ -71,7 +71,7 @@
     const history = new Map();
     const blockOption = element("input");
     blockOption.type = "checkbox";
-    blockOption.checked = true;
+    blockOption.checked = !standalone;
     let job = null;
     let jobAccount = "";
     let jobPending = false;
@@ -85,7 +85,13 @@
     const jobAuthors = element("ul");
     jobAuthors.setAttribute("aria-label", "本次清理作者");
     const pauseJob = button("暂停任务", "", () => void jobCommand("pause"));
-    const resumeJob = button("继续任务", "primary", () => void jobCommand("resume"));
+    const resumeJob = button("继续任务", "primary", async () => {
+      const selected = job;
+      if (standalone && !(await confirmAction("将重新读取原范围的 " + selected.total_works + " 部作品并继续清理" +
+        (selected.uid ? " UID " + selected.uid + " 的评论。" : "仍拉黑你的作者的评论。") +
+        (selected.block_after ? "复核后回拉黑符合条件的作者。" : "") + "删除无法撤销。", "确认继续"))) return;
+      if (selected?.id === job?.id) await jobCommand("resume");
+    });
     const cancelJob = button("中断任务", "quiet", async () => {
       const selected = job;
       if (await confirmAction("停止后续清理和回拉黑，已核实作者与处理结果会保留。", "确认中断")) {
@@ -175,8 +181,8 @@
         context.viewer !== viewer ? "当前 B 站账号已变化，请重新打开空间清理。" :
         context.loading ? "正在读取公开作品…" :
         context.error ? "公开作品加载失败。" + context.error :
-        !works.length ? "当前账号没有可清理的公开作品。" : "";
-      retryWorks.hidden = !context.viewer || context.viewer !== viewer || context.loading || (!context.error && works.length > 0);
+        standalone && !context.loaded ? "请先刷新作品，再检索评论。" : !works.length ? "当前账号没有可清理的公开作品。" : "";
+      retryWorks.hidden = !context.viewer || context.viewer !== viewer || context.loading || (!standalone && !context.error && works.length > 0);
       updateControls();
     }
 
@@ -185,7 +191,7 @@
       if (viewer !== context.viewer) {
         reset();
         uid.value = "";
-        blockOption.checked = true;
+        blockOption.checked = !standalone;
         select.value = "";
       }
       viewer = context.viewer;
@@ -194,7 +200,7 @@
       if (!dialog.open) dialog.showModal();
       scheduleJob();
       if (!viewer) return;
-      if (!context.loaded && !context.loading && !context.error) void loadWorks();
+      if (!context.loaded && !context.loading && !context.error && !standalone) void loadWorks();
     }
 
     function showHistory(hasMore) {
@@ -249,6 +255,12 @@
     }
 
     function acceptJob(result) {
+      if (standalone && result.id && result.status === "running" &&
+          (result.id !== job?.id || job.status !== "running")) {
+        reset();
+        render();
+        blockOption.checked = false;
+      }
       if ((result.deleted || 0) > (job?.deleted || 0)) void readHistory(false);
       job = result;
       jobError = "";
@@ -295,10 +307,11 @@
     function updateJobControls() {
       const summary = jobLabels[job?.status] ?
         jobLabels[job.status] + " · " + (jobPhases[job.phase] || "") + " · 已读取 " + job.read_works + " / " +
-          job.total_works + " 部作品 · 已删除 " + job.deleted + " 条。" : "";
+          job.total_works + " 部作品 · 已删除 " + job.deleted + " 条。" +
+          (standalone && job.accepted ? " 另有 " + job.accepted + " 条已受理，待复核。" : "") : "";
       jobPanel.hidden = !summary && !jobError;
       const observed = job?.observed_authors;
-      jobStatus.textContent = [summary, observed ? "已保存 " + observed + " 位作者的 UID 和名称（供关系核对）。" : "",
+      jobStatus.textContent = [summary, observed ? (standalone ? "已检查 " + observed + " 位作者。" : "已保存 " + observed + " 位作者的 UID 和名称（供关系核对）。") : "",
         job?.reason, jobError].filter(Boolean).join(" ");
       settingsJobStatus.textContent = summary;
       jobAuthors.replaceChildren(...(job?.authors || []).map((author) => element("li", "",
@@ -386,7 +399,7 @@
       const unavailable = !viewer || context.viewer !== viewer || context.loading || !!context.error;
       start.disabled = busy || unavailable || !works?.length || jobRunning();
       oneClick.disabled = busy || unavailable || !works?.length || jobActive() || !!job?.finishing || jobPending;
-      retryWorks.disabled = busy;
+      retryWorks.disabled = busy || (standalone && jobRunning());
       resume.hidden = !pending.length && !workReview;
       resume.disabled = busy || !viewer || context.viewer !== viewer || jobRunning();
       stopButton.hidden = !busy;
@@ -442,7 +455,7 @@
         missingAuthors++;
         return;
       }
-      workReview.rows.push({ key, id, root, author, hasChildren, work,
+      workReview.rows.push({ key, id, root, author, hasChildren, work, proof: row.cleanup_proof,
         name: row.member?.uname || "评论者", text: row.content?.message || "" });
     }
 
@@ -575,15 +588,16 @@
           requireViewer();
           const out = await bili("delete", {
             kind: "video", bvid: row.work.id, root: row.root, target: row.id, account_mid: viewer,
-            cleanup_author: row.author, cleanup_by_uid: row.byUID, cleanup_thread: !!row.hasChildren, request_id: row.requestID
+            cleanup_author: row.author, cleanup_by_uid: row.byUID, cleanup_thread: !!row.hasChildren, request_id: row.requestID, ...(standalone ? { proof: row.proof } : {})
           });
           if (/HTTP (412|429)/.test(out.error || "")) throw new Error(out.error);
           row.deleted = out.state === "accepted";
           row.outcome = row.deleted ? (out.round_warning || "已删除") : out.target_unavailable ? "评论已不存在" :
-            out.state === "not_submitted" || out.comments_closed ? out.error || "已跳过" : "平台回执待核对";
+            out.state === "not_submitted" || out.comments_closed ? out.error || "已跳过" : out.round_warning || "平台回执待核对";
           row.selected = false;
           if (row.deleted) onDeleted(row.work, row.root, row.id);
           render();
+          if (standalone && out.state === "unknown") throw new Error(row.outcome);
         }
         note = stop ? "已停止，未处理项仍可选择。" : "本批处理完成，可查看每条结果。";
       } catch (error) {

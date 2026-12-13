@@ -373,7 +373,26 @@
     const result=await api("danmaku",{...args,action,...options});
     if(current())return result;
   }
+  let cleanupVersion="";
+  async function cleanup(action,fields={}){
+    const {state}=host, a=state.account, ticket=accountEpoch;
+    if(!a.logged_in||fields.account_mid&&fields.account_mid!==a.mid)throw Error("账号已变化，请重新打开清理工具。");
+    if(["delete","start","resume"].includes(action)&&hasEdits())throw Error("请先保存作品页的审核修改，再执行清理。");
+    const {kind,sort,...input}=fields;
+    const result=await api("cleanup",{...input,action,account_mid:a.mid,revision:a.revision});
+    if(ticket!==accountEpoch)throw Error("账号已变化，请重新打开清理工具。");
+    const revision=[a.revision,result.id,result.deleted].join("/");
+    if(action==="delete"&&result.state==="accepted"||action==="job"&&result.deleted&&revision!==cleanupVersion){
+      if(action==="job")cleanupVersion=revision;
+      if(!hasEdits()){
+        state.workComments.clear();
+        state.reviews.clear();
+      }
+    }
+    return result;
+  }
   const local={
+    cleanup, syncing:()=>syncing, refreshCatalog:()=>loadLibrary(true),
     danmaku,
     loadInteraction,saveInteraction,
     account,review,beginReview,saveReview,sendReview,react,

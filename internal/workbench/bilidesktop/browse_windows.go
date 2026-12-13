@@ -202,6 +202,9 @@ func comment(row map[string]any) map[string]any {
 }
 
 func readComments(ctx context.Context, get biliplatform.Get, aid string) (bilibili.Snapshot, error) {
+	return collectComments(ctx, get, aid, false)
+}
+func collectComments(ctx context.Context, get biliplatform.Get, aid string, strict bool) (bilibili.Snapshot, error) {
 	snap := bilibili.Snapshot{Threads: map[string][]map[string]any{}}
 	seen := map[string]bool{}
 	const size = biliplatform.PageSize
@@ -231,7 +234,17 @@ func readComments(ctx context.Context, get biliplatform.Get, aid string) (bilibi
 				return snap, errIncomplete
 			}
 			if children > 0 {
-				_, replies, e := biliplatform.Thread(ctx, get, aid, "1", root)
+				var replies []map[string]any
+				var e error
+				if strict {
+					var live map[string]any
+					live, replies, e = biliplatform.VerifiedThread(ctx, get, aid, root)
+					if e == nil && id(comment(live), "mid") != id(comment(row), "mid") {
+						return snap, errIncomplete
+					}
+				} else {
+					_, replies, e = biliplatform.Thread(ctx, get, aid, "1", root)
+				}
 				if e != nil {
 					return snap, e
 				}

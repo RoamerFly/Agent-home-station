@@ -24,7 +24,7 @@ $("draft").setAttribute("aria-label","回复草稿");
 $("draftStatus").setAttribute("role","status");
 $("cancelEdit").onclick=leaveDraft;
 let page, previous="overview", reads=0;
-function settings({intro,form,appRole,count,controls}) {
+function settings({intro,form,appRole,count,controls,cleanup}) {
   if(page) {
     $("interactionFields").replaceChildren(...controls);
     return page;
@@ -64,7 +64,7 @@ function settings({intro,form,appRole,count,controls}) {
       leaving("settings","account");
       host.openAccount();
     })));
-  page=element("div","cw-page",intro,element("div","cw-settings",form,preview));
+  page=element("div","cw-page",intro,cleanup,element("div","cw-settings",form,preview));
   wireSettings();
   showAccount();
   return page;
