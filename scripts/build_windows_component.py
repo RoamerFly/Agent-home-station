@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.7"
+VERSION = "0.1.8"
 CHANNEL = "development-preview"
 
 
@@ -77,8 +77,8 @@ def directory_capabilities():
               mode={"type": "string", "enum": ["name", "content"]},
               encoding={"type": "string", "enum": ["utf8", "base64"]},
               max_files=nonnegative, page_bytes=nonnegative, exclude_dirs={"type": "array", "items": text})),
-        ("server_delete_preview", "query 预览目录删除清单。需 list、read、delete。非空目录还需 recursive 权限和 recursive=true。按 continuation 续查，删除时传回 path、directory、expected_sha256",
-         dict(paging, path=text, recursive={"type": "boolean"})),
+        ("server_delete_preview", "query 预览删除清单。目录需 list、read、delete，非空另需 recursive 权限和 recursive=true。按 continuation 续查。永久删除须另授 permanent 并传 permanent=true，单文件再传 file=true",
+         dict(paging, path=text, recursive={"type": "boolean"}, permanent={"type": "boolean"}, file={"type": "boolean"})),
     ]
     directory = {"type": "object", "required": ["entries", "recursive"], "additionalProperties": False,
                  "properties": {"recursive": {"type": "boolean"}, "entries": positive}}
@@ -99,8 +99,8 @@ def directory_capabilities():
         ("server_edit", "submit 修改文件，需 read 与 edit，先核对原文件完整摘要。默认替换全文，也可按字节指定 offset 和 length",
          dict(payload, expected_sha256=sha,
               offset=nonnegative, length=nonnegative), ["path", "content", "expected_sha256"]),
-        ("server_delete", "submit 可恢复删除，需 read 与 delete。普通文件用完整摘要。目录先用 server_delete_preview，带回 directory 和清单摘要。成功时 effective_parameters.restore_id 为恢复编号",
-         dict(path=text, expected_sha256=sha, directory=directory), ["path", "expected_sha256"]),
+        ("server_delete", "submit 默认可恢复删除，需 read 和 delete。文件用完整摘要，目录用 server_delete_preview 的 directory 和清单摘要。永久删除不可恢复，须另授 permanent，明确传 permanent=true 及该模式预览返回的 confirmation",
+         dict(path=text, expected_sha256=sha, directory=directory, permanent={"type": "boolean"}, confirmation=sha), ["path", "expected_sha256"]),
         ("server_restore", "submit 原位恢复，需 read 与 restore。使用新任务号，保留原路径和摘要。目录另需 list 和原 directory 参数，递归需 recursive 权限。同名不覆盖",
          dict(path=text, expected_sha256=sha, directory=directory, restore_id=upload["properties"]["id"]), ["path", "expected_sha256", "restore_id"]),
     ]
@@ -158,6 +158,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 若写入在最终改名时异常退出，用项目开发工具 0.1.5 与配套工作台，按工具说明对原任务调用 recover。
 项目开发 0.1.6 起可按工具说明分别授权可恢复删除和原位恢复，操作前请同时更新工作台和工具。
 项目开发 0.1.7 起支持同卷目录的清单预览、删除和恢复，请按工具说明核对 recursive 权限。
+项目开发 0.1.8 和配套工作台支持另行授权的永久删除。默认仍可恢复。永久删除不会生成恢复编号。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
@@ -247,7 +248,7 @@ completed 表示任务已完成，not_published 表示未发布，新建文件�
 副本以原始字节保存于私有数据目录 component-tasks/project-development/trash，恢复成功后清除。不要分享该目录。
 撤权或升级后，主人可在本机用 Tool.exe --state <私有目录> --inspect-trash <恢复编号> 核对原副本。工作台任务加原 --caller 和 --session。
 relative_to_state 是副本相对私有目录的位置，主人可手动复制到新位置。查询不会改动项目，也不会恢复已撤销的授权。
-意外退出可用 recover 核对原任务，结果不明时保留副本。永久删除尚未提供。
+意外退出可用 recover 核对原任务，结果不明时保留副本。本节示例不使用永久删除。
 
 ## 删除与恢复目录
 
@@ -257,6 +258,16 @@ relative_to_state 是副本相对私有目录的位置，主人可手动复制�
 用新任务号向 server_delete 提交 result 中的 path、directory 和 expected_sha256。完成后保存 effective_parameters.restore_id。
 恢复用新任务号向 server_restore 提交相同参数并增加 restore_id。两项成功回执的 manifest 是实际核对过的相对路径清单。
 目录整体移动，不逐个移除子项。中断后按原任务调用 recover。same_volume_required 表示两处不在同一卷，保留原件。
+
+## 永久删除须单独授权
+
+仅在确定不需要恢复时授予 permanent。永久删除会直接移除原件，工具不保留副本。不要以此绕过可恢复删除的同卷要求。
+普通文件仍需 read、delete。目录还需 list，非空目录还要单独授予 recursive 并显式选择递归。
+先用 query 调用 server_delete_preview，传 path 和 permanent=true。单文件加 file=true，非空目录加 recursive=true。
+核对所有页面后，以新任务号调用 server_delete，带回 path、expected_sha256、permanent 和 confirmation，目录还要带回 directory。
+不要把预览的 file、limit 或 cursor 放进提交。预览确认值由工具核对对象和授权用，不能替代主人的授权。
+回执 manifest 只包含已确认移除的项目。partial 或 cancelled 时先核对剩余内容。continuation 只指向重新预览。
+中断后按原任务调用 recover，只核对进度。结果不明时先检查原位置。主人可用 Tool.exe --state <私有目录> --inspect-permanent <原任务编号> 核对已确认的操作。工作台任务另带原 --caller 和 --session。
 
 ## 主人清理未完成的传输
 
@@ -298,7 +309,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.7"
+            version = "0.2.8"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

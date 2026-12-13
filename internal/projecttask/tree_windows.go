@@ -135,6 +135,10 @@ func (t treeSnapshot) artifact(scope, root, path, parent string, recursive bool)
 // Root and descendants stay beneath their opened parent. The root's
 // relative name is "." so the same manifest can verify a relocated tree.
 func scanTree(f *os.File, full string, recursive bool, checkpoint func(int) error) (treeSnapshot, error) {
+	return scanTarget(f, full, true, recursive, checkpoint)
+}
+
+func scanTarget(f *os.File, full string, directory, recursive bool, checkpoint func(int) error) (treeSnapshot, error) {
 	var t treeSnapshot
 	// Batch read-only progress updates, including repeated checks at the
 	// same offset. Always check at the end, and again under the commit lock.
@@ -221,7 +225,7 @@ func scanTree(f *os.File, full string, recursive bool, checkpoint func(int) erro
 		}
 		return nil
 	}
-	err := visit(f, full, ".", true)
+	err := visit(f, full, ".", directory)
 	if err == nil {
 		err = checkpoint(len(t.items))
 	}
@@ -231,6 +235,8 @@ func scanTree(f *os.File, full string, recursive bool, checkpoint func(int) erro
 func (g selectedRoot) previewTree(w workspace, root string, raw json.RawMessage, check func() error) (any, any, error) {
 	var q struct {
 		Path      string `json:"path"`
+		Permanent bool   `json:"permanent,omitempty"`
+		File      bool   `json:"file,omitempty"`
 		Recursive bool   `json:"recursive"`
 		Limit     *int   `json:"limit,omitempty"`
 		Cursor    string `json:"cursor,omitempty"`
@@ -238,7 +244,13 @@ func (g selectedRoot) previewTree(w workspace, root string, raw json.RawMessage,
 	if tooltask.Decode(raw, &q) != nil || q.Limit != nil && *q.Limit < 1 {
 		return nil, nil, tooltask.ErrInvalid
 	}
-	if !g.treeAllowed("delete", q.Recursive) {
+	if q.File && (!q.Permanent || q.Recursive || q.Cursor != "") {
+		return nil, nil, tooltask.ErrInvalid
+	}
+	if q.Permanent && !g.permanentAllowed() {
+		return nil, nil, tooltask.ErrDenied
+	}
+	if !q.File && !g.treeAllowed("delete", q.Recursive) {
 		return nil, nil, tooltask.ErrDenied
 	}
 	slot, err := g.projectTree(q.Path)
@@ -246,33 +258,39 @@ func (g selectedRoot) previewTree(w workspace, root string, raw json.RawMessage,
 		return nil, nil, err
 	}
 	defer slot.parent.Close()
-	state, e := workspacefs.OpenPath(w.state)
-	if e != nil {
-		return nil, nil, tooltask.ErrDenied
-	}
-	defer state.Close()
-	home, e := workspacefs.OpenDirectory(state, ".")
-	if e != nil {
-		return nil, nil, tooltask.ErrDenied
-	}
-	defer home.Close()
-	if e = sameTreeVolume(slot.parent, home); e != nil {
-		return nil, nil, e
+	if !q.Permanent {
+		state, e := workspacefs.OpenPath(w.state)
+		if e != nil {
+			return nil, nil, tooltask.ErrDenied
+		}
+		defer state.Close()
+		home, e := workspacefs.OpenDirectory(state, ".")
+		if e != nil {
+			return nil, nil, tooltask.ErrDenied
+		}
+		defer home.Close()
+		if e = sameTreeVolume(slot.parent, home); e != nil {
+			return nil, nil, e
+		}
 	}
 	parent, err := renameToken(slot.parent)
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := slot.open(false)
+	f, err := slot.openTarget(q.File, false)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer f.Close()
-	t, err := scanTree(f, slot.full, q.Recursive, func(int) error { return check() })
+	t, err := scanTarget(f, slot.full, !q.File, q.Recursive, func(int) error { return check() })
 	if err != nil {
 		return nil, nil, err
 	}
 	artifact := t.artifact(w.scope, root, q.Path, parent, q.Recursive)
+	cursorKey := artifact.SHA256
+	if q.Permanent {
+		cursorKey = t.confirmation(w.scope, root, q.Path, parent, q.Recursive)
+	}
 	limit, offset := 200, 0
 	if q.Limit != nil {
 		limit = *q.Limit
@@ -280,14 +298,22 @@ func (g selectedRoot) previewTree(w workspace, root string, raw json.RawMessage,
 	if q.Cursor != "" {
 		digest, pos, ok := strings.Cut(q.Cursor, ":")
 		offset, err = strconv.Atoi(pos)
-		if !ok || err != nil || digest != artifact.SHA256 || offset <= 0 || offset >= len(t.items) || strconv.Itoa(offset) != pos {
+		if !ok || err != nil || digest != cursorKey || offset <= 0 || offset >= len(t.items) || strconv.Itoa(offset) != pos {
 			return nil, nil, tooltask.ErrChanged
 		}
 	}
 	end := offset + min(limit, len(t.items)-offset)
 	result := map[string]any{"path": q.Path, "directory": treeSpec{q.Recursive, len(t.items)}, "expected_sha256": artifact.SHA256, "bytes": t.bytes, "offset": offset, "limit": limit, "manifest": t.items[offset:end]}
+	if q.Permanent {
+		result["permanent"] = true
+		result["confirmation"] = cursorKey
+		if q.File {
+			delete(result, "directory")
+			result["expected_sha256"] = t.items[0].SHA256
+		}
+	}
 	if end < len(t.items) {
-		q.Cursor = artifact.SHA256 + ":" + strconv.Itoa(end)
+		q.Cursor = cursorKey + ":" + strconv.Itoa(end)
 		return result, q, nil
 	}
 	return result, nil, nil

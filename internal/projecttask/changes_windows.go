@@ -25,16 +25,18 @@ import (
 // A durable task binds the exact input by digest. The submitted bytes never
 // enter the ledger, the effective parameters or a status response.
 type changeSpec struct {
-	Directory *treeSpec   `json:"directory,omitempty"`
-	RestoreID string      `json:"restore_id,omitempty"`
-	Upload    *uploadSpec `json:"upload,omitempty"`
-	Path      string      `json:"path"`
-	Parents   bool        `json:"parents,omitempty"`
-	Expected  string      `json:"expected_sha256,omitempty"`
-	Offset    int64       `json:"offset,omitempty"`
-	Length    *int64      `json:"length,omitempty"`
-	Digest    string      `json:"input_sha256,omitempty"`
-	Bytes     int64       `json:"input_bytes"`
+	Permanent    bool        `json:"permanent,omitempty"`
+	Confirmation string      `json:"confirmation,omitempty"`
+	Directory    *treeSpec   `json:"directory,omitempty"`
+	RestoreID    string      `json:"restore_id,omitempty"`
+	Upload       *uploadSpec `json:"upload,omitempty"`
+	Path         string      `json:"path"`
+	Parents      bool        `json:"parents,omitempty"`
+	Expected     string      `json:"expected_sha256,omitempty"`
+	Offset       int64       `json:"offset,omitempty"`
+	Length       *int64      `json:"length,omitempty"`
+	Digest       string      `json:"input_sha256,omitempty"`
+	Bytes        int64       `json:"input_bytes"`
 }
 
 func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
@@ -46,10 +48,12 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 	switch req.Operation {
 	case "server_delete", "server_restore":
 		var f struct {
-			Path      string          `json:"path"`
-			Expected  string          `json:"expected_sha256"`
-			Directory json.RawMessage `json:"directory"`
-			RestoreID json.RawMessage `json:"restore_id"`
+			Path         string          `json:"path"`
+			Expected     string          `json:"expected_sha256"`
+			Directory    json.RawMessage `json:"directory"`
+			Permanent    json.RawMessage `json:"permanent"`
+			Confirmation json.RawMessage `json:"confirmation"`
+			RestoreID    json.RawMessage `json:"restore_id"`
 		}
 		if tooltask.Decode(req.Parameters, &f) != nil {
 			return req, nil, tooltask.ErrInvalid
@@ -69,8 +73,23 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 			if f.RestoreID != nil {
 				return req, nil, tooltask.ErrInvalid
 			}
-			p.RestoreID = req.TaskID
-		} else if json.Unmarshal(f.RestoreID, &p.RestoreID) != nil || !idPattern.MatchString(p.RestoreID) || p.RestoreID == req.TaskID {
+			if f.Permanent != nil && (string(f.Permanent) == "null" || json.Unmarshal(f.Permanent, &p.Permanent) != nil) {
+				return req, nil, tooltask.ErrInvalid
+			}
+			if p.Permanent {
+				if json.Unmarshal(f.Confirmation, &p.Confirmation) != nil {
+					return req, nil, tooltask.ErrInvalid
+				}
+				if b, e := hex.DecodeString(p.Confirmation); e != nil || len(b) != sha256.Size {
+					return req, nil, tooltask.ErrInvalid
+				}
+			} else {
+				if f.Confirmation != nil {
+					return req, nil, tooltask.ErrInvalid
+				}
+				p.RestoreID = req.TaskID
+			}
+		} else if f.Permanent != nil || f.Confirmation != nil || json.Unmarshal(f.RestoreID, &p.RestoreID) != nil || !idPattern.MatchString(p.RestoreID) || p.RestoreID == req.TaskID {
 			return req, nil, tooltask.ErrInvalid
 		}
 	case "server_mkdir":
@@ -182,6 +201,9 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	if !ok || right == "" || !slices.Contains(g.Allow, right) || (right == "edit" || right == "delete" || right == "restore") && !slices.Contains(g.Allow, "read") {
 		return plan, tooltask.ErrDenied
 	}
+	if p.Permanent && (right != "delete" || !g.permanentAllowed() || p.RestoreID != "") {
+		return plan, tooltask.ErrDenied
+	}
 	if p.Directory != nil && !g.treeAllowed(right, p.Directory.Recursive) {
 		return plan, tooltask.ErrDenied
 	}
@@ -224,7 +246,9 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		}
 		journal := publication{ctx: ctx, store: store, caller: a.Caller, task: req.TaskID, key: publicationKey(w, req, binary, p), observe: observe}
 		var err error
-		if p.Directory != nil {
+		if p.Permanent {
+			err = a.purge(w, req, g, p, &out, checkpoint, commit, &journal)
+		} else if p.Directory != nil {
 			err = a.moveTree(w, req, binary, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Upload != nil {
 			err = a.upload(w, req, binary, g, p, data, &out, checkpoint, commit, &journal)
@@ -268,6 +292,12 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			out.ErrorCode = "access_denied"
 		default:
 			out.ErrorCode = "write_failed"
+		}
+		if p.Permanent && len(out.Manifest) > 0 && out.ErrorCode != "" && out.ErrorCode != "recovery_required" {
+			out.Continuation = purgeContinuation(p, out.ErrorCode)
+			if out.ErrorCode != "cancelled" {
+				out.ErrorCode = ""
+			}
 		}
 		return out
 	}
@@ -338,7 +368,20 @@ func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, 
 	}
 	defer service.Store.Close()
 	if req.Action == "recover" {
-		return a.recoverPublication(ctx, w, req, service), nil
+		return a.purgeProgress(ctx, w, service, a.recoverPublication(ctx, w, req, service)), nil
+	}
+	if req.Action == "submit" && req.Operation == "server_delete" {
+		var p changeSpec
+		if tooltask.Decode(req.Parameters, &p) != nil {
+			return tooltask.Receipt{}, tooltask.ErrInvalid
+		}
+		if p.Permanent {
+			unlock, e := a.purgeLock(req.TaskID, false)
+			if e != nil {
+				return tooltask.Receipt{}, e
+			}
+			defer unlock()
+		}
 	}
 	if req.Action == "cancel" {
 		unlock, e := a.lockChanges()
@@ -347,7 +390,7 @@ func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, 
 		}
 		defer unlock()
 	}
-	return service.Run(ctx, req), nil
+	return a.purgeProgress(ctx, w, service, service.Run(ctx, req)), nil
 }
 
 // VerifyChange never submits or cancels. Only reproduce the private receipt
@@ -373,7 +416,7 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 	}
 	defer service.Store.Close()
 	probe := tooltask.Request{Protocol: tooltask.Protocol, TaskID: req.TaskID, Caller: a.Caller, Tool: ID, Action: "status"}
-	verified := service.Run(ctx, probe)
+	verified := a.purgeProgress(ctx, w, service, service.Run(ctx, probe))
 	if req.Action == "submit" {
 		normalized, _, e := normalizeChange(req)
 		if e != nil || len(req.Resources) != 1 || child.Operation != req.Operation {
@@ -391,7 +434,11 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 		verified.Reused = child.Reused
 		if verified.State == "completed" && !verified.Reused {
 			g := w.roots[req.Resources[0]]
-			if child.Operation == "server_mkdir" {
+			if want.Permanent {
+				if e := verifyPurge(w, req, g, want, verified); e != nil {
+					return empty, e
+				}
+			} else if child.Operation == "server_mkdir" {
 				dir, e := g.openDir(want.Path)
 				if e != nil {
 					return empty, e

@@ -31,7 +31,7 @@
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete` 和 `server_restore`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.7`，其余三包为 `0.1.7`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.8`，其余三包为 `0.1.8`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -195,7 +195,7 @@ $demo
 
 ### 跨进程分段写入
 
-用项目开发工具 0.1.7 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.8 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -290,13 +290,13 @@ $demo
 ~~~
 
 - **恢复编号**来自删除成功回执的 `effective_parameters.restore_id`，等于原删除任务号。恢复要换新任务号，保留原目录 ID、相对路径和完整摘要。同名时返回 `already_exists`，先核对新文件并另存，再用新任务号恢复。恢复会重建文件和核对内容，文件 ID、创建和修改时间可能变化。
-- **私有副本**按原始字节保存在工具数据的 `component-tasks/project-development/trash` 下。请保管整个私有目录。恢复成功后移除副本。当前不支持永久删除。
+- **私有副本**按原始字节保存在工具数据的 `component-tasks/project-development/trash` 下。请保管整个私有目录。恢复成功后移除副本。本节仅使用可恢复删除。
 - **授权变化**会使旧恢复编号无法由应用继续使用。改授权或换程序前请先恢复所需文件。变更后，主人仍可用 `.\Tool.exe --state $state --inspect-trash $id` 核对已完成删除的副本。工作台任务再带原来的 `--caller bilibili --session demo` 等参数。`relative_to_state` 给出相对于工具数据目录的副本位置，可由主人复制到安全的新位置。此命令只查验内容，不改项目，也不会给应用重新授权。
 - **进程中断**时保留副本和原账本，按下节核对原任务。`not_deleted` 表示原件仍在，`not_published` 表示恢复未写入目标。状态未定时保留全部资料，尤其不要重发删除。
 
 ### 可恢复删除一个目录
 
-项目开发工具 0.1.7 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
+项目开发工具 0.1.8 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
 
 - 空目录的预览和删除要求 `list`、`read`、`delete`，恢复要求 `list`、`read`、`restore`。默认只允许空目录，遇到非空目录返回 `directory_not_empty`。
 - 删除非空目录，还要在主人目录和所用会话分别授权 `recursive`，预览时明确传 `recursive=true`。恢复也检查递归权限。
@@ -341,6 +341,47 @@ $demo
 ~~~
 
 提交中断后按原任务调用 `recover` 核对两侧的位置和清单。未发生移动时会返回 `not_deleted` 或 `not_published`。原位置和暂存位置都有内容，或清单无法匹配时，先保留两处数据，不要重复删除。主人可用 `--inspect-trash` 核验已完成删除且仍在私有目录中的原目录。
+
+### 永久删除的独立授权
+
+**默认删除可恢复。永久删除不保留副本，也没有恢复编号。** 这种操作直接移除文件或目录，不保证擦除磁盘上的每个数据块。请勿为了绕过同卷要求而开启它。
+
+1. 只对确实允许永久删除的项目授予 `read,delete,permanent`。目录还要 `list`，非空目录还要 `recursive`。通过工作台调用时，主人目录和对应应用会话都要有这些权限。
+2. 用 `query` 调用 `server_delete_preview`，传入相对路径 `path` 和 `permanent=true`。普通文件加 `file=true`，非空目录加 `recursive=true`。逐页核对清单。`confirmation` 绑定预览时的授权和对象版本，无法代替主人授权。
+3. 用新任务号向 `server_delete` 提交 `submit`，带回 `path`、`expected_sha256`、`permanent` 和 `confirmation`，目录还要带回 `directory`。不要传入预览用的 `file`、`limit` 或 `cursor`。对象发生变化时，重新核对新清单。
+
+下例只删除它刚在临时目录中创建的示例文件。在新版项目开发工具目录中打开 PowerShell 运行。
+
+~~~powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$project = Join-Path $demo "示例项目"
+New-Item -ItemType Directory -Path $project -ErrorAction Stop | Out-Null
+$file = Join-Path $project "临时.txt"
+[IO.File]::WriteAllText($file, "仅用于演示")
+.\Tool.exe --state $state --grant work --directory $project --allow read,delete,permanent
+$q = @{protocol=1; caller="local-owner"; task_id="check-file"; tool="project-development"; action="query"; resources=@("work"); operation="server_delete_preview"; parameters=@{path="临时.txt"; file=$true; permanent=$true}}
+$page = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try { $expected = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("仅用于演示"))).Replace("-", "") }
+finally { $sha.Dispose() }
+if ($page.state -ne "completed" -or $page.result.expected_sha256 -ne $expected) { throw "预览不符" }
+$page.result.manifest
+$q.action = "submit"
+$q.task_id = "purge-file"
+$q.operation = "server_delete"
+$q.parameters = @{path="临时.txt"; permanent=$true; expected_sha256=$page.result.expected_sha256; confirmation=$page.result.confirmation}
+$deleted = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($deleted.state -ne "completed" -or (Test-Path -LiteralPath $file)) { throw "请核对任务记录" }
+.\Tool.exe --state $state --inspect-permanent purge-file
+$demo
+~~~
+
+`manifest` 按移除顺序只列已确认的项目。出现 `partial` 或 `cancelled` 时，先核对剩余文件。`continuation` 只指向重新预览。中断后用原任务号调用 `recover`，它只核对进度，不继续删除。若移除后还没记账就退出，结果可能仍为 `in_progress_or_unknown`。请先检查原位置与记录，不要自动重试。
+
+主人在撤权后也可按上例使用 `--inspect-permanent` 核对原任务的 `confirmed` 清单。查询工作台任务时还要带原来的 `--caller` 和 `--session`。查账不会恢复会话授权。
 
 ### 写入中断后如何核对
 

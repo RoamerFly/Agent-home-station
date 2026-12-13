@@ -64,7 +64,7 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-def verify_ui(origin, offline, capabilities):
+def verify_ui(origin, offline, capabilities, version):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
@@ -84,6 +84,7 @@ def verify_ui(origin, offline, capabilities):
         expect(dialog).to_contain_text("文件摘要")
         if "server_delete_preview" in capabilities:
             expect(dialog).to_contain_text("预览目录删除")
+        expect(dialog.get_by_text("永久删除（需单独授权）", exact=False)).to_have_count(int(version == "0.1.8"))
         if "server_delete" in capabilities:
             expect(dialog).to_contain_text("可恢复删除、恢复文件")
         if "server_edit" in capabilities:
@@ -175,7 +176,7 @@ def verify(previews, ui):
                 for row in rows:
                     check_preview(row, repaired or row["id"] != "wechat", "tools.list")
                     if row["id"] == "bilibili":
-                        offline = row["native"]["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7")
+                        offline = row["native"]["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.2.8")
                     if row["switch"] != "not_registered" or row["workbench_mounted"]:
                         raise RuntimeError("preview exposed a workbench")
                     if row["source_available"] or row["install_state"] != "not_installed":
@@ -188,7 +189,7 @@ def verify(previews, ui):
                     template = Path(__file__).resolve().parents[1] / "templates/plugins/python-stdio"
                     shutil.copytree(template, package / "publictools/example-echo")
                     preview = next(row for row in tools if row["id"] == tool)
-                    verify_ui(origin, offline, preview["native"]["capabilities"])
+                    verify_ui(origin, offline, preview["native"]["capabilities"], preview["native"]["version"])
                     tools = request("/api/local/project-tools")["tools"]
                     echo = next(row for row in tools if row["id"] == "example-echo")
                     if not echo["installed"] or echo["enabled"]:
@@ -217,17 +218,17 @@ def check_preview(row, valid, operation):
     if row["catalog_state"] != ("standalone" if valid else "invalid") or native["verified"] != valid:
         raise RuntimeError("incorrect preview state for " + row["id"])
     expected = [operation] if valid else []
-    if valid and row["id"] == "bilibili" and native["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7"):
+    if valid and row["id"] == "bilibili" and native["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.2.8"):
         expected.append("bilibili.comments")
-    if valid and row["id"] == "project-development" and native["version"] in ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"):
+    if valid and row["id"] == "project-development" and native["version"] in ("0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"):
         expected.extend(["server_status", "server_list", "server_read"])
-        if native["version"] in ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"):
+        if native["version"] in ("0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"):
             expected.append("server_search")
-        if native["version"] == "0.1.7":
+        if native["version"] in ("0.1.7", "0.1.8"):
             expected.append("server_delete_preview")
-        if native["version"] in ("0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"):
+        if native["version"] in ("0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"):
             expected.extend(["server_mkdir", "server_write", "server_edit"])
-        if native["version"] in ("0.1.6", "0.1.7"):
+        if native["version"] in ("0.1.6", "0.1.7", "0.1.8"):
             expected.extend(["server_delete", "server_restore"])
     if native["station_authorized"] or native.get("capabilities", []) != expected:
         raise RuntimeError("incorrect capability or authorization for " + row["id"])

@@ -29,23 +29,30 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.7")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.8")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
-        self.assertEqual(plan["version"], "0.1.7")
+        self.assertEqual(plan["version"], "0.1.8")
         catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
         for item in catalog:
             fields = item["input_schema"]["properties"]
+            if item["id"] == "server_delete_preview":
+                self.assertEqual(set(fields), {"path", "limit", "cursor", "recursive", "permanent", "file"})
             if item["id"] in ("server_delete", "server_restore"):
                 keys = ["path", "expected_sha256"]
                 if item["id"] == "server_restore":
                     keys.append("restore_id")
                 self.assertEqual(item["input_schema"]["required"], keys)
-                self.assertEqual(set(fields), set(keys) | {"directory"})
+                optional = {"directory"}
+                if item["id"] == "server_delete":
+                    optional.update(["permanent", "confirmation"])
+                    self.assertEqual(fields["permanent"]["type"], "boolean")
+                    self.assertEqual(fields["confirmation"], fields["expected_sha256"])
+                self.assertEqual(set(fields), set(keys) | optional)
                 self.assertEqual(fields["directory"]["required"], ["entries", "recursive"])
                 self.assertEqual(item["permissions"], ["workspace.read", "workspace.write"])
             if item["id"] in ("server_write", "server_edit"):

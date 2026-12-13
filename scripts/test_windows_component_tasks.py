@@ -216,10 +216,34 @@ def verify_directory_changes(call, change, project, dirname):
             digest(file) == original and (folder / "sub" / "空目录").is_dir(), "incomplete restored tree")
 
 
+def verify_permanent(call, change, project, dirname):
+    for kind in ("file", "tree"):
+        path = dirname + "/永久删除-" + kind
+        target = project / path
+        if kind == "tree":
+            (target / "empty").mkdir(parents=True)
+            (target / "file.bin").write_bytes(b"synthetic")
+        else:
+            target.write_bytes(b"synthetic")
+        preview = dict(change, task_id="preview-" + kind, action="query", operation="server_delete_preview",
+                       parameters=dict(path=path, permanent=True, file=kind == "file", recursive=kind == "tree"))
+        result = call(preview)["result"]
+        params = {k: result[k] for k in ("path", "expected_sha256", "directory", "permanent", "confirmation")
+                  if k in result}
+        remove = dict(change, task_id="purge-" + kind, operation="server_delete", parameters=params)
+        bad = dict(remove, task_id="bad-confirm-" + kind, parameters=dict(params, confirmation="0" * 64))
+        require(call(bad)["error_code"] == "resource_changed" and target.exists(), "forged confirmation")
+        deleted = call(remove)
+        require(deleted["state"] == "completed" and deleted["manifest"] == result["manifest"][::-1]
+                and not target.exists() and "restore_id" not in deleted["effective_parameters"], "bad purge")
+        target.write_bytes(b"replacement")
+        require(call(remove) == dict(deleted, reused=True) and target.read_bytes() == b"replacement", "purge replay")
+
+
 def verify_changes(native, root, apps, pin):
     project = root / "写入测试"
     project.mkdir()
-    rights = "list,read,create,mkdir,edit,delete,restore,recursive"
+    rights = "list,read,create,mkdir,edit,delete,restore,recursive,permanent"
     grant(native, root, "--grant", "write", "--directory", project, "--allow", rights)
     for key in ("local-owner", *apps):
         owner = key == "local-owner"
@@ -309,6 +333,7 @@ def verify_changes(native, root, apps, pin):
                 restored["artifacts"][0]["sha256"] == digest(target), "restore failed")
         require(call(restore) == dict(restored, reused=True), "restore replay")
         verify_directory_changes(call, change, project, dirname)
+        verify_permanent(call, change, project, dirname)
         verify_uploads(call, change, project, dirname)
         if not owner:
             data = b"cleanup"
@@ -324,6 +349,12 @@ def verify_changes(native, root, apps, pin):
             require(call(dict(status, action="recover"))["state"] == "rejected", "recovery after revoke")
             require(call(dict(recycle, task_id="revoked-delete"))["state"] == "rejected"
                     and target.read_bytes() == b"newer", "delete ignored revocation")
+            inspect = [native, "--state", root / "ledger", *scope, "--inspect-permanent", "purge-tree"]
+            checked = subprocess.run(inspect, cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+                                     creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=30)
+            info = json.loads(checked.stdout)
+            require(info["state"] == "completed" and len(info["confirmed"]) == 3
+                    and info["path"] == dirname + "/永久删除-tree", "owner lost audit after revocation")
             cleanup = [native, "--state", root / "ledger", *scope, "--cleanup-upload", "unused"]
 
             def owner_cleanup(*flags):
@@ -490,7 +521,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

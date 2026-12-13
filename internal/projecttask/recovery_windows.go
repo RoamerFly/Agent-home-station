@@ -24,7 +24,8 @@ import (
 // removes it atomically with the final receipt.
 type publicationRecord struct {
 	Temp, Parent, Original, Output string
-	TrashID                        string `json:"trash_id,omitempty"`
+	TrashID                        string                   `json:"trash_id,omitempty"`
+	Purge                          []tooltask.ManifestEntry `json:"purge,omitempty"`
 	Artifact                       tooltask.Artifact
 	MAC                            []byte
 }
@@ -33,6 +34,7 @@ type publication struct {
 	store             *pluginhost.Store
 	caller, task, key string
 	trashID           string
+	purge             []tooltask.ManifestEntry
 	seal              func() error
 	checkStage        func(parent, stage *os.File) error
 	observe           func(string)
@@ -75,7 +77,7 @@ func (j *publication) prepare(parent, old, stage *os.File, temp string, artifact
 			return err
 		}
 	}
-	r := publicationRecord{Temp: temp, Artifact: artifact, TrashID: j.trashID}
+	r := publicationRecord{Temp: temp, Artifact: artifact, TrashID: j.trashID, Purge: j.purge}
 	var err error
 	if r.Parent, err = renameToken(parent); err != nil {
 		return err
@@ -128,6 +130,10 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	}
 	g, ok := w.roots[req.Resources[0]]
 	if !ok {
+		return status()
+	}
+	if p.Permanent {
+		a.recoverPurge(ctx, w, svc, job, req, g, p, r, prior.Progress)
 		return status()
 	}
 	if p.Directory != nil {
