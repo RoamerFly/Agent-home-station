@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/websession"
 )
@@ -14,6 +15,14 @@ import (
 type projectReview struct{}
 
 type nativeTurn struct{}
+
+func (t *localToolSet) nativeWritable() bool { return false }
+func (t *localToolSet) nativeCheckpoint(op companion.LocalToolCheckpoint) map[string]any {
+	return map[string]any{"state": "grant_changed"}
+}
+func (t *localToolSet) callNativeChange(context.Context, string, json.RawMessage) (string, error) {
+	return "", errDirectoryDenied
+}
 
 func (t *localToolSet) bindNativeProject(func() bool) {}
 

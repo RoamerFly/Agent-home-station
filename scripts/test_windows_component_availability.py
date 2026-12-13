@@ -65,7 +65,7 @@ def verify_comment_download(browser, static):
 
 
 BILI_PREVIEWS = {f"0.2.{i}" for i in range(16)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(16)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(17)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -121,6 +121,19 @@ def verify_ui(origin, offline, capabilities, version):
             page.locator("#tool-dialog-refresh").click()
             expect(dialog.get_by_label("主聊天 · projects")).to_be_checked()
             expect(dialog.get_by_label("我信任此版本")).not_to_be_checked()
+            if PROJECT_PREVIEWS.get(version, -1) >= 16:
+                expect(dialog.get_by_label("B 站 · 编辑文件")).to_be_disabled()
+                create = dialog.get_by_label("主聊天 · 新建文件")
+                expect(create).not_to_be_checked()
+                create.check()
+                expect(dialog.get_by_label("主聊天 · 编辑文件")).not_to_be_checked()
+                dialog.get_by_label("我信任此版本").check()
+                dialog.get_by_role("button", name="批准所选读写权限").click()
+                expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件")
+                expect(create).to_be_checked()
+                dialog.get_by_label("主聊天 · projects").uncheck()
+                expect(create).to_be_disabled()
+                expect(create).not_to_be_checked()
             dialog.get_by_role("button", name="停用独立工具").click()
             expect(dialog).to_contain_text("未获调用授权")
             expect(dialog.get_by_label("主聊天 · projects")).not_to_be_checked()

@@ -618,6 +618,9 @@ p.publication-authorization-note,
 .native-project-settings { overflow-wrap: anywhere; }
 .native-project-settings label { display: flex; align-items: center; gap: var(--s-2); padding-block: var(--s-1); font-size: var(--fs-caption); cursor: pointer; }
 .native-project-settings input { flex: none; }
+.native-project-scope { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-1) var(--s-3); border-bottom: 1px solid var(--border); padding-block: var(--s-2); }
+.native-project-rights { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-3); }
+.native-project-rights label:has(:disabled) { color: var(--text-muted); cursor: default; }
 .project-tool-permissions strong { font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .project-tool-permissions span { color: var(--text-muted); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .project-tool-voice-list, .project-tool-workflow-list { display: flex; flex-wrap: wrap; gap: var(--s-1); max-height: 8rem; overflow: auto; }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,10 @@ import (
 )
 
 func run(ctx context.Context, caller, input, state, session, expected string, in io.Reader, out io.Writer) error {
+	return runTask(ctx, caller, input, state, session, expected, in, out, false)
+}
+
+func runTask(ctx context.Context, caller, input, state, session, expected string, in io.Reader, out io.Writer, guarded bool) error {
 	switch caller {
 	case "local-owner", "bilibili", "douyin", "wechat", "station":
 	default:
@@ -33,8 +38,21 @@ func run(ctx context.Context, caller, input, state, session, expected string, in
 		return tooltask.ErrInvalid
 	}
 	var req tooltask.Request
-	data, err := io.ReadAll(in)
+	var data []byte
+	var err error
+	var stream *json.Decoder
+	if guarded {
+		stream = json.NewDecoder(in)
+		var raw json.RawMessage
+		err = stream.Decode(&raw)
+		data = raw
+	} else {
+		data, err = io.ReadAll(in)
+	}
 	if err != nil || tooltask.Decode(data, &req) != nil || req.Caller != caller || req.Tool != projecttask.ID {
+		return tooltask.ErrInvalid
+	}
+	if guarded && (input != "" || req.Action != "submit" || session == "" || expected == "") {
 		return tooltask.ErrInvalid
 	}
 	if req.Action == "query" && req.Operation != projecttask.ProcessRead {
@@ -64,6 +82,21 @@ func run(ctx context.Context, caller, input, state, session, expected string, in
 		access := projecttask.Access{State: state, Caller: caller, Session: session}
 		if req.Action == "query" {
 			return json.NewEncoder(out).Encode(access.QueryBinary(ctx, req, expected, hex.EncodeToString(hash.Sum(nil))))
+		}
+		if guarded {
+			confirm := func() error {
+				challenge := projecttask.CommitChallenge{TaskID: req.TaskID, Nonce: rand.Text()}
+				var answer projecttask.CommitChallenge
+				if json.NewEncoder(out).Encode(challenge) != nil || stream.Decode(&answer) != nil || answer != challenge {
+					return tooltask.ErrDenied
+				}
+				return ctx.Err()
+			}
+			r, err := access.GuardedChangeTask(ctx, req, expected, hex.EncodeToString(hash.Sum(nil)), confirm)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(r)
 		}
 		r, err := access.ChangeTask(ctx, req, expected, hex.EncodeToString(hash.Sum(nil)))
 		if err != nil {
@@ -117,6 +150,7 @@ func main() {
 	input := flag.String("input", "", "本机主人本次选定的只读文件")
 	state := flag.String("state", "", "本机主人指定的私有任务数据目录")
 	caller := flag.String("caller", "local-owner", "本机调用来源，用于隔离回执，不授予额外权限")
+	guarded := flag.Bool("station-commit", false, "由工作站在写入前通过标准输入输出复核授权")
 	expected := flag.String("authorization-version", "", "只接受指定版本的目录授权")
 	session := flag.String("session", "", "工作台当前会话 ID")
 	grant := flag.String("grant", "", "登记目录 ID，或授权工作台会话使用此目录")
@@ -132,7 +166,7 @@ func main() {
 	defer stop()
 	var err error
 	switch {
-	case flag.NArg() != 0:
+	case flag.NArg() != 0 || *guarded && (*inspect != "" || *audit != "" || *cleanup != "" || *confirm != "" || *grant != "" || *revoke != "" || *directory != "" || *allow != "" || *input != ""):
 		err = tooltask.ErrInvalid
 	case *inspect != "" || *audit != "":
 		if *inspect != "" && *audit != "" || *cleanup != "" || *confirm != "" || *grant != "" || *revoke != "" || *input != "" || *expected != "" || *directory != "" || *allow != "" {
@@ -181,7 +215,7 @@ func main() {
 	case *directory != "" || *allow != "":
 		err = tooltask.ErrInvalid
 	default:
-		err = run(ctx, *caller, *input, *state, *session, *expected, os.Stdin, os.Stdout)
+		err = runTask(ctx, *caller, *input, *state, *session, *expected, os.Stdin, os.Stdout, *guarded)
 	}
 	if err != nil {
 		code := "component_unavailable"

@@ -21,35 +21,41 @@ import (
 
 const nativeProjectRoute = "/api/local/project-tools/project-development/native"
 
+var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit"}
+
 var projectQueries = []string{"server_status", "server_list", "server_read", "server_search"}
 
 type projectBuild struct {
+	CanWrite bool   `json:"can_write,omitempty"`
 	Version  string `json:"version"`
 	Manifest string `json:"manifest_sha256"`
 	Binary   string `json:"exe_sha256"`
 }
 
 type projectApproval struct {
-	Revision string            `json:"revision"`
-	Owner    string            `json:"owner"`
-	Build    projectBuild      `json:"build"`
-	Targets  map[string]string `json:"targets"` // caller -> exact directory registry version
+	Writes   map[string][]string `json:"writes,omitempty"`
+	Revision string              `json:"revision"`
+	Owner    string              `json:"owner"`
+	Build    projectBuild        `json:"build"`
+	Targets  map[string]string   `json:"targets"` // caller -> exact directory registry version
 }
 
 type projectReview struct {
-	Revision  string        `json:"revision"`
-	Candidate *projectBuild `json:"candidate,omitempty"`
-	Approved  *projectBuild `json:"approved,omitempty"`
-	Targets   []string      `json:"targets"`
-	Active    []string      `json:"active"`
-	Review    string        `json:"review,omitempty"`
+	Writes    map[string][]string `json:"writes,omitempty"`
+	Revision  string              `json:"revision"`
+	Candidate *projectBuild       `json:"candidate,omitempty"`
+	Approved  *projectBuild       `json:"approved,omitempty"`
+	Targets   []string            `json:"targets"`
+	Active    []string            `json:"active"`
+	Review    string              `json:"review,omitempty"`
 }
 
 type projectDecision struct {
-	Revision string   `json:"revision"`
-	Action   string   `json:"action"`
-	Review   string   `json:"review,omitempty"`
-	Targets  []string `json:"targets,omitempty"`
+	Writes   map[string][]string `json:"writes,omitempty"`
+	Revision string              `json:"revision"`
+	Action   string              `json:"action"`
+	Review   string              `json:"review,omitempty"`
+	Targets  []string            `json:"targets,omitempty"`
 }
 
 func (s *localProjectTools) approvalPath() string {
@@ -80,7 +86,12 @@ func projectCandidate(p discoveredToolPackage, v *nativeComponentStatus) *projec
 			return nil
 		}
 	}
-	return &projectBuild{v.Version, p.digest, p.Files["Tool.exe"]}
+	build := &projectBuild{Version: v.Version, Manifest: p.digest, Binary: p.Files["Tool.exe"]}
+	build.CanWrite = pluginhost.DependencyCompatible(">=0.1.16 <0.2.0", v.Version) && slices.Contains(p.Permissions, "workspace.write")
+	for op := range projectWriteRights {
+		build.CanWrite = build.CanWrite && slices.Contains(v.Capabilities, op)
+	}
+	return build
 }
 
 func (s *localProjectTools) currentProjectBuild() (*projectBuild, string) {
@@ -149,6 +160,7 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 		return
 	}
 	v.Approved = &a.Build
+	v.Writes = a.Writes
 	for caller, version := range a.Targets {
 		v.Targets = append(v.Targets, caller)
 		if key != "" && key == a.Owner && candidate != nil && *candidate == a.Build && version != "" && projectProbe(ctx, s.projectAccess(a, caller), version) == version {
@@ -161,6 +173,11 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 		view.Native.StationAuthorized = true
 		if !view.Installed {
 			view.BusinessState = "native_read_only"
+			for _, caller := range v.Active {
+				if len(a.Writes[caller]) > 0 {
+					view.BusinessState = "native_file_access"
+				}
+			}
 		}
 	}
 }
@@ -205,10 +222,24 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 			return errDirectoryDenied
 		}
 		next.Owner, next.Build = key, *candidate
-		rights := []string{"list", "read", "search"}
+		for caller, ops := range d.Writes {
+			if !candidate.CanWrite || !slices.Contains(d.Targets, caller) || len(ops) == 0 {
+				return errDirectoryDenied
+			}
+			for i, op := range ops {
+				if projectWriteRights[op] == "" || slices.Contains(ops[:i], op) {
+					return errDirectoryDenied
+				}
+			}
+		}
+		next.Writes = d.Writes
 		for _, caller := range d.Targets {
 			if next.Targets[caller] != "" || !slices.Contains([]string{"station", "bilibili", "douyin"}, caller) {
 				return errDirectoryDenied
+			}
+			rights := []string{"list", "read", "search"}
+			for _, op := range d.Writes[caller] {
+				rights = append(rights, projectWriteRights[op])
 			}
 			access.appID = caller
 			if caller == "station" {
@@ -238,7 +269,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 			return errDirectoryDenied
 		}
 	case "disable":
-		if len(d.Targets) != 0 || d.Review != "" || len(old.Targets) == 0 {
+		if len(d.Targets) != 0 || len(d.Writes) != 0 || d.Review != "" || len(old.Targets) == 0 {
 			return errDirectoryDenied
 		}
 	default:

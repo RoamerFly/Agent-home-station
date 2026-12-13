@@ -21,6 +21,7 @@ APPLICATIONS = {
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
+PROJECT_VERSION = "0.1.16"
 CHANNEL = "development-preview"
 
 
@@ -228,6 +229,11 @@ $request | .\\Tool.exe --input "D:\\示例\\文件.bin" --state "D:\\工具数�
 新任务请更换 task_id。相同请求重试时读取原回执。任务数据请放在组件目录外并妥善保留。
 可用 offset 和 length 指定字节范围，用 page_bytes 分页。每页摘要仅覆盖该页实际处理的字节。
 若状态为 partial，使用新任务 ID 并把 continuation 作为下一次 parameters。
+
+## 可选的工作站接入
+
+将完整工具目录放在工作站的 `publictools` 下。请在工作站打开「项目开发」，核对版本和程序摘要，再在「项目目录授权」选择入口。主聊天、B 站和抖音各用自己的 projects。只读是默认值。建目录、新建文件和编辑文件可按入口单独批准。编辑要先核对原文件的完整摘要。
+工作站会自动进行写入前确认。重新批准或停用前先查清未完成的写入任务。下面的命令只供独立使用，请单独指定私有数据目录。
 
 ## 选择目录和权限
 
@@ -437,7 +443,7 @@ def build(kind, key, output):
         capabilities = [capability(kind)]
         if not app:
             capabilities.extend(directory_capabilities())
-        version = VERSION
+        version = VERSION if app else PROJECT_VERSION
         if key == "bilibili":
             version = "0.2.15"
             command.extend(["-tags", "workbench_bilibili"])

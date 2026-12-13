@@ -99,6 +99,29 @@ func TestHostComponentMissingDependency(t *testing.T) {
 	}
 }
 
+func TestNativeProjectWriteCompatibility(t *testing.T) {
+	p := discoveredToolPackage{}
+	p.ID = "project-development"
+	p.Permissions = []string{"workspace.read", "workspace.write"}
+	p.Runtime.Transport, p.Runtime.Entrypoint = "native-cli", "Tool.exe"
+	v := &nativeComponentStatus{Verified: true, DependenciesReady: true, Version: "0.1.15", Capabilities: append(slices.Clone(projectQueries), "server_mkdir", "server_write", "server_edit")}
+	check := func(want bool) {
+		t.Helper()
+		candidate := projectCandidate(p, v)
+		if candidate == nil || candidate.CanWrite != want {
+			t.Fatalf("candidate %v, want write %v", candidate, want)
+		}
+	}
+	check(false)
+	v.Version = "0.1.16"
+	check(true)
+	p.Permissions = p.Permissions[:1]
+	check(false)
+	p.Permissions = p.Permissions[:2]
+	v.Capabilities = v.Capabilities[:len(v.Capabilities)-1]
+	check(false)
+}
+
 func TestNativeComponentCatalog(t *testing.T) {
 	root := os.Getenv("AHS_NATIVE_PREVIEW_ROOT")
 	if root == "" {
@@ -135,7 +158,7 @@ func TestNativeComponentCatalog(t *testing.T) {
 		expected := []any{op}
 		version, _ := v["version"].(string)
 		previewPatch := func(minor int) int {
-			for i := 0; i <= 15; i++ {
+			for i := 0; i <= 16; i++ {
 				if version == fmt.Sprintf("0.%d.%d", minor, i) {
 					return i
 				}

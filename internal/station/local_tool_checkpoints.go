@@ -259,6 +259,9 @@ func (t *localToolSet) dispatchCheckpointed(ctx context.Context, op companion.Lo
 }
 
 func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant localWorkspaceGrant) map[string]any {
+	if op.Tool == nativeChangeName {
+		return t.nativeCheckpoint(op)
+	}
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
 	if op.Tool == localCheckoutName || op.Tool == localAppCheckoutName {
 		for _, g := range t.sourceGrants() {

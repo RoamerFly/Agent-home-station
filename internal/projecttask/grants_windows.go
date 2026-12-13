@@ -257,6 +257,7 @@ func (a Access) Change(id, path string, ops []string, revoke bool) error {
 }
 
 type workspace struct {
+	confirmPublication     func() error
 	scope, revision, state string
 	directories            []agenthost.Directory
 	roots                  map[string]selectedRoot

@@ -30,7 +30,7 @@ type nativeTurn struct {
 }
 
 func (t *localToolSet) bindNativeProject(live func() bool) {
-	if t.projectTools == nil || t.access == nil || t.inspectOnly || t.publicUseOnly || live == nil || t.run == nil || !t.run.Tracked {
+	if t.projectTools == nil || t.access == nil || t.publicUseOnly || live == nil || t.run == nil || !t.run.Tracked {
 		return
 	}
 	a, err := t.projectTools.readProjectApproval()
@@ -43,7 +43,7 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, string, error) {
 	var empty projecttask.Access
 	n := t.native
-	if n == nil || !n.live() || n.caller != projectCaller(t.creatorApp) || t.inspectOnly || t.run == nil || !t.run.Tracked {
+	if n == nil || !n.live() || n.caller != projectCaller(t.creatorApp) || t.run == nil || !t.run.Tracked {
 		return empty, "", errDirectoryDenied
 	}
 	grant, err := t.fileGrant(ctx)
@@ -53,7 +53,7 @@ func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, st
 	s := t.projectTools
 	a, err := s.readProjectApproval()
 	version := n.approval.Targets[n.caller]
-	if err != nil || version == "" || a.Revision != n.approval.Revision || a.Build != n.approval.Build || a.Owner != n.approval.Owner || a.Targets[n.caller] != version {
+	if err != nil || version == "" || a.Revision != n.approval.Revision || a.Build != n.approval.Build || a.Owner != n.approval.Owner || a.Targets[n.caller] != version || !slices.Equal(a.Writes[n.caller], n.approval.Writes[n.caller]) {
 		return empty, "", errDirectoryDenied
 	}
 	owner, key := s.projectOwner()
@@ -80,9 +80,13 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	if _, _, err := t.nativeAccess(ctx); err != nil {
 		return nil
 	}
-	return []mcptools.Tool{mcptools.NewTool(nativeQueryName,
+	tools := t.nativeChangeTools()
+	if t.inspectOnly {
+		return tools
+	}
+	return append(tools, mcptools.NewTool(nativeQueryName,
 		"独立项目开发工具，只读当前会话的 projects，路径相对该目录，根为 .。server_status 查询授权。server_list 列目录。server_read 按字节 offset、length 和 page_bytes 读取，可选 include_sha256。server_search 按 mode=name 或 content 搜索 content，可用 exclude_dirs、max_files。编码 utf8 或 base64。分页把 continuation 作为下一次 parameters。禁止指定家目录、应用、会话或其他资源。",
-		`{"type":"object","additionalProperties":false,"required":["operation","parameters"],"properties":{"operation":{"type":"string","enum":["server_status","server_list","server_read","server_search"]},"parameters":{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":1},"include_sha256":{"type":"boolean"},"resource_version":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"mode":{"type":"string","enum":["name","content"]},"content":{"type":"string"},"exclude_dirs":{"type":"array","items":{"type":"string"}},"max_files":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}}}}}`)}
+		`{"type":"object","additionalProperties":false,"required":["operation","parameters"],"properties":{"operation":{"type":"string","enum":["server_status","server_list","server_read","server_search"]},"parameters":{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":1},"include_sha256":{"type":"boolean"},"resource_version":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"mode":{"type":"string","enum":["name","content"]},"content":{"type":"string"},"exclude_dirs":{"type":"array","items":{"type":"string"}},"max_files":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}}}}}`))
 }
 
 func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -90,7 +94,7 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 		Operation  string          `json:"operation"`
 		Parameters json.RawMessage `json:"parameters"`
 	}
-	if tooltask.Decode(raw, &args) != nil || !slices.Contains(projectQueries, args.Operation) || !bytes.HasPrefix(bytes.TrimSpace(args.Parameters), []byte("{")) {
+	if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !slices.Contains(projectQueries, args.Operation) || !bytes.HasPrefix(bytes.TrimSpace(args.Parameters), []byte("{")) {
 		return "", tooltask.ErrInvalid
 	}
 	access, name, err := t.nativeAccess(ctx)
@@ -102,40 +106,11 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 	if req.Operation != "server_status" {
 		req.Resources = []string{"projects"}
 	}
-	payload, err := json.Marshal(req)
+	data, err := t.invokeProject(ctx, access, name, req)
 	if err != nil {
-		return "", tooltask.ErrInvalid
+		return "", err
 	}
-	exe, err := filepath.Abs(name)
-	if err != nil {
-		return "", errDirectoryDenied
-	}
-	program, err := localinput.Open(exe)
-	if err != nil {
-		return "", errDirectoryDenied
-	}
-	defer program.Close()
-	h := sha256.New()
-	if _, err = io.Copy(h, program); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), n.approval.Build.Binary) {
-		return "", errDirectoryDenied
-	}
-	version := n.approval.Targets[n.caller]
-	cmd := exec.CommandContext(ctx, exe, "--caller", n.caller, "--session", access.Session, "--state", access.State, "--authorization-version", version)
-	cmd.Dir = filepath.Dir(exe)
-	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH="}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Stdin = bytes.NewReader(payload)
-	// Scanning the package and hashing the binary may take time. Recheck
-	// the live login and approval immediately before starting the child.
-	current, err := t.projectTools.readProjectApproval()
-	if err != nil || current.Revision != n.approval.Revision || !n.live() || !t.currentDirectoryCaller(ctx) {
-		return "", errDirectoryDenied
-	}
-	data, err := cmd.Output()
-	if err != nil {
-		return "", errors.New("独立项目工具未正常返回")
-	}
-	verified, err := verifyProjectQuery(ctx, access, req, version, data)
+	verified, err := verifyProjectQuery(ctx, access, req, n.approval.Targets[n.caller], data)
 	if err != nil {
 		return "", err
 	}
@@ -144,6 +119,48 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 		return "", err
 	}
 	return verified, nil
+}
+
+func (t *localToolSet) invokeProject(ctx context.Context, access projecttask.Access, name string, req tooltask.Request) ([]byte, error) {
+	n := t.native
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, tooltask.ErrInvalid
+	}
+	exe, err := filepath.Abs(name)
+	if err != nil {
+		return nil, errDirectoryDenied
+	}
+	program, err := localinput.Open(exe)
+	if err != nil {
+		return nil, errDirectoryDenied
+	}
+	defer program.Close()
+	h := sha256.New()
+	if _, err = io.Copy(h, program); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), n.approval.Build.Binary) {
+		return nil, errDirectoryDenied
+	}
+	version := n.approval.Targets[n.caller]
+	cmd := exec.CommandContext(ctx, exe, "--caller", n.caller, "--session", access.Session, "--state", access.State, "--authorization-version", version)
+	cmd.Dir = filepath.Dir(exe)
+	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH="}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	// Scanning the package and hashing the binary may take time. Recheck
+	// the live login and approval immediately before starting the child.
+	current, err := t.projectTools.readProjectApproval()
+	if err != nil || current.Revision != n.approval.Revision || !n.live() || !t.currentDirectoryCaller(ctx) {
+		return nil, errDirectoryDenied
+	}
+	if req.Action == "submit" {
+		cmd.Args = append(cmd.Args, "--station-commit")
+		return t.guardedProjectOutput(ctx, cmd, req, payload)
+	}
+	cmd.Stdin = bytes.NewReader(payload)
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, errors.New("独立项目工具未正常返回")
+	}
+	return data, nil
 }
 
 // Only return bytes reconstructed by the host. Unverified stdout (including

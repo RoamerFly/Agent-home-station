@@ -19,7 +19,11 @@ import (
 	"wechat-bot/internal/stationruntime"
 )
 
-const nativeQueryName = "project_workspace_query"
+const (
+	nativeQueryName  = "project_workspace_query"
+	nativeChangeName = "project_workspace_change"
+	nativeTaskName   = "project_workspace_task"
+)
 
 type localToolSet struct {
 	native                      *nativeTurn
@@ -355,6 +359,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		default:
 			return "", apphost.ErrObservationForbidden
 		}
+	}
+	if name == nativeChangeName || name == nativeTaskName {
+		return t.callNativeChange(ctx, name, raw)
 	}
 	if name == nativeQueryName {
 		return t.callNativeProject(ctx, raw)

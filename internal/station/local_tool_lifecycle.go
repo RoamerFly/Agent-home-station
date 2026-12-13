@@ -233,6 +233,9 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 			v.Native.StationAuthorized = true
 			if !v.Installed {
 				v.BusinessState = "native_read_only"
+				if t.nativeWritable() {
+					v.BusinessState = "native_file_access"
+				}
 			}
 		}
 		views = append(views, v)

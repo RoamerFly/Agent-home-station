@@ -334,6 +334,13 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			if err = checkpoint(out.Progress); err != nil {
 				return err
 			}
+			// Ask the connected host only after staging. Its check may need
+			// the registry, so never call it while holding that registry lock.
+			if w.confirmPublication != nil {
+				if err := w.confirmPublication(); err != nil {
+					return tooltask.ErrDenied
+				}
+			}
 			return a.withRegistry(false, func(_ string, r registry) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -460,7 +467,52 @@ func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, 
 	if !idPattern.MatchString(req.TaskID) {
 		return tooltask.Receipt{}, tooltask.ErrInvalid
 	}
+	return a.changeTask(ctx, req, expected, binary, nil)
+}
+
+func stationFileChange(req tooltask.Request) bool {
+	return req.Action == "submit" && len(req.Resources) == 1 && slices.Contains([]string{"server_mkdir", "server_write", "server_edit"}, req.Operation)
+}
+
+// FileChangeKey validates and canonicalizes a station request before the
+// host reserves its checkpoint. A probe reads a changing position and must
+// not be deduplicated as a file mutation.
+func FileChangeKey(req tooltask.Request) (key string, probe bool, err error) {
+	if !stationFileChange(req) {
+		return "", false, tooltask.ErrInvalid
+	}
+	normalized, _, err := normalizeChange(req)
+	if err != nil {
+		return "", false, err
+	}
+	var p changeSpec
+	if tooltask.Decode(normalized.Parameters, &p) != nil {
+		return "", false, tooltask.ErrInvalid
+	}
+	return sumJSON([]any{req.Operation, req.Resources, normalized.Parameters}), p.Upload != nil && p.Upload.Probe, nil
+}
+
+// CommitChallenge is exchanged only on the launching host's private pipes.
+type CommitChallenge struct {
+	TaskID string `json:"commit_task"`
+	Nonce  string `json:"nonce"`
+}
+
+// GuardedChangeTask requires a fresh decision on the private parent pipe
+// before publishing any prepared file or creating directories.
+func (a Access) GuardedChangeTask(ctx context.Context, req tooltask.Request, expected, binary string, confirm func() error) (tooltask.Receipt, error) {
+	if confirm == nil || expected == "" || a.Session == "" || req.Caller != a.Caller || !idPattern.MatchString(req.TaskID) {
+		return tooltask.Receipt{}, tooltask.ErrDenied
+	}
+	if !stationFileChange(req) {
+		return tooltask.Receipt{}, tooltask.ErrInvalid
+	}
+	return a.changeTask(ctx, req, expected, binary, confirm)
+}
+
+func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, binary string, confirm func() error) (tooltask.Receipt, error) {
 	w, err := a.changeWorkspace(expected)
+	w.confirmPublication = confirm
 	var data []byte
 	if err == nil && req.Action == "submit" {
 		req, data, err = normalizeChange(req)
