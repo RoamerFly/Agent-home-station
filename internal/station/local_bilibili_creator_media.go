@@ -3,15 +3,14 @@ package station
 import (
 	"context"
 	"errors"
-	"io"
 	"maps"
-	"mime"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/biliplatform"
 )
 
 func (b *biliWorkbench) creatorMediaSources(ctx context.Context, id, kind string) ([]*url.URL, error) {
@@ -56,51 +55,12 @@ func (b *biliWorkbench) creatorAccount(ctx context.Context, cookie string) (map[
 }
 
 func (b *biliWorkbench) verifiedVideoSources(ctx context.Context, id, cookie string, work biliOwnContent) ([]*url.URL, error) {
-	cid := biliString(work.Data["cid"])
-	if !biliInteger.MatchString(cid) {
-		return nil, errors.New("B 站未返回视频分 P")
-	}
-	query := url.Values{"bvid": {id}, "cid": {cid}, "qn": {"32"}, "fnval": {"0"}, "fourk": {"0"}}
-	data, err := b.api(ctx, "/x/player/playurl", query, cookie, false)
-	if err != nil {
-		return nil, err
-	}
-	files, _ := data["durl"].([]any)
-	if len(files) != 1 || data["is_preview"] == true || biliString(data["is_preview"]) == "1" {
-		return nil, errors.New("B 站未提供可内嵌播放的完整视频")
-	}
-	file := biliMap(files[0])
-	backups, _ := file["backup_url"].([]any)
-	var sources []*url.URL
-	seen := map[string]bool{}
-	for _, candidate := range append([]any{file["url"]}, backups...) {
-		raw := biliString(candidate)
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" ||
-			!strings.HasSuffix(strings.ToLower(u.Hostname()), ".bilivideo.com") || seen[raw] {
-			continue
-		}
-		seen[raw] = true
-		sources = append(sources, u)
-	}
-	if len(sources) == 0 {
-		return nil, errors.New("B 站未返回可用的视频播放线路")
-	}
-	return sources, nil
+	return biliplatform.VideoSources(ctx, func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.api(ctx, path, q, cookie, false)
+	}, id, biliString(work.Data["cid"]))
 }
 
-func biliCreatorCoverURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" || u.User != nil || u.Port() != "" {
-		return nil, errors.New("B 站未返回可用封面地址")
-	}
-	host := strings.ToLower(u.Hostname())
-	if (!strings.HasSuffix(host, ".hdslb.com") && !strings.HasSuffix(host, ".biliimg.com")) || !strings.HasPrefix(u.Path, "/bfs/") {
-		return nil, errors.New("B 站未返回可用封面地址")
-	}
-	u.Scheme = "https"
-	return u, nil
-}
+func biliCreatorCoverURL(raw string) (*url.URL, error) { return biliplatform.CoverURL(raw) }
 
 const biliCreatorAvatarRoute = "/api/local/apps/bilibili/workbench/avatar"
 
@@ -232,56 +192,11 @@ func (b *biliWorkbench) serveCreatorMedia(w http.ResponseWriter, r *http.Request
 		return
 	}
 	defer response.Body.Close()
-	for _, key := range []string{"Content-Length", "Content-Range", "Accept-Ranges"} {
-		if value := response.Header.Get(key); value != "" {
-			w.Header().Set(key, value)
-		}
-	}
-	if response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
-		w.Header().Set("Content-Type", "video/mp4")
-	}
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, response.Body)
+	biliplatform.StreamVideo(w, response)
 }
 
 func (b *biliWorkbench) openCreatorVideo(ctx context.Context, sources []*url.URL, byteRange string) (*http.Response, error) {
-	for _, u := range sources {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if err := b.powerCheck(); err != nil {
-			return nil, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Referer", "https://www.bilibili.com/")
-		req.Header.Set("User-Agent", "Mozilla/5.0")
-		req.Header.Set("Accept-Encoding", "identity")
-		if byteRange != "" {
-			req.Header.Set("Range", byteRange)
-		}
-		response, err := b.client.Do(req)
-		if err != nil {
-			continue
-		}
-		media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-		if media == "video/mp4" || media == "application/octet-stream" {
-			if byteRange == "" && response.StatusCode == http.StatusOK ||
-				byteRange != "" && response.StatusCode == http.StatusPartialContent && response.Header.Get("Content-Range") != "" {
-				return response, nil
-			}
-		}
-		if byteRange != "" && response.StatusCode == http.StatusRequestedRangeNotSatisfiable && response.Header.Get("Content-Range") != "" {
-			response.Body.Close()
-			response.Body = http.NoBody
-			response.Header.Del("Content-Length")
-			return response, nil
-		}
-		response.Body.Close()
-	}
-	return nil, errors.New("B 站暂未提供可读取的视频线路")
+	return biliplatform.OpenVideo(ctx, b.client, sources, byteRange, b.powerCheck)
 }
 
 func (b *biliWorkbench) serveCreatorMediaURL(w http.ResponseWriter, r *http.Request, u *url.URL, kind string) {
@@ -289,30 +204,9 @@ func (b *biliWorkbench) serveCreatorMediaURL(w http.ResponseWriter, r *http.Requ
 		websession.Fail(w, http.StatusConflict, err.Error())
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	media, data, err := biliplatform.ReadImage(r.Context(), b.client, u, kind)
 	if err != nil {
-		websession.Fail(w, http.StatusBadGateway, "媒体地址不可用")
-		return
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("Accept-Encoding", "identity")
-	response, err := b.client.Do(req)
-	if err != nil {
-		websession.Fail(w, http.StatusBadGateway, "B 站媒体连接失败")
-		return
-	}
-	defer response.Body.Close()
-	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	validType := media == "image/jpeg" || media == "image/png" || media == "image/webp" || media == "image/avif" || kind == "comment-image" && media == "image/gif"
-	if !validType || response.StatusCode != http.StatusOK {
-		websession.Fail(w, http.StatusBadGateway, "B 站媒体返回不可用")
-		return
-	}
-	const maxCover = 10 << 20
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxCover+1))
-	if err != nil || len(data) > maxCover {
-		websession.Fail(w, http.StatusBadGateway, "B 站图片不可读取")
+		websession.Fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", media)

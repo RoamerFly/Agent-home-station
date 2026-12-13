@@ -94,7 +94,9 @@
     if(url.pathname==="/api/local/apps/bilibili/workbench/usage") {
       const day=url.searchParams.get("date");
       const all=await historyRows();
-      const rows=all.filter(row=>day==="all"||ui.dateKey.format(new Date(row.started))===day);
+      const work=url.searchParams.get("work_id");
+      const rows=all.filter(row=>(!work || (row.target.account && row.target.work===work)) &&
+        (day==="all" || ui.dateKey.format(new Date(row.started))===day));
       const items=["station","independent"].map(source=>aggregate(rows.filter(row=>row.source===source),sourceName({source})+" · 评论回复"));
       return {total:aggregate(rows),items:items.filter(item=>item.requests)};
     }
@@ -137,7 +139,8 @@
       const prior=new Map(state.works.map(work=>[work.id,work]));
       const works=(result.items||[]).map(item=>Object.assign(prior.get(item.id)||{},{
         id:item.id,bvid:item.id,title:item.title||item.id,desc:item.text,published:item.published,
-        account:result.account_mid,scope:"account-"+state.account.revision
+        account:result.account_mid,scope:"account-"+state.account.revision,
+        video:item.media+"video",cover:item.has_cover?item.media+"cover":""
       }));
       state.works=[...state.works.filter(work=>work.file),...works];
       state.workComplete=state.workLoaded=!result.not_synced;
@@ -154,6 +157,13 @@
   }
   const local={
     account,
+    async note(work,text){
+      if(!host.state.works.includes(work)||work.account!==host.state.account.mid)throw Error("请重新选择作品。");
+      const note=text===undefined?undefined:{text,version:work.noteRevision||""};
+      const result=await library({action:"note",kind:"video",account_mid:work.account,bvid:work.id,cache_mode:"local",note});
+      work.noteRevision=result.version;
+      return result;
+    },
     statuses:{started:"未收到结束记录",generated:"已生成",offline:"连接中断",changed:"设置已变更",cancelled:"已取消",timeout:"已超时",failed:"生成失败"},
     pageSize:20,
     mount(context) {

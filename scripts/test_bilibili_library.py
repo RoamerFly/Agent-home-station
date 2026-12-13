@@ -1,13 +1,21 @@
 """Run the shared account and comment pages against a test-only Go transport."""
+import argparse
 from contextlib import contextmanager
 import json
 import os
+import re
+import secrets
+import threading
+from unittest.mock import patch
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
+from test_bilibili_desktop import Model
+from test_bilibili_station_ai import Provider, setup, serve
 from test_windows_component_tasks import SOURCE
 
 
@@ -30,9 +38,23 @@ def fixture_build(root):
     },"""
     mock = root / "mock.go"
     mock.write_text(library.replace(marker, marker + transport), "utf8")
+    video = root / "video.go"
+    video.write_text("""package bilidesktop
+import "os"
+func init(){
+  var err error
+  fixtureMP4,err=os.ReadFile("video.mp4")
+  if err!=nil{panic(err)}
+}
+""", "utf8")
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=640x360:rate=20:duration=16", "-threads", "2", "-c:v", "libx264",
+                    "-g", "20", "-crf", "16", "-movflags", "+faststart", root / "video.mp4"],
+                   check=True, timeout=30)
     overlay = root / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {
         str(source): str(mock),
+        str(package / "video_windows.go"): str(video),
         str(package / "synthetic_windows.go"): str(package / "fixture_windows_test.go")
     }}), "utf8")
     exe = root / "isolated.exe"
@@ -95,23 +117,53 @@ def read_comments(page, mid, sync=False):
     expect(page.locator("#draft")).to_be_enabled()
 
 
-def exercise(browser, root, exe):
+def preview(page, log):
+    expect(page.locator(".cw-work-row img")).to_have_js_property("naturalWidth", 80)
+    expect(page.locator(".cw-public-work-description")).to_have_text("作品介绍")
+    assert "/x/player/playurl" not in log.read_text("utf8")
+    click(page, "播放预览")
+    expect(page.get_by_label("播放进度")).to_have_attribute("aria-valuetext", re.compile(r"00:0[1-9] / 00:16"))
+    click(page, "暂停")
+    page.get_by_label("播放进度").press("End")
+    expect(page.get_by_label("播放进度")).to_have_attribute("aria-valuetext", "00:16 / 00:16")
+    assert "/test.mp4 bytes=" in log.read_text("utf8")
+
+
+def exercise(browser, root, exe, model):
     log = root / "reads.log"
     with launch(browser, exe, root) as page:
         account(page)
         assert not log.exists()
         click(page, "扫码登录")
         expect(page.locator(".cw-login-qr")).to_be_visible()
-        page.wait_for_function("document.querySelector('.cw-login-qr')?.naturalWidth>0")
+        expect(page.locator(".cw-login-qr")).to_have_js_property("naturalWidth", 256)
         expect(page.locator(".cw-account-page")).to_contain_text("合成作者101", timeout=10000)
         click(page, "刷新账号状态")
         expect(page.locator(".cw-account-page")).to_contain_text("账号已验证")
         click(page, "返回设置")
         expect(page.locator(".cw-account-page")).not_to_be_visible()
         read_comments(page, "101", True)
+        preview(page, log)
+        note = page.locator(".cw-work-note textarea")
+        note.fill("甲的作品备注")
+        click(page, "保存备注")
+        expect(page.locator(".cw-work-note")).to_contain_text("已保存")
+        click(page, "角色及设置")
+        page.locator("#endpoint").fill(f"http://127.0.0.1:{model.server_port}/v1")
+        page.locator("#model").fill("test-model")
+        page.locator("#credential").fill("synthetic-offline-value")
+        click(page, "保存设置")
+        expect(page.locator("#providerLabel")).to_contain_text("test-model")
+        click(page, "生成建议")
+        expect(page.locator("#suggestion")).to_have_text("模拟草稿")
+        assert json.loads(model.calls[-1]["messages"][-1]["content"])["owner_note"] == "甲的作品备注"
         page.locator("#draft").fill("作者甲的手写草稿")
         click(page, "保存草稿")
         expect(page.locator("#draftStatus")).to_contain_text("已保存到本机")
+        with page.expect_download() as download:
+            click(page, "导出离线评论")
+        data = json.loads(download.value.path().read_bytes())
+        assert len(data["comments"]) == 2 and "甲的作品备注" not in str(data)
         (root / "interrupt").touch()
         click(page, "刷新评论")
         expect(page.locator(".cw-public-comments")).to_contain_text("12006")
@@ -123,12 +175,20 @@ def exercise(browser, root, exe):
     with launch(browser, exe, root) as page:
         read_comments(page, "101")
         expect(page.locator("#draft")).to_have_value("作者甲的手写草稿")
+        expect(page.locator(".cw-work-note textarea")).to_have_value("甲的作品备注")
+        expect(page.locator(".cw-work-row img")).to_have_js_property("naturalWidth", 80)
         account(page)
         assert log.read_bytes() == before
         connect(page, "second", "202")
         expect(page.locator("body")).not_to_contain_text("本机作品101")
         read_comments(page, "202", True)
         expect(page.locator("#draft")).to_have_value("")
+        expect(page.locator(".cw-work-note textarea")).to_be_enabled()
+        expect(page.locator(".cw-work-note textarea")).to_have_value("")
+        click(page, "生成建议")
+        expect(page.locator("#suggestion")).to_have_text("模拟草稿")
+        assert len(model.calls) == 2 and "甲的作品备注" not in str(model.calls[-1])
+        assert "owner_note" not in json.loads(model.calls[-1]["messages"][-1]["content"])
         account(page)
         click(page, "断开账号")
         expect(page.locator(".cw-account-page")).to_contain_text("已断开账号")
@@ -138,16 +198,60 @@ def exercise(browser, root, exe):
         connect(page, "first", "101")
         read_comments(page, "101")
         expect(page.locator("#draft")).to_have_value("作者甲的手写草稿")
-    print("Standalone accounts OK: synthetic QR, works, thread, failed refresh, local restart, switch and disconnect")
+    print("Standalone accounts OK: synthetic QR, offline covers, MP4 playback, notes, AI context, export, refresh, restart and switch")
+
+
+def connected_note(browser, root, exe, package):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model, patch.dict(os.environ, LOCALAPPDATA=str(root)):
+        model.calls, model.hold = [], False
+        worker = threading.Thread(target=model.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with serve(package, root / "临时工作站", secrets.token_hex(20), with_origin=True) as (request, origin):
+                setup(request, f"http://127.0.0.1:{model.server_port}/v1")
+                station = browser.new_page()
+                station.goto(origin)
+                station.locator("#settings-tab").click(timeout=10000)
+                station.locator("#bili-ai-grant").click(timeout=10000)
+                expect(station.locator("#bili-ai-revoke")).to_be_visible()
+                with launch(browser, exe, root) as page:
+                    read_comments(page, "101")
+                    expect(page.locator(".cw-work-note textarea")).to_have_value("甲的作品备注")
+                    click(page, "角色及设置")
+                    page.locator("#source").select_option("station")
+                    page.locator("#inherit").uncheck()
+                    click(page, "保存设置")
+                    expect(page.locator("#providerLabel")).to_contain_text("station-fixture")
+                    click(page, "生成建议")
+                    expect(page.locator("#suggestion")).to_have_text("station-fixture 建议")
+                    key, payload = model.calls[0]
+                    assert len(model.calls) == 1 and key == "Bearer synthetic-station-value"
+                    assert "工作站合成角色" not in str(payload) and "作者甲的手写草稿" not in str(payload)
+                    assert json.loads(payload["messages"][-1]["content"])["owner_note"] == "甲的作品备注"
+                station.close()
+        finally:
+            model.shutdown()
+            worker.join()
+    print("Connected station received the selected work note without inheritance or draft text")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package", type=Path, help="also verify notes through this isolated base station")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="ahs-library-") as base:
         root = Path(base)
         exe = fixture_build(root)
-        with sync_playwright() as pw:
+        with sync_playwright() as pw, ThreadingHTTPServer(("127.0.0.1", 0), Model) as model:
+            model.calls = []
+            worker = threading.Thread(target=model.serve_forever, daemon=True)
+            worker.start()
             browser = pw.chromium.launch(channel="msedge", headless=True)
             try:
-                exercise(browser, root, exe)
+                exercise(browser, root, exe, model)
+                if args.package:
+                    connected_note(browser, root, exe, args.package.resolve(strict=True))
             finally:
+                model.shutdown()
+                worker.join()
                 browser.close()

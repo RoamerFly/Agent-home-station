@@ -408,6 +408,10 @@
         brand.title = name;
         brand.replaceChildren(avatar(name, image), element("span", "cw-brand-name", name));
       }
+      if (standalone && state.publicPlayer && state.publicPlayer.source !== currentWork()?.video) {
+        state.publicPlayer.dispose();
+        state.publicPlayer = null;
+      }
       if (state.accountPage || state.page !== "works" || state.workTab !== "public") {
         state.publicPlayer?.pause();
         currentWork()?.gallery?.pause();
@@ -600,7 +604,7 @@
 
     async function loadWorkNote(work) {
       await run("work-note-" + work.id, async () => {
-        const record = await request(workNoteURL(work));
+        const record = standalone ? await standalone.note(work) : await request(workNoteURL(work));
         work.ownerNote = record.note || "";
         work.ownerNoteDraft = work.ownerNote;
       });
@@ -613,7 +617,9 @@
       const noteID = "cw-" + key;
       const label = element("label", "", "号主备注");
       label.htmlFor = noteID;
-      const hint = element("p", "muted", "可补充创作意图、人物关系或梗。AI 优先参考这份备注。");
+      const hint = element("p", "muted", standalone
+        ? "仅保存到本机。点「AI 回复」或「生成建议」时会把已保存的备注和评论一同发送给所选模型。"
+        : "可补充创作意图、人物关系或梗。AI 优先参考这份备注。");
       hint.id = noteID + "-hint";
       const note = element("textarea");
       note.id = noteID;
@@ -623,7 +629,8 @@
       note.value = work.ownerNoteDraft ?? "";
       note.disabled = busy || work.ownerNote === undefined;
       const save = button(busy ? "处理中…" : "保存备注", "secondary", () => void run(key, async () => {
-        const record = await sendJSON(workNoteURL(work), { note: work.ownerNoteDraft });
+        const record = standalone ? await standalone.note(work, work.ownerNoteDraft)
+          : await sendJSON(workNoteURL(work), { note: work.ownerNoteDraft });
         if (work.ownerNote !== record.note) {
           work.ownerNoteVersion = (work.ownerNoteVersion || 0) + 1;
           work.understanding = "";
@@ -667,7 +674,7 @@
         const query = new URLSearchParams({ date: "all", work_id: work.id });
         const data = await request(appURL + "/workbench/usage?" + query);
         const updated = state.works.find((item) => item.id === work.id);
-        if (updated) updated.usage = data.total;
+        if (updated && (!standalone || updated === work)) updated.usage = data.total;
       }, false);
       if (state.page === "works" && state.workTab === "public" && currentWork()?.id === work.id) {
         const target = panel.querySelector(".cw-work-usage");
@@ -1248,6 +1255,10 @@
     async function loadSelectedWork() {
       const work = currentWork();
       if (!work) return;
+      if (standalone && work.account && state.page === "works" && !state.accountPage) {
+        if (work.ownerNote === undefined) void loadWorkNote(work);
+        void loadWorkUsage(work);
+      }
       if (!standalone && currentWork() === work && state.workTab === "public" && state.page === "works") {
         void loadWorkUnderstanding(work);
         if ((!douyin || work.video) && work.ownerNote === undefined) void loadWorkNote(work);
@@ -2375,7 +2386,7 @@
         list.append(row);
       }
       if (!filtered.length) list.append(blank(state.busy.has("works") ? "正在读取公开作品…" : !state.workComplete && !state.works.length ?
-        (standalone ? "打开评论文件后在此选择作品。" : "本机尚未同步公开作品。") : "没有匹配的公开作品。"));
+        (standalone ? "可刷新本人作品或打开离线评论文件。" : "本机尚未同步公开作品。") : "没有匹配的公开作品。"));
       side.append(message("works"), list);
       const middle = element("section", "cw-public-detail");
       const work = currentWork();
@@ -2383,7 +2394,7 @@
         middle.append(element("div", "cw-public-work-heading" + (work.video ? " has-usage" : ""),
           element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", (standalone && !work.account ? "快照时间 " : "") + prettyTime(work.published))),
           work.video ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.account ? "本人作品" : work.demo ? "示例" : "离线评论") : collectionLink(work)));
-        if (standalone) {
+        if (standalone && !work.account) {
           middle.append(renderWorkComments(work));
           content.append(element("div", "cw-works cw-public-works", side, middle));
           return content;
@@ -2410,7 +2421,8 @@
         middle.append(frame);
         if (work.desc?.trim()) middle.append(element("p", "cw-public-work-description", work.desc));
         if (!douyin || work.video) middle.append(renderWorkNote(work));
-        middle.append(recognition, message("recognition-" + work.id), renderWorkComments(work));
+        if (!standalone) middle.append(recognition, message("recognition-" + work.id));
+        middle.append(renderWorkComments(work));
       } else middle.append(element("h3", "", "作品预览"), blank("选择一个公开作品查看。"));
       content.append(element("div", "cw-works cw-public-works", side, middle));
       return content;
@@ -2723,7 +2735,7 @@
     });
     if (standalone) {
       standalone.mount({state, showPage, render, openWork, openAccount, usageBoard, loadSelectedWork, loadWorkComments,
-        currentWork, commentListKey, navButtons, panel, error, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
+        currentWork, commentListKey, navButtons, panel, error, loadWorkUsage, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
       render();
       void standalone.enter(state.page);
       return { refresh: refreshPage };

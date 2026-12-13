@@ -24,6 +24,7 @@ func handler(host, token string, assets fs.FS, api http.Handler, lifetime http.H
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /session", lifetime)
 	mux.Handle("POST /api/", api)
+	mux.Handle("GET /api/local/media/", api)
 	mux.Handle("GET /", http.FileServerFS(assets))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

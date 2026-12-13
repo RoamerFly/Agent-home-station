@@ -1,10 +1,16 @@
 package bilidesktop
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"time"
 )
 
 // Used by Go tests and by the test-only desktop overlay. No network fallback.
@@ -13,7 +19,31 @@ type fixtureTransport struct {
 	Fail   func() bool
 }
 
+var fixtureMP4 = []byte("test-only-video")
+
 func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "cover.hdslb.com" || r.URL.Host == "test.bilivideo.com" {
+		if r.Method != "GET" || r.Header.Get("Cookie") != "" || r.Header.Get("Referer") != "https://www.bilibili.com/" {
+			return nil, fmt.Errorf("invalid media request")
+		}
+		rr := httptest.NewRecorder()
+		if r.URL.Host == "test.bilivideo.com" {
+			f.Record(r.URL.Path + " " + r.Header.Get("Range"))
+			rr.Header().Set("Content-Type", "video/mp4")
+			http.ServeContent(rr, r, "test.mp4", time.Time{}, bytes.NewReader(fixtureMP4))
+		} else {
+			f.Record(r.URL.Path)
+			rr.Header().Set("Content-Type", "image/png")
+			img := image.NewRGBA(image.Rect(0, 0, 80, 45))
+			for x := 0; x < 80; x++ {
+				for y := 0; y < 45; y++ {
+					img.Set(x, y, color.RGBA{uint8(x * 3), uint8(y * 5), 80, 255})
+				}
+			}
+			_ = png.Encode(rr, img)
+		}
+		return rr.Result(), nil
+	}
 	if r.Method != "GET" || (r.URL.Host != "api.bilibili.com" && r.URL.Host != "passport.bilibili.com") {
 		return nil, fmt.Errorf("unexpected platform request")
 	}
@@ -41,10 +71,23 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if q.Get("mid") != mid || q.Get("w_rid") == "" {
 			return nil, fmt.Errorf("invalid space query")
 		}
-		raw = fmt.Sprintf(`{"code":0,"data":{"page":{"count":1},"list":{"vlist":[{"mid":%s,"aid":777,"bvid":"BV1DEMO00001","title":"本机作品%s","created":1770451200}]}}}`, mid, mid)
+		raw = fmt.Sprintf(`{"code":0,"data":{"page":{"count":1},"list":{"vlist":[{"mid":%s,"aid":777,"bvid":"BV1DEMO00001","title":"本机作品%s","description":"作品介绍","pic":"https://cover.hdslb.com/bfs/test.png","created":1770451200}]}}}`, mid, mid)
 		if f.Fail() {
 			raw = `{"code":0,"data":{"page":{"count":2},"list":{"vlist":[]}}}`
 		}
+	case "/x/web-interface/view":
+		if q.Get("bvid") != "BV1DEMO00001" {
+			return nil, fmt.Errorf("unexpected work")
+		}
+		if f.Fail() {
+			mid = "999"
+		}
+		raw = fmt.Sprintf(`{"code":0,"data":{"aid":777,"bvid":"BV1DEMO00001","cid":888,"owner":{"mid":%s}}}`, mid)
+	case "/x/player/playurl":
+		if q.Get("cid") != "888" || q.Get("bvid") != "BV1DEMO00001" {
+			return nil, fmt.Errorf("unexpected video")
+		}
+		raw = `{"code":0,"data":{"durl":[{"url":"https://test.bilivideo.com/test.mp4"}]}}`
 	case "/x/v2/reply":
 		if q.Get("oid") != "777" {
 			return nil, fmt.Errorf("unexpected work")

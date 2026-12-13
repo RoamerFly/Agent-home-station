@@ -115,6 +115,11 @@
       full.setAttribute("aria-label", active ? "退出全屏" : "全屏");
       full.title = full.getAttribute("aria-label");
     });
-    return { node: frame, pause: () => video.pause() };
+    return { node: frame, pause: () => video.pause(), dispose() {
+      video.pause();
+      video.removeAttribute("src");
+      video.removeAttribute("poster");
+      video.load();
+    }};
   };
 })();

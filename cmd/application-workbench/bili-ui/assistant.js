@@ -268,6 +268,10 @@ $("generate").onclick=async()=>{
   if(!config?.ready){openSettings();return;}
   const {item,target}=editing;
   const comment={author:item.author,message:item.text};
+  if(editing.work.account){
+    if(editing.work.ownerNote===undefined){statusText("请先读取号主备注。");return;}
+    if(editing.work.ownerNote)comment.owner_note=editing.work.ownerNote;
+  }
   if(target.id!==editing.parent?.id) comment.root=editing.parent?.text;
   cancelProposal();
   const controller=new AbortController();
@@ -294,7 +298,13 @@ $("generate").onclick=async()=>{
       }
     }
   }
-  finally{if(pending===controller){pending=null;$("generate").textContent="生成建议";}}
+  finally{
+    if(pending===controller){
+      pending=null;
+      $("generate").textContent="生成建议";
+      if(editing?.work.account)void host.loadWorkUsage(editing.work);
+    }
+  }
 };
 
 return {

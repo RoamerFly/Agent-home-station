@@ -19,9 +19,9 @@ func TestSessionAndMessageIsolation(t *testing.T) {
 	if err != nil || current != first {
 		t.Fatal("grant unavailable")
 	}
-	req := Request{ID: "example", Operation: "draft", Comment: Comment{Message: "private text"}}
+	req := Request{ID: "example", Operation: "draft", Comment: Comment{Message: "private text", OwnerNote: "private note"}}
 	packet, err := first.seal("bilibili:request", req)
-	if err != nil || bytes.Contains(packet, []byte(req.Comment.Message)) {
+	if err != nil || bytes.Contains(packet, []byte(req.Comment.Message)) || bytes.Contains(packet, []byte(req.Comment.OwnerNote)) {
 		t.Fatal("request protection failed")
 	}
 	if got, e := current.Read(bytes.NewReader(packet)); e != nil || got != req {

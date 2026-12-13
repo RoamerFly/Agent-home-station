@@ -56,6 +56,7 @@ func init() {
 		drafts.ActiveAccount = library.Active
 		drafts.Register(api)
 		api.Handle("POST /api/library", library)
+		api.HandleFunc("GET "+bilidesktop.MediaPath+"{key}/{id}/{kind}", library.Media)
 		api.HandleFunc("POST /api/comments", commentPage)
 		var input io.Reader
 		if stdio {

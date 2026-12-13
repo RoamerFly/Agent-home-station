@@ -2,6 +2,7 @@ package bilidesktop
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workbench/bilibili"
@@ -118,7 +121,10 @@ func (l *Library) profile(ctx context.Context, cookie string) (account, map[stri
 
 type work struct {
 	biliplatform.WorkItem
-	AID string `json:"aid"`
+	AID      string `json:"aid"`
+	Media    string `json:"media,omitempty"`
+	HasCover bool   `json:"has_cover,omitempty"`
+	source   string
 }
 
 func catalog(ctx context.Context, get biliplatform.Get, mid string, nav map[string]any) ([]work, error) {
@@ -136,7 +142,7 @@ func catalog(ctx context.Context, get biliplatform.Get, mid string, nav map[stri
 				return nil, errIncomplete
 			}
 			seen[item.ID] = true
-			list = append(list, work{item, aid})
+			list = append(list, work{WorkItem: item, AID: aid, source: v.Known[item.ID].Cover})
 		}
 		if int64(page)*50 >= v.Count {
 			if int64(len(list)) != v.Count {
@@ -236,6 +242,9 @@ func (l *Library) browse(ctx context.Context, a account, q query) (map[string]an
 				return e
 			})
 			if e == nil {
+				if n := l.syncCovers(ctx, db, a.MID, fresh); n > 0 {
+					out["sync_warning"] = fmt.Sprintf("%d 个封面更新失败，已保留可用的旧封面", n)
+				}
 				checked, err = l.cache(ctx, db, a.MID, "works", "", fresh, true)
 				if err != nil {
 					return nil, err
@@ -245,19 +254,63 @@ func (l *Library) browse(ctx context.Context, a account, q query) (map[string]an
 				out["sync_warning"] = warning(checked, e)
 			}
 		}
+		for i := range works {
+			works[i].Media = MediaPath + l.ticket(a, works[i].ID) + "/" + works[i].ID + "/"
+		}
 		out["items"], out["not_synced"], out["synced_at"] = works, checked == 0, checked
 		return out, nil
 	}
-	view := bilibili.Query{Root: q.Root, Sort: q.Sort, Page: q.Page, PageSize: q.Size}
-	if view.Validate() != nil || (q.Action == "thread") != (q.Root != "") {
-		return nil, errors.New("请选择有效的评论页")
-	}
 	for _, item := range works {
 		if item.ID == q.Work {
+			switch q.Action {
+			case "note":
+				return l.note(ctx, db, a.MID, item.ID, q.Note)
+			case "export-comments":
+				var snap bilibili.Snapshot
+				at, err := l.cache(ctx, db, a.MID, "comments", item.ID, &snap, false)
+				if err != nil {
+					return nil, err
+				}
+				snap.Checked = at
+				file, err := snap.Export(item.ID)
+				if err != nil {
+					return nil, errors.New("没有可导出的评论快照，请刷新评论")
+				}
+				return map[string]any{"file": file}, nil
+			}
+			view := bilibili.Query{Root: q.Root, Sort: q.Sort, Page: q.Page, PageSize: q.Size}
+			if view.Validate() != nil || (q.Action == "thread") != (q.Root != "") {
+				return nil, errors.New("请选择有效的评论页")
+			}
 			return l.comments(ctx, db, a, item, view, q.Cache == "sync")
 		}
 	}
 	return nil, errors.New("请先刷新本人作品并选择作品")
+}
+
+type ownerNote struct {
+	Text    string `json:"text"`
+	Version string `json:"version"`
+}
+
+func (l *Library) note(ctx context.Context, db *sql.DB, mid, id string, save *ownerNote) (map[string]any, error) {
+	var existing ownerNote
+	if _, err := l.cache(ctx, db, mid, "note", id, &existing, false); err != nil {
+		return nil, err
+	}
+	if save != nil {
+		if existing.Version != save.Version {
+			return nil, errors.New("另一窗口已更新备注，请复制当前修改，重新打开工作台后再编辑")
+		}
+		if strings.ContainsRune(save.Text, 0) || utf8.RuneCountInString(save.Text) > 4000 {
+			return nil, errors.New("备注含无效字符或超过 4000 字")
+		}
+		existing = ownerNote{Text: save.Text, Version: rand.Text()}
+		if _, err := l.cache(ctx, db, mid, "note", id, &existing, true); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"note": existing.Text, "version": existing.Version}, nil
 }
 
 func (l *Library) refresh(ctx context.Context, a account, fetch func(biliplatform.Get, map[string]any) error) error {
