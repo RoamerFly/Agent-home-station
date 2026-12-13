@@ -54,7 +54,7 @@ def check(exe, folder, output, browser, restart):
         expect(page.locator(".main-nav")).to_have_count(6)
         expect(page.get_by_text("服务不可用", exact=True).first).to_be_visible()
         if not restart:
-            page.screenshot(path=output / "overview.png")
+            page.screenshot(path=output / "overview.png", animations="disabled")
         page.locator('[data-section="workbench"]').first.click()
         name = page.locator("#flow-name")
         saved = page.locator("#flow-save-state")
@@ -66,10 +66,12 @@ def check(exe, folder, output, browser, restart):
         expect(saved).to_have_text("已保存")
         expect(name).to_have_value(marker)
         if not restart:
-            page.screenshot(path=output / "canvas.png")
+            page.screenshot(path=output / "canvas.png", animations="disabled")
             for section in ("memory", "logs", "plugins", "companion", "wechat"):
                 page.locator(f'.main-nav[data-section="{section}"]').click()
                 expect(page.locator("#" + section)).to_be_visible()
+                if section == "plugins":
+                    expect(page.locator("#plugin-state")).to_contain_text("配置已读取")
             expect(page.locator("#account-list")).to_be_visible()
             expect(page.locator(".login-panel .muted")).to_contain_text("未附带微信原生服务")
             expect(page.locator("#start-login")).to_be_disabled()
@@ -78,7 +80,7 @@ def check(exe, folder, output, browser, restart):
             for path in ("/api/wechat/login", "/api/bot/start"):
                 result = api.post(base + path, headers={"Origin": base, "X-CSRF-Token": csrf}, data={})
                 assert result.status == 503 and "未附带微信原生服务" in result.text()
-            page.screenshot(path=output / "accounts.png")
+            page.screenshot(path=output / "accounts.png", animations="disabled")
             page.reload(wait_until="domcontentloaded")
             expect(page.locator("#account-select")).to_be_visible()
         assert not errors, errors

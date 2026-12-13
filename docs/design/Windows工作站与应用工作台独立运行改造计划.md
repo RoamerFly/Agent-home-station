@@ -8,7 +8,7 @@
 
 ## 当前进度与下次起点
 
-**2026-12-14 · 微信独立桌面已复用现有控制台，下一项接入独立原生服务。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `d37433ac` 接续，抖音 0.2.15 已验包源码为 `da6d0942`，此前配套内置抖音互动记录源码为 `288f8862`，此前验过的基础工作站源码为 `d37a1301`，此前同机共测的 B 站 0.2.38 为 `2bb85429`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
+**2026-12-14 · 微信独立桌面已复用现有控制台，下一项接入独立原生服务。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `d37433ac` 接续，微信 0.2.0 已验包源码为 `52c1b3c6`，抖音 0.2.15 已验包源码为 `da6d0942`，此前配套内置抖音互动记录源码为 `288f8862`，此前验过的基础工作站源码为 `d37a1301`，此前同机共测的 B 站 0.2.38 为 `2bb85429`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
 
 **当前 P4 · 微信 0.2.0 已验原版控制台离线运行、导航、画布保存与重启。** Windows 应用中心的微信卡片从 [local-home.js](../../internal/stationui/static/local-home.js) 经 MainForm 和 LocalStationRuntime 打开 [微信管理控制台](../../internal/admin/static/index.html)，此前定位的 internal/wechatui 是另一条入口。独立包直接共用管理控制台。下一项给微信单独选配经核验的原生服务，按 [现有 Windows 启动逻辑](../../connected-apps/wechat/adapter/windows/WechatStationRuntime.cs) 核对文件、进程归属、私有数据目录、端口、凭据和退出。不得接管在用服务或复制正式登录。再以合成账号验证联系人、群聊私聊、接收、处理、投递、取消和回执，并在原界面接入两种 AI 来源、人格开关和切换隔离。继续按 4.1 至 4.5 补齐各应用业务与混用，推进 P5 至 P7。真实通知读取可能标已读，和平台写入、正式部署、真实外发、付费模型及发布均待另行授权。
 
@@ -573,6 +573,10 @@
   - 私有目录为 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat/Private`，互斥启动。独立进程清理继承的工作站环境变量，禁用兼容工具的默认地址，不挂载工作站首页。一次性随机启动凭据换取控制台会话，保留同源和 CSRF 检查。离线包未附带 wx.exe，扫码及启动 Agent 按钮禁用，服务端也明确拒绝。真实账号、收发、业务工具、工作站 AI 和独立 AI 切换均未验收。
   - 新增 `scripts/test_wechat_desktop.py`，用隔离 Edge 访问实际程序，验证无会话、错误来源、重放、缺 CSRF、重复启动、离线操作拒绝、原有页面、画布和重启。单组件 7 项、JS 语法、带标签的 Go 入口与桌面测试、管理端原桌面与画布用例、相关 vet 及 `go vet ./...` 通过。
   - 扩大管理端测试时有三项失败，使用 Go overlay 换回 `d37433ac` 管理端后单独复现相同结果。`TestCachedRecordingTranscriptionUsesAuthorizedStationAudio` 缺媒体运行时，`TestOwnerRequestIsAuthenticatedIdempotentAndUsesProductionInput` 预期文本与现有任务文案不符，`TestLocalAndLegacySessionsAreIndependentInOneBrowser` 旧工作站登录接口返回 405。保留待核，不计为本次通过。
+
+- 2026-12-14，P4 · 干净源码 `52c1b3c6` 构建 `dist/previews/App-wechat-0.2.0-Windows-x64-52c1b3c6.zip`，21,088,321 字节，SHA-256 为 `edc27498f1e27835328b390a51834e1a245130cc0e1ab20076801d779ee077f6`。复核四文件、说明、清单与摘要，解压至中文含空格目录，未装公共工具时独立发现结果为空。空 PATH、临时 LOCALAPPDATA、`--desktop-stdio` 启动解压出的 WeChat.exe，隔离 Edge 通过六项导航、离线提示、会话和启动互斥、画布改名保存、关闭退出、重开恢复。截图在 `dist/previews/wechat-0.2.0-52c1b3c6/` 下的 overview.png、canvas.png、accounts.png。
+  - 复查截图时快速离开工具页曾有一次 `/api/plugins` 返回 503。测试已明确等待工具配置读完，截图时结束过渡动画，原 ZIP 重新验收通过。另在同一包连续切换工具、角色、设置，8 次工具读取均为 200。原 503 原因未确定。未验人工双击、全新 Windows、微信原生服务、真实业务和线上下载。正式安装及登录未动。
+  - 下次接微信原生服务时先核对 [WindowsRuntime](../../desktop/windows/WindowsRuntime.cs) 的包校验及 [WechatStationRuntime](../../connected-apps/wechat/adapter/windows/WechatStationRuntime.cs) 的启动和退出。使用独占进程、独立配置和随机本机端口，核实 PID、数据目录、服务实例和归属代次后再接管理端。不要连接或停止正式进程。
 
 ## 一、十项缺口与验收目标
 
