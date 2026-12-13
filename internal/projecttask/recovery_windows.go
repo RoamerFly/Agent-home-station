@@ -32,6 +32,7 @@ type publicationRecord struct {
 	MAC                            []byte
 }
 type publication struct {
+	copyParent        string
 	previousCopy      json.RawMessage
 	copyVersion       string
 	ctx               context.Context
@@ -196,7 +197,7 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 			return nil
 		}
 	}
-	if p.Upload != nil {
+	if p.transferSpec() != nil {
 		reconcile, release, e := a.lockRecoveryUpload(w, req, svc.Digest, g, p)
 		if e != nil {
 			return status()
@@ -349,7 +350,8 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 // Match the upload as well as the destination. A rollback reopens only the
 // previous confirmed prefix. A verified publication closes the transfer.
 func (a Access) lockRecoveryUpload(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec) (func(bool) error, func(), error) {
-	folder, err := a.uploadFolder(p.Upload.ID)
+	u := p.transferSpec()
+	folder, err := a.uploadFolder(u.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -382,7 +384,7 @@ func (a Access) lockRecoveryUpload(w workspace, req tooltask.Request, binary str
 			return nil
 		}, release, nil
 	}
-	if err != nil && !errors.Is(err, errRecovery) || pos.Offset != p.Upload.Offset || pos.Prefix != p.Upload.Prefix {
+	if err != nil && !errors.Is(err, errRecovery) || pos.Offset != u.Offset || pos.Prefix != u.Prefix {
 		release()
 		return nil, nil, errRecovery
 	}

@@ -64,8 +64,8 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-BILI_PREVIEWS = {f"0.2.{i}" for i in range(11)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(11)}
+BILI_PREVIEWS = {f"0.2.{i}" for i in range(12)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(12)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -89,6 +89,7 @@ def verify_ui(origin, offline, capabilities, version):
         if "server_delete_preview" in capabilities:
             expect(dialog).to_contain_text("预览目录删除")
         expect(dialog.get_by_text("永久删除（需单独授权）", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 8))
+        expect(dialog.get_by_text("文件复制续传", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 11))
         if "server_copy_preview" in capabilities:
             expect(dialog).to_contain_text("预览并复制目录")
         if "server_copy" in capabilities:

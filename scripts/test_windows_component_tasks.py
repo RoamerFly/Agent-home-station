@@ -240,6 +240,44 @@ def verify_permanent(call, change, project, dirname):
         require(call(remove) == dict(deleted, reused=True) and target.read_bytes() == b"replacement", "purge replay")
 
 
+def verify_copy_transfer(call, task, out, data):
+    target = out.with_suffix(".resume")
+    params = dict(task["parameters"], path=target.name,
+                  transfer=dict(id="segments", total_bytes=len(data), page_bytes=65539))
+    start = dict(task, task_id="copy-begin", parameters=params)
+    first = call(start)
+    require(first["state"] == "partial" and first["progress"]["processed"] == 65539
+            and first["continuation"]["transfer"]["prefix_sha256"] == hashlib.sha256(data[:65539]).hexdigest()
+            and not target.exists(), "copy first page")
+    require(call(start) == dict(first, reused=True), "repeated copy append")
+    probe = dict(params, transfer=dict(params["transfer"], probe=True))
+    check = call(dict(start, task_id="copy-probe", parameters=probe))
+    require(check["state"] == "partial" and check["continuation"] == first["continuation"], "copy probe")
+    more = check["continuation"]
+    more["transfer"]["page_bytes"] = 180101
+    second = call(dict(start, task_id="copy-next", parameters=more))
+    require(second["state"] == "partial" and second["progress"]["processed"] == 245640
+            and not target.exists(), "copy resize")
+    require(call(dict(start, task_id="copy-wrong-offset", parameters=more))["error_code"] == "resource_changed",
+            "accepted stale copy offset")
+    last = second["continuation"]
+    last["transfer"]["page_bytes"] = 128 << 20
+    finish = dict(start, task_id="copy-finish", parameters=last)
+    result = call(finish)
+    require(result["state"] == "completed" and result["progress"]["processed"] == len(data)
+            and result["effective_parameters"]["transfer"]["page_bytes"] == 128 << 20
+            and result["artifacts"][0]["sha256"] == digest(target) == params["expected_sha256"]
+            and target.read_bytes() == data and call(finish) == dict(result, reused=True), "copy completion")
+    unused = out.with_suffix(".cancel")
+    other = dict(params, path=unused.name, transfer=dict(params["transfer"], id="abandon-copy"))
+    partial = call(dict(start, task_id="copy-other", parameters=other))
+    require(partial["state"] == "partial", "copy staging for abort")
+    discard = partial["continuation"]
+    discard["transfer"]["abort"] = True
+    require(call(dict(start, task_id="copy-abort", parameters=discard))["state"] == "cancelled"
+            and not unused.exists(), "copy abort")
+
+
 def verify_copies(native, root, apps, pin):
     source = root / "只读来源"
     dest = root / "只可新建"
@@ -271,6 +309,7 @@ def verify_copies(native, root, apps, pin):
                       expected_sha256=info["file_sha256"])
         task = dict(base, action="submit", task_id="copy-file", operation="server_copy",
                     resources=["src", "dst"], parameters=params)
+        verify_copy_transfer(call, task, out, data)
         require(call(dict(task, resources=["dst", "src"]))["error_code"] == "access_denied", "reversed roots")
         stale = dict(params, resource_version="0" * 64)
         require(call(dict(task, task_id="old-source", parameters=stale))["error_code"] == "resource_changed"
@@ -628,7 +667,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, resumable copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

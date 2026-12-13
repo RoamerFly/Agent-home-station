@@ -278,12 +278,18 @@ func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tool
 		}
 		// Windows may refuse long-name queries while deletion is pending.
 		// Recheck the path on this exclusive handle before publication.
+		sealTransfer := journal.seal
 		journal.seal = func() error {
 			if e := setDiscard(stage, 0); e != nil {
 				return e
 			}
-			_, e := identity(stage, filepath.Join(filepath.Dir(full), temp))
-			return e
+			if _, e := identity(stage, filepath.Join(filepath.Dir(full), temp)); e != nil {
+				return e
+			}
+			if sealTransfer != nil {
+				return sealTransfer()
+			}
+			return nil
 		}
 	}
 	result, err := stageChange(old, stage, p, data, progress)

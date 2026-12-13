@@ -31,7 +31,7 @@
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview` 和 `server_copy`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.10`，其余三包为 `0.1.10`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.11`，其余三包为 `0.1.11`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -195,7 +195,7 @@ $demo
 
 ### 跨目录复制普通文件
 
-项目开发工具 0.1.10 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
+项目开发工具 0.1.11 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
 
 | 复制范围 | `resources` 填法 | 示例 |
 | --- | --- | --- |
@@ -232,7 +232,51 @@ $demo
 
 - `source` 和 `path` 分别是原件与副本的相对路径。`length=0` 配合 `include_sha256=true` 可以取得版本与完整摘要，不必把正文传给调用方。请用 `file_sha256`，不要用 `page_sha256`。遇到 `resource_changed` 时重新核对来源。
 - 工具分块复制普通文件内容，回读核对暂存副本后才改名。新文件继承目标目录的权限。目录、链接和带附加数据流的文件不适用。`progress` 记录处理字节数，仅 `completed` 表示成功。
-- 途中取消不会删除原件。进程中断后先用原任务号执行 `recover` 核对，详见[写入中断后如何核对](#写入中断后如何核对)。复制途中尚无改名记录时，系统会在进程退出后清理未完成的暂存文件，账本可能仍返回 `in_progress_or_unknown`。先核对原件和目标位置。需要重做时重新读取原件并使用新任务号，当前复制不支持从中断字节续传。
+- 途中取消不会删除原件。进程中断后先用原任务号执行 `recover` 核对，详见[写入中断后如何核对](#写入中断后如何核对)。复制途中尚无改名记录时，系统会在进程退出后清理未完成的暂存文件，账本可能仍返回 `in_progress_or_unknown`。先核对原件和目标位置。需要重做时重新读取原件并使用新任务号，如需从已确认位置续传，首次请求时请按下节设置 `transfer`。
+
+### 分段复制普通文件
+
+从项目开发工具 0.1.11 起，给 `server_copy` 增加 `transfer` 即可分次复制普通文件。每次都用原工具、数据目录、调用方、会话、授权根和传输编号，**每个新步骤换一个任务号**。工具直接读取来源，不用通过聊天或命令行传文件正文。示例先复制 4 字节，再核对已保存的位置，最后一次复制剩余内容。
+
+~~~powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$src = Join-Path $demo "资料"
+$dst = Join-Path $demo "交付"
+New-Item -ItemType Directory -Path $src,$dst -ErrorAction Stop | Out-Null
+[IO.File]::WriteAllText((Join-Path $src "说明.txt"), "复制示例")
+.\Tool.exe --state $state --grant src --directory $src --allow read
+.\Tool.exe --state $state --grant dst --directory $dst --allow create
+$q = @{protocol=1; caller="local-owner"; task_id="inspect-source"; tool="project-development"; action="query"; operation="server_read"; resources=@("src"); parameters=@{path="说明.txt"; length=0; include_sha256=$true}}
+$info = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($info.state -ne "completed") { throw "未取得原件版本" }
+$q.task_id = "copy-file"
+$q.action = "submit"
+$q.operation = "server_copy"
+$q.resources = @("src","dst")
+$q.parameters = @{source="说明.txt"; path="说明副本.txt"; resource_version=$info.result.resource_version; expected_sha256=$info.result.file_sha256}
+$q.parameters.transfer = @{id="page-demo"; total_bytes=$info.result.file_bytes; page_bytes=4}
+$part = $q | ConvertTo-Json -Depth 7 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($part.state -ne "partial" -or $part.progress.processed -ne 4) { throw "首段未确认" }
+$q.task_id = [guid]::NewGuid().ToString()
+$q.parameters.transfer.probe = $true
+$position = $q | ConvertTo-Json -Depth 7 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($position.state -ne "partial" -or $position.continuation.transfer.offset -ne 4) { throw "请核对暂存" }
+$q.task_id = [guid]::NewGuid().ToString()
+$q.parameters = $position.continuation
+$q.parameters.transfer.page_bytes = 64
+$copy = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($copy.state -ne "completed" -or $copy.artifacts[0].sha256 -ne $info.result.file_sha256) { throw "副本未核实" }
+if ([IO.File]::ReadAllText((Join-Path $dst "说明副本.txt")) -ne "复制示例") { throw "内容不符" }
+$copy.artifacts | ConvertTo-Json
+$demo
+~~~
+
+- `transfer.id` 要为本次复制新选，避免和分段写入编号重复。`total_bytes` 用来源的 `file_bytes`。`page_bytes` 默认 8 MiB，续传时可调。收到 `partial` 时用整个 `continuation` 替换 `parameters`，原样保留偏移、前缀摘要、文件版本和路径。只在 `completed` 后使用副本。最后一步还需在目标目录组装、回读并核验整个文件，请留足空间。
+- 中断后先确认原进程已停止，用原任务号执行 `recover` 核对最终改名结果。若在分段暂存时中断，原任务可能仍显示 `in_progress_or_unknown`。确认目标未发布后，用新任务号按示例提交 `probe=true`，重新核验已保存的前缀并舍弃未确认的尾部。最终改名结果存疑时先保留现场，不要重新复制。
+- 取消当前任务会保留此前已确认的分段。如决定放弃，用新任务号提交最近一次确认的 `continuation` 并设置 `transfer.abort=true`，不要同时指定 `probe=true`。撤权后可由[主人核对并清理私有暂存](#主人如何放弃失效的分段暂存)。来源版本、暂存内容或目标父目录发生变化时，停止续传并核对原件与目标。
 
 ### 复制整个目录
 
@@ -285,7 +329,7 @@ $demo
 
 ### 跨进程分段写入
 
-用项目开发工具 0.1.10 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.11 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -386,7 +430,7 @@ $demo
 
 ### 可恢复删除一个目录
 
-项目开发工具 0.1.10 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
+项目开发工具 0.1.11 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
 
 - 空目录的预览和删除要求 `list`、`read`、`delete`，恢复要求 `list`、`read`、`restore`。默认只允许空目录，遇到非空目录返回 `directory_not_empty`。
 - 删除非空目录，还要在主人目录和所用会话分别授权 `recursive`，预览时明确传 `recursive=true`。恢复也检查递归权限。

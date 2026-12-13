@@ -29,21 +29,26 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.10")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.11")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
-        self.assertEqual(plan["version"], "0.1.10")
+        self.assertEqual(plan["version"], "0.1.11")
         catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
         for item in catalog:
             fields = item["input_schema"]["properties"]
             if item["id"] == "server_copy":
                 self.assertEqual(item["permissions"], ["workspace.read", "workspace.write"])
                 self.assertEqual(item["input_schema"]["required"], ["source", "path", "expected_sha256", "resource_version"])
-                self.assertEqual(set(fields), set(item["input_schema"]["required"]) | {"directory"})
+                self.assertEqual(set(fields), set(item["input_schema"]["required"]) | {"directory", "transfer"})
+                transfer = fields["transfer"]
+                self.assertEqual(transfer["required"], ["id", "total_bytes"])
+                self.assertEqual(set(transfer["properties"]),
+                                 {"id", "total_bytes", "offset", "page_bytes", "prefix_sha256", "probe", "abort"})
+                self.assertEqual(transfer["properties"]["page_bytes"], {"type": "integer", "minimum": 1, "default": 8 << 20})
                 self.assertEqual(fields["directory"]["required"], ["entries", "recursive"])
                 self.assertEqual(fields["resource_version"], fields["expected_sha256"])
             if item["id"] == "server_copy_preview":

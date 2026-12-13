@@ -61,7 +61,7 @@ func (a Access) CleanupUpload(ctx context.Context, id, confirmation string) (Cle
 	var p changeSpec
 	if err != nil || job.Context.Authorization == "" || !hmac.Equal(pos.MAC, pos.sign(job.Context.Authorization)) ||
 		tooltask.Decode(job.Arguments, &req) != nil || req.Caller != a.Caller || req.TaskID != pos.FirstTask || req.Tool != ID ||
-		tooltask.Decode(req.Parameters, &p) != nil || p.Upload == nil || p.Upload.ID != id {
+		tooltask.Decode(req.Parameters, &p) != nil || p.transferSpec() == nil || p.transferSpec().ID != id {
 		return result, tooltask.ErrDenied
 	}
 	f, err := relativeFile(parent, "payload", false)

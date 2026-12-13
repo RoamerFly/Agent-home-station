@@ -25,20 +25,21 @@ import (
 // A durable task binds the exact input by digest. The submitted bytes never
 // enter the ledger, the effective parameters or a status response.
 type changeSpec struct {
-	Source          string      `json:"source,omitempty"`
-	ResourceVersion string      `json:"resource_version,omitempty"`
-	Permanent       bool        `json:"permanent,omitempty"`
-	Confirmation    string      `json:"confirmation,omitempty"`
-	Directory       *treeSpec   `json:"directory,omitempty"`
-	RestoreID       string      `json:"restore_id,omitempty"`
-	Upload          *uploadSpec `json:"upload,omitempty"`
-	Path            string      `json:"path"`
-	Parents         bool        `json:"parents,omitempty"`
-	Expected        string      `json:"expected_sha256,omitempty"`
-	Offset          int64       `json:"offset,omitempty"`
-	Length          *int64      `json:"length,omitempty"`
-	Digest          string      `json:"input_sha256,omitempty"`
-	Bytes           int64       `json:"input_bytes"`
+	Transfer        *copyTransfer `json:"transfer,omitempty"`
+	Source          string        `json:"source,omitempty"`
+	ResourceVersion string        `json:"resource_version,omitempty"`
+	Permanent       bool          `json:"permanent,omitempty"`
+	Confirmation    string        `json:"confirmation,omitempty"`
+	Directory       *treeSpec     `json:"directory,omitempty"`
+	RestoreID       string        `json:"restore_id,omitempty"`
+	Upload          *uploadSpec   `json:"upload,omitempty"`
+	Path            string        `json:"path"`
+	Parents         bool          `json:"parents,omitempty"`
+	Expected        string        `json:"expected_sha256,omitempty"`
+	Offset          int64         `json:"offset,omitempty"`
+	Length          *int64        `json:"length,omitempty"`
+	Digest          string        `json:"input_sha256,omitempty"`
+	Bytes           int64         `json:"input_bytes"`
 }
 
 func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
@@ -51,6 +52,7 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 	case "server_copy":
 		var f struct {
 			Directory       json.RawMessage `json:"directory"`
+			Transfer        json.RawMessage `json:"transfer"`
 			Source          string          `json:"source"`
 			Path            string          `json:"path"`
 			Expected        string          `json:"expected_sha256"`
@@ -74,6 +76,15 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 			return req, nil, tooltask.ErrDenied
 		}
 		p.Source, p.Path, p.Expected, p.ResourceVersion = f.Source, f.Path, strings.ToLower(f.Expected), strings.ToLower(f.ResourceVersion)
+		if f.Transfer != nil {
+			p.Transfer = &copyTransfer{Total: -1, PageBytes: 8 << 20}
+			if p.Directory != nil || tooltask.Decode(f.Transfer, p.Transfer) != nil || !p.Transfer.valid() {
+				return req, nil, tooltask.ErrInvalid
+			}
+			if !p.Transfer.Probe && !p.Transfer.Abort {
+				p.Bytes = min(p.Transfer.PageBytes, p.Transfer.Total-p.Transfer.Offset)
+			}
+		}
 	case "server_delete", "server_restore":
 		var f struct {
 			Path         string          `json:"path"`
@@ -309,8 +320,10 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			err = a.copyTree(w, req, source, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Directory != nil {
 			err = a.moveTree(w, req, binary, g, p, &out, checkpoint, commit, &journal)
+		} else if req.Operation == "server_copy" {
+			err = a.copyFile(w, req, binary, source, g, p, checkpoint, commit, &journal, &out)
 		} else if p.Upload != nil {
-			err = a.upload(w, req, binary, g, p, data, &out, checkpoint, commit, &journal)
+			err = a.upload(w, req, binary, g, p, bytes.NewReader(data), &out, checkpoint, commit, &journal)
 		} else if right == "mkdir" {
 			out.Progress = tooltask.Progress{Unit: "directories", Total: 1}
 			err = g.mkdir(p, commit)
@@ -320,8 +333,6 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		} else {
 			var artifact tooltask.Artifact
 			switch req.Operation {
-			case "server_copy":
-				artifact, err = copyFile(w, source, g, p, checkpoint, commit, &journal, &out)
 			case "server_delete", "server_restore":
 				artifact, err = a.recycle(w, req, binary, g, p, progress, commit, &journal)
 			default:

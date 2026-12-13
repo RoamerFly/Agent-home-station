@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.10"
+VERSION = "0.1.11"
 CHANNEL = "development-preview"
 
 
@@ -92,6 +92,13 @@ def directory_capabilities():
                        "total_bytes": positive, "sha256": sha, "offset": nonnegative,
                        "prefix_sha256": sha, "probe": {"type": "boolean"}, "abort": {"type": "boolean"}},
     }
+    transfer = {
+        "type": "object", "required": ["id", "total_bytes"], "additionalProperties": False,
+        "description": "普通文件按字节续传，不与 directory 同用。id 固定，total_bytes 取自原件的 file_bytes。每段换 task_id。收到 partial 后以 continuation 作为下一次 parameters，可改变 page_bytes。probe 核对位置，abort 放弃暂存。",
+        "properties": {"id": upload["properties"]["id"], "total_bytes": nonnegative,
+                       "page_bytes": dict(positive, default=8 << 20), "offset": nonnegative,
+                       "prefix_sha256": sha, "probe": {"type": "boolean"}, "abort": {"type": "boolean"}},
+    }
     payload = dict(path=text, content=text, upload=upload, encoding={"type": "string", "enum": ["utf8", "base64"]})
     writes = [
         ("server_mkdir", "submit 新建目录，需 mkdir。parents 为 true 时创建缺失的上级目录",
@@ -105,8 +112,8 @@ def directory_capabilities():
          dict(path=text, expected_sha256=sha, directory=directory, permanent={"type": "boolean"}, confirmation=sha), ["path", "expected_sha256"]),
         ("server_restore", "submit 原位恢复，需 read 与 restore。使用新任务号，保留原路径和摘要。目录另需 list 和原 directory 参数，递归需 recursive 权限。同名不覆盖",
          dict(path=text, expected_sha256=sha, directory=directory, restore_id=upload["properties"]["id"]), ["path", "expected_sha256", "restore_id"]),
-        ("server_copy", "submit 复制普通文件或目录，不覆盖。resources 同根只传一个 ID，跨根按来源、目标顺序传两个 ID。来源需 read，目标需 create。source 是来源相对路径，path 是目标相对路径。文件用 server_read 获取 resource_version 和完整 file_sha256。目录用 server_copy_preview 取得 resource_version、expected_sha256、directory，目标另需 mkdir，递归须两端授权",
-         dict(source=text, path=text, expected_sha256=sha, resource_version=sha, directory=directory),
+        ("server_copy", "submit 复制普通文件或目录，不覆盖。resources 同根只传一个 ID，跨根按来源、目标顺序传两个 ID。来源需 read，目标需 create。source 是来源相对路径，path 是目标相对路径。文件用 server_read 获取 resource_version 和完整 file_sha256，可用 transfer 续传。目录用 server_copy_preview 取得 resource_version、expected_sha256、directory，目标另需 mkdir，递归须两端授权",
+         dict(source=text, path=text, expected_sha256=sha, resource_version=sha, directory=directory, transfer=transfer),
          ["source", "path", "expected_sha256", "resource_version"]),
     ]
     for op, label, fields in queries:
@@ -166,6 +173,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 项目开发 0.1.8 和配套工作台支持另行授权的永久删除。默认仍可恢复。永久删除不会生成恢复编号。
 项目开发 0.1.9 和配套工作台可以用 server_copy 复制普通文件。跨目录根时，当前会话需要来源读取和目标创建权限。
 项目开发 0.1.10 和配套工作台可以预览和复制目录。非空目录须在两个根分别授权 recursive。
+项目开发 0.1.11 和配套工作台支持给 server_copy 传 transfer 分段复制普通文件，可在进程重启后核对并继续。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
@@ -275,6 +283,15 @@ parameters 中 source 填来源相对路径，path 填目标相对路径，expec
 复制普通文件内容，新文件继承目标目录权限。带附加数据流的文件、目录和链接不适用。文件变化后请重新核对版本。
 中断后先用原任务号 recover 核对。不会再次复制或修改原件。未进入改名步骤的任务可能仍为结果不明。
 
+## 分段复制普通文件
+
+从第一次 server_copy 起在 parameters 内增加 transfer。id 自选，须与本会话其他复制和分段写入编号区分，total_bytes 取原件的 file_bytes。
+每段换新 task_id，保持同一 transfer.id 和来源、目标、授权及程序。page_bytes 默认 8388608，单位字节，可按需要调整。
+收到 partial 时把 continuation 直接作为下一段 parameters。只有 completed 表示最终副本已核实。不要在目录复制中传 transfer。
+中断后先核对原任务。用最初的参数加 transfer.probe=true 和新任务号查验已确认的位置，再用回执的 continuation 继续。
+cancel 只停止当前请求。要彻底放弃暂存，在最新 continuation 的 transfer 内加 abort=true，用新任务号提交。
+工具私有目录需容纳已确认的前缀，最后还要在目标盘生成完整副本。主人撤权后可用 --cleanup-upload 和原传输编号核对清理。
+
 ## 复制目录
 
 先在来源授权 list、read，在目标授权 mkdir、create。复制非空目录时两个根都要另授 recursive。
@@ -334,7 +351,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.10"
+            version = "0.2.11"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
