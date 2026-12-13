@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/billing"
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/fishidentity"
 	"wechat-bot/internal/localasr"
@@ -29,6 +30,7 @@ import (
 const localProjectToolIdle = 5 * time.Minute
 
 type localProjectTools struct {
+	conversation    func() (*companion.Store, companion.Input, error)
 	legacyClientMu  sync.Mutex
 	legacyClient    *legacyToolClient
 	legacyMu        sync.Mutex

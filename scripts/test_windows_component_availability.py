@@ -174,6 +174,45 @@ def verify_ui(origin, offline, capabilities, version):
             dialog.get_by_role("button", name="停用独立工具").click()
             expect(dialog).to_contain_text("未获调用授权")
             expect(dialog.get_by_label("主聊天 · projects")).not_to_be_checked()
+            if PROJECT_PREVIEWS.get(version, -1) >= 16:
+                dialog.get_by_text("旧授权下的写入任务", exact=True).click()
+                archive = dialog.get_by_role("button", name="主聊天 · 查看旧任务")
+                archive.click()
+                expect(dialog).to_contain_text("没有可核对的旧任务")
+                audit_endpoint = "**/api/local/project-tools/project-development/tasks/history"
+                reviewed = []
+
+                def review_response(route):
+                    body = route.request.post_data_json
+                    action = body["action"]
+                    if body["caller"] != "station" or not body["revision"]:
+                        return route.fulfill(status=409)
+                    reviewed.append(action)
+                    if action == "list":
+                        return route.fulfill(json=dict(items=[dict(task_id="e"*64, version=version,
+                                                                  at="2026-12-13T12:00:00Z")]))
+                    if body["task_id"] != "e"*64 or body.get("confirmation") != ("f"*64 if action == "cleanup" else None):
+                        return route.fulfill(status=409)
+                    preview = dict(bytes=37, removed=action == "cleanup")
+                    if action == "preview":
+                        preview["confirmation"] = "f"*64
+                    return route.fulfill(json=dict(operation="server_write", path="旧报告.txt", state="partial",
+                                                   segmented=True, cleanup=preview))
+
+                page.route(audit_endpoint, review_response)
+                archive.click()
+                dialog.get_by_role("button", name="核对旧任务", exact=True).click()
+                expect(dialog).to_contain_text("旧报告.txt")
+                cleanup = dialog.get_by_role("button", name="确认清理暂存")
+                expect(cleanup).to_be_disabled()
+                expect(dialog.get_by_role("button", name="请求取消")).to_have_count(0)
+                dialog.get_by_label("放弃这次传输的 37 字节暂存").check()
+                cleanup.click()
+                expect(dialog).to_contain_text("已清理旧暂存，项目文件保留")
+                expect(cleanup).to_have_count(0)
+                if reviewed != ["list", "preview", "cleanup"]:
+                    raise RuntimeError("unexpected historical controls")
+                page.unroute(audit_endpoint, review_response)
         page.locator("#tool-dialog-close").click()
         page.locator('[data-tool="example-echo"]').click()
         expect(dialog).to_contain_text("清单 SHA-256")

@@ -51,7 +51,7 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 
 func (t *localToolSet) nativeGrantKey() string {
 	n := t.native
-	return localCheckpointKey("project-workspace-v1", n.caller, t.threadID, n.approval.Owner, n.approval.Revision, n.approval.Targets[n.caller], t.grants.Revision)
+	return projectBinding(n.approval, n.caller, t.threadID, t.grants.Revision).Grant
 }
 
 func (t *localToolSet) nativeCheckpoint(op companion.LocalToolCheckpoint) map[string]any {
@@ -139,7 +139,11 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 	if err != nil {
 		return "", err
 	}
-	op := companion.LocalToolCheckpoint{Key: localCheckpointKey(nativeChangeName, key), Grant: t.nativeGrantKey(), Tool: nativeChangeName}
+	binding := projectBinding(n.approval, n.caller, t.threadID, t.grants.Revision)
+	if t.store == nil || t.store.BindLocalProject(ctx, binding) != nil {
+		return "", errDirectoryDenied
+	}
+	op := companion.LocalToolCheckpoint{Key: localCheckpointKey(nativeChangeName, key), Grant: binding.Grant, Tool: nativeChangeName}
 	req.TaskID = localCheckpointKey(op.Grant, t.traceID, op.Key)
 	op.Target = req.TaskID
 	return t.dispatchCheckpointed(ctx, op, grant, func() (string, string, error) {

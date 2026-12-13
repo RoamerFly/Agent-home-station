@@ -148,7 +148,7 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 		return
 	}
 	candidate := projectCandidate(p, view.Native)
-	if candidate == nil && len(a.Targets) == 0 {
+	if candidate == nil && len(a.Targets) == 0 && a.Revision == "" {
 		return
 	}
 	v := &projectReview{Revision: a.Revision, Candidate: candidate}
@@ -286,6 +286,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 	}
 	committed = true
 	s.retireProject(old)
+	s.indexLegacyProject(ctx, old)
 	return nil
 }
 

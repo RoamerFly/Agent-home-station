@@ -3,7 +3,6 @@ package station
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
 	"strconv"
 
@@ -57,6 +56,7 @@ func (t *localToolSet) projectTaskVisible(ctx context.Context, id string) bool {
 // The owner can reach a reserved operation while the original chat request
 // is still blocked on the CLI. Controls only use the existing task reference.
 func (h *localChatService) projectTaskRoutes(s *websession.Store, mux *http.ServeMux) {
+	h.retiredProjectRoutes(s, mux)
 	mux.HandleFunc("POST "+projectTasksRoute, h.protectChat(s, func(w http.ResponseWriter, r *http.Request, live func() bool) {
 		var input struct {
 			Caller   string `json:"caller"`
@@ -95,25 +95,14 @@ func (h *localChatService) projectTaskRoutes(s *websession.Store, mux *http.Serv
 			return
 		}
 		if input.Action == "list" && input.ID == "" {
-			limit := 10
-			if input.Limit != nil {
-				limit = *input.Limit
-			}
-			var before int64
-			if input.Cursor != "" {
-				before, err = strconv.ParseInt(input.Cursor, 10, 64)
-			}
-			if err != nil || before < 0 || limit <= 0 {
+			before, limit, fetch, valid := taskRange(input.Cursor, input.Limit)
+			if !valid {
 				websession.Fail(w, 400, "分页参数无效")
 				return
 			}
 			if _, _, err = t.nativeAccess(r.Context()); err != nil {
 				unavailable()
 				return
-			}
-			fetch := limit
-			if fetch < math.MaxInt {
-				fetch++
 			}
 			records, err := t.projectOrigins(r.Context(), "", before, fetch)
 			if err != nil {

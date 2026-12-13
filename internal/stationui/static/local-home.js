@@ -9076,12 +9076,12 @@
       }
     }
   }
-  function nativeProjectTasks(project, caller, label) {
+  function nativeProjectTasks(project, caller, label, retired = false) {
     const container = appElement("div", "", "native-project-tasks");
     const rows = appElement("div", "");
     const notice = appElement("span", "");
     notice.setAttribute("role", "status");
-    const call = (action, extra) => request("/api/local/project-tools/project-development/tasks", {
+    const call = (action, extra) => request("/api/local/project-tools/project-development/tasks" + (retired ? "/history" : ""), {
       method: "POST", body: JSON.stringify({ caller, revision: project.revision, action, ...extra })
     });
     const button = (title, run) => {
@@ -9101,20 +9101,43 @@
     const supportsControl = project.task_controls === true;
     const task = (item) => {
       const row = appElement("div", "", "native-project-task");
-      const header = appElement("span", new Date(item.at).toLocaleString() + " · " + item.task_id);
-      const status = appElement("span", item.recorded ? "已有回执，请查询结果。" : "请求已登记，尚未收到回执。");
+      const header = appElement("span", [new Date(item.at).toLocaleString(), item.version, item.task_id].filter(Boolean).join(" · "));
+      const status = appElement("span", retired ? "已失效的授权" : item.recorded ? "已有回执，请查询结果。" : "请求已登记，尚未收到回执。");
       const controls = appElement("div", "", "native-project-rights");
-      const inspect = async (action) => {
-        const r = await call(action, { task_id: item.task_id });
+      const inspect = async (action, confirmation) => {
+        if (retired) {
+          controls.replaceChildren(refresh);
+          status.textContent = "正在核对历史记录…";
+        }
+        let r;
+        try { r = await call(action, { task_id: item.task_id, confirmation }); }
+        catch (error) {
+          if (retired) status.textContent = "未核实，请重新预览。";
+          throw error;
+        }
         const states = { pending: "等待执行", in_progress_or_unknown: "执行中或结果待核对", needs_review: "需核对", completed: "已完成", partial: "已分段保存", cancelled: "已取消", failed: "未完成", rejected: "无法确认" };
         const op = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件" }[r.operation];
-        const path = r.effective_parameters?.path;
+        const path = retired ? r.path : r.effective_parameters?.path;
         const pending = ["pending", "in_progress_or_unknown", "needs_review"].includes(r.state);
         const detail = r.error_code === "not_published" ? "新内容未提交，原件已核对" : r.error_code;
         const progress = r.progress?.total > 0 ? r.progress.processed + "/" + r.progress.total + (r.progress.unit === "bytes" ? " 字节" : " 项") : "";
         status.textContent = [op, path, states[r.state] || "未知", progress, detail,
           pending && r.cancel_requested ? "已请求取消，请继续查询" : ""].filter(Boolean).join(" · ");
         controls.replaceChildren(refresh);
+        if (retired) {
+          if (r.cleanup?.removed) status.textContent += " · 已清理旧暂存，项目文件保留。";
+          else if (r.cleanup?.confirmation) {
+            const confirm = appElement("label", "");
+            const check = appElement("input", "");
+            check.type = "checkbox";
+            confirm.append(check, document.createTextNode("放弃这次传输的 " + r.cleanup.bytes + " 字节暂存，清理后无法续传"));
+            const remove = button("确认清理暂存", () => check.checked && inspect("cleanup", r.cleanup.confirmation));
+            remove.disabled = true;
+            check.addEventListener("change", () => { remove.disabled = !check.checked; });
+            controls.append(confirm, remove);
+          } else if (r.segmented) status.textContent += " · 此记录没有可安全清理的暂存。";
+          return;
+        }
         if (!pending || !supportsControl) return;
         if (!r.cancel_requested) controls.append(button("请求取消", () => inspect("cancel")));
         if (r.state !== "pending" && r.operation !== "server_mkdir") {
@@ -9128,7 +9151,7 @@
           controls.append(confirm, recover);
         }
       };
-      const refresh = button("查询结果", () => inspect("status"));
+      const refresh = retired ? button("核对旧任务", () => inspect("preview")) : button("查询结果", () => inspect("status"));
       controls.append(refresh);
       row.append(header, status, controls);
       return row;
@@ -9137,12 +9160,12 @@
       const page = await call("list", { cursor });
       if (!cursor) rows.replaceChildren();
       rows.append(...page.items.map(task));
-      if (!rows.childElementCount) notice.textContent = "当前授权下还没有写入任务。";
+      if (!rows.childElementCount) notice.textContent = retired ? "没有可核对的旧任务。" : "当前授权下还没有写入任务。";
       more.replaceChildren();
       if (page.next_cursor) more.append(button("更早的任务", () => load(page.next_cursor)));
     };
     const more = appElement("div", "");
-    container.append(button(label + " · 查看写入任务", () => load("")), notice, rows, more);
+    container.append(button(label + (retired ? " · 查看旧任务" : " · 查看写入任务"), () => load("")), notice, rows, more);
     return container;
   }
   function nativeProjectSettings(tool, current) {
@@ -9161,7 +9184,7 @@
       for (const id of targets) {
         if (writes?.[id]?.length) line(labels[id] + "上次批准写入 · " + writes[id].map((op) => operations[op]).join("、"));
       }
-      if (writes) line("停用或重新批准会更换授权，原任务将无法从此入口查账或续写。请先核对未完成任务。");
+      if (writes) line("停用或重新批准后，原任务无法续写或恢复原件。请先核对未完成任务。");
       if (active?.length !== targets.length) line("部分或全部授权已失效，请核对工具版本和目录后重新批准。");
       if (!candidate || approved.exe_sha256 !== candidate.exe_sha256) line("上次批准的程序 SHA-256 · " + approved.exe_sha256);
     }
@@ -9241,6 +9264,13 @@
     if (actions.childElementCount) box.append(actions);
     for (const id of active || []) {
       if (writes?.[id]?.length && !busy) box.append(nativeProjectTasks(tool.native_project, id, labels[id]));
+    }
+    if (tool.native_project.revision && !busy) {
+      const history = appElement("details", "");
+      history.append(appElement("summary", "旧授权下的写入任务"),
+        appElement("p", "主人可核对仍有来源记录的旧任务。历史结果不代表文件现状。要放弃分段暂存，请从首次写入的任务核对。"));
+      for (const [id, label] of Object.entries(labels)) history.append(nativeProjectTasks(tool.native_project, id, label, true));
+      box.append(history);
     }
     return box;
   }
@@ -9359,7 +9389,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.approved || tool.catalog_state === "duplicate")) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
       }

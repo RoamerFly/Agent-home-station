@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS local_tool_checkpoints(
  event_id TEXT NOT NULL,revision INTEGER NOT NULL,call_key TEXT NOT NULL,
  tool TEXT NOT NULL,grant_key TEXT NOT NULL,target TEXT NOT NULL,result TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(event_id,revision,call_key));
+CREATE TABLE IF NOT EXISTS local_project_bindings(
+ grant_key TEXT PRIMARY KEY,owner TEXT NOT NULL,caller TEXT NOT NULL,approval TEXT NOT NULL,proof BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS local_task_followups(
  id TEXT PRIMARY KEY,scope TEXT NOT NULL,request_id TEXT NOT NULL,process_id TEXT NOT NULL,
  home_revision INTEGER NOT NULL,source_event_id TEXT NOT NULL,source_revision INTEGER NOT NULL,

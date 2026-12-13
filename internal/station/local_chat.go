@@ -94,6 +94,7 @@ func newLocalChatService(home *localHomeService) *localChatService {
 			audio: newLocalAudioCppService(home.dataDir, home.root, home.toolPackages),
 		}}
 	h.projectTools.grants = h.grants
+	h.projectTools.conversation = h.conversation
 	h.followups = &localTaskFollowupWorker{service: h, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	h.surfActions = newLocalSurfActionWorker(h)
 	return h
