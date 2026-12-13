@@ -309,14 +309,24 @@ func TestArtifactScriptRealWindowsExecution(t *testing.T) {
 	}
 }
 
+func registerArtifactTask(t *testing.T, p *permittedTools, id string) agentTask {
+	t.Helper()
+	task, err := p.manager.agent.saveTask(agentTask{ID: id, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, State: "running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.trace.TaskID = task.ID
+	return task
+}
+
 func TestLearningDirectoryStableAcrossTasks(t *testing.T) {
 	_, p, _, _ := artifactPipelineFixture(t)
-	p.trace.TaskID = "learn-first"
+	registerArtifactTask(t, p, "learn-first")
 	first, err := p.artifactWorkspace(t.Context(), json.RawMessage(`{"task_id":"learn-first"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.trace.TaskID = "apply-later"
+	registerArtifactTask(t, p, "apply-later")
 	second, err := p.artifactWorkspace(t.Context(), json.RawMessage(`{"task_id":"apply-later"}`))
 	if err != nil {
 		t.Fatal(err)

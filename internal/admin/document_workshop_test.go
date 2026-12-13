@@ -127,11 +127,15 @@ func TestDocumentWorkshopNormalLPACArtifactFlow(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows LPAC document test")
 	}
-	python, err := filepath.Abs("../../dist/windows-native/runtimes/windows-python-cli/python.exe")
+	runtimeRoot := "../../dist/windows-native/runtimes"
+	if release := os.Getenv("STATION_DOCUMENT_TEST_RELEASE"); release != "" {
+		runtimeRoot = filepath.Join(release, "env")
+	}
+	python, err := filepath.Abs(filepath.Join(runtimeRoot, "windows-python-cli", "python.exe"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	documentRuntime, err := filepath.Abs("../../dist/windows-native/runtimes/document-workshop")
+	documentRuntime, err := filepath.Abs(filepath.Join(runtimeRoot, "document-workshop"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,8 +153,19 @@ func TestDocumentWorkshopNormalLPACArtifactFlow(t *testing.T) {
 		"runtime_roots": []string{filepath.Dir(python)}, "document_runtime_root": documentRuntime,
 	})
 	t.Setenv("WECHAT_PLUGIN_RUNTIME_CONFIG", string(options))
+	// Keep the OCR path beyond MAX_PATH independently of the machine's
+	// temporary directory and of future task directory layout changes.
+	t.Setenv("WECHAT_WORKSPACE_ROOT", filepath.Join(t.TempDir(), strings.Repeat("文档", 48)))
 	_, p, native, asset := artifactPipelineFixture(t)
 	installDocumentWorkshopFixture(t, p)
+	task, err := p.artifactTaskKey("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _, err := p.artifactTaskPaths(task)
+	if err != nil || len([]rune(dir)) < 260 {
+		t.Fatal("expected long task input directory", err)
+	}
 	// This is the normal host path for a real synthetic Chinese image: the Go
 	// policy launches the fixed initial LPAC OCR process, hash-binds its TSV in
 	// metadata, then the MCP plugin consumes that observation. No Python child

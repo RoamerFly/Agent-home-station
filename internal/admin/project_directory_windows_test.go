@@ -28,8 +28,24 @@ func TestProjectDirectoryWindowsProcess(t *testing.T) {
 	_, pair := managedAccountPair(t)
 	p := pair[0]
 	trace := p.trace
+	workspace := func() string {
+		task, e := p.artifactTaskKey("")
+		if e != nil {
+			t.Fatal(e)
+		}
+		_, out, e := p.artifactTaskPaths(task)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return filepath.Dir(out)
+	}
+	other := filepath.Join(workspace(), "other.txt")
+	if err = os.WriteFile(other, []byte("other task"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	trace.Sender, trace.TraceID = "ordinary-member", "member-sandbox"
 	p.SetTrace(trace)
+	own := workspace()
 	external := t.TempDir()
 	public := filepath.Join(p.executionContext().Public, "projects")
 	for _, dir := range []string{external, public} {
@@ -65,8 +81,17 @@ func TestProjectDirectoryWindowsProcess(t *testing.T) {
 	rest := readProjectDirectories(t, p, map[string]any{"cursor": first.Next})
 	rest.expect(t, "external_project", external, "list", "read", "search")
 	rest.expect(t, "public_projects", public, "list", "read", "search")
+	rest.expect(t, "wechat_artifact_task", own, "list", "read", "search", "write", "edit", "execute")
+	deniedAccountTool(t, p, "server_read", map[string]any{"path": other})
+	deniedAccountTool(t, p, "server_write", map[string]any{"path": filepath.Join(filepath.Dir(other), "bad.txt"), "content": "unexpected"})
 	script := `import pathlib, sys
-for path in sys.argv[1:]:
+try:
+    pathlib.Path(sys.argv[1]).read_bytes()
+except (PermissionError, FileNotFoundError):
+    pass
+else:
+    raise ValueError("read another task")
+for path in sys.argv[2:]:
     directory = pathlib.Path(path)
     if (directory / "source.txt").read_text() != "synthetic":
         raise ValueError("missing read access")
@@ -78,8 +103,8 @@ for path in sys.argv[1:]:
 pathlib.Path("verified.txt").write_text("read-only verified")
 print("read-only verified")
 `
-	accountTool(t, p, "server_write", map[string]any{"path": filepath.Join(first.Roots[0], "check.py"), "content": script})
-	start := accountTool(t, p, "server_windows_process", map[string]any{"action": "start", "request_key": "check-read-only", "path": first.Roots[0], "argv": []string{python, "check.py", external, public}, "timeout_seconds": 30})
+	accountTool(t, p, "server_write", map[string]any{"path": filepath.Join(own, "check.py"), "content": script})
+	start := accountTool(t, p, "server_windows_process", map[string]any{"action": "start", "request_key": "check-read-only", "path": own, "argv": []string{python, "check.py", other, external, public}, "timeout_seconds": 30})
 	var job agenthost.Process
 	if json.Unmarshal([]byte(start), &job) != nil || job.ID == "" {
 		t.Fatal(start)
@@ -100,7 +125,7 @@ print("read-only verified")
 			t.Fatal("unexpected external write", err)
 		}
 	}
-	read := accountTool(t, p, "server_read", map[string]any{"path": filepath.Join(first.Roots[0], "verified.txt")})
+	read := accountTool(t, p, "server_read", map[string]any{"path": filepath.Join(own, "verified.txt")})
 	if !strings.Contains(read, "read-only verified") {
 		t.Fatal(read)
 	}

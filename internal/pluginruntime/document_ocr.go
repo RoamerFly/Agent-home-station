@@ -58,7 +58,20 @@ func RunDocumentOCR(ctx context.Context, spec LaunchSpec, request DocumentOCRReq
 	if err != nil || !containsExactPath(spec.ReadOnlyFiles, input) {
 		return DocumentOCRObservation{}, errors.New("document_ocr_broker_invalid_input")
 	}
-	if !isSHA256(request.InputSHA256) || hashFile(input) != request.InputSHA256 {
+	image, err := os.Open(input)
+	if err != nil {
+		return DocumentOCRObservation{}, errors.New("document_ocr_broker_invalid_input")
+	}
+	defer image.Close()
+	info, err := image.Stat()
+	if err != nil || !info.Mode().IsRegular() || !isSHA256(request.InputSHA256) {
+		return DocumentOCRObservation{}, errors.New("document_ocr_broker_invalid_input")
+	}
+	sum := sha256.New()
+	if _, err = io.Copy(sum, image); err != nil || hex.EncodeToString(sum.Sum(nil)) != request.InputSHA256 {
+		return DocumentOCRObservation{}, errors.New("document_ocr_broker_input_changed")
+	}
+	if _, err = image.Seek(0, io.SeekStart); err != nil {
 		return DocumentOCRObservation{}, errors.New("document_ocr_broker_input_changed")
 	}
 	manifest := filepath.Join(root, "runtime-manifest.json")
@@ -71,14 +84,16 @@ func RunDocumentOCR(ctx context.Context, spec LaunchSpec, request DocumentOCRReq
 	if !inside(tesseract, root) || !inside(tessdata, root) || cleanPath(tesseract, false) != nil || cleanPath(tessdata, true) != nil || cleanPath(filepath.Join(tessdata, "chi_sim.traineddata"), false) != nil {
 		return DocumentOCRObservation{}, errors.New("document_ocr_broker_runtime_unavailable")
 	}
-	// The executable, tessdata and only the task's image all live below roots
-	// already mounted read-only by isolatedCommand. The fixed psm is for a
-	// normal mixed Chinese page; precision changes require a future reviewed
-	// host API rather than arbitrary tool arguments.
+	// Tesseract's Windows image reader may reject long task paths. Stream
+	// the already verified handle over stdin, and verify the bytes consumed
+	// before accepting its result. The OCR child needs no task input mount.
+	spec.ReadOnlyFiles = nil
+	spec.ReadOnlyDirs = nil
+	// The existing page segmentation mode targets a mixed Chinese page.
 	// Windows extended paths require backslashes. Supply the trailing
 	// separator so Tesseract does not append a forward slash when it loads
 	// the language files. Enable TSV directly to avoid its config-file lookup.
-	argv := []string{tesseract, input, "stdout", "--tessdata-dir", tessdata + string(filepath.Separator),
+	argv := []string{tesseract, "stdin", "stdout", "--tessdata-dir", tessdata + string(filepath.Separator),
 		"-l", "chi_sim+eng", "--oem", "1", "--psm", "6", "-c", "tessedit_create_tsv=1"}
 	cmd, cleanup, err := isolatedCommand(spec, argv)
 	if err != nil {
@@ -98,6 +113,8 @@ func RunDocumentOCR(ctx context.Context, spec LaunchSpec, request DocumentOCRReq
 	// Tesseract diagnostics can contain local paths and must never be mixed
 	// into measured TSV (which begins with a strict header). The host returns
 	// only a stable broker failure code, not stderr.
+	sum.Reset()
+	cmd.Stdin = io.TeeReader(io.LimitReader(image, info.Size()+1), sum)
 	cmd.Stdout, cmd.Stderr = &output, io.Discard
 	if err = cmd.Start(); err != nil {
 		return DocumentOCRObservation{}, errors.New("document_ocr_broker_unavailable")
@@ -116,6 +133,9 @@ func RunDocumentOCR(ctx context.Context, spec LaunchSpec, request DocumentOCRReq
 	}
 	if err != nil {
 		return DocumentOCRObservation{}, errors.New("document_ocr_broker_failed")
+	}
+	if hex.EncodeToString(sum.Sum(nil)) != request.InputSHA256 {
+		return DocumentOCRObservation{}, errors.New("document_ocr_broker_input_changed")
 	}
 	raw := output.Bytes()
 	if !bytes.HasPrefix(raw, []byte("level\tpage_num\t")) {

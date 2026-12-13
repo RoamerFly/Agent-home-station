@@ -16,7 +16,8 @@ func TestMemberDocumentToolsAndConversationIsolation(t *testing.T) {
 	f.manager.config.DirectIDs = append(f.manager.config.DirectIDs, "alice", "bob")
 	f.manager.mu.Unlock()
 	set := func(sender string) {
-		p.SetTrace(companion.Input{Channel: "wechat", Account: "test", Thread: sender, Sender: sender, TraceID: "task", TaskID: "task"})
+		p.SetTrace(companion.Input{Channel: "wechat", Account: "test", Thread: sender, Sender: sender, TraceID: "task"})
+		registerArtifactTask(t, p, "task-"+sender)
 	}
 	set("alice")
 	if p.privileged() {
@@ -61,7 +62,7 @@ func TestMemberDocumentToolsAndConversationIsolation(t *testing.T) {
 		t.Fatal("note changed")
 	}
 	set("alice")
-	p.trace.TaskID = "next"
+	registerArtifactTask(t, p, "next")
 	next, e := p.artifactWorkspace(t.Context(), json.RawMessage(`{}`))
 	if e != nil {
 		t.Fatal(e)
@@ -79,7 +80,8 @@ func TestMembersShareGroupLearningAndAssets(t *testing.T) {
 	f.manager.config.GroupRules = append(f.manager.config.GroupRules, GroupRule{ID: "shared@chatroom"}, GroupRule{ID: "other@chatroom"})
 	f.manager.mu.Unlock()
 	set := func(sender, group string) {
-		p.SetTrace(companion.Input{Channel: "wechat", Account: "test", Thread: group, Sender: sender, TraceID: "upload", TaskID: sender})
+		p.SetTrace(companion.Input{Channel: "wechat", Account: "test", Thread: group, Sender: sender, TraceID: "upload"})
+		registerArtifactTask(t, p, agentID(sender, group))
 	}
 	set("alice", "shared@chatroom")
 	asset, err := f.manager.rememberAssetFormats(p.trace, assetOriginal{Data: []byte("group document"), MIME: "text/plain", Filename: "group.txt"}, nil)

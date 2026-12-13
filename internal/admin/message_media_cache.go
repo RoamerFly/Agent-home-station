@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -153,7 +154,7 @@ func (m *Manager) readMessageInspection(digest, key string) (json.RawMessage, bo
 	if !validMessageDigest(digest) || !validMessageDigest(key) {
 		return nil, false
 	}
-	data, err := os.ReadFile(filepath.Join(m.messageMediaRoot(), "inspections", digest, key+".json"))
+	data, _, err := fileBytesAndHash(context.Background(), filepath.Join(m.messageMediaRoot(), "inspections", digest, key+".json"), 1<<20)
 	if err != nil || len(data) == 0 || len(data) > 1<<20 || !json.Valid(data) {
 		return nil, false
 	}

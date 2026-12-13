@@ -13,10 +13,10 @@ import (
 	"errors"
 	"io"
 	"mime"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/documentmemory"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/plugins"
@@ -28,6 +28,7 @@ const artifactPipelineMaxBytes int64 = 512 << 20
 // ArtifactMaterialized is the only filesystem hand-off from retained chat
 // material to a processor.  Paths are task-scoped and minted by the host.
 type ArtifactMaterialized struct {
+	sourceID  string
 	AssetID   string
 	TaskID    string
 	InputPath string
@@ -41,6 +42,7 @@ type ArtifactMaterialized struct {
 // ArtifactPublishRequest names a finished file in the current task output
 // directory.  Path is intentionally a basename, not a filesystem path.
 type ArtifactPublishRequest struct {
+	validate      func([]byte) error
 	parentAssetID string
 	Path          string
 	Title         string
@@ -48,11 +50,13 @@ type ArtifactPublishRequest struct {
 }
 
 func (p *permittedTools) artifactTools() []mcptools.Tool {
-	if !p.artifactPipelineAllowed() {
+	if !p.artifactTaskAllowed() {
 		return nil
 	}
 	tools := []mcptools.Tool{agentTool("artifact_materialize", "把本会话已收到的 asset_id 准备给当前任务的文档处理器；来源可从 wechat_file_read 或 media_recent 获取。", `{"type":"object","properties":{"asset_id":{"type":"string","minLength":1,"maxLength":128},"source_message_id":{"type":"string","maxLength":512},"task_id":{"type":"string","maxLength":256}},"required":["asset_id"],"additionalProperties":false}`)}
-	tools = append(tools, documentmemory.Tool("artifact_document_memory"))
+	if p.manager.Config().Companion.Permissions.Remember {
+		tools = append(tools, documentmemory.Tool("artifact_document_memory"))
+	}
 	if p.artifactPipelineAllowed() {
 		tools = append(tools, agentTool("artifact_render_document", "用本机 WPS 渲染生成的 DOCX，返回 PDF、指定页图像及页数，供版式检查；默认第 1 页。", `{"type":"object","properties":{"asset_id":{"type":"string"},"page":{"type":"integer","minimum":1}},"required":["asset_id"],"additionalProperties":false}`))
 		tools = append(tools, agentTool("artifact_workspace", "创建本任务文档脚本目录，返回输入/输出目录、Python/SDK 路径及可复用笔记目录。可按 asset_id 带入附件；用 server_write 编写、server_windows_process 执行，完成后 artifact_publish 登记输出。", `{"type":"object","properties":{"asset_id":{"type":"string"},"source_message_id":{"type":"string"},"task_id":{"type":"string"}},"additionalProperties":false}`))
@@ -97,10 +101,12 @@ func (p *permittedTools) artifactPipelineAllowed() bool {
 }
 
 func (p *permittedTools) artifactTaskPaths(task string) (string, string, error) {
-	if task == "" {
-		return "", "", toolInputError("artifact_task_identity_missing")
+	if current, err := p.artifactTaskKey(""); err != nil || task != current || !p.artifactTaskAllowed() {
+		return "", "", toolInputError("artifact_task_not_authorized")
 	}
-	base := filepath.Join(p.executionContext().Conversation, "tasks", task)
+	// Never place private scripts or unfinished results below the writable
+	// conversation mount. The opaque key already binds account and thread.
+	base := filepath.Join(p.executionContext().Private, "tasks", task)
 	in, out := filepath.Join(base, "input"), filepath.Join(base, "output")
 	if err := ensureManaged(in, out); err != nil {
 		return "", "", err
@@ -108,68 +114,24 @@ func (p *permittedTools) artifactTaskPaths(task string) (string, string, error) 
 	return in, out, nil
 }
 
-func sameArtifactRequester(a mediaAsset, sender string) bool {
-	if a.FirstRequest != nil && a.FirstRequest.RequesterID == sender {
-		return true
-	}
-	for _, r := range a.Requests {
-		if r.RequesterID == sender {
-			return true
-		}
-	}
-	return false
-}
-
-// Private conversations can reuse files the bot itself delivered there.
-func hasSentFileSource(a mediaAsset, source string) bool {
-	for _, origin := range a.Requests {
-		if origin.SentFile && (source == "" || origin.TraceID == source) {
-			return true
-		}
-	}
-	return false
-}
-
-func artifactHasSource(a mediaAsset, id string) bool {
-	if id == "" {
-		return true
-	}
-	if a.FirstRequest != nil && a.FirstRequest.TraceID == id {
-		return true
-	}
-	for _, r := range a.Requests {
-		if r.TraceID == id {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *permittedTools) artifactAsset(id, sourceID string) (mediaAsset, error) {
 	p.manager.assetMu.Lock()
-	defer p.manager.assetMu.Unlock()
 	items, err := p.manager.loadAssets()
+	p.manager.assetMu.Unlock()
 	if err != nil {
 		return mediaAsset{}, err
 	}
 	for _, a := range items {
-		if a.ID != id || a.Account != p.trace.Account || a.Scope != assetScope(p.trace) || !p.songAccessible(context.Background(), a, items, true) {
-			continue
+		if a.ID == id && p.artifactVisible(a, sourceID, items) {
+			return a, nil
 		}
-		if a.Hash == "" || !artifactHasSource(a, sourceID) {
-			return mediaAsset{}, toolInputError("artifact_source_not_available")
-		}
-		// Members share retained files within the same group. The account and
-		// conversation match above still prevents access across conversations.
-		if !sameArtifactRequester(a, p.trace.Sender) && !strings.HasSuffix(p.trace.Thread, "@chatroom") && !hasSentFileSource(a, sourceID) {
-			quote := p.trace.QuotedSource
-			if quote == nil || quote.MessageID == "" || quote.Account != p.trace.Account || quote.Thread != p.trace.Thread || (sourceID != "" && sourceID != quote.MessageID) || !artifactHasSource(a, quote.MessageID) {
-				return mediaAsset{}, toolInputError("artifact_requester_not_authorized")
-			}
-		}
-		return a, nil
 	}
 	return mediaAsset{}, toolInputError("artifact_not_in_current_conversation")
+}
+
+func (p *permittedTools) artifactVisible(a mediaAsset, sourceID string, items []mediaAsset) bool {
+	return a.Account == p.trace.Account && a.Scope == assetScope(p.trace) && len(a.Hash) == sha256.Size*2 &&
+		p.artifactSourceAllowed(a, sourceID) && p.songAccessible(context.Background(), a, items, true)
 }
 
 func (p *permittedTools) MaterializeArtifactForTask(ctx context.Context, assetID, sourceMessageID, taskID string) (ArtifactMaterialized, error) {
@@ -182,6 +144,9 @@ func (p *permittedTools) MaterializeArtifactForTask(ctx context.Context, assetID
 	}
 	task, err := p.artifactTaskKey(taskID)
 	if err != nil {
+		return zero, err
+	}
+	if err := p.checkArtifactTask(ctx, task); err != nil {
 		return zero, err
 	}
 	asset, err := p.artifactAsset(assetID, sourceMessageID)
@@ -212,10 +177,24 @@ func (p *permittedTools) MaterializeArtifactForTask(ctx context.Context, assetID
 		ext = ".bin"
 	}
 	name := asset.Hash[:12] + ext
-	if err = publishVerifiedStream(root, name, src, asset.Bytes, asset.Hash); err != nil {
+	a := ArtifactMaterialized{sourceID: sourceMessageID, AssetID: asset.ID, TaskID: task, InputPath: filepath.Join(input, name), OutputDir: output, Filename: asset.Filename, MIME: asset.MIME, Bytes: asset.Bytes, SHA256: asset.Hash}
+	check := func() error {
+		if err := checkOutputAuthority(ctx); err != nil {
+			return err
+		}
+		return p.checkArtifactSource(ctx, a)
+	}
+	if err = publishVerifiedStreamChecked(root, name, &uploadContextReader{ctx: ctx, reader: src}, asset.Bytes, asset.Hash, check); err != nil {
 		return zero, err
 	}
-	return ArtifactMaterialized{AssetID: asset.ID, TaskID: task, InputPath: filepath.Join(input, name), OutputDir: output, Filename: asset.Filename, MIME: asset.MIME, Bytes: asset.Bytes, SHA256: asset.Hash}, nil
+	// The reuse path skips publication. Check the existing copy as well.
+	if err = checkOutputAuthority(ctx); err != nil {
+		return zero, err
+	}
+	if err = p.checkArtifactInput(ctx, a); err != nil {
+		return zero, err
+	}
+	return a, nil
 }
 
 func (p *permittedTools) materializeArtifact(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -249,27 +228,17 @@ func artifactOutputName(value string) (string, error) {
 }
 
 func fileBytesAndHash(ctx context.Context, path string, limit int64) ([]byte, string, error) {
-	root, err := workspacefs.EnsurePath(filepath.Dir(path))
-	if err != nil {
-		return nil, "", err
-	}
-	defer root.Close()
-	name := filepath.Base(path)
-	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() < 1 || info.Size() > limit {
-		return nil, "", toolInputError("artifact_output_not_a_safe_regular_file")
-	}
-	f, err := workspacefs.OpenRegular(root, name)
+	f, err := openArtifactFile(path, limit)
 	if err != nil {
 		return nil, "", err
 	}
 	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) {
-		return nil, "", errors.New("artifact_output_changed")
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "", err
 	}
 	h := sha256.New()
-	data, err := io.ReadAll(io.LimitReader(io.TeeReader(f, h), limit+1))
+	data, err := io.ReadAll(io.LimitReader(io.TeeReader(&uploadContextReader{ctx: ctx, reader: f}, h), limit+1))
 	if err != nil || int64(len(data)) != info.Size() {
 		return nil, "", errors.New("artifact_output_read_failed")
 	}
@@ -291,6 +260,9 @@ func (p *permittedTools) PublishArtifactForTask(ctx context.Context, in Artifact
 	if err != nil {
 		return "", err
 	}
+	if err := p.checkArtifactTask(ctx, task); err != nil {
+		return "", err
+	}
 	_, output, err := p.artifactTaskPaths(task)
 	if err != nil {
 		return "", err
@@ -298,6 +270,11 @@ func (p *permittedTools) PublishArtifactForTask(ctx context.Context, in Artifact
 	data, digest, err := fileBytesAndHash(ctx, filepath.Join(output, name), min(artifactPipelineMaxBytes, toolsLimit("file")))
 	if err != nil {
 		return "", err
+	}
+	if in.validate != nil {
+		if err := in.validate(data); err != nil {
+			return "", err
+		}
 	}
 	filename := name
 	if safeMediaFilename(strings.TrimSpace(in.Title)) {
@@ -311,6 +288,20 @@ func (p *permittedTools) PublishArtifactForTask(ctx context.Context, in Artifact
 	if strings.HasPrefix(typ, "video/") {
 		kind = "video"
 	}
+	parent := ctx
+	ctx = withOutputAuthority(ctx, func(call context.Context) error {
+		if err := checkOutputAuthority(parent); err != nil {
+			return err
+		}
+		if err := p.checkArtifactTask(call, task); err != nil {
+			return err
+		}
+		permissions := p.manager.Config().Companion.Permissions
+		if !permissions.SendFile || !companion.MediaPermitted(permissions, kind) {
+			return toolInputError("artifact_pipeline_not_authorized")
+		}
+		return nil
+	})
 	result, err := p.stageOutputWithAsset(ctx, plugins.Output{Text: "成品附件已准备，尚未发送。", Media: []plugins.MediaResult{{Kind: kind, Data: data, MIMEType: typ, Filename: filename}}}, &assetOriginal{Data: data, MIME: typ, Filename: filename, parentAssetID: in.parentAssetID})
 	if err != nil {
 		return "", err
@@ -320,7 +311,9 @@ func (p *permittedTools) PublishArtifactForTask(ctx context.Context, in Artifact
 		return "", errors.New("artifact_publish_result_invalid")
 	}
 	out["task_id"], out["path"], out["sha256"], out["staged_only"] = task, name, digest, true
-	out["document_memory_instruction"] = "若为文档成品，请用artifact_document_memory保存简短处理摘要、要求及原件/上一版素材编号，方便后续修改。"
+	if p.manager.Config().Companion.Permissions.Remember {
+		out["document_memory_instruction"] = "若为文档成品，请用artifact_document_memory保存简短处理摘要、要求及原件/上一版素材编号，方便后续修改。"
+	}
 	b, _ := json.Marshal(out)
 	return string(b), nil
 }
@@ -360,7 +353,7 @@ func (p *permittedTools) callArtifact(ctx context.Context, name string, raw json
 }
 
 func (p *permittedTools) artifactWorkspace(ctx context.Context, raw json.RawMessage) (string, error) {
-	if !p.artifactPipelineAllowed() {
+	if !p.artifactTaskAllowed() || ctx.Err() != nil {
 		return "", toolInputError("artifact_workspace_not_authorized")
 	}
 	var in struct {
@@ -416,6 +409,9 @@ func (p *permittedTools) artifactWorkspace(ctx context.Context, raw json.RawMess
 				result["document_sdk"] = filepath.Join(path, "runtime")
 			}
 		}
+	}
+	if err := p.checkArtifactTask(ctx, task); err != nil {
+		return "", err
 	}
 	b, err := json.Marshal(result)
 	return string(b), err

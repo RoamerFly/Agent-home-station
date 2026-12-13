@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -56,7 +55,7 @@ func (p *permittedTools) documentTools() []mcptools.Tool {
 }
 
 func (p *permittedTools) documentWorkshopAvailable(ctx context.Context, requiresOutput bool) bool {
-	if p == nil || p.manager == nil || !p.workspaceExecutionAllowed() || !p.servicePluginsAllowed() || requiresOutput && (!p.manager.Config().Companion.Permissions.SendFile || !p.manager.Config().Companion.Permissions.Remember) {
+	if p == nil || p.manager == nil || !p.artifactTaskAllowed() || !p.servicePluginsAllowed() || requiresOutput && (!p.manager.Config().Companion.Permissions.SendFile || !p.manager.Config().Companion.Permissions.Remember) {
 		return false
 	}
 	store, err := p.manager.packageStore()
@@ -160,12 +159,18 @@ func (p *permittedTools) callDocumentWorkshop(ctx context.Context, capability st
 	if err != nil {
 		return "", err
 	}
+	if err = policy.checkRequest(ctx); err != nil {
+		return "", err
+	}
 	inspectionHash, inspectionKey := "", ""
 	if capability == "document.inspect" && len(policy.materialized) == 1 {
 		item := policy.materialized[0]
 		if key, ok := messageInspectionKey(item.SHA256, item.MIME, item.Filename, installed.Digest, arguments); ok {
 			inspectionHash, inspectionKey = item.SHA256, key
 			if cached, found := p.manager.readMessageInspection(inspectionHash, inspectionKey); found {
+				if err = policy.checkRequest(ctx); err != nil {
+					return "", err
+				}
 				b, _ := json.Marshal(map[string]any{"state": "completed", "reused": true, "cache_hit": true, "result": cached, "artifacts": []any{}})
 				return string(b), nil
 			}
@@ -187,6 +192,9 @@ func (p *permittedTools) callDocumentWorkshop(ctx context.Context, capability st
 	}
 	out, err := runtime.Invoke(ctx, pluginruntime.CallRequest{Plugin: documentWorkshopPluginID, Capability: capability, Context: policy.invocation, Arguments: arguments}, policy)
 	if err != nil {
+		return "", err
+	}
+	if err = policy.checkRequest(ctx); err != nil {
 		return "", err
 	}
 	if inspectionKey != "" && out.Job.State == "completed" {
@@ -233,11 +241,23 @@ func (p *permittedTools) documentWorkshopTaskRuntime(ctx context.Context, policy
 	return pluginruntime.NewController(policy.store, executor)
 }
 
+// Cache hits and resumed results bypass the executor. Reopen the actual
+// declared capability and the current source before returning any content.
+func (d *documentWorkshopPolicy) checkRequest(ctx context.Context) error {
+	for _, cap := range mustCapabilities(ctx, d.store, documentWorkshopPluginID) {
+		if cap.ID == d.capability && cap.Discoverable && cap.Implementation == "ready" && !cap.Async {
+			job := pluginhost.Job{Plugin: documentWorkshopPluginID, Tool: d.capability, Context: d.invocation}
+			return d.Check(ctx, job, cap)
+		}
+	}
+	return errors.New("document_workshop_capability_unavailable")
+}
+
 func (d *documentWorkshopPolicy) Check(ctx context.Context, job pluginhost.Job, cap pluginhost.Capability) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if d == nil || d.p == nil || d.store == nil || job.Plugin != documentWorkshopPluginID || job.Tool != d.capability || !bytes.Equal(documentWorkshopJSON(job.Context), documentWorkshopJSON(d.invocation)) || cap.Async {
+	if d == nil || d.p == nil || d.store == nil || job.Plugin != documentWorkshopPluginID || job.Tool != d.capability || cap.ID != d.capability || len(d.materialized) != 1 || !bytes.Equal(documentWorkshopJSON(job.Context), documentWorkshopJSON(d.invocation)) || cap.Async {
 		return errors.New("document_workshop_authorization_changed")
 	}
 	p := d.p
@@ -248,8 +268,11 @@ func (d *documentWorkshopPolicy) Check(ctx context.Context, job pluginhost.Job, 
 	if current, err := p.serviceEvidenceEpoch(ctx); err != nil || current != d.invocation.EvidenceEpoch {
 		return errors.New("document_workshop_evidence_changed")
 	}
-	for id := range d.invocation.SourceVersions {
-		if _, err := p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", p.trace.Account, p.trace.Thread)}, id); err != nil {
+	if err := p.checkArtifactSource(ctx, d.materialized[0]); err != nil {
+		return err
+	}
+	for id, revision := range d.invocation.SourceVersions {
+		if ev, err := p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", p.trace.Account, p.trace.Thread)}, id); err != nil || ev.Revision != revision {
 			return errors.New("document_workshop_source_changed")
 		}
 	}
@@ -277,6 +300,9 @@ func (d *documentWorkshopPolicy) CallMetadata(ctx context.Context, job pluginhos
 	if err := d.Check(ctx, job, cap); err != nil {
 		return nil, err
 	}
+	if err := d.p.checkArtifactInput(ctx, d.materialized[0]); err != nil {
+		return nil, err
+	}
 	inputs := make([]map[string]any, 0, len(d.materialized))
 	for _, artifact := range d.materialized {
 		inputs = append(inputs, map[string]any{"artifact_id": artifact.AssetID, "path": documentProcessPath(artifact.InputPath), "mime_type": artifact.MIME, "sha256": artifact.SHA256})
@@ -292,6 +318,12 @@ func (d *documentWorkshopPolicy) CallMetadata(ctx context.Context, job pluginhos
 		return nil, err
 	}
 	if observation != nil {
+		if err := d.Check(ctx, job, cap); err != nil {
+			return nil, err
+		}
+		if err := d.p.checkArtifactInput(ctx, d.materialized[0]); err != nil {
+			return nil, err
+		}
 		metadata["ocr_observation"] = observation
 	}
 	meta, _ := json.Marshal(metadata)
@@ -300,6 +332,9 @@ func (d *documentWorkshopPolicy) CallMetadata(ctx context.Context, job pluginhos
 
 func (d *documentWorkshopPolicy) Validate(ctx context.Context, job pluginhost.Job, cap pluginhost.Capability, raw json.RawMessage) (pluginruntime.VerifiedResult, error) {
 	if err := d.Check(ctx, job, cap); err != nil {
+		return pluginruntime.VerifiedResult{}, err
+	}
+	if err := d.p.checkArtifactInput(ctx, d.materialized[0]); err != nil {
 		return pluginruntime.VerifiedResult{}, err
 	}
 	var out struct {
@@ -350,14 +385,22 @@ func (d *documentWorkshopPolicy) Validate(ctx context.Context, job pluginhost.Jo
 		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Base(rel) != rel {
 			return pluginruntime.VerifiedResult{}, errors.New("document_workshop_output_path_invalid")
 		}
-		if err = documentWorkshopOutputType(d.capability, output, path); err != nil {
+		if err := d.Check(ctx, job, cap); err != nil {
 			return pluginruntime.VerifiedResult{}, err
 		}
+		guard := withOutputAuthority(ctx, func(call context.Context) error {
+			if err := checkOutputAuthority(ctx); err != nil {
+				return err
+			}
+			return d.Check(call, job, cap)
+		})
 		// A runtime must return an actual path inside the one host-minted output
 		// root; it may never make a sibling input or arbitrary host file appear
 		// as a finished document. PublishArtifactForTask repeats regular-file and
 		// symlink validation before staging.
-		staged, err := d.p.PublishArtifactForTask(ctx, ArtifactPublishRequest{Path: rel, Title: output.DisplayName, TaskID: d.materialized[0].TaskID, parentAssetID: d.materialized[0].AssetID})
+		staged, err := d.p.PublishArtifactForTask(guard, ArtifactPublishRequest{Path: rel, Title: output.DisplayName, TaskID: d.materialized[0].TaskID, parentAssetID: d.materialized[0].AssetID,
+			validate: func(data []byte) error { return documentWorkshopOutputType(d.capability, output, rel, data) },
+		})
 		if err != nil {
 			return pluginruntime.VerifiedResult{}, err
 		}
@@ -447,7 +490,7 @@ func documentWorkshopOutputType(capability string, output struct {
 	Role        string `json:"role"`
 	MIMEType    string `json:"mime_type"`
 	DisplayName string `json:"display_name"`
-}, path string) error {
+}, path string, data []byte) error {
 	var extension, role, mimeType string
 	switch capability {
 	case "document.reconstruct":
@@ -457,19 +500,13 @@ func documentWorkshopOutputType(capability string, output struct {
 	default:
 		return errors.New("document_workshop_output_not_allowed")
 	}
-	if output.Role != role || !strings.EqualFold(output.MIMEType, mimeType) || !strings.EqualFold(filepath.Ext(path), extension) || !safeMediaFilename(output.DisplayName) {
+	if output.Role != role || !strings.EqualFold(output.MIMEType, mimeType) || !strings.EqualFold(filepath.Ext(path), extension) || !safeMediaFilename(output.DisplayName) || !strings.EqualFold(filepath.Ext(output.DisplayName), extension) {
 		return errors.New("document_workshop_output_type_invalid")
 	}
-	file, err := os.Open(path)
-	if err != nil {
+	if len(data) < 4 {
 		return errors.New("document_workshop_output_unavailable")
 	}
-	defer file.Close()
-	header := make([]byte, 4)
-	n, err := file.Read(header)
-	if err != nil || n != len(header) {
-		return errors.New("document_workshop_output_unavailable")
-	}
+	header := data[:4]
 	if extension == ".pdf" && string(header) != "%PDF" {
 		return errors.New("document_workshop_output_type_invalid")
 	}

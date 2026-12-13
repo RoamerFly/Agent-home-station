@@ -72,14 +72,19 @@ func (p *permittedTools) viewArtifactImage(ctx context.Context, raw json.RawMess
 	if json.Unmarshal(raw, &in) != nil || (in.Asset == "") == (in.Path == "") {
 		return "", toolInputError("choose_one_asset_id_or_output_basename")
 	}
+	task, err := p.artifactTaskKey("")
+	if err != nil || p.checkArtifactTask(ctx, task) != nil {
+		return "", toolInputError("artifact_task_not_authorized")
+	}
 	var data []byte
-	var err error
+	var source mediaAsset
 	label := "原图素材 " + in.Asset
 	if in.Asset != "" {
 		a, e := p.artifactAsset(in.Asset, in.Source)
 		if e != nil {
 			return "", e
 		}
+		source = a
 		f, e := p.manager.openVerifiedAsset(ctx, a)
 		if e != nil {
 			return "", e
@@ -87,10 +92,6 @@ func (p *permittedTools) viewArtifactImage(ctx context.Context, raw json.RawMess
 		defer f.Close()
 		data, err = io.ReadAll(io.LimitReader(f, (32<<20)+1))
 	} else {
-		task, e := p.artifactTaskKey("")
-		if e != nil {
-			return "", e
-		}
 		_, out, e := p.artifactTaskPaths(task)
 		if e != nil {
 			return "", e
@@ -105,6 +106,18 @@ func (p *permittedTools) viewArtifactImage(ctx context.Context, raw json.RawMess
 	if err != nil {
 		return "", err
 	}
+	if in.Asset != "" {
+		current, e := p.artifactAsset(in.Asset, in.Source)
+		if e != nil || current.Hash != source.Hash || int64(len(data)) != source.Bytes || namedSpeechSHA(data) != source.Hash {
+			return "", toolInputError("artifact_source_changed")
+		}
+	}
+	if err = p.checkArtifactTask(ctx, task); err != nil {
+		return "", err
+	}
+	if !p.manager.Config().Behavior.DirectImageInput || p.manager.directImageInputReady() != nil {
+		return "", toolInputError("direct_image_input_disabled")
+	}
 	if err = deepseek.AttachImage(ctx, label, deepseek.Image{Data: data}); err != nil {
 		return "", err
 	}
@@ -113,8 +126,8 @@ func (p *permittedTools) viewArtifactImage(ctx context.Context, raw json.RawMess
 }
 
 func (p *permittedTools) inspectDocumentDirect(ctx context.Context, raw json.RawMessage) (string, error) {
-	if err := p.manager.directImageInputReady(); err != nil {
-		return "", err
+	if !p.manager.Config().Behavior.DirectImageInput || p.manager.directImageInputReady() != nil {
+		return "", toolInputError("direct_image_input_disabled")
 	}
 	var in struct {
 		Asset  string `json:"artifact_id"`
@@ -127,12 +140,22 @@ func (p *permittedTools) inspectDocumentDirect(ctx context.Context, raw json.Raw
 		return "", toolInputError("document_asset_required")
 	}
 	// No silent page slicing: original-file mode reports its actual coverage.
-	a, err := p.MaterializeArtifactForTask(ctx, in.Asset, in.Source, "")
+	policy, _, err := p.newDocumentWorkshopPolicy(ctx, "document.inspect", raw)
 	if err != nil {
 		return "", err
 	}
-	data, _, err := fileBytesAndHash(ctx, a.InputPath, 100<<20)
+	a := policy.materialized[0]
+	check := func() error {
+		if !p.manager.Config().Behavior.DirectImageInput || p.manager.directImageInputReady() != nil {
+			return toolInputError("direct_image_input_disabled")
+		}
+		return policy.checkRequest(ctx)
+	}
+	data, err := p.readArtifactInput(ctx, a, 100<<20)
 	if err != nil {
+		return "", err
+	}
+	if err = check(); err != nil {
 		return "", err
 	}
 	if strings.HasPrefix(http.DetectContentType(data), "image/") {
@@ -153,8 +176,14 @@ func (p *permittedTools) inspectDocumentDirect(ctx context.Context, raw json.Raw
 	if in.Layout != nil {
 		layout = *in.Layout
 	}
+	if err = check(); err != nil {
+		return "", err
+	}
 	reused, err := model.AttachDocument(ctx, a.Filename, data, layout)
 	if err != nil {
+		return "", err
+	}
+	if err = check(); err != nil {
 		return "", err
 	}
 	b, _ := json.Marshal(map[string]any{"mode": "deepseek_original_file", "document_attached": true, "upload_reused": reused, "artifact_id": in.Asset, "bytes": len(data), "requested_pages": in.Pages, "coverage": "original_document", "instruction": "下一次模型请求将直接收到原文档。按当前用户要求理解；pages表示重点页，原文件接口不裁页。文件仅在下一次成功请求携带，需复查时再次调用；不要将上传成功当作已读懂。"})

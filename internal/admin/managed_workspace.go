@@ -89,7 +89,7 @@ func (p *permittedTools) hostConfig() (agenthost.Config, error) {
 	if err := ensureManaged(x.Conversation, x.Private, publicProjects, models, runtimes, filepath.Join(x.Public, "manifests")); err != nil {
 		return c, err
 	}
-	for _, sub := range []string{"memory", "inbox", "output", "tasks", "scratch"} {
+	for _, sub := range []string{"memory", "inbox", "output", "scratch"} {
 		if e := ensureManaged(filepath.Join(x.Conversation, sub)); e != nil {
 			return c, e
 		}
@@ -102,6 +102,14 @@ func (p *permittedTools) hostConfig() (agenthost.Config, error) {
 		c.Roots = append(c.Roots, publicProjects)
 	} else {
 		c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, publicProjects)
+	}
+	// Only a workspace already created for this request is mounted. Other
+	// members and later requests keep the shared conversation, not the task.
+	if task, err := p.artifactTaskKey(""); err == nil && p.artifactTaskAllowed() {
+		path := filepath.Join(x.Private, "tasks", task)
+		if validProjectDirectory(path) {
+			c.Roots = append(c.Roots, path)
+		}
 	}
 	// The desktop package owns lightweight command-line runtimes once. Mount
 	// only audited non-control children needed by generic workspace work; never
@@ -171,7 +179,7 @@ func (p *permittedTools) scopedHostConfig(raw json.RawMessage) (agenthost.Config
 		x := p.executionContext()
 		// Match the owner default above. global widens only this account's private
 		// data, not the public runtime/control parent or another account.
-		c.Roots[0] = x.Private
+		c.Roots = []string{x.Private, filepath.Join(x.Public, "projects")}
 	}
 	return c, nil
 }

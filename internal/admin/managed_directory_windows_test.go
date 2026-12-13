@@ -92,3 +92,29 @@ func TestWindowsVoiceRegistrationRejectsJunction(t *testing.T) {
 		t.Fatal("junction outside registration accepted", got)
 	}
 }
+
+func TestWindowsArtifactRejectsOutputJunction(t *testing.T) {
+	_, p, _, a := artifactPipelineFixture(t)
+	item, err := p.MaterializeArtifactForTask(t.Context(), a.ID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err = os.WriteFile(filepath.Join(outside, "outside.txt"), []byte("synthetic outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(item.OutputDir, item.OutputDir+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", item.OutputDir, outside)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("test junction unavailable: %v %s", err, output)
+	}
+	if got, err := p.PublishArtifactForTask(t.Context(), ArtifactPublishRequest{Path: "outside.txt"}); err == nil || got != "" {
+		t.Fatal("published external document", got, err)
+	}
+	if _, _, err = fileBytesAndHash(t.Context(), filepath.Join(item.OutputDir, "outside.txt"), 1024); err == nil {
+		t.Fatal("preview read outside document")
+	}
+}

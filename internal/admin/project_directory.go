@@ -97,6 +97,9 @@ func projectDirectorySource(path string, x ExecutionContext, external []string) 
 	case filepath.Join(x.Public, "runtimes"):
 		return "public_runtimes"
 	}
+	if filepath.Dir(path) == filepath.Join(x.Private, "tasks") {
+		return "wechat_artifact_task"
+	}
 	if slices.Contains(external, path) {
 		return "external_project"
 	}
