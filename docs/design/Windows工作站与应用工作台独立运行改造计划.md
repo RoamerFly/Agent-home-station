@@ -8,7 +8,7 @@
 
 ## 当前进度与下次起点
 
-**2026-12-14 · 当前优先交付 B 站独立工作台。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `9d8e874b` 接续，上批已验双包源码为 `c8e5ba7e`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
+**2026-12-14 · 当前优先交付 B 站独立工作台。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `9d8e874b` 接续，当前已验双包源码为 `b79e847a`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
 
 **当前 P3 · B 站独立桌面 0.2.34 已接本机音轨转写和单独确认的图文解读。** 下一项接「制作与发布」的生成任务、成片预览和「用作投稿成片」。复用[原生成面板](../../internal/stationui/static/creator-workbench-generation.js)，核对[工作台显示条件](../../internal/stationui/static/creator-workbench.js)、[原 ComfyUI 资源与授权](../../internal/station/local_comfy_resources.go)、[独立投稿素材](../../internal/workbench/bilidesktop/publication_media_windows.go)及[投稿队列](../../internal/workbench/bilidesktop/publication_windows.go)。应用管理账号、任务及投稿选择，公共工具负责按请求生成和返回结果。独立端不借用工作站凭据和服务，核实取消、切换、重启、结果归属和重复投稿。旧草稿、历史会话浏览、回合历史及人工对账另验。真实平台写入、正式部署、付费模型和发布仍待授权。
 
@@ -427,6 +427,10 @@
 
 - 2026-12-14，P3 · 0.2.34 在原「作品解读」中接入[本机音轨转写](../../internal/workbench/assistant/audio_windows.go)和「查看音轨转写」。[应用](../../internal/workbench/bilidesktop/audio_windows.go)核对账号、作品和分 P，临时下载当前完整单段 MP4，FFmpeg 与 FFprobe 按用户选择的起点和时长解码。每段最多 30 秒以适应工作站加密请求，按段加密保存文字和覆盖时间，允许继续追加。独立模式只发给显式确认的本机 127.0.0.1 端口，不重定向、不带密钥。连接模式须同时允许本人视频和音轨，[工作站](../../internal/station/workbench_audio_windows.go)核对授权及本机语音资源。点「结合转写解读」单独确认后才将转写文字交给所选模型。普通画面解读不需要音频工具，更新画面时不自动重用转写。
 - [Edge 集成验证](../../scripts/test_bilibili_audio.py)使用合成音调和视频，实际解码为 16 kHz 单声道 PCM16。确认缺解码器、无音轨、取消确认、2–32 秒完成后第二段失败、从 32 秒继续到 36 秒、重启读回、主动停止保留 30 秒、工作站画面授权不涵盖音频、单独授权、继承、撤销及两种来源隔离。[工作站单测](../../internal/station/workbench_audio_windows_test.go)覆盖错误 WAV、超长、无语音、授权和资源变更。复测原作品解读、兴趣、单条和批量草稿。相关 Go 测试、打包用例、JS 语法、应用标签 vet 和 `go vet ./...` 通过。未跑全仓 Go 测试。语音识别用本机模拟服务和测试版工作站替换的识别函数，未验证真实识别资源、准确性、真实平台、长片或付费模型。续读会重新下载，进程被强制终止时可能遗留临时媒体。预览包不含 FFmpeg、语音服务或模型。
+
+- 2026-12-14，P3 · 开发树 `dist/previews` 已保存干净源码 `b79e847a` 的两个 Windows x64 预览包。分开解压确认 B 站四文件、CLI、Edge，基础工作站零组件两次启动、身份保留及本地草稿。双进程与本机模拟模型通过授权、继承、撤权、重启、切换与凭据隔离。使用测试程序在临时目录预置合成账号、音轨转写和解读，再用 ZIP 原版 `Bilibili.exe` 在空 PATH 下读回 2–32、32–36 秒的转写和解读，无额外模型或语音请求。截图在 `dist/previews/cw-034/package.png`。原包未连接真实 B 站、识别引擎或外部模型。未部署或发布。
+  - `App-bilibili-0.2.34-Windows-x64-b79e847a.zip`，SHA-256 为 `ab67eb0144692f727b36347b6b40ea4f46a6f02b2630305e32edc82a200a5859`。
+  - `BaseStation-Windows-x64-b79e847a.zip`，SHA-256 为 `448ee7054e2edf18232ca6ae66680c85d70ced13d9729e6f4d136cdfcb058b8b`。
 
 ## 一、十项缺口与验收目标
 
