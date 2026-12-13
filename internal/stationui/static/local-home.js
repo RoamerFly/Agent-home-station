@@ -7987,12 +7987,25 @@
     if (typeof checked === "string") {
       deployment.error = checked; renderProjectToolDialog(current.tools.find((tool) => tool.id === id)); return;
     }
+    const payload = { revision: deployment.revision, approve_execution: true, configuration: checked };
+    if (id === "comfyui" && checked.custom_nodes) {
+      const review = deployment.server.custom_nodes_review;
+      if (!review || review.path !== checked.custom_nodes || !/^[a-f0-9]{64}$/.test(review.sha256)) {
+        deployment.error = "请使用工作站 data/resources/comfyui/custom_nodes 目录，检查目录内的文件和链接后重新读取，或清空此项禁用节点。";
+        renderProjectToolDialog(current.tools.find((tool) => tool.id === id)); return;
+      }
+      const details = [review.path, review.files + " 个文件，共 " + review.bytes + " 字节", "SHA-256 " + review.sha256];
+      if (!window.confirm(["允许 ComfyUI 执行这个版本的自定义节点吗？", ...details,
+        "节点可使用本机进程的权限。请先审核目录下的全部代码与依赖。文件变更后需重新授权。"].join("\n"))) return;
+      payload.approve_custom_nodes = true;
+      checked.custom_nodes_sha256 = review.sha256;
+    }
     const generation = ++deployment.generation;
     deployment.saving = true; deployment.error = ""; deployment.notice = "";
     renderProjectToolDialog(current.tools.find((tool) => tool.id === id));
     try {
       const view = await request(`/api/local/project-tools/${id}/deployment`, {
-        method: "PUT", body: JSON.stringify({ revision: deployment.revision, approve_execution: true, configuration: checked })
+        method: "PUT", body: JSON.stringify(payload)
       });
       if (!deploymentSelected(current, id) || deployment.generation !== generation) return;
       if (!validDeploymentView(view)) throw new Error("部署登记返回格式无效，请重新读取核对；当前编辑已保留。");
@@ -8081,7 +8094,7 @@
       [id === "yue" ? "审核清单（选填，留空由宿主生成）" : "审核清单", "manifest", { placeholder: id === "yue" ? "已有清单可填写；留空自动生成" : "相对安装目录或宿主私有绝对路径" }]
     ];
     if (id === "yue") fields.push(["FFmpeg 程序", "ffmpeg", { placeholder: "已审核的 ffmpeg.exe 绝对路径" }]);
-    if (id === "comfyui") fields.push(["自建节点目录", "custom_nodes", { placeholder: "留空禁用；启用时使用工作站 data/resources/comfyui/custom_nodes", pickDirectory: true, toolID: id }]);
+    if (id === "comfyui") fields.push(["自定义节点目录（需单独授权）", "custom_nodes", { placeholder: "留空禁用，启用前请审核 data/resources/comfyui/custom_nodes", pickDirectory: true, toolID: id }]);
     if (id === "comfyui") fields.push(["有权限的外部模型库", "model_library", { placeholder: "例如 F:\\AI_Comfyui模型库；读取 image/video 下的模型", pickDirectory: true, toolID: id }]);
     fields.forEach(([label, key, options]) => {
       const field = comfyDeploymentField(label, key, draft, { ...options, disabled: fieldsDisabled });

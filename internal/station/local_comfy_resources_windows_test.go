@@ -169,3 +169,15 @@ func TestComfyStarterJunctionRefused(t *testing.T) {
 		t.Fatal("outside modified", err)
 	}
 }
+
+func TestLocalComfyNodeJunctionRefused(t *testing.T) {
+	root, external := t.TempDir(), t.TempDir()
+	cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", filepath.Join(root, "dependency"), external)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reviewComfyNodes(t.Context(), root, nil); err == nil {
+		t.Fatal("junction in custom nodes approved")
+	}
+}

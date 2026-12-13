@@ -44,6 +44,14 @@ func TestLocalComfyOwnerWorkflowAndCustomNodesDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := registration.validate(data, home); !errors.Is(err, errComfyNodes) {
+		t.Fatal("legacy path without approval admitted")
+	}
+	review, err := reviewComfyNodes(t.Context(), registration.CustomNodes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration.CustomNodesSHA256 = review.SHA256
 	if err := registration.validate(data, home); err != nil {
 		t.Fatalf("managed workflow registration rejected: %v", err)
 	}

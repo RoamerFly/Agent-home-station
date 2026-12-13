@@ -80,6 +80,16 @@ func TestManagedServiceOwnedLifecycleBusyAndConfiguration(t *testing.T) {
 	if state, err := r.Start(t.Context(), "a", spec, fixtureAdmission); err != nil || !state.Running {
 		t.Fatal(state, err)
 	}
+	for _, bad := range []string{"", spec.Binding + "-other"} {
+		if _, ok := r.AcquireBound("a", bad); ok {
+			t.Fatal("leased wrong process version")
+		}
+	}
+	release, ok := r.AcquireBound("a", spec.Binding)
+	if !ok {
+		t.Fatal("expected binding refused")
+	}
+	release()
 	for _, item := range []struct {
 		data string
 		busy bool
