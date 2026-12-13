@@ -260,15 +260,15 @@ func (t *localToolSet) dispatchCheckpointed(ctx context.Context, op companion.Lo
 
 func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant localWorkspaceGrant) map[string]any {
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
-	if op.Tool == localCheckoutName {
+	if op.Tool == localCheckoutName || op.Tool == localAppCheckoutName {
 		for _, g := range t.sourceGrants() {
-			if g.PluginID != op.Target || !g.Checkout || op.Grant != localCheckpointKey(grant, g, t.grants.Revision) {
+			if g.checkoutTool() != op.Tool || g.id() != op.Target || !g.Checkout || op.Grant != localCheckpointKey(grant, g, t.grants.Revision) {
 				continue
 			}
 			if t.checkDirectory(context.Background(), grant) != nil {
 				break
 			}
-			source, err := t.projectTools.verifiedSource(context.Background(), grant.FishID, g)
+			source, err := t.publications.verifiedSource(context.Background(), grant.FishID, g)
 			if err != nil {
 				break
 			}

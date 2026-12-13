@@ -471,7 +471,10 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 	// Configure a scoped trigger on a group that was already granted. A
 	// pre-change message cannot become eligible when the new worker resumes.
 	policy(f, "one", "person-one", room)
-	preChange := time.Now()
+	// The reply epoch includes an exact timestamp match. Advance the wall
+	// clock before the PUT so a pre-change event cannot land on that boundary.
+	preChange := time.Now().UTC()
+	waitAppLifecycle(t, func() bool { return time.Now().UTC().After(preChange) })
 	request(f, "PUT", path("one")+"/policy", map[string]any{
 		"reply_threads": []string{"person-one", room},
 		"group_rules": []any{map[string]any{"thread_id": room, "reply_settings": map[string]any{
@@ -479,6 +482,16 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 		}}},
 	}, true, 200)
 	waitState(f, "one", "paused")
+	worker, err := h.chat.wechat.worker(wechatapp.ConnectionID("one"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.mu.Lock()
+	since, granted := worker.policy.GroupRules[room].ReplySince, worker.policy.Grants[room]
+	worker.mu.Unlock()
+	if granted.IsZero() || preChange.Before(granted) || !preChange.Before(since) {
+		t.Fatal("pre-change event must fall between thread and group-rule grants")
+	}
 	appendMessageAt("one", room, "!fish pre-change-group-message", preChange)
 	appendMessageAt("one", room, "wrong-prefix-group-message", time.Now())
 	appendMessageAt("one", room, "!fish new-group-message", time.Now())
@@ -486,7 +499,7 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 	select {
 	case prompt := <-groupPrompt:
 		if !strings.Contains(prompt, "new-group-message") || strings.Contains(prompt, "pre-change-group-message") {
-			t.Fatal("scoped rule did not enforce the activation epoch and exact prefix")
+			t.Fatalf("scoped rule did not enforce the activation epoch and exact prefix: old=%v, wrong=%v, new=%v", strings.Contains(prompt, "pre-change-group-message"), strings.Contains(prompt, "wrong-prefix-group-message"), strings.Contains(prompt, "new-group-message"))
 		}
 	case <-time.After(14 * time.Second):
 		t.Fatal("new scoped group rule did not reach the synthetic model")

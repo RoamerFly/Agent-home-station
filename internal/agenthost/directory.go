@@ -13,14 +13,17 @@ import (
 // root. An ID or cursor never grants access. Callers rebuild the authorized
 // list from trusted state before every page and recheck before file I/O.
 type Directory struct {
-	ID         string   `json:"id"`
-	Parent     string   `json:"parent_id,omitempty"`
-	Path       string   `json:"path"`
-	Source     string   `json:"source"`
-	Operations []string `json:"operations"`
-	PluginID   string   `json:"plugin_id,omitempty"`
-	Version    string   `json:"version,omitempty"`
-	Digest     string   `json:"package_digest,omitempty"`
+	ID               string   `json:"id"`
+	Parent           string   `json:"parent_id,omitempty"`
+	Path             string   `json:"path"`
+	Source           string   `json:"source"`
+	Operations       []string `json:"operations"`
+	PluginID         string   `json:"plugin_id,omitempty"`
+	AppID            string   `json:"app_id,omitempty"`
+	EntryPoint       string   `json:"entrypoint,omitempty"`
+	CapabilitiesFile string   `json:"capabilities_file,omitempty"`
+	Version          string   `json:"version,omitempty"`
+	Digest           string   `json:"package_digest,omitempty"`
 }
 
 type DirectoryQuery struct {

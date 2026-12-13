@@ -8766,8 +8766,8 @@
     };
     const wechatLabels = { "share-reader": "微信分享解析", "music": "微信音乐与投递" };
     try {
-      const [catalog, config, registration] = await Promise.allSettled([
-        request("/api/local/apps/catalog"), request("/api/local/project-tools/applications"), request("/api/apps")
+      const [catalog, config, registration, grants] = await Promise.allSettled([
+        request("/api/local/apps/catalog"), request("/api/local/project-tools/applications"), request("/api/apps"), request("/api/local/tool-grants")
       ]);
       const registered = new Set((appRows(registration, "items") || []).map((row) => row.id));
       if (current !== projectTools) return;
@@ -8814,6 +8814,17 @@
           else if (!config.value.wechat?.length) card.append(appElement("p", "微信当前没有独有工具；文档工坊、分享读取、媒体理解、音乐等公共工具请在“公共工具”标签管理。", "local-vision-note"));
         }
         return card;
+      });
+      state.toolGrants = grants.status === "fulfilled" ? grants.value : null;
+      cards.forEach((card, index) => {
+        const app = catalog.value.applications[index];
+        const old = state.toolGrants?.sources?.some((grant) => grant.app_id === app.id);
+        if (!app.source_binding && !old) return;
+        const details = appElement("details", "", "app-tool-settings-summary");
+        details.dataset.sourceApp = app.id;
+        details.open = Array.from(panel.querySelectorAll("details[open]")).some((row) => row.dataset.sourceApp === app.id);
+        details.append(appElement("summary", "源码和开发副本"), toolSourceSettings(app, current, true));
+        card.append(details);
       });
       panel.replaceChildren(...(cards.length ? cards : [appElement("p", "没有可显示的应用工具。", "project-tools-empty")]));
     } catch (error) {
@@ -8918,7 +8929,7 @@
     $("#tool-dialog-refresh").disabled = current.loading || Boolean(current.applying);
     $("#tool-dialog-refresh").textContent = current.loading ? "刷新中…" : "刷新";
   }
-  function toolSourceSettings(tool, current) {
+  function toolSourceSettings(tool, current, application = false) {
     const panel = appElement("div", "", "project-tool-permissions");
     panel.append(appElement("strong", "Agent 源码权限"));
     const grants = state.toolGrants;
@@ -8926,42 +8937,53 @@
       panel.append(appElement("span", "授权记录暂时不可读，请刷新。"));
       return panel;
     }
-    panel.append(appElement("span", "仅限当前已启用的安装版本，需同时开启家目录文件。停用或更新后需重新授权。"),
-      appElement("span", "副本保存在相应工作区的 projects/tool-sources 中。收回权限后已复制的文件仍归工作区管理。"));
+    const enabled = application ? Boolean(tool.source_binding) : tool.enabled;
+    const identity = application
+      ? { app_id: tool.id, package_digest: tool.digest, source_binding: tool.source_binding }
+      : { plugin_id: tool.id, package_digest: tool.installed_digest, revision: tool.revision };
+    const scopes = [["main", "主聊天"], ["bilibili", "B 站工作台"], ["douyin", "抖音工作台"]];
+    if (application) {
+      panel.append(appElement("span", "只开放随包源码和应用内工具声明。账号登录、平台操作和程序替换需另行授权。"),
+        appElement("span", "在相应工作区的 projects/app-sources 下创建副本，保留 Connected Apps 中已有的修改。"));
+    } else {
+      panel.append(appElement("span", "仅限当前已启用的安装版本。停用或更新后需重新授权。"),
+        appElement("span", "副本保存在相应工作区的 projects/tool-sources 中。"));
+    }
+    panel.append(appElement("span", "需开启家目录文件权限。收回授权后，已复制的文件仍归工作区管理。"));
     const previous = grants.sources || [];
     const controls = [];
-    for (const [scope, label] of [["main", "主聊天"], ["bilibili", "B 站工作台"], ["douyin", "抖音工作台"]]) {
-      const match = (item) => item.scope === scope && item.plugin_id === tool.id;
+    for (const [scope, label] of scopes) {
+      if (application && scope !== "main" && scope !== tool.id) continue;
+      const match = (item) => item.scope === scope && (application ? item.app_id : item.plugin_id) === tool.id;
       const old = previous.find(match);
-      const active = old && tool.enabled && old.package_digest === tool.installed_digest && old.revision === tool.revision;
+      const active = old && enabled && Object.entries(identity).every(([key, value]) => old[key] === value);
       const row = appElement("label", "", "switch-row");
       const select = document.createElement("select");
-      select.setAttribute("aria-label", label + "源码权限");
+      select.setAttribute("aria-label", (application ? tool.name + " · " : "") + label + "源码权限");
       select.add(new Option("关闭", "off"));
       if (old && !active) select.add(new Option("旧授权已失效", "stale", false, true));
-      if (tool.enabled) {
+      if (enabled) {
         select.add(new Option("只读安装包", "read"));
         select.add(new Option("读取并创建开发副本", "checkout"));
       }
       if (active) select.value = old.checkout ? "checkout" : "read";
-      select.disabled = current.loading || Boolean(current.applying) || (!tool.enabled && !old);
+      select.disabled = current.loading || Boolean(current.applying) || (!enabled && !old);
       controls.push(select);
       select.addEventListener("change", async () => {
         if (select.value === "stale") return;
         const sources = previous.filter((item) => !match(item));
-        if (select.value !== "off") sources.push({ scope, plugin_id: tool.id, package_digest: tool.installed_digest,
-          revision: tool.revision, checkout: select.value === "checkout" });
+        if (select.value !== "off") sources.push({ ...identity, scope, checkout: select.value === "checkout" });
         controls.forEach((control) => { control.disabled = true; });
         try {
           const saved = await request("/api/local/tool-grants", { method: "PUT", body: JSON.stringify({ ...grants, sources }) });
           if (current !== projectTools) return;
           state.toolGrants = saved;
           renderToolGrants();
-          renderProjectTools();
+          if (application) await loadApplicationTools(); else renderProjectTools();
           projectToolsFeedback(label + "源码权限已保存。新的授权从下一条消息生效。");
         } catch (error) {
           if (current !== projectTools) return;
-          await loadProjectTools();
+          if (application) await loadApplicationTools(); else await loadProjectTools();
           projectToolsFeedback(error.message || "源码权限未能保存。", true);
         }
       });

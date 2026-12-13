@@ -48,10 +48,10 @@ func searchPathBefore(a, b string) bool {
 }
 
 func (h Host) search(root *os.Root, rel, query string) (any, error) {
-	return h.searchPage(context.Background(), root, rel, Input{Content: query})
+	return h.searchPage(context.Background(), root, rel, Input{Content: query}, nil)
 }
 
-func (h Host) searchPage(ctx context.Context, root *os.Root, rel string, in Input) (any, error) {
+func (h Host) searchPage(ctx context.Context, root *os.Root, rel string, in Input, index *packageIndex) (any, error) {
 	if strings.TrimSpace(in.Content) == "" || in.Offset < 0 || in.Limit < 0 || (in.Cursor != "" && in.Offset != 0) {
 		return nil, errors.New("搜索文本或分页参数无效；续查使用cursor，不同时传offset")
 	}
@@ -81,13 +81,17 @@ func (h Host) searchPage(ctx context.Context, root *os.Root, rel string, in Inpu
 	}
 	rel = filepath.ToSlash(rel)
 	query := strings.ToLower(in.Content)
-	bindData, _ := json.Marshal([]any{root.Name(), rel, query, excludes})
+	bindingValues := []any{root.Name(), rel, query, excludes}
+	if index != nil {
+		bindingValues = append(bindingValues, index.scope)
+	}
+	bindData, _ := json.Marshal(bindingValues)
 	sum := sha256.Sum256(bindData)
 	binding := hex.EncodeToString(sum[:])
 	position := searchCursor{Binding: binding}
 	if in.Cursor != "" {
 		data, e := base64.RawURLEncoding.DecodeString(in.Cursor)
-		if e != nil || json.Unmarshal(data, &position) != nil || position.Binding != binding || !fs.ValidPath(position.Path) ||
+		if e != nil || json.Unmarshal(data, &position) != nil || position.Binding != binding || !fs.ValidPath(position.Path) || !index.allows(position.Path, false) ||
 			(rel != "." && position.Path != rel && !strings.HasPrefix(position.Path, rel+"/")) || position.Byte < 0 || position.Line < 0 || position.Seen < 0 || position.Skipped < 0 || position.Binary < 0 || position.Excluded < 0 {
 			return nil, errors.New("搜索cursor无效或路径、关键词、目录过滤已变化；从头重新搜索")
 		}
@@ -120,6 +124,12 @@ func (h Host) searchPage(ctx context.Context, root *os.Root, rel string, in Inpu
 	err := fs.WalkDir(workspacefs.FS(root), rel, func(path string, entry fs.DirEntry, e error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if index != nil && (e != nil || entry.Type()&os.ModeSymlink != 0 || !index.allows(path, entry.IsDir())) {
+			if entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		if e != nil {
 			skipped++

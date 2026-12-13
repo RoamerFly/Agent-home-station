@@ -56,8 +56,9 @@ type stationWechat struct {
 }
 
 type stationWechatPolicy struct {
-	Enabled bool `json:"enabled"`
-	Paused  bool `json:"paused"`
+	SourceEpoch string `json:"source_epoch,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Paused      bool   `json:"paused"`
 	// Behavior is the owner-controlled legacy bot policy.  Keep it as a
 	// pointer so an explicit all-false configuration is distinguishable from
 	// an old policy file that predates this field; the adapter supplies the
@@ -476,6 +477,10 @@ func readStationWechatPolicy(root *os.Root) (stationWechatPolicy, error) {
 }
 
 func (w *stationWechatWorker) save(policy stationWechatPolicy) error {
+	policy.SourceEpoch = w.policy.SourceEpoch
+	if w.policy.Enabled != policy.Enabled || w.policy.Paused != policy.Paused {
+		policy.SourceEpoch = identity.RandomToken()
+	}
 	data, err := json.Marshal(policy)
 	if err != nil {
 		return err

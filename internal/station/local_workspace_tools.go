@@ -172,7 +172,7 @@ func (t *localWorkspaceFileTools) List(context.Context) ([]mcptools.Tool, error)
 		for i := range tools {
 			switch tools[i].Name {
 			case "server_status":
-				tools[i].Description += " installed_tool 是已授权的只读安装目录，tool_checkout 是当前工作区中的开发副本。"
+				tools[i].Description += " installed_tool 是已授权的只读安装目录，tool_checkout 是当前工作区中的开发副本。application_package 和 application_adapter 为只读应用源码，application_checkout 与 owner_app_checkout 为工作区副本。"
 			case "server_read", "server_list", "server_search":
 				tools[i].Description += " 读取已授权安装包时使用 server_status 返回的绝对路径。"
 			}

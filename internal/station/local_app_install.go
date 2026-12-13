@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 
 	appcatalog "wechat-bot/connected-apps"
 	"wechat-bot/internal/fishidentity"
@@ -77,6 +76,11 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 			}
 			if h.artifacts != nil && h.artifacts.chat != nil {
 				row["switch"] = h.artifacts.chat.applicationSwitch(id)
+				if sourceErr == nil {
+					if stamp := h.artifacts.chat.appSourceBinding(id, contract.Digest); stamp != "" {
+						row["source_binding"] = stamp
+					}
+				}
 			}
 			if native != nil {
 				row["native"] = native
@@ -290,19 +294,7 @@ func (h *localHomeService) installAppSource(w http.ResponseWriter, r *http.Reque
 			_ = parent.RemoveAll(stageName)
 		}
 	}()
-	total := int64(0)
-	err = packagecheckout.CopyCheckedFile(r.Context(), source, stage, "app.json", contract.Digest, &total)
-	names := make([]string, 0, len(contract.Package.Files))
-	for name := range contract.Package.Files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err != nil {
-			break
-		}
-		err = packagecheckout.CopyCheckedFile(r.Context(), source, stage, name, contract.Package.Files[name], &total)
-	}
+	_, err = packagecheckout.CopySource(r.Context(), source, stage, "app.json", contract.Digest, contract.Package.Files)
 	if err == nil {
 		err = stage.Close()
 	}

@@ -181,18 +181,27 @@ func PluginDirectory(id, digest string) (string, error) {
 // CopyPlugin writes only the manifest and its declared files. The caller
 // must recheck authorization and publish the closed stage separately.
 func CopyPlugin(ctx context.Context, source, stage *os.Root, installed pluginhost.InstalledPackage) (int64, error) {
+	return CopySource(ctx, source, stage, "plugin.json", installed.Digest, installed.Package.Files)
+}
+
+// CopySource stages just the approved descriptor and its verified members.
+// In particular, additional native executables are not application source.
+func CopySource(ctx context.Context, source, stage *os.Root, descriptor, digest string, files map[string]string) (int64, error) {
+	if descriptor != "plugin.json" && descriptor != "app.json" {
+		return 0, errors.New("invalid package descriptor")
+	}
 	var total int64
-	if err := CopyCheckedFile(ctx, source, stage, "plugin.json", installed.Digest, &total); err != nil {
+	if err := CopyCheckedFile(ctx, source, stage, descriptor, digest, &total); err != nil {
 		return 0, err
 	}
 
-	names := make([]string, 0, len(installed.Package.Files))
-	for name := range installed.Package.Files {
+	names := make([]string, 0, len(files))
+	for name := range files {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if err := CopyCheckedFile(ctx, source, stage, name, installed.Package.Files[name], &total); err != nil {
+		if err := CopyCheckedFile(ctx, source, stage, name, files[name], &total); err != nil {
 			return 0, err
 		}
 	}

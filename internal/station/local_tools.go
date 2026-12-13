@@ -265,7 +265,10 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	var failures error
 	accesses := []companion.ToolAccess{t.memory}
 	if grant, err := t.fileGrant(ctx); err == nil {
-		if t.canCheckout(ctx, grant) {
+		if t.canCheckout(ctx, grant, localAppCheckoutName) {
+			all = append(all, localAppCheckoutTool())
+		}
+		if t.canCheckout(ctx, grant, localCheckoutName) {
 			all = append(all, localCheckoutTool())
 		}
 		accesses = append(accesses, t.files)
@@ -449,8 +452,8 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		return "", err
 	}
 	var result string
-	if name == localCheckoutName {
-		result, err = t.checkoutSource(ctx, grant, raw)
+	if name == localCheckoutName || name == localAppCheckoutName {
+		result, err = t.checkoutSource(ctx, grant, name, raw)
 	} else if (name == "server_write" || name == "server_edit") && t.run != nil {
 		result, err = t.writeCheckpointed(ctx, name, raw, grant)
 	} else {
@@ -483,7 +486,7 @@ func (t *localToolSet) AgentContext(ctx context.Context) string {
 	if err != nil {
 		data = map[string]any{"kind": "local_workspace", "authorized": false, "note": "家目录操作已暂停或尚未授权；文字聊天和本机对话读取仍可用。"}
 	} else {
-		data = map[string]any{"kind": "local_workspace", "authorized": true, "home": grant.Directory, "tool_directory": "Project Tools", "note": "先用 server_status 确认授权目录和各项操作。只在工作区写入，installed_tool 是只读安装包，允许 checkout 时可按 plugin_id 和 package_digest 建立开发副本。先按需发现准确工具schema；只有实际进程结果能证明程序已运行成功。指定Python仅在运行器已配置时可用；无应用接入，不代表具有平台外发能力。"}
+		data = map[string]any{"kind": "local_workspace", "authorized": true, "home": grant.Directory, "tool_directory": "Project Tools", "note": "先用 server_status 确认授权目录和各项操作。只在工作区写入，installed_tool 是只读安装包，允许 checkout 时可按 plugin_id 和 package_digest 建立开发副本。application_package 的应用内工具见 application_adapter，允许复制时用 project_checkout_app，副本不代表运行版本。先按需发现准确工具schema；只有实际进程结果能证明程序已运行成功。指定Python仅在运行器已配置时可用；无应用接入，不代表具有平台外发能力。"}
 		// Publish only host-selected, present command dependencies. Without this
 		// small index the model has to guess executable locations, which produces
 		// avoidable denied launches before it can write its own processing tool.

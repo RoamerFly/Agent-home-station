@@ -30,20 +30,29 @@ var errSourceGrant = errors.New("工具源码授权或安装版本已变化，�
 // Pin each consent to the installed revision, not the directory being scanned.
 type localSourceGrant struct {
 	Scope    string `json:"scope"`
-	PluginID string `json:"plugin_id"`
+	PluginID string `json:"plugin_id,omitempty"`
+	AppID    string `json:"app_id,omitempty"`
+	Binding  string `json:"source_binding,omitempty"`
 	Digest   string `json:"package_digest"`
-	Revision int    `json:"revision"`
+	Revision int    `json:"revision,omitempty"`
 	Checkout bool   `json:"checkout"`
 }
 
 func validSourceGrants(grants []localSourceGrant) bool {
-	seen := map[[2]string]bool{}
+	seen := map[[3]string]bool{}
 	for _, g := range grants {
-		k := [2]string{g.Scope, g.PluginID}
-		if seen[k] || g.Revision < 1 || g.Scope != "main" && g.Scope != "bilibili" && g.Scope != "douyin" {
+		k := [3]string{g.Scope, g.PluginID, g.AppID}
+		if seen[k] || g.Scope != "main" && g.Scope != "bilibili" && g.Scope != "douyin" {
 			return false
 		}
-		if _, err := packagecheckout.PluginDirectory(g.PluginID, g.Digest); err != nil {
+		if g.AppID != "" {
+			if g.PluginID != "" || g.Revision != 0 || len(g.Binding) != 64 || !slices.Contains([]string{"wechat", "bilibili", "douyin"}, g.AppID) || g.Scope != "main" && g.Scope != g.AppID {
+				return false
+			}
+		} else if g.Revision < 1 || g.Binding != "" {
+			return false
+		}
+		if _, err := packagecheckout.PluginDirectory(g.id(), g.Digest); err != nil {
 			return false
 		}
 		seen[k] = true
@@ -71,7 +80,7 @@ func (h *localChatService) validateNewSources(ctx context.Context, in localToolG
 		if err != nil || record.LocalOwner == nil || !record.LocalOwner.HomeAccess {
 			return errSourceGrant
 		}
-		if _, err = h.projectTools.verifiedSource(ctx, record.FishID, g); err != nil {
+		if _, err = h.verifiedSource(ctx, record.FishID, g); err != nil {
 			return errSourceGrant
 		}
 	}
@@ -80,7 +89,7 @@ func (h *localChatService) validateNewSources(ctx context.Context, in localToolG
 
 type localToolSource struct {
 	grant localSourceGrant
-	item  pluginhost.InstalledPackage
+	pkg   pluginhost.Package
 	dir   string
 }
 
@@ -104,16 +113,16 @@ func (s *localProjectTools) verifiedSource(ctx context.Context, fish string, g l
 		return localToolSource{}, errSourceGrant
 	}
 	defer root.Close()
-	if err := verifySourceTree(ctx, root, item); err != nil {
+	if err := verifySourceTree(ctx, root, "plugin.json", item.Digest, item.Package); err != nil {
 		return localToolSource{}, errSourceGrant
 	}
-	return localToolSource{grant: g, item: item, dir: dir}, nil
+	return localToolSource{grant: g, pkg: item.Package, dir: dir}, nil
 }
 
-func verifySourceTree(ctx context.Context, root *os.Root, item pluginhost.InstalledPackage) error {
+func verifySourceTree(ctx context.Context, root *os.Root, manifest, manifestDigest string, pkg pluginhost.Package) error {
 	dirs := map[string]bool{".": true}
-	for file := range item.Package.Files {
-		if !packagecheckout.SafePath(file) || file == "." || file == "plugin.json" {
+	for file := range pkg.Files {
+		if !packagecheckout.SafePath(file) || file == "." || file == manifest {
 			return errSourceGrant
 		}
 		for parent := path.Dir(file); parent != "."; parent = path.Dir(parent) {
@@ -135,9 +144,9 @@ func verifySourceTree(ctx context.Context, root *os.Root, item pluginhost.Instal
 			}
 			return d.Close()
 		}
-		digest := item.Package.Files[name]
-		if name == "plugin.json" {
-			digest = item.Digest
+		digest := pkg.Files[name]
+		if name == manifest {
+			digest = manifestDigest
 		}
 		if digest == "" {
 			return errSourceGrant
@@ -147,11 +156,11 @@ func verifySourceTree(ctx context.Context, root *os.Root, item pluginhost.Instal
 			return errSourceGrant
 		}
 		defer f.Close()
-		if name == "plugin.json" {
+		if name == manifest {
 			raw, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
 			var descriptor pluginhost.Package
 			if err != nil || len(raw) > 1<<20 || externalDigest(raw) != digest || json.Unmarshal(raw, &descriptor) != nil ||
-				descriptor.ID != item.Package.ID || descriptor.Version != item.Package.Version || !maps.Equal(descriptor.Files, item.Package.Files) {
+				descriptor.ID != pkg.ID || descriptor.Version != pkg.Version || !maps.Equal(descriptor.Files, pkg.Files) {
 				return errSourceGrant
 			}
 		} else {
@@ -164,7 +173,7 @@ func verifySourceTree(ctx context.Context, root *os.Root, item pluginhost.Instal
 		count++
 		return nil
 	})
-	if err != nil || count != len(item.Package.Files)+1 {
+	if err != nil || count != len(pkg.Files)+1 {
 		return errSourceGrant
 	}
 	return ctx.Err()
@@ -194,7 +203,7 @@ func (t *localToolSet) checkSourceEvidence(ctx context.Context) error {
 		}
 	}
 	for _, g := range t.sourceEvidence {
-		if _, err := t.projectTools.verifiedSource(ctx, t.access.fishID, g); err != nil {
+		if _, err := t.publications.verifiedSource(ctx, t.access.fishID, g); err != nil {
 			return errSourceGrant
 		}
 	}
@@ -207,31 +216,42 @@ func (t *localToolSet) rememberSource(g localSourceGrant) {
 }
 
 func (s localToolSource) checkoutPath(grant localWorkspaceGrant) string {
-	name, _ := packagecheckout.PluginDirectory(s.grant.PluginID, s.grant.Digest)
-	return filepath.Join(grant.Directory, "projects", "tool-sources", name)
+	name, _ := packagecheckout.PluginDirectory(s.grant.id(), s.grant.Digest)
+	subdir := "tool-sources"
+	if s.grant.AppID != "" {
+		subdir = "app-sources"
+	}
+	return filepath.Join(grant.Directory, "projects", subdir, name)
 }
 func (t *localToolSet) sourceDirectories(ctx context.Context, grant localWorkspaceGrant, id string, ops []string) ([]agenthost.Directory, error) {
-	var dirs []agenthost.Directory
+	dirs := t.existingAppCopies(grant, id, ops)
 	for _, g := range t.sourceGrants() {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		source, err := t.projectTools.verifiedSource(ctx, grant.FishID, g)
+		source, err := t.publications.verifiedSource(ctx, grant.FishID, g)
 		if err != nil {
 			continue
 		}
 		t.rememberSource(g)
 		d := agenthost.Directory{ID: "installed." + g.PluginID, Path: source.dir, Source: "installed_tool", Operations: []string{"list", "read", "search"},
-			PluginID: g.PluginID, Version: source.item.Package.Version, Digest: g.Digest}
-		if g.Checkout && !t.inspectOnly && t.run != nil && t.run.Tracked {
-			d.Operations = append(d.Operations, "checkout")
+			PluginID: g.PluginID, Version: source.pkg.Version, Digest: g.Digest}
+		entries := []agenthost.Directory{d}
+		if g.AppID != "" {
+			entries = source.appDirectories()
 		}
-		dirs = append(dirs, d)
+		if g.Checkout && !t.inspectOnly && t.run != nil && t.run.Tracked {
+			entries[0].Operations = append(entries[0].Operations, "checkout")
+		}
+		dirs = append(dirs, entries...)
 		// A published checkout is an ordinary owner file tree. Never look for
 		// siblings, or infer that the copy is still identical to the installation.
 		if copyRoot, err := workspacefs.OpenPath(source.checkoutPath(grant)); err == nil {
 			copyRoot.Close()
 			d.ID, d.Parent, d.Source, d.Path, d.Operations = "checkout."+g.PluginID, id+".projects", "tool_checkout", source.checkoutPath(grant), ops
+			if g.AppID != "" {
+				d.ID, d.AppID, d.Source = "app-checkout."+g.AppID, g.AppID, "application_checkout"
+			}
 			dirs = append(dirs, d)
 		}
 	}
@@ -243,7 +263,7 @@ func (t *localToolSet) readToolSource(ctx context.Context, grant localWorkspaceG
 		return "", errDirectoryDenied
 	}
 	for _, g := range t.sourceGrants() {
-		source, err := t.projectTools.verifiedSource(ctx, grant.FishID, g)
+		source, err := t.publications.verifiedSource(ctx, grant.FishID, g)
 		if err != nil {
 			continue
 		}
@@ -257,8 +277,9 @@ func (t *localToolSet) readToolSource(ctx context.Context, grant localWorkspaceG
 		if err != nil {
 			return "", err
 		}
-		value, callErr := host.Call(ctx, name, raw)
-		if _, err = t.projectTools.verifiedSource(ctx, grant.FishID, g); err != nil {
+		scope := localCheckpointKey(localFileCheckpointGrant(grant), t.grants.Revision, g)
+		value, callErr := host.ReadPackage(ctx, name, raw, g.descriptor(), scope, source.pkg.Files)
+		if _, err = t.publications.verifiedSource(ctx, grant.FishID, g); err != nil {
 			return "", errSourceGrant
 		}
 		t.rememberSource(g)
@@ -274,13 +295,13 @@ func localCheckoutTool() mcptools.Tool {
 	return mcptools.NewTool(localCheckoutName, "将 server_status 中允许 checkout 的已安装工具按清单摘要复制到当前工作区。只读原包，复用已有副本并保留修改。用 server_read 和 server_edit 检查和修改副本。", `{"type":"object","properties":{"plugin_id":{"type":"string","minLength":1},"package_digest":{"type":"string","minLength":64,"maxLength":64}},"required":["plugin_id","package_digest"],"additionalProperties":false}`)
 }
 
-func (t *localToolSet) canCheckout(ctx context.Context, grant localWorkspaceGrant) bool {
+func (t *localToolSet) canCheckout(ctx context.Context, grant localWorkspaceGrant, name string) bool {
 	if t.run == nil || !t.run.Tracked || t.inspectOnly {
 		return false
 	}
 	for _, g := range t.sourceGrants() {
-		if g.Checkout {
-			if _, err := t.projectTools.verifiedSource(ctx, grant.FishID, g); err == nil {
+		if g.Checkout && g.checkoutTool() == name {
+			if _, err := t.publications.verifiedSource(ctx, grant.FishID, g); err == nil {
 				return true
 			}
 		}
@@ -288,25 +309,26 @@ func (t *localToolSet) canCheckout(ctx context.Context, grant localWorkspaceGran
 	return false
 }
 
-func (t *localToolSet) checkoutSource(ctx context.Context, grant localWorkspaceGrant, raw json.RawMessage) (string, error) {
+func (t *localToolSet) checkoutSource(ctx context.Context, grant localWorkspaceGrant, name string, raw json.RawMessage) (string, error) {
 	var in struct {
 		ID     string `json:"plugin_id"`
+		AppID  string `json:"app_id"`
 		Digest string `json:"package_digest"`
 	}
 	if t.run == nil || !t.run.Tracked || strictLocalMemoryDecode(raw, &in) != nil {
 		return "", errSourceGrant
 	}
 	for _, g := range t.sourceGrants() {
-		if g.PluginID != in.ID || g.Digest != in.Digest || !g.Checkout {
+		if g.checkoutTool() != name || g.PluginID != in.ID || g.AppID != in.AppID || g.Digest != in.Digest || !g.Checkout {
 			continue
 		}
-		source, err := t.projectTools.verifiedSource(ctx, grant.FishID, g)
+		source, err := t.publications.verifiedSource(ctx, grant.FishID, g)
 		if err != nil {
 			return "", errSourceGrant
 		}
 		t.rememberSource(g)
-		op := companion.LocalToolCheckpoint{Tool: localCheckoutName, Grant: localCheckpointKey(grant, g, t.grants.Revision), Target: g.PluginID,
-			Key: localCheckpointKey(localCheckoutName, g.PluginID, g.Digest)}
+		op := companion.LocalToolCheckpoint{Tool: name, Grant: localCheckpointKey(grant, g, t.grants.Revision), Target: g.id(),
+			Key: localCheckpointKey(name, g.id(), g.Digest)}
 		value, err := t.dispatchCheckpointed(ctx, op, grant, func() (string, string, error) {
 			result, err := t.publishCheckout(ctx, grant, source)
 			return result, result, err
@@ -323,8 +345,10 @@ func (t *localToolSet) checkoutSource(ctx context.Context, grant localWorkspaceG
 }
 
 func (t *localToolSet) publishCheckout(ctx context.Context, grant localWorkspaceGrant, s localToolSource) (string, error) {
-	release := t.projectTools.markActive(s.grant.PluginID)
-	defer release()
+	if s.grant.AppID == "" {
+		release := t.projectTools.markActive(s.grant.PluginID)
+		defer release()
+	}
 	dest := s.checkoutPath(grant)
 	name := filepath.Base(dest)
 	parent, err := workspacefs.EnsurePath(filepath.Dir(dest))
@@ -333,9 +357,13 @@ func (t *localToolSet) publishCheckout(ctx context.Context, grant localWorkspace
 	}
 	defer parent.Close()
 	reply := func(state string, total int64) (string, error) {
-		result := map[string]any{"plugin_id": s.grant.PluginID, "package_digest": s.grant.Digest, "version": s.item.Package.Version, "path": dest, "state": state}
+		result := map[string]any{"plugin_id": s.grant.PluginID, "package_digest": s.grant.Digest, "version": s.pkg.Version, "path": dest, "state": state}
+		if s.grant.AppID != "" {
+			delete(result, "plugin_id")
+			result["app_id"] = s.grant.AppID
+		}
 		if state == "created" {
-			result["files"], result["bytes"] = len(s.item.Package.Files)+1, total
+			result["files"], result["bytes"] = len(s.pkg.Files)+1, total
 		}
 		return localProcessJSON(result)
 	}
@@ -359,13 +387,18 @@ func (t *localToolSet) publishCheckout(ctx context.Context, grant localWorkspace
 		}
 	}()
 	defer stage.Close()
-	total, err := packagecheckout.CopyPlugin(ctx, root, stage, s.item)
-	if err != nil || verifySourceTree(ctx, stage, s.item) != nil || stage.Close() != nil {
+	total, err := packagecheckout.CopySource(ctx, root, stage, s.grant.descriptor(), s.grant.Digest, s.pkg.Files)
+	if err != nil || verifySourceTree(ctx, stage, s.grant.descriptor(), s.grant.Digest, s.pkg) != nil || stage.Close() != nil {
 		return "", errSourceGrant
 	}
-	t.projectTools.update.Lock()
-	defer t.projectTools.update.Unlock()
-	if _, err = t.projectTools.verifiedSource(ctx, grant.FishID, s.grant); err != nil {
+	if s.grant.AppID != "" {
+		t.access.home.appInstallMu.Lock()
+		defer t.access.home.appInstallMu.Unlock()
+	} else {
+		t.projectTools.update.Lock()
+		defer t.projectTools.update.Unlock()
+	}
+	if _, err = t.publications.verifiedSource(ctx, grant.FishID, s.grant); err != nil {
 		return "", errSourceGrant
 	}
 	state := "created"

@@ -21,6 +21,7 @@ def verify(runtime_root):
         for name in ("windows-python-cli", "windows-agent-host"):
             shutil.copytree(runtime_root / name, package / "env" / name)
         shutil.copytree(repo / "templates/plugins/python-stdio", package / "publictools/example-echo")
+        shutil.copytree(repo / "connected-apps/bilibili", package / "applications/bilibili")
         data = Path(temporary) / "synthetic-data"
         with serve(package, data, secrets.token_hex(20), with_origin=True) as (request, origin):
             request("/api/local/home", {"action": "initialize"})
@@ -68,6 +69,33 @@ def verify(runtime_root):
                 expect(dialog.get_by_text("B 站工作台源码权限已保存。", exact=False)).to_be_visible()
                 if request("/api/local/tool-grants").get("sources") or errors:
                     raise RuntimeError("owner grant was not withdrawn cleanly", errors)
+                page.locator("#tool-dialog-close").click()
+                page.locator("#app-tools-tab").click()
+                details = page.locator('details[data-source-app="bilibili"]')
+                details.locator("summary").click()
+                app_main = details.get_by_label("主聊天源码权限", exact=False)
+                app_bili = details.get_by_label("B 站工作台源码权限", exact=False)
+                expect(details.get_by_role("combobox")).to_have_count(2)
+                expect(app_main).to_have_value("off")
+                expect(app_bili).to_have_value("off")
+                for field, value in [(app_main, "read"), (app_bili, "checkout")]:
+                    field.select_option(value)
+                    expect(field).to_be_enabled()
+                    expect(field).to_have_value(value)
+                page.locator("#project-tools-refresh").click()
+                expect(page.locator("#app-tools-panel")).to_have_attribute("aria-busy", "false")
+                expect(app_main).to_have_value("read")
+                expect(app_bili).to_have_value("checkout")
+                sources = request("/api/local/tool-grants")["sources"]
+                if {(x["scope"], x["app_id"], x["checkout"]) for x in sources} != {
+                    ("main", "bilibili", False), ("bilibili", "bilibili", True)
+                }:
+                    raise RuntimeError("unexpected application source scope")
+                for field in [app_main, app_bili]:
+                    field.select_option("off")
+                    expect(field).to_be_enabled()
+                if request("/api/local/tool-grants").get("sources") or errors:
+                    raise RuntimeError("application source revocation failed", errors)
                 browser.close()
     print("Windows Edge source grants OK")
 

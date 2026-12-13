@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -258,16 +259,23 @@ func TestLocalToolSourceInFlightRevocation(t *testing.T) {
 	}
 	parent := filepath.Join(grant.Directory, "projects", "tool-sources")
 	raw, _ := json.Marshal(map[string]string{"plugin_id": g.PluginID, "package_digest": g.Digest})
+	checkCheckoutRevocation(t, tools, parent, localCheckoutName, raw, &tools.projectTools.update, func() {
+		setSources(t, f, 200)
+	})
+}
+
+func checkCheckoutRevocation(t *testing.T, tools *localToolSet, parent, name string, raw json.RawMessage, lock sync.Locker, revoke func()) {
+	t.Helper()
 	// Hold the same update lock as the installer until the stage exists.
-	tools.projectTools.update.Lock()
+	lock.Lock()
 	locked := true
 	defer func() {
 		if locked {
-			tools.projectTools.update.Unlock()
+			lock.Unlock()
 		}
 	}()
 	done := make(chan error, 1)
-	go func() { _, err := tools.Call(t.Context(), localCheckoutName, raw); done <- err }()
+	go func() { _, err := tools.Call(t.Context(), name, raw); done <- err }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		list, _ := os.ReadDir(parent)
@@ -283,8 +291,8 @@ func TestLocalToolSourceInFlightRevocation(t *testing.T) {
 			t.Fatal("checkout was not staged")
 		}
 	}
-	setSources(t, f, 200)
-	tools.projectTools.update.Unlock()
+	revoke()
+	lock.Unlock()
 	locked = false
 	if err := <-done; err == nil {
 		t.Fatal("published after revocation")
