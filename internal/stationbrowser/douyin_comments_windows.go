@@ -379,8 +379,15 @@ func scrollDouyinComments(ctx context.Context, session *cdpSession, id string) e
 // It never touches reply, share or like controls. The page must expose one
 // unambiguous visible control before another reply page can be claimed.
 func expandDouyinReplies(ctx context.Context, session *cdpSession, id, rootID string) error {
-	if !douyinCommentID.MatchString(rootID) {
+	ok, e := tryExpandDouyinReplies(ctx, session, id, rootID)
+	if e != nil || !ok {
 		return ErrDouyinCommentsUnavailable
+	}
+	return nil
+}
+func tryExpandDouyinReplies(ctx context.Context, session readerSession, id, rootID string) (bool, error) {
+	if !douyinCommentID.MatchString(rootID) {
+		return false, ErrDouyinCommentsUnavailable
 	}
 	var out struct {
 		Result struct {
@@ -389,10 +396,10 @@ func expandDouyinReplies(ctx context.Context, session *cdpSession, id, rootID st
 		} `json:"result"`
 	}
 	expression := `(() => {const id=` + strconv.Quote(rootID) + `;const own=e=>[...e.querySelectorAll('[id^="tooltip_"]')].some(n=>n.id==='tooltip_'+id&&n.closest('[data-e2e="comment-item"]')===e);const roots=[...document.querySelectorAll('[data-e2e="comment-item"]')].filter(e=>e.getClientRects().length>0&&!e.parentElement?.closest('[data-e2e="comment-item"]')&&own(e));if(roots.length!==1)return false;const root=roots[0];const visible=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden';const text=e=>String(e.textContent||'').trim();const buttons=[...root.querySelectorAll('button,[role="button"]')].filter(e=>e.closest('[data-e2e="comment-item"]')===root&&visible(e)&&(/^(?:展开|查看|加载|更多).{0,16}回复|^回复.{0,16}(?:展开|查看|加载|更多)/.test(text(e))||e.getAttribute('data-e2e')==='comment-replies-more'));if(buttons.length!==1)return false;buttons[0].click();return true})()`
-	if err := session.Call(ctx, id, "Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "awaitPromise": true}, &out); err != nil || out.Result.Type != "boolean" || !out.Result.Value {
-		return ErrDouyinCommentsUnavailable
+	if err := session.Call(ctx, id, "Runtime.evaluate", map[string]any{"expression": expression, "returnByValue": true, "awaitPromise": true}, &out); err != nil || out.Result.Type != "boolean" {
+		return false, ErrDouyinCommentsUnavailable
 	}
-	return nil
+	return out.Result.Value, nil
 }
 
 type renderedDouyinComments struct {

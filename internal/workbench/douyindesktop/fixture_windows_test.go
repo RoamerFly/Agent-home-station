@@ -2,7 +2,9 @@ package douyindesktop
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	sb "wechat-bot/internal/stationbrowser"
@@ -19,6 +21,9 @@ func (w testWindow) VerifyCreatorWorks(context.Context) (sb.DouyinCreatorWorksPa
 
 func fixturePage(owner string, page int) sb.DouyinCreatorWorksPage {
 	x := sb.DouyinCreatorWork{ID: "7181234567890123456", Title: "海边日记 · " + owner, Caption: "傍晚的海边", Video: true, CreatedAt: "2026-12-01T08:00:00Z", Visibility: "公开", ReviewStatus: "not_reviewing", CoverURLs: []string{"synthetic-private-url"}}
+	if len(owner) == 64 {
+		x.Title = "海边日记 · 通知核对"
+	}
 	y := x
 	y.Visibility = "私密"
 	y.Title = "不可见"
@@ -45,6 +50,9 @@ func fixtureBrowser() browser {
 		return string(mode)
 	}
 	owner := func(path string) string {
+		if note(path) == "relations" {
+			return fmt.Sprintf("%x", sha256.Sum256([]byte("901")))
+		}
 		if note(path) == "second" {
 			return "合成乙"
 		}
@@ -55,6 +63,19 @@ func fixtureBrowser() browser {
 		return sb.DouyinWebMedia{Data: data, ContentType: typ}, e
 	}
 	return browser{
+		relation: func(ctx context.Context, path string, q sb.DouyinCommentRelationRequest, guard func() error) (sb.DouyinCommentRelation, error) {
+			row := sb.DouyinCommentRelation{CID: q.TargetID, WorkID: q.WorkID, AuthorUID: "902", ReplyID: "0", ReplyToReplyID: "0", AuthorName: "旅人", Text: "日落是在几点？"}
+			switch q.TargetID {
+			case "400":
+			case "500":
+				row.AuthorUID, row.ReplyID, row.Text = "901", "400", "傍晚六点左右"
+			case "600":
+				row.ReplyID, row.ReplyToReplyID, row.Text = "400", "500", "谢谢你的回复！"
+			default:
+				return sb.DouyinCommentRelation{}, sb.ErrDouyinCommentTargetPending
+			}
+			return row, guard()
+		},
 		like: func(ctx context.Context, path string, q sb.DouyinCommentLikeRequest, guard func() error) (sb.DouyinCommentLikeResult, error) {
 			var result sb.DouyinCommentLikeResult
 			if q.CreatorAccount != owner(path) || q.ExpectedAuthorID != "author_1" || guard() != nil || q.ExpectedText == "" {
@@ -104,6 +125,22 @@ func fixtureBrowser() browser {
 				return page, nil
 			}
 			first := sb.DouyinNotice{ID: "880001", WorkID: "7181234567890123456", Type: 2, CreatedAt: 1796083500}
+			if note(path) == "relations" {
+				for i, target := range []string{"400", "600", "700", "800"} {
+					entry := first
+					entry.Type, entry.ID = 31, fmt.Sprint(880001+i)
+					entry.Candidates = []sb.DouyinNoticeCandidate{{Path: "comment.comment.cid", ID: target}}
+					if target == "600" {
+						entry.Candidates = append(entry.Candidates, sb.DouyinNoticeCandidate{Path: "comment.parent_id", ID: "400"})
+						page.Details = append(page.Details, sb.DouyinNoticeDetail{NoticeID: entry.ID, WorkID: entry.WorkID, NoticeType: 31, CandidateFieldsValid: true, Candidates: entry.Candidates})
+					}
+					if target == "800" {
+						page.Details = append(page.Details, sb.DouyinNoticeDetail{NoticeID: entry.ID, WorkID: entry.WorkID, NoticeType: 31, CandidateFieldsValid: true, Candidates: []sb.DouyinNoticeCandidate{{Path: "comment.comment.cid", ID: "900"}}})
+					}
+					page.Items = append(page.Items, entry)
+				}
+				return page, nil
+			}
 			checkpoint := sb.DouyinNoticeCheckpoint{Pages: 1, Digest: [32]byte{41}}
 			switch q.After {
 			case sb.DouyinNoticeCheckpoint{}:

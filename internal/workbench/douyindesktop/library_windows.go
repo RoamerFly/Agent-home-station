@@ -39,6 +39,7 @@ type window interface {
 }
 
 type browser struct {
+	relation func(context.Context, string, sb.DouyinCommentRelationRequest, func() error) (sb.DouyinCommentRelation, error)
 	like     func(context.Context, string, sb.DouyinCommentLikeRequest, func() error) (sb.DouyinCommentLikeResult, error)
 	reply    func(context.Context, string, sb.DouyinInteractionRequest, func() error) (sb.DouyinInteractionResult, error)
 	identity func(context.Context, string, func() error) (string, string, error)
@@ -50,7 +51,7 @@ type browser struct {
 }
 
 func nativeBrowser() browser {
-	return browser{sb.RunDouyinCommentLike, sb.RunDouyinInteraction, sb.DouyinNoticeIdentity, sb.ReadDouyinNotice, mediaBrowser{sb.ReadDouyinCreatorImages, sb.ReadDouyinWebMedia, sb.ReadDouyinNoteLivePhotos, sb.ReadDouyinLivePhoto}, func(ctx context.Context, path string, verify bool) (window, error) {
+	return browser{sb.ReadDouyinCommentRelationTarget, sb.RunDouyinCommentLike, sb.RunDouyinInteraction, sb.DouyinNoticeIdentity, sb.ReadDouyinNotice, mediaBrowser{sb.ReadDouyinCreatorImages, sb.ReadDouyinWebMedia, sb.ReadDouyinNoteLivePhotos, sb.ReadDouyinLivePhoto}, func(ctx context.Context, path string, verify bool) (window, error) {
 		if verify {
 			return sb.OpenDouyinLogin(ctx, path)
 		}
@@ -59,6 +60,7 @@ func nativeBrowser() browser {
 }
 
 type session struct {
+	NoticeEpoch                               string
 	Likes, Replies                            bool
 	Profile, Account, Revision, NoticeAccount string
 	Comments                                  bool
@@ -76,6 +78,7 @@ type status struct {
 	Verifying bool   `json:"verifying"`
 }
 type request struct {
+	Notice       string `json:"notice_id"`
 	beforeReview func(context.Context) error
 	AllowLikes   bool   `json:"allow_likes"`
 	AllowReplies bool   `json:"allow_replies"`
@@ -314,6 +317,8 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			return nil, e
 		}
 		return l.statusAfter(l.setSession(session{}))
+	case "notice-check":
+		return l.checkNotice(ctx, q)
 	case "notice-enable", "notice-disable", "notice-list", "notice-sync":
 		if l.session.Account == "" || l.win != nil {
 			return nil, errSession

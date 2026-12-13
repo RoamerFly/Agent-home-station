@@ -41,6 +41,57 @@ window.attachDouyinReview = function(local, host, assistant, root) {
   function check(work) {
     if (!state.works.includes(work) || !state.account.comments_enabled || state.account.attempt_id) throw Error("账号、授权或作品已变化。");
   }
+  const noticeStates={
+    resync:"请重新同步通知后核对。",
+    unresolved:"缺少能唯一定位评论的信息。",
+    conflict:"通知信息冲突，无法定位评论。",
+    pending:"本次页面未加载完整评论链，可稍后重新核对。",
+    target_unverified:"属于本人或无法确认目标评论。",
+    work_owner_unverified:"未确认作品归属。",
+    comment_thread_ambiguous:"评论层级不明确。",
+    direct_parent_unverified:"未确认直接回复的是本人楼中楼。",
+    direct_parent_not_self_child:"直接回复的对象不是本人的楼中楼。",
+    top_level_comment:"本人作品下的主评论",
+    reply_to_self_child:"直接回复我的楼中楼"
+  };
+  let checking="";
+  local.noticeCard = (item,work) => {
+    const {prettyTime}=host.ui;
+    const card=element("article","cw-comment",
+      element("div","",element("b","","类型 "+item.type),
+        element("time","",(item.observed?"收录于 ":"")+prettyTime(item.time))),
+      element("p","","通知编号 "+item.id));
+    const result=item.check;
+    if (result) {
+      card.append(element("small","muted",(result.at?prettyTime(result.at)+" · ":"")+(noticeStates[result.state]||"待核对")));
+      if (result.root) card.append(element("p","","主评论 · "+result.root));
+      if (result.parent) card.append(element("p","","我的回复 · "+result.parent));
+      if (result.text) card.append(element("p","cw-message-body",(result.author||"评论")+" · "+result.text));
+    }
+    if (!work || !item.version || !state.account.comments_enabled) return card;
+    const verify=button(checking===item.id?"核对中…":result?.at?"重新核对":"核对评论","quiet",async()=>{
+      if (checking || !state.notices?.items.includes(item)) return;
+      const revision=state.account.revision;
+      checking=item.id;
+      host.error("round-action");
+      host.render();
+      try {
+        const value=await local.interact({action:"notice-check",revision,work_id:item.work_id,notice_id:item.id,version:item.version});
+        if (revision!==state.account?.revision) return;
+        const current=state.notices?.items.find(row=>row.id===item.id && row.version===item.version);
+        if (current) current.check=value;
+      } catch (e) {
+        if (revision===state.account?.revision) host.error("round-action",e);
+      } finally {
+        checking="";
+        if (state.page==="rounds"&&!state.accountPage) host.render();
+      }
+    });
+    verify.disabled=!!checking || state.busy.has("rounds");
+    verify.dataset.focusKey="notice-check-"+item.id;
+    card.append(verify);
+    return card;
+  };
   local.review = (work, action, extra={}) => {
     check(work);
     return call("review",{action,work:work.id,...extra});

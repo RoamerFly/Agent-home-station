@@ -13,7 +13,11 @@ var ErrDouyinCommentTargetPending = errors.New("目标评论尚未在当前页�
 // RootID requires the exact root reply list. Neither mode discovers notices
 // by walking a work's comment section.
 type DouyinCommentRelationRequest struct {
-	WorkID   string
-	RootID   string
-	TargetID string
+	// ExpandRoot permits opening the single specified thread in the UI.
+	// The initial main list can render, but is not reply evidence.
+	ExpandRoot bool
+	Note       bool
+	WorkID     string
+	RootID     string
+	TargetID   string
 }

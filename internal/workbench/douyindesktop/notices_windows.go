@@ -4,20 +4,23 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"reflect"
 	"sort"
 	"time"
+	"wechat-bot/internal/workbench/douyin"
 
 	sb "wechat-bot/internal/stationbrowser"
 )
 
-// Store metadata only. Rendered text and candidate IDs cannot prove a
-// comment's parent or establish the target of a reply.
+// Display only. Candidate paths and raw account IDs stay out of the UI.
 type noticeEntry struct {
-	ID       string    `json:"id"`
-	Work     string    `json:"work_id"`
-	Type     int       `json:"type"`
-	Time     time.Time `json:"time"`
-	Observed bool      `json:"observed"`
+	Version  string       `json:"version,omitempty"`
+	Check    *noticeCheck `json:"check,omitempty"`
+	ID       string       `json:"id"`
+	Work     string       `json:"work_id"`
+	Type     int          `json:"type"`
+	Time     time.Time    `json:"time"`
+	Observed bool         `json:"observed"`
 }
 type noticeList struct {
 	Items    []noticeEntry `json:"items"`
@@ -27,8 +30,9 @@ type noticeList struct {
 	Updated  time.Time     `json:"updated"`
 }
 type noticeStore struct {
-	List  noticeList
-	After sb.DouyinNoticeCheckpoint
+	Evidence map[string]noticeEvidence
+	List     noticeList
+	After    sb.DouyinNoticeCheckpoint
 }
 
 func noticeError(err error) error {
@@ -45,7 +49,7 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 	path := l.profilePath(s.Profile)
 	switch q.Action {
 	case "notice-disable":
-		s.NoticeAccount = ""
+		s.NoticeAccount, s.NoticeEpoch = "", ""
 		return l.statusAfter(l.setSession(s))
 	case "notice-enable":
 		if !q.MarkRead {
@@ -61,7 +65,7 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		s.NoticeAccount = account
+		s.NoticeAccount, s.NoticeEpoch = account, rand.Text()
 		return l.statusAfter(l.setSession(s))
 	}
 	if s.NoticeAccount == "" {
@@ -73,7 +77,7 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 		return nil, err
 	}
 	if q.Action == "notice-list" {
-		return store.List, nil
+		return store.view(s), nil
 	}
 	if !q.MarkRead {
 		return nil, sb.ErrDouyinNoticeMarksRead
@@ -112,6 +116,13 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 	for _, n := range store.List.Items {
 		entries[n.ID] = n
 	}
+	if store.Evidence == nil {
+		store.Evidence = map[string]noticeEvidence{}
+	}
+	details := map[string][]sb.DouyinNoticeDetail{}
+	for _, d := range page.Details {
+		details[d.NoticeID] = append(details[d.NoticeID], d)
+	}
 	for _, n := range page.Items {
 		if !numeric.MatchString(n.ID) || n.WorkID != "" && !numeric.MatchString(n.WorkID) {
 			return nil, sb.ErrDouyinNoticeUnavailable
@@ -124,7 +135,22 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 				t, observed = prev.Time, prev.Observed
 			}
 		}
-		entries[n.ID] = noticeEntry{n.ID, n.WorkID, n.Type, t, observed}
+		row := noticeEntry{ID: n.ID, Work: n.WorkID, Type: n.Type, Time: t, Observed: observed}
+		ref := douyin.NewNotice(n, details[n.ID], page.DetailProgress, s.Account)
+		old, ok := store.Evidence[n.ID]
+		if ok && old.Epoch == s.NoticeEpoch {
+			prev := entries[n.ID]
+			a, first := old.Ref.Probe()
+			b, second := ref.Probe()
+			if old.Ref.DetailStatus == "conflict" || prev.Work != row.Work || prev.Type != row.Type || (!prev.Observed && !row.Observed && !prev.Time.Equal(row.Time)) ||
+				first && second && (a.Target != b.Target || a.Root != "" && b.Root != "" && a.Root != b.Root || a.Parent != "" && b.Parent != "" && a.Parent != b.Parent) {
+				ref = douyin.Notice{DetailStatus: "conflict"}
+			}
+		}
+		if !ok || old.Epoch != s.NoticeEpoch || !reflect.DeepEqual(old.Ref, ref) || entries[n.ID].Observed != row.Observed {
+			store.Evidence[n.ID] = noticeEvidence{Ref: ref, Version: rand.Text(), Epoch: s.NoticeEpoch}
+		}
+		entries[n.ID] = row
 	}
 	for _, n := range entries {
 		result.Items = append(result.Items, n)
@@ -140,5 +166,8 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 		return nil, ctx.Err()
 	}
 	store.List = result
-	return result, l.save(name, store)
+	if e := l.save(name, store); e != nil {
+		return nil, e
+	}
+	return store.view(s), nil
 }

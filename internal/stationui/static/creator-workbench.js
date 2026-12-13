@@ -1304,13 +1304,12 @@
       if (group.delivery) return localDouyin.deliveryDetail(group,work);
       if (localDouyin) {
         const context = element("section", "cw-timeline", element("h3", "", "互动通知"),
-          element("p", "muted", work ? "请到作品评论区核对原文和回复关系。" : "本机尚未匹配到公开作品。"),
+          element("p", "muted", !work ? "本机尚未匹配到公开作品。" : !state.account.comments_enabled ?
+            "请在账号与授权开启评论读取，才能核对通知关联的评论。" :
+            "核对时联网读取本人作品和指定评论链。结果保存在本机，不会点赞或回复。"),
           work ? button("查看作品评论", "quiet", () => openWork(work.id)) : null);
         const items = element("section", "cw-comments", element("h3", "", "通知记录"));
-        for (const item of group.comments) items.append(element("article", "cw-comment",
-          element("div", "", element("b", "", "类型 " + item.type),
-            element("time", "", (item.observed ? "收录于 " : "") + prettyTime(item.time))),
-          element("p", "", "通知编号 " + item.id)));
+        for (const item of group.comments) items.append(localDouyin.noticeCard(item,work));
         return element("div", "cw-panel cw-round-details", context, items);
       }
       const likes = group.comments.filter((row) => row.like === "accepted").length;
