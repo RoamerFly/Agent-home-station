@@ -179,7 +179,7 @@ def instructions(name, exe, key, app, version, *, native=False):
     if key == "wechat":
         mode = "原生" if native else "离线"
         service = ("此包内置微信原生服务。启动时在独立目录展开，退出时随窗口关闭。可在设置 → 微信账号查看状态。"
-                   "请勿复制其他程序的登录文件。仅核验了未登录启动，真实登录、消息处理和投递仍待验证。"
+                   "请勿复制其他程序的登录文件。在活动 → 执行回合打开一条记录，点击取消回合可停止后续处理。已提交的消息仍可能送达。核验范围包括原生服务未登录启动，以及模拟平台和模型的私聊、群聊、取消和回执。真实登录和收发仍待验证。"
                    if native else "此包不附带微信原生服务，微信连接显示服务不可用，暂不能扫码登录或收发消息。")
         text = f"""# {name} · Windows x64 {mode}桌面预览 {version}
 
@@ -712,7 +712,7 @@ def build(kind, key, output, wechat_runtime=None):
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.1"
+                version = "0.2.2"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

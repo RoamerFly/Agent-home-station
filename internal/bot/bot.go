@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -142,6 +143,7 @@ type Worker struct {
 	runtime           *runtimeState
 	replayRequests    chan replayRequest
 	manualCompletions chan manualCompletionRequest
+	directCall        atomic.Pointer[directModelCall]
 	persistErr        error
 	recovering        bool
 	config            Config
@@ -610,13 +612,11 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 		}
 		return
 	}
-	modelCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	answer, err := w.model.Complete(w.modelContext(modelCtx, message.ThreadID, message.ID), prompt)
-	cancel()
+	answer, err := w.completeDirect(ctx, message.ThreadID, message.ID, prompt)
+	if ctx.Err() != nil || w.persistErr != nil || w.roundClosed(message.ThreadID, message.ID) {
+		return
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return
-		}
 		w.config.Log("model_request_failed_after_recovery")
 		w.modelFailed(message.ThreadID, message.ID, err)
 		return

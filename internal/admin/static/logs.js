@@ -330,7 +330,11 @@
      try{
       await window.WechatAdmin.api(path,{method:'POST',json:mode?{...payload,mode}:payload});
       if(!popup.alive())return;
-      status.textContent=mode?'已建立新的执行尝试，请查看执行回合。':'本回合已取消，后续不再处理。';
+      if(!mode){
+       const subtitle=popup.dialog.querySelector('.dialog-heading p');
+       if(subtitle)subtitle.textContent=time(round.time)+' · 已取消后续处理';
+      }
+      status.textContent=mode?'已建立新的执行尝试，请查看执行回合。':'已停止后续处理，已提交的消息仍可能送达。';
       await window.WechatActivity.refresh();
      }catch(e){if(popup.alive()){status.textContent=label+'失败：'+e.message;for(const item of controls)item.disabled=false}}
     });
