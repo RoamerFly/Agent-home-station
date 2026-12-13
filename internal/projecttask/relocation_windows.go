@@ -21,6 +21,7 @@ func isRelocation(op string) bool {
 // Keep both parent handles live. Their file IDs survive a rename, but
 // the expected full names must still resolve under the original grants.
 type relocation struct {
+	cross                      bool
 	from, to                   treeSlot
 	sourceParent, targetParent string
 }
@@ -42,6 +43,10 @@ func relocationPaths(source, target selectedRoot, p changeSpec, rename bool) (re
 	}
 	if err == nil {
 		err = sameTreeVolume(m.from.parent, m.to.parent)
+		if errors.Is(err, errTreeVolume) && !rename {
+			m.cross = true
+			err = nil
+		}
 	}
 	if err == nil {
 		m.sourceParent, err = renameToken(m.from.parent)
@@ -128,13 +133,19 @@ func (m relocation) openSource(w workspace, req tooltask.Request, g selectedRoot
 	return f, t, nil
 }
 
-func (a Access) relocate(w workspace, req tooltask.Request, source, target selectedRoot, p changeSpec, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, j *publication) error {
+func (a Access) relocate(w workspace, req tooltask.Request, binary string, source, target selectedRoot, p changeSpec, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, j *publication) error {
 	out.Progress = tooltask.Progress{Unit: "entries", Total: int64(p.itemCount())}
 	m, err := relocationPaths(source, target, p, req.Operation == "server_rename")
 	if err != nil {
 		return err
 	}
 	defer m.close()
+	if p.ResumeFrom != "" {
+		if !m.cross {
+			return tooltask.ErrInvalid
+		}
+		return a.resumeVolumeMove(w, req, binary, m, p, out, checkpoint, commit, j)
+	}
 	if !m.to.absent() {
 		return errExists
 	}
@@ -151,6 +162,9 @@ func (a Access) relocate(w workspace, req tooltask.Request, source, target selec
 	artifact, err := relocationArtifact(before, p)
 	if err != nil {
 		return err
+	}
+	if m.cross {
+		return a.moveAcrossVolumes(w, m, p, f, before, artifact, out, checkpoint, commit, j)
 	}
 	j.copyVersion = copyPrefix(before.items)
 	j.event("relocation_checked")
@@ -213,6 +227,9 @@ func (a Access) verifyRelocation(ctx context.Context, w workspace, req tooltask.
 		return err
 	}
 	defer m.close()
+	if m.cross && (r.Move == nil || !r.Move.TargetVerified || r.Move.SourceState != "removed" || r.Move.Remaining != 0 || r.Progress.Processed != int64(p.itemCount())) {
+		return tooltask.ErrChanged
+	}
 	f, e := m.to.openTarget(p.Directory == nil, false)
 	if e != nil {
 		return e

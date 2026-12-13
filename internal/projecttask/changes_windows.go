@@ -25,6 +25,7 @@ import (
 // A durable task binds the exact input by digest. The submitted bytes never
 // enter the ledger, the effective parameters or a status response.
 type changeSpec struct {
+	ResumeFrom      string        `json:"resume_from,omitempty"`
 	Batch           *treeBatch    `json:"batch,omitempty"`
 	Transfer        *copyTransfer `json:"transfer,omitempty"`
 	Source          string        `json:"source,omitempty"`
@@ -52,6 +53,7 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 	switch req.Operation {
 	case "server_copy", "server_move", "server_rename":
 		var f struct {
+			ResumeFrom      json.RawMessage `json:"resume_from"`
 			Directory       json.RawMessage `json:"directory"`
 			Batch           json.RawMessage `json:"batch"`
 			Transfer        json.RawMessage `json:"transfer"`
@@ -67,6 +69,9 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 			if b, e := hex.DecodeString(v); e != nil || len(b) != sha256.Size {
 				return req, nil, tooltask.ErrInvalid
 			}
+		}
+		if f.ResumeFrom != nil && (req.Operation != "server_move" || json.Unmarshal(f.ResumeFrom, &p.ResumeFrom) != nil || !idPattern.MatchString(p.ResumeFrom) || req.TaskID == p.ResumeFrom) {
+			return req, nil, tooltask.ErrInvalid
 		}
 		if isRelocation(req.Operation) && (f.Transfer != nil || f.Batch != nil) {
 			return req, nil, tooltask.ErrInvalid
@@ -339,7 +344,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		if p.Permanent {
 			err = a.purge(w, req, g, p, &out, checkpoint, commit, &journal)
 		} else if isRelocation(req.Operation) {
-			err = a.relocate(w, req, source, g, p, &out, checkpoint, commit, &journal)
+			err = a.relocate(w, req, binary, source, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Directory != nil && req.Operation == "server_copy" {
 			err = a.copyTree(w, req, binary, source, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Directory != nil {
@@ -466,12 +471,12 @@ func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, 
 	if req.Action == "recover" {
 		return a.purgeProgress(ctx, w, service, a.recoverPublication(ctx, w, req, service)), nil
 	}
-	if req.Action == "submit" && req.Operation == "server_delete" {
+	if req.Action == "submit" && (req.Operation == "server_delete" || req.Operation == "server_move") {
 		var p changeSpec
 		if tooltask.Decode(req.Parameters, &p) != nil {
 			return tooltask.Receipt{}, tooltask.ErrInvalid
 		}
-		if p.Permanent {
+		if p.Permanent || req.Operation == "server_move" {
 			unlock, e := a.purgeLock(req.TaskID, false)
 			if e != nil {
 				return tooltask.Receipt{}, e

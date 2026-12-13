@@ -147,6 +147,12 @@ func (a Access) purge(w workspace, req tooltask.Request, g selectedRoot, p chang
 	if err != nil {
 		return err
 	}
+	return removeVerified(slot, target, t, out, check, commit, j)
+}
+
+// Both permanent deletion and a verified cross-volume move remove only
+// the original entries, in reverse manifest order, recording each effect.
+func removeVerified(slot treeSlot, target *os.File, t treeSnapshot, out *tooltask.Outcome, check func() error, commit func(func() error) error, j *publication) error {
 	children := make(map[string][]int)
 	for i, item := range t.items {
 		if i > 0 {

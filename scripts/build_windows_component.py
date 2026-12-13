@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.13"
+VERSION = "0.1.14"
 CHANNEL = "development-preview"
 
 
@@ -125,10 +125,13 @@ def directory_capabilities():
     ]
     for operation, action in (
         ("server_rename", "同一父目录内重命名，resources 只传一个根，需要 read、rename 和 create"),
-        ("server_move", "同卷不同父目录间移动，可选新名字。同根只传一个根 ID，跨根按来源、目标顺序传两个 ID。来源需 read、move，目标需 create"),
+        ("server_move", "不同父目录间移动，可选新名字。跨卷先核实目标再逐项移除来源，只在收到 continuation 并决定继续时，以新任务号提交完整续传参数。同根只传一个根 ID，跨根按来源、目标顺序传两个 ID。来源需 read、move，目标需 create"),
     ):
+        fields = dict(source=text, path=text, expected_sha256=sha, resource_version=sha, directory=directory)
+        if operation == "server_move":
+            fields["resume_from"] = dict(upload["properties"]["id"], description="仅用于跨卷移动接续，取自原回执的 continuation。")
         writes.append((operation, "submit " + action + "。不覆盖。source 和 path 分别填原相对路径和新相对路径。文件从 server_read 取 resource_version，expected_sha256 填完整 file_sha256。目录从 server_copy_preview 取 resource_version、expected_sha256 和 directory，来源另需 list，目标另需 mkdir，递归需两端 recursive",
-                       dict(source=text, path=text, expected_sha256=sha, resource_version=sha, directory=directory),
+                       fields,
                        ["source", "path", "expected_sha256", "resource_version"]))
     for op, label, fields in queries:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
@@ -190,6 +193,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 项目开发 0.1.11 和配套工作台支持给 server_copy 传 transfer 分段复制普通文件，可在进程重启后核对并继续。
 项目开发 0.1.12 和配套工作台可用 batch 按清单分批复制目录。每批换任务号并用完整 continuation 继续。
 项目开发 0.1.13 和配套工作台可用 server_rename 同目录改名，或用 server_move 同卷跨目录移动。须分别授权 rename 或 move。
+项目开发 0.1.14 和配套工作台支持跨卷 server_move。目标核验后才逐项移除原件，收到 partial 请核对 move 和 continuation。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
@@ -327,13 +331,17 @@ cancel 只停止当前请求。要彻底放弃暂存，在最新 continuation �
 cancel 保留此前已确认的批次。放弃时用最新 continuation 加 batch.abort=true。两种批次操作都要换新任务号。
 撤权后主人可用 --cleanup-upload 核对和清理该编号的私有暂存。
 
-## 重命名和同卷移动
+## 重命名和移动
 
 同一父目录内改名用 server_rename，授权 read、rename 和 create。跨父目录用 server_move，来源授权 read、move，目标授权 create。
 目录另需来源 list 和目标 mkdir。非空目录需两端 recursive。工作台还须取得当前会话的这些权限。旧授权不自动增加 rename 或 move。
 用 submit。resources 同根填一个 ID，跨根按来源、目标顺序填两个 ID。source 是原相对路径，path 是含新名字的目标相对路径，父目录须已存在。
 文件先用 server_read 取 resource_version，expected_sha256 填 file_sha256。目录用 server_copy_preview 取 resource_version、expected_sha256 和 directory。
-不传 transfer 或 batch，不覆盖已有对象，不支持仅改变大小写。移动保留对象和原有访问控制。跨卷返回 same_volume_required，原件保留。
+不传 transfer 或 batch，不覆盖已有对象，不支持仅改变大小写。同卷移动保留对象和原有访问控制。
+跨卷移动使用目标目录的访问权限。先核实目标副本，保持目标内容锁定，随后逐项核对并移除原件。想保留原件时请改用 server_copy。
+跨卷回执的 move.target_verified 表示已核实目标，source_state 区分 retained 原件保留、partial 尚有部分未移走、removed 已全部移走。
+progress.processed 只统计已确认移走的来源项。取消或中断后若有 continuation，请核对两端。决定继续时换新任务号，完整使用 continuation 作为 parameters。
+不要手填 resume_from。更换工具、会话、授权或修改两端内容后无法继续原任务。
 中断后用原任务号 recover。completed 表示已核对新位置，not_moved 表示已核对原位。结果不明时请保留两侧记录，不要重发。
 
 ## 永久删除须单独授权
@@ -386,7 +394,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.13"
+            version = "0.2.14"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

@@ -135,7 +135,7 @@ func TestNativeComponentCatalog(t *testing.T) {
 		expected := []any{op}
 		version, _ := v["version"].(string)
 		previewPatch := func(minor int) int {
-			for i := 0; i <= 13; i++ {
+			for i := 0; i <= 14; i++ {
 				if version == fmt.Sprintf("0.%d.%d", minor, i) {
 					return i
 				}

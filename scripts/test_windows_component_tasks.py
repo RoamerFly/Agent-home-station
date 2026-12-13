@@ -647,7 +647,63 @@ def verify_offline_comments(exe, key, root):
     call(fail=True)
 
 
-def verify(package=None, station_catalog=False):
+def verify_volume_moves(native, root, apps, pin, second):
+    require(second.is_dir() and second.drive.lower() != root.drive.lower(), "choose a second Windows volume")
+    local = root / "移交"
+    local.mkdir()
+    with tempfile.TemporaryDirectory(prefix="ahs-volume-move-", dir=second) as temp:
+        remote = Path(temp)
+        rights = "read,list,move,mkdir,create,recursive"
+        for name, path in (("drive-a", local), ("drive-b", remote)):
+            grant(native, root, "--grant", name, "--directory", path, "--allow", rights)
+        for key in ("local-owner", *apps):
+            owner = key == "local-owner"
+            exe = native if owner else root / "applications" / key / apps[key].name
+            options = () if owner else ("--project-task", "--approved-sha256", pin, "--session", "demo")
+            if not owner:
+                for name in ("drive-a", "drive-b"):
+                    grant(native, root, "--grant", name, "--caller", key, "--session", "demo", "--allow", rights)
+
+            def call(req):
+                return invoke(exe, root, req, *options, workspace=True)
+
+            base = dict(protocol=1, caller=key, tool="project-development")
+            for directory in (False, True):
+                name = key + ("-文件夹" if directory else "-文件")
+                src = local / name
+                if directory:
+                    (src / "嵌套" / "空").mkdir(parents=True)
+                    (src / "说明.txt").write_text("移动测试", encoding="utf8")
+                item = Path("嵌套") / "材料.bin" if directory else Path(".")
+                (src / item).write_bytes(bytes(range(256)) * 8193)
+                expected = digest(src / item)
+                for i, (first, last, dst) in enumerate((("drive-a", "drive-b", remote), ("drive-b", "drive-a", local))):
+                    target = dst / name
+                    scan = dict(base, task_id="volume-query", action="query", resources=[first])
+                    if directory:
+                        info = call(dict(scan, operation="server_copy_preview", parameters=dict(path=name, recursive=True)))["result"]
+                        params = dict(directory=info["directory"], expected_sha256=info["expected_sha256"])
+                    else:
+                        info = call(dict(scan, operation="server_read", parameters=dict(path=name, length=0, include_sha256=True)))["result"]
+                        params = dict(expected_sha256=info["file_sha256"])
+                    params.update(source=name, path=name, resource_version=info["resource_version"])
+                    task = dict(base, task_id=f"volume-{int(directory)}-{i}", operation="server_move",
+                                action="submit", resources=[first, last], parameters=params)
+                    result = call(task)
+                    count = 5 if directory else 1
+                    require(result["state"] == "completed" and result["progress"]["processed"] == count
+                            and result["move"] == dict(target_verified=True, source_state="removed", remaining_entries=0)
+                            and result["artifacts"][0]["sha256"] == params["expected_sha256"]
+                            and len(result["manifest"]) == count and not src.exists() and digest(target / item) == expected
+                            and call(task) == dict(result, reused=True), "cross-volume move " + key)
+                    if directory:
+                        require((target / "嵌套" / "空").is_dir()
+                                and (target / "说明.txt").read_text(encoding="utf8") == "移动测试", "missing child")
+                    src = target
+        print("Passed: file and directory moves both ways", local.drive, remote.drive, "direct + 3 workbenches")
+
+
+def verify(package=None, station_catalog=False, move_root=None):
     if package is not None:
         # Older verification commands pass a station sample. Never use it
         # to populate a standalone package or supply its runtime.
@@ -747,6 +803,8 @@ def verify(package=None, station_catalog=False):
         verify_copies(native, root, apps, pin)
         verify_copy_trees(native, root, apps, pin)
         verify_relocations(native, root, apps, pin)
+        if move_root is not None:
+            verify_volume_moves(native, root, apps, pin, move_root.resolve(strict=True))
         # Reject a tool outside the declared range even when the EXE is still pinned.
         manifest = native.parent / "plugin.json"
         original = manifest.read_bytes()
@@ -772,5 +830,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", type=Path, help="optional legacy adapter regression sample")
     parser.add_argument("--station-catalog", action="store_true", help="also check isolated station discovery")
+    parser.add_argument("--move-root", type=Path, help="place temporary cross-volume move fixtures here, on a second Windows volume")
     args = parser.parse_args()
-    verify(args.package, args.station_catalog)
+    verify(args.package, args.station_catalog, args.move_root)

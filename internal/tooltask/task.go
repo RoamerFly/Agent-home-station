@@ -55,7 +55,17 @@ type ManifestEntry struct {
 	SHA256    string `json:"sha256,omitempty"`
 }
 
+// MoveStatus is reported only for a verified cross-volume destination.
+// Progress counts the source entries whose removal was confirmed.
+type MoveStatus struct {
+	TargetVerified bool   `json:"target_verified"`
+	SourceState    string `json:"source_state"`
+	Remaining      int    `json:"remaining_entries"`
+	Proof          string `json:"source_proof,omitempty"`
+}
+
 type Outcome struct {
+	Move         *MoveStatus     `json:"move,omitempty"`
 	Manifest     []ManifestEntry `json:"manifest,omitempty"`
 	Progress     Progress        `json:"progress"`
 	Artifacts    []Artifact      `json:"artifacts,omitempty"`

@@ -29,21 +29,25 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.13")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.14")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
-        self.assertEqual(plan["version"], "0.1.13")
+        self.assertEqual(plan["version"], "0.1.14")
         catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
         for item in catalog:
             fields = item["input_schema"]["properties"]
             if item["id"] in {"server_move", "server_rename"}:
                 self.assertEqual(item["permissions"], ["workspace.read", "workspace.write"])
                 self.assertEqual(item["input_schema"]["required"], ["source", "path", "expected_sha256", "resource_version"])
-                self.assertEqual(set(fields), set(item["input_schema"]["required"]) | {"directory"})
+                optional = {"directory"}
+                if item["id"] == "server_move":
+                    optional.add("resume_from")
+                    self.assertEqual(fields["resume_from"]["type"], "string")
+                self.assertEqual(set(fields), set(item["input_schema"]["required"]) | optional)
                 self.assertEqual(fields["directory"]["required"], ["entries", "recursive"])
             if item["id"] == "server_copy":
                 self.assertEqual(item["permissions"], ["workspace.read", "workspace.write"])

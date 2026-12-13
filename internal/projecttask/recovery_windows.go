@@ -23,8 +23,9 @@ import (
 // committed in the private task store before the first rename; completion
 // removes it atomically with the final receipt.
 type publicationRecord struct {
-	CopyStaging                    bool   `json:"copy_staging,omitempty"`
-	CopyVersion                    string `json:"copy_version,omitempty"`
+	Move                           *volumeRecord `json:"move,omitempty"`
+	CopyStaging                    bool          `json:"copy_staging,omitempty"`
+	CopyVersion                    string        `json:"copy_version,omitempty"`
 	Temp, Parent, Original, Output string
 	TrashID                        string                   `json:"trash_id,omitempty"`
 	Purge                          []tooltask.ManifestEntry `json:"purge,omitempty"`
@@ -153,6 +154,10 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	}
 	g, ok := w.roots[req.Resources[len(req.Resources)-1]]
 	if !ok {
+		return status()
+	}
+	if req.Operation == "server_move" && r.Move != nil {
+		a.recoverVolumeMove(ctx, w, svc, job, req, p, r, prior.Progress)
 		return status()
 	}
 	if isRelocation(req.Operation) {

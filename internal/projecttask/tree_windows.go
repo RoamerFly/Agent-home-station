@@ -143,6 +143,12 @@ func scanTarget(f *os.File, full string, directory, recursive bool, checkpoint f
 }
 
 func inspectTarget(f *os.File, full string, directory, recursive, copySource bool, checkpoint func(int) error) (treeSnapshot, error) {
+	return inspectPinned(f, full, directory, recursive, copySource, checkpoint, nil)
+}
+
+// When pins is supplied, the caller holds every verified destination
+// handle until source removal finishes. An open failure stops the move.
+func inspectPinned(f *os.File, full string, directory, recursive, copySource bool, checkpoint func(int) error, pins *[]*os.File) (treeSnapshot, error) {
 	var t treeSnapshot
 	// Batch read-only progress updates, including repeated checks at the
 	// same offset. Always check at the end, and again under the commit lock.
@@ -222,7 +228,11 @@ func inspectTarget(f *os.File, full string, directory, recursive, copySource boo
 				return errTreeBlocked
 			}
 			err = visit(opened, filepath.Join(absolute, name), path.Join(rel, name), child.IsDir())
-			opened.Close()
+			if pins != nil && err == nil {
+				*pins = append(*pins, opened)
+			} else {
+				opened.Close()
+			}
 			if err != nil {
 				return err
 			}

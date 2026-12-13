@@ -64,8 +64,8 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-BILI_PREVIEWS = {f"0.2.{i}" for i in range(14)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(14)}
+BILI_PREVIEWS = {f"0.2.{i}" for i in range(15)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(15)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -93,7 +93,8 @@ def verify_ui(origin, offline, capabilities, version):
         expect(dialog.get_by_text("文件复制续传", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 11))
         if "server_copy_preview" in capabilities:
             expect(dialog).to_contain_text("预览并复制目录")
-        expect(dialog.get_by_text("重命名、同卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 13))
+        expect(dialog.get_by_text("重命名、同卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) == 13))
+        expect(dialog.get_by_text("重命名、同卷与跨卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 14))
         if "server_copy" in capabilities:
             expect(dialog).to_contain_text("复制文件")
         if "server_delete" in capabilities:

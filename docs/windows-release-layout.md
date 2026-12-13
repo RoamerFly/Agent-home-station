@@ -31,7 +31,7 @@
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename` 和 `server_move`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.13`，其余三包为 `0.1.13`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.14`，其余三包为 `0.1.14`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -195,7 +195,7 @@ $demo
 
 ### 跨目录复制普通文件
 
-项目开发工具 0.1.13 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
+项目开发工具 0.1.14 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
 
 | 复制范围 | `resources` 填法 | 示例 |
 | --- | --- | --- |
@@ -408,11 +408,34 @@ $result.artifacts | ConvertTo-Json
 $demo
 ~~~
 
-中断后用原任务号 [`recover` 核对位置](#写入中断后如何核对)。`completed` 表示已核实新位置，`not_moved` 表示已核实原件仍在旧位置。两处都存在、清单变化或父目录被替换时可能仍为结果不明，应保留两侧文件并核对。`recover` 不会重新移动。跨卷返回 `same_volume_required`，可以先跨盘复制并核对副本，原件保留。
+中断后用原任务号 [`recover` 核对位置](#写入中断后如何核对)。`completed` 表示已核实新位置，`not_moved` 表示已核实原件仍在旧位置。两处都存在、清单变化或父目录被替换时可能仍为结果不明，应保留两侧文件并核对。`recover` 不会重新移动。0.1.13 的移动仅限同卷，跨卷会返回 `same_volume_required`。
+
+### 跨卷移动和中断接续
+
+项目工具 0.1.14 和配套工作台会自动识别跨卷 `server_move`，例如从 C 盘移到 E 盘。参数、授权和同名冲突规则与上例相同。要试用，请先把 `$env:AHS_TEST_MOVE_ROOT` 设为另一卷上已有的可写测试目录，再把上例的 `$dst = Join-Path $demo "交付"` 一行替换为
+
+~~~powershell
+$dst = Join-Path $env:AHS_TEST_MOVE_ROOT ([guid]::NewGuid().ToString())
+~~~
+
+**允许移动就允许工具在核实目标副本后移除原件，原件不会进入工具回收区。** 若需保留原件，请用 `server_copy`。目标盘需能容纳整份内容。新文件使用目标卷分配的文件标识和目标位置的访问权限。目录很大时，核验期间会同时打开多个目标条目，文件占用或系统资源不足可能使任务中止。
+
+工具先在目标盘暂存并核对内容，再把副本放到指定位置。它会重新核对两端、保持已核实的目标条目打开，逐项检查当前授权及来源版本，从子项到父目录移除原件。`manifest` 记录目标清单，`progress.processed` 只统计已确认移除的来源条目数，目录本身也算一项。
+
+中断后先用原任务号执行 `recover`。它只核对结果或清理能确认归属的暂存内容，不会继续移除原件。取消后也要检查回执。
+
+| 回执 | 处理方式 |
+| --- | --- |
+| `not_published` | 已核实原件完整，目标尚未就位。重新核对原件后可用新任务号重试。 |
+| `move.target_verified=true` 且 `move.source_state=retained` 或 `partial` | 目标已核实，来源全部或部分保留。查看 `move.remaining_entries`。确认仍要完成移动时才接续。 |
+| `completed` 且 `move.source_state=removed` | 已核实目标并确认原件全部移除。 |
+| 结果不明或两侧内容与记录不符 | 保留两侧内容及任务数据，人工比对。即使原路径已消失也不能据此认定移动完成。 |
+
+接续时沿用原程序、调用方、会话、授权及根 ID 顺序。用新 `task_id` 提交 `server_move`，把上一份回执的 `continuation` 原样放到 `parameters`，其中已包含 `resume_from`。工具会重新检查目标清单和剩余原件。缺少接续参数或检查失败时，先核对两侧内容，不要自行删除。
 
 ### 跨进程分段写入
 
-用项目开发工具 0.1.13 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.14 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -513,7 +536,7 @@ $demo
 
 ### 可恢复删除一个目录
 
-项目开发工具 0.1.13 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
+项目开发工具 0.1.14 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
 
 - 空目录的预览和删除要求 `list`、`read`、`delete`，恢复要求 `list`、`read`、`restore`。默认只允许空目录，遇到非空目录返回 `directory_not_empty`。
 - 删除非空目录，还要在主人目录和所用会话分别授权 `recursive`，预览时明确传 `recursive=true`。恢复也检查递归权限。
