@@ -32,7 +32,10 @@ type treeSpec struct {
 }
 
 func (g selectedRoot) treeAllowed(right string, recursive bool) bool {
-	return (right == "delete" || right == "restore") && slices.Contains(g.Allow, right) && slices.Contains(g.Allow, "read") && slices.Contains(g.Allow, "list") && (!recursive || slices.Contains(g.Allow, "recursive"))
+	// Original standalone grants may cover both kinds. Separate station
+	// grants must not turn file access into a directory operation.
+	return (right == "delete" || right == "restore") && (slices.Contains(g.Allow, right+"_directory") || slices.Contains(g.Allow, right)) &&
+		slices.Contains(g.Allow, "read") && slices.Contains(g.Allow, "list") && (!recursive || slices.Contains(g.Allow, "recursive"))
 }
 
 // Both ends of a move are resolved against pinned directories. Never use

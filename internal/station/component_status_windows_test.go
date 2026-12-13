@@ -125,8 +125,19 @@ func TestNativeProjectWriteCompatibility(t *testing.T) {
 	if c := projectCandidate(p, v); !c.permits("server_delete") || !c.permits("server_restore") {
 		t.Fatal("missing recycle support")
 	}
-	v.Capabilities = v.Capabilities[:len(v.Capabilities)-1]
-	if c := projectCandidate(p, v); !c.permits("server_delete") || c.permits("server_restore") {
+	if c := projectCandidate(p, v); c.permits("delete_directory") || c.permits("restore_directory") || c.permits("recursive") || stationRight(v.Version, "server_delete") != "delete" {
+		t.Fatal("old approval widened")
+	}
+	v.Version = "0.1.19"
+	if c := projectCandidate(p, v); c.permits("delete_directory") || stationRight(v.Version, "server_delete") != "delete_file" {
+		t.Fatal("missing preview declaration")
+	}
+	v.Capabilities = append(v.Capabilities, "server_delete_preview")
+	if c := projectCandidate(p, v); !c.permits("delete_directory") || !c.permits("restore_directory") || !c.permits("recursive") {
+		t.Fatal("missing tree grant")
+	}
+	v.Capabilities = v.Capabilities[:len(v.Capabilities)-2]
+	if c := projectCandidate(p, v); !c.permits("server_delete") || c.permits("server_restore") || c.permits("restore_directory") {
 		t.Fatal("restore missing from manifest")
 	}
 	v.Capabilities = legacy
@@ -174,7 +185,7 @@ func TestNativeComponentCatalog(t *testing.T) {
 		expected := []any{op}
 		version, _ := v["version"].(string)
 		previewPatch := func(minor int) int {
-			for i := 0; i <= 18; i++ {
+			for i := 0; i <= 19; i++ {
 				if version == fmt.Sprintf("0.%d.%d", minor, i) {
 					return i
 				}

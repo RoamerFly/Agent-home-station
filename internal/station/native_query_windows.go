@@ -82,6 +82,10 @@ func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	return err
 }
 
+func (t *localToolSet) previewDirectory() bool {
+	return t.nativeWritable() && slices.Contains(t.native.approval.Writes[t.native.caller], "delete_directory")
+}
+
 func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	if _, _, err := t.nativeAccess(ctx); err != nil {
 		return nil
@@ -90,9 +94,20 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	if t.inspectOnly {
 		return tools
 	}
+	ops := projectQueries
+	fields, info := "", ""
+	if t.previewDirectory() {
+		ops = append(slices.Clone(ops), "server_delete_preview")
+		info = "server_delete_preview 仅预览同卷目录的可恢复删除。路径相对 projects，须明确 recursive。用 limit 分页，核对完整 manifest 后沿用 directory 和 expected_sha256，目录变化时从头核对。"
+		fields = `,"recursive":{"type":"boolean","enum":[false]}`
+		if slices.Contains(t.native.approval.Writes[t.native.caller], "recursive") {
+			fields = `,"recursive":{"type":"boolean"}`
+		}
+	}
+	names, _ := json.Marshal(ops)
 	return append(tools, mcptools.NewTool(nativeQueryName,
-		"独立项目开发工具，只读当前会话的 projects，路径相对该目录，根为 .。server_status 查询授权。server_list 列目录。server_read 按字节 offset、length 和 page_bytes 读取，可选 include_sha256。server_search 按 mode=name 或 content 搜索 content，可用 exclude_dirs、max_files。编码 utf8 或 base64。分页把 continuation 作为下一次 parameters。禁止指定家目录、应用、会话或其他资源。",
-		`{"type":"object","additionalProperties":false,"required":["operation","parameters"],"properties":{"operation":{"type":"string","enum":["server_status","server_list","server_read","server_search"]},"parameters":{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":1},"include_sha256":{"type":"boolean"},"resource_version":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"mode":{"type":"string","enum":["name","content"]},"content":{"type":"string"},"exclude_dirs":{"type":"array","items":{"type":"string"}},"max_files":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}}}}}`))
+		"独立项目开发工具，只读当前会话的 projects，路径相对该目录，根为 .。server_status 查询授权。server_list 列目录。server_read 按字节 offset、length 和 page_bytes 读取，可选 include_sha256。server_search 按 mode=name 或 content 搜索 content，可用 exclude_dirs、max_files。编码 utf8 或 base64。分页把 continuation 作为下一次 parameters。禁止指定家目录、应用、会话或其他资源。"+info,
+		`{"type":"object","additionalProperties":false,"required":["operation","parameters"],"properties":{"operation":{"type":"string","enum":`+string(names)+`},"parameters":{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":1},"include_sha256":{"type":"boolean"},"resource_version":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"mode":{"type":"string","enum":["name","content"]},"content":{"type":"string"},"exclude_dirs":{"type":"array","items":{"type":"string"}},"max_files":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}`+fields+`}}}}`))
 }
 
 func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -100,7 +115,20 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 		Operation  string          `json:"operation"`
 		Parameters json.RawMessage `json:"parameters"`
 	}
-	if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !slices.Contains(projectQueries, args.Operation) || !bytes.HasPrefix(bytes.TrimSpace(args.Parameters), []byte("{")) {
+	if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !bytes.HasPrefix(bytes.TrimSpace(args.Parameters), []byte("{")) {
+		return "", tooltask.ErrInvalid
+	}
+	if args.Operation == "server_delete_preview" {
+		var p struct {
+			Path      string `json:"path"`
+			Recursive *bool  `json:"recursive"`
+			Limit     *int   `json:"limit,omitempty"`
+			Cursor    string `json:"cursor,omitempty"`
+		}
+		if !t.previewDirectory() || tooltask.Decode(args.Parameters, &p) != nil || p.Recursive == nil || *p.Recursive && !slices.Contains(t.native.approval.Writes[t.native.caller], "recursive") {
+			return "", errDirectoryDenied
+		}
+	} else if !slices.Contains(projectQueries, args.Operation) {
 		return "", tooltask.ErrInvalid
 	}
 	access, name, err := t.nativeAccess(ctx)

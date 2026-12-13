@@ -217,10 +217,10 @@ func (a Access) recoverTree(ctx context.Context, w workspace, svc tooltask.Servi
 	if err != nil {
 		return
 	}
+	// Hold the original root exclusively. Its children can still change
+	// during the host round trip, so enumerate only after confirmation.
 	defer f.Close()
-	t, err := scanTree(f, src.full, p.Directory.Recursive, func(int) error { return a.checkRevision(ctx, w.revision) })
-	if err != nil || t.rootID != r.Output || len(t.items) != p.Directory.Entries || r.Artifact.SHA256 != p.Expected ||
-		t.artifact(w.scope, req.Resources[0], p.Path, m.parentID, p.Directory.Recursive) != r.Artifact {
+	if id, e := renameToken(f); e != nil || id != r.Output {
 		return
 	}
 	unlock, e := a.lockChanges()
@@ -228,6 +228,14 @@ func (a Access) recoverTree(ctx context.Context, w workspace, svc tooltask.Servi
 		return
 	}
 	defer unlock()
+	if w.confirmPublication != nil && w.confirmPublication() != nil {
+		return
+	}
+	t, err := scanTree(f, src.full, p.Directory.Recursive, func(int) error { return a.checkRevision(ctx, w.revision) })
+	if err != nil || t.rootID != r.Output || len(t.items) != p.Directory.Entries || r.Artifact.SHA256 != p.Expected ||
+		t.artifact(w.scope, req.Resources[0], p.Path, m.parentID, p.Directory.Recursive) != r.Artifact {
+		return
+	}
 	_ = a.withRegistry(false, func(_ string, current registry) error {
 		if ctx.Err() != nil || sumJSON(current) != w.revision || !dst.absent() || src.valid() != nil {
 			return errRecovery

@@ -172,7 +172,7 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 				unavailable()
 				return
 			}
-			rights = append(rights, projectWriteRights[op])
+			rights = append(rights, stationRight(b.Version, op))
 		}
 		source := projecttask.RetiredSource{TaskID: original.Target, Binary: b.Binary, DirectoryVersion: b.DirectoryVersion, Operations: rights,
 			Scope: localCheckpointKey("owner-review-v1", login, input.Revision, grants, b.Grant, original.Target)}
@@ -189,7 +189,7 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			}
 		}()
 		view, e := access.ReviewRetired(ctx, source, input.Confirmation, func(operation, key string, committing bool) bool {
-			if original.Key != localCheckpointKey(nativeChangeName, key) || !slices.Contains(b.Writes, operation) {
+			if original.Key != localCheckpointKey(nativeChangeName, key) || !slices.Contains(projectChangeOps(b.Writes), operation) {
 				return false
 			}
 			if committing && unlock == nil {
@@ -205,6 +205,16 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			unavailable()
 			return
 		}
+		if view.Directory != nil {
+			op := strings.TrimPrefix(view.Operation, "server_") + "_directory"
+			if !slices.Contains(b.Writes, op) || view.Directory.Recursive && !slices.Contains(b.Writes, "recursive") {
+				unavailable()
+				return
+			}
+		} else if !slices.Contains(b.Writes, view.Operation) {
+			unavailable()
+			return
+		}
 		// Only this owner session may locate a verified copy after revocation.
 		// Neither a task receipt nor a model response carries the vault path.
 		result := struct {
@@ -212,10 +222,10 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			Backup map[string]any `json:"backup,omitempty"`
 		}{RetiredTask: view}
 		if view.Operation == "server_delete" && view.State == "completed" {
-			if copy, err := access.InspectTrash(ctx, original.Target); err == nil && !copy.Directory && copy.Root == "projects" && copy.Path == view.Path {
+			if copy, err := access.InspectTrash(ctx, original.Target); err == nil && copy.Root == "projects" && copy.Path == view.Path {
 				rel, err := filepath.Rel(tools.home.dataDir, filepath.Join(access.State, copy.Copy))
 				if err == nil && filepath.IsLocal(rel) {
-					result.Backup = map[string]any{"relative_to_data": rel, "bytes": copy.Bytes, "sha256": copy.SHA256}
+					result.Backup = map[string]any{"directory": copy.Directory, "relative_to_data": rel, "bytes": copy.Bytes, "sha256": copy.SHA256}
 				}
 			}
 			if !visible() {

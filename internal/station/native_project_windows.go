@@ -21,17 +21,29 @@ import (
 
 const nativeProjectRoute = "/api/local/project-tools/project-development/native"
 
-var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}
+var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore", "delete_directory": "delete_directory", "restore_directory": "restore_directory", "recursive": "recursive"}
+
+// Rebuild old approvals with their original ordered registry operations.
+// Starting with 0.1.19 file grants never authorize an empty directory.
+func stationRight(version, op string) string {
+	right := projectWriteRights[op]
+	if (op == "server_delete" || op == "server_restore") && pluginhost.DependencyCompatible(">=0.1.19 <0.2.0", version) {
+		return right + "_file"
+	}
+	return right
+}
 
 var projectQueries = []string{"server_status", "server_list", "server_read", "server_search"}
 
 type projectBuild struct {
-	CanDelete  bool   `json:"can_delete,omitempty"`
-	CanRestore bool   `json:"can_restore,omitempty"`
-	CanWrite   bool   `json:"can_write,omitempty"`
-	Version    string `json:"version"`
-	Manifest   string `json:"manifest_sha256"`
-	Binary     string `json:"exe_sha256"`
+	CanDeleteTree  bool   `json:"can_delete_tree,omitempty"`
+	CanRestoreTree bool   `json:"can_restore_tree,omitempty"`
+	CanDelete      bool   `json:"can_delete,omitempty"`
+	CanRestore     bool   `json:"can_restore,omitempty"`
+	CanWrite       bool   `json:"can_write,omitempty"`
+	Version        string `json:"version"`
+	Manifest       string `json:"manifest_sha256"`
+	Binary         string `json:"exe_sha256"`
 }
 
 type projectApproval struct {
@@ -98,6 +110,10 @@ func projectCandidate(p discoveredToolPackage, v *nativeComponentStatus) *projec
 		build.CanDelete = slices.Contains(v.Capabilities, "server_delete")
 		build.CanRestore = slices.Contains(v.Capabilities, "server_restore")
 	}
+	if pluginhost.DependencyCompatible(">=0.1.19 <0.2.0", v.Version) {
+		build.CanDeleteTree = build.CanDelete && slices.Contains(v.Capabilities, "server_delete_preview")
+		build.CanRestoreTree = build.CanRestore
+	}
 	return build
 }
 
@@ -110,6 +126,12 @@ func (b projectBuild) permits(op string) bool {
 		return b.CanDelete
 	case "server_restore":
 		return b.CanRestore
+	case "delete_directory":
+		return b.CanDeleteTree
+	case "restore_directory":
+		return b.CanRestoreTree
+	case "recursive":
+		return b.CanDeleteTree || b.CanRestoreTree
 	default:
 		return projectWriteRights[op] != ""
 	}
@@ -248,6 +270,9 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 			if !candidate.CanWrite || !slices.Contains(d.Targets, caller) || len(ops) == 0 {
 				return errDirectoryDenied
 			}
+			if slices.Contains(ops, "recursive") && !slices.Contains(ops, "delete_directory") && !slices.Contains(ops, "restore_directory") {
+				return errDirectoryDenied
+			}
 			for i, op := range ops {
 				if !candidate.permits(op) || slices.Contains(ops[:i], op) {
 					return errDirectoryDenied
@@ -261,7 +286,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 			}
 			rights := []string{"list", "read", "search"}
 			for _, op := range d.Writes[caller] {
-				rights = append(rights, projectWriteRights[op])
+				rights = append(rights, stationRight(candidate.Version, op))
 			}
 			access.appID = caller
 			if caller == "station" {

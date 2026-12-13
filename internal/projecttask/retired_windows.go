@@ -15,6 +15,7 @@ type RetiredSource struct {
 }
 
 type RetiredTask struct {
+	Directory *treeSpec         `json:"directory,omitempty"`
 	Operation string            `json:"operation"`
 	Path      string            `json:"path"`
 	State     string            `json:"state"`
@@ -69,7 +70,7 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 	if len(job.Result) > 0 && tooltask.Decode(job.Result, &out) != nil {
 		return empty, tooltask.ErrChanged
 	}
-	view := RetiredTask{Operation: req.Operation, Path: p.Path, State: job.State, Progress: out.Progress, Segmented: p.Upload != nil}
+	view := RetiredTask{Directory: p.Directory, Operation: req.Operation, Path: p.Path, State: job.State, Progress: out.Progress, Segmented: p.Upload != nil}
 	if job.Recovery() != "terminal" {
 		view.State = "in_progress_or_unknown"
 	} else if job.State == "completed" && len(out.Continuation) > 0 {

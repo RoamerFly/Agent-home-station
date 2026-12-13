@@ -268,7 +268,20 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	}
 	g, ok := w.roots[req.Resources[len(req.Resources)-1]]
 	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_copy": "create", "server_rename": "create", "server_move": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}[req.Operation]
-	if !ok || right == "" || !slices.Contains(g.Allow, right) || (right == "edit" || right == "delete" || right == "restore") && !slices.Contains(g.Allow, "read") {
+	if !ok || right == "" {
+		return plan, tooltask.ErrDenied
+	}
+	if right == "delete" || right == "restore" {
+		kind := right + "_file"
+		if p.Directory != nil {
+			kind = right + "_directory"
+		}
+		// The station protocol requires the exact kind. Legacy CLI grants
+		// keep their old meanings outside the guarded entrypoint.
+		if !slices.Contains(g.Allow, "read") || !slices.Contains(g.Allow, kind) && (w.confirmPublication != nil || !slices.Contains(g.Allow, right)) {
+			return plan, tooltask.ErrDenied
+		}
+	} else if !slices.Contains(g.Allow, right) || right == "edit" && !slices.Contains(g.Allow, "read") {
 		return plan, tooltask.ErrDenied
 	}
 	var source selectedRoot
@@ -478,12 +491,13 @@ func stationFileChange(req tooltask.Request) bool {
 	case "server_mkdir", "server_write", "server_edit":
 		return true
 	case "server_delete", "server_restore":
-		// The station does not grant permanent deletion or directory operations.
-		// Reject even optional fields outside the ordinary-file contract.
+		// Recovery and permanent deletion have distinct authorization.
+		// Reject permanence, confirmations and all other out-of-contract fields.
 		var p struct {
-			Path     string `json:"path"`
-			Expected string `json:"expected_sha256"`
-			Restore  string `json:"restore_id,omitempty"`
+			Path      string    `json:"path"`
+			Expected  string    `json:"expected_sha256"`
+			Restore   string    `json:"restore_id,omitempty"`
+			Directory *treeSpec `json:"directory,omitempty"`
 		}
 		return tooltask.Decode(req.Parameters, &p) == nil && p.Path != "" && p.Expected != "" && (req.Operation == "server_restore") == (p.Restore != "")
 	}
@@ -500,8 +514,11 @@ func stationSavedChange(req tooltask.Request) bool {
 	if req.Action != "submit" || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil || p.RestoreID == "" || p.Expected == "" || !validChangePath(p.Path) {
 		return false
 	}
-	ordinary := changeSpec{Path: p.Path, Expected: p.Expected, RestoreID: p.RestoreID}
-	return (req.Operation == "server_delete") == (p.RestoreID == req.TaskID) && sumJSON(p) == sumJSON(ordinary)
+	if d := p.Directory; d != nil && (d.Entries < 1 || !d.Recursive && d.Entries != 1) {
+		return false
+	}
+	allowed := changeSpec{Path: p.Path, Expected: p.Expected, RestoreID: p.RestoreID, Directory: p.Directory}
+	return (req.Operation == "server_delete") == (p.RestoreID == req.TaskID) && sumJSON(p) == sumJSON(allowed)
 }
 
 func stationChangeKey(req tooltask.Request, p changeSpec) string {

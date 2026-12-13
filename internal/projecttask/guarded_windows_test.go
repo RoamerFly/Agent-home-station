@@ -78,10 +78,42 @@ func TestGuardedFilePublication(t *testing.T) {
 	}
 }
 
+func TestGuardedTreeScope(t *testing.T) {
+	owner, root := setupTree(t)
+	preview := treePreview(t, owner, false)
+	a := Access{State: owner.State, Caller: "station", Session: "cli-guard"}
+	for _, right := range []string{"delete", "delete_file", "delete_directory"} {
+		rights := []string{"list", "read", right}
+		if e := owner.Change("work", root, rights, false); e != nil {
+			t.Fatal(e)
+		}
+		if e := a.Change("work", "", rights, false); e != nil {
+			t.Fatal(e)
+		}
+		v := query(t, a, "server_status", map[string]any{}, "completed").Authorization
+		if right == "delete_directory" {
+			preview = treePreview(t, a, false)
+		}
+		req := treeRequest(a, "test-"+right, "", preview)
+		confirmed := false
+		r, e := a.GuardedChangeTask(t.Context(), req, v, "binary", func() error { confirmed = true; return nil })
+		want := right == "delete_directory"
+		if e != nil || confirmed != want || (r.State == "completed") != want {
+			t.Fatal(right, r, e)
+		}
+		if _, e := os.Stat(filepath.Join(root, "目录")); os.IsNotExist(e) != want {
+			t.Fatal(right, e)
+		}
+	}
+}
+
 func TestGuardedRecycle(t *testing.T) {
 	owner, root := recycleSetup(t)
 	a := Access{Caller: "station", Session: "cli-guard", State: owner.State}
-	if err := a.Change("work", "", []string{"read", "list", "delete", "restore"}, false); err != nil {
+	if err := owner.Change("work", root, []string{"read", "list", "delete_file", "restore_file"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Change("work", "", []string{"read", "list", "delete_file", "restore_file"}, false); err != nil {
 		t.Fatal(err)
 	}
 	v := query(t, a, "server_status", map[string]any{}, "completed").Authorization

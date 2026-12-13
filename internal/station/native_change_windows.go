@@ -32,6 +32,51 @@ func (t *localToolSet) nativeWritable() bool {
 	return true
 }
 
+// Approval names separate files, directories and recursion. The tool
+// protocol uses the same operation name with distinct parameter shapes.
+func projectChangeOps(grants []string) []string {
+	var ops []string
+	for _, op := range grants {
+		switch op {
+		case "recursive":
+			continue
+		case "delete_directory":
+			op = "server_delete"
+		case "restore_directory":
+			op = "server_restore"
+		}
+		if !slices.Contains(ops, op) {
+			ops = append(ops, op)
+		}
+	}
+	return ops
+}
+
+func permitsProjectChange(grants []string, op string, params json.RawMessage) bool {
+	if !slices.Contains(projectChangeOps(grants), op) {
+		return false
+	}
+	if op != "server_delete" && op != "server_restore" {
+		return true
+	}
+	// A pending receipt has no effective parameters yet.
+	if len(params) == 0 {
+		return true
+	}
+	var p struct {
+		Directory *struct {
+			Recursive bool `json:"recursive"`
+		} `json:"directory"`
+	}
+	if json.Unmarshal(params, &p) != nil {
+		return false
+	}
+	if p.Directory == nil {
+		return slices.Contains(grants, op)
+	}
+	return slices.Contains(grants, strings.TrimPrefix(op, "server_")+"_directory") && (!p.Directory.Recursive || slices.Contains(grants, "recursive"))
+}
+
 func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	if !t.nativeWritable() {
 		return nil
@@ -52,7 +97,8 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 		return tools
 	}
 	allowed := t.native.approval.Writes[t.native.caller]
-	ops, _ := json.Marshal(allowed)
+	operations := projectChangeOps(allowed)
+	ops, _ := json.Marshal(operations)
 	info := "独立项目开发工具，路径相对当前入口的 projects。只允许 operation 枚举中的操作。"
 	fields := `"path":{"type":"string"}`
 	if slices.Contains(allowed, "server_mkdir") {
@@ -71,13 +117,35 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 		fields += `,"content":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"upload":{"type":"object","additionalProperties":false,"required":["id","total_bytes","sha256","offset"],"properties":{"id":{"type":"string"},"total_bytes":{"type":"integer","minimum":1},"sha256":{"type":"string"},"offset":{"type":"integer","minimum":0},"prefix_sha256":{"type":"string"},"probe":{"type":"boolean"},"abort":{"type":"boolean"}}}`
 	}
 	if slices.Contains(allowed, "server_delete") {
-		info += "server_delete 仅可恢复删除单个普通文件，指定 path 和原文件完整 expected_sha256。保存成功回执中的 task_id、路径和摘要。不能删除目录或永久删除。"
+		info += "server_delete 删除单个普通文件时指定 path 和原文件完整 expected_sha256。"
+	}
+	if slices.Contains(allowed, "delete_directory") {
+		info += "server_delete 删除目录时必须先用 server_delete_preview 分页核对清单，沿用 path、directory 和 expected_sha256。"
+	}
+	if slices.Contains(operations, "server_delete") {
+		info += "仅可恢复删除。保存成功回执的 task_id 和有效参数。"
 	}
 	if slices.Contains(allowed, "server_restore") {
-		info += "server_restore 仅恢复同一入口、同一批准下的普通文件。restore_id 填原删除任务的 task_id，path 与 expected_sha256 沿用原值。禁止覆盖同名文件。"
+		info += "server_restore 可原位恢复普通文件。"
+	}
+	if slices.Contains(allowed, "restore_directory") {
+		info += "server_restore 可原位恢复目录，须沿用原删除回执中的 directory。"
+	}
+	if slices.Contains(operations, "server_restore") {
+		info += "恢复必须在同一入口、同一次批准下进行。restore_id 填原删除任务的 task_id，path 与 expected_sha256 沿用原值。禁止覆盖同名文件。"
 		fields += `,"restore_id":{"type":"string","pattern":"^[0-9a-f]{64}$"}`
 	}
-	if slices.Contains(allowed, "server_edit") || slices.Contains(allowed, "server_delete") || slices.Contains(allowed, "server_restore") {
+	if slices.Contains(allowed, "delete_directory") || slices.Contains(allowed, "restore_directory") {
+		recursive := `{"type":"boolean","enum":[false]}`
+		if slices.Contains(allowed, "recursive") {
+			recursive = `{"type":"boolean"}`
+			info += "非空目录须显式选择 recursive=true。"
+		} else {
+			info += "仅限空目录，recursive=false。"
+		}
+		fields += `,"directory":{"type":"object","additionalProperties":false,"required":["recursive","entries"],"properties":{"recursive":` + recursive + `,"entries":{"type":"integer","minimum":1}}}`
+	}
+	if slices.Contains(operations, "server_edit") || slices.Contains(operations, "server_delete") || slices.Contains(operations, "server_restore") {
 		fields += `,"expected_sha256":{"type":"string"}`
 	}
 	info += "重复请求按任务号去重，未确认结果请先查询。"
@@ -170,7 +238,7 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 			probe := req
 			probe.Action = "status"
 			prior, e := access.ChangeTask(ctx, probe, n.approval.Targets[n.caller], strings.ToLower(n.approval.Build.Binary))
-			if e != nil || prior.State == "rejected" || !slices.Contains(n.approval.Writes[n.caller], prior.Operation) || prior.Operation == "server_restore" && !t.trackRestore(ctx, prior.Effective) {
+			if e != nil || prior.State == "rejected" || !permitsProjectChange(n.approval.Writes[n.caller], prior.Operation, prior.Effective) || prior.Operation == "server_restore" && !t.trackRestore(ctx, prior.Effective) {
 				return "", errDirectoryDenied
 			}
 		}
@@ -180,7 +248,7 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 			Operation  string          `json:"operation"`
 			Parameters json.RawMessage `json:"parameters"`
 		}
-		if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !slices.Contains(n.approval.Writes[n.caller], args.Operation) {
+		if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !permitsProjectChange(n.approval.Writes[n.caller], args.Operation, args.Parameters) {
 			return "", errDirectoryDenied
 		}
 		req.Action, req.Operation, req.Parameters, req.Resources = "submit", args.Operation, args.Parameters, []string{"projects"}
@@ -226,7 +294,7 @@ func (t *localToolSet) projectReceipt(ctx context.Context, access projecttask.Ac
 	}
 	n := t.native
 	verified, err := access.VerifyChange(ctx, req, n.approval.Targets[n.caller], strings.ToLower(n.approval.Build.Binary), child)
-	if err != nil || (verified.Operation != "" && !slices.Contains(n.approval.Writes[n.caller], verified.Operation)) {
+	if err != nil || (verified.Operation != "" && !permitsProjectChange(n.approval.Writes[n.caller], verified.Operation, verified.Effective)) {
 		return "", tooltask.ErrChanged
 	}
 	n.used = true

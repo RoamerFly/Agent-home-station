@@ -65,7 +65,7 @@ def verify_comment_download(browser, static):
 
 
 BILI_PREVIEWS = {f"0.2.{i}" for i in range(16)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(19)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(20)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -138,6 +138,25 @@ def verify_ui(origin, offline, capabilities, version):
                 else:
                     expect(recycle).to_have_count(0)
                     expect(restore).to_have_count(0)
+                tree = dialog.get_by_label("主聊天 · 可恢复删除目录")
+                undo_tree = dialog.get_by_label("主聊天 · 原位恢复目录")
+                recursive = dialog.get_by_label("主聊天 · 允许递归处理目录")
+                if PROJECT_PREVIEWS[version] >= 19:
+                    expect(tree).not_to_be_checked()
+                    expect(undo_tree).not_to_be_checked()
+                    expect(recursive).to_be_disabled()
+                    tree.check()
+                    expect(recursive).not_to_be_checked()
+                    recursive.check()
+                    tree.uncheck()
+                    expect(recursive).to_be_disabled()
+                    expect(recursive).not_to_be_checked()
+                    tree.check()
+                    undo_tree.check()
+                    recursive.check()
+                else:
+                    expect(tree).to_have_count(0)
+                    expect(recursive).to_have_count(0)
                 expect(dialog.get_by_label("主聊天 · 编辑文件")).not_to_be_checked()
                 dialog.get_by_label("我信任此版本").check()
                 dialog.get_by_role("button", name="批准所选读写权限").click()
@@ -147,6 +166,11 @@ def verify_ui(origin, offline, capabilities, version):
                     expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件、可恢复删除文件、原位恢复文件")
                     expect(recycle).to_be_checked()
                     expect(restore).to_be_checked()
+                if PROJECT_PREVIEWS[version] >= 19:
+                    expect(tree).to_be_checked()
+                    expect(undo_tree).to_be_checked()
+                    expect(recursive).to_be_checked()
+                    expect(dialog.get_by_label("B 站 · 允许递归处理目录")).to_be_disabled()
                 dialog.get_by_role("button", name="主聊天 · 查看写入任务").click()
                 expect(dialog).to_contain_text("当前授权下还没有写入任务")
                 if PROJECT_PREVIEWS.get(version, -1) >= 17:
@@ -190,6 +214,9 @@ def verify_ui(origin, offline, capabilities, version):
                 if PROJECT_PREVIEWS[version] >= 18:
                     expect(recycle).not_to_be_checked()
                     expect(restore).not_to_be_checked()
+                if PROJECT_PREVIEWS[version] >= 19:
+                    expect(recursive).to_be_disabled()
+                    expect(recursive).not_to_be_checked()
             dialog.get_by_role("button", name="停用独立工具").click()
             expect(dialog).to_contain_text("未获调用授权")
             expect(dialog.get_by_label("主聊天 · projects")).not_to_be_checked()
