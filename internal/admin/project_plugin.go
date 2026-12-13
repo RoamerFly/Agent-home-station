@@ -184,6 +184,7 @@ type projectPluginPolicy struct {
 	store          *pluginhost.Store
 	installed      pluginhost.InstalledPackage
 	configRevision int
+	catalog        []projectPluginTool
 	tool           projectPluginTool
 	request        projectPluginRequest
 	arguments      json.RawMessage
@@ -251,7 +252,7 @@ func (p *permittedTools) newProjectPluginPolicy(ctx context.Context, name string
 	if err != nil {
 		return nil, errors.New("project_plugin_required")
 	}
-	policy := &projectPluginPolicy{p: p, store: store, installed: installed, request: projectPluginRequest{Tool: name, Arguments: append(json.RawMessage(nil), raw...)}}
+	policy := &projectPluginPolicy{p: p, store: store, installed: installed, catalog: rows, request: projectPluginRequest{Tool: name, Arguments: append(json.RawMessage(nil), raw...)}}
 	policy.admin, _ = ctx.Value(speechAdminTestContextKey{}).(*speechAdminTestAuthority)
 	for _, row := range rows {
 		if row.Name == name {
@@ -425,6 +426,9 @@ func (p *projectPluginPolicy) mediate(ctx context.Context, authorized func() boo
 		cfg, err = p.p.scopedHostConfig(p.request.Arguments)
 		if err == nil {
 			call := func() (any, error) {
+				if p.tool.Operation == "status" {
+					return p.directoryStatus(ctx, cfg)
+				}
 				return (agenthost.Host{Config: cfg}).Call(ctx, "server_"+p.tool.Operation, p.request.Arguments)
 			}
 			if p.p.privileged() && slices.Contains([]string{"exec", "write", "edit"}, p.tool.Operation) {
@@ -471,6 +475,8 @@ func (p *projectPluginPolicy) mediate(ctx context.Context, authorized func() boo
 // The package alone interprets JSON registrations and builds the project index.
 func (p *projectPluginPolicy) snapshot(ctx context.Context) projectPluginObservation {
 	x := p.p.executionContext()
+	// A public catalog never grants the account-wide private parent.
+	x.Private = ""
 	out := projectPluginObservation{Records: []projectPluginRecord{}, Execution: &x}
 	if p.admin != nil {
 		x = ExecutionContext{Account: p.admin.Account, Public: filepath.Join(p.p.manager.managedRoot(), "public_workspace"), Owner: true}

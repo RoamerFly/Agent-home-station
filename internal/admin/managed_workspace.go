@@ -76,7 +76,8 @@ func ensureManaged(paths ...string) error {
 	return nil
 }
 func (p *permittedTools) hostConfig() (agenthost.Config, error) {
-	c := p.manager.agent.config().Host
+	settings := p.manager.agent.config()
+	c := settings.Host
 	if c.Windows != nil {
 		windows := *c.Windows
 		windows.MusicRegistration = filepath.Join(p.manager.dir, "windows-music.json")
@@ -93,21 +94,19 @@ func (p *permittedTools) hostConfig() (agenthost.Config, error) {
 			return c, e
 		}
 	}
-	c.Roots = []string{x.Conversation, publicProjects}
-	c.Isolation = &agenthost.Isolation{ReadOnly: []string{publicProjects, models, runtimes, filepath.Join(x.Public, "manifests")}}
+	// Both file writes and the Windows process sandbox treat Roots as
+	// writable. A read-only entry cannot undo a grant in that list.
+	c.Roots = []string{x.Conversation}
+	c.Isolation = &agenthost.Isolation{ReadOnly: []string{models, runtimes, filepath.Join(x.Public, "manifests")}}
+	if x.Owner {
+		c.Roots = append(c.Roots, publicProjects)
+	} else {
+		c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, publicProjects)
+	}
 	// The desktop package owns lightweight command-line runtimes once. Mount
 	// only audited non-control children needed by generic workspace work; never
 	// expose the desktop executable, broker, device tools or the package root.
 	c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, stationruntime.PackagedCommandRuntimeRoots(c.Windows)...)
-	if p.workspaceExecutionAllowed() {
-		// Administrator-registered project directories are readable by the fish
-		// in every authorized conversation. Writes remain in its workspace.
-		for _, path := range p.manager.agent.config().ExternalReadOnly {
-			if info, err := os.Lstat(path); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-				c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, path)
-			}
-		}
-	}
 	if p.workspaceExecutionAllowed() {
 		if options, err := runtimeDeploymentOptions(); err == nil && options.DocumentRuntimeRoot != "" {
 			c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, options.DocumentRuntimeRoot)
@@ -126,7 +125,7 @@ func (p *permittedTools) hostConfig() (agenthost.Config, error) {
 		comfyWritable := []string{}
 		for _, sub := range []string{"workflows", "custom_nodes"} {
 			path := filepath.Join(comfyData, sub)
-			if info, err := os.Lstat(path); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+			if validProjectDirectory(path) {
 				comfyWritable = append(comfyWritable, path)
 			}
 		}
@@ -139,6 +138,15 @@ func (p *permittedTools) hostConfig() (agenthost.Config, error) {
 		// Account-wide private access remains an explicit global=true elevation;
 		// the normal owner mount retains only this conversation plus public code.
 		c.Roots = append(c.Roots, comfyWritable...)
+	}
+	if p.workspaceExecutionAllowed() {
+		// No external registration can promote a private workspace or a host
+		// control directory into a read mount shared by all conversations.
+		for _, path := range settings.ExternalReadOnly {
+			if p.externalProjectAllowed(path, x, c) {
+				c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, path)
+			}
+		}
 	}
 	// Windows uses its own mandatory LPAC backend; never the legacy user shell.
 	return c, nil
@@ -169,6 +177,7 @@ func (p *permittedTools) scopedHostConfig(raw json.RawMessage) (agenthost.Config
 		}
 		// Do not expose the fish parent, conversation, account-private or public
 		// project writable roots. Retain only hostConfig's read-only dependencies.
+		c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, filepath.Join(p.executionContext().Public, "projects"))
 		c.Roots = []string{home}
 		return c, nil
 	}
@@ -179,11 +188,7 @@ func (p *permittedTools) scopedHostConfig(raw json.RawMessage) (agenthost.Config
 		x := p.executionContext()
 		// Match the owner default above. global widens only this account's private
 		// data, not the public runtime/control parent or another account.
-		ownerExtras := []string{}
-		if len(c.Roots) > 2 {
-			ownerExtras = c.Roots[2:]
-		}
-		c.Roots = append([]string{x.Private, filepath.Join(x.Public, "projects")}, ownerExtras...)
+		c.Roots[0] = x.Private
 	}
 	return c, nil
 }

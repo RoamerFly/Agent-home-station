@@ -23,6 +23,9 @@ class ProjectRuntimeTests(unittest.TestCase):
                 args = {'id': 'known-project'}
             elif name == 'project_list':
                 args = {}
+            elif name == 'server_status':
+                args = {'fish_home': True, 'limit': 12345, 'cursor': 'original-cursor'}
+                self.assertTrue(set(args).issubset(tool['input_schema']['properties']))
             elif name == 'server_tools':
                 args = {'classes': ['media'], 'id': 'media.ffmpeg'}
             calls = []
