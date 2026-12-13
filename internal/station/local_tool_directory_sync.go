@@ -14,8 +14,8 @@ import (
 	catalog "wechat-bot/plugins"
 )
 
-// Directory tools are registered on startup and on catalogue refresh. This
-// only prepares verified packages for on-demand use; it starts no tool process.
+// Only host-pinned packages can be registered automatically. A matching ID,
+// transport or permission set cannot establish the origin of external code.
 func (s *localProjectTools) refreshDirectoryTools(ctx context.Context, host *localProjectToolHost, sources map[string]discoveredToolPackage) map[string]string {
 	s.update.Lock()
 	defer s.update.Unlock()
@@ -37,6 +37,10 @@ func (s *localProjectTools) syncDirectoryTools(ctx context.Context, host *localP
 	var pending []pluginhost.InstalledPackage
 	for _, id := range ids {
 		source := sources[id]
+		// The owner's CLI approval is never a host installation grant.
+		if source.Runtime.Transport == "native-cli" {
+			continue
+		}
 		official, officialErr := catalog.ContractFor(id)
 		item, err := host.store.Installed(ctx, id)
 		if !source.compatible() && !(officialErr == nil && portableManagedTool(id) &&
@@ -45,14 +49,22 @@ func (s *localProjectTools) syncDirectoryTools(ctx context.Context, host *localP
 				err == nil && !item.Removed)) {
 			continue
 		}
-		grants := source.Permissions
-		if officialErr == nil {
-			if source.digest != official.ManifestSHA256 {
-				notes[id] = "工具包与当前工作站版本不匹配，已保留原版本。"
-				continue
+		if officialErr != nil {
+			if errors.Is(err, sql.ErrNoRows) || err == nil && item.Removed {
+				notes[id] = "外部工具需要主人核对来源和权限后安装。"
+			} else if err == nil && item.Digest != source.digest {
+				notes[id] = "发现外部工具新版本，请核对来源和权限，停用后确认更新。"
+				if s.isActive(id) {
+					notes[id] = "有在途任务，保留已安装版本。"
+				}
 			}
-			grants = officialProjectToolGrants(id, official.Package.Permissions)
+			continue
 		}
+		if source.digest != official.ManifestSHA256 {
+			notes[id] = "工具包与当前工作站版本不匹配，已保留原版本。"
+			continue
+		}
+		grants := officialProjectToolGrants(id, official.Package.Permissions)
 		if err == nil && item.Removed {
 			continue
 		}
@@ -117,12 +129,6 @@ func (s *localProjectTools) syncDirectoryTools(ctx context.Context, host *localP
 	s.importLegacyPublicToolConfig(ctx, host, "web-search")
 	for _, item := range pending {
 		id := item.Package.ID
-		if externalToolDataID(id) {
-			if err := s.loadExternalToolConfig(ctx, host, item); err != nil {
-				notes[id] = "工具等待配置，请检查该工具配置目录中的 config.json。"
-				continue
-			}
-		}
 		if id == localasr.PluginID && host.store.CheckConfiguration(ctx, id) != nil {
 			notes[id] = "媒体后端等待配置。"
 			continue

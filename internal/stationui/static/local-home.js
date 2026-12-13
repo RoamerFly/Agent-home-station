@@ -252,6 +252,16 @@
     if (result.status !== "fulfilled" || !Array.isArray(result.value[key])) return null;
     return result.value[key].filter((item) => item && typeof item.id === "string" && item.id);
   }
+  function componentPreviewNote(record) {
+    if (record?.catalog_state === "duplicate") return "多个目录使用同一 ID，请保留一个版本后刷新。";
+    const preview = record?.native;
+    if (!preview) return "";
+    if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
+    const label = "独立命令行预览 " + preview.version;
+    if (!preview.dependencies_ready) return label + " · 待核对依赖";
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "tools.list": "列出公共工具" }[id] || id));
+    return label + " · " + (names.join("、") || "暂无可用命令");
+  }
   function appSourceRow(record, listing) {
     const row = appElement("div", "", "app-layer");
     const detail = appElement("div", "");
@@ -265,6 +275,9 @@
       } else if (listing.install_state === "conflict") {
         title = "应用目录待整理";
         note = listing.installed_version ? `已有版本 ${listing.installed_version}，请先保留现有修改。` : "家目录已有同名内容，请先保留并整理该目录。";
+      } else if (componentPreviewNote(listing)) {
+        title = "未安装源码副本";
+        note = componentPreviewNote(listing);
       } else if (!listing.source_available) {
         title = "随包源码暂不可用";
         note = "请检查应用发行目录是否完整并与工作站版本配套。";
@@ -283,7 +296,9 @@
     }
     detail.append(appElement("strong", title), appElement("p", note));
     row.append(appElement("h5", "接入源码"), detail);
-    if (listing?.install_state === "installed" && !listing.source_available) {
+    if (listing?.install_state === "installed" && componentPreviewNote(listing)) {
+      detail.append(appElement("p", componentPreviewNote(listing), "app-scope-note"));
+    } else if (listing?.install_state === "installed" && !listing.source_available) {
       detail.append(appElement("p", "随包源码暂不可用，工作区副本仍保留。", "app-scope-note"));
     }
     if (title === "可安装源码副本" && state.home?.home_access) {
@@ -3181,18 +3196,29 @@
     const cards = [];
     const ordered = [...records.values()].sort((left, right) => (appPriority.get(left.id) ?? 2) - (appPriority.get(right.id) ?? 2));
     for (const record of ordered) {
-      const label = record.name || record.id, evidence = appEvidence(record.id);
+      const label = record.name || record.id;
+      const previewOnly = componentPreviewNote(record) && record.install_state !== "installed" && !apps.registered?.some((item) => item.id === record.id);
+      const evidence = previewOnly ? { state: "not_connected", service: "未登记", account: "未接入", grant: "未授权" } : appEvidence(record.id);
       if (!(label + " " + record.id).toLowerCase().includes(search)) continue;
       if (filter && (filter === "connected") !== (evidence.state !== "not_connected")) continue;
       const card = appElement("article", "", "app-record");
       const head = appElement("header", "", "app-record-head");
       const source = catalog.get(record.id);
-      const version = source?.install_state === "installed" ? "接入版本已安装" : source?.source_available ? "有可用版本" : "暂无可用版本";
+      const preview = componentPreviewNote(source);
+      const version = source?.install_state === "installed" ? ["源码副本已安装", preview].filter(Boolean).join(" · ") : preview || (source?.source_available ? "有可用版本" : "暂无可用版本");
       // Three states the owner can act on: connected, switched off, never connected.
       // The label is text, not colour alone, so it survives a greyscale screen.
       const connectionLabel = { on: "已开启", off: "已暂停", not_connected: "未接入" }[evidence.state];
       card.dataset.connection = evidence.state;
       head.append(appMark(record.id, label), appElement("h4", label), appElement("span", connectionLabel, "app-card-status"));
+      if (previewOnly) {
+        const previewBody = appElement("div", "", "app-card-entry");
+        previewBody.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"),
+          appElement("span", source.native?.verified ? "请按包内说明独立运行" : "请整理目录后刷新", "app-card-footer"));
+        card.append(previewBody);
+        cards.push(card);
+        continue;
+      }
       const open = appElement("button", "", "app-card-entry");
       open.type = "button"; open.setAttribute("aria-label", "打开" + label + "工作台");
       if (!["wechat", "douyin", "bilibili"].includes(record.id)) open.setAttribute("aria-controls", "app-configuration");
@@ -7600,6 +7626,14 @@
     return section;
   }
   function projectToolStatus(tool) {
+    if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
+    if (!tool?.installed && tool?.native) return [tool.native.verified ? "独立预览" : "独立包异常", componentPreviewNote(tool) + "。工作站未获调用授权。"];
+    if (tool?.business_state === "unavailable") return ["安装状态未知", tool.reason];
+    if (tool?.business_state === "permission_missing") return ["授权未就绪", "请检查工作空间授权与已安装工具的权限。"];
+    if (tool?.business_state === "migration_pending") return ["能力待迁移", "当前安装版本尚未开放可调用的能力。"];
+    if (tool?.business_state === "capabilities_invalid") return ["能力声明不可读", "请检查已安装副本中的能力清单。"];
+    if (tool?.business_state === "dependencies_unavailable") return ["依赖或配置未就绪", tool.dependency_id ? "请检查 " + tool.dependency_id + " 的版本、配置和授权。" : "请刷新后检查安装与依赖。"];
+    if (tool?.business_state === "no_discoverable_capability" && tool.id !== "obs-preview") return ["未开放 Agent 调用", "此版本没有可供 Agent 发现的能力。"];
     if (tool?.external_package && !tool.installed) {
       if (!tool.catalog_available) return ["工具包不可用", tool.reason || "请检查工具包清单。"];
       return ["已发现，待安装", `版本 ${tool.package_version}。确认工具来源和权限后即可安装。`];
@@ -7660,6 +7694,7 @@
     }
     if (!tool.runtime_ready) return ["本地环境未就绪", projectToolReason(tool) || "请先补齐本机运行环境或依赖包。"];
     if (!tool.installed) return ["尚未安装", "安装后才会把工具放入大肥鱼的项目环境。"];
+    if (!tool.enabled && tool.update_available && tool.external_package) return ["外部更新待确认", "已保留现有版本和配置。"];
     if (!tool.enabled && tool.update_available) return ["已安装，可更新", "已发现随当前发行包提供的新版本；更新会保留已登记的本地成品。"];
     if (!tool.enabled) return ["已安装，未启用", "需要时启用；停用不会删除已生成的本地成品。"];
     if (tool.state === "running") return ["已启动", tool.id === "audio-workshop" ? "本次音频处理结束后关闭运行器。" : "本地运行器空闲一段时间后会自动关闭。"];
@@ -8701,12 +8736,20 @@
     };
     const wechatLabels = { "share-reader": "微信分享解析", "music": "微信音乐与投递" };
     try {
-      const [catalog, config] = await Promise.allSettled([request("/api/local/apps/catalog"), request("/api/local/project-tools/applications")]);
+      const [catalog, config, registration] = await Promise.allSettled([
+        request("/api/local/apps/catalog"), request("/api/local/project-tools/applications"), request("/api/apps")
+      ]);
+      const registered = new Set((appRows(registration, "items") || []).map((row) => row.id));
       if (current !== projectTools) return;
       if (catalog.status === "rejected") throw catalog.reason;
       const cards = (catalog.value.applications || []).map((app) => {
         const card = appElement("article", "", "app-tool-group");
         const head = appElement("div", "", "app-tool-group-heading");
+        if (!registered.has(app.id) && !app.source_available && app.install_state !== "installed") {
+          head.append(appElement("h3", app.name || app.id));
+          card.append(head, appElement("p", componentPreviewNote(app) || "未发现已登记的应用工具。", "local-vision-note"));
+          return card;
+        }
         const manage = appElement("button", ["wechat", "douyin", "bilibili"].includes(app.id) ? "打开工作台" : "应用中心", "button compact secondary");
         manage.type = "button";
         manage.setAttribute("aria-label", ["wechat", "douyin", "bilibili"].includes(app.id) ? `打开${app.name || app.id}工作台` : `在应用中心管理${app.name || app.id}工具`);
@@ -8842,8 +8885,14 @@
       const detail = appElement("div", "", "project-tool-detail");
       const summary = appElement("div", "", "project-tool-permissions");
       summary.append(appElement("strong", `运行状态 · ${status}`));
+      if (tool.installed_version) summary.append(appElement("span", `宿主已安装 ${tool.installed_version} · ${tool.installed_transport}`));
+      if (tool.installed && componentPreviewNote(tool)) summary.append(appElement("span", componentPreviewNote(tool) + "。已保留宿主安装副本。"));
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
+      if (!tool.installed && componentPreviewNote(tool)) {
+        card.append(detail);
+        return card;
+      }
       if (tool.backends?.length) detail.append(toolBackendDetails(tool));
       if (tool.id === "media-understanding" && tool.installed) detail.append(renderLocalVision(tool));
       if (tool.id === "audio-workshop") {
@@ -8894,8 +8943,23 @@
       const controls = appElement("div", "", "project-tool-actions");
       const busy = current.applying === tool.id;
       const controlsDisabled = current.loading || Boolean(current.applying);
+      const needsApproval = tool.external_package && tool.catalog_available && (!tool.installed || tool.update_available);
+      if (needsApproval) {
+        const permissions = tool.package_permissions?.join("、") || "未声明额外权限";
+        const approval = appElement("div", "", "project-tool-permissions");
+        approval.append(appElement("strong", "请先核对外部工具来源"),
+          appElement("span", tool.id + " · " + tool.package_version + " · " + permissions),
+          appElement("span", "清单 SHA-256 " + tool.package_digest));
+        const action = tool.installed ? "upgrade" : "install";
+        const confirm = appElement("button", tool.installed ? "授权并更新" : "授权并安装", "button compact primary");
+        confirm.type = "button";
+        confirm.disabled = controlsDisabled || tool.enabled || tool.busy;
+        confirm.addEventListener("click", () => updateProjectTool(tool, action, true));
+        approval.append(confirm);
+        detail.append(approval);
+      }
       if (!tool.installed) {
-        controls.append(appElement("span", tool.reason || "工具包会在扫描目录时自动登记。", "project-tool-update-note"));
+        if (!needsApproval) controls.append(appElement("span", tool.reason || "请检查工具目录和运行环境。", "project-tool-update-note"));
       } else {
         const action = tool.enabled ? "disable" : "enable";
         const button = appElement("button", busy ? "正在处理…" : (tool.enabled ? "停用" : "启用"), tool.enabled ? "button compact secondary" : "button compact primary");
@@ -8911,7 +8975,7 @@
           }
         }
         if (tool.update_available || tool.reason) {
-          const guidance = tool.reason || "新版工具包将在扫描目录时重载。";
+          const guidance = tool.reason || (needsApproval ? "停用后可确认更新。" : "新版工具包将在扫描目录时重载。");
           controls.append(appElement("span", projectToolReason(tool) || guidance, "project-tool-update-note"));
         }
       }
@@ -8925,7 +8989,10 @@
     try {
       const payload = await request("/api/local/project-tools");
       if (current !== projectTools) return;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && tool.directory_package === true) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.catalog_state === "duplicate")) : [];
+      for (const id of payload.duplicate_ids || []) {
+        if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
+      }
       const obs = current.tools.find((tool) => tool.id === "obs-preview");
       if (obs?.obs_preview) applyOBSPreview(obs.obs_preview);
       if (obs?.installed) await loadOBSPreview(current);

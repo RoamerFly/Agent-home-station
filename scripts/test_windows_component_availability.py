@@ -1,0 +1,107 @@
+"""Start an isolated Windows server with incomplete, then repaired native previews."""
+import argparse
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import tempfile
+
+from test_windows_base_station import serve
+
+
+def verify_ui(origin):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="msedge", headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page.set_default_timeout(10000)
+        page.goto(origin)
+        page.locator("#apps-tab").click()
+        apps = page.locator("#apps-list")
+        expect(apps.locator('.app-record[data-connection="not_connected"]')).to_have_count(3)
+        expect(apps.get_by_text("列出公共工具", exact=False)).to_have_count(3)
+        expect(apps.get_by_role("switch")).to_have_count(0)
+        page.locator("#project-tools-tab").click()
+        page.locator('[data-tool="project-development"]').click()
+        dialog = page.locator("#tool-dialog")
+        expect(dialog).to_contain_text("文件摘要")
+        expect(dialog).to_contain_text("未获调用授权")
+        expect(dialog.get_by_role("button", name="启用", exact=True)).to_have_count(0)
+        page.locator("#tool-dialog-close").click()
+        page.locator('[data-tool="example-echo"]').click()
+        expect(dialog).to_contain_text("清单 SHA-256")
+        dialog.get_by_role("button", name="授权并安装", exact=True).click()
+        expect(dialog).to_contain_text("宿主已安装")
+        expect(dialog.get_by_role("button", name="启用", exact=True)).to_have_count(1)
+        page.locator("#tool-dialog-close").click()
+        page.locator("#app-tools-tab").click()
+        panel = page.locator("#app-tools-panel")
+        expect(panel.get_by_text("列出公共工具", exact=False)).to_have_count(3)
+        expect(panel.get_by_role("button", name="打开工作台")).to_have_count(0)
+        expect(panel.locator(".app-tool-capabilities")).to_have_count(0)
+        browser.close()
+    print("Edge UI OK: three previews, digest only, no platform actions")
+
+
+def verify(previews, ui):
+    ids = ("wechat", "bilibili", "douyin")
+    tool = "project-development"
+    with tempfile.TemporaryDirectory(prefix="ahs-availability-") as temporary:
+        package = Path(temporary) / "临时 组合"
+        binary = package / "data/main_setting/runtime/agent-home-station-server.exe"
+        binary.parent.mkdir(parents=True)
+        subprocess.run(["go", "build", "-trimpath", "-o", str(binary), "./cmd/agent-home-station"],
+                       cwd=Path(__file__).resolve().parents[1], check=True)
+        for relative in [Path("applications") / app for app in ids] + [Path("publictools") / tool]:
+            shutil.copytree(previews / relative, package / relative)
+        missing = [package / "applications/wechat/WeChat.exe", package / "publictools" / tool / "Tool.exe"]
+        for path in missing:
+            path.rename(path.with_suffix(".away"))
+        data = Path(temporary) / "synthetic-data"
+        password = secrets.token_hex(20)
+        for repaired in (False, True):
+            if repaired:
+                for path in missing:
+                    path.with_suffix(".away").rename(path)
+            with serve(package, data, password, with_origin=True) as (request, origin):
+                if not repaired:
+                    request("/api/local/home", {"action": "initialize"})
+                if not request("/api/local/home")["initialized"]:
+                    raise RuntimeError("home did not initialize or persist")
+                rows = request("/api/local/apps/catalog")["applications"]
+                if {row["id"] for row in rows} != set(ids) or request("/api/apps")["items"]:
+                    raise RuntimeError("unexpected application registration or catalog")
+                for row in rows:
+                    check_preview(row, repaired or row["id"] != "wechat", "tools.list")
+                    if row["source_available"] or row["install_state"] != "not_installed":
+                        raise RuntimeError("unexpected source checkout")
+                tools = request("/api/local/project-tools")["tools"]
+                check_preview(next(row for row in tools if row["id"] == tool), repaired, "project.digest")
+                if any(row["installed"] or row["enabled"] or row["authorized"] for row in tools):
+                    raise RuntimeError("unexpected host installation or grant")
+                if ui and repaired:
+                    template = Path(__file__).resolve().parents[1] / "templates/plugins/python-stdio"
+                    shutil.copytree(template, package / "publictools/example-echo")
+                    verify_ui(origin)
+                    tools = request("/api/local/project-tools")["tools"]
+                    echo = next(row for row in tools if row["id"] == "example-echo")
+                    if not echo["installed"] or echo["enabled"]:
+                        raise RuntimeError("expected an approved but disabled example tool")
+    print("Windows component availability OK: two starts, missing files isolated, no automatic grants or registrations")
+
+
+def check_preview(row, valid, operation):
+    native = row["native"]
+    if row["catalog_state"] != ("standalone" if valid else "invalid") or native["verified"] != valid:
+        raise RuntimeError("incorrect preview state for " + row["id"])
+    if native["station_authorized"] or native.get("capabilities", []) != ([operation] if valid else []):
+        raise RuntimeError("incorrect capability or authorization for " + row["id"])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--previews", required=True, type=Path)
+    parser.add_argument("--ui", action="store_true", help="also verify the local UI in headless Edge")
+    args = parser.parse_args()
+    verify(args.previews.resolve(strict=True), args.ui)

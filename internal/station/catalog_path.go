@@ -62,6 +62,10 @@ func discoverToolPackages(directory string) map[string]discoveredToolPackage {
 // Manual resolution and automatic discovery must agree even when one of two
 // copies uses the bare ID as its directory name. Never pick the first match.
 func scanToolDirectory(directory string) toolDirectoryScan {
+	return scanComponentDirectory(directory, "plugin.json")
+}
+
+func scanComponentDirectory(directory, descriptor string) toolDirectoryScan {
 	scan := toolDirectoryScan{make(map[string]discoveredToolPackage), make(map[string]bool)}
 	packages := scan.packages
 	if directory == "" {
@@ -94,7 +98,7 @@ func scanToolDirectory(directory string) toolDirectoryScan {
 		if err != nil {
 			continue
 		}
-		manifest, err := workspacefs.OpenRegular(child, "plugin.json")
+		manifest, err := workspacefs.OpenRegular(child, descriptor)
 		child.Close()
 		if err != nil {
 			continue
@@ -126,7 +130,7 @@ func (p discoveredToolPackage) compatible() bool {
 }
 
 func (p discoveredToolPackage) hostCompatible() bool {
-	return p.SchemaVersion == 1 && p.HostProtocol == pluginhost.Protocol && p.Status == "ready" &&
+	return p.Runtime.Transport != "native-cli" && p.SchemaVersion == 1 && p.HostProtocol == pluginhost.Protocol && p.Status == "ready" &&
 		p.Runtime.Entrypoint != "" && p.Files[p.Runtime.Entrypoint] != "" &&
 		(slices.Contains(p.Platforms, runtime.GOOS) || slices.Contains(p.Platforms, runtime.GOOS+"-"+runtime.GOARCH))
 }

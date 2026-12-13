@@ -37,8 +37,9 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 		w.Header().Set("Cache-Control", "no-store")
 		ids := appcatalog.IDs()
 		rows := make([]map[string]any, 0, len(ids))
+		scan := scanComponentDirectory(h.appCatalog, "app.json")
 		for _, id := range ids {
-			contract, _, sourceErr := h.verifyAppSource(id)
+			contract, _, sourceErr := h.verifyScannedAppSource(id, scan)
 			if contract.Package.ID == "" {
 				websession.Fail(w, http.StatusServiceUnavailable, "应用发行目录不可读")
 				return
@@ -59,6 +60,12 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 					}
 				}
 			}
+			native := nativePreview(scan.packages[id], "app.json")
+			if scan.conflicts[id] {
+				catalogState = "duplicate"
+			} else if native != nil {
+				catalogState = native.catalogState()
+			}
 			if id != "wechat" && catalogState == "missing" && installState != "installed" && installState != "conflict" && !detached {
 				continue
 			}
@@ -66,6 +73,10 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 				"id": id, "name": contract.Package.Name, "version": contract.Package.Version,
 				"digest": contract.Digest, "source_available": sourceErr == nil, "state": "source_only",
 				"install_state": installState, "catalog_state": catalogState,
+			}
+			if native != nil {
+				row["native"] = native
+				row["state"] = catalogState
 			}
 			if installedVersion != "" {
 				row["installed_version"] = installedVersion
@@ -168,9 +179,16 @@ func appDescriptorDigest(root *os.Root) (string, error) {
 }
 
 func (h *localHomeService) verifyAppSource(id string) (appcatalog.Contract, string, error) {
+	return h.verifyScannedAppSource(id, scanComponentDirectory(h.appCatalog, "app.json"))
+}
+
+func (h *localHomeService) verifyScannedAppSource(id string, scan toolDirectoryScan) (appcatalog.Contract, string, error) {
 	contract, err := appcatalog.Lookup(id)
 	if err != nil {
 		return contract, "", err
+	}
+	if scan.conflicts[id] || scan.packages[id].Runtime.Transport == "native-cli" {
+		return contract, "", errors.New("独立应用或重复目录不能用作源码安装包")
 	}
 	directory := filepath.Join(h.appCatalog, id)
 	if h.appCatalog == "" {

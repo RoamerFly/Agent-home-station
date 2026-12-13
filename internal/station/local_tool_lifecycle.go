@@ -162,6 +162,8 @@ func compactProjectToolStatus(views []localProjectToolView) []map[string]any {
 			"id": view.ID, "name": view.Name, "installed": view.Installed,
 			"enabled": view.Enabled, "state": view.State, "catalog_state": view.CatalogState,
 			"runtime_ready": view.RuntimeReady, "busy": view.Busy, "reason": view.Reason,
+			"authorized": view.Authorized, "dependencies_ready": view.DependenciesReady,
+			"business_state": view.BusinessState, "native": view.Native,
 		})
 	}
 	return summaries

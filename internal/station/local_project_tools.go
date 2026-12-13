@@ -63,30 +63,40 @@ type localProjectToolHost struct {
 }
 
 type localProjectToolView struct {
-	CatalogState       string                       `json:"catalog_state,omitempty"`
-	DirectoryPackage   bool                         `json:"directory_package"`
-	Backends           []pluginhost.ToolBackendView `json:"backends,omitempty"`
-	PackageVersion     string                       `json:"package_version,omitempty"`
-	PackageDigest      string                       `json:"package_digest,omitempty"`
-	PackagePermissions []string                     `json:"package_permissions,omitempty"`
-	ExternalPackage    bool                         `json:"external_package,omitempty"`
-	Host               string                       `json:"host,omitempty"`
-	ID                 string                       `json:"id"`
-	Name               string                       `json:"name"`
-	CatalogAvailable   bool                         `json:"catalog_available"`
-	RuntimeReady       bool                         `json:"runtime_ready"`
-	Busy               bool                         `json:"busy"`
-	PDFReady           bool                         `json:"pdf_ready"`
-	UpdateAvailable    bool                         `json:"update_available"`
-	Installed          bool                         `json:"installed"`
-	Enabled            bool                         `json:"enabled"`
-	Revision           int                          `json:"revision"`
-	State              string                       `json:"state"`
-	Reason             string                       `json:"reason,omitempty"`
-	VoiceProfiles      []localRVCVoice              `json:"voice_profiles,omitempty"`
-	SpeechVoices       []localTTSVoice              `json:"speech_voices,omitempty"`
-	AudioModels        []localAudioCppModelView     `json:"audio_models,omitempty"`
-	Workflows          []localComfyWorkflowView     `json:"workflows,omitempty"`
+	Native               *nativeComponentStatus       `json:"native,omitempty"`
+	InstalledVersion     string                       `json:"installed_version,omitempty"`
+	Transport            string                       `json:"installed_transport,omitempty"`
+	Authorized           bool                         `json:"authorized"`
+	DependenciesReady    bool                         `json:"dependencies_ready"`
+	DependencyIssue      string                       `json:"dependency_issue,omitempty"`
+	DependencyID         string                       `json:"dependency_id,omitempty"`
+	DeclaredCapabilities []string                     `json:"declared_capabilities,omitempty"`
+	PendingCapabilities  []string                     `json:"pending_capabilities,omitempty"`
+	BusinessState        string                       `json:"business_state,omitempty"`
+	CatalogState         string                       `json:"catalog_state,omitempty"`
+	DirectoryPackage     bool                         `json:"directory_package"`
+	Backends             []pluginhost.ToolBackendView `json:"backends,omitempty"`
+	PackageVersion       string                       `json:"package_version,omitempty"`
+	PackageDigest        string                       `json:"package_digest,omitempty"`
+	PackagePermissions   []string                     `json:"package_permissions,omitempty"`
+	ExternalPackage      bool                         `json:"external_package,omitempty"`
+	Host                 string                       `json:"host,omitempty"`
+	ID                   string                       `json:"id"`
+	Name                 string                       `json:"name"`
+	CatalogAvailable     bool                         `json:"catalog_available"`
+	RuntimeReady         bool                         `json:"runtime_ready"`
+	Busy                 bool                         `json:"busy"`
+	PDFReady             bool                         `json:"pdf_ready"`
+	UpdateAvailable      bool                         `json:"update_available"`
+	Installed            bool                         `json:"installed"`
+	Enabled              bool                         `json:"enabled"`
+	Revision             int                          `json:"revision"`
+	State                string                       `json:"state"`
+	Reason               string                       `json:"reason,omitempty"`
+	VoiceProfiles        []localRVCVoice              `json:"voice_profiles,omitempty"`
+	SpeechVoices         []localTTSVoice              `json:"speech_voices,omitempty"`
+	AudioModels          []localAudioCppModelView     `json:"audio_models,omitempty"`
+	Workflows            []localComfyWorkflowView     `json:"workflows,omitempty"`
 }
 
 func (s *localProjectTools) runtimeReady() bool {
@@ -239,7 +249,7 @@ func (s *localProjectTools) isActive(id string) bool {
 }
 
 func (s *localProjectTools) projectView(ctx context.Context, host *localProjectToolHost, id, name string, discovered ...map[string]discoveredToolPackage) (view localProjectToolView, err error) {
-	view = localProjectToolView{ID: id, Name: name, RuntimeReady: s.runtimeReady(), State: "not_installed", CatalogState: "missing"}
+	view = localProjectToolView{ID: id, Name: name, RuntimeReady: s.runtimeReady(), State: "not_installed", CatalogState: "missing", BusinessState: "not_installed"}
 	var sources map[string]discoveredToolPackage
 	if len(discovered) > 0 {
 		sources = discovered[0]
@@ -248,6 +258,13 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 	}
 	defer func() {
 		_, view.DirectoryPackage = sources[id]
+		if !view.Installed && view.Native != nil {
+			view.RuntimeReady = false
+			view.BusinessState = "standalone_only"
+			if !view.Native.Verified {
+				view.BusinessState = "invalid_package"
+			}
+		}
 		if err == nil {
 			s.populateToolBackends(ctx, host, &view)
 		}
@@ -257,6 +274,9 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 	contract, contractErr := catalog.ContractFor(id)
 	if source, ok := sources[id]; ok {
 		switch {
+		case source.Runtime.Transport == "native-cli":
+			view.Native = nativePreview(source, "plugin.json")
+			view.CatalogState = view.Native.catalogState()
 		case contractErr == nil && source.digest != contract.ManifestSHA256:
 			view.CatalogState = "version_mismatch"
 		case source.Runtime.Transport == "unbound":
@@ -275,6 +295,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 			view.Reason = "本机图像和视频生成使用「ComfyUI 创作」中已登记的工作流。"
 		}
 		view.State = "not_available"
+		view.BusinessState = "unbound"
 		return view, nil
 	}
 
@@ -372,7 +393,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		}
 	}
 	if contractErr != nil {
-		if source, ok := sources[id]; ok {
+		if source, ok := sources[id]; ok && view.Native == nil {
 			view.ExternalPackage = true
 			view.PackageVersion, view.PackageDigest = source.Version, source.digest
 			view.PackagePermissions = source.Permissions
@@ -394,10 +415,12 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		return view, err
 	}
 	view.Installed, view.Enabled, view.Revision = true, item.Enabled, item.Revision
+	mediaMissing := false
 	if id == localasr.PluginID && item.Enabled {
 		if _, err := s.home.localStationASRVersion(ctx); err != nil {
 			if _, visionErr := s.home.localStationVisionVersion(ctx); visionErr != nil {
 				view.RuntimeReady = false
+				mediaMissing = true
 				view.Reason = "本机媒体资源未就绪，请核对语音识别资源或配置视觉服务。"
 			}
 		}
@@ -420,7 +443,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		options.DocumentRuntimeRoot = ""
 		grant := pluginhost.Grant{Account: host.store.Account(), Plugin: item.Package.ID, Version: item.Package.Version, Permissions: item.Permissions}
 		_, resolveErr := stationruntime.InstalledToolExecutor(host.store, options, s.home.root).Resolve(ctx, item.Package, grant)
-		view.RuntimeReady = resolveErr == nil
+		view.RuntimeReady = resolveErr == nil && !mediaMissing
 		if resolveErr != nil {
 			view.Reason = "tool_runtime_unavailable"
 		}
@@ -441,6 +464,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 			view.State = "idle"
 		}
 	}
+	s.hostPreflight(ctx, host, item, &view)
 	return view, nil
 }
 
@@ -522,8 +546,9 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 		for _, pkg := range s.packages(r.Context(), host, sources) {
 			view, err := s.projectView(r.Context(), host, pkg.ID, pkg.Name, sources)
 			if err != nil {
-				websession.Fail(w, 503, "项目工具安装状态不可读")
-				return
+				view.State, view.BusinessState = "unavailable", "unavailable"
+				view.Reason = "此工具安装记录不可读。"
+				view.RuntimeReady, view.CatalogAvailable = false, false
 			}
 			if scan.conflicts[pkg.ID] {
 				view.CatalogState = "duplicate"
@@ -611,6 +636,11 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 	}
 	current, err := host.store.Installed(ctx, id)
 	if in.Action == "install" || in.Action == "upgrade" {
+		scan := scanToolDirectory(s.options.CatalogDirectory)
+		if scan.conflicts[id] || scan.packages[id].Runtime.Transport == "native-cli" {
+			websession.Fail(w, 409, "独立程序或重复目录不能用于安装或更新宿主工具")
+			return
+		}
 		missing := errors.Is(err, sql.ErrNoRows) || err == nil && current.Removed
 		if in.Action == "upgrade" && (err != nil || current.Removed || current.Enabled || current.Revision != in.Revision) {
 			websession.Fail(w, 409, "请先停用该工具并刷新版本，再确认更新")
@@ -620,9 +650,16 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 			websession.Fail(w, 503, "项目工具安装状态不可读")
 			return
 		}
+		if in.Action == "upgrade" {
+			busy, checkErr := host.store.HasUnfinishedJobs(ctx, id)
+			if checkErr != nil || busy || s.isActive(id) || host.controller.Status(id).ActiveCalls > 0 {
+				websession.Fail(w, 409, "请等待在途任务结束后再更新")
+				return
+			}
+		}
 		contract, contractErr := catalog.ContractFor(id)
 		if contractErr != nil {
-			source, ok := discoverToolPackages(s.options.CatalogDirectory)[id]
+			source, ok := scan.packages[id]
 			if !ok || !source.compatible() || in.PackageDigest != source.digest {
 				websession.Fail(w, 409, "工具包未就绪或版本已变化，请刷新并重新确认")
 				return

@@ -253,17 +253,33 @@ func catalogPython(root *os.Root) (string, string) {
 }
 
 func inspectTool(parent *os.Root, name string) (CatalogTool, string) {
-	row := CatalogTool{Directory: name, Capabilities: []CatalogCapability{}}
 	root, err := parent.OpenRoot(name)
 	if err != nil {
-		return row, "unreadable_directory"
+		return CatalogTool{Directory: name}, "unreadable_directory"
 	}
 	defer root.Close()
-	raw, err := catalogDocument(root, "plugin.json")
+	return inspectCatalogEntry(root, name, "plugin.json")
+}
+
+// InspectNative checks a pinned directory without opening a store or granting execution.
+func InspectNative(root *os.Root, descriptor, digest string) (CatalogTool, string) {
+	if descriptor != "plugin.json" && descriptor != "app.json" {
+		return CatalogTool{}, "invalid_descriptor"
+	}
+	row, issue := inspectCatalogEntry(root, "", descriptor)
+	if issue == "" && (row.DescriptorSHA256 != digest || row.Runtime.Transport != "native-cli") {
+		return CatalogTool{}, "descriptor_changed"
+	}
+	return row, issue
+}
+
+func inspectCatalogEntry(root *os.Root, name, descriptor string) (CatalogTool, string) {
+	row := CatalogTool{Directory: name, Capabilities: []CatalogCapability{}}
+	raw, err := catalogDocument(root, descriptor)
 	if err != nil {
 		return row, "tool_manifest_missing"
 	}
-	pkg, err := parseDescriptor(raw, "plugin.json", true)
+	pkg, err := parseDescriptor(raw, descriptor, true)
 	if identifier.MatchString(pkg.ID) {
 		row.ID = pkg.ID
 	}
@@ -320,6 +336,26 @@ func inspectTool(parent *os.Root, name string) (CatalogTool, string) {
 		row.PythonVersion = version
 	}
 	if pkg.Runtime.Transport == "native-cli" {
+		if descriptor == "app.json" {
+			var app struct {
+				Protocol  int               `json:"application_protocol"`
+				IDs       []string          `json:"capability_ids"`
+				Delegated map[string]string `json:"delegated_operations"`
+			}
+			if json.Unmarshal(raw, &app) != nil || app.Protocol != 1 || len(app.IDs) != len(declarations) {
+				return row, "invalid_application_contract"
+			}
+			for _, c := range declarations {
+				if !slices.Contains(app.IDs, c.ID) {
+					return row, "invalid_application_contract"
+				}
+			}
+			for op, target := range app.Delegated {
+				if !capabilityID.MatchString(op) || slices.Contains(app.IDs, op) || target == pkg.ID || !seen[target] {
+					return row, "invalid_application_contract"
+				}
+			}
+		}
 		s := extra.Standalone
 		if s == nil || s.Mode != "cli" || s.Protocol != 1 || s.Entrypoint != entry || len(declarations) == 0 {
 			return row, "invalid_native_contract"

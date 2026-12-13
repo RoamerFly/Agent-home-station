@@ -18,7 +18,7 @@ from check_portable_release import check_release
 
 
 @contextmanager
-def serve(package, data, password):
+def serve(package, data, password, *, with_origin=False):
     binary = package / "data/main_setting/runtime/agent-home-station-server.exe"
     command = [str(binary), "--desktop", "--listen", "127.0.0.1:0", "--data", str(data),
                "--application-packages-directory", str(package / "applications"),
@@ -50,7 +50,7 @@ def serve(package, data, password):
             if not session["authenticated"] or not session["csrf"]:
                 raise RuntimeError("local owner session unavailable")
             csrf = session["csrf"]
-            yield request
+            yield (request, origin) if with_origin else request
         finally:
             if proc.poll() is None:
                 try:
