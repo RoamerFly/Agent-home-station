@@ -177,6 +177,7 @@ type agentTask struct {
 	ProcessID              string                        `json:"process_id,omitempty"`
 	FishHomeID             string                        `json:"fish_home_id,omitempty"`
 	DeviceTask             string                        `json:"device_task,omitempty"`
+	MusicResources         string                        `json:"music_resources,omitempty"`
 	MusicSpec              *songSpec                     `json:"music_spec,omitempty"`
 	PluginJob              *pluginJobState               `json:"plugin_job,omitempty"`
 	RequestedText          string                        `json:"requested_text,omitempty"`
@@ -259,14 +260,15 @@ func (t agentTask) correctedWorkPrepared() bool {
 }
 
 type agentOperation struct {
-	AppAction *apphost.ActionIntent `json:"app_action,omitempty"`
-	Arguments json.RawMessage       `json:"arguments,omitempty"`
-	ID        string                `json:"id"`
-	Tool      string                `json:"tool"`
-	Thread    string                `json:"thread"`
-	State     string                `json:"state"`
-	Result    string                `json:"result"`
-	At        time.Time             `json:"at"`
+	ResourceBinding string                `json:"resource_binding,omitempty"`
+	AppAction       *apphost.ActionIntent `json:"app_action,omitempty"`
+	Arguments       json.RawMessage       `json:"arguments,omitempty"`
+	ID              string                `json:"id"`
+	Tool            string                `json:"tool"`
+	Thread          string                `json:"thread"`
+	State           string                `json:"state"`
+	Result          string                `json:"result"`
+	At              time.Time             `json:"at"`
 }
 type agentData struct {
 	Tasks      map[string]agentTask      `json:"tasks"`
@@ -1848,6 +1850,12 @@ func (p *permittedTools) privilegedCall(ctx context.Context, name string, args j
 }
 
 func (p *permittedTools) claimPrivilegedCall(ctx context.Context, name string, args json.RawMessage, intent *apphost.ActionIntent, fn func() (any, error)) (string, error) {
+	return p.claimBoundCall(ctx, name, args, intent, "", fn)
+}
+
+// A changed resource invalidates the old receipt, but must never create a
+// different idempotency key and silently repeat an external operation.
+func (p *permittedTools) claimBoundCall(ctx context.Context, name string, args json.RawMessage, intent *apphost.ActionIntent, binding string, fn func() (any, error)) (string, error) {
 	a := p.manager.agent
 	id := p.operationID(name, args)
 	a.mu.Lock()
@@ -1856,12 +1864,12 @@ func (p *permittedTools) claimPrivilegedCall(ctx context.Context, name string, a
 	}
 	if old, ok := a.data.Operations[id]; ok {
 		a.mu.Unlock()
-		if string(old.Arguments) != string(args) {
+		if old.ResourceBinding != binding || string(old.Arguments) != string(args) {
 			return "", errors.New("相同操作编号对应的参数已改变，未重复执行")
 		}
 		return old.Result, nil
 	}
-	op := agentOperation{AppAction: intent, Arguments: args, ID: id, Tool: name, Thread: p.trace.Thread, State: "running", At: time.Now().UTC()}
+	op := agentOperation{ResourceBinding: binding, AppAction: intent, Arguments: args, ID: id, Tool: name, Thread: p.trace.Thread, State: "running", At: time.Now().UTC()}
 	claimed, _ := json.Marshal(map[string]string{"operation_id": id, "state": "unknown", "instruction": "已领取执行，勿重复提交；请核查实际结果"})
 	op.Result = string(claimed)
 	a.data.Operations[id] = op

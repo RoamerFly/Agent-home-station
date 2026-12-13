@@ -98,4 +98,34 @@ func TestSpokenRVCRetryUsesOnlyVerifiedDraftAndDoesNotSubmitTwice(t *testing.T) 
 	if posts != 1 || len(tasks) != 1 || tasks[0].Constraints.VoiceID != target.ID || tasks[0].MusicSpec.VoiceProfile != target.ProfileID || !strings.HasPrefix(tasks[0].MusicSpec.Reference, "speech-job-") || len(p.media) != 0 {
 		t.Fatal("unexpected delivery", posts, tasks, len(p.media))
 	}
+	if tasks[0].MusicResources == "" {
+		t.Fatal("no proof for intermediate speech job")
+	}
+	reopened, err := newAgentControl(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.manager.agent = reopened
+	p.trace.TaskID = tasks[0].ID
+	audioPath := "/jobs/spoken-rvc-job/audio"
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err != nil {
+		t.Fatal("verified draft unavailable after reopening", err)
+	}
+	installed, err := original.store.Installed(t.Context(), "speech")
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := original.store.SetEnabled(t.Context(), "speech", installed.Revision, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err == nil {
+		t.Fatal("disabled speech draft reused")
+	}
+	if _, err := original.store.SetEnabled(t.Context(), "speech", disabled.Revision, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err == nil || posts != 1 {
+		t.Fatal("stale draft revived after re-enable")
+	}
 }

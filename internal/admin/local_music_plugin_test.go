@@ -309,6 +309,27 @@ func TestLocalMusicFreshObservationsStableMutationKeysAndOriginalTaskBinding(t *
 		t.Fatal("arbitrary job ID granted access")
 	}
 	task := agentTask{ID: "original-task", Account: "test", Thread: "filehelper", Sender: access.trace.Sender, State: "waiting", MusicJob: "original-job", OriginTrace: access.trace.TraceID, MusicSpec: &songSpec{VoiceID: "requested-voice", VoiceProfile: "private-requested-profile"}, Constraints: access.taskConstraints("music", "requested-voice", "private-requested-profile", "")}
+	if _, err = access.musicResourceDigest(t.Context(), task.MusicSpec, task.Sender, true); err == nil {
+		t.Fatal("unregistered private voice accepted")
+	}
+	settings := f.manager.agent.config()
+	settings.OwnerIDs = []string{task.Sender}
+	settings.PrivilegedThreads = []string{task.Thread}
+	if err = f.manager.agent.save(settings); err != nil {
+		t.Fatal(err)
+	}
+	dir := f.manager.privateVoiceLibrary()
+	if err = ensureManaged(dir); err != nil {
+		t.Fatal(err)
+	}
+	catalog, _ := json.Marshal(map[string]any{"items": []voiceEntry{{ID: task.MusicSpec.VoiceID, Engine: "RVC", ProfileID: task.MusicSpec.VoiceProfile}}})
+	if err = writePrivate(filepath.Join(dir, "catalog.json"), catalog); err != nil {
+		t.Fatal(err)
+	}
+	task.MusicResources, err = access.musicResourceDigest(t.Context(), task.MusicSpec, task.Sender, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = f.manager.agent.task(task); err != nil {
 		t.Fatal(err)
 	}

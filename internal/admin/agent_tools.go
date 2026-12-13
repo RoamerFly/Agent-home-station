@@ -725,6 +725,7 @@ func (p *permittedTools) rememberAgentSend(thread, text, key string) {
 // evidence through task lookup or checkpoint tool results.
 func modelTaskView(task agentTask) agentTask {
 	task = copyTask(task)
+	task.MusicResources = ""
 	task.RoundRetry = false
 	task.RoundRetryFresh = false
 	task.RoundRetryLineage = false

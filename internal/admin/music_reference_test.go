@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,6 +73,26 @@ func TestYuECoverPassesExactReferenceLyricsAndZeroSeedAndRetainsRecipe(t *testin
 	}
 	if tasks[0].MusicSpec.TextGuidance != 2.7 || tasks[0].MusicSpec.MinimumDuration != 55 {
 		t.Fatal("quality controls did not survive restart")
+	}
+	f.manager.agent = recovered
+	if tasks[0].MusicResources == "" || modelTaskView(tasks[0]).MusicResources != "" {
+		t.Fatal("missing or exposed private resource proof")
+	}
+	audioPath := "/jobs/" + tasks[0].MusicJob + "/audio"
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err != nil {
+		t.Fatal("valid restarted cover", err)
+	}
+	if err := os.WriteFile(f.manager.assetPath(ref.Hash), []byte("changed after submit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err == nil {
+		t.Fatal("changed reference accepted for audio")
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "POST", "/jobs/"+tasks[0].MusicJob+"/resume", map[string]bool{}, ""); err == nil {
+		t.Fatal("changed reference accepted for resume")
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "POST", "/jobs/"+tasks[0].MusicJob+"/cancel", nil, ""); err != nil {
+		t.Fatal("cancel should not reuse audio", err)
 	}
 }
 func TestYuECoverMissingReferenceAndCrossScopeFailBeforeSubmission(t *testing.T) {

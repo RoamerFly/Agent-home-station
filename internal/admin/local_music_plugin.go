@@ -229,7 +229,7 @@ func (p *permittedTools) localMusicJobTask(id string) (*agentTask, error) {
 	return match, nil
 }
 
-func (p *permittedTools) localMusicTaskProof(method, path, id string) (string, error) {
+func (p *permittedTools) localMusicTaskProof(ctx context.Context, method, path, id string, verify bool) (string, error) {
 	audio := id != "" && method == "GET" && path == "/jobs/"+id+"/audio"
 	privilegeProof := ""
 	if p.privileged() {
@@ -246,13 +246,19 @@ func (p *permittedTools) localMusicTaskProof(method, path, id string) (string, e
 		if task.State == "cancelled" && !cancelledMetadata || p.manager.validateTaskSource(task) != nil || administrator && privilegeProof == "" {
 			return "", errors.New("music_local_task_changed")
 		}
+		// Querying progress and cancelling do not read or reuse any audio.
+		if audio || id != "" && method == "POST" && path == "/jobs/"+id+"/resume" {
+			if err := p.checkMusicResources(ctx, task, verify); err != nil {
+				return "", err
+			}
+		}
 		// Mutable polling/delivery fields are excluded. Administrator overrides
 		// carry the live privilege proof, rechecked before and after transport.
 		adminProof := ""
 		if administrator {
 			adminProof = privilegeProof
 		}
-		b, _ := json.Marshal([]any{task.ID, task.Account, task.Thread, task.Sender, task.OriginTrace, task.MusicJob, task.MusicSpec, task.Constraints, adminProof, cancelledMetadata})
+		b, _ := json.Marshal([]any{task.ID, task.Account, task.Thread, task.Sender, task.OriginTrace, task.MusicJob, task.MusicSpec, task.MusicResources, task.Constraints, adminProof, cancelledMetadata})
 		return namedSpeechSHA(b), nil
 	}
 	proofForLinkedStatus := func(parent, child agentTask) (string, error) {
@@ -402,7 +408,7 @@ func (p *permittedTools) newLocalMusicPluginPolicy(ctx context.Context, method, 
 		policy.recovery = &grant
 		policy.taskProof, err = grant.proof(ctx, p, method, path)
 	} else {
-		policy.taskProof, err = p.localMusicTaskProof(method, path, id)
+		policy.taskProof, err = p.localMusicTaskProof(ctx, method, path, id, true)
 	}
 	if err != nil {
 		return nil, err
@@ -487,7 +493,7 @@ func (p *localMusicPluginPolicy) checkBoundCall(ctx context.Context, j pluginhos
 	} else if p.recovery != nil {
 		proof, err = p.recovery.proof(ctx, p.p, p.request.Method, p.request.Path)
 	} else {
-		proof, err = p.p.localMusicTaskProof(p.request.Method, p.request.Path, id)
+		proof, err = p.p.localMusicTaskProof(ctx, p.request.Method, p.request.Path, id, false)
 	}
 	if err != nil || proof != p.taskProof {
 		return errors.New("music_local_task_changed")

@@ -286,4 +286,27 @@ func TestDirectRVCSelectedVoiceRequiresCapableBridgeAndSurvivesFollowup(t *testi
 	if posts != 1 || len(tasks) != 1 || tasks[0].MusicSpec.VoiceProfile != "voice-manbo" {
 		t.Fatal("followup lost voice identity", posts, tasks)
 	}
+	audioPath := "/jobs/selected-rvc-job/audio"
+	policy, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, cap := localMusicDurableJob(t, policy)
+	policy.post = func(context.Context, string, string, []byte, string, string, string) ([]byte, string, int, error) {
+		public.ProfileID = "replaced-after-request"
+		changed, _ := json.Marshal(map[string]any{"items": []voiceEntry{public}})
+		if err := os.WriteFile(filepath.Join(p.manager.publicVoiceLibrary(), "catalog.json"), changed, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return syntheticNamedSpeechWAV(), "audio/wav", 200, nil
+	}
+	if _, err := policy.Service(t.Context(), job, cap, "wechat/music_bridge", policy.arguments); err == nil || public.ProfileID != "replaced-after-request" {
+		t.Fatal("in-flight profile change not rejected", err)
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err == nil {
+		t.Fatal("old voice profile accepted")
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "POST", "/jobs/selected-rvc-job/resume", map[string]bool{}, ""); err == nil {
+		t.Fatal("resumed after voice change")
+	}
 }

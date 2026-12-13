@@ -40,6 +40,10 @@ type songSpec struct {
 }
 
 func (p *permittedTools) referenceAsset(id string) (mediaAsset, []byte, error) {
+	return p.musicReference(id, true)
+}
+
+func (p *permittedTools) musicReference(id string, verify bool) (mediaAsset, []byte, error) {
 	m := p.manager
 	m.assetMu.Lock()
 	defer m.assetMu.Unlock()
@@ -53,6 +57,9 @@ func (p *permittedTools) referenceAsset(id string) (mediaAsset, []byte, error) {
 		}
 		if !strings.HasPrefix(a.MIME, "audio/") || a.Hash == "" {
 			return a, nil, toolInputError("参考素材须为已保存的原音频；请用music_library_search或media_recent选择音频asset_id；本次未提交生成")
+		}
+		if !verify {
+			return a, nil, nil
 		}
 		b, err := m.cachedAssetData(a)
 		if err != nil || len(b) == 0 || len(b) > 25<<20 {
