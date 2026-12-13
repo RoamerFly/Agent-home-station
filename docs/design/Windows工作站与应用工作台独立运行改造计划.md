@@ -8,7 +8,7 @@
 
 ## 当前进度与下次起点
 
-**2026-12-14 · 从 B 站的独立桌面迁移到抖音。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `2df4184c` 接续，上批已验双包源码为 `b3408ee9`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
+**2026-12-14 · 从 B 站的独立桌面迁移到抖音。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `2df4184c` 接续，当前已验双包源码为 `2bb85429`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
 
 **当前 P4 · 先让抖音独立包使用现有创作者工作台，接入本人作品、主评论与楼中楼浏览。** B 站 0.2.38 已在原回合详情加入结果核对。抖音从[桌面入口](../../cmd/application-workbench/main_windows.go)、[页面](../../internal/stationui/static/creator-workbench.js)、[原作品服务](../../internal/station/local_douyin_creator_works.go)和[分包构建](../../scripts/build_windows_component.py)开始。保留平台差异，独立包无需 B 站、工作站和源码。随后接续两种 AI、抖音网页登录和验证提示、账号隔离及其余 4.1 业务。B 站未验边界继续列在 4.1 和 P7。真实平台写入、正式部署、付费模型和发布仍待授权。
 
@@ -459,6 +459,11 @@
 - 2026-12-14，P3 · 0.2.38 在原「执行回合」展开待核对条目，可[主动查询 B 站现状](../../internal/workbench/bilidesktop/inspection_windows.go)或仅写本机备注。原目标取自加密回合。只读请求核对登录、作品归属和原评论身份，再检查直接回复关系、本人同文候选或当前点赞状态。弹幕使用对应分 P 和弹幕编号。候选编号、未见同文和当前点赞状态均不能证明上一次提交结果。[追加记录](../../internal/workbench/assistant/inspection_windows.go)按账号、回合和条目核对记录版本，保留原始回执，不重新发送，不解除防重复限制。
   - [评论回合](../../scripts/test_bilibili_delivery.py)用合成平台模拟收到回复后连接中断，已验候选编号与正式编号分离、受理数量不变、本机备注不联网、重启和换号。[弹幕](../../scripts/test_bilibili_danmaku.py)回执中断后查询未点赞，原回合仍待核对，重复补跑没有再点赞。评论点赞和取消回归通过。[线程核对](../../internal/workbench/bilidesktop/inspection_windows_test.go)和[并发保护](../../internal/workbench/assistant/inspection_windows_test.go)覆盖同文不同作者或父评论、目标变化、点赞状态缺失、旧窗口、换号及断网。相关 Go 测试、vet、JS 语法和构建脚本检查通过。未调用真实平台。
   - 回查 4.1 的[快照失败保留](../../scripts/test_bilibili_library.py)、[页面重载和审核恢复](../../scripts/test_bilibili_review.py)、[分片续传](../../scripts/test_bilibili_publication.py)等既有验证。抖音独立版目前只具备命令行发现和委托能力，工作站页面已有抖音分支，下批优先打通原界面和桌面业务。
+
+- 2026-12-14，P3 转 P4 · 干净源码 `2bb85429` 已在开发树 `dist/previews` 产出两个 Windows x64 ZIP。B 站原包四文件、CLI、中文路径移动和 Edge 启动通过。隔离测试目录预置合成账号、回执中断、同文候选与人工备注，原包程序空 PATH 启动后已读回，未新增平台请求或模型调用。界面见 `dist/previews/cw-038/inspection.png`。基础工作站零组件启动两次、身份及离线草稿通过。双包配合本机模拟模型已验证授权、继承、撤权、重启、切换及凭据隔离。未用真实账号或付费模型，未验人工双击，未部署或发布。
+  - `App-bilibili-0.2.38-Windows-x64-2bb85429.zip`，SHA-256 为 `50283d4b4309710bb3908a395e774fa145e720b3eab01f4f2c416c38c11a23a8`。
+  - `BaseStation-Windows-x64-2bb85429.zip`，SHA-256 为 `b2326aaa9c5e91b92b3032308596b07560177c73bd3f096beab1df830dd1aad4`。
+  - P4 已核对[创作者网页登录及作品分页](../../internal/stationbrowser/douyin_creator_windows.go)、[主子评论读取](../../internal/stationbrowser/douyin_comments_windows.go)和原页面的数据请求。先接 `Douyin.exe` 专属桌面构建、独立浏览器用户目录和按账号区分的本机数据。复用原抖音页面，不借用工作站的登录、凭据或已授权开关。
 
 ## 一、十项缺口与验收目标
 
