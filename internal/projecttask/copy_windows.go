@@ -16,7 +16,7 @@ func (a Access) copyFile(w workspace, req tooltask.Request, binary string, src, 
 	// Discarding the original private payload requires its bound request
 	// and both grants, but not the continued existence of the source.
 	if p.Transfer != nil && p.Transfer.Abort {
-		return a.upload(w, req, binary, dst, p, nil, out, checkpoint, commit, j)
+		return a.upload(w, req, binary, dst, p, nil, nil, out, checkpoint, commit, j)
 	}
 	page, err := agenthost.PageDirectories(w.scope, w.directories, agenthost.DirectoryQuery{})
 	if err != nil {
@@ -71,7 +71,7 @@ func (a Access) copyFile(w workspace, req tooltask.Request, binary string, src, 
 			return checkFinal(parent, stage)
 		}
 		part := io.NewSectionReader(f, p.Transfer.Offset, p.Bytes)
-		return a.upload(w, req, binary, dst, p, part, out, checkpoint, func(fn func() error) error {
+		return a.upload(w, req, binary, dst, p, part, nil, out, checkpoint, func(fn func() error) error {
 			return commit(func() error {
 				if slot.valid() != nil {
 					return tooltask.ErrChanged

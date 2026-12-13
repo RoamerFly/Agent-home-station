@@ -160,7 +160,7 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 		return status()
 	}
 	if p.Directory != nil && req.Operation == "server_copy" {
-		a.recoverCopyTree(ctx, w, svc, job, g, p, r)
+		a.recoverCopyTree(ctx, w, svc, job, req, g, p, r)
 		return status()
 	}
 	if p.Directory != nil {
@@ -384,7 +384,7 @@ func (a Access) lockRecoveryUpload(w workspace, req tooltask.Request, binary str
 			return nil
 		}, release, nil
 	}
-	if err != nil && !errors.Is(err, errRecovery) || pos.Offset != u.Offset || pos.Prefix != u.Prefix {
+	if err != nil && !errors.Is(err, errRecovery) || !pos.matches(p) {
 		release()
 		return nil, nil, errRecovery
 	}

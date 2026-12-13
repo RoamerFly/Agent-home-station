@@ -67,6 +67,9 @@ func (t *copyTransfer) valid() bool {
 }
 
 func (p changeSpec) transferSpec() *uploadSpec {
+	if b := p.Batch; b != nil && p.Directory != nil {
+		return &uploadSpec{ID: b.ID, Total: int64(p.Directory.Entries), Offset: int64(b.Offset), Prefix: b.Prefix, Probe: b.Probe, Abort: b.Abort}
+	}
 	if t := p.Transfer; t != nil {
 		return &uploadSpec{ID: t.ID, Total: t.Total, Offset: t.Offset, Prefix: t.Prefix, Probe: t.Probe, Abort: t.Abort, SHA256: p.Expected}
 	}
@@ -76,6 +79,8 @@ func (p changeSpec) transferSpec() *uploadSpec {
 // HashState is private: SHA-256 carries up to 63 bytes of unprocessed
 // input. It must never be copied into the task ledger or continuation.
 type uploadPosition struct {
+	Entries    int    `json:"entries,omitempty"`
+	Manifest   string `json:"manifest,omitempty"`
 	CopyParent string `json:"copy_parent,omitempty"`
 	FirstTask  string `json:"first_task,omitempty"`
 	Binding    string
@@ -200,7 +205,11 @@ func (pos uploadPosition) resume(f *os.File, probe bool, check func() error) (ha
 
 func (p changeSpec) partial(pos uploadPosition, out *tooltask.Outcome) {
 	next := map[string]any{"path": p.Path}
-	if p.Transfer != nil {
+	if p.Batch != nil {
+		b := *p.Batch
+		b.Offset, b.Prefix, b.Probe, b.Abort = pos.Entries, pos.Manifest, false, false
+		next["batch"], next["directory"], next["source"], next["resource_version"], next["expected_sha256"] = b, p.Directory, p.Source, p.ResourceVersion, p.Expected
+	} else if p.Transfer != nil {
 		t := *p.Transfer
 		t.Offset, t.Prefix, t.Probe, t.Abort = pos.Offset, pos.Prefix, false, false
 		next["transfer"], next["source"], next["resource_version"], next["expected_sha256"] = t, p.Source, p.ResourceVersion, p.Expected
@@ -209,14 +218,14 @@ func (p changeSpec) partial(pos uploadPosition, out *tooltask.Outcome) {
 		u.Offset, u.Prefix, u.Probe, u.Abort = pos.Offset, pos.Prefix, false, false
 		next["upload"] = u
 	}
-	if p.Transfer == nil && p.Expected != "" {
+	if p.Batch == nil && p.Transfer == nil && p.Expected != "" {
 		next["expected_sha256"] = p.Expected
 		next["offset"] = p.Offset
 		if p.Length != nil {
 			next["length"] = *p.Length
 		}
 	}
-	out.Progress.Processed = pos.Offset
+	out.Progress.Processed = pos.processed(p)
 	if pos.Offset > 0 {
 		out.Artifacts = []tooltask.Artifact{{Ref: "staged", Bytes: pos.Offset, SHA256: pos.Prefix}}
 	}
@@ -225,6 +234,9 @@ func (p changeSpec) partial(pos uploadPosition, out *tooltask.Outcome) {
 
 func uploadBinding(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec) string {
 	u := p.transferSpec()
+	if p.Batch != nil {
+		return sumJSON([]any{"copy-tree-v1", w.scope, binary, req.Operation, req.Resources, w.roots[req.Resources[0]].Identity, g.Identity, p.Source, p.ResourceVersion, p.Path, p.Expected, p.Directory, u.ID})
+	}
 	if p.Transfer != nil {
 		return sumJSON([]any{"copy-v1", w.scope, binary, req.Operation, req.Resources, w.roots[req.Resources[0]].Identity, g.Identity, p.Source, p.ResourceVersion, p.Path, p.Expected, u.ID, u.Total})
 	}
@@ -234,7 +246,7 @@ func uploadBinding(w workspace, req tooltask.Request, binary string, g selectedR
 // A per-transfer lock orders different task IDs, while the normal job
 // ledger handles replay of the same task. No bytes are put in the selected
 // project until the final request passes the original publish checks.
-func (a Access) upload(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec, data io.Reader, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, journal *publication) error {
+func (a Access) upload(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec, data io.Reader, tree *treePage, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, journal *publication) error {
 	u := p.transferSpec()
 	folder, err := a.uploadFolder(u.ID)
 	if err != nil {
@@ -242,6 +254,9 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 	}
 	binding := uploadBinding(w, req, binary, g, p)
 	out.Progress = tooltask.Progress{Unit: "bytes", Total: u.Total}
+	if p.Batch != nil {
+		out.Progress.Unit = "entries"
+	}
 	check := func() error { return checkpoint(out.Progress) }
 	if err = check(); err != nil {
 		return err
@@ -280,7 +295,7 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 	if !create && !u.Abort && pos.CopyParent != journal.copyParent {
 		return tooltask.ErrChanged
 	}
-	if !u.Probe && (pos.Offset != u.Offset || pos.Prefix != u.Prefix) {
+	if !u.Probe && !pos.matches(p) {
 		return tooltask.ErrChanged
 	}
 	f, err := openRelativeFile(parent, "payload", create, true)
@@ -306,7 +321,7 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 	} else if pos.Identity != id {
 		return tooltask.ErrChanged
 	}
-	out.Progress.Processed = pos.Offset
+	out.Progress.Processed = pos.processed(p)
 	finish := func() error {
 		if discardPinned(f) != nil || (uploadPosition{Binding: binding, Closed: true}).save(folder, w.scope) != nil {
 			return errRecovery
@@ -325,6 +340,9 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 		}
 		return tooltask.ErrCancelled
 	}
+	if tree != nil && !tree.matches(pos) {
+		return tooltask.ErrChanged
+	}
 	h, err := pos.resume(f, u.Probe, check)
 	if err != nil {
 		return err
@@ -336,19 +354,28 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 		p.partial(pos, out)
 		return nil
 	}
-	if pos.Offset+p.Bytes < u.Total {
+	if tree != nil && tree.end < len(tree.snapshot.items) || tree == nil && pos.Offset+p.Bytes < u.Total {
 		pageHash := sha256.New()
 		dest := io.MultiWriter(f, h, pageHash)
-		for left := p.Bytes; left > 0; {
-			if err = check(); err != nil {
+		if tree != nil {
+			p.Bytes, err = tree.appendTo(dest, pos.Entries, check, journal)
+			if err != nil {
 				return err
 			}
-			n, e := io.CopyN(dest, data, min(left, 1<<20))
-			if e != nil {
-				return e
+			pos.Entries = tree.end
+			pos.Manifest = copyPrefix(tree.snapshot.items[:tree.end])
+		} else {
+			for left := p.Bytes; left > 0; {
+				if err = check(); err != nil {
+					return err
+				}
+				n, e := io.CopyN(dest, data, min(left, 1<<20))
+				if e != nil {
+					return e
+				}
+				left -= n
+				journal.event("append_chunk")
 			}
-			left -= n
-			journal.event("append_chunk")
 		}
 		if err = f.Sync(); err != nil {
 			return err
@@ -364,7 +391,7 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 		if e != nil || current != id {
 			return tooltask.ErrChanged
 		}
-		if p.Transfer != nil {
+		if p.Transfer != nil || tree != nil {
 			saved, e := pinnedSHA256(io.NewSectionReader(f, pos.Offset, p.Bytes), p.Bytes, check)
 			if e != nil {
 				return e
@@ -386,6 +413,11 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 		if err != nil {
 			return err
 		}
+		if tree != nil {
+			if _, err = tree.read(); err != nil {
+				return err
+			}
+		}
 		if err = commit(func() error { return pos.save(folder, w.scope) }); err != nil {
 			return err
 		}
@@ -393,21 +425,14 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 		p.partial(pos, out)
 		return nil
 	}
-	// A final chunk is streamed directly alongside the pinned prefix.
 	// Failed validation or cancellation leaves the previous position intact.
-	p.Bytes, p.Digest = u.Total, u.SHA256
-	source := io.MultiReader(io.NewSectionReader(f, 0, pos.Offset), data)
-	if p.Transfer != nil {
-		// The expected digest describes the source. Do not enter edit mode.
-		p.Expected = ""
-	}
 	journal.seal = func() error {
 		sealed := pos
 		sealed.Sealed = true
 		sealed.HashState = nil
 		return sealed.save(folder, w.scope)
 	}
-	artifact, err := g.writeFile(p, source, func(tooltask.Progress) error { return check() }, func(fn func() error) error {
+	publish := func(fn func() error) error {
 		return commit(func() error {
 			if e := fn(); e != nil {
 				if errors.Is(e, errRecovery) || pos.save(folder, w.scope) != nil {
@@ -417,7 +442,19 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 			}
 			return finish()
 		})
-	}, journal)
+	}
+	prefix := io.NewSectionReader(f, 0, pos.Offset)
+	if tree != nil {
+		return a.publishTree(tree, p, prefix, out, checkpoint, publish, journal)
+	}
+	// A final file chunk is streamed directly alongside the pinned prefix.
+	p.Bytes, p.Digest = u.Total, u.SHA256
+	source := io.MultiReader(prefix, data)
+	if p.Transfer != nil {
+		// Never enter edit mode for a copy.
+		p.Expected = ""
+	}
+	artifact, err := g.writeFile(p, source, func(tooltask.Progress) error { return check() }, publish, journal)
 	if err != nil {
 		return err
 	}

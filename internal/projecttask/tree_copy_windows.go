@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -154,7 +155,7 @@ func (st *stagedTree) discard() error {
 	return visit(st.root, st.handle)
 }
 
-func (st *stagedTree) fill(src treeSlot, source *os.File, plan []tooltask.ManifestEntry, progress func(int) error) error {
+func (st *stagedTree) fill(src treeSlot, source *os.File, plan []tooltask.ManifestEntry, prefix io.Reader, confirmed int, progress func(int) error) error {
 	var visit func(treeSlot, *os.File, treeSlot, *os.File) error
 	visit = func(from treeSlot, in *os.File, to treeSlot, out *os.File) error {
 		index := len(st.created)
@@ -176,7 +177,11 @@ func (st *stagedTree) fill(src treeSlot, source *os.File, plan []tooltask.Manife
 				return e
 			}
 			spec := changeSpec{Digest: item.SHA256, Bytes: item.Bytes}
-			_, e = stageChange(nil, out, spec, in, func(tooltask.Progress) error { return progress(index) })
+			var input io.Reader = in
+			if index < confirmed {
+				input = io.LimitReader(prefix, item.Bytes)
+			}
+			_, e = stageChange(nil, out, spec, input, func(tooltask.Progress) error { return progress(index) })
 			if e != nil {
 				return e
 			}
@@ -231,7 +236,10 @@ func copyPrefix(items []tooltask.ManifestEntry) string {
 
 // The root is always staged on the destination volume, including cross-
 // volume copies. Publication is one no-replace rename, never a merge.
-func (a Access) copyTree(w workspace, req tooltask.Request, source, target selectedRoot, p changeSpec, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, j *publication) (err error) {
+func (a Access) copyTree(w workspace, req tooltask.Request, binary string, source, target selectedRoot, p changeSpec, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, j *publication) (err error) {
+	if p.Batch != nil && p.Batch.Abort {
+		return a.upload(w, req, binary, target, p, nil, nil, out, checkpoint, commit, j)
+	}
 	src, err := source.projectTree(p.Source)
 	if err != nil {
 		return err
@@ -242,7 +250,7 @@ func (a Access) copyTree(w workspace, req tooltask.Request, source, target selec
 		return err
 	}
 	defer dst.parent.Close()
-	if !dst.absent() {
+	if (p.Batch == nil || !p.Batch.Probe) && !dst.absent() {
 		return errExists
 	}
 	out.Progress = tooltask.Progress{Unit: "entries", Total: int64(p.Directory.Entries)}
@@ -261,6 +269,32 @@ func (a Access) copyTree(w workspace, req tooltask.Request, source, target selec
 	if err != nil {
 		return err
 	}
+	tree := &treePage{src: src, dst: dst, source: source, revision: w.revision, name: p.Source, snapshot: t, read: read}
+	if p.Batch == nil {
+		return a.publishTree(tree, p, nil, out, checkpoint, commit, j)
+	}
+	j.copyParent, err = renameToken(dst.parent)
+	if err != nil {
+		return err
+	}
+	tree.end = p.Batch.Offset + min(p.Batch.PageEntries, len(t.items)-p.Batch.Offset)
+	return a.upload(w, req, binary, target, p, nil, tree, out, checkpoint, func(fn func() error) error {
+		return commit(func() error {
+			if src.valid() != nil || dst.valid() != nil {
+				return tooltask.ErrChanged
+			}
+			if !dst.absent() {
+				return errExists
+			}
+			return fn()
+		})
+	}, j)
+}
+
+func (a Access) publishTree(tree *treePage, p changeSpec, prefix io.Reader, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, j *publication) (err error) {
+	src, dst, t := tree.src, tree.dst, tree.snapshot
+	confirmed := int(out.Progress.Processed)
+	check := func(int) error { return checkpoint(out.Progress) }
 	temp := stagingPrefix + rand.Text()
 	st := stagedTree{root: treeSlot{parent: dst.parent, full: filepath.Join(filepath.Dir(dst.full), temp)}}
 	st.handle, err = st.root.createCopyEntry(true)
@@ -290,8 +324,8 @@ func (a Access) copyTree(w workspace, req tooltask.Request, source, target selec
 	if err != nil {
 		return err
 	}
-	err = st.fill(src, f, t.items, func(n int) error {
-		out.Progress.Processed = int64(n)
+	err = st.fill(src, f, t.items, prefix, confirmed, func(n int) error {
+		out.Progress.Processed = int64(max(confirmed, n))
 		if n > logged {
 			if e := encoder.Encode(st.created[n-1]); e != nil {
 				return e
@@ -318,7 +352,7 @@ func (a Access) copyTree(w workspace, req tooltask.Request, source, target selec
 	if len(st.created) != len(t.items) {
 		return tooltask.ErrChanged
 	}
-	if _, err = read(); err != nil {
+	if _, err = tree.read(); err != nil {
 		return err
 	}
 	verified, err := scanTree(st.handle, st.root.full, p.Directory.Recursive, check)
@@ -351,10 +385,13 @@ func (a Access) copyTree(w workspace, req tooltask.Request, source, target selec
 		return nil
 	})
 	if err != nil {
+		if published {
+			st.handle.Close()
+		}
 		return err
 	}
 	st.handle.Close()
-	after, e := dst.snapshot(p.Directory.Recursive, false, func(int) error { return a.checkRevision(j.ctx, w.revision) })
+	after, e := dst.snapshot(p.Directory.Recursive, false, func(int) error { return a.checkRevision(j.ctx, tree.revision) })
 	if e != nil || !slices.Equal(after.items, verified.items) {
 		return errRecovery
 	}
@@ -376,7 +413,7 @@ func (a Access) verifyCopyTree(ctx context.Context, w workspace, g selectedRoot,
 	return nil
 }
 
-func (a Access) recoverCopyTree(ctx context.Context, w workspace, svc tooltask.Service, job pluginhost.Job, g selectedRoot, p changeSpec, r publicationRecord) {
+func (a Access) recoverCopyTree(ctx context.Context, w workspace, svc tooltask.Service, job pluginhost.Job, req tooltask.Request, g selectedRoot, p changeSpec, r publicationRecord) {
 	if !strings.HasPrefix(r.Temp, stagingPrefix) || !idPattern.MatchString(strings.TrimPrefix(r.Temp, stagingPrefix)) || r.CopyVersion == "" {
 		return
 	}
@@ -412,6 +449,17 @@ func (a Access) recoverCopyTree(ctx context.Context, w workspace, svc tooltask.S
 	if !r.CopyStaging && (len(t.items) != p.Directory.Entries || t.copyArtifact() != r.Artifact) {
 		return
 	}
+	var reconcile func(bool) error
+	// Assembly is disposable until prepare. A sealed final rename also
+	// has to close or reopen the private prefix under the transfer lock.
+	if p.Batch != nil && !r.CopyStaging {
+		finish, release, err := a.lockRecoveryUpload(w, req, svc.Digest, g, p)
+		if err != nil {
+			return
+		}
+		defer release()
+		reconcile = finish
+	}
 	unlock, e := a.lockChanges()
 	if e != nil {
 		return
@@ -420,6 +468,11 @@ func (a Access) recoverCopyTree(ctx context.Context, w workspace, svc tooltask.S
 	_ = a.withRegistry(false, func(_ string, now registry) error {
 		if ctx.Err() != nil || sumJSON(now) != w.revision || current.valid() != nil || !other.absent() {
 			return errRecovery
+		}
+		if reconcile != nil {
+			if e := reconcile(published); e != nil {
+				return e
+			}
 		}
 		n := int64(len(t.items))
 		out := tooltask.Outcome{Progress: tooltask.Progress{Unit: "entries", Total: int64(p.Directory.Entries), Processed: n}}

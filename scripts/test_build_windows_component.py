@@ -29,21 +29,25 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.11")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.12")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
-        self.assertEqual(plan["version"], "0.1.11")
+        self.assertEqual(plan["version"], "0.1.12")
         catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
         for item in catalog:
             fields = item["input_schema"]["properties"]
             if item["id"] == "server_copy":
                 self.assertEqual(item["permissions"], ["workspace.read", "workspace.write"])
                 self.assertEqual(item["input_schema"]["required"], ["source", "path", "expected_sha256", "resource_version"])
-                self.assertEqual(set(fields), set(item["input_schema"]["required"]) | {"directory", "transfer"})
+                self.assertEqual(set(fields), set(item["input_schema"]["required"]) | {"directory", "transfer", "batch"})
+                batch = fields["batch"]
+                self.assertEqual(batch["required"], ["id"])
+                self.assertEqual(set(batch["properties"]), {"id", "page_entries", "offset", "prefix_sha256", "probe", "abort"})
+                self.assertEqual(batch["properties"]["page_entries"], {"type": "integer", "minimum": 1, "default": 200})
                 transfer = fields["transfer"]
                 self.assertEqual(transfer["required"], ["id", "total_bytes"])
                 self.assertEqual(set(transfer["properties"]),

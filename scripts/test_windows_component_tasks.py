@@ -330,6 +330,44 @@ def verify_copies(native, root, apps, pin):
             require(call(status)["state"] == "rejected" and call(task)["state"] == "rejected", "revocation ignored")
 
 
+def verify_tree_batches(call, task, dst, item):
+    target = dst.with_name(dst.name + "-分批")
+    params = dict(task["parameters"], path=target.name, batch=dict(id="tree-pages", page_entries=1))
+    begin = dict(task, task_id="batch-first", parameters=params)
+    first = call(begin)
+    require(first["state"] == "partial" and first["progress"]["unit"] == "entries"
+            and first["progress"]["processed"] == 1 and not target.exists()
+            and call(begin) == dict(first, reused=True), "tree first batch or replay")
+    more = first["continuation"]
+    more["batch"]["page_entries"] = 2
+    second = call(dict(begin, task_id="batch-more", parameters=more))
+    require(second["state"] == "partial" and second["progress"]["processed"] == 3
+            and second["artifacts"][0]["sha256"] == digest(item) and not target.exists(), "tree file batch")
+    require(call(dict(begin, task_id="batch-stale", parameters=more))["error_code"] == "resource_changed",
+            "accepted stale directory continuation")
+    probe = dict(params, batch=dict(params["batch"], probe=True))
+    found = call(dict(begin, task_id="batch-probe", parameters=probe))
+    require(found["state"] == "partial" and found["continuation"]["batch"]["offset"] == 3
+            and found["continuation"]["batch"]["prefix_sha256"] ==
+            second["continuation"]["batch"]["prefix_sha256"], "tree batch probe")
+    last = found["continuation"]
+    last["batch"]["page_entries"] = 9999
+    finish = dict(begin, task_id="batch-end", parameters=last)
+    receipt = call(finish)
+    require(receipt["state"] == "completed" and receipt["progress"]["processed"] == 4
+            and receipt["effective_parameters"]["batch"]["page_entries"] == 9999
+            and len(receipt["manifest"]) == 4 and receipt["artifacts"][0]["sha256"] == params["expected_sha256"]
+            and (target / "嵌套" / "空").is_dir() and digest(target / "嵌套" / item.name) == digest(item)
+            and call(finish) == dict(receipt, reused=True), "resumed directory")
+    other = dict(params, path=target.name + "-放弃", batch=dict(id="discard-tree", page_entries=3))
+    stage = call(dict(begin, task_id="batch-other", parameters=other))
+    require(stage["state"] == "partial", "tree abort staging")
+    discard = stage["continuation"]
+    discard["batch"]["abort"] = True
+    require(call(dict(begin, task_id="batch-abort", parameters=discard))["state"] == "cancelled"
+            and not (dst.parent / other["path"]).exists(), "tree abort")
+
+
 def verify_copy_trees(native, root, apps, pin):
     source = root / "目录来源"
     dest = root / "目录目标"
@@ -366,6 +404,7 @@ def verify_copy_trees(native, root, apps, pin):
         params = {k: meta[k] for k in ("source", "expected_sha256", "resource_version", "directory")}
         task = dict(base, task_id="copy-tree", action="submit", operation="server_copy",
                     resources=["source-tree", "dest-tree"], parameters=dict(params, path=dst.name))
+        verify_tree_batches(call, task, dst, item)
         result = call(task)
         require(result["state"] == "completed" and result["progress"]["processed"] == 4
                 and result["artifacts"][0]["sha256"] == meta["expected_sha256"]
@@ -667,7 +706,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, resumable copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, resumable file and directory copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":
