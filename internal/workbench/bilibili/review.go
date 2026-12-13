@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -23,6 +24,7 @@ type ReactionTarget struct {
 }
 
 type ReviewTarget struct {
+	Created  int64  `json:"created,omitempty"`
 	ID       string `json:"id"`
 	Root     string `json:"root"`
 	Author   string `json:"author"`
@@ -80,7 +82,8 @@ func (s Snapshot) Review(mid string) (ReviewSet, error) {
 			// Bind a reviewed reply to the original author's identity, parent, text
 			// and thread without exposing additional member IDs to the model.
 			digest := sha256.Sum256([]byte(strings.Join([]string{root, id(row, "mid"), rootText, rid, id(r, "mid"), id(r, "parent"), text}, "\x00")))
-			t := ReviewTarget{ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText, Identity: fmt.Sprintf("%x", digest)}
+			created, _ := strconv.ParseInt(field(r["ctime"]), 10, 64)
+			t := ReviewTarget{Created: created, ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText, Identity: fmt.Sprintf("%x", digest)}
 			if a := field(r["action"]); a == "1" || a == "0" {
 				set.Reactions = append(set.Reactions, ReactionTarget{t, a == "1", mine[rid]})
 			}

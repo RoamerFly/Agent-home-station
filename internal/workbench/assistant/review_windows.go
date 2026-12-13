@@ -50,6 +50,7 @@ type reviewStatus struct {
 	Model     string `json:"model"`
 }
 type reviewScope struct {
+	Keywords                                string
 	Revision, Station, Persona, Login, Note string
 	Checked                                 int64
 }
@@ -80,6 +81,9 @@ func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib Revi
 	svc := &reviewer{s, lib, ctx}
 	if delivery, ok := lib.(deliveryLibrary); ok {
 		svc.registerDelivery(mux, delivery)
+		if auto, ok := lib.(autoLibrary); ok {
+			svc.registerInteraction(mux, auto)
+		}
 	}
 	mux.HandleFunc("POST /api/review", func(w http.ResponseWriter, r *http.Request) {
 		var q reviewRequest
@@ -150,9 +154,14 @@ func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string) (
 		return nil, err
 	}
 	blocked := b.blocked(q.Work)
+	v, e := s.interaction(q)
+	if e != nil {
+		return nil, e
+	}
+	words := strings.Fields(v.Keywords)
 	var rows []reviewRow
 	for _, item := range set.Items {
-		if blocked[item.ID] {
+		if blocked[item.ID] || skipText(words, item.Text) {
 			continue
 		}
 		if ids != nil && !included[item.ID] {
@@ -176,7 +185,11 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 	if cfg.Revision == "" {
 		return j, nil, "", errors.New("请先在「角色及设置」保存 AI 来源")
 	}
-	j.Scope = reviewScope{Revision: cfg.Revision, Login: q.Login, Note: set.NoteVersion, Checked: set.Checked}
+	filter, e := s.interaction(q)
+	if e != nil {
+		return j, nil, "", e
+	}
+	j.Scope = reviewScope{Keywords: filter.Keywords, Revision: cfg.Revision, Login: q.Login, Note: set.NoteVersion, Checked: set.Checked}
 	if q.Resume && (old.Scope.Revision != cfg.Revision || old.Scope.Login != q.Login || old.Scope.Checked != set.Checked || old.Scope.Note != set.NoteVersion) {
 		return j, nil, "", errReviewStale
 	}
@@ -256,9 +269,13 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 		if readErr != nil {
 			return out, readErr
 		}
-		if old.State != "running" && (old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
+		filter, e := s.interaction(q)
+		if e != nil {
+			return out, e
+		}
+		if old.State != "running" && (filter.Keywords != old.Scope.Keywords || old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
 			old.State = "changed"
-			old.Notice = "AI 设置、作品或登录已更新。请点「一键回复」重新核对，已有草稿会保留。"
+			old.Notice = "过滤词、AI 设置、作品或登录已更新。请点「一键回复」重新核对，已有草稿会保留。"
 		}
 		return out, err
 	}
@@ -320,7 +337,8 @@ func (s *reviewer) check(ctx context.Context, q reviewRequest, j reviewJob, set 
 	if err != nil {
 		return err
 	}
-	if cfg.Revision != j.Scope.Revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
+	filter, e := s.interaction(q)
+	if e != nil || filter.Keywords != j.Scope.Keywords || cfg.Revision != j.Scope.Revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
 		return errReviewStale
 	}
 	return nil

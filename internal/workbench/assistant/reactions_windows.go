@@ -71,6 +71,8 @@ func (s *Store) ApplyLikes(mid, work string, snap *bilibili.Snapshot) error {
 	return nil
 }
 
+var errNoLikes = errors.New("没有可批量点赞的评论。已跳过过滤词命中、本人、已点赞、手动取消和状态不明的评论。")
+
 func (b deliveryBook) planReactions(in deliveryRequest, set bilibili.ReviewSet) ([]deliveryItem, error) {
 	var items []deliveryItem
 	if len(in.Drafts) != 0 || in.Operation != bilibili.Like && in.Operation != bilibili.Unlike {
@@ -118,7 +120,7 @@ func (b deliveryBook) planReactions(in deliveryRequest, set bilibili.ReviewSet) 
 	}
 	if len(items) == 0 {
 		if batch {
-			return nil, errors.New("没有可批量点赞的评论。已跳过本人、已点赞、手动取消和状态不明的评论。")
+			return nil, errNoLikes
 		}
 		return nil, errors.New("评论或点赞状态已变化，或平台未提供明确状态，请刷新评论核对")
 	}

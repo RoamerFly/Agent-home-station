@@ -264,6 +264,7 @@ func (l *Library) browse(ctx context.Context, a account, q query) (map[string]an
 				works = fresh
 			} else {
 				out["sync_warning"] = warning(checked, e)
+				out["catalog_error"] = out["sync_warning"]
 			}
 		}
 		for i := range works {

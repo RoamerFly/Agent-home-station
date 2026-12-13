@@ -24,8 +24,11 @@ $("draft").setAttribute("aria-label","回复草稿");
 $("draftStatus").setAttribute("role","status");
 $("cancelEdit").onclick=leaveDraft;
 let page, previous="overview", reads=0;
-function settings({intro,form,appRole,count}) {
-  if(page) return page;
+function settings({intro,form,appRole,count,controls}) {
+  if(page) {
+    $("interactionFields").replaceChildren(...controls);
+    return page;
+  }
   bind("aiForm",form,{autocomplete:"off"});
   bind("role",appRole,{disabled:false});
   const source = bind("source",select([["independent","独立配置 AI"],["station","连接工作站"]],"independent"));
@@ -47,7 +50,8 @@ function settings({intro,form,appRole,count}) {
   save.type="submit";
   form.append(element("h3","","角色设定"),field("AI 来源",source),station,independent,
     field("应用内角色设定",element("div","",appRole,count)),
-    element("small","muted","保存将停止当前生成并保留草稿。生成建议会将所选评论和角色信息交给模型，可能产生费用。"),
+    element("small","muted","保存将停止生成和自动互动，保留草稿。生成建议会将所选评论和角色信息交给模型，可能产生费用。"),
+    bind("interactionFields",element("div","",...controls)),
     element("hr"),tools(save,action("probe","测试连接"),bind("probeNote",element("small")),action("closeSettings","返回")),
     bind("settingsStatus",element("p","cw-status")));
   $("settingsStatus").setAttribute("role","status");
@@ -150,6 +154,7 @@ async function loadSettings(){
     if(seq!==reads) return;
     if(host.state.page==="settings"){
       inputs.forEach(e=>e.disabled=false);
+      host.render();
       fillSettings(v);
       settingsText(v.notice || (v.ready?"当前模型为 "+(v.station_model||v.model):""));
     }else updateConfig(v);
@@ -199,10 +204,10 @@ async function configure(action) {
       fillSettings(result);
       statusText(action==="forget"?"已清除密钥":result.source==="station"?"已连接工作站":"独立 AI 设置已保存");
       if(action==="save") host.showPage(previous);
-      else settingsText("已清除本机保存的密钥。");
+      else { settingsText("已清除本机保存的密钥。"); await host.loadInteraction(); }
     }
   } catch(e){if(!controller.signal.aborted) settingsText(e.message);}
-  finally {configTask=null;inputs.forEach(e=>e.disabled=false);showSource();}
+  finally {configTask=null;inputs.forEach(e=>e.disabled=false);showSource();host.render();}
 }
 function dirty(){return editing?.saved && editing.saved.text!==$("draft").value;}
 function leaveDraft(){

@@ -27,6 +27,7 @@ type selection struct {
 	Version string `json:"version"`
 }
 type deliveryRequest struct {
+	Batch     bool   `json:"batch"`
 	Operation string `json:"operation"`
 	Comment   string `json:"comment"`
 	reviewRequest
@@ -38,6 +39,7 @@ type deliveryItem struct {
 	bilibili.Outcome
 }
 type deliveryRound struct {
+	Automatic bool           `json:"automatic,omitempty"`
 	Batch     bool           `json:"batch,omitempty"`
 	Operation string         `json:"operation,omitempty"`
 	Checked   int64          `json:"checked,omitempty"`
@@ -209,7 +211,38 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 	if err != nil {
 		return out, err
 	}
-	r := deliveryRound{Work: q.Work, Batch: in.Operation != "" && in.Comment == "", Operation: in.Operation, State: "running", Checked: set.Checked}
+	r := deliveryRound{Work: q.Work, Batch: in.Operation != "" && in.Comment == "" || in.Operation == "" && (in.Batch || len(in.Drafts) > 1), Operation: in.Operation, State: "running", Checked: set.Checked}
+	var guard func() error
+	if r.Batch {
+		v, e := s.interaction(q)
+		if e != nil {
+			return out, e
+		}
+		words := strings.Fields(v.Keywords)
+		var candidates []bilibili.ReactionTarget
+		for _, t := range set.Reactions {
+			if !skipText(words, t.Text) {
+				candidates = append(candidates, t)
+			}
+		}
+		set.Reactions = candidates
+		selected := make(map[string]bool, len(in.Drafts))
+		for _, sel := range in.Drafts {
+			selected[sel.ID] = true
+		}
+		for _, t := range set.Items {
+			if selected[t.ID] && skipText(words, t.Text) {
+				return out, errors.New("过滤关键词已变化，请重新核对批量回复")
+			}
+		}
+		guard = func() error {
+			current, e := s.interaction(q)
+			if e != nil || current.Keywords != v.Keywords {
+				return errApproval
+			}
+			return nil
+		}
+	}
 	if in.Operation != "" {
 		r.Items, err = b.planReactions(in, set)
 		if err != nil {
@@ -252,6 +285,11 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 	if in.Confirm != proof || ctx.Err() != nil {
 		return out, errApproval
 	}
+	return s.startDelivery(s.lifetime, lib, q, r, b, set, cfg.Revision, guard)
+}
+
+func (s *reviewer) startDelivery(ctx context.Context, lib deliveryLibrary, q reviewRequest, r deliveryRound, b deliveryBook, set bilibili.ReviewSet, revision string, guard func() error) (deliveryResult, error) {
+	var out deliveryResult
 	release, err := s.dispatchLock()
 	if err != nil {
 		return out, err
@@ -285,15 +323,25 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		done()
 		return out, err
 	}
-	go s.dispatch(lib, q, r, set, cfg.Revision, account, done)
+	if r.Automatic {
+		s.dispatch(ctx, lib, q, r, set, revision, account, done, guard)
+		current, e := s.localBook(q)
+		if e != nil {
+			return out, e
+		}
+		if current.latest() != r.ID || current.Rounds[0].State != "completed" {
+			return out, errors.New("自动互动未完成，请查看执行回合")
+		}
+	} else {
+		go s.dispatch(ctx, lib, q, r, set, revision, account, done, guard)
+	}
 	return deliveryResult{Round: &r}, nil
 }
 
 // Save an ambiguous outcome BEFORE crossing the network boundary. A crash
 // after this point must never turn the same comment back into a retry.
-func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRound, set bilibili.ReviewSet, revision string, account *bilicoord.Lease, done func()) {
+func (s *reviewer) dispatch(ctx context.Context, lib deliveryLibrary, q reviewRequest, r deliveryRound, set bilibili.ReviewSet, revision string, account *bilicoord.Lease, done func(), guard func() error) {
 	defer done()
-	ctx := s.lifetime
 	finish := func(state, reason string) {
 		_ = s.updateRound(q, r.ID, func(current *deliveryRound, _ *deliveryBook) error {
 			current.finish(state, reason)
@@ -320,6 +368,11 @@ func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRoun
 			}
 		}
 		check := func() error {
+			if guard != nil {
+				if err := guard(); err != nil {
+					return err
+				}
+			}
 			cfg, err := s.read()
 			if err != nil || cfg.Revision != revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
 				return errApproval
@@ -328,7 +381,11 @@ func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRoun
 				return nil
 			}
 			d, err := s.draft(q.target(it.ID), nil)
-			if err != nil || d.Revision != it.Version || d.Text != it.Draft {
+			expected := it.Draft
+			if r.Automatic {
+				expected = ""
+			}
+			if err != nil || d.Revision != it.Version || d.Text != expected {
 				return errApproval
 			}
 			return nil

@@ -15,6 +15,8 @@ import (
 )
 
 // Used by Go tests and by the test-only desktop overlay. No network fallback.
+var autoFixture bool
+
 type fixtureTransport struct {
 	Record func(string)
 	Fail   func() bool
@@ -128,6 +130,9 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
         {"oid":777,"type":1,"mid":303,"rpid":103,"root":0,"action":0,"rcount":0,"member":{"uname":"访客乙"},"content":{"message":"第二条"}},
         {"oid":777,"type":1,"mid":101,"rpid":104,"root":0,"action":0,"rcount":1,"member":{"uname":"作者"},"content":{"message":"作者根评论"}},
         {"oid":777,"type":1,"mid":305,"rpid":105,"root":0,"action":1,"rcount":1,"member":{"uname":"访客丙"},"content":{"message":"已回复"}}]}}`
+		}
+		if autoFixture {
+			raw = strings.ReplaceAll(raw, `"rcount":0`, fmt.Sprintf(`"ctime":%d,"rcount":0`, time.Now().Unix()-2))
 		}
 	case "/x/v2/reply/reply":
 		if reviewFixture {

@@ -19,9 +19,9 @@ from test_bilibili_station_ai import Provider, setup, serve
 from test_windows_component_tasks import SOURCE
 
 
-def fixture_build(root, review=False, delivery=False):
+def fixture_build(root, review=False, delivery=False, automation=False):
     # Keep the production EXE free of fixture options. Overlay only the
-    # transport. Never contact an external service from this test binary.
+    # transport and optional polling clock. Never contact an external service.
     package = SOURCE / "internal/workbench/bilidesktop"
     source = package / "library_windows.go"
     library = source.read_text("utf8")
@@ -57,9 +57,20 @@ func init(){
     if delivery:
         with video.open("a", encoding="utf8") as out:
             out.write("func init(){deliveryFixture=true}\n")
+    extra = {}
+    if automation:
+        timer = package.parent / "assistant/automation_windows.go"
+        fast = root / "timer.go"
+        source_text = timer.read_text("utf8")
+        assert source_text.count("const interactionWindow = 30 * time.Minute") == 1
+        fast.write_text(source_text.replace("const interactionWindow = 30 * time.Minute",
+                                            "const interactionWindow = 5 * time.Second"), "utf8")
+        extra[str(timer)] = str(fast)
+        with video.open("a", encoding="utf8") as out:
+            out.write("func init(){autoFixture=true}\n")
     overlay = root / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {
-        str(source): str(mock),
+        **extra, str(source): str(mock),
         str(package / "video_windows.go"): str(video),
         str(package / "synthetic_windows.go"): str(package / "fixture_windows_test.go")
     }}), "utf8")

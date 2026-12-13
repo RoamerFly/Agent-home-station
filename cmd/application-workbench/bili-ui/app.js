@@ -111,6 +111,9 @@
     const changed=state.account.revision!==next.revision;
     if(changed){
       ++accountEpoch;
+      ++interactionRead;
+      state.automation=null;
+      state.commentSettingsSaved="";
       assistant.resetAccount();
       tasks=[];
       state.works=state.works.filter(item=>item.file);
@@ -134,7 +137,7 @@
     assistant.showAccount();
     if(changed){
       host.render();
-      if(next.logged_in)void loadLibrary(false);
+      if(next.logged_in){void loadLibrary(false);void loadInteraction();}
     }
   }
   async function loadLibrary(sync){
@@ -200,11 +203,11 @@
     const {account}=host.state;
     return api("delivery",{account:account.mid,login:account.revision,action,...extra});
   }
-  async function sendReview(work,rows){
+  async function sendReview(work,rows,batch){
     const {state}=host;
     if(!state.works.includes(work)||work.account!==state.account.mid||rows.some(row=>row.draft!==row.editor))throw Error("请核对账号和已保存的修改。");
     if(hasEdits()||assistant.hasDraftChanges())throw Error("请先保存全部修改。");
-    return approve(work,{work:work.id,drafts:rows.map(({id,version})=>({id,version}))});
+    return approve(work,{work:work.id,batch,drafts:rows.map(({id,version})=>({id,version}))});
   }
   async function approve(work,args){
     const {state}=host;
@@ -262,7 +265,7 @@
       tasks=items;
       host.reflectReactions(book.rounds||[]);
       state.groups=(book.rounds||[]).filter(r=>ui.dateKey.format(new Date(r.started))===state.day)
-        .map(r=>({...r,manual:true,workID:r.work,start:r.started,comments:r.items.map(item=>({...item,time:r.started}))}));
+        .map(r=>({...r,manual:!r.automatic,workID:r.work,start:r.started,comments:r.items.map(item=>({...item,time:r.started}))}));
       if(book.rounds?.some(g=>g.state==="running"&&(g.operation||state.page==="rounds"))){
         roundTimer=setTimeout(()=>void loadRounds(),1000);
       }
@@ -282,7 +285,61 @@
     }
   });
 
+  let interactionRead=0;
+  async function loadInteraction(){
+    const {state}=host, a=state.account, read=++interactionRead;
+    if(!a.logged_in)return;
+    try{
+      const value=await api("interaction",{account:a.mid,login:a.revision,action:"read"});
+      if(read!==interactionRead)return;
+      if(JSON.stringify(state.automation)===JSON.stringify(value))return;
+      if(state.automation?.revision!==value.revision)state.commentSettingsSaved="";
+      state.automation=value;
+      host.error("automation","");
+    }catch(e){
+      if(read!==interactionRead)return;
+      state.automation=null;
+      host.error("automation",e);
+    }
+    if(!state.accountPage&&["works","settings"].includes(state.page))host.render();
+  }
+  async function saveInteraction(current,likes,replies,keywords){
+    const {state}=host, a=state.account, ticket=accountEpoch;
+    const key=likes!==current.likes?"likes":"replies";
+    const input={account:a.mid,login:a.revision,revision:current.revision};
+    const data=keywords===undefined?{action:"disable",key}:{action:"keywords",keywords};
+    if(keywords===undefined&&(key==="likes"?likes:replies)){
+      const preview=await api("interaction",{...input,action:"preview",key});
+      if(ticket!==accountEpoch)return false;
+      const action=key==="likes"?"自动点赞主评论和楼中楼。":
+        "使用 "+preview.model+" 处理评论、作品备注和角色信息，可能产生费用。生成后直接公开回复，无需逐条审核。";
+      if(!confirm("为 UID "+a.mid+" 开启"+(key==="likes"?"自动点赞":"自动回复")+"？\n"+
+        "每 30 分钟联网同步本人视频和评论，处理开启后的新评论。"+action+"\n"+
+        "关闭开关会停止后续操作，已提交的请求无法撤回。退出执行进程后需要重新开启。"))return false;
+      Object.assign(data,{action:"enable",confirm:preview.proof});
+    }
+    ++interactionRead;
+    try{
+      const next=await api("interaction",{...input,...data});
+      if(ticket!==accountEpoch)return false;
+      ++interactionRead;
+      state.automation=next;
+      return true;
+    }catch(e){
+      if(ticket===accountEpoch)await loadInteraction();
+      throw e;
+    }
+  }
+  function refreshInteraction(){
+    if(host&&!host.state.accountPage&&["works","settings"].includes(host.state.page)&&
+       !host.state.busy.has("comment-settings"))void loadInteraction();
+  }
+  window.addEventListener("focus",refreshInteraction);
+  setInterval(()=>{
+    if(!document.hidden&&host?.state.automation?.next)refreshInteraction();
+  },10000);
   const local={
+    loadInteraction,saveInteraction,
     account,review,beginReview,saveReview,sendReview,react,
     interactionSummary:()=>delivery("summary"),
     cancelRound:id=>delivery("cancel",{previous:id}),
@@ -302,6 +359,7 @@
     pageSize:20,
     mount(context) {
       host=context;
+      host.loadInteraction=loadInteraction;
       ui=context.ui;
       host.panel.before(notice,picker);
       host.navButtons.get("settings").id="settingsButton";
@@ -315,6 +373,7 @@
         try{account(await library({action:"status",cache_mode:"local"}));}
         catch(error){report(error.message);return false;}
       }
+      if(page!=="rounds")void loadInteraction();
       if(page==="overview") {
         await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false)]);
         if(host.state.page===page)host.render();

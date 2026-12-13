@@ -370,7 +370,7 @@
       return douyin ? state.account?.state === "saved" && state.account.available === true && !state.account.paused : state.account?.logged_in === true;
     }
     function roundAccess() {
-      if (standalone && connected()) return "在「作品与发布」审核并确认发送。自动互动暂未接入。";
+      if (standalone && connected()) return "在「作品与发布」审核和发送，或在「角色及设置」管理自动互动。";
       if (!connected()) return "请先连接当前应用的账号。";
       if (douyin && !state.account.notice_agent_enabled) return "授权后可读取本人公开作品、视频页文字、评论和互动通知。抖音可能将通知标为已读。";
       return "";
@@ -1046,7 +1046,7 @@
           !state.works.some(work => work.id === state.workFilter && work.account && work.account === state.account.mid) : blocked || replies && (!state.workFilter || douyin && !state.account?.replies_enabled);
         return node;
       });
-      content.append(element("div", "cw-round-tools", element("h3", "", standalone ? "手动互动" : "按作品聚合 · 30 分钟"), ...buttons));
+      content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), ...buttons));
       const day = element("input");
       day.type = "date"; day.value = state.day;
       day.addEventListener("change", () => {
@@ -1079,7 +1079,7 @@
         const verb = group.operation === "like" ? "点赞" : group.operation === "unlike" ? "取消点赞" : "回复";
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
           element("span", "", time), pill((standalone?.statuses || statusText)[status], status === "completed" ? "green" : ""),
-          element("span", "", standalone ? verb + " " + group.comments.length + " · 已受理 " + group.comments.filter(item => (group.operation ? item.like : item.reply) === "accepted").length :
+          element("span", "", standalone ? (group.automatic ? "自动" : "") + verb + " " + group.comments.length + " · 已受理 " + group.comments.filter(item => (group.operation ? item.like : item.reply) === "accepted").length :
             (group.comments.some((item) => item.danmaku) ? "互动 " : "评论 ") + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
             " · 已回复 " + group.comments.filter((item) => item.reply === "accepted").length));
         row.type = "button";
@@ -1743,12 +1743,12 @@
       if (!workReviewBusy(work)) void revealReviewThreads(work, state.fullReviewLists.has(key));
     }
 
-    async function sendSavedReview(work, rows) {
+    async function sendSavedReview(work, rows, batch = false) {
       if (workReviewBusy(work) || !rows.length) return;
       const key = reviewKey(work);
       work.reviewAction = "review-confirm";
       const task = run("review-" + key, async () => {
-        const round = await standalone.sendReview(work, rows);
+        const round = await standalone.sendReview(work, rows, batch);
         if (!round || !state.works.includes(work)) return;
         state.reviews.delete(key);
         standalone.leaveDraft();
@@ -2298,7 +2298,7 @@
         const waiting = workReviewBusy(work);
         const ready = () => drafts.filter((row) => row.editor.trim() && !row.requestID);
         if (drafts.length) {
-          const publish = standalone && button("确认发送", "quiet", () => void sendSavedReview(work, ready()));
+          const publish = standalone && button("确认发送", "quiet", () => void sendSavedReview(work, ready(), true));
           const send = standalone ? button("保存全部修改", "primary", () => void saveReviewEdits(work, drafts))
             : button("确认发送", "primary", () => void changeWorkReview(work, "review-confirm",
             ready().map((row) => ({ id: row.id, text: row.editor }))));
@@ -2455,7 +2455,7 @@
         control.setAttribute("aria-pressed", String(active));
         control.dataset.focusKey = "auto-" + key;
         control.title = ready ? "适用于当前账号的新评论" : "完成账号登录和评论授权后可设置";
-        control.disabled = !ready || busy;
+        control.disabled = !ready || busy || (standalone && !work?.account);
         controls.append(control);
       }
       for (const [label, likes, replies] of [["一键点赞", true, false], ["一键回复", false, true]]) {
@@ -2468,7 +2468,7 @@
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
         if (generating) control.setAttribute("aria-busy", "true");
         control.title = work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
-        control.disabled = !(ready || standalone && work?.account) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
+        control.disabled = !(standalone ? work?.account : ready) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;
@@ -2601,6 +2601,7 @@
       });
     }
     async function loadAutomationSettings() {
+      if (standalone) return standalone.loadInteraction();
       if (!connected() || douyin && (!state.account?.notice_bound || !state.account?.notice_agent_enabled)) {
         state.automation = null;
         return;
@@ -2684,6 +2685,7 @@
     async function updateCommentAutomation(likes, replies, keywords) {
       const current = state.automation;
       if (!current) throw new Error("请先读取评论互动设置。");
+      if (standalone) return standalone.saveInteraction(current, likes, replies, keywords);
       const originalLikeGrant = !!state.account?.auto_comment_likes_enabled;
       const changeLikeGrant = douyin && likes !== !!current.likes && likes !== originalLikeGrant;
       const changeGrant = async (enabled) => {
@@ -2717,13 +2719,15 @@
       await run("comment-settings", async () => {
         if (!state.automation) throw new Error("请先读取评论互动设置。");
         const selection = { likes: state.automation.likes, replies: state.automation.replies, [key]: enabled };
-        await updateCommentAutomation(selection.likes, selection.replies);
+        if (await updateCommentAutomation(selection.likes, selection.replies) === false) return;
         state.commentSettingsSaved = (key === "likes" ? "自动点赞" : "自动回复") + (enabled ? "已开启" : "已关闭");
       });
     }
     function commentSettingsStatus() {
       const text = state.busy.has("comment-settings") ? "正在保存互动设置…" : state.commentSettingsSaved;
-      const status = element("small", "cw-status", text || "");
+      const next = standalone && state.automation?.next;
+      const hint = next ? "下次检查 " + prettyTime(next * 1000) : "";
+      const status = element("small", "cw-status", [text, standalone && state.automation?.notice, hint].filter(Boolean).join(" · "));
       status.setAttribute("role", "status");
       return status;
     }
@@ -2734,6 +2738,9 @@
       input.type = "text";
       input.maxLength = 1000;
       input.dataset.focusKey = "interaction-keywords";
+      if (standalone) input.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); save.click(); }
+      });
       input.setAttribute("aria-label", "点赞及回复过滤关键词");
       input.disabled = !interactionReady;
       const account = reviewAccount().account_mid;
@@ -2749,8 +2756,8 @@
         });
       });
       save.disabled = !interactionReady;
-      return field("点赞及回复过滤关键词", element("div", "", element("div", "cw-tools", input, save),
-        element("small", "muted", "用空格分隔。评论正文包含任一关键词时，跳过自动互动和一键批量互动。留空关闭过滤。")));
+      return field(standalone ? "互动过滤关键词" : "点赞及回复过滤关键词", element("div", "", element("div", "cw-tools", input, save),
+        element("small", "muted", standalone ? "用空格分隔。正文含任一词时，跳过自动和批量互动。留空关闭过滤。" : "用空格分隔。评论正文包含任一关键词时，跳过自动互动和一键批量互动。留空关闭过滤。")));
     }
     async function saveSettings() {
       await run("settings-save", async () => {
@@ -2824,17 +2831,26 @@
         state.settingsSaved = false;
         count.textContent = countText();
       });
-      if (standalone) return standalone.settings({intro, form, appRole, count});
       const interactionReady = connected() && !!state.automation && !state.busy.has("comment-settings");
       const [likes, likeControl] = toggle(!!state.automation?.likes,
         !interactionReady, douyin ? "开关即时保存。处理开启后收到的评论。" : "点赞开启后收到的主评论和楼中楼新回复。", "评论自动点赞");
       const replyReady = connected() && !!state.automation && (!douyin || !!state.account?.replies_enabled);
       const [replies, replyControl] = toggle(!!state.automation?.replies, !replyReady,
-        replyReady ? "开关即时保存。按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");
+        standalone && replyReady ? "使用已保存的 AI 直接公开回复，可能产生费用。" : replyReady ? "开关即时保存。按作品和到达窗口生成回复。" : "在账号设置中完成登录与评论授权。", "评论自动回复");
       replyControl.disabled ||= !interactionReady;
       for (const [control, key] of [[likeControl, "likes"], [replyControl, "replies"]]) {
         control.dataset.focusKey = "settings-auto-" + key;
         control.addEventListener("change", () => void saveCommentToggle(key, control.checked));
+      }
+      if (standalone) {
+        const controls = [
+          element("hr"), element("h3", "", "评论互动"),
+          field("评论自动点赞", likes), field("评论自动回复", replies), commentKeywords(interactionReady),
+          commentSettingsStatus(), message("comment-settings"), message("automation"),
+          field("互动窗口", element("div", "readonly", "每 30 分钟同步本人视频和评论。仅处理开启后发布的新评论。")),
+          field("自动回复范围", element("div", "readonly", "未回复的文字主评论及直接回复号主的文字楼层。已有人工草稿的评论会跳过。"))
+        ];
+        return standalone.settings({intro, form, appRole, count, controls});
       }
       const save = button("保存角色设定", "primary");
       save.type = "submit";
