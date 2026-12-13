@@ -438,6 +438,17 @@
   }
   const local={
     importVideo:file=>publishing("import",{},file),
+    async videoTask(data,revision){
+      if(!revision||revision!==host.state.account.revision)throw Error("账号已切换，请重新打开制作与发布。");
+      return publishing("render",data);
+    },
+    async generatedWork(id,revision){
+      if(!revision||revision!==host.state.account.revision)throw Error("账号已切换，请核对成片。");
+      const result=await publishing("materials");
+      const item=result.items?.find(m=>m.id==="artifact-"+id);
+      if(!item?.preview_url?.startsWith("/api/local/media/"))throw Error("未找到本账号的生成成片，请刷新后重试。");
+      return {...item,id};
+    },
     async interests(analyze,limit){
       const {mid,revision}=host.state.account;
       const input={account:mid,login:revision,limit:analyze?limit:5};

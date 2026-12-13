@@ -46,6 +46,13 @@ type trackedProgress struct {
 
 var progressTracks sync.Map // prompt ID -> *trackedProgress
 
+// StopTracking releases the progress socket without cancelling the remote job.
+func StopTracking(ref JobRef) {
+	if ref.valid() {
+		releaseTrackedProgress(ref.ID)
+	}
+}
+
 func releaseTrackedProgress(id string) {
 	if cached, ok := progressTracks.LoadAndDelete(id); ok {
 		_ = cached.(*trackedProgress).conn.Close()

@@ -53,6 +53,10 @@ func (s *publicationService) app(a account) *adapter.PublicApp {
 
 func (s *publicationService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	result, err := s.request(w, r)
+	if r.PathValue("kind") == "render" && err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		msg := errPublication.Error()
 		switch {
@@ -92,6 +96,13 @@ func (s *publicationService) request(w http.ResponseWriter, r *http.Request) (an
 	a, err := l.session()
 	if err != nil || a.MID == "" || a.MID != params.Get("mid") || a.Revision != params.Get("login") {
 		return nil, errChanged
+	}
+	if kind == "render" {
+		result, e := l.renderVideo(ctx, a, r.Body)
+		if !l.CurrentLogin(a.MID, a.Revision) {
+			return nil, errChanged
+		}
+		return map[string]any{"result": result}, e
 	}
 	if kind == "import" {
 		return l.importMaterial(ctx, a, params.Get("name"), r.Body, r.ContentLength)

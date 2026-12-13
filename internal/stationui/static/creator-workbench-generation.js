@@ -1,11 +1,11 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchGeneration = function ({ app, send, getWork, onUse, ui }) {
+  window.createCreatorWorkbenchGeneration = function ({ app, send, getWork, onUse, ui, local = false }) {
     const { element, button, select } = ui;
     const route = "/api/local/project-tools/comfyui/action";
     const key = "station-creator-video:" + app;
-    const terminal = new Set(["completed", "failed", "cancelled"]);
+    const terminal = new Set(["completed", "failed", "cancelled", "detached"]);
     const controls = new Set(["string", "integer", "number", "boolean"]);
     const node = element("section", "cw-panel cw-generation");
     const prompt = element("textarea");
@@ -28,25 +28,36 @@
     const check = button("刷新进度", "quiet", () => void poll());
     const cancel = button("取消生成", "quiet", () => void poll("cancel"));
     const use = button("用作投稿成片", "", () => { if (work) onUse(work); });
+    const port = element("input");
+    port.type = "number";
+    port.min = "1"; port.max = "65535"; port.value = "8188"; port.required = true;
+    port.addEventListener("input", () => { pending = null; });
+    const detach = button("停止跟踪", "quiet", () => {
+      if (confirm("仅在本机停止跟踪。原任务可能仍在 ComfyUI 中生成，之后不会自动导入。继续吗？")) void poll("detach");
+    });
     const refresh = button("读取工作流", "quiet", () => void load());
     let catalog = [], active = null, artifactID = "", work = null, pending = null, fields = [];
     let visible = false, busy = false, timer, reported = "", loading = false;
-    const appState = (() => {
+    const appState = local ? "" : (() => {
       try { return localStorage.getItem(key) || ""; } catch { return ""; }
     })();
     if (/^[a-f0-9]{64}$/.test(appState)) active = { job_id: appState, state: "running" };
 
     node.append(element("h3", "", "本机生成视频"),
       element("label", "", "画面描述", prompt),
-      element("div", "cw-generation-options", element("label", "", "视频工作流", workflow), refresh),
-      settings, status, progress, preview, element("div", "cw-tools", renderButton, check, cancel, use));
+      element("div", "cw-generation-options", element("label", "", "视频工作流", workflow), local ? element("label", "", "本机 ComfyUI 端口", port) : null, refresh),
+      local ? element("small", "muted", "使用自己启动的本机 ComfyUI 和 H3 模型。成片经 FFmpeg 验证后保存到本账号，不会自动投稿。") : null,
+      settings, status, progress, preview, element("div", "cw-tools", renderButton, check, cancel, local ? detach : null, use));
     workflow.addEventListener("change", () => { pending = null; setupFields(); });
     prompt.addEventListener("input", () => { if (!busy) pending = null; });
 
     function update() {
       const running = active && !terminal.has(active.state);
       const selected = catalog.find((item) => item.id === workflow.value);
-      renderButton.disabled = busy || !!running || !selected;
+      renderButton.disabled = busy || loading || !!running || !selected;
+      detach.hidden = !running || !(reported || active?.state === "needs_review");
+      detach.disabled = busy;
+      port.disabled = busy || loading || !!running;
       renderButton.textContent = pending && !active ? "重试原请求" : "生成视频";
       workflow.disabled = busy || loading || !!running;
       prompt.disabled = busy || !!running;
@@ -54,7 +65,7 @@
       for (const { input } of fields) input.disabled = busy || !!running;
       check.hidden = !running && !(artifactID && !work);
       cancel.hidden = !running;
-      check.disabled = cancel.disabled = busy;
+      check.disabled = cancel.disabled = busy || loading;
       preview.hidden = use.hidden = !work;
       const nodeProgress = active?.progress;
       progress.hidden = !running || nodeProgress?.available !== true || !Number.isFinite(nodeProgress.node_percent);
@@ -64,7 +75,8 @@
         completed: "成片已登记", failed: "生成失败", cancelled: "已取消生成" }[active?.state];
       const step = Number.isFinite(nodeProgress?.step) && Number.isFinite(nodeProgress?.total_steps)
         ? " · 采样 " + nodeProgress.step + " / " + nodeProgress.total_steps : "";
-      status.textContent = reported || (stage ? stage + (!progress.hidden ? step : "") : "");
+      const message = reported || active?.diagnostic || (stage ? stage + (!progress.hidden ? step : "") : "");
+      status.textContent = message + (local && active?.prompt_id ? " · 任务 " + active.prompt_id : "");
       status.classList.toggle("error", !!reported || active?.state === "failed");
     }
     function setupFields() {
@@ -79,7 +91,8 @@
         if (Number.isFinite(parameter.maximum)) input.max = parameter.maximum;
         if (input.type === "number") input.step = parameter.kind === "integer" ? "1" : "any";
         if (input.type === "text" && parameter.max_length) input.maxLength = parameter.max_length;
-        if (defaults[parameter.id] != null) input.value = defaults[parameter.id];
+        if (local && parameter.default != null) input.value = parameter.default;
+        else if (defaults[parameter.id] != null) input.value = defaults[parameter.id];
         input.required = !!parameter.required && input.type !== "checkbox";
         input.addEventListener("input", () => { if (!busy) pending = null; });
         return { parameter, input };
@@ -109,6 +122,10 @@
         workflow.value = [previous, "h3-text-to-video", "wan21-text-video"].find((id) => catalog.some((item) => item.id === id)) || catalog[0]?.id || "";
         if (!catalog.length) reported = "暂未登记可用的文生视频工作流。";
         setupFields();
+        if (local && result.active?.job_id) {
+          await receive(result.active);
+          schedule();
+        }
       } catch (error) {
         reported = error.message;
       } finally { loading = false; update(); }
@@ -120,7 +137,12 @@
     async function receive(result) {
       if (!result?.job_id) throw new Error(result?.message || result?.diagnostic || result?.state || "未取得视频作业编号。");
       active = result;
-      try { localStorage.setItem(key, active.job_id); } catch { /* 当前窗口仍可查询。 */ }
+      if (local) port.value = String(active.port);
+      else try { localStorage.setItem(key, active.job_id); } catch { /* 当前窗口仍可查询。 */ }
+      if (artifactID && artifactID !== result.artifact_id) {
+        work = null;
+        preview.removeAttribute("src");
+      }
       artifactID = result.artifact_id || "";
       if (result.state === "completed" && artifactID) {
         work = await getWork(artifactID);
@@ -132,6 +154,7 @@
       if (busy || !workflow.value || active && !terminal.has(active.state)) return;
       if (!prompt.value.trim()) { prompt.focus(); prompt.reportValidity(); return; }
       if (![prompt, ...fields.map(({ input }) => input)].every((input) => input.reportValidity())) return;
+      if (local && !port.reportValidity()) return;
       if (!pending) {
         const inputs = { prompt: prompt.value.trim() };
         for (const { parameter, input } of fields) {
@@ -140,8 +163,19 @@
         }
         pending = { request_id: crypto.randomUUID(), workflow_id: workflow.value, title: prompt.value.trim().slice(0, 60), inputs };
       }
-      busy = true; reported = ""; work = null; active = null; artifactID = ""; preview.removeAttribute("src"); update();
+      busy = true; reported = ""; update();
       try {
+        if (local && !pending.proof) {
+          pending.port = port.valueAsNumber;
+          const plan = await api("plan", pending);
+          if (!visible || !confirm("用" + plan.workflow + "生成本机视频？\n画面描述和生成参数将交给 127.0.0.1:" + pending.port +
+            " 的 ComfyUI（进程 " + plan.pid + "）。请核对服务来源，将占用本机算力和存储。不会发送账号凭据。")) {
+            pending = null;
+            return;
+          }
+          pending.proof = plan.proof;
+        }
+        work = null; active = null; artifactID = ""; preview.removeAttribute("src");
         await receive(await api("run", pending));
         pending = null;
       } catch (error) { reported = error.message; }

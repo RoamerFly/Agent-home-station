@@ -286,25 +286,30 @@
       back: () => showPage("settings"),
       ui: { element, button, pill }
     });
-    const generation = window.createCreatorWorkbenchGeneration({
-      app, send: sendJSON, ui: { element, button, select },
-      async getWork(id) {
-        const result = await request("/api/local/works/artifact-" + encodeURIComponent(id));
-        const item = result.item;
-        if (!item?.preview_url?.startsWith("/api/local/works/") || !/\.(mp4|webm)$/i.test(item.name)) {
-          throw new Error("生成成片预览暂不可用。");
+    let generationLogin, generation;
+    function generationFor(login) {
+      return window.createCreatorWorkbenchGeneration({
+        app, local: !!standalone, send: standalone ? (_, data) => standalone.videoTask(data, login) : sendJSON, ui: { element, button, select },
+        async getWork(id) {
+          if (standalone) return standalone.generatedWork(id, login);
+          const result = await request("/api/local/works/artifact-" + encodeURIComponent(id));
+          const item = result.item;
+          if (!item?.preview_url?.startsWith("/api/local/works/") || !/\.(mp4|webm)$/i.test(item.name)) {
+            throw new Error("生成成片预览暂不可用。");
+          }
+          return { ...item, id };
+        },
+        onUse(work) {
+          if (state.busy.has("draft") || state.busy.has("materials") || (standalone && state.account.revision !== login)) return;
+          if (standalone) state.publicationKey = "";
+          state.materials = [work, ...state.materials.filter((item) => item.id !== work.id)];
+          state.material = work.id;
+          state.draftJob = null;
+          render();
+          panel.querySelector("[data-focus-key=draftTitle]")?.focus();
         }
-        return { ...item, id };
-      },
-      onUse(work) {
-        if (state.busy.has("draft")) return;
-        state.materials = [work, ...state.materials.filter((item) => item.id !== work.id)];
-        state.material = work.id;
-        state.draftJob = null;
-        render();
-        panel.querySelector("[data-focus-key=draftTitle]")?.focus();
-      }
-    });
+      });
+    }
     const reviewer = window.createPublicationReview({ request, onChange: loadPublications, standalone: !!standalone });
     const rail = element("aside", "cw-rail", brand, nav);
     const navButtons = new Map();
@@ -452,9 +457,14 @@
         element("small", "cw-platform", title),
         element("div", "cw-header-refresh", refresh, refreshStatus),
         button("关闭工作台", "quiet", close)));
+      if (!generation || (standalone && generationLogin !== state.account?.revision)) {
+        generation?.setVisible(false);
+        generationLogin = state.account?.revision;
+        generation = generationFor(generationLogin);
+      }
       const content = state.accountPage ? accountPage.node : ({ overview, rounds, works, settings })[state.page]();
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
-      generation.setVisible(!standalone && !state.accountPage && state.page === "works" && state.workTab === "drafts");
+      generation.setVisible((!standalone || state.account?.logged_in) && !state.accountPage && state.page === "works" && state.workTab === "drafts");
       if (cleanup?.dialog.open) cleanup.syncCatalog();
       cleanup?.syncSettings(state.page === "settings" && !state.accountPage);
       const workList = panel.querySelector(".cw-work-list");
@@ -2603,7 +2613,7 @@
           return content;
         }
         content.append(message("publication-list"), element("div", "cw-works cw-creation-works",
-          element("section", "", standalone ? null : generation.node, queue()), element("section", "cw-draft-column", draftEditor())));
+          element("section", "", generation.node, queue()), element("section", "cw-draft-column", draftEditor())));
         return content;
       }
       content.append(message("automation"), message("comment-settings"), commentSettingsStatus(), message("round-action"));
