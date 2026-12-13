@@ -61,8 +61,9 @@ func validOps(ops []string) bool {
 	if len(ops) == 0 {
 		return false
 	}
+	known := []string{"list", "read", "search", "mkdir", "create", "edit", "delete", "restore", "recursive"}
 	for i, op := range ops {
-		if (op != "list" && op != "read" && op != "search" && op != "mkdir" && op != "create" && op != "edit" && op != "delete" && op != "restore") || slices.Contains(ops[:i], op) {
+		if !slices.Contains(known, op) || slices.Contains(ops[:i], op) {
 			return false
 		}
 	}
@@ -256,9 +257,9 @@ func (a Access) Change(id, path string, ops []string, revoke bool) error {
 }
 
 type workspace struct {
-	scope, revision string
-	directories     []agenthost.Directory
-	roots           map[string]selectedRoot
+	scope, revision, state string
+	directories            []agenthost.Directory
+	roots                  map[string]selectedRoot
 }
 
 func (a Access) snapshot() (workspace, error) {
@@ -268,6 +269,7 @@ func (a Access) snapshot() (workspace, error) {
 		return w, err
 	}
 	err = a.withRegistry(false, func(state string, r registry) error {
+		w.state = state
 		w.revision = sumJSON(r)
 		w.scope = sumJSON([]string{scope, w.revision})
 		w.roots = map[string]selectedRoot{}

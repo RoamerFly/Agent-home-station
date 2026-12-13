@@ -25,6 +25,7 @@ import (
 // A durable task binds the exact input by digest. The submitted bytes never
 // enter the ledger, the effective parameters or a status response.
 type changeSpec struct {
+	Directory *treeSpec   `json:"directory,omitempty"`
 	RestoreID string      `json:"restore_id,omitempty"`
 	Upload    *uploadSpec `json:"upload,omitempty"`
 	Path      string      `json:"path"`
@@ -47,6 +48,7 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 		var f struct {
 			Path      string          `json:"path"`
 			Expected  string          `json:"expected_sha256"`
+			Directory json.RawMessage `json:"directory"`
 			RestoreID json.RawMessage `json:"restore_id"`
 		}
 		if tooltask.Decode(req.Parameters, &f) != nil {
@@ -57,6 +59,12 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 			return req, nil, tooltask.ErrInvalid
 		}
 		p.Path, p.Expected = f.Path, strings.ToLower(f.Expected)
+		if f.Directory != nil {
+			p.Directory = &treeSpec{}
+			if tooltask.Decode(f.Directory, p.Directory) != nil || p.Directory.Entries < 1 || !p.Directory.Recursive && p.Directory.Entries != 1 {
+				return req, nil, tooltask.ErrInvalid
+			}
+		}
 		if req.Operation == "server_delete" {
 			if f.RestoreID != nil {
 				return req, nil, tooltask.ErrInvalid
@@ -174,6 +182,9 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	if !ok || right == "" || !slices.Contains(g.Allow, right) || (right == "edit" || right == "delete" || right == "restore") && !slices.Contains(g.Allow, "read") {
 		return plan, tooltask.ErrDenied
 	}
+	if p.Directory != nil && !g.treeAllowed(right, p.Directory.Recursive) {
+		return plan, tooltask.ErrDenied
+	}
 	plan.Authorization = w.scope
 	plan.Effective, _ = json.Marshal(p)
 	plan.Check = func() bool {
@@ -213,7 +224,9 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		}
 		journal := publication{ctx: ctx, store: store, caller: a.Caller, task: req.TaskID, key: publicationKey(w, req, binary, p), observe: observe}
 		var err error
-		if p.Upload != nil {
+		if p.Directory != nil {
+			err = a.moveTree(w, req, binary, g, p, &out, checkpoint, commit, &journal)
+		} else if p.Upload != nil {
 			err = a.upload(w, req, binary, g, p, data, &out, checkpoint, commit, &journal)
 		} else if right == "mkdir" {
 			out.Progress = tooltask.Progress{Unit: "directories", Total: 1}
@@ -237,6 +250,8 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		case err == nil:
 		case errors.Is(err, tooltask.ErrCancelled), errors.Is(err, context.Canceled):
 			out.ErrorCode = "cancelled"
+		case errors.Is(err, errNotEmpty), errors.Is(err, errTreeBlocked), errors.Is(err, errTreeVolume):
+			out.ErrorCode = err.Error()
 		case errors.Is(err, errExists), errors.Is(err, os.ErrExist):
 			out.ErrorCode = "already_exists"
 		case errors.Is(err, errMissing):
@@ -382,6 +397,10 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 					return empty, e
 				}
 				dir.Close()
+			} else if want.Directory != nil {
+				if e := a.verifyTree(ctx, w, req, binary, g, want, verified); e != nil {
+					return empty, e
+				}
 			} else if child.Operation == "server_delete" {
 				if err := a.verifyDeleted(ctx, w, binary, g, want, verified); err != nil {
 					return empty, err

@@ -29,9 +29,9 @@
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete` 和 `server_restore`。尚不提供独立执行 |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete` 和 `server_restore`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.6`，其余三包为 `0.1.6`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.7`，其余三包为 `0.1.7`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -112,7 +112,8 @@ $request | .\temp\Tool.exe --input "D:\样例\视频.mp4" --state "D:\工具数�
 ~~~powershell
 $state = "D:\工具数据"
 .\Tool.exe --state $state --grant work --directory "D:\示例项目" --allow list,read,search
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 $q = @{protocol=1; caller="local-owner"; task_id="query-1"; tool="project-development"; action="query"; operation="server_status"; parameters=@{}}
 $q | ConvertTo-Json -Compress | .\Tool.exe --state $state
 $q.resources = @("work")
@@ -158,7 +159,8 @@ do {
 在独立工具目录打开 PowerShell。下面的例子在临时目录新建一个项目和一份独立的授权记录，不会修改已有的项目授权。结束时会显示测试目录，方便核对文件。
 
 ~~~powershell
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 $demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $state = Join-Path $demo "工具数据"
 $project = Join-Path $demo "示例项目"
@@ -193,7 +195,7 @@ $demo
 
 ### 跨进程分段写入
 
-用项目开发工具 0.1.6 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.7 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -249,12 +251,13 @@ $r.artifacts
 
 ### 可恢复删除一个文件
 
-项目开发工具 0.1.6 和配套工作台支持普通文件的删除和原位恢复。这两项都要有 `read`，另分别需要 `delete` 和 `restore`。只授权编辑不能删除。工具会拒绝目录、链接、附加数据流和无法按当前目录继承权限重建的文件。
+项目开发工具 0.1.6 和配套工作台支持普通文件的删除和原位恢复。这两项都要有 `read`，另分别需要 `delete` 和 `restore`。只授权编辑不能删除。单文件请求会拒绝目录、链接、附加数据流和无法按当前目录继承权限重建的文件。
 
 以下示例会在临时目录新建一份测试文件。工具核对原件摘要，将内容写入私有目录并回读核验，成功后才移除原件。复制和回读各计一次字节进度，`artifacts[0].bytes` 是文件实际大小。请给工具数据所在盘留足空间。
 
 ~~~powershell
-$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
 $demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $state = Join-Path $demo "工具数据"
 $project = Join-Path $demo "临时项目"
@@ -287,9 +290,57 @@ $demo
 ~~~
 
 - **恢复编号**来自删除成功回执的 `effective_parameters.restore_id`，等于原删除任务号。恢复要换新任务号，保留原目录 ID、相对路径和完整摘要。同名时返回 `already_exists`，先核对新文件并另存，再用新任务号恢复。恢复会重建文件和核对内容，文件 ID、创建和修改时间可能变化。
-- **私有副本**按原始字节保存在工具数据的 `component-tasks/project-development/trash` 下。请保管整个私有目录。恢复成功后移除副本。当前不支持递归或永久删除。
+- **私有副本**按原始字节保存在工具数据的 `component-tasks/project-development/trash` 下。请保管整个私有目录。恢复成功后移除副本。当前不支持永久删除。
 - **授权变化**会使旧恢复编号无法由应用继续使用。改授权或换程序前请先恢复所需文件。变更后，主人仍可用 `.\Tool.exe --state $state --inspect-trash $id` 核对已完成删除的副本。工作台任务再带原来的 `--caller bilibili --session demo` 等参数。`relative_to_state` 给出相对于工具数据目录的副本位置，可由主人复制到安全的新位置。此命令只查验内容，不改项目，也不会给应用重新授权。
 - **进程中断**时保留副本和原账本，按下节核对原任务。`not_deleted` 表示原件仍在，`not_published` 表示恢复未写入目标。状态未定时保留全部资料，尤其不要重发删除。
+
+### 可恢复删除一个目录
+
+项目开发工具 0.1.7 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
+
+- 空目录的预览和删除要求 `list`、`read`、`delete`，恢复要求 `list`、`read`、`restore`。默认只允许空目录，遇到非空目录返回 `directory_not_empty`。
+- 删除非空目录，还要在主人目录和所用会话分别授权 `recursive`，预览时明确传 `recursive=true`。恢复也检查递归权限。
+- `server_delete_preview` 会完整核对文件和目录，`limit` 控制每页显示的条数。`manifest` 中 `.` 指目标目录本身，包含在总数里。分页时沿用 `continuation`。预览期间文件变化会使续页或提交失效，需要重新预览。
+- 含私有条目、链接、附加数据流或无法核验的子项时，`directory_blocked` 表示整项停止。结果不会列出被拦截的私有文件名。
+- 成功回执的 `manifest` 记录实际清单和逐项版本，文件还带字节数与 SHA-256。清单含相对路径，会保存在私有任务账本中。恢复时原位置被占用会返回 `already_exists`，不会合并或覆盖已有目录。
+
+下面的演示只操作新建的临时项目。示例分两页查看清单，再删除和恢复刚创建的目录。用于真实项目时，请在提交删除前核对全部页面，并保存删除回执。
+
+~~~powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$project = Join-Path $demo "示例项目"
+$folder = Join-Path $project "草稿"
+New-Item -ItemType Directory -Path (Join-Path $folder "空目录") -Force | Out-Null
+$file = Join-Path $folder "说明.txt"
+[IO.File]::WriteAllText($file, "保留原件")
+.\Tool.exe --state $state --grant work --directory $project --allow list,read,delete,restore,recursive
+$q = @{protocol=1; caller="local-owner"; task_id="check-dir"; tool="project-development"; action="query"; resources=@("work"); operation="server_delete_preview"; parameters=@{path="草稿"; recursive=$true; limit=2}}
+do {
+    $page = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+    if ($page.state -notin "partial","completed") { throw "无法核对清单" }
+    $page.result.manifest
+    $q.parameters = $page.continuation
+} while ($page.state -eq "partial")
+$q.action = "submit"
+$q.task_id = "remove-dir"
+$q.operation = "server_delete"
+$q.parameters = @{path="草稿"; expected_sha256=$page.result.expected_sha256; directory=$page.result.directory}
+$deleted = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($deleted.state -ne "completed" -or (Test-Path -LiteralPath $folder)) { throw "删除未核实" }
+$id = $deleted.effective_parameters.restore_id
+.\Tool.exe --state $state --inspect-trash $id
+$q.task_id = "restore-dir"
+$q.operation = "server_restore"
+$q.parameters.restore_id = $id
+$restored = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($restored.state -ne "completed" -or [IO.File]::ReadAllText($file) -ne "保留原件" -or !(Test-Path -LiteralPath (Join-Path $folder "空目录"))) { throw "恢复未核实" }
+$demo
+~~~
+
+提交中断后按原任务调用 `recover` 核对两侧的位置和清单。未发生移动时会返回 `not_deleted` 或 `not_published`。原位置和暂存位置都有内容，或清单无法匹配时，先保留两处数据，不要重复删除。主人可用 `--inspect-trash` 核验已完成删除且仍在私有目录中的原目录。
 
 ### 写入中断后如何核对
 

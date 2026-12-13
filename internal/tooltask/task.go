@@ -45,7 +45,18 @@ type Artifact struct {
 	Bytes  int64  `json:"bytes"`
 }
 
+// ManifestEntry describes a verified item affected by a directory change.
+// Paths are relative to the requested directory, never local absolute paths.
+type ManifestEntry struct {
+	Path      string `json:"path"`
+	Directory bool   `json:"directory"`
+	Version   string `json:"version"`
+	Bytes     int64  `json:"bytes"`
+	SHA256    string `json:"sha256,omitempty"`
+}
+
 type Outcome struct {
+	Manifest     []ManifestEntry `json:"manifest,omitempty"`
 	Progress     Progress        `json:"progress"`
 	Artifacts    []Artifact      `json:"artifacts,omitempty"`
 	Continuation json.RawMessage `json:"continuation,omitempty"`

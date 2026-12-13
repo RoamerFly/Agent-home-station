@@ -39,7 +39,14 @@ func TestPublicationProcess(t *testing.T) {
 		return
 	}
 	a := Access{State: state, Caller: "local-owner"}
-	req, body, err := normalizeChange(crashRequest(a, os.Getenv("AHS_TEST_PUBLISH_TYPE")))
+	input := crashRequest(a, os.Getenv("AHS_TEST_PUBLISH_TYPE"))
+	if raw := os.Getenv("AHS_TEST_TREE_REQUEST"); raw != "" {
+		input = tooltask.Request{}
+		if tooltask.Decode([]byte(raw), &input) != nil {
+			t.Fatal("invalid child request")
+		}
+	}
+	req, body, err := normalizeChange(input)
 	if err != nil {
 		t.Fatal(err)
 	}

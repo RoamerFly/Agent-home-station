@@ -130,6 +130,10 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	if !ok {
 		return status()
 	}
+	if p.Directory != nil {
+		a.recoverTree(ctx, w, svc, job, req, g, p, r)
+		return status()
+	}
 	if req.Operation == "server_delete" {
 		a.recoverDeletion(ctx, w, svc, job, g, p, r)
 		return status()

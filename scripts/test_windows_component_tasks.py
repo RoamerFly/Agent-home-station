@@ -178,10 +178,48 @@ def verify_uploads(call, change, project, dirname):
             not (project / abandoned["path"]).exists(), "reused abandoned transfer")
 
 
+def verify_directory_changes(call, change, project, dirname):
+    path = dirname + "/目录树"
+    folder = project / path
+    (folder / "sub" / "空目录").mkdir(parents=True)
+    file = folder / "sub" / "原件.bin"
+    file.write_bytes(bytes(range(256)) * 1025)
+    preview = dict(change, task_id="tree-query", action="query", operation="server_delete_preview",
+                   parameters=dict(path=path))
+    require(call(preview)["error_code"] == "directory_not_empty", "implicitly recursive delete")
+    preview["parameters"].update(recursive=True, limit=2)
+    page = call(preview)
+    require(page["state"] == "partial", "missing tree cursor")
+    next_page = call(dict(preview, parameters=page["continuation"]))
+    manifest = page["result"]["manifest"] + next_page["result"]["manifest"]
+    require(len(manifest) == 4 and next_page["state"] == "completed" and
+            next_page["result"]["expected_sha256"] == page["result"]["expected_sha256"], "mixed manifest")
+    args = {key: page["result"][key] for key in ("path", "directory", "expected_sha256")}
+    delete = dict(change, task_id="tree-delete", operation="server_delete", parameters=args)
+    (folder / ".env").write_bytes(b"synthetic")
+    require(call(preview)["error_code"] == "directory_blocked" and
+            call(dict(delete, task_id="tree-private"))["error_code"] == "directory_blocked" and file.exists(),
+            "private entry was skipped")
+    (folder / ".env").rename(folder.parent / "preserved.txt")
+    original = digest(file)
+    deleted = call(delete)
+    require(deleted["state"] == "completed" and deleted["manifest"] == manifest and not folder.exists() and
+            deleted["progress"]["processed"] == 4, "wrong deleted tree")
+    restore = dict(change, task_id="tree-restore", operation="server_restore", parameters=dict(
+        args, restore_id=deleted["effective_parameters"]["restore_id"]))
+    folder.mkdir()
+    require(call(dict(restore, task_id="tree-conflict"))["error_code"] == "already_exists" and
+            call(delete) == dict(deleted, reused=True) and folder.exists(), "tree collision")
+    folder.rename(folder.with_name("replacement"))
+    restored = call(restore)
+    require(restored["state"] == "completed" and restored["manifest"] == manifest and
+            digest(file) == original and (folder / "sub" / "空目录").is_dir(), "incomplete restored tree")
+
+
 def verify_changes(native, root, apps, pin):
     project = root / "写入测试"
     project.mkdir()
-    rights = "read,create,mkdir,edit,delete,restore"
+    rights = "list,read,create,mkdir,edit,delete,restore,recursive"
     grant(native, root, "--grant", "write", "--directory", project, "--allow", rights)
     for key in ("local-owner", *apps):
         owner = key == "local-owner"
@@ -270,6 +308,7 @@ def verify_changes(native, root, apps, pin):
         require(restored["state"] == "completed" and not backup.exists() and target.read_bytes() == b"newer" and
                 restored["artifacts"][0]["sha256"] == digest(target), "restore failed")
         require(call(restore) == dict(restored, reused=True), "restore replay")
+        verify_directory_changes(call, change, project, dirname)
         verify_uploads(call, change, project, dirname)
         if not owner:
             data = b"cleanup"
@@ -414,7 +453,7 @@ def verify(package=None, station_catalog=False):
             row, = catalog["tools"]
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
-                    ["project.digest", "server_status", "server_list", "server_read", "server_search",
+                    ["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview",
                      "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
@@ -451,7 +490,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

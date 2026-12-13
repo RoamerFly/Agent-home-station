@@ -351,11 +351,12 @@ func (a Access) recoverDeletion(ctx context.Context, w workspace, svc tooltask.S
 // TrashInfo is only for the local owner CLI. Never forward vault locations
 // into application replies or automatically reauthorize an expired session.
 type TrashInfo struct {
-	Root   string `json:"root_id"`
-	Path   string `json:"path"`
-	Copy   string `json:"relative_to_state"`
-	Bytes  int64  `json:"bytes"`
-	SHA256 string `json:"sha256"`
+	Directory bool   `json:"directory,omitempty"`
+	Root      string `json:"root_id"`
+	Path      string `json:"path"`
+	Copy      string `json:"relative_to_state"`
+	Bytes     int64  `json:"bytes"`
+	SHA256    string `json:"sha256"`
 }
 
 // InspectTrash verifies bytes without writing to the original project.
@@ -381,6 +382,9 @@ func (a Access) InspectTrash(ctx context.Context, id string) (TrashInfo, error) 
 		return empty, tooltask.ErrDenied
 	}
 	original := workspace{scope: job.Context.Authorization}
+	if spec.Directory != nil {
+		return a.inspectTree(ctx, original, req, job.PackageDigest, spec, out)
+	}
 	backup, err := a.openTrash(original, job.PackageDigest, spec, false)
 	if err != nil {
 		return empty, err

@@ -117,6 +117,8 @@ func (a Access) QueryAt(ctx context.Context, req tooltask.Request, expected stri
 	switch {
 	case ctx.Err() != nil:
 		r.ErrorCode = "interrupted"
+	case errors.Is(err, errNotEmpty), errors.Is(err, errTreeBlocked), errors.Is(err, errTreeVolume):
+		r.ErrorCode = err.Error()
 	case errors.Is(err, errMissing):
 		r.ErrorCode = "not_found"
 	case errors.Is(err, tooltask.ErrInvalid):
@@ -155,6 +157,8 @@ func (w workspace) query(ctx context.Context, req tooltask.Request, check func()
 	}
 	var result, next any
 	switch req.Operation {
+	case "server_delete_preview":
+		result, next, err = grant.previewTree(w, req.Resources[0], req.Parameters, check)
 	case "server_list":
 		if !slices.Contains(grant.Allow, "list") {
 			return "", nil, nil, tooltask.ErrDenied

@@ -30,11 +30,6 @@ func relativeFile(parent *os.File, name string, create bool) (*os.File, error) {
 }
 
 func openRelativeFile(parent *os.File, name string, create, writable bool) (*os.File, error) {
-	value, err := windows.NewNTUnicodeString(name)
-	if err != nil {
-		return nil, tooltask.ErrInvalid
-	}
-	attrs := windows.OBJECT_ATTRIBUTES{Length: uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})), RootDirectory: windows.Handle(parent.Fd()), ObjectName: value, Attributes: windows.OBJ_CASE_INSENSITIVE}
 	access, disposition := uint32(windows.GENERIC_READ|windows.DELETE|windows.SYNCHRONIZE), uint32(windows.FILE_OPEN)
 	if writable {
 		access |= windows.GENERIC_WRITE
@@ -42,8 +37,17 @@ func openRelativeFile(parent *os.File, name string, create, writable bool) (*os.
 	if create {
 		disposition = windows.FILE_CREATE
 	}
+	return openPinned(parent, name, access, disposition, windows.FILE_NON_DIRECTORY_FILE)
+}
+
+func openPinned(parent *os.File, name string, access, disposition, kind uint32) (*os.File, error) {
+	value, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return nil, tooltask.ErrInvalid
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{Length: uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})), RootDirectory: windows.Handle(parent.Fd()), ObjectName: value, Attributes: windows.OBJ_CASE_INSENSITIVE}
 	var h windows.Handle
-	err = windows.NtCreateFile(&h, access, &attrs, &windows.IO_STATUS_BLOCK{}, nil, windows.FILE_ATTRIBUTE_NORMAL, 0, disposition, windows.FILE_SYNCHRONOUS_IO_NONALERT|windows.FILE_NON_DIRECTORY_FILE|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
+	err = windows.NtCreateFile(&h, access, &attrs, &windows.IO_STATUS_BLOCK{}, nil, windows.FILE_ATTRIBUTE_NORMAL, 0, disposition, windows.FILE_SYNCHRONOUS_IO_NONALERT|kind|windows.FILE_OPEN_REPARSE_POINT, 0, 0)
 	if err != nil {
 		if errors.Is(err, windows.STATUS_OBJECT_NAME_NOT_FOUND) {
 			return nil, errMissing
