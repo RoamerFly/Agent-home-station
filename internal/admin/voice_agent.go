@@ -67,43 +67,7 @@ func (p *permittedTools) accessibleVoices() ([]voiceEntry, error) {
 		public[i].Public = true
 		seen[public[i].ID] = true
 	}
-	// A persisted owner task carries the owner's authorization into its
-	// continuation trace. This matters after a restart: the continuation may
-	// no longer have the original chat sender fields attached, but it must still
-	// be able to select the owner's private RVC/GPT-SoVITS voice.
-	ownerTask := false
-	// The scheduler may resume a task in a delivery conversation whose thread
-	// no longer matches the task's original source thread.  Resolve the
-	// persisted task by account and ID first, then validate the persisted
-	// owner identity and source thread.  Using lookupTask with the current
-	// continuation thread alone made private voices disappear after recovery.
-	ownerTaskAuthorized := func(task agentTask) bool {
-		c := p.manager.agent.config()
-		return task.OwnerRequested && task.Account == p.manager.native.Account() &&
-			contains(c.OwnerIDs, task.Sender) && c.allowsPrivilegedThread(task.Thread) &&
-			permittedRecipient(p.manager.Config().Config, task.Thread)
-	}
-	for _, candidate := range []string{p.trace.TaskID, p.trace.TraceID, strings.TrimPrefix(p.trace.TraceID, "recover-")} {
-		if candidate == "" || ownerTask {
-			continue
-		}
-		if task, ok := p.manager.agent.lookupTask(candidate, p.trace.Account, p.trace.Thread); ok {
-			ownerTask = ownerTaskAuthorized(task)
-		}
-		if ownerTask {
-			break
-		}
-		// A recovery can legitimately change the delivery thread.  Search the
-		// persisted task/history by account without trusting the model-provided
-		// thread, while retaining the owner and recipient checks above.
-		for _, task := range p.manager.agent.list(p.trace.Account, "") {
-			if task.ID == candidate && ownerTaskAuthorized(task) {
-				ownerTask = true
-				break
-			}
-		}
-	}
-	if p.privileged() || ownerTask {
+	if p.privateVoiceAllowed() {
 		private, err := readVoiceEntries(p.manager.privateVoiceLibrary())
 		if err != nil {
 			return nil, err
@@ -117,8 +81,38 @@ func (p *permittedTools) accessibleVoices() ([]voiceEntry, error) {
 	return public, nil
 }
 
+// Recovery can deliver in a different thread. Only the scheduler's exact
+// task and its recorded destination can carry the original owner's access.
+// Ordinary message trace IDs and their prefixes are never task credentials.
+func (p *permittedTools) privateVoiceAllowed() bool {
+	if !p.agentToolsAllowed() || p.trace.Sender == "" {
+		return false
+	}
+	if p.trace.TaskID == "" {
+		return p.privileged()
+	}
+	task, ok := p.manager.agent.lookupTask(p.trace.TaskID, p.trace.Account, "")
+	if !ok || task.Sender != p.trace.Sender || task.State == "cancelled" || task.State == "stopped" ||
+		(p.trace.Thread != task.Thread && p.trace.Thread != taskDeliveryThread(task)) ||
+		p.manager.validateTaskSource(task) != nil {
+		return false
+	}
+	if p.trace.Thread == task.Thread && p.privileged() {
+		return true
+	}
+	cfg := p.manager.agent.config()
+	return task.OwnerRequested && cfg.CrossConversation && cfg.TasksEnabled &&
+		contains(cfg.OwnerIDs, task.Sender) && cfg.allowsPrivilegedThread(task.Thread) &&
+		permittedRecipient(p.manager.Config().Config, task.Thread)
+}
+
 func voiceSummary(v voiceEntry) map[string]any {
-	return map[string]any{"id": v.ID, "name": v.Name, "role": v.Role, "directory": v.Directory, "engine": v.Engine, "status": v.Status, "public": v.Public, "weight_files": len(v.Weights), "reference_files": len(v.References), "preview_files": len(v.Previews)}
+	return map[string]any{"id": v.ID, "name": v.Name, "role": v.Role, "engine": v.Engine, "status": v.Status, "public": v.Public, "weight_files": len(v.Weights), "reference_files": len(v.References), "preview_files": len(v.Previews)}
+}
+
+func voiceEntryDigest(v voiceEntry) string {
+	raw, _ := json.Marshal([]any{v.Public, v})
+	return namedSpeechSHA(raw)
 }
 
 func privateVoiceRelative(f voiceFile) (string, error) {
@@ -184,6 +178,15 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 			}
 		}
 		if name == "voice_library_read" {
+			// File IDs are enough for prepare. Absolute registrations and role
+			// folder layout are implementation details of the host library.
+			for i := range files {
+				files[i].Path, files[i].Relative = "", ""
+				files[i].Filename = filepath.Base(files[i].Filename)
+				if !voiceObjectName.MatchString(files[i].File) {
+					files[i].File = ""
+				}
+			}
 			row := voiceSummary(v)
 			row["notes"], row["files"], row["recommended_weights"], row["synthesis_instruction"] = v.Notes, files, v.Recommended, v.Instruction
 			row["engine_compatibility"] = map[string]any{"direct_rvc_cover": voiceSupportsRVC(v), "instruction": "同一声线可同时登记 GPT-SoVITS 朗读权重和 RVC 换声权重；按实际可用的权重选择工具。"}
@@ -201,6 +204,27 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 		}
 		if !v.Public && (!p.privileged() || !p.manager.agent.config().CrossConversation) {
 			return "", toolInputError("private_voice_prepare_requires_owner_account_global_access")
+		}
+		original := p.trace
+		signature := voiceEntryDigest(v)
+		current := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !p.agentToolsAllowed() || p.trace.Account != original.Account || p.trace.Thread != original.Thread ||
+				p.trace.Sender != original.Sender || p.trace.TaskID != original.TaskID || p.trace.TraceID != original.TraceID ||
+				!v.Public && (!p.privileged() || !p.manager.agent.config().CrossConversation) {
+				return errors.New("voice_prepare_authorization_changed")
+			}
+			entries, err := p.accessibleVoices()
+			if err == nil {
+				for _, entry := range entries {
+					if entry.ID == v.ID && voiceEntryDigest(entry) == signature {
+						return nil
+					}
+				}
+			}
+			return errors.New("voice_prepare_registration_changed")
 		}
 		base := p.executionContext().Conversation
 		if !v.Public {
@@ -267,7 +291,7 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 		}
 		prepared := []map[string]any{}
 		for _, f := range selected {
-			if err := ctx.Err(); err != nil {
+			if err := current(); err != nil {
 				return "", err
 			}
 			if !voiceObjectName.MatchString(f.File) || len(f.Hash) != 64 || !strings.HasPrefix(f.File, f.Hash+".") || f.Bytes <= 0 {
@@ -295,7 +319,7 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 				target = relative
 			}
 			if e == nil {
-				e = publishVerifiedStream(root, target, &uploadContextReader{ctx: ctx, reader: src}, f.Bytes, f.Hash)
+				e = publishVerifiedStreamChecked(root, target, &uploadContextReader{ctx: ctx, reader: src}, f.Bytes, f.Hash, current)
 				src.Close()
 			}
 			srcRoot.Close()
@@ -303,6 +327,9 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 				return "", e
 			}
 			prepared = append(prepared, map[string]any{"file_id": f.File, "filename": f.Filename, "path": filepath.Join(dest, target), "sha256": f.Hash, "bytes": f.Bytes, "kind": f.Kind})
+		}
+		if err := current(); err != nil {
+			return "", err
 		}
 		return encode(map[string]any{"voice_id": v.ID, "files": prepared, "global": !v.Public, "directory": dest, "engine": v.Engine, "status": v.Status, "synthesized": false, "wechat_sends": 0, "instruction": "可用server_read/list及隔离Shell读取本次准备的真实文件；私有条目用global=true。只准备文件，未运行模型，不修改默认音色。"})
 	}

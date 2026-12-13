@@ -15,6 +15,10 @@ import (
 // link atomically exposes the staged inode; the stage is a copy, never a link
 // to the original asset, so editing an inbox cannot alter the cached original.
 func publishVerifiedStream(root *os.Root, name string, src io.Reader, size int64, hash string) error {
+	return publishVerifiedStreamChecked(root, name, src, size, hash, nil)
+}
+
+func publishVerifiedStreamChecked(root *os.Root, name string, src io.Reader, size int64, hash string, allowed func() error) error {
 	verify := func() error {
 		f, e := workspacefs.OpenRegular(root, name)
 		if e != nil {
@@ -60,6 +64,11 @@ func publishVerifiedStream(root *os.Root, name string, src io.Reader, size int64
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	if allowed != nil {
+		if e = allowed(); e != nil {
+			return e
+		}
 	}
 	if e = root.Link(temp, name); e != nil {
 		if os.IsExist(e) {

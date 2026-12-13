@@ -73,3 +73,22 @@ func TestWindowsProjectSourceRejectsCheckoutJunction(t *testing.T) {
 		t.Fatal("redirected copy changed", err)
 	}
 }
+
+func TestWindowsVoiceRegistrationRejectsJunction(t *testing.T) {
+	_, p, _, public := voiceAgentFixture(t)
+	root := p.manager.publicVoiceLibrary()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "model.ckpt"), []byte("synthetic public-voice"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", filepath.Join(root, "redirect"), outside)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cannot prepare test junction: %v %s", err, out)
+	}
+	public.Weights[0].Relative = "redirect/model.ckpt"
+	publicVoiceObjectCatalogue(t, root, public.Weights[0])
+	if got, err := p.Call(t.Context(), "voice_library_prepare", json.RawMessage(`{"voice_id":"public-synthetic"}`)); err == nil || got != "" {
+		t.Fatal("junction outside registration accepted", got)
+	}
+}
