@@ -506,57 +506,65 @@ func TestLocalMusicSamplingErrorFieldGrammarRetainsOnlySafeNativeKeys(t *testing
 }
 
 func TestLocalMusicAdministratorOverrideRevocationStopsMutation(t *testing.T) {
-	for _, phase := range []string{"before", "during"} {
-		t.Run(phase, func(t *testing.T) {
-			f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
-			if err := f.manager.agent.task(agentTask{ID: "original-task", Account: "test", Thread: "filehelper", Sender: access.trace.Sender, State: "waiting", MusicJob: "original-job"}); err != nil {
-				t.Fatal(err)
-			}
-			cfg := f.manager.agent.config()
-			cfg.OwnerIDs = []string{"synthetic-administrator"}
-			cfg.PrivilegedThreads = []string{"filehelper"}
-			if err := f.manager.agent.save(cfg); err != nil {
-				t.Fatal(err)
-			}
-			access.trace.Source = nil
-			access.trace.Sender = "synthetic-administrator"
-			p, err := access.newLocalMusicPluginPolicy(t.Context(), "POST", "/jobs/original-job/resume", map[string]bool{}, "")
-			if err != nil {
-				t.Fatal("explicit administrator override rejected", err)
-			}
-			j, cap := localMusicDurableJob(t, p)
-			revoke := func() {
-				cfg = f.manager.agent.config()
-				cfg.OwnerIDs = nil
+	for _, request := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/jobs/original-job/resume", map[string]bool{}},
+		{"GET", "/jobs/original-job/audio", nil},
+	} {
+		for _, phase := range []string{"before", "during"} {
+			t.Run(request.method+"-"+phase, func(t *testing.T) {
+				f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
+				if err := f.manager.agent.task(agentTask{ID: "original-task", Account: "test", Thread: "filehelper", Sender: access.trace.Sender, State: "waiting", MusicJob: "original-job"}); err != nil {
+					t.Fatal(err)
+				}
+				cfg := f.manager.agent.config()
+				cfg.OwnerIDs = []string{"synthetic-administrator"}
+				cfg.PrivilegedThreads = []string{"filehelper"}
 				if err := f.manager.agent.save(cfg); err != nil {
 					t.Fatal(err)
 				}
-			}
-			calls := 0
-			p.post = func(context.Context, string, string, []byte, string, string, string) ([]byte, string, int, error) {
-				calls++
-				if phase == "during" {
+				access.trace.Source = nil
+				access.trace.Sender = "synthetic-administrator"
+				p, err := access.newLocalMusicPluginPolicy(t.Context(), request.method, request.path, request.body, "")
+				if err != nil {
+					t.Fatal("explicit administrator override rejected", err)
+				}
+				j, cap := localMusicDurableJob(t, p)
+				revoke := func() {
+					cfg = f.manager.agent.config()
+					cfg.OwnerIDs = nil
+					if err := f.manager.agent.save(cfg); err != nil {
+						t.Fatal(err)
+					}
+				}
+				calls := 0
+				p.post = func(context.Context, string, string, []byte, string, string, string) ([]byte, string, int, error) {
+					calls++
+					if phase == "during" {
+						revoke()
+					}
+					return []byte(`{"id":"original-job"}`), "application/json", 200, nil
+				}
+				if phase == "before" {
 					revoke()
 				}
-				return []byte(`{"id":"original-job"}`), "application/json", 200, nil
-			}
-			if phase == "before" {
-				revoke()
-			}
-			if _, err = p.Service(t.Context(), j, cap, "wechat/music_bridge", p.arguments); err == nil {
-				t.Fatal("revoked administrator mutated original requester job")
-			}
-			want := 0
-			if phase == "during" {
-				want = 1
-			}
-			if calls != want {
-				t.Fatal("revoked administrator transport replayed", calls, want)
-			}
-			if _, err = p.Validate(t.Context(), j, cap, json.RawMessage(`{}`)); err == nil {
-				t.Fatal("revoked administrator retained result")
-			}
-		})
+				if _, err = p.Service(t.Context(), j, cap, "wechat/music_bridge", p.arguments); err == nil {
+					t.Fatal("revoked administrator retained access to original job")
+				}
+				want := 0
+				if phase == "during" {
+					want = 1
+				}
+				if calls != want {
+					t.Fatal("revoked administrator transport replayed", calls, want)
+				}
+				if _, err = p.Validate(t.Context(), j, cap, json.RawMessage(`{}`)); err == nil {
+					t.Fatal("revoked administrator retained result")
+				}
+			})
+		}
 	}
 }
 

@@ -213,7 +213,24 @@ func (p *permittedTools) localMusicAuthorization() string {
 	return namedSpeechSHA(b)
 }
 
+// A foreground query has no scheduler task ID. Never select a requester or
+// a recipe by map order when the same provider ID appears more than once.
+func (p *permittedTools) localMusicJobTask(id string) (*agentTask, error) {
+	var match *agentTask
+	for _, task := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
+		if task.MusicJob != id || p.trace.TaskID != "" && p.trace.TaskID != task.ID {
+			continue
+		}
+		if match != nil {
+			return nil, errors.New("music_local_ambiguous_task")
+		}
+		match = &task
+	}
+	return match, nil
+}
+
 func (p *permittedTools) localMusicTaskProof(method, path, id string) (string, error) {
+	audio := id != "" && method == "GET" && path == "/jobs/"+id+"/audio"
 	privilegeProof := ""
 	if p.privileged() {
 		settings := p.manager.agent.config()
@@ -222,7 +239,10 @@ func (p *permittedTools) localMusicTaskProof(method, path, id string) (string, e
 	}
 	proofFor := func(task agentTask) (string, error) {
 		cancelledMetadata := task.State == "cancelled" && p.trace.TaskID == "" && method == "GET" && id != "" && path == "/jobs/"+id
-		administrator := (method == "POST" || task.State == "cancelled") && task.Sender != p.trace.Sender
+		if audio && (task.Sender == "" || task.State == "stopped" || !p.musicAudioVoiceMatches(task)) {
+			return "", errors.New("music_local_audio_not_authorized")
+		}
+		administrator := (method == "POST" || audio || task.State == "cancelled") && task.Sender != p.trace.Sender
 		if task.State == "cancelled" && !cancelledMetadata || p.manager.validateTaskSource(task) != nil || administrator && privilegeProof == "" {
 			return "", errors.New("music_local_task_changed")
 		}
@@ -268,12 +288,17 @@ func (p *permittedTools) localMusicTaskProof(method, path, id string) (string, e
 		return "", errors.New("music_local_task_changed")
 	}
 	if id != "" {
-		for _, task := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
-			if task.MusicJob == id {
-				return proofFor(task)
-			}
+		task, err := p.localMusicJobTask(id)
+		if err != nil {
+			return "", err
 		}
-		// Legacy operation records prove conversation ownership for reads, but
+		if task != nil {
+			return proofFor(*task)
+		}
+		if audio {
+			return "", yueError("yue_job_scope_denied")
+		}
+		// Legacy records can establish shared progress, not audio ownership. They
 		// contain no requester. Only an explicit current administrator may mutate
 		// such a job before it has a requester-bound durable task.
 		administrator := method == "POST"
@@ -435,7 +460,7 @@ func (p *localMusicPluginPolicy) Check(ctx context.Context, j pluginhost.Job, ca
 // Lifecycle requests reuse this exact source/account/configuration proof while
 // retaining their real persisted capability and arguments throughout the call.
 func (p *localMusicPluginPolicy) checkBoundCall(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, capability string, arguments json.RawMessage) error {
-	if err := ctx.Err(); err != nil {
+	if err := checkOutputAuthority(ctx); err != nil {
 		return err
 	}
 	a, _ := json.Marshal(p.invocation)
