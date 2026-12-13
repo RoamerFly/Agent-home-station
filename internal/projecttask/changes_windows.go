@@ -1,0 +1,362 @@
+package projecttask
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workspacefs"
+)
+
+// A durable task binds the exact input by digest. The submitted bytes never
+// enter the ledger, the effective parameters or a status response.
+type changeSpec struct {
+	Path     string `json:"path"`
+	Parents  bool   `json:"parents,omitempty"`
+	Expected string `json:"expected_sha256,omitempty"`
+	Offset   int64  `json:"offset,omitempty"`
+	Length   *int64 `json:"length,omitempty"`
+	Digest   string `json:"input_sha256,omitempty"`
+	Bytes    int64  `json:"input_bytes"`
+}
+
+func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
+	var p changeSpec
+	if !utf8.Valid(req.Parameters) {
+		return req, nil, tooltask.ErrInvalid
+	}
+	var data []byte
+	if req.Operation == "server_mkdir" {
+		var m struct {
+			Path    string `json:"path"`
+			Parents bool   `json:"parents"`
+		}
+		if tooltask.Decode(req.Parameters, &m) != nil {
+			return req, nil, tooltask.ErrInvalid
+		}
+		p.Path, p.Parents = m.Path, m.Parents
+	} else {
+		var f struct {
+			Path     string  `json:"path"`
+			Content  *string `json:"content"`
+			Encoding string  `json:"encoding"`
+			Expected *string `json:"expected_sha256"`
+			Offset   *int64  `json:"offset"`
+			Length   *int64  `json:"length"`
+		}
+		if tooltask.Decode(req.Parameters, &f) != nil || f.Content == nil {
+			return req, nil, tooltask.ErrInvalid
+		}
+		p.Path = f.Path
+		switch req.Operation {
+		case "server_edit":
+			if f.Expected == nil {
+				return req, nil, tooltask.ErrInvalid
+			}
+			decoded, err := hex.DecodeString(*f.Expected)
+			if err != nil || len(decoded) != sha256.Size {
+				return req, nil, tooltask.ErrInvalid
+			}
+			p.Expected = strings.ToLower(*f.Expected)
+			if f.Offset != nil {
+				p.Offset = *f.Offset
+			}
+			p.Length = f.Length
+			if p.Offset < 0 || p.Length != nil && *p.Length < 0 {
+				return req, nil, tooltask.ErrInvalid
+			}
+		case "server_write":
+			if f.Expected != nil || f.Offset != nil || f.Length != nil {
+				return req, nil, tooltask.ErrInvalid
+			}
+		default:
+			return req, nil, tooltask.ErrInvalid
+		}
+		switch f.Encoding {
+		case "", "utf8":
+			data = []byte(*f.Content)
+		case "base64":
+			var err error
+			data, err = base64.StdEncoding.Strict().DecodeString(*f.Content)
+			if err != nil {
+				return req, nil, tooltask.ErrInvalid
+			}
+		default:
+			return req, nil, tooltask.ErrInvalid
+		}
+		sum := sha256.Sum256(data)
+		p.Digest, p.Bytes = hex.EncodeToString(sum[:]), int64(len(data))
+	}
+	if p.Path == "." || !fs.ValidPath(p.Path) || strings.ContainsAny(p.Path, "\\*?<>\"|") || !publicPath(filepath.FromSlash(p.Path)) {
+		return req, nil, tooltask.ErrDenied
+	}
+	req.Parameters, _ = json.Marshal(p)
+	return req, data, nil
+}
+
+func (a Access) changeWorkspace(expected string) (workspace, error) {
+	w, err := a.snapshot()
+	if err != nil {
+		return w, err
+	}
+	page, err := agenthost.PageDirectories(w.scope, w.directories, agenthost.DirectoryQuery{})
+	if err != nil || expected != "" && expected != page.Version {
+		return w, tooltask.ErrChanged
+	}
+	return w, nil
+}
+
+// Order the final cancellation checkpoint and publication against cancel
+// requests across tool processes. Don't hold this gate while streaming.
+func (a Access) lockChanges() (func(), error) {
+	state, err := a.statePath()
+	if err != nil {
+		return nil, err
+	}
+	return hostfile.Lock(filepath.Join(state, "component-tasks", ID, "changes", "publish.lock"))
+}
+
+func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte) (tooltask.Plan, error) {
+	var p changeSpec
+	var plan tooltask.Plan
+	if len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil {
+		return plan, tooltask.ErrInvalid
+	}
+	g, ok := w.roots[req.Resources[0]]
+	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit"}[req.Operation]
+	if !ok || right == "" || !slices.Contains(g.Allow, right) || right == "edit" && !slices.Contains(g.Allow, "read") {
+		return plan, tooltask.ErrDenied
+	}
+	plan.Authorization = w.scope
+	plan.Effective, _ = json.Marshal(p)
+	plan.Check = func() bool {
+		if a.checkRevision(context.Background(), w.revision) != nil {
+			return false
+		}
+		current, err := rootIdentity(g.Path)
+		return err == nil && current == g.Identity
+	}
+	plan.Execute = func(ctx context.Context, checkpoint func(tooltask.Progress) error) tooltask.Outcome {
+		out := tooltask.Outcome{Progress: tooltask.Progress{Unit: "bytes"}}
+		progress := func(next tooltask.Progress) error {
+			out.Progress = next
+			if next.Processed == next.Total {
+				return nil
+			}
+			return checkpoint(next)
+		}
+		commit := func(fn func() error) error {
+			unlock, err := a.lockChanges()
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			if err = checkpoint(out.Progress); err != nil {
+				return err
+			}
+			return a.withRegistry(false, func(_ string, r registry) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if sumJSON(r) != w.revision {
+					return tooltask.ErrDenied
+				}
+				return fn()
+			})
+		}
+		var err error
+		if right == "mkdir" {
+			out.Progress = tooltask.Progress{Unit: "directories", Total: 1}
+			err = g.mkdir(p, commit)
+			if err == nil {
+				out.Progress.Processed = 1
+			}
+		} else {
+			var artifact tooltask.Artifact
+			artifact, err = g.writeFile(p, data, progress, commit)
+			if err == nil {
+				out.Artifacts = []tooltask.Artifact{artifact}
+			}
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, tooltask.ErrCancelled), errors.Is(err, context.Canceled):
+			out.ErrorCode = "cancelled"
+		case errors.Is(err, errExists), errors.Is(err, os.ErrExist):
+			out.ErrorCode = "already_exists"
+		case errors.Is(err, errMissing):
+			out.ErrorCode = "not_found"
+		case errors.Is(err, errRecovery):
+			out.ErrorCode = "recovery_required"
+		case errors.Is(err, tooltask.ErrChanged):
+			out.ErrorCode = "resource_changed"
+		case errors.Is(err, tooltask.ErrInvalid):
+			out.ErrorCode = "invalid_request"
+		case errors.Is(err, tooltask.ErrDenied):
+			out.ErrorCode = "access_denied"
+		default:
+			out.ErrorCode = "write_failed"
+		}
+		return out
+	}
+	return plan, nil
+}
+
+func (a Access) changeService(binary string, w workspace, data []byte) (tooltask.Service, error) {
+	var service tooltask.Service
+	scope, err := a.scope()
+	if err != nil {
+		return service, err
+	}
+	state, err := a.statePath()
+	if err != nil {
+		return service, err
+	}
+	ledger := filepath.Join(state, "component-tasks", ID, "changes", scope)
+	dir, err := workspacefs.EnsurePath(ledger)
+	if err != nil {
+		return service, err
+	}
+	defer dir.Close()
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		name := "plugins.sqlite" + suffix
+		st, err := dir.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !st.Mode().IsRegular() {
+			return service, tooltask.ErrDenied
+		}
+		f, err := workspacefs.OpenRegular(dir, name)
+		if err != nil {
+			return service, tooltask.ErrDenied
+		}
+		_, err = identity(f, filepath.Join(ledger, name))
+		f.Close()
+		if err != nil {
+			return service, err
+		}
+	}
+	store, err := pluginhost.OpenStore(ledger, "local-owner")
+	if err != nil {
+		return service, err
+	}
+	return tooltask.Service{Store: store, Caller: a.Caller, Tool: ID, Version: "1", Digest: binary, ConfigRevision: "1", Resolve: func(req tooltask.Request) (tooltask.Plan, error) {
+		return a.resolveChange(w, req, data)
+	}}, nil
+}
+
+// ChangeTask is used by the approved child only. Status and cancel recover
+// the stored request without ever scheduling the effect a second time.
+func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, binary string) (tooltask.Receipt, error) {
+	if !idPattern.MatchString(req.TaskID) {
+		return tooltask.Receipt{}, tooltask.ErrInvalid
+	}
+	w, err := a.changeWorkspace(expected)
+	var data []byte
+	if err == nil && req.Action == "submit" {
+		req, data, err = normalizeChange(req)
+	}
+	if err != nil {
+		return tooltask.Receipt{Protocol: tooltask.Protocol, TaskID: req.TaskID, Caller: a.Caller, Tool: ID, State: "rejected", Outcome: tooltask.Outcome{ErrorCode: err.Error()}}, nil
+	}
+	service, err := a.changeService(binary, w, data)
+	if err != nil {
+		return tooltask.Receipt{}, err
+	}
+	defer service.Store.Close()
+	if req.Action == "cancel" {
+		unlock, e := a.lockChanges()
+		if e != nil {
+			return tooltask.Receipt{}, e
+		}
+		defer unlock()
+	}
+	return service.Run(ctx, req), nil
+}
+
+// VerifyChange never submits or cancels. Only reproduce the private receipt
+// for this exact invocation, then check newly published output from disk.
+func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected, binary string, child tooltask.Receipt) (tooltask.Receipt, error) {
+	var empty tooltask.Receipt
+	w, err := a.changeWorkspace(expected)
+	if err != nil {
+		return empty, err
+	}
+	if child.Protocol != tooltask.Protocol || child.Caller != a.Caller || child.Tool != ID || child.TaskID != req.TaskID {
+		return empty, tooltask.ErrChanged
+	}
+	if child.State == "rejected" {
+		if !slices.Contains([]string{"access_denied", "invalid_request", "task_not_found", "task_conflict", "resource_changed", "ledger_error", "interrupted"}, child.ErrorCode) {
+			return empty, tooltask.ErrChanged
+		}
+		return tooltask.Receipt{Protocol: tooltask.Protocol, Caller: a.Caller, Tool: ID, TaskID: req.TaskID, State: "rejected", Outcome: tooltask.Outcome{ErrorCode: child.ErrorCode}}, nil
+	}
+	service, err := a.changeService(binary, w, nil)
+	if err != nil {
+		return empty, err
+	}
+	defer service.Store.Close()
+	probe := tooltask.Request{Protocol: tooltask.Protocol, TaskID: req.TaskID, Caller: a.Caller, Tool: ID, Action: "status"}
+	verified := service.Run(ctx, probe)
+	if req.Action == "submit" {
+		normalized, _, e := normalizeChange(req)
+		if e != nil || len(req.Resources) != 1 || child.Operation != req.Operation {
+			return empty, tooltask.ErrChanged
+		}
+		job, e := service.Store.ComponentJob(ctx, ID, a.Caller, req.TaskID)
+		var bound tooltask.Request
+		if e != nil || tooltask.Decode(job.Arguments, &bound) != nil || !slices.Equal(bound.Resources, req.Resources) || bound.Operation != req.Operation {
+			return empty, tooltask.ErrChanged
+		}
+		var want, got changeSpec
+		if tooltask.Decode(normalized.Parameters, &want) != nil || tooltask.Decode(bound.Parameters, &got) != nil || sumJSON(want) != sumJSON(got) {
+			return empty, tooltask.ErrChanged
+		}
+		verified.Reused = child.Reused
+		if verified.State == "completed" && !verified.Reused {
+			g := w.roots[req.Resources[0]]
+			if child.Operation == "server_mkdir" {
+				dir, e := g.openDir(want.Path)
+				if e != nil {
+					return empty, e
+				}
+				dir.Close()
+			} else {
+				f, _, e := g.openFile(expected, want.Path)
+				if e != nil {
+					return empty, e
+				}
+				defer f.Close()
+				digest, e := pinnedSHA256(f, f.Size, func() error { return a.checkRevision(ctx, w.revision) })
+				if e != nil {
+					return empty, e
+				}
+				actual := tooltask.Artifact{Ref: "output", Bytes: f.Size, SHA256: digest}
+				if len(verified.Artifacts) != 1 || verified.Artifacts[0] != actual || child.Operation == "server_write" && actual.SHA256 != want.Digest {
+					return empty, tooltask.ErrChanged
+				}
+			}
+		}
+	}
+	// A running job may advance between the two processes. For a pending
+	// or in-flight receipt use only the newly checked ledger state.
+	moving := child.Reused && (child.State == "pending" || child.State == "in_progress_or_unknown") && child.Operation == verified.Operation
+	if (!moving && sumJSON(child) != sumJSON(verified)) || a.checkRevision(ctx, w.revision) != nil {
+		return empty, tooltask.ErrChanged
+	}
+	return verified, nil
+}

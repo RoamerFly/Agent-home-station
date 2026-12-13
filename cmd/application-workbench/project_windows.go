@@ -59,7 +59,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 	raw, err := io.ReadAll(in)
 	var req tooltask.Request
 	if err != nil || tooltask.Decode(raw, &req) != nil || req.Protocol != tooltask.Protocol ||
-		req.Tool != tool.ID || req.Caller != id || req.Action == "submit" && req.Operation != "project.digest" {
+		req.Tool != tool.ID || req.Caller != id || req.Action == "submit" && o.input != "" && req.Operation != "project.digest" {
 		return tooltask.ErrInvalid
 	}
 	name, err := filepath.Abs(filepath.Join(directory, tool.Directory, filepath.FromSlash(tool.Standalone.Entrypoint)))
@@ -75,11 +75,19 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 	if _, err = io.Copy(h, program); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), o.approved) {
 		return errors.New("工具程序与主人批准的 SHA-256 不符")
 	}
-	if req.Action == "query" {
-		if o.input != "" || o.session == "" || !slices.Contains([]string{"server_status", "server_list", "server_read", "server_search"}, req.Operation) ||
+	if o.input == "" {
+		query := req.Action == "query"
+		ops := []string{"server_status", "server_list", "server_read", "server_search"}
+		if !query {
+			if !slices.Contains(tool.Permissions, "workspace.write") || !slices.Contains([]string{"submit", "status", "cancel"}, req.Action) {
+				return tooltask.ErrDenied
+			}
+			ops = []string{"server_mkdir", "server_write", "server_edit"}
+		}
+		if o.session == "" || (query || req.Action == "submit") && (!slices.Contains(ops, req.Operation) ||
 			!slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
 				return c.ID == req.Operation && c.Discoverable && c.Implementation == "ready"
-			}) {
+			})) {
 			return tooltask.ErrDenied
 		}
 		state, err := filepath.Abs(o.state)
@@ -92,6 +100,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		probe := req
+		probe.Action = "query"
 		probe.Operation, probe.Resources, probe.Parameters = "server_status", nil, json.RawMessage(`{}`)
 		expected := access.Query(ctx, probe)
 		if expected.State == "rejected" {
@@ -105,6 +114,17 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 		if err != nil {
 			return tooltask.ErrDenied
 		}
+		if !query {
+			var receipt tooltask.Receipt
+			if tooltask.Decode(data, &receipt) != nil {
+				return tooltask.ErrChanged
+			}
+			verified, err := access.VerifyChange(ctx, req, expected.Authorization, strings.ToLower(o.approved), receipt)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(out).Encode(verified)
+		}
 		verified := access.QueryAt(ctx, req, expected.Authorization)
 		encoded, err := json.Marshal(verified)
 		if err != nil || !bytes.Equal(bytes.TrimSpace(data), encoded) {
@@ -112,7 +132,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 		}
 		return json.NewEncoder(out).Encode(verified)
 	}
-	if o.input == "" || o.session != "" {
+	if o.session != "" || req.Action == "query" {
 		return tooltask.ErrInvalid
 	}
 	input, err := localinput.Open(o.input)

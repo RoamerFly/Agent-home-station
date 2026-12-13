@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 CHANNEL = "development-preview"
 
 
@@ -71,12 +71,22 @@ def directory_capabilities():
         ("server_list", "按资源 ID 列出授权目录的直接子项", dict(paging, path=text)),
         ("server_read", "按资源 ID、相对路径和字节范围读取文件",
          dict(path=text, offset=nonnegative, length=nonnegative, page_bytes=positive,
-              resource_version=text, encoding={"type": "string", "enum": ["utf8", "base64"]})),
+              resource_version=text, include_sha256={"type": "boolean"}, encoding={"type": "string", "enum": ["utf8", "base64"]})),
         ("server_search", "按文件名或正文精确搜索。文件名需要 search 权限，正文另需 read。按 continuation 续查，命中位置可交给 server_read",
          dict(paging, path=text, content={"type": "string", "minLength": 1},
               mode={"type": "string", "enum": ["name", "content"]},
               encoding={"type": "string", "enum": ["utf8", "base64"]},
               max_files=nonnegative, page_bytes=nonnegative, exclude_dirs={"type": "array", "items": text})),
+    ]
+    payload = dict(path=text, content=text, encoding={"type": "string", "enum": ["utf8", "base64"]})
+    writes = [
+        ("server_mkdir", "submit 新建目录，需 mkdir。parents 为 true 时创建缺失的上级目录",
+         dict(path=text, parents={"type": "boolean"}), ["path"]),
+        ("server_write", "submit 新建文件，需 create。同名不覆盖，内容可用 UTF-8 或 Base64",
+         payload, ["path", "content"]),
+        ("server_edit", "submit 修改文件，需 read 与 edit，先核对原文件完整摘要。默认替换全文，也可按字节指定 offset 和 length",
+         dict(payload, expected_sha256={"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"},
+              offset=nonnegative, length=nonnegative), ["path", "content", "expected_sha256"]),
     ]
     for op, label, fields in queries:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
@@ -84,6 +94,13 @@ def directory_capabilities():
                "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
                                 "required": {"server_read": ["path"], "server_search": ["content"]}.get(op, [])},
                "output_schema": {"type": "object"}}
+
+
+    for op, label, fields, required in writes:
+        yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
+               "permissions": ["workspace.read", "workspace.write"] if op == "server_edit" else ["workspace.write"],
+               "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
+                                "required": required}, "output_schema": {"type": "object"}}
 
 
 def instructions(name, exe, key, app, version):
@@ -120,11 +137,11 @@ $pin = "替换为获准的工具程序摘要"
 $q = '{{"protocol":1,"task_id":"roots","caller":"{key}","tool":"project-development","action":"query","operation":"server_status","parameters":{{}}}}'
 $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" --session demo
 ~~~
-可按工具说明使用 server_list、server_read，项目开发 0.1.2 起还可用 server_search。同样保留本工作台的 caller 与会话参数。
+可按工具说明使用 server_list、server_read，项目开发 0.1.2 起还可用 server_search。0.1.3 起可按工具说明单独授权建目录、新建和修改。\n使用 submit、status 或 cancel 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
     return text + """
-本版可计算单文件 SHA-256，也支持在授权目录列出文件、搜索和分段读取。以下路径请换成自己的样例文件和私有任务目录。
+本版可计算单文件 SHA-256，也支持在授权目录列出文件、搜索、分段读取、建目录、新建和修改文件。以下路径请换成自己的样例文件和私有任务目录。
 
 ~~~powershell
 $request = '{"protocol":1,"task_id":"example-1","caller":"local-owner","tool":"project-development","action":"submit","operation":"project.digest","resources":["input"],"parameters":{}}'
@@ -165,6 +182,30 @@ $q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
 查询使用相对路径，子目录用 / 分隔。返回 partial 时将 continuation 整体作为下一次 parameters。
 按字节读取二进制文件时用 base64。查询每次重新检查权限，文件正文不会写入任务账本。
 
+## 在示例项目中写入
+
+只在自己的测试目录操作。使用新任务编号，重试同一操作请保留原编号与参数。
+每次授权都替换当前范围的权限。mkdir 允许建目录，create 只允许新建文件，edit 与 read 一起才允许修改。
+~~~powershell
+.\\Tool.exe --state $state --grant work --directory "D:\\示例项目" --allow list,read,search,mkdir,create,edit
+$id = [guid]::NewGuid().ToString()
+$q.action = "submit"
+$q.task_id = "$id-new"
+$q.operation = "server_write"
+$q.parameters = @{path="测试-$id.txt";content="初稿"}
+$r = $q | ConvertTo-Json -Compress | .\\Tool.exe --state $state | ConvertFrom-Json
+if ($r.state -ne "completed") { throw $r.error_code }
+$q.task_id = "$id-edit"
+$q.operation = "server_edit"
+$q.parameters = @{path="测试-$id.txt";expected_sha256=$r.artifacts[0].sha256;content="修订稿"}
+$q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
+~~~
+server_mkdir 传 path 和可选的 parents，默认不补上级目录。server_write 同名不覆盖。
+server_read 可传 include_sha256=true 和 length=0，只取完整摘要 file_sha256。\nserver_edit 核对原文件完整 SHA-256，默认替换全文。用 offset 和 length 按字节指定范围，length 为 0 表示插入。
+二进制内容使用 encoding=base64。单次输入须能放入内存。若提示 resource_changed，请先重新读取。
+status 与 cancel 只传 protocol、caller、tool、原 task_id 和 action。重试返回历史回执，查看当前内容请重新读取。
+修改时原件会短暂改名。遇到 recovery_required 或意外中断，先检查同目录 .ahs-pending- 开头的文件，后缀 -original 是待核对原件。
+
 要给工作台单独开放目录，将下面的 bilibili 换成 bilibili、douyin 或 wechat，demo 换成指定会话 ID。
 按需要分别执行授权或撤销命令。撤销目录会同时清除该目录的会话授权。
 ~~~powershell
@@ -199,7 +240,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.2"
+            version = "0.2.3"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
@@ -216,7 +257,7 @@ def build(kind, key, output):
             "schema_version": 1, "id": key, "name": name, "version": version,
             "release_channel": CHANNEL, "source_revision": revision, "source_modified": modified,
             "host_protocol": 1, "platforms": [PLATFORM], "status": "ready",
-            "permissions": ["workspace.read"], "dependencies": [], "optional_dependencies": [],
+            "permissions": ["workspace.read", "workspace.write"], "dependencies": [], "optional_dependencies": [],
             "runtime": {"transport": "native-cli", "entrypoint": exe},
             "standalone": {"mode": "cli", "protocol": 1, "entrypoint": exe},
             "files": {n: digest(root / n) for n in (exe, "README.md", "capabilities.json")},

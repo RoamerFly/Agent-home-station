@@ -31,10 +31,10 @@ def build(root, target, key):
     return folder / built["entrypoint"]
 
 
-def invoke(exe, root, request, *extra, fail=False):
+def invoke(exe, root, request, *extra, fail=False, workspace=False):
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
     env.update(PATH="", TEMP=str(root), TMP=str(root), USERPROFILE=str(root))
-    selected = [] if request["action"] == "query" else ["--input", root / "输入 样例.bin"]
+    selected = [] if workspace or request["action"] == "query" else ["--input", root / "输入 样例.bin"]
     process = subprocess.run([exe, *selected, "--state", root / "ledger", *extra],
                              input=json.dumps(request).encode(), cwd=root, capture_output=True, env=env,
                              creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
@@ -128,6 +128,80 @@ def verify_workspace(native, root, apps, pin):
     require(invoke(native, root, read)["state"] == "rejected", "removed root still readable")
     require(not any("仅在当前会话读取".encode() in f.read_bytes() for f in private.rglob("*") if f.is_file()),
             "transient file content persisted")
+
+
+def verify_changes(native, root, apps, pin):
+    project = root / "写入测试"
+    project.mkdir()
+    rights = "read,create,mkdir,edit"
+    grant(native, root, "--grant", "write", "--directory", project, "--allow", rights)
+    for key in ("local-owner", *apps):
+        owner = key == "local-owner"
+        exe = native if owner else root / "applications" / key / apps[key].name
+        options = () if owner else ("--project-task", "--approved-sha256", pin, "--session", "demo")
+        scope = ("--caller", key, "--session", "demo")
+
+        def call(req):
+            return invoke(exe, root, req, *options, workspace=True)
+
+        base = dict(protocol=1, caller=key, tool="project-development")
+        change = dict(base, action="submit", resources=["write"])
+        dirname = key + "/中文"
+        folder = dict(change, task_id="make-sub", operation="server_mkdir",
+                      parameters=dict(path=dirname, parents=True))
+        if not owner:
+            grant(native, root, "--grant", "write", *scope, "--allow", "read")
+            require(call(folder)["error_code"] == "access_denied", "read implied mkdir")
+            grant(native, root, "--grant", "write", *scope, "--allow", rights)
+        require(call(folder)["state"] == "completed", "directory not created")
+        path = dirname + "/写入.bin"
+        target = project / path
+        original = "写入测试-private-synthetic"
+        create = dict(change, task_id="new", operation="server_write", parameters=dict(path=path, content=original))
+        if owner:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(call, [create, create]))
+            require(sum(not r["reused"] for r in results) == 1 and
+                    all(r["state"] in ("completed", "in_progress_or_unknown") for r in results),
+                    "concurrent create did not reuse task")
+            first = next(r for r in results if not r["reused"])
+        else:
+            invoke(exe, root, create, "--project-task", "--session", "demo", "--approved-sha256",
+                   "0" * 64, workspace=True, fail=True)
+            require(not target.exists(), "unapproved program wrote file")
+            first = call(create)
+        require(first["state"] == "completed" and target.read_bytes() == original.encode(), "create failed")
+        require(call(dict(create, task_id="collision"))["error_code"] == "already_exists", "overwrote file")
+        require(call(dict(create, parameters=dict(path=path, content="different")))["error_code"] == "task_conflict",
+                "changed request reused task")
+        data = bytes(range(256)) * 1025
+        metadata = call(dict(change, action="query", task_id="hash", operation="server_read",
+                             parameters=dict(path=path, length=0, include_sha256=True)))["result"]
+        require(metadata["content"] == "" and metadata["file_sha256"] == first["artifacts"][0]["sha256"],
+                "metadata-only full file digest")
+        params = dict(path=path, expected_sha256=metadata["file_sha256"],
+                      encoding="base64", content=base64.b64encode(data).decode("ascii"))
+        edit = dict(change, task_id="modify", operation="server_edit", parameters=params)
+        stale = dict(edit, task_id="stale-edit", parameters=dict(params, expected_sha256="0" * 64))
+        require(call(stale)["error_code"] == "resource_changed" and target.read_bytes() == original.encode(),
+                "stale edit affected file")
+        result = call(edit)
+        require(result["state"] == "completed" and result["artifacts"][0]["sha256"] == digest(target)
+                and target.read_bytes() == data, "binary edit not verified")
+        status = dict(base, task_id="modify", action="status")
+        require(call(status) == dict(result, reused=True), "status after reopening")
+        require(call(dict(status, action="cancel")) == dict(result, reused=True), "terminal cancellation")
+        target.write_bytes(b"newer")
+        require(call(edit) == dict(result, reused=True) and target.read_bytes() == b"newer",
+                "retry replaced newer work")
+        if not owner:
+            require(invoke(exe, root, status, *options[:-1], "other", workspace=True)["state"] == "rejected",
+                    "receipt leaked to other session")
+            grant(native, root, "--revoke", "write", *scope)
+            require(call(status)["state"] == "rejected" and call(edit)["state"] == "rejected"
+                    and target.read_bytes() == b"newer", "revoke ignored")
+    require(not any(original.encode() in f.read_bytes() for f in (root / "ledger").rglob("*") if f.is_file()),
+            "write content persisted in ledger")
 
 
 def verify_offline_comments(exe, key, root):
@@ -243,7 +317,8 @@ def verify(package=None, station_catalog=False):
             row, = catalog["tools"]
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
-                    ["project.digest", "server_status", "server_list", "server_read", "server_search"], "wrong native catalog")
+                    ["project.digest", "server_status", "server_list", "server_read", "server_search",
+                     "server_mkdir", "server_write", "server_edit"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
             invoke(app, root, app_request, *flags, "0" * 64, fail=True)
@@ -260,6 +335,7 @@ def verify(package=None, station_catalog=False):
         require(combined["ok"] and not combined["warnings"], "native component dependency mismatch")
         native = tools / "项目开发" / native.name
         verify_workspace(native, root, apps, pin)
+        verify_changes(native, root, apps, pin)
         # Reject a tool outside the declared range even when the EXE is still pinned.
         manifest = native.parent / "plugin.json"
         original = manifest.read_bytes()
@@ -278,7 +354,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

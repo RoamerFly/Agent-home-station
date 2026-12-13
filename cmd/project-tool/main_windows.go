@@ -44,14 +44,9 @@ func run(ctx context.Context, caller, input, state, session, expected string, in
 		access := projecttask.Access{State: state, Caller: caller, Session: session}
 		return json.NewEncoder(out).Encode(access.QueryAt(ctx, req, expected))
 	}
-	if input == "" || session != "" || expected != "" {
+	if input != "" && (session != "" || expected != "") {
 		return tooltask.ErrInvalid
 	}
-	file, err := localinput.Open(input)
-	if err != nil {
-		return tooltask.ErrDenied
-	}
-	defer file.Close()
 	binary, err := os.Executable()
 	if err != nil {
 		return err
@@ -65,6 +60,19 @@ func run(ctx context.Context, caller, input, state, session, expected string, in
 	if _, err = io.Copy(hash, exe); err != nil {
 		return err
 	}
+	if input == "" {
+		access := projecttask.Access{State: state, Caller: caller, Session: session}
+		r, err := access.ChangeTask(ctx, req, expected, hex.EncodeToString(hash.Sum(nil)))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(r)
+	}
+	file, err := localinput.Open(input)
+	if err != nil {
+		return tooltask.ErrDenied
+	}
+	defer file.Close()
 	root, err := filepath.Abs(state)
 	if err != nil {
 		return err
@@ -111,7 +119,7 @@ func main() {
 	grant := flag.String("grant", "", "登记目录 ID，或授权工作台会话使用此目录")
 	revoke := flag.String("revoke", "", "撤销指定目录或对应会话的授权")
 	directory := flag.String("directory", "", "主人选定的项目目录，仅用于登记")
-	allow := flag.String("allow", "", "授权操作，用逗号分隔 list、read、search")
+	allow := flag.String("allow", "", "授权操作，用逗号分隔 list、read、search、mkdir、create、edit")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

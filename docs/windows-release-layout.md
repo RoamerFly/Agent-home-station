@@ -28,10 +28,10 @@
 | 目标 | 入口 | 可实测范围 |
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
-| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索和读取文件。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read` 和 `server_search`。尚不提供独立写入或执行 |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write` 和 `server_edit`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.2`，其余三包为 `0.1.2`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.3`，其余三包为 `0.1.3`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -97,7 +97,7 @@ $request | .\temp\Tool.exe --input "D:\样例\视频.mp4" --state "D:\工具数�
 '{"protocol":1,"task_id":"check-01","caller":"local-owner","tool":"project-development","action":"status"}' | .\temp\Tool.exe --input "D:\样例\视频.mp4" --state "D:\工具数据"
 ~~~
 
-- `submit` 指定调用方、任务 ID、操作、资源引用和操作参数。负责人在命令行显式选择文件，JSON 只能引用 `input`。此处 `caller` 是本机调用来源标签，用于隔离请求键，不授予账户权限。实际接入还须由调用方验证当前身份、账号和授权。
+- `submit` 指定调用方、任务 ID、操作、资源引用和操作参数。计算单文件摘要时，主人在命令行显式选择文件，JSON 只能引用 `input`。此处 `caller` 是本机调用来源标签，用于隔离请求键，不授予账户权限。实际接入还须由调用方验证当前身份、账号和授权。
 - `project.digest` 按字节计算 SHA-256。可指定非负 `offset` 和 `length`，默认从开头到文件末尾。越界会拒绝。正整数 `page_bytes` 控制本次处理量，`timeout_ms` 是处理时间预算，按块检查。默认处理整个请求范围。内部每 1 MiB 核对进度和取消状态，范围不随内部块大小改变。
 - `effective_parameters` 记录生效参数。进度给出单位、起点、已处理量和请求总量。`artifacts` 中的字节数与摘要仅覆盖当次实际处理段。分段摘要不能拼接成整文件 SHA-256。需要完整摘要时不传分页参数。
 - `partial` 表示本次有已核验的结果且还有剩余。新建任务 ID，把 `continuation` 整个对象作为下一次的 `parameters`。其中 `resource_version` 绑定本机路径、文件标识、大小和修改时间等元数据，变化后须重新选择范围。版本检查本身不能证明文件内容相同。
@@ -152,6 +152,44 @@ do {
 - 正文命中给出从 1 开始的行号（按 LF 计数）、从 0 开始的字节偏移、长度和文件版本。将单个命中的 `path`、`offset`、`length`、`resource_version` 四个字段作为 `server_read` 的参数，可核对原版本对应内容。
 - 默认每页最多返回 100 个匹配、检查 1000 个文件、扫描 8 MiB 正文。可改 `limit`、`max_files`、`page_bytes`，后两项设为 0 取消该项分段边界。`bytes_scanned` 表示本页已处理字节，`total_bytes` 和 `total_matches` 为累计值。空页也要按 `partial` 继续。保留路径、匹配内容、编码和目录过滤条件，允许调整分页大小。
 - `exclude_dirs` 按目录名排除子树，不区分大小写。默认搜索全部可见文件，私有名称和链接仍受访问规则限制。检查 `coverage_complete`、`skipped_entries`、`excluded_directories` 判断覆盖情况。目录按当前内容遍历，已走过的子树不会被重新扫描。游标校验当前目录分支和正在续读的文件，项目在搜索期间有变动时建议从头重查。按 Ctrl+C 可中断，继续时重提交最后一个未完成页的参数。
+
+### 建目录、新建文件和按摘要修改
+
+在独立工具目录打开 PowerShell。下面的例子在临时目录新建一个项目和一份独立的授权记录，不会修改已有的项目授权。结束时会显示测试目录，方便核对文件。
+
+~~~powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$project = Join-Path $demo "示例项目"
+New-Item -ItemType Directory -Path $project | Out-Null
+.\Tool.exe --state $state --grant work --directory $project --allow read,mkdir,create,edit
+$q = @{protocol=1; caller="local-owner"; task_id="dir"; tool="project-development"; action="submit"; resources=@("work"); operation="server_mkdir"; parameters=@{path="草稿/第一版"; parents=$true}}
+$q | ConvertTo-Json -Compress | .\Tool.exe --state $state
+$q.task_id = "new"
+$q.operation = "server_write"
+$q.parameters = @{path="草稿/第一版/说明.txt"; content="初稿"}
+$r = $q | ConvertTo-Json -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($r.state -ne "completed") { throw $r.error_code }
+$q.task_id = "edit"
+$q.operation = "server_edit"
+$q.parameters = @{path="草稿/第一版/说明.txt"; expected_sha256=$r.artifacts[0].sha256; content="修订稿"}
+$q | ConvertTo-Json -Compress | .\Tool.exe --state $state
+@{protocol=1; caller="local-owner"; tool="project-development"; action="status"; task_id="edit"} | ConvertTo-Json -Compress | .\Tool.exe --state $state
+$demo
+~~~
+
+| 操作 | 目录授权 | 参数及结果 |
+| --- | --- | --- |
+| `server_mkdir` | `mkdir` | 默认仅建最后一级。`parents=true` 时补上级，目标已存在返回 `already_exists`。失败时已建的上级目录可能保留。 |
+| `server_write` | `create` | 仅新建，不覆盖同名文件。父目录应已存在。显式传入空字符串可建空文件。 |
+| `server_edit` | `read` 和 `edit` | 必填原文件完整的 `expected_sha256`。默认替换全文，也可按从零开始的字节位置 `offset` 和替换字节数 `length` 编辑。省略长度替换至文件末尾，长度为零表示插入。 |
+
+- 两个文件操作都传 `path` 与 `content`。默认 UTF-8，二进制设置 `encoding=base64`。本版一次提交的内容需能放进内存。进度按原文件扫描和输入处理的字节数合计，最终大小及 SHA-256 见 `artifacts[0]`。只有任务完成才表示已提交。
+- 对于已有文件，用 `query` 调用 `server_read`，参数为 `{"path":"草稿/第一版/说明.txt","length":0,"include_sha256":true}`，从 `result.file_sha256` 取完整摘要。`page_sha256` 仅覆盖返回页。遇到 `resource_changed` 请先重读和核对修订内容，再用新任务编号提交。
+- 工作台需要主人将相应权限另授给应用与会话。沿用目录查询的调用参数，省略 `--input`。工作台按获准程序和授权版本核对持久回执，首次完成时检查文件或目录，重试不重复写入。`reused=true` 的回执描述历史操作，文件当前内容须重新查询。
+- 同一调用方、会话和工具程序使用原任务号与相同参数重试。查询或取消只提交 `protocol`、`caller`、`tool`、`task_id` 及 `action=status` 或 `action=cancel`。取消已完成的任务不会撤销文件修改。更换程序、撤权或更改授权后旧任务可能无法查回。私有账本包含项目内相对路径和内容摘要，不保存输入正文。
+- 适用于普通项目文件。修改前会拒绝硬链接、附加数据流及所有者或访问权限与暂存文件不符的原件。修改时先在同目录写入暂存文件，短暂移开原件后再以不覆盖方式改名。意外退出或 `recovery_required` 时，先核对目标及同目录的 `.ahs-pending-` 文件，后缀 `-original` 标识原件。保留副本，确认内容后再处理。尚无断电自动恢复。
 
 ## 程序与数据
 

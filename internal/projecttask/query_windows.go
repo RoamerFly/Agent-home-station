@@ -34,7 +34,7 @@ func publicPath(path string) bool {
 		return false
 	}
 	for _, part := range strings.Split(strings.ToLower(filepath.ToSlash(path)), "/") {
-		if part == "" || strings.TrimRight(part, " .") != part || strings.HasPrefix(part, ".env") || strings.HasPrefix(part, ".settings-") || strings.HasPrefix(part, "plugins.sqlite") {
+		if part == "" || strings.TrimRight(part, " .") != part || strings.HasPrefix(part, stagingPrefix) || strings.HasPrefix(part, ".env") || strings.HasPrefix(part, ".settings-") || strings.HasPrefix(part, "plugins.sqlite") {
 			return false
 		}
 		switch part {
@@ -362,11 +362,30 @@ func (g selectedRoot) openFile(version, name string) (*localinput.File, string, 
 	return f, revision, nil
 }
 
+// A full-file precondition for server_edit is distinct from the digest
+// of one response page. Hash the same pinned file, without retaining it.
+func pinnedSHA256(r io.ReaderAt, size int64, check func() error) (string, error) {
+	stream := io.NewSectionReader(r, 0, size)
+	h := sha256.New()
+	for left := size; left > 0; {
+		if e := check(); e != nil {
+			return "", e
+		}
+		n, e := io.CopyN(h, stream, min(left, 1<<20))
+		if e != nil {
+			return "", tooltask.ErrChanged
+		}
+		left -= n
+	}
+	return hex.EncodeToString(h.Sum(nil)), check()
+}
+
 type readParams struct {
 	Path            string `json:"path"`
 	Offset          int64  `json:"offset"`
 	Length          *int64 `json:"length,omitempty"`
 	PageBytes       *int64 `json:"page_bytes,omitempty"`
+	IncludeSHA256   bool   `json:"include_sha256,omitempty"`
 	ResourceVersion string `json:"resource_version,omitempty"`
 	Encoding        string `json:"encoding,omitempty"`
 }
@@ -441,6 +460,13 @@ func (g selectedRoot) read(version string, raw json.RawMessage, check func() err
 	}
 	hash := sha256.Sum256(data)
 	result := map[string]any{"path": p.Path, "encoding": encoding, "content": content, "offset": p.Offset, "bytes": size, "page_bytes": page, "length": remaining, "file_bytes": f.Size, "page_sha256": hex.EncodeToString(hash[:]), "resource_version": revision}
+	if p.IncludeSHA256 {
+		digest, err := pinnedSHA256(f, f.Size, check)
+		if err != nil {
+			return nil, nil, err
+		}
+		result["file_sha256"] = digest
+	}
 	if size < remaining {
 		p.Offset += size
 		remaining -= size
