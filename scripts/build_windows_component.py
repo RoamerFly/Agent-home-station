@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.9"
+VERSION = "0.1.10"
 CHANNEL = "development-preview"
 
 
@@ -79,6 +79,8 @@ def directory_capabilities():
               max_files=nonnegative, page_bytes=nonnegative, exclude_dirs={"type": "array", "items": text})),
         ("server_delete_preview", "query 预览删除清单。目录需 list、read、delete，非空另需 recursive 权限和 recursive=true。按 continuation 续查。永久删除须另授 permanent 并传 permanent=true，单文件再传 file=true",
          dict(paging, path=text, recursive={"type": "boolean"}, permanent={"type": "boolean"}, file={"type": "boolean"})),
+        ("server_copy_preview", "query 核对一个来源目录，需 list 和 read。非空时另需 recursive 权限并传 recursive=true。按 continuation 续查，返回供 server_copy 使用的版本、目录参数和完整内容摘要",
+         dict(paging, path=text, recursive={"type": "boolean"})),
     ]
     directory = {"type": "object", "required": ["entries", "recursive"], "additionalProperties": False,
                  "properties": {"recursive": {"type": "boolean"}, "entries": positive}}
@@ -103,15 +105,15 @@ def directory_capabilities():
          dict(path=text, expected_sha256=sha, directory=directory, permanent={"type": "boolean"}, confirmation=sha), ["path", "expected_sha256"]),
         ("server_restore", "submit 原位恢复，需 read 与 restore。使用新任务号，保留原路径和摘要。目录另需 list 和原 directory 参数，递归需 recursive 权限。同名不覆盖",
          dict(path=text, expected_sha256=sha, directory=directory, restore_id=upload["properties"]["id"]), ["path", "expected_sha256", "restore_id"]),
-        ("server_copy", "submit 复制普通文件，不覆盖。resources 同根只传一个 ID，跨根按来源、目标顺序传两个 ID。来源需 read，目标需 create。source 是来源相对路径，path 是目标相对路径。用 server_read 获取 resource_version 和完整 file_sha256",
-         dict(source=text, path=text, expected_sha256=sha, resource_version=sha),
+        ("server_copy", "submit 复制普通文件或目录，不覆盖。resources 同根只传一个 ID，跨根按来源、目标顺序传两个 ID。来源需 read，目标需 create。source 是来源相对路径，path 是目标相对路径。文件用 server_read 获取 resource_version 和完整 file_sha256。目录用 server_copy_preview 取得 resource_version、expected_sha256、directory，目标另需 mkdir，递归须两端授权",
+         dict(source=text, path=text, expected_sha256=sha, resource_version=sha, directory=directory),
          ["source", "path", "expected_sha256", "resource_version"]),
     ]
     for op, label, fields in queries:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
                "permissions": ["workspace.read"],
                "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
-                                "required": {"server_read": ["path"], "server_search": ["content"], "server_delete_preview": ["path"]}.get(op, [])},
+                                "required": {"server_read": ["path"], "server_search": ["content"], "server_delete_preview": ["path"], "server_copy_preview": ["path"]}.get(op, [])},
                "output_schema": {"type": "object"}}
 
 
@@ -163,6 +165,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 项目开发 0.1.7 起支持同卷目录的清单预览、删除和恢复，请按工具说明核对 recursive 权限。
 项目开发 0.1.8 和配套工作台支持另行授权的永久删除。默认仍可恢复。永久删除不会生成恢复编号。
 项目开发 0.1.9 和配套工作台可以用 server_copy 复制普通文件。跨目录根时，当前会话需要来源读取和目标创建权限。
+项目开发 0.1.10 和配套工作台可以预览和复制目录。非空目录须在两个根分别授权 recursive。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
@@ -272,6 +275,15 @@ parameters 中 source 填来源相对路径，path 填目标相对路径，expec
 复制普通文件内容，新文件继承目标目录权限。带附加数据流的文件、目录和链接不适用。文件变化后请重新核对版本。
 中断后先用原任务号 recover 核对。不会再次复制或修改原件。未进入改名步骤的任务可能仍为结果不明。
 
+## 复制目录
+
+先在来源授权 list、read，在目标授权 mkdir、create。复制非空目录时两个根都要另授 recursive。
+用 query 调用 server_copy_preview，resources 只填来源根 ID，传 path 和可选的 limit。非空目录须明确传 recursive=true。
+按 continuation 查看完整清单。目录有私有条目、链接或附加数据流时整项停止。授权根本身不作为复制对象。
+用新任务号 submit 调用 server_copy。按上面的顺序填根 ID。从预览结果取 source、resource_version、expected_sha256 和 directory，再填目标相对路径 path。
+在已有父目录中新建副本，目标不能与来源重叠。工具先在目标盘暂存并核对完整清单，再整体改名，不与已有文件夹合并。
+只有 completed 表示已核实目标。中断后先用原任务号 recover 核对，未确认的暂存和原件都应保留。
+
 ## 永久删除须单独授权
 
 仅在确定不需要恢复时授予 permanent。永久删除会直接移除原件，工具不保留副本。不要以此绕过可恢复删除的同卷要求。
@@ -322,7 +334,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.9"
+            version = "0.2.10"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

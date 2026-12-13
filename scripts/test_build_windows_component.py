@@ -29,22 +29,27 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.9")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.10")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
-        self.assertEqual(plan["version"], "0.1.9")
+        self.assertEqual(plan["version"], "0.1.10")
         catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
         for item in catalog:
             fields = item["input_schema"]["properties"]
             if item["id"] == "server_copy":
                 self.assertEqual(item["permissions"], ["workspace.read", "workspace.write"])
                 self.assertEqual(item["input_schema"]["required"], ["source", "path", "expected_sha256", "resource_version"])
-                self.assertEqual(set(fields), set(item["input_schema"]["required"]))
+                self.assertEqual(set(fields), set(item["input_schema"]["required"]) | {"directory"})
+                self.assertEqual(fields["directory"]["required"], ["entries", "recursive"])
                 self.assertEqual(fields["resource_version"], fields["expected_sha256"])
+            if item["id"] == "server_copy_preview":
+                self.assertEqual(set(fields), {"path", "limit", "cursor", "recursive"})
+                self.assertEqual(item["permissions"], ["workspace.read"])
+                self.assertEqual(item["input_schema"]["required"], ["path"])
             if item["id"] == "server_delete_preview":
                 self.assertEqual(set(fields), {"path", "limit", "cursor", "recursive", "permanent", "file"})
             if item["id"] in ("server_delete", "server_restore"):
@@ -70,7 +75,7 @@ class SingleComponentTests(unittest.TestCase):
         report = check_component(self.out)
         self.assertTrue(report["ok"], report["errors"])
         row, = report["public_tools"]
-        self.assertEqual(set(row["capabilities"]), {"project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy"})
+        self.assertEqual(set(row["capabilities"]), {"project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_copy_preview"})
         self.assertEqual(row["permissions"], ["workspace.read", "workspace.write"])
         self.assertEqual(row["standalone"]["sha256"], digest(self.out / "Tool.exe"))
         self.assertNotIn(self.out.parent.name, (self.out / "plugin.json").read_text("utf8"))
@@ -107,7 +112,7 @@ class SingleComponentTests(unittest.TestCase):
         row, = report["applications"]
         self.assertEqual(row["release_channel"], "development-preview")
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
-        self.assertEqual(row["delegated_operations"], dict.fromkeys(["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy"], "project-development"))
+        self.assertEqual(row["delegated_operations"], dict.fromkeys(["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_copy_preview"], "project-development"))
         self.assertTrue(report["warnings"][0]["optional"])
         path = self.out / "app.json"
         path.write_text(json.dumps(dict(json.loads(path.read_bytes()), optional_dependencies=[])), encoding="utf8")

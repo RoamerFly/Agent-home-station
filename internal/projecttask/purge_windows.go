@@ -92,6 +92,9 @@ func purgeContinuation(p changeSpec, reason string) json.RawMessage {
 }
 
 func purgeVersion(f *os.File, full string, item tooltask.ManifestEntry) error {
+	return matchTreeVersion(f, full, item, false)
+}
+func matchTreeVersion(f *os.File, full string, item tooltask.ManifestEntry, copySource bool) error {
 	if _, e := identity(f, full); e != nil {
 		return e
 	}
@@ -104,7 +107,7 @@ func purgeVersion(f *os.File, full string, item tooltask.ManifestEntry) error {
 		if !plainDirectory(f) {
 			return errTreeBlocked
 		}
-	} else if !canReplace(f, f) {
+	} else if !treeFileAllowed(f, copySource) {
 		return errTreeBlocked
 	}
 	return nil

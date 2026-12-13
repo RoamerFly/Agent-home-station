@@ -64,8 +64,8 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-BILI_PREVIEWS = {f"0.2.{i}" for i in range(10)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(10)}
+BILI_PREVIEWS = {f"0.2.{i}" for i in range(11)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(11)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -88,7 +88,9 @@ def verify_ui(origin, offline, capabilities, version):
         expect(dialog).to_contain_text("文件摘要")
         if "server_delete_preview" in capabilities:
             expect(dialog).to_contain_text("预览目录删除")
-        expect(dialog.get_by_text("永久删除（需单独授权）", exact=False)).to_have_count(int(version in ("0.1.8", "0.1.9")))
+        expect(dialog.get_by_text("永久删除（需单独授权）", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 8))
+        if "server_copy_preview" in capabilities:
+            expect(dialog).to_contain_text("预览并复制目录")
         if "server_copy" in capabilities:
             expect(dialog).to_contain_text("复制文件")
         if "server_delete" in capabilities:
@@ -233,6 +235,8 @@ def check_preview(row, valid, operation):
             expected.append("server_search")
         if patch >= 7:
             expected.append("server_delete_preview")
+        if patch >= 10:
+            expected.append("server_copy_preview")
         if patch >= 3:
             expected.extend(["server_mkdir", "server_write", "server_edit"])
         if patch >= 6:

@@ -139,6 +139,10 @@ func scanTree(f *os.File, full string, recursive bool, checkpoint func(int) erro
 }
 
 func scanTarget(f *os.File, full string, directory, recursive bool, checkpoint func(int) error) (treeSnapshot, error) {
+	return inspectTarget(f, full, directory, recursive, false, checkpoint)
+}
+
+func inspectTarget(f *os.File, full string, directory, recursive, copySource bool, checkpoint func(int) error) (treeSnapshot, error) {
 	var t treeSnapshot
 	// Batch read-only progress updates, including repeated checks at the
 	// same offset. Always check at the end, and again under the commit lock.
@@ -170,7 +174,7 @@ func scanTarget(f *os.File, full string, directory, recursive bool, checkpoint f
 		item := tooltask.ManifestEntry{Path: rel, Directory: isDir, Version: sumJSON([]string{id, acl})}
 		if !isDir {
 			st, err := handle.Stat()
-			if err != nil || !st.Mode().IsRegular() || !canReplace(handle, handle) || st.Size() > math.MaxInt64-t.bytes {
+			if err != nil || !st.Mode().IsRegular() || !treeFileAllowed(handle, copySource) || st.Size() > math.MaxInt64-t.bytes {
 				return errTreeBlocked
 			}
 			item.Bytes = st.Size()
@@ -232,6 +236,31 @@ func scanTarget(f *os.File, full string, directory, recursive bool, checkpoint f
 	return t, err
 }
 
+func (t treeSnapshot) page(requested *int, cursor, key string) (limit, offset, end int, err error) {
+	limit = 200
+	if requested != nil {
+		limit = *requested
+	}
+	if limit < 1 {
+		return 0, 0, 0, tooltask.ErrInvalid
+	}
+	if cursor != "" {
+		digest, pos, ok := strings.Cut(cursor, ":")
+		offset, err = strconv.Atoi(pos)
+		if !ok || err != nil || digest != key || offset <= 0 || offset >= len(t.items) || strconv.Itoa(offset) != pos {
+			return 0, 0, 0, tooltask.ErrChanged
+		}
+	}
+	return limit, offset, offset + min(limit, len(t.items)-offset), nil
+}
+
+func treeFileAllowed(f *os.File, copySource bool) bool {
+	if copySource {
+		return singleDataStream(f)
+	}
+	return canReplace(f, f)
+}
+
 func (g selectedRoot) previewTree(w workspace, root string, raw json.RawMessage, check func() error) (any, any, error) {
 	var q struct {
 		Path      string `json:"path"`
@@ -291,18 +320,10 @@ func (g selectedRoot) previewTree(w workspace, root string, raw json.RawMessage,
 	if q.Permanent {
 		cursorKey = t.confirmation(w.scope, root, q.Path, parent, q.Recursive)
 	}
-	limit, offset := 200, 0
-	if q.Limit != nil {
-		limit = *q.Limit
+	limit, offset, end, err := t.page(q.Limit, q.Cursor, cursorKey)
+	if err != nil {
+		return nil, nil, err
 	}
-	if q.Cursor != "" {
-		digest, pos, ok := strings.Cut(q.Cursor, ":")
-		offset, err = strconv.Atoi(pos)
-		if !ok || err != nil || digest != cursorKey || offset <= 0 || offset >= len(t.items) || strconv.Itoa(offset) != pos {
-			return nil, nil, tooltask.ErrChanged
-		}
-	}
-	end := offset + min(limit, len(t.items)-offset)
 	result := map[string]any{"path": q.Path, "directory": treeSpec{q.Recursive, len(t.items)}, "expected_sha256": artifact.SHA256, "bytes": t.bytes, "offset": offset, "limit": limit, "manifest": t.items[offset:end]}
 	if q.Permanent {
 		result["permanent"] = true

@@ -80,6 +80,24 @@ func (s *Store) PrepareComponentRecovery(ctx context.Context, j Job, payload jso
 	return nil
 }
 
+// AdvanceComponentRecovery replaces only the preceding private staging
+// proof for an active directory copy. A cancellation, a different task
+// revision, or a competing update must not advance the proof.
+func (s *Store) AdvanceComponentRecovery(ctx context.Context, j Job, previous, payload json.RawMessage) error {
+	if !strings.HasPrefix(j.Plugin, componentJobPrefix) || j.Tool != "server_copy" || j.State != "submitting" || j.CancelRequested || !json.Valid(previous) || !json.Valid(payload) {
+		return ErrRevision
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE component_recovery SET payload=? WHERE job_id=? AND payload=? AND EXISTS
+	(SELECT 1 FROM jobs WHERE id=? AND revision=? AND plugin=? AND json_extract(CAST(record AS TEXT),'$.tool')=? AND state='submitting')`, []byte(payload), j.ID, []byte(previous), j.ID, j.Revision, j.Plugin, j.Tool)
+	if err != nil {
+		return err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return ErrRevision
+	}
+	return nil
+}
+
 func (s *Store) ComponentRecovery(ctx context.Context, j Job) (json.RawMessage, error) {
 	if !strings.HasPrefix(j.Plugin, componentJobPrefix) {
 		return nil, ErrRevision

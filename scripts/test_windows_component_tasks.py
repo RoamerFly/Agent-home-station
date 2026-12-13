@@ -291,6 +291,60 @@ def verify_copies(native, root, apps, pin):
             require(call(status)["state"] == "rejected" and call(task)["state"] == "rejected", "revocation ignored")
 
 
+def verify_copy_trees(native, root, apps, pin):
+    source = root / "目录来源"
+    dest = root / "目录目标"
+    source.mkdir()
+    dest.mkdir()
+    grant(native, root, "--grant", "source-tree", "--directory", source, "--allow", "read,list,recursive")
+    grant(native, root, "--grant", "dest-tree", "--directory", dest, "--allow", "mkdir,create,recursive")
+    for key in ("local-owner", *apps):
+        owner = key == "local-owner"
+        exe = native if owner else root / "applications" / key / apps[key].name
+        options = () if owner else ("--project-task", "--approved-sha256", pin, "--session", "demo")
+        scope = ("--caller", key, "--session", "demo")
+        if not owner:
+            grant(native, root, "--grant", "source-tree", *scope, "--allow", "list,read,recursive")
+            grant(native, root, "--grant", "dest-tree", *scope, "--allow", "mkdir,create,recursive")
+
+        def call(req):
+            return invoke(exe, root, req, *options, workspace=True)
+
+        src = source / (key + "-来源")
+        dst = dest / (key + "-结果")
+        (src / "嵌套" / "空").mkdir(parents=True)
+        item = src / "嵌套" / "测试.bin"
+        item.write_bytes(bytes(range(256)) * 5001)
+        base = dict(protocol=1, caller=key, tool="project-development")
+        query = dict(base, task_id="copy-list", action="query", operation="server_copy_preview",
+                     resources=["source-tree"], parameters=dict(path=src.name, recursive=True, limit=2))
+        page = call(query)
+        require(page["state"] == "partial" and len(page["result"]["manifest"]) == 2, "missing copy cursor")
+        last = call(dict(query, parameters=page["continuation"]))
+        meta = last["result"]
+        preview = page["result"]["manifest"] + meta["manifest"]
+        require(last["state"] == "completed" and len(preview) == 4 and meta["offset"] == 2, "copy pages")
+        params = {k: meta[k] for k in ("source", "expected_sha256", "resource_version", "directory")}
+        task = dict(base, task_id="copy-tree", action="submit", operation="server_copy",
+                    resources=["source-tree", "dest-tree"], parameters=dict(params, path=dst.name))
+        result = call(task)
+        require(result["state"] == "completed" and result["progress"]["processed"] == 4
+                and result["artifacts"][0]["sha256"] == meta["expected_sha256"]
+                and (dst / "嵌套" / "空").is_dir() and digest(dst / "嵌套" / "测试.bin") == digest(item), "tree copy")
+        for left, right in zip(preview, result["manifest"], strict=True):
+            require(left["version"] != right["version"] and dict(left, version=right["version"]) == right,
+                    "destination identity mismatch")
+        require(call(task) == dict(result, reused=True)
+                and call(dict(task, task_id="repeat-tree"))["error_code"] == "already_exists", "tree copy replay")
+        item.write_bytes(b"changed")
+        changed = dict(task, task_id="stale-tree", parameters=dict(params, path=dst.name + "-stale"))
+        require(call(changed)["error_code"] == "resource_changed" and not (dest / (dst.name + "-stale")).exists(),
+                "copied changed source")
+        if not owner:
+            grant(native, root, "--revoke", "dest-tree", *scope)
+            require(call(task)["state"] == "rejected", "tree copy ignored destination revocation")
+
+
 def verify_changes(native, root, apps, pin):
     project = root / "写入测试"
     project.mkdir()
@@ -535,7 +589,7 @@ def verify(package=None, station_catalog=False):
             row, = catalog["tools"]
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
-                    ["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview",
+                    ["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_copy_preview",
                      "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
@@ -555,6 +609,7 @@ def verify(package=None, station_catalog=False):
         verify_workspace(native, root, apps, pin)
         verify_changes(native, root, apps, pin)
         verify_copies(native, root, apps, pin)
+        verify_copy_trees(native, root, apps, pin)
         # Reject a tool outside the declared range even when the EXE is still pinned.
         manifest = native.parent / "plugin.json"
         original = manifest.read_bytes()
@@ -573,7 +628,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

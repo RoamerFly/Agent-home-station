@@ -50,16 +50,23 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 	switch req.Operation {
 	case "server_copy":
 		var f struct {
-			Source          string `json:"source"`
-			Path            string `json:"path"`
-			Expected        string `json:"expected_sha256"`
-			ResourceVersion string `json:"resource_version"`
+			Directory       json.RawMessage `json:"directory"`
+			Source          string          `json:"source"`
+			Path            string          `json:"path"`
+			Expected        string          `json:"expected_sha256"`
+			ResourceVersion string          `json:"resource_version"`
 		}
 		if tooltask.Decode(req.Parameters, &f) != nil {
 			return req, nil, tooltask.ErrInvalid
 		}
 		for _, v := range []string{f.Expected, f.ResourceVersion} {
 			if b, e := hex.DecodeString(v); e != nil || len(b) != sha256.Size {
+				return req, nil, tooltask.ErrInvalid
+			}
+		}
+		if f.Directory != nil {
+			p.Directory = &treeSpec{}
+			if tooltask.Decode(f.Directory, p.Directory) != nil || p.Directory.Entries < 1 || !p.Directory.Recursive && p.Directory.Entries != 1 {
 				return req, nil, tooltask.ErrInvalid
 			}
 		}
@@ -242,7 +249,14 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	if p.Permanent && (right != "delete" || !g.permanentAllowed() || p.RestoreID != "") {
 		return plan, tooltask.ErrDenied
 	}
-	if p.Directory != nil && !g.treeAllowed(right, p.Directory.Recursive) {
+	if p.Directory != nil && req.Operation == "server_copy" {
+		if !source.canReadTree(p.Directory.Recursive) || !slices.Contains(g.Allow, "mkdir") || p.Directory.Recursive && !slices.Contains(g.Allow, "recursive") {
+			return plan, tooltask.ErrDenied
+		}
+		if overlaps(filepath.Join(source.Path, filepath.FromSlash(p.Source)), filepath.Join(g.Path, filepath.FromSlash(p.Path))) {
+			return plan, tooltask.ErrInvalid
+		}
+	} else if p.Directory != nil && !g.treeAllowed(right, p.Directory.Recursive) {
 		return plan, tooltask.ErrDenied
 	}
 	plan.Authorization = w.scope
@@ -291,6 +305,8 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		var err error
 		if p.Permanent {
 			err = a.purge(w, req, g, p, &out, checkpoint, commit, &journal)
+		} else if p.Directory != nil && req.Operation == "server_copy" {
+			err = a.copyTree(w, req, source, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Directory != nil {
 			err = a.moveTree(w, req, binary, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Upload != nil {
@@ -489,6 +505,10 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 					return empty, e
 				}
 				dir.Close()
+			} else if want.Directory != nil && child.Operation == "server_copy" {
+				if e := a.verifyCopyTree(ctx, w, g, want, verified); e != nil {
+					return empty, e
+				}
 			} else if want.Directory != nil {
 				if e := a.verifyTree(ctx, w, req, binary, g, want, verified); e != nil {
 					return empty, e

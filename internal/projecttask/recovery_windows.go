@@ -23,6 +23,8 @@ import (
 // committed in the private task store before the first rename; completion
 // removes it atomically with the final receipt.
 type publicationRecord struct {
+	CopyStaging                    bool   `json:"copy_staging,omitempty"`
+	CopyVersion                    string `json:"copy_version,omitempty"`
 	Temp, Parent, Original, Output string
 	TrashID                        string                   `json:"trash_id,omitempty"`
 	Purge                          []tooltask.ManifestEntry `json:"purge,omitempty"`
@@ -30,6 +32,8 @@ type publicationRecord struct {
 	MAC                            []byte
 }
 type publication struct {
+	previousCopy      json.RawMessage
+	copyVersion       string
 	ctx               context.Context
 	store             *pluginhost.Store
 	caller, task, key string
@@ -71,13 +75,34 @@ func renameToken(f *os.File) (string, error) {
 	return sumJSON(info), nil
 }
 
+func (j *publication) persist(r publicationRecord) error {
+	job, err := j.store.ComponentJob(j.ctx, ID, j.caller, j.task)
+	if err != nil {
+		return err
+	}
+	r.MAC = r.sign(j.key)
+	raw, e := json.Marshal(r)
+	if e != nil {
+		return e
+	}
+	if len(j.previousCopy) == 0 {
+		err = j.store.PrepareComponentRecovery(j.ctx, job, raw)
+	} else {
+		err = j.store.AdvanceComponentRecovery(j.ctx, job, j.previousCopy, raw)
+	}
+	if err == nil && r.CopyStaging {
+		j.previousCopy = raw
+	}
+	return err
+}
+
 func (j *publication) prepare(parent, old, stage *os.File, temp string, artifact tooltask.Artifact) error {
 	if j.checkStage != nil {
 		if err := j.checkStage(parent, stage); err != nil {
 			return err
 		}
 	}
-	r := publicationRecord{Temp: temp, Artifact: artifact, TrashID: j.trashID, Purge: j.purge}
+	r := publicationRecord{CopyVersion: j.copyVersion, Temp: temp, Artifact: artifact, TrashID: j.trashID, Purge: j.purge}
 	var err error
 	if r.Parent, err = renameToken(parent); err != nil {
 		return err
@@ -90,13 +115,7 @@ func (j *publication) prepare(parent, old, stage *os.File, temp string, artifact
 			return err
 		}
 	}
-	job, err := j.store.ComponentJob(j.ctx, ID, j.caller, j.task)
-	if err != nil {
-		return err
-	}
-	r.MAC = r.sign(j.key)
-	raw, _ := json.Marshal(r)
-	if err = j.store.PrepareComponentRecovery(j.ctx, job, raw); err != nil {
+	if err = j.persist(r); err != nil {
 		return err
 	}
 	if j.seal != nil {
@@ -137,6 +156,10 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	}
 	if p.Permanent {
 		a.recoverPurge(ctx, w, svc, job, req, g, p, r, prior.Progress)
+		return status()
+	}
+	if p.Directory != nil && req.Operation == "server_copy" {
+		a.recoverCopyTree(ctx, w, svc, job, g, p, r)
 		return status()
 	}
 	if p.Directory != nil {

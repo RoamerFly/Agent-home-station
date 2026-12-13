@@ -157,6 +157,8 @@ func (w workspace) query(ctx context.Context, req tooltask.Request, check func()
 	}
 	var result, next any
 	switch req.Operation {
+	case "server_copy_preview":
+		result, next, err = grant.previewCopyTree(w, req.Resources[0], req.Parameters, check)
 	case "server_delete_preview":
 		result, next, err = grant.previewTree(w, req.Resources[0], req.Parameters, check)
 	case "server_list":
