@@ -27,7 +27,7 @@ func fixturePage(owner string, page int) sb.DouyinCreatorWorksPage {
 		return sb.DouyinCreatorWorksPage{Account: owner, PageKey: "first", PageIDs: []string{x.ID, y.ID}, Works: []sb.DouyinCreatorWork{x, y}, HasMore: true, CoverageKnown: true}
 	}
 	x.Video = false
-	x.Images = []string{"synthetic-private-image"}
+	x.Images = []string{"synthetic-private-image", "synthetic-private-still"}
 	x.Title = "山间图文"
 	x.ID = "7201234567890123456"
 	return sb.DouyinCreatorWorksPage{Account: owner, PageKey: "second", PageIDs: []string{x.ID}, Works: []sb.DouyinCreatorWork{x}, CoverageKnown: true}
@@ -50,7 +50,38 @@ func fixtureBrowser() browser {
 		}
 		return "合成甲"
 	}
+	read := func(path, typ string) (sb.DouyinWebMedia, error) {
+		data, e := os.ReadFile(path)
+		return sb.DouyinWebMedia{Data: data, ContentType: typ}, e
+	}
 	return browser{
+		mediaBrowser: mediaBrowser{
+			images: func(ctx context.Context, src []string, check func() error) ([]sb.DouyinWebMedia, error) {
+				if len(src) != 1 || check() != nil {
+					return nil, errPage
+				}
+				m, e := read("fixture-cover.png", "image/png")
+				return []sb.DouyinWebMedia{m}, e
+			},
+			video: func(ctx context.Context, path, id string, check func() error) (sb.DouyinWebMedia, error) {
+				if check() != nil || id != "7181234567890123456" {
+					return sb.DouyinWebMedia{}, errPage
+				}
+				return read("fixture-video.mp4", "video/mp4")
+			},
+			live: func(ctx context.Context, path, id string, n int, check func() error) ([]string, error) {
+				if check() != nil || n != 2 || id != "7201234567890123456" {
+					return nil, errPage
+				}
+				return []string{"", "synthetic-private-live"}, nil
+			},
+			motion: func(ctx context.Context, src string, check func() error) (sb.DouyinWebMedia, error) {
+				if src != "synthetic-private-live" || check() != nil {
+					return sb.DouyinWebMedia{}, errPage
+				}
+				return read("fixture-motion.mp4", "video/mp4")
+			},
+		},
 		open: func(_ context.Context, path string, _ bool) (window, error) { return testWindow{owner(path)}, nil },
 		works: func(ctx context.Context, path string, q sb.DouyinCreatorWorksRequest, guard func() error) (sb.DouyinCreatorWorksPage, error) {
 			who := owner(path)

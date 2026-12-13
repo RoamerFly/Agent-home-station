@@ -28,6 +28,11 @@
   }
   const localDouyin={
     catalog:(revision,action)=>call({revision,action}),
+    async gallery(url){
+      const res=await post(url);
+      if(!res.ok)throw Error((await res.text()).trim()||"无法加载图文，请重新同步作品。");
+      return res.json();
+    },
     async ai(path,data,signal){
       const res=await post("/api/"+path,JSON.stringify(data),signal);
       if(!res.ok)throw Object.assign(Error((await res.text()).trim()),{status:res.status});

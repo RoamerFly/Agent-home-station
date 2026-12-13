@@ -141,8 +141,10 @@ func (l *Library) browse(ctx context.Context, q request) (any, error) {
 		if e = l.save(name, &c); e != nil {
 			return nil, e
 		}
+		l.retirePreview()
+		l.syncCovers(ctx, data)
 	}
-	return map[string]any{"works": c.Works, "more": c.More, "complete": c.Complete, "pages": len(c.Keys)}, nil
+	return map[string]any{"works": l.previewRows(c), "more": c.More, "complete": c.Complete, "pages": len(c.Keys)}, nil
 }
 
 func (l *Library) threadName(id, root string) string {

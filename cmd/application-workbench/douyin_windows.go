@@ -61,6 +61,7 @@ func init() {
 		defer cancel()
 		drafts.RegisterDouyin(life, api, lib)
 		api.Handle("POST /api/douyin", lib)
+		lib.RegisterMedia(api)
 		var in io.Reader
 		if stdio {
 			in = os.Stdin

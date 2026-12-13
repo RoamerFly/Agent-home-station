@@ -390,10 +390,16 @@
         if (refresh) render();
       }
     }
+    function releaseDouyinMedia() {
+      state.publicPlayer?.dispose();
+      state.publicPlayer = null;
+      for (const work of state.works) work.gallery?.dispose();
+    }
     function applyDesktopAccount(value) {
       const changed = state.account?.revision !== value.revision || state.account?.attempt_id !== value.attempt_id;
       state.account = value;
       if (!changed) return;
+      releaseDouyinMedia();
       dyChat.resetChat();
       dyAssistant.resetAccount();
       dyAssistant.showAccount();
@@ -446,7 +452,7 @@
         brand.title = name;
         brand.replaceChildren(avatar(name, image), element("span", "cw-brand-name", name));
       }
-      if (standalone && state.publicPlayer && state.publicPlayer.source !== currentWork()?.video) {
+      if ((standalone || localDouyin) && state.publicPlayer && state.publicPlayer.source !== currentWork()?.video) {
         state.publicPlayer.dispose();
         state.publicPlayer = null;
       }
@@ -752,13 +758,14 @@
       const id = String(item.id ?? "");
       if (douyin && (item.visibility !== "公开" || item.review_status !== "not_reviewing" || !/^[1-9]\d{0,19}$/.test(id))) return null;
       if (!douyin && !/^BV[A-Za-z0-9]{10}$/.test(id)) return null;
+      const path = localDouyin ? item.media_path : "";
       const media = douyin ? appURL + "/media/" : appURL + "/workbench/media/";
       return {
         id, title: item.title || "未命名作品", desc: optionalText(item.description ?? item.text), published: item.published_at ?? item.published,
-        cover: douyin ? item.cover_url && item.cover_url + "?view=public" : media + id + "/cover",
-        galleryURL: douyin && item.media_type === "images" ? appURL + "/works/gallery/" + id : "",
+        cover: localDouyin ? (item.has_cover ? path + "/cover" : "") : douyin ? item.cover_url && item.cover_url + "?view=public" : media + id + "/cover",
+        galleryURL: douyin && item.media_type === "images" ? (localDouyin ? path + "/gallery" : appURL + "/works/gallery/" + id) : "",
         url: douyin ? "https://www.douyin.com/" + (item.media_type === "images" ? "note/" : "video/") + id : "https://www.bilibili.com/video/" + id + "/",
-        video: douyin ? item.media_type === "video" ? media + id : "" : media + id + "/video",
+        video: douyin ? item.media_type === "video" ? (localDouyin ? path + "/video" : media + id) : "" : media + id + "/video",
         summary: item.visual_summary || item.image_summary || "", cached: item.visual_complete || item.image_complete
       };
     }
@@ -804,7 +811,8 @@
           state.workSyncedAt = result.synced_at;
           if (result.sync_warning) error("works", result.sync_warning);
         }
-        const previous = new Map(state.works.map((work) => [work.id, work]));
+        if (localDouyin && sync) releaseDouyinMedia();
+        const previous = new Map(localDouyin && sync ? [] : state.works.map((work) => [work.id, work]));
         state.works = items.map(workRecord).filter(Boolean).map((work) =>
           Object.assign(previous.get(work.id) || {}, work)).sort((a, b) => (timestamp(b.published) || 0) - (timestamp(a.published) || 0));
         state.workLoaded = true;
@@ -1535,16 +1543,19 @@
     function loadWorkGallery(work) {
       if (work.galleryLoad) return work.galleryLoad;
       work.galleryLoad = run("gallery-" + work.id, async () => {
-        const result = await request(work.galleryURL);
-        const items = (result.items || []).filter((item, index) => item.image === work.galleryURL + "/" + index + "/image");
+        const result = localDouyin ? await localDouyin.gallery(work.galleryURL) : await request(work.galleryURL);
+        if (localDouyin && !state.works.includes(work)) return;
+        const prefix = localDouyin ? work.galleryURL + "/" + result.version : work.galleryURL;
+        const items = result.items || [];
+        if (!items.every((item, index) => item.image === prefix + "/" + index + "/image")) throw Error("图文顺序已变化，请重新加载。");
         if (!items.length) throw new Error("抖音暂未返回这件图文的原图。");
-        work.gallery?.pause();
-        work.gallery = createWorkGallery(work, items);
+        work.gallery?.dispose();
+        work.gallery = createWorkGallery(work, items, prefix);
       }).finally(() => { work.galleryLoad = null; });
       return work.galleryLoad;
     }
 
-    function createWorkGallery(work, items) {
+    function createWorkGallery(work, items, prefix) {
       const frame = element("div", "cw-gallery-frame");
       const status = element("span", "cw-gallery-position");
       status.setAttribute("role", "status");
@@ -1554,12 +1565,12 @@
       const next = button("下一张", "", () => show(index + 1));
       function show(position) {
         if (position < 0 || position >= items.length) return;
-        player?.pause();
+        player?.dispose();
         player = null;
         index = position;
         const item = items[index];
         const label = work.title + " · 第 " + (index + 1) + " 张";
-        if (item.motion === work.galleryURL + "/" + index + "/motion") {
+        if (item.motion === prefix + "/" + index + "/motion") {
           player = window.createCreatorWorkbenchPlayer({
             title: label + "实况", video: item.motion, cover: item.image
           }, { element, button, select, icon, reloadSource: () => void loadWorkGallery(work) });
@@ -1583,7 +1594,7 @@
       const node = element("section", "cw-gallery", frame, controls);
       node.setAttribute("aria-label", "图文预览");
       show(0);
-      return { node, pause: () => player?.pause() };
+      return { node, pause: () => player?.pause(), dispose: () => { player?.dispose(); frame.replaceChildren(); } };
     }
 
     function renderWorkGallery(work) {
@@ -2762,12 +2773,6 @@
         middle.append(element("div", "cw-public-work-heading" + ((localDouyin ? state.account?.comments_enabled : work.video) ? " has-usage" : ""),
           element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", (standalone && !work.account ? "快照时间 " : "") + prettyTime(work.published))),
           (localDouyin ? state.account?.comments_enabled : work.video) ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.account ? "本人作品" : work.demo ? "示例" : "离线评论") : collectionLink(work)));
-        if (localDouyin) {
-          if (work.desc?.trim() && work.desc !== work.title) middle.append(element("p", "cw-public-work-description", work.desc));
-          middle.append(renderWorkComments(work));
-          content.append(element("div", "cw-works cw-public-works", side, middle));
-          return content;
-        }
         if (standalone && !work.account) {
           middle.append(renderWorkComments(work));
           content.append(element("div", "cw-works cw-public-works", side, middle));
@@ -2784,6 +2789,13 @@
           };
           frame = state.publicPlayer.node;
         } else frame = work.galleryURL ? renderWorkGallery(work) : element("div", "cw-preview", cover(work));
+        if (localDouyin) {
+          middle.append(frame);
+          if (work.desc?.trim() && work.desc !== work.title) middle.append(element("p", "cw-public-work-description", work.desc));
+          middle.append(renderWorkComments(work));
+          content.append(element("div", "cw-works cw-public-works", side, middle));
+          return content;
+        }
         const recognizing = state.busy.has("recognition-" + work.id);
         const analyzing = standalone && standalone.video.busy(work);
         const analyze = button(analyzing ? (work.transcribing ? "停止转写" : "停止解读") : recognizing ? "处理中…" : standalone && work.understanding ? "更新解读" : "生成作品解读", "quiet",

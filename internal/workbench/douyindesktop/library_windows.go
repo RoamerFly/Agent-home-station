@@ -39,13 +39,14 @@ type window interface {
 }
 
 type browser struct {
+	mediaBrowser
 	open     func(context.Context, string, bool) (window, error)
 	works    func(context.Context, string, sb.DouyinCreatorWorksRequest, func() error) (sb.DouyinCreatorWorksPage, error)
 	comments func(context.Context, string, sb.DouyinCommentsRequest, func() error) (sb.DouyinCommentPage, error)
 }
 
 func nativeBrowser() browser {
-	return browser{func(ctx context.Context, path string, verify bool) (window, error) {
+	return browser{mediaBrowser{sb.ReadDouyinCreatorImages, sb.ReadDouyinWebMedia, sb.ReadDouyinNoteLivePhotos, sb.ReadDouyinLivePhoto}, func(ctx context.Context, path string, verify bool) (window, error) {
 		if verify {
 			return sb.OpenDouyinLogin(ctx, path)
 		}
@@ -79,6 +80,8 @@ type request struct {
 	Limit    int    `json:"limit"`
 }
 type Library struct {
+	preview          *previewSession
+	profileUse       sync.Mutex
 	BeforeChange     func() error
 	mu               sync.Mutex
 	root             *os.Root
@@ -116,6 +119,8 @@ func (l *Library) Close() {
 	l.stop()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.profileUse.Lock()
+	defer l.profileUse.Unlock()
 	_ = l.closeWindow()
 	l.release()
 	l.root.Close()
@@ -167,6 +172,7 @@ func (l *Library) setSession(s session) error {
 	if e := l.save("session.bin", s); e != nil {
 		return e
 	}
+	l.retirePreview()
 	l.session = s
 	return nil
 }
@@ -235,6 +241,14 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 	if q.Revision != l.session.Revision {
 		return nil, errSession
 	}
+	// Only one native browser operation may own the profile. Disconnect
+	// and permission changes remain available during media reads.
+	if q.Action == "sync" || q.Action == "next" || q.Action == "read" && q.Mode == "sync" {
+		if !l.profileUse.TryLock() {
+			return nil, errPreviewBusy
+		}
+		defer l.profileUse.Unlock()
+	}
 	switch q.Action {
 	case "begin", "verify":
 		if !q.Approve || l.win != nil {
@@ -252,6 +266,12 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			if e := l.BeforeChange(); e != nil {
 				return nil, e
 			}
+		}
+		l.retirePreview()
+		l.profileUse.Lock()
+		defer l.profileUse.Unlock()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 		w, e := l.web.open(l.life, l.profilePath(key), verify)
 		if e != nil {
@@ -322,5 +342,6 @@ func (l *Library) confirm(ctx context.Context) error {
 	if e = l.save(cacheName(page.Account), &c); e != nil {
 		return e
 	}
+	l.syncCovers(ctx, page)
 	return l.setSession(session{Account: page.Account, Profile: key})
 }
