@@ -49,13 +49,23 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 				saved, err := h.douyinRegistrationDetached()
 				detached = err == nil && saved
 			}
-			if id != "wechat" && sourceErr != nil && installState != "installed" && installState != "conflict" && !detached {
+			catalogState := "source_only"
+			if sourceErr != nil {
+				catalogState = "missing"
+				if h.appCatalog != "" {
+					_, statErr := os.Lstat(filepath.Join(h.appCatalog, id))
+					if !errors.Is(statErr, os.ErrNotExist) {
+						catalogState = "invalid"
+					}
+				}
+			}
+			if id != "wechat" && catalogState == "missing" && installState != "installed" && installState != "conflict" && !detached {
 				continue
 			}
 			row := map[string]any{
 				"id": id, "name": contract.Package.Name, "version": contract.Package.Version,
 				"digest": contract.Digest, "source_available": sourceErr == nil, "state": "source_only",
-				"install_state": installState,
+				"install_state": installState, "catalog_state": catalogState,
 			}
 			if installedVersion != "" {
 				row["installed_version"] = installedVersion

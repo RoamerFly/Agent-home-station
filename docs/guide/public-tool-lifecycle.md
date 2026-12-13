@@ -14,6 +14,12 @@
 
 目录发现与生命周期已通用化。具体业务能力仍由工具宿主的能力适配提供，第三方程序需要提供符合协议的入口和对应的调用适配。示例 Python 包位于 `templates/plugins/python-stdio`，可独立验证注册与隔离启动。
 
+### 查看目录状态
+
+工作站 `GET /api/local/project-tools` 和 Agent 工具状态中的 `catalog_state` 描述当前目录里的候选版本。`manifest_compatible` 表示声明与当前宿主兼容，安装时还要核验文件。`missing`、`duplicate`、`version_mismatch`、`incompatible`、`unbound` 分别表示未发现、ID 重复、内置版本不匹配、运行协议或平台不兼容、未绑定执行器。独立查看 `installed`、`enabled` 和 `runtime_ready` 判断现有安装，目录出现新版不代表已完成切换。完整列表的 `duplicate_ids` 也包含未登记的重复外部工具。多个副本同时声明同一 ID 时，手动安装和自动扫描均不会任选一份。
+
+应用目录接口 `GET /api/local/apps/catalog` 返回的 `catalog_state` 区分源码可用、发行源缺失与校验失败。安装副本状态见 `install_state`。应用连接和账号授权仍需单独查看。
+
 ### 本机配置目录
 
 首次启用或启动已安装的外部工具时，工作站在 `data/publictools/<工具ID>/` 创建缺失的 `config.json`。文件由 `config.schema.json` 的非敏感默认值生成。目录或配置已存在时，保留原件，启用、启动与重启时读取并校验。

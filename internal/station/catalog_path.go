@@ -12,45 +12,23 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/workspacefs"
 )
 
 // catalogPackageDir resolves a package by the stable plugin ID in plugin.json.
 // The on-disk folder may include a human-readable purpose suffix, for example
 // "yue-作曲", while the package ID remains "yue" for protocol compatibility.
 func catalogPackageDir(root, id string) (string, error) {
-	if root == "" || id == "" {
-		return "", errors.New("catalog_package_not_found")
+	scan := scanToolDirectory(root)
+	if scan.conflicts[id] {
+		return "", errors.New("catalog_package_conflict")
 	}
-	direct := filepath.Join(root, id)
-	if packageManifestMatches(filepath.Join(direct, "plugin.json"), id) {
-		return direct, nil
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return "", err
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		candidate := filepath.Join(root, entry.Name())
-		if packageManifestMatches(filepath.Join(candidate, "plugin.json"), id) {
-			return candidate, nil
-		}
+	if source, ok := scan.packages[id]; ok {
+		return source.directory, nil
 	}
 	return "", errors.New("catalog_package_not_found")
-}
-
-func packageManifestMatches(path, id string) bool {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var manifest struct {
-		ID string `json:"id"`
-	}
-	return json.Unmarshal(raw, &manifest) == nil && manifest.ID == id
 }
 
 // Discovery reads only the manifest. Installation snapshots and verifies the
@@ -63,36 +41,61 @@ type discoveredToolPackage struct {
 
 var discoveredToolID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
-func discoverToolPackages(directory string) map[string]discoveredToolPackage {
-	packages := map[string]discoveredToolPackage{}
-	if directory == "" {
-		return packages
+type toolDirectoryScan struct {
+	packages  map[string]discoveredToolPackage
+	conflicts map[string]bool
+}
+
+func (scan toolDirectoryScan) duplicateIDs() []string {
+	ids := make([]string, 0, len(scan.conflicts))
+	for id := range scan.conflicts {
+		ids = append(ids, id)
 	}
-	root, err := os.OpenRoot(directory)
+	slices.Sort(ids)
+	return ids
+}
+
+func discoverToolPackages(directory string) map[string]discoveredToolPackage {
+	return scanToolDirectory(directory).packages
+}
+
+// Manual resolution and automatic discovery must agree even when one of two
+// copies uses the bare ID as its directory name. Never pick the first match.
+func scanToolDirectory(directory string) toolDirectoryScan {
+	scan := toolDirectoryScan{make(map[string]discoveredToolPackage), make(map[string]bool)}
+	packages := scan.packages
+	if directory == "" {
+		return scan
+	}
+	directory, err := filepath.Abs(directory)
 	if err != nil {
-		return packages
+		return scan
+	}
+	root, err := workspacefs.OpenPath(directory)
+	if err != nil {
+		return scan
 	}
 	defer root.Close()
 	f, err := root.Open(".")
 	if err != nil {
-		return packages
+		return scan
 	}
 	defer f.Close()
 	entries, err := f.ReadDir(-1)
 	if err != nil {
-		return packages
+		return scan
 	}
-	duplicates := map[string]bool{}
+
 	for _, entry := range entries {
 		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		file := filepath.Join(entry.Name(), "plugin.json")
-		info, err := root.Lstat(file)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		child, err := workspacefs.OpenExistingDirectory(root, entry.Name())
+		if err != nil {
 			continue
 		}
-		manifest, err := root.Open(file)
+		manifest, err := workspacefs.OpenRegular(child, "plugin.json")
+		child.Close()
 		if err != nil {
 			continue
 		}
@@ -103,18 +106,19 @@ func discoverToolPackages(directory string) map[string]discoveredToolPackage {
 			continue
 		}
 		if _, exists := packages[p.ID]; exists {
-			duplicates[p.ID] = true
+			scan.conflicts[p.ID] = true
 		}
 		digest := sha256.Sum256(raw)
 		packages[p.ID] = discoveredToolPackage{Package: p, directory: filepath.Join(directory, entry.Name()), digest: hex.EncodeToString(digest[:])}
 	}
-	for id := range duplicates {
+	for id := range scan.conflicts {
 		delete(packages, id)
 	}
 	for _, id := range []string{"mobile-control", "catalog", "registrations", "validation"} {
 		delete(packages, id)
+		delete(scan.conflicts, id)
 	}
-	return packages
+	return scan
 }
 
 func (p discoveredToolPackage) compatible() bool {

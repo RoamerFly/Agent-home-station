@@ -63,6 +63,7 @@ type localProjectToolHost struct {
 }
 
 type localProjectToolView struct {
+	CatalogState       string                       `json:"catalog_state,omitempty"`
 	DirectoryPackage   bool                         `json:"directory_package"`
 	Backends           []pluginhost.ToolBackendView `json:"backends,omitempty"`
 	PackageVersion     string                       `json:"package_version,omitempty"`
@@ -238,7 +239,7 @@ func (s *localProjectTools) isActive(id string) bool {
 }
 
 func (s *localProjectTools) projectView(ctx context.Context, host *localProjectToolHost, id, name string, discovered ...map[string]discoveredToolPackage) (view localProjectToolView, err error) {
-	view = localProjectToolView{ID: id, Name: name, RuntimeReady: s.runtimeReady(), State: "not_installed"}
+	view = localProjectToolView{ID: id, Name: name, RuntimeReady: s.runtimeReady(), State: "not_installed", CatalogState: "missing"}
 	var sources map[string]discoveredToolPackage
 	if len(discovered) > 0 {
 		sources = discovered[0]
@@ -254,6 +255,19 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 	// A catalog migration placeholder is not an executable tool. Keep it visible
 	// with an actionable reason instead of reporting a ready Python runtime.
 	contract, contractErr := catalog.ContractFor(id)
+	if source, ok := sources[id]; ok {
+		switch {
+		case contractErr == nil && source.digest != contract.ManifestSHA256:
+			view.CatalogState = "version_mismatch"
+		case source.Runtime.Transport == "unbound":
+			view.CatalogState = "unbound"
+		case !source.hostCompatible() || (contractErr != nil && !source.compatible()):
+			view.CatalogState = "incompatible"
+		default:
+			view.CatalogState = "manifest_compatible"
+			view.CatalogAvailable = true
+		}
+	}
 	if contractErr == nil && contract.Package.Runtime.Transport == "unbound" {
 		view.RuntimeReady = false
 		view.Reason = "该工具包尚未绑定执行后端。"
@@ -266,10 +280,6 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 
 	var backendBusy bool
 	var backendRunning bool
-	if s.options.CatalogDirectory != "" {
-		_, err := catalogPackageDir(s.options.CatalogDirectory, view.ID)
-		view.CatalogAvailable = err == nil
-	}
 	if id == localRVCPackage {
 		view.RuntimeReady = false
 		if host != nil && s.rvc != nil {
@@ -506,7 +516,8 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 			}
 		}
 		views := make([]localProjectToolView, 0, len(localProjectPackages))
-		sources := discoverToolPackages(s.options.CatalogDirectory)
+		scan := scanToolDirectory(s.options.CatalogDirectory)
+		sources := scan.packages
 		notes := s.refreshDirectoryTools(r.Context(), host, sources)
 		for _, pkg := range s.packages(r.Context(), host, sources) {
 			view, err := s.projectView(r.Context(), host, pkg.ID, pkg.Name, sources)
@@ -514,13 +525,17 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 				websession.Fail(w, 503, "项目工具安装状态不可读")
 				return
 			}
+			if scan.conflicts[pkg.ID] {
+				view.CatalogState = "duplicate"
+				view.Reason = "有多个目录声明同一工具 ID，请保留一个版本后重新扫描。"
+			}
 			if note := notes[pkg.ID]; note != "" {
 				view.Reason = note
 			}
 			views = append(views, view)
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		websession.Respond(w, 200, map[string]any{"tools": views})
+		websession.Respond(w, 200, map[string]any{"tools": views, "duplicate_ids": scan.duplicateIDs()})
 	}))
 	mux.HandleFunc("PUT /api/local/project-tools/{id}", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")

@@ -34,6 +34,23 @@ func externalToolDataID(id string) bool {
 	return err != nil
 }
 
+// Existing flat hosts may have written an external configuration directly
+// below data/<id>. Keep it usable, but place new files in the public tools
+// directory. A structured installation may already have migrated this tool.
+func externalToolConfigDirectory(dataDir, id string) string {
+	if structuredDataRoot(dataDir) {
+		return filepath.Join(stationToolDataDir(dataDir, id), id)
+	}
+	preferred := filepath.Join(stationPublicToolsDir(dataDir), id)
+	legacy := filepath.Join(dataDir, id)
+	if _, err := os.Lstat(filepath.Join(preferred, externalToolConfigFile)); errors.Is(err, os.ErrNotExist) {
+		if _, legacyErr := os.Lstat(filepath.Join(legacy, externalToolConfigFile)); !errors.Is(legacyErr, os.ErrNotExist) {
+			return legacy
+		}
+	}
+	return preferred
+}
+
 // Called under s.update before enable/start. The directory is owned by the
 // workbench. The runtime still receives a versioned copy through its host.
 func (s *localProjectTools) loadExternalToolConfig(ctx context.Context, host *localProjectToolHost, tool pluginhost.InstalledPackage) error {
@@ -46,7 +63,7 @@ func (s *localProjectTools) loadExternalToolConfig(ctx context.Context, host *lo
 	if err != nil {
 		return err
 	}
-	root, err := workspacefs.EnsurePath(filepath.Join(stationToolDataDir(s.home.dataDir, id), id))
+	root, err := workspacefs.EnsurePath(externalToolConfigDirectory(s.home.dataDir, id))
 	if err != nil {
 		return err
 	}

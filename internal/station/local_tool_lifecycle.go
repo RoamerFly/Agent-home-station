@@ -160,7 +160,7 @@ func compactProjectToolStatus(views []localProjectToolView) []map[string]any {
 	for _, view := range views {
 		summaries = append(summaries, map[string]any{
 			"id": view.ID, "name": view.Name, "installed": view.Installed,
-			"enabled": view.Enabled, "state": view.State,
+			"enabled": view.Enabled, "state": view.State, "catalog_state": view.CatalogState,
 			"runtime_ready": view.RuntimeReady, "busy": view.Busy, "reason": view.Reason,
 		})
 	}
@@ -195,7 +195,8 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 		action = in.Action
 	}
 	views := []localProjectToolView{}
-	sources := discoverToolPackages(s.options.CatalogDirectory)
+	scan := scanToolDirectory(s.options.CatalogDirectory)
+	sources := scan.packages
 	if action == "status" {
 		s.refreshDirectoryTools(ctx, host, sources)
 	}
@@ -207,11 +208,14 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 		if err != nil {
 			return "", err
 		}
+		if scan.conflicts[p.ID] {
+			v.CatalogState = "duplicate"
+		}
 		views = append(views, v)
 	}
 	if action == "status" {
 		if in.ToolID == "" {
-			out, _ := json.Marshal(map[string]any{"tools": compactProjectToolStatus(views), "detail": "station_tool_manage action=status tool_id=<id>"})
+			out, _ := json.Marshal(map[string]any{"tools": compactProjectToolStatus(views), "duplicate_ids": scan.duplicateIDs(), "detail": "station_tool_manage action=status tool_id=<id>"})
 			return string(out), nil
 		}
 		out, _ := json.Marshal(map[string]any{"tools": views})
