@@ -81,7 +81,20 @@ func (a *publicToolFactoryAccess) List(ctx context.Context) ([]mcptools.Tool, er
 	if access == nil {
 		return nil, nil
 	}
-	return access.List(ctx)
+	items, err := access.List(ctx)
+	// Disabling a public voice directory removes it from discovery. An
+	// earlier result remains invalid for generation on this same turn.
+	if errors.Is(err, errAudioAccess) {
+		return nil, nil
+	}
+	return items, err
+}
+
+func (a *publicToolFactoryAccess) ValidateGenerationSources(ctx context.Context) error {
+	if guard, ok := a.current.(interface{ ValidateGenerationSources(context.Context) error }); ok {
+		return guard.ValidateGenerationSources(ctx)
+	}
+	return nil
 }
 
 func (a *publicToolFactoryAccess) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
@@ -267,8 +280,12 @@ func (a *publicToolAccess) ValidateGenerationSources(ctx context.Context) error 
 	if a == nil {
 		return errors.New("工具访问未初始化")
 	}
-	if guard, ok := a.primary.(interface{ ValidateGenerationSources(context.Context) error }); ok {
-		return guard.ValidateGenerationSources(ctx)
+	for _, access := range []companion.ToolAccess{a.primary, a.public} {
+		if guard, ok := access.(interface{ ValidateGenerationSources(context.Context) error }); ok {
+			if err := guard.ValidateGenerationSources(ctx); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

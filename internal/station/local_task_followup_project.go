@@ -31,7 +31,7 @@ func (t *localToolSet) projectFollowupJob(ctx context.Context, resultTool, jobID
 		return empty, errProjectFollowupAuthority
 	}
 	grant, err := t.access.resolve()
-	if err != nil || t.run.CheckSource(ctx) != nil {
+	if err != nil || t.run.CheckSource(ctx) != nil || (resultTool == localRVCJobTool && !t.audioAllowed(ctx, resultTool, grant)) {
 		return empty, errProjectFollowupAuthority
 	}
 	source, ok := t.artifactSource(grant)

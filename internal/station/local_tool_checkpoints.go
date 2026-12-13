@@ -313,7 +313,7 @@ func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant lo
 	homeOperation := op.Tool == "server_write" || op.Tool == "server_edit" || op.Tool == localArtifactPublishTool
 	project := projectOperation(op.Tool)
 	projectJob := project.capability != "" || op.Tool == localRVCStartTool || op.Tool == localRVCJobTool ||
-		op.Tool == localComfyStartTool || op.Tool == localYuEStartTool || op.Tool == localTTSStartTool
+		op.Tool == localComfyStartTool || op.Tool == localYuEStartTool || op.Tool == localTTSStartTool || op.Tool == localAudioCppSynthesizeTool
 	if grant.Directory == "" || (op.Grant != localCheckpointKey(grant) &&
 		(!homeOperation || op.Grant != localFileCheckpointGrant(grant)) &&
 		(!projectJob || op.Grant != grant.projectJobAuthorization())) {
@@ -331,6 +331,9 @@ func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant lo
 	}
 	if op.Tool == localYuEStartTool {
 		return t.yueCheckpointView(op, grant)
+	}
+	if op.Tool == localAudioCppSynthesizeTool {
+		return t.audioCppCheckpointView(op, grant)
 	}
 	if op.Tool == localTTSStartTool {
 		return t.ttsCheckpointView(op, grant)

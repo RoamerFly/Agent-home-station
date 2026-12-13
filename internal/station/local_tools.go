@@ -65,6 +65,7 @@ type localToolSet struct {
 	grants          localToolGrants
 	homeRevision    uint64
 	fileEvidence    *localWorkspaceGrant
+	audioEvidence   []localAudioProof
 	sourceEvidence  []localSourceGrant
 	comfySharedOnly bool
 	comfyCaller     comfyCaller
@@ -157,6 +158,11 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 		current, err := (localAppPersonaStore{dir: t.publications.home.dataDir}).View(id)
 		if err != nil || current != original {
 			return apphost.ErrObservationForbidden
+		}
+	}
+	for _, proof := range t.audioEvidence {
+		if !proof.current(ctx, t) {
+			return errAudioAccess
 		}
 	}
 	if t.comfyEvidence != nil {
@@ -305,6 +311,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	}
 	if t.publicUseOnly && strings.HasPrefix(name, "station_tool_") {
 		return "", errors.New("公共工具的安装、配置和启停由工作站管理")
+	}
+	if t.publicUseOnly && name != localTTSVoicesTool {
+		return "", errors.New("本轮未授权本机媒体生成和管理，仅可查询获准声线")
 	}
 	if err := t.ValidateGenerationSources(ctx); err != nil {
 		return "", err

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"wechat-bot/internal/companion"
@@ -28,7 +29,7 @@ func (t *localToolSet) localAudioCppTools(ctx context.Context) []mcptools.Tool {
 		return nil
 	}
 	grant, err := t.access.resolve()
-	if err != nil {
+	if err != nil || !t.audioAllowed(ctx, localAudioCppModelsTool, grant) {
 		return nil
 	}
 	host, err := t.projectTools.forFish(grant.FishID)
@@ -57,6 +58,9 @@ func (t *localToolSet) callLocalAudioCpp(ctx context.Context, name string, raw j
 	if err != nil {
 		return "", err
 	}
+	if !t.audioAllowed(ctx, name, grant) {
+		return "", errAudioAccess
+	}
 	host, err := t.projectTools.forFish(grant.FishID)
 	if err != nil {
 		return "", err
@@ -69,12 +73,14 @@ func (t *localToolSet) callLocalAudioCpp(ctx context.Context, name string, raw j
 	if err != nil || info.Binding == "" {
 		return "", errors.New("请先在项目工具中登记并启用 audio.cpp")
 	}
+	proof := audioProof(grant, name, installed, info)
 	switch name {
 	case localAudioCppModelsTool:
 		if err := strictLocalMemoryDecode(raw, &struct{}{}); err != nil {
 			return "", errors.New("模型列表不需要参数")
 		}
-		return localProcessJSON(map[string]any{"models": info.Models, "backend": info.Backend, "version": info.Version})
+		result, err := localProcessJSON(map[string]any{"models": info.Models, "backend": info.Backend, "version": info.Version})
+		return t.audioResult(ctx, proof, result, err)
 	case localAudioCppSynthesizeTool:
 		var in struct {
 			Text     string `json:"text"`
@@ -86,15 +92,22 @@ func (t *localToolSet) callLocalAudioCpp(ctx context.Context, name string, raw j
 		if len(in.Text) > localTTSTextLimit || !utf8.ValidString(in.Text) || strings.ContainsRune(in.Text, 0) {
 			return "", mcptools.ArgumentError("$.text", "正文需要是有效 UTF-8 且不超过 12000 字节")
 		}
-		source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
-		if !ok {
+		source, ok := t.artifactSource(grant)
+		if !ok || !grant.ownsProjectSource(source) || t.checkProjectRequestMemory(ctx, t.traceID, source) != nil {
 			return "", errors.New("本轮来源已变化")
 		}
 		op := companion.LocalToolCheckpoint{Tool: name, Grant: grant.projectJobAuthorization(), Key: localCheckpointKey(name, source.EventID, source.Revision, in)}
-		return t.dispatchCheckpointed(ctx, op, grant, func() (string, string, error) {
-			job, err := t.createAudioCppJob(ctx, host, grant, installed, source, op, "audio-cpp.synthesize", info.Binding)
+		result, err := t.dispatchCheckpointed(ctx, op, grant, func() (string, string, error) {
+			job, created, err := t.createAudioCppJob(ctx, host, grant, installed, source, op, "audio-cpp.synthesize", info.Binding)
 			if err != nil {
 				return "", "", err
+			}
+			if !created {
+				view, err := localProcessJSON(t.audioCppCheckpointView(op, grant))
+				return view, "recorded", err
+			}
+			if !proof.current(ctx, t) {
+				return "", "", cancelAudioCppJob(ctx, host, job)
 			}
 			request := localTTSRequest{VoiceID: "kokoro", Text: in.Text, Language: in.Language}
 			result, runErr := t.projectTools.audio.Synthesize(ctx, grant.FishID, info.Binding, request)
@@ -102,19 +115,23 @@ func (t *localToolSet) callLocalAudioCpp(ctx context.Context, name string, raw j
 				_, _ = host.store.FailJob(ctx, job.ID, job.Revision, json.RawMessage(`{"reason":"audio_cpp_synthesis_failed"}`))
 				return "", "", runErr
 			}
-			if sourceErr := t.run.CheckSource(ctx); sourceErr != nil || !t.access.current(grant) {
-				_, _ = host.store.FinishJob(ctx, job.ID, job.Revision, "cancelled", nil)
-				if sourceErr != nil {
-					return "", "", sourceErr
-				}
-				return "", "", errors.New("本机家目录授权已变化")
+			if !proof.current(ctx, t) || t.checkProjectRequestMemory(ctx, t.traceID, source) != nil {
+				return "", "", cancelAudioCppJob(ctx, host, job)
+			}
+			rate, seconds, wavErr := mediaspec.PCM16WAVInfo(result.WAV)
+			if wavErr != nil || len(result.WAV) > localAudioCppMaxWAV || rate < 8000 || rate > 192000 || seconds <= 0 || result.VoiceID != request.VoiceID || result.Version != info.Binding {
+				_, _ = host.store.FailJob(ctx, job.ID, job.Revision, json.RawMessage(`{"reason":"audio_cpp_receipt_invalid"}`))
+				return "", "", errors.New("audio.cpp 语音回执与模型或音频不符")
 			}
 			artifact, pubErr := t.publishAudioCpp(ctx, grant, source, job.ID, result.WAV)
 			if pubErr != nil {
 				_, _ = host.store.FailJob(ctx, job.ID, job.Revision, json.RawMessage(`{"reason":"audio_cpp_artifact_registration_failed"}`))
 				return "", "", pubErr
 			}
-			rate, seconds, _ := mediaspec.PCM16WAVInfo(result.WAV)
+			if !proof.current(ctx, t) || t.checkProjectRequestMemory(ctx, t.traceID, source) != nil {
+				return "", "", cancelAudioCppJob(ctx, host, job)
+			}
+
 			receipt, _ := json.Marshal(map[string]any{"model": "kokoro", "sample_rate": rate, "duration_seconds": seconds, "sha256": artifact.SHA256, "bytes": artifact.Bytes})
 			job, err = host.store.CompleteJob(ctx, job.ID, job.Revision, []string{artifact.ID}, receipt)
 			if err != nil {
@@ -123,6 +140,7 @@ func (t *localToolSet) callLocalAudioCpp(ctx context.Context, name string, raw j
 			view, viewErr := localProcessJSON(t.localProjectResult(ctx, name, job))
 			return view, "recorded", viewErr
 		})
+		return t.audioResult(ctx, proof, result, err)
 	case localAudioCppTranscribeTool:
 		var in struct {
 			ArtifactID string `json:"artifact_id"`
@@ -143,17 +161,16 @@ func (t *localToolSet) callLocalAudioCpp(ctx context.Context, name string, raw j
 		if readErr != nil || len(wav) > localAudioCppMaxWAV {
 			return "", errors.New("音频成品无法读取")
 		}
+		proof.input = bound
+		if !proof.current(ctx, t) {
+			return "", errAudioAccess
+		}
 		text, err := t.projectTools.audio.Transcribe(ctx, grant.FishID, info.Binding, wav)
 		if err != nil {
 			return "", err
 		}
-		if err := t.run.CheckSource(ctx); err != nil || !t.access.current(grant) {
-			if err != nil {
-				return "", err
-			}
-			return "", errors.New("本机家目录授权已变化")
-		}
-		return localProcessJSON(map[string]any{"text": text, "model": "sensevoice", "artifact_id": in.ArtifactID})
+		result, err := localProcessJSON(map[string]any{"text": text, "model": "sensevoice", "artifact_id": in.ArtifactID})
+		return t.audioResult(ctx, proof, result, err)
 	default:
 		return "", errors.New("未知的 audio.cpp 工具")
 	}
@@ -170,21 +187,25 @@ func nameToAudioCppCapability(name string) string {
 	}
 }
 
-func (t *localToolSet) createAudioCppJob(ctx context.Context, host *localProjectToolHost, grant localWorkspaceGrant, installed pluginhost.InstalledPackage, source *companion.SourceRef, op companion.LocalToolCheckpoint, capability, binding string) (pluginhost.Job, error) {
+func (t *localToolSet) createAudioCppJob(ctx context.Context, host *localProjectToolHost, grant localWorkspaceGrant, installed pluginhost.InstalledPackage, source *companion.SourceRef, op companion.LocalToolCheckpoint, capability, binding string) (pluginhost.Job, bool, error) {
 	cfg, err := host.store.Configuration(ctx, localAudioCppPackage)
 	if err != nil {
-		return pluginhost.Job{}, err
+		return pluginhost.Job{}, false, err
 	}
 	call := pluginhost.Invocation{Account: grant.FishID, Thread: grant.OwnerID, Requester: grant.OwnerID, Purpose: "audio.cpp local speech", RequestKey: op.Key, Authorization: op.Grant, SourceVersions: map[string]int{source.EventID: source.Revision}}
 	if err := pluginhost.Authorize(installed.Package, pluginhost.Grant{Account: grant.FishID, Plugin: installed.Package.ID, Version: installed.Package.Version, Permissions: installed.Permissions}, call, localAudioCppGrants); err != nil {
-		return pluginhost.Job{}, err
+		return pluginhost.Job{}, false, err
 	}
-	args, _ := json.Marshal(map[string]string{"binding": binding})
+	args, err := json.Marshal(localAudioCppJobInput{Binding: binding, Origin: source, Trace: t.traceID})
+	if err != nil {
+		return pluginhost.Job{}, false, err
+	}
 	job, created, err := host.store.CreateJob(ctx, pluginhost.Job{Plugin: localAudioCppPackage, Version: installed.Package.Version, PackageDigest: installed.Digest, ConfigRevision: strconv.Itoa(cfg.Revision), Context: call, Tool: capability, Arguments: args})
 	if err != nil || !created {
-		return job, err
+		return job, false, err
 	}
-	return host.store.ClaimJob(ctx, job.ID, job.Revision)
+	job, err = host.store.ClaimJob(ctx, job.ID, job.Revision)
+	return job, true, err
 }
 
 func (t *localToolSet) publishAudioCpp(ctx context.Context, grant localWorkspaceGrant, source *companion.SourceRef, job string, wav []byte) (localArtifact, error) {
@@ -202,4 +223,71 @@ func (t *localToolSet) publishAudioCpp(ctx context.Context, grant localWorkspace
 		return localArtifact{}, err
 	}
 	return t.access.home.artifacts.publishFile(ctx, localArtifactInput{Key: job, Expected: mediaspec.SpeechSHA256(wav), project: localAudioCppPackage}, source, t.access, grant, path, nil)
+}
+
+type localAudioCppJobInput struct {
+	Binding string               `json:"binding"`
+	Origin  *companion.SourceRef `json:"origin"`
+	Trace   string               `json:"trace"`
+}
+
+func cancelAudioCppJob(ctx context.Context, host *localProjectToolHost, job pluginhost.Job) error {
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := host.store.FinishJob(save, job.ID, job.Revision, "cancelled", nil)
+	return errors.Join(errAudioAccess, err)
+}
+
+// A checkpoint is a read of the original receipt. Never submit text here.
+func (t *localToolSet) audioCppCheckpointView(op companion.LocalToolCheckpoint, g localWorkspaceGrant) map[string]any {
+	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if t.projectTools == nil || t.projectTools.audio == nil || !t.audioAllowed(ctx, op.Tool, g) {
+		return view
+	}
+	host, err := t.projectTools.forFish(g.FishID)
+	if err != nil {
+		return view
+	}
+	installed, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localAudioCppPackage, capability: "audio-cpp.synthesize"})
+	if err != nil {
+		return view
+	}
+	cfg, err := host.store.Configuration(ctx, localAudioCppPackage)
+	if err != nil {
+		return view
+	}
+	job, err := host.store.JobByRequest(ctx, localAudioCppPackage, g.OwnerID, op.Key)
+	var args localAudioCppJobInput
+	if err != nil || job.Tool != "audio-cpp.synthesize" || job.Context.Account != g.FishID || job.Context.Thread != g.OwnerID ||
+		job.Context.Requester != g.OwnerID || job.Context.Authorization != op.Grant || job.PackageDigest != installed.Digest ||
+		job.ConfigRevision != strconv.Itoa(cfg.Revision) || json.Unmarshal(job.Arguments, &args) != nil || args.Binding == "" {
+		return view
+	}
+	info, err := t.projectTools.audio.Info(ctx, g.FishID)
+	if err != nil || info.Binding != args.Binding {
+		return view
+	}
+	if args.Origin == nil && args.Trace == "" {
+		// Older jobs recorded only the deployment. Accept a committed artifact as
+		// proof of the source, never an incomplete record or the owner ID alone.
+		if job.State != "completed" || len(job.Artifacts) != 1 {
+			return view
+		}
+		a, err := t.access.home.artifacts.read(job.Artifacts[0])
+		if err != nil || a.Request != job.ID || a.ProjectTool != localAudioCppPackage || a.Owner != g.OwnerID || a.Fish != g.FishID {
+			return view
+		}
+		args.Origin = a.Source
+	} else if t.checkProjectRequestMemory(ctx, args.Trace, args.Origin) != nil {
+		return view
+	}
+	if args.Origin == nil || !g.ownsProjectSource(args.Origin) || job.Context.SourceVersions[args.Origin.EventID] != args.Origin.Revision ||
+		!t.access.home.artifacts.sourceValid(localArtifact{Fish: g.FishID, Owner: g.OwnerID, Request: args.Trace, Source: args.Origin}) {
+		return view
+	}
+	result := t.localProjectResult(ctx, op.Tool, job)
+	result["recovered"] = true
+	return result
 }

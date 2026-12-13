@@ -66,6 +66,9 @@ func (e localRVCInvocation) jobAction(ctx context.Context, raw json.RawMessage) 
 		}
 	}
 	if job.Recovery() == "terminal" || job.State == "pending" {
+		if in.Action == "cancel" {
+			return localProcessJSON(rvcJobView(job))
+		}
 		return localProcessJSON(e.finishedView(ctx, job))
 	}
 	remote, found, err := e.lookup(ctx, job, args)
@@ -116,7 +119,7 @@ func (e localRVCInvocation) readJob(ctx context.Context, id string, cancelOnly b
 		job.Context.Thread != g.OwnerID || job.Context.Requester != g.OwnerID ||
 		!g.matchesProjectJobAuthorization(job.Context.Authorization) || job.PackageDigest != e.installed.Digest ||
 		job.ConfigRevision != e.configRevision || json.Unmarshal(job.Arguments, &args) != nil ||
-		args.Origin == nil || !args.Pin.valid() || job.Context.SourceVersions[args.Origin.EventID] != args.Origin.Revision {
+		args.Origin == nil || !g.ownsProjectSource(args.Origin) || !args.Pin.valid() || job.Context.SourceVersions[args.Origin.EventID] != args.Origin.Revision {
 		return job, args, nil, errors.New("原 RVC 任务不可用或授权已变化")
 	}
 	if args.Binding != e.deployment.Binding {
@@ -232,7 +235,7 @@ func (e localRVCInvocation) finishedView(ctx context.Context, job pluginhost.Job
 	view := rvcJobView(job)
 	if job.State == "completed" && len(job.Artifacts) == 1 {
 		artifactStore := e.tool.access.home.artifacts
-		if artifact, err := artifactStore.read(job.Artifacts[0]); err == nil && artifact.Request == job.ID && artifact.Fish == e.grant.FishID && artifact.Owner == e.grant.OwnerID {
+		if artifact, err := artifactStore.read(job.Artifacts[0]); err == nil && artifact.Request == job.ID && artifact.Fish == e.grant.FishID && artifact.Owner == e.grant.OwnerID && e.grant.ownsProjectSource(artifact.Source) {
 			file, err := artifactStore.open(ctx, artifact, func() bool {
 				return ctx.Err() == nil && e.tool.access.current(e.grant)
 			})
@@ -318,6 +321,6 @@ func (e localRVCInvocation) publishBytes(ctx context.Context, job pluginhost.Job
 	if err = errors.Join(err, file.Close()); err != nil {
 		return localArtifact{}, err
 	}
-	input := localArtifactInput{Key: job.ID, Expected: digest, parent: &args.Artifact}
+	input := localArtifactInput{Key: job.ID, Expected: digest, parent: &args.Artifact, project: localRVCPackage}
 	return e.tool.access.home.artifacts.publishFile(ctx, input, args.Origin, e.tool.access, e.grant, filepath.Join(dir, name), nil)
 }

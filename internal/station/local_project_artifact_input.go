@@ -54,7 +54,7 @@ func (s *localArtifactStore) bindProjectArtifact(ctx context.Context, id string,
 	if err != nil {
 		return nil, projectArtifactInputError(err)
 	}
-	if artifact.Fish != grant.FishID || artifact.Owner != grant.OwnerID {
+	if artifact.Fish != grant.FishID || artifact.Owner != grant.OwnerID || !grant.ownsProjectSource(artifact.Source) {
 		return nil, errors.New("该成品不属于当前大肥鱼家目录")
 	}
 	input := &localProjectArtifactInput{store: s, artifact: artifact, access: access, grant: grant}
@@ -168,7 +168,7 @@ func (in *localProjectArtifactInput) current(ctx context.Context, verifyBytes bo
 	if err != nil {
 		return localArtifact{}, projectArtifactInputError(err)
 	}
-	if _, allowed := in.store.access(current); !allowed {
+	if !in.store.checkScopedArtifactLineage(current, nil, false, &in.grant) {
 		return localArtifact{}, errors.New("已登记成品的来源、身份或版本已变更")
 	}
 	if !sameProjectArtifactBinding(in.artifact, current) || current.Fish != in.grant.FishID || current.Owner != in.grant.OwnerID {

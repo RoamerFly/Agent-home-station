@@ -116,10 +116,14 @@ func (s *localArtifactStore) artifactLineageValid(a localArtifact) bool {
 // fences recheck identity and source versions without rehashing large parents
 // for every write buffer.
 func (s *localArtifactStore) checkArtifactLineage(a localArtifact, verifyParents context.Context, staging bool) bool {
+	return s.checkScopedArtifactLineage(a, verifyParents, staging, nil)
+}
+
+func (s *localArtifactStore) checkScopedArtifactLineage(a localArtifact, verifyParents context.Context, staging bool, grant *localWorkspaceGrant) bool {
 	fish, owner := a.Fish, a.Owner
 	seen := map[string]bool{}
 	for {
-		if seen[a.ID] || a.Fish != fish || a.Owner != owner || !s.sourceValid(a) {
+		if seen[a.ID] || (grant != nil && !grant.ownsProjectSource(a.Source)) || a.Fish != fish || a.Owner != owner || !s.sourceValid(a) {
 			return false
 		}
 		if a.ProjectTool != "" && !staging && !s.projectArtifactCommitted(a) {
@@ -285,7 +289,7 @@ func (s *localArtifactStore) publishFile(ctx context.Context, in localArtifactIn
 		return localArtifact{}, err
 	}
 	check := func() bool {
-		return ctx.Err() == nil && access.current(grant) && s.checkArtifactLineage(a, nil, in.project != "")
+		return ctx.Err() == nil && access.current(grant) && s.checkScopedArtifactLineage(a, nil, in.project != "", &grant)
 	}
 	read := s.read
 	if in.project != "" {
