@@ -247,9 +247,35 @@ func (a *publicToolAccess) List(ctx context.Context) ([]mcptools.Tool, error) {
 	return merged, errors.Join(primaryErr, publicErr)
 }
 
-func (a *publicToolAccess) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+// Preserve the application adapter’s evidence and retry policy through the
+// merged tool surface, including when delivery runs on a new evidence fork.
+func (a *publicToolAccess) EphemeralToolResult(name string) bool {
+	provider, ok := a.primary.(interface{ EphemeralToolResult(string) bool })
+	return ok && provider.EphemeralToolResult(name)
+}
+func (a *publicToolAccess) MemoryResultAuthorization() string {
+	if provider, ok := a.primary.(interface{ MemoryResultAuthorization() string }); ok {
+		return provider.MemoryResultAuthorization()
+	}
+	return ""
+}
+func (a *publicToolAccess) MemoryResultAuthorized(stamp string) bool {
+	provider, ok := a.primary.(interface{ MemoryResultAuthorized(string) bool })
+	return ok && stamp != "" && provider.MemoryResultAuthorized(stamp)
+}
+func (a *publicToolAccess) ValidateGenerationSources(ctx context.Context) error {
 	if a == nil {
-		return "", errors.New("工具访问未初始化")
+		return errors.New("工具访问未初始化")
+	}
+	if guard, ok := a.primary.(interface{ ValidateGenerationSources(context.Context) error }); ok {
+		return guard.ValidateGenerationSources(ctx)
+	}
+	return nil
+}
+
+func (a *publicToolAccess) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	if err := a.ValidateGenerationSources(ctx); err != nil {
+		return "", err
 	}
 	a.mu.RLock()
 	_, isPublic := a.publicName[name]

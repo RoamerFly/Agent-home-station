@@ -101,7 +101,7 @@
     return { items: [], nextCursor: "", hasMore: false, olderLoaded: false, initialLoaded: false, initialLatestPending: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), submittedScopes: new Map(), draftAppID: "", draftFiles: [], modelChoices: [], link: null, poll: 0 };
   }
   function newAppView() {
-    return { loading: false, installing: "", catalog: null, registered: null, personas: new Map(), connections: new Map(), accountStatuses: new Map(), setupBusy: false, provisionKey: "", logins: new Map(), selectedLogin: "", loginTimer: 0, workerDrafts: new Map(), historyDrafts: new Map(), attachmentDrafts: new Map(), autoImagesDrafts: new Map(), stationImageVisionDrafts: new Map(), stationVideoVisionDrafts: new Map(), stationLocalAudioDrafts: new Map(), autoVideosDrafts: new Map(), mediaReplyDrafts: new Map(), groupMuteDrafts: new Map(), groupRuleDrafts: new Map(), workDrafts: new Map(), resumeDrafts: new Map(), editWorker: "",
+    return { loading: false, installing: "", catalog: null, registered: null, personas: new Map(), connections: new Map(), accountStatuses: new Map(), setupBusy: false, provisionKey: "", logins: new Map(), selectedLogin: "", loginTimer: 0, workerDrafts: new Map(), historyDrafts: new Map(), projectDrafts: new Map(), attachmentDrafts: new Map(), autoImagesDrafts: new Map(), stationImageVisionDrafts: new Map(), stationVideoVisionDrafts: new Map(), stationLocalAudioDrafts: new Map(), autoVideosDrafts: new Map(), mediaReplyDrafts: new Map(), groupMuteDrafts: new Map(), groupRuleDrafts: new Map(), workDrafts: new Map(), resumeDrafts: new Map(), editWorker: "",
       wechatRelocation: new Map(),
       wechatSurfDrafts: new Map(),
       wechatSurfShareDrafts: new Map(),
@@ -521,6 +521,27 @@
     history.setAttribute("aria-label", "历史与成员读取会话 ID");
     history.value = apps.historyDrafts.get(id) ?? (status.configured_policy?.history_threads || []).join("\n");
     history.addEventListener("input", () => apps.historyDrafts.set(id, history.value));
+    const projectFiles = document.createElement("details");
+    const projectDraft = apps.projectDrafts.get(id) || {};
+    projectFiles.append(appElement("summary", "项目文件授权（默认关闭）"),
+      appElement("p", "需先绑定微信本人，启用项目开发工具、家目录和文件权限。仅本人在允许回复的会话中直接发起请求时生效。每个会话使用独立目录，群内答复对群成员可见。"),
+      appElement("p", "清空读取列表会同时撤销对应写入和账号读取。保存变更后需重新启用接收。"));
+    const projectField = (key, title, hint) => {
+      const input = document.createElement("textarea");
+      input.rows = 2;
+      input.placeholder = hint;
+      input.setAttribute("aria-label", title);
+      input.value = projectDraft[key] ?? (status.configured_policy?.[key] || []).join("\n");
+      input.addEventListener("input", () => {
+        projectDraft[key] = input.value;
+        apps.projectDrafts.set(id, projectDraft);
+      });
+      projectFiles.append(appElement("p", title), input);
+      return input;
+    };
+    const projectRead = projectField("project_read_threads", "读取本会话项目文件", "填允许回复的会话 ID");
+    const projectWrite = projectField("project_write_threads", "写入本会话项目文件", "填已允许项目读取的会话 ID");
+    const projectAccount = projectField("project_account_threads", "只读此账号下所有会话的项目文件", "仅填已允许项目读取的本人私聊 ID");
     const attachments = document.createElement("textarea");
     attachments.rows = 2;
     attachments.placeholder = "可留空，或填写上方已允许回复的会话 ID";
@@ -709,6 +730,13 @@
         if (!input.closest("label")?.hidden && !input.reportValidity()) return;
       }
       const reply_threads = field.value.split(/[\s，,]+/u).filter(Boolean);
+      const projectThreads = (field, parent, key) => {
+        const previous = status.configured_policy?.[key] || [];
+        return field.value.split(/[\s，,]+/u).filter((thread) => thread && (parent.includes(thread) || !previous.includes(thread)));
+      };
+      const project_read_threads = projectThreads(projectRead, reply_threads, "project_read_threads");
+      const project_write_threads = projectThreads(projectWrite, project_read_threads, "project_write_threads");
+      const project_account_threads = projectThreads(projectAccount, project_read_threads, "project_account_threads");
       const history_threads = history.value.split(/[\s，,]+/u).filter(Boolean);
       const attachment_threads = attachmentThreadIDs();
       const revokedAttachmentThreads = new Set((status.configured_policy?.attachment_threads || []).filter((threadID) => !attachment_threads.includes(threadID)));
@@ -723,10 +751,10 @@
       // Media providers are configured once in Project Tools. Once a WeChat
       // attachment scope is authorized, the worker automatically uses the
       // available shared image/video/audio capabilities.
-      runWorkerAction(id, "PUT", "policy", { reply_threads, history_threads, attachment_threads, station_image_vision: attachment_threads.length > 0, auto_observe_images: attachment_threads.length > 0 && autoImages.checked, auto_observe_videos: attachment_threads.length > 0 && autoVideos.checked, station_video_vision: attachment_threads.length > 0, station_local_audio: attachment_threads.length > 0, media_reply_threads, contact_read: contactRead.checked, group_mute_threads, group_rules });
+      runWorkerAction(id, "PUT", "policy", { reply_threads, history_threads, project_read_threads, project_write_threads, project_account_threads, attachment_threads, station_image_vision: attachment_threads.length > 0, auto_observe_images: attachment_threads.length > 0 && autoImages.checked, auto_observe_videos: attachment_threads.length > 0 && autoVideos.checked, station_video_vision: attachment_threads.length > 0, station_local_audio: attachment_threads.length > 0, media_reply_threads, contact_read: contactRead.checked, group_mute_threads, group_rules });
     });
     panel.append(appElement("p", "每行一个会话 ID。群聊默认在被提及时回复。图片、视频和语音处理由项目工具统一提供，授权附件读取后自动使用可用能力。"), field,
-      appElement("p", "历史消息与群成员须单独授权；大肥鱼仅能读取当前所在会话。"), history,
+      appElement("p", "历史消息与群成员须单独授权；大肥鱼仅能读取当前所在会话。"), history, projectFiles,
       appElement("p", "附件读取须在回复范围内单独开启，原件保存在宿主私有目录。"), attachments, autoImagesLabel, autoVideosLabel,
       groupRules,
       appElement("p", "附件回复须单独授权，只能把附件发回原会话。撤销附件读取时同时撤销附件回复。"), mediaReplies,
@@ -1981,6 +2009,7 @@
       if (action === "policy") {
         current.workerDrafts.delete(id);
         current.historyDrafts.delete(id);
+        current.projectDrafts.delete(id);
         current.attachmentDrafts.delete(id);
         current.autoImagesDrafts.delete(id);
         current.stationImageVisionDrafts.delete(id);

@@ -155,8 +155,8 @@ func newLocalFileTools(access *localWorkspaceAccess) *localWorkspaceFileTools {
 	return &localWorkspaceFileTools{access: access}
 }
 
-func (t *localWorkspaceFileTools) List(context.Context) ([]mcptools.Tool, error) {
-	tools := []mcptools.Tool{
+func localWorkspaceFileSpecs() []mcptools.Tool {
+	return []mcptools.Tool{
 		mcptools.NewTool("server_status", "查询本轮授权目录、来源、操作和版本。limit 指定每页数量，下一页用返回的 next_cursor 作为 cursor。", `{"type":"object","properties":{"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}},"additionalProperties":false}`),
 		mcptools.NewTool("server_list", "列出本轮授权工作目录中的文件或目录。path 可为相对路径或根内绝对路径。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
 		mcptools.NewTool("server_read", "读取本轮授权工作目录中的一个 UTF-8 文本文件。返回 sha256 和续读位置；path 可为相对路径。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
@@ -164,6 +164,10 @@ func (t *localWorkspaceFileTools) List(context.Context) ([]mcptools.Tool, error)
 		mcptools.NewTool("server_write", "在本轮授权工作目录中新建一个 UTF-8 文件。不会覆盖已有文件；需要修改时先读再用 server_edit。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","maxLength":64000}},"required":["path","content"],"additionalProperties":false}`),
 		mcptools.NewTool("server_edit", "按刚读取到的 sha256 修改本轮授权工作目录内一个 UTF-8 文本文件。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"expected_sha256":{"type":"string","minLength":64,"maxLength":64},"old_text":{"type":"string","minLength":1},"new_text":{"type":"string","maxLength":64000}},"required":["path","expected_sha256","old_text","new_text"],"additionalProperties":false}`),
 	}
+}
+
+func (t *localWorkspaceFileTools) List(context.Context) ([]mcptools.Tool, error) {
+	tools := localWorkspaceFileSpecs()
 	if t.turn != nil && t.turn.inspectOnly {
 		for i := range tools {
 			if tools[i].Name == "server_write" || tools[i].Name == "server_edit" {

@@ -32,7 +32,7 @@ type stationLegacyReadCursor struct {
 // Imported conversation evidence must be looked up under current authority
 // in the turn that uses it. It cannot be replayed from a generation checkpoint.
 func (*stationAttachmentTools) EphemeralToolResult(name string) bool {
-	return name == "wechat_read_legacy" || name == stationWechatCrossToolName || name == stationWechatForwardToolName
+	return wechatProjectPermission(name) != "" || name == "wechat_read_legacy" || name == stationWechatCrossToolName || name == stationWechatForwardToolName
 }
 
 // Bind generated drafts to the history grant whenever imported evidence can
@@ -40,6 +40,11 @@ func (*stationAttachmentTools) EphemeralToolResult(name string) bool {
 // retry, including after the worker stops or starts with a different policy.
 func (t *stationAttachmentTools) MemoryResultAuthorization() string {
 	cross := t.crossAuthorization()
+	// Bind the generation before the first tool call so a queued reply can be
+	// checked again from its original input without retaining file contents.
+	if g, err := t.wechatProjectGrant(context.Background()); err == nil {
+		cross = "project-" + localCheckpointKey(cross, g.version, g.event, g.eventRevision)
+	}
 	if !t.legacyMemoryAvailable(context.Background()) {
 		return cross
 	}
@@ -50,7 +55,7 @@ func (t *stationAttachmentTools) MemoryResultAuthorization() string {
 }
 
 func (t *stationAttachmentTools) MemoryResultAuthorized(stamp string) bool {
-	return stamp != "" && stamp == t.MemoryResultAuthorization() && t.checkCrossResults(context.Background()) == nil
+	return stamp != "" && stamp == t.MemoryResultAuthorization() && t.ValidateGenerationSources(context.Background()) == nil
 }
 
 func (t *stationAttachmentTools) legacyMemoryAvailable(ctx context.Context) bool {

@@ -274,6 +274,8 @@ type stationAttachmentTools struct {
 	shareProgress       func(string, string, string)
 	projects            *localProjectTools
 	projectOwnerAllowed func(companion.Input) bool
+	projectScope        *wechatProjectScope
+	projectUsed         *wechatProjectGrant
 	speechMu            *sync.Mutex
 	yueMu               *sync.Mutex
 	comfyMu             *sync.Mutex
@@ -282,7 +284,7 @@ type stationAttachmentTools struct {
 }
 
 func (t *stationAttachmentTools) AutonomousActions() bool {
-	return len(t.grants) != 0 || len(t.reads) != 0
+	return len(t.grants) != 0 || len(t.reads) != 0 || t.projectScope != nil && len(t.projectScope.read) > 0
 }
 
 func (t *stationAttachmentTools) ForkTools() companion.ToolAccess {
@@ -292,12 +294,14 @@ func (t *stationAttachmentTools) ForkTools() companion.ToolAccess {
 	copy.readCursors = wechatapp.HistoryCursors{}
 	copy.legacyReadCursors = nil
 	copy.cross = nil
+	copy.projectUsed = nil
 	return &copy
 }
 
 func (t *stationAttachmentTools) SetTrace(in companion.Input) {
 	t.trace, t.prepared, t.readCursors, t.legacyReadCursors = in, nil, wechatapp.HistoryCursors{}, nil
 	t.cross = nil
+	t.projectUsed = nil
 }
 
 func (t *stationAttachmentTools) allowed() bool {
@@ -316,7 +320,7 @@ func (t *stationAttachmentTools) replyAllowed(in companion.Input) bool {
 }
 
 func (t *stationAttachmentTools) List(ctx context.Context) ([]mcptools.Tool, error) {
-	if err := t.checkCrossResults(ctx); err != nil {
+	if err := t.ValidateGenerationSources(ctx); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {
@@ -354,6 +358,7 @@ func (t *stationAttachmentTools) List(ctx context.Context) ([]mcptools.Tool, err
 	tools = append(tools, t.publicYuETools(ctx)...)
 	tools = append(tools, t.publicRVCTools(ctx)...)
 	tools = append(tools, t.publicExternalCatalogTools(ctx)...)
+	tools = append(tools, t.wechatProjectTools(ctx)...)
 	tools = append(tools, t.publicAudioCppTools(ctx)...)
 	if tool, ok := t.publicAudioPrepareTool(ctx); ok {
 		tools = append(tools, tool)
@@ -415,7 +420,7 @@ func stationImageRef(ref *companion.SourceRef) bool {
 }
 
 func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	if err := t.checkCrossResults(ctx); err != nil {
+	if err := t.ValidateGenerationSources(ctx); err != nil {
 		return "", err
 	}
 	if name == stationWechatCrossToolName {
@@ -423,6 +428,9 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	}
 	if t.trace.PrivateQuote != "" || t.cross != nil && t.cross.Required {
 		return "", errors.New("跨会话查询结果仅供本轮私聊答复，其他工具请另起请求")
+	}
+	if wechatProjectPermission(name) != "" {
+		return t.callWechatProject(ctx, name, raw)
 	}
 	if name == stationWechatForwardToolName {
 		return t.forwardOriginalFile(ctx, raw)

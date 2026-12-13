@@ -25,22 +25,16 @@ import (
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/pluginruntime"
+	"wechat-bot/internal/projectplugin"
 	"wechat-bot/internal/workspacefs"
 )
 
-const projectPluginID = "project-development"
+const projectPluginID = projectplugin.ID
 
-func projectPluginCapability(permission string) string {
-	return map[string]string{"workspace.read": "project.workspace_read", "workspace.write": "project.workspace_write", "process.execute": "project.workspace_execute"}[permission]
-}
+type projectPluginTool = projectplugin.Tool
 
-type projectPluginTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Schema      json.RawMessage `json:"input_schema"`
-	Permission  string          `json:"permission"`
-	Operation   string          `json:"operation"`
-}
+func projectPluginCapability(permission string) string { return projectplugin.Capability(permission) }
+
 type projectPluginRequest struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
@@ -74,57 +68,8 @@ func (p *permittedTools) projectPluginCatalog(ctx context.Context) ([]projectPlu
 	if err != nil {
 		return nil, nil, installed, err
 	}
-	installed, err = s.Installed(ctx, projectPluginID)
-	if err != nil || !installed.Enabled || installed.Removed || s.CheckConfiguration(ctx, projectPluginID) != nil {
-		return nil, s, installed, errors.New("project_plugin_required")
-	}
-	dir, err := s.PackageDirectory(installed.Digest)
-	if err != nil {
-		return nil, s, installed, err
-	}
-	if _, err = pluginhost.Verify(dir); err != nil {
-		return nil, s, installed, err
-	}
-	manifest, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
-	if err != nil || namedSpeechSHA(manifest) != installed.Digest {
-		return nil, s, installed, errors.New("project_plugin_integrity_changed")
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "runtime", "catalog.json"))
-	if err != nil || namedSpeechSHA(data) != installed.Package.Files["runtime/catalog.json"] {
-		return nil, s, installed, errors.New("project_plugin_catalog_changed")
-	}
-	var catalog struct {
-		Version int                 `json:"version"`
-		Tools   []projectPluginTool `json:"tools"`
-	}
-	if musicStrictJSON(data, &catalog) != nil || catalog.Version != 1 {
-		return nil, s, installed, errors.New("project_plugin_catalog_invalid")
-	}
-	caps, err := s.Capabilities(ctx, projectPluginID)
-	if err != nil {
-		return nil, s, installed, err
-	}
-	available := map[string]bool{}
-	for _, cap := range caps {
-		if cap.Implementation != "ready" || !cap.Discoverable || cap.Async {
-			continue
-		}
-		for _, permission := range []string{"workspace.read", "workspace.write", "process.execute"} {
-			if cap.ID == projectPluginCapability(permission) && slices.Equal(cap.Permissions, []string{permission}) {
-				available[permission] = true
-			}
-		}
-	}
-	rows := []projectPluginTool{}
-	for _, row := range catalog.Tools {
-		if available[row.Permission] {
-			rows = append(rows, row)
-		}
-	}
-	if len(rows) == 0 {
-		return nil, s, installed, errors.New("project_plugin_required")
-	}
-	return rows, s, installed, nil
+	rows, installed, err := projectplugin.Catalog(ctx, s)
+	return rows, s, installed, err
 }
 
 func (p *permittedTools) projectPluginToolAllowed(tool projectPluginTool, grants []string) bool {
