@@ -166,4 +166,29 @@ func TestWechatExternalMCPDirectoryAndSubmitOnce(t *testing.T) {
 	if err != nil || calls.Load() != 2 || !strings.Contains(images, "external-mcp-") || strings.Count(images, `"asset_id"`) != 2 || !strings.Contains(images, `"state":"completed"`) {
 		t.Fatal("multiple MCP media not preserved", images, err)
 	}
+	var view struct {
+		Media []companion.GeneratedMedia `json:"media"`
+	}
+	if json.Unmarshal([]byte(images), &view) != nil || len(view.Media) != 2 {
+		t.Fatal("missing MCP media")
+	}
+	record, index, ok := adapter.externalMCPMediaAllowed(in, view.Media[0].AssetID)
+	if !ok {
+		t.Fatal("active MCP media denied")
+	}
+	item := record.MCPMedia[index]
+	proof := externalMediaProof{fish: record.Fish, registration: record.Registration, tool: record.Tool, mcp: true, mime: item.MIME, size: item.Bytes, digest: item.SHA256}
+	if _, err := adapter.projects.externalMediaSnapshot(t.Context(), strings.NewReader("synthetic-image-one"), proof); err != nil {
+		t.Fatal("authorized image refused", err)
+	}
+	proof.size, proof.digest = int64(len(secret)), externalDigest([]byte(secret))
+	if _, err := adapter.projects.externalMediaSnapshot(t.Context(), strings.NewReader(secret), proof); err == nil {
+		t.Fatal("legacy image contains connection credential")
+	}
+	if err := os.WriteFile(path, append(registration, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := adapter.externalMCPMediaAllowed(in, view.Media[0].AssetID); ok {
+		t.Fatal("stale MCP media available")
+	}
 }

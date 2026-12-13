@@ -2,12 +2,9 @@ package station
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"os"
 	"slices"
@@ -316,7 +313,7 @@ func (t *stationAttachmentTools) externalMCPMediaAllowed(in companion.Input, ass
 	j, err := t.readExternalHTTPJob(id)
 	if err != nil || j.State != "completed" || index >= len(j.MCPMedia) || j.MCPMedia[index].Bytes <= 0 ||
 		!validLocalRVCHex(j.MCPMedia[index].SHA256, 64) || !strings.Contains(j.Tool, "__") ||
-		!j.MediaGrant.Equal(t.replies[in.Thread]) || !t.replyAllowed(in) || !t.externalHTTPAllowed(in, j) {
+		!j.MediaGrant.Equal(t.replies[in.Thread]) || !t.replyAllowed(in) || !t.externalHTTPAllowed(in, j) || !t.projects.currentExternalMedia(j.Fish, j.Registration) {
 		return empty, 0, false
 	}
 	return j, index, true
@@ -338,17 +335,16 @@ func (t *stationAttachmentTools) stageExternalMCP(ctx context.Context, in compan
 	}
 	defer file.Close()
 	item := j.MCPMedia[index]
-	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(file, item.Bytes+1))
-	if err != nil || n != item.Bytes || hex.EncodeToString(hash.Sum(nil)) != item.SHA256 {
-		return "", errors.New("MCP 媒体成品内容已变化")
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
+	payload, err := t.projects.externalMediaSnapshot(ctx, file, externalMediaProof{
+		fish: j.Fish, registration: j.Registration, tool: j.Tool, mcp: true,
+		mime: item.MIME, size: item.Bytes, digest: item.SHA256,
+	})
+	if err != nil {
 		return "", err
 	}
 	upload, err := wechatapp.StageMediaUpload(ctx, t.native, wechatapp.MediaUpload{
 		Account: in.Account, Filename: j.mcpMedia(index).Title, MIME: item.MIME, Bytes: item.Bytes, SHA256: item.SHA256,
-	}, file, func() bool { _, _, allowed := t.externalMCPMediaAllowed(in, asset); return allowed })
+	}, payload, func() bool { _, _, allowed := t.externalMCPMediaAllowed(in, asset); return allowed })
 	if err != nil {
 		return "", err
 	}

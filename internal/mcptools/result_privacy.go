@@ -161,3 +161,13 @@ func CheckStoredMCPResult(c ServerConfig, raw json.RawMessage) error {
 	}
 	return nil
 }
+
+// CheckStoredMCPMedia verifies a decoded media block from an older checkpoint.
+func CheckStoredMCPMedia(c ServerConfig, data []byte, mime string) error {
+	for _, v := range privateMCPValues(c) {
+		if bytes.Contains(data, []byte(v)) || strings.Contains(mime, v) {
+			return errPrivateMCPResult
+		}
+	}
+	return nil
+}

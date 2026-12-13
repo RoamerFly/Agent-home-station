@@ -46,10 +46,9 @@ type localExternalTaskArgs struct {
 }
 
 type localExternalTaskEnvironment struct {
-	binding     localExternalBinding
-	connections []plugins.Installed
-	bridge      *plugins.ExternalBridge
-	in          companion.Input
+	binding localExternalBinding
+	bridge  *plugins.ExternalBridge
+	in      companion.Input
 }
 
 func (t *localToolSet) externalTaskEnvironment(ctx context.Context) (localExternalTaskEnvironment, error) {
@@ -82,7 +81,7 @@ func (t *localToolSet) externalTaskEnvironment(ctx context.Context) (localExtern
 	if err != nil {
 		return env, errLocalExternalTaskAuthority
 	}
-	env.connections, env.bridge, err = externalBridgeRegistration(raw)
+	env.bridge, err = externalBridgeRegistration(raw)
 	if err != nil {
 		return env, err
 	}

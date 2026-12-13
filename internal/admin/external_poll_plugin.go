@@ -113,6 +113,9 @@ func (p *externalHTTPPolicy) pollInitialResponse(ctx context.Context) (plugins.E
 	if err != nil {
 		return plugins.ExternalResponse{}, err
 	}
+	if err := p.bridge.CheckStoredResponse(p.request.Tool, data, ref.ContentType); err != nil {
+		return plugins.ExternalResponse{}, err
+	}
 	return plugins.ExternalResponse{ContentType: ref.ContentType, BodyBase64: base64.StdEncoding.EncodeToString(data)}, nil
 }
 func (p *externalHTTPPolicy) pollResultProof(result externalPollWireResult, data []byte, body externalHTTPBlobRef, contentType string) (plugins.Output, error) {

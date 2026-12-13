@@ -301,6 +301,9 @@ func (p *permittedTools) newExternalPolicy(ctx context.Context, name string, raw
 	if job != nil {
 		policy.request.Phase = job.phase
 		ticket := job.task.PluginJob.Ticket
+		if err := bridge.CheckStoredTicket(ticket); err != nil {
+			return nil, err
+		}
 		policy.request.Ticket = &ticket
 		encoded, _ := json.Marshal(ticket)
 		policy.request.TicketSHA256 = namedSpeechSHA(encoded)
@@ -672,6 +675,11 @@ func (policy *externalHTTPPolicy) invokePhase(ctx context.Context) ([]byte, []by
 	data, err := policy.readPrivateFile(call.Job, "reply.bin", checkpoint.Body, 25<<20)
 	if err != nil {
 		return nil, nil, externalHTTPCheckpoint{}, err
+	}
+	if policy.mcp == nil {
+		if err := policy.bridge.CheckStoredResponse(policy.request.Tool, data, checkpoint.ContentType); err != nil {
+			return nil, nil, externalHTTPCheckpoint{}, err
+		}
 	}
 	verified, err := policy.readPrivateFile(call.Job, "verified.json", checkpoint.Verified, 8<<20)
 	if err != nil {

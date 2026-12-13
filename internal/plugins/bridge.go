@@ -228,6 +228,9 @@ func externalReply(body []byte, contentType string) ExternalResponse {
 // are legacy orchestration.  This is a single exact request after the caller
 // has bound this tool/phase to an authorized durable invocation.
 func (b *ExternalBridge) Execute(ctx context.Context, in ExternalRequest) (ExternalResponse, error) {
+	if in.Ticket.RemoteID != "" && b.CheckStoredResponse(in.Tool, []byte(in.Ticket.RemoteID), "") != nil {
+		return ExternalResponse{}, errExternalPrivate
+	}
 	args, err := externalArguments(in.Arguments)
 	if err != nil {
 		return ExternalResponse{}, err
@@ -246,7 +249,7 @@ func (b *ExternalBridge) Execute(ctx context.Context, in ExternalRequest) (Exter
 		if e != nil {
 			return ExternalResponse{}, safeErr(e)
 		}
-		return externalReply(data, typ), nil
+		return b.checkedReply(in.Tool, in.Phase, data, typ)
 	case "start":
 		t, installed, e := b.tool(in.Tool, in.Ticket, true)
 		if e != nil || in.Ticket.Tool != in.Tool || in.Ticket.State != "submitting" || in.Ticket.RemoteID != "" {
@@ -260,7 +263,7 @@ func (b *ExternalBridge) Execute(ctx context.Context, in ExternalRequest) (Exter
 		if e != nil {
 			return ExternalResponse{}, safeErr(e)
 		}
-		return externalReply(data, typ), nil
+		return b.checkedReply(in.Tool, in.Phase, data, typ)
 	case "poll":
 		t, installed, e := b.tool(in.Tool, in.Ticket, true)
 		if e != nil || in.Ticket.Tool != in.Tool || t.Poll == nil || !jobIDPattern.MatchString(in.Ticket.RemoteID) || in.Ticket.RemoteID == "." || in.Ticket.RemoteID == ".." {
@@ -276,7 +279,7 @@ func (b *ExternalBridge) Execute(ctx context.Context, in ExternalRequest) (Exter
 		if e != nil {
 			return ExternalResponse{}, safeErr(e)
 		}
-		return externalReply(data, typ), nil
+		return b.checkedReply(in.Tool, in.Phase, data, typ)
 	case "cancel":
 		t, installed, e := b.tool(in.Tool, in.Ticket, true)
 		if e != nil || in.Ticket.Tool != in.Tool || t.Job.Cancel == nil || !jobIDPattern.MatchString(in.Ticket.RemoteID) || in.Ticket.RemoteID == "." || in.Ticket.RemoteID == ".." {
@@ -299,7 +302,7 @@ func (b *ExternalBridge) Execute(ctx context.Context, in ExternalRequest) (Exter
 		if e != nil {
 			return ExternalResponse{}, safeErr(e)
 		}
-		return externalReply(data, typ), nil
+		return b.checkedReply(in.Tool, in.Phase, data, typ)
 	default:
 		return ExternalResponse{}, errors.New("external_phase_unavailable")
 	}
@@ -327,13 +330,13 @@ func (b *ExternalBridge) ExecutePoll(ctx context.Context, in ExternalPollRequest
 		if err != nil {
 			return ExternalResponse{}, safeErr(err)
 		}
-		return externalReply(data, typ), nil
+		return b.checkedReply(in.Tool, in.Phase, data, typ)
 	case "query":
 		if in.Initial.ContentType == "" || in.Initial.BodyBase64 == "" {
 			return ExternalResponse{}, errors.New("external_initial_response_invalid")
 		}
 		body, err := base64.StdEncoding.DecodeString(in.Initial.BodyBase64)
-		if err != nil || !isJSON(in.Initial.ContentType, body) {
+		if err != nil || !isJSON(in.Initial.ContentType, body) || b.CheckStoredResponse(in.Tool, body, in.Initial.ContentType) != nil {
 			return ExternalResponse{}, errors.New("external_initial_response_invalid")
 		}
 		decoder := json.NewDecoder(bytes.NewReader(body))
@@ -355,7 +358,7 @@ func (b *ExternalBridge) ExecutePoll(ctx context.Context, in ExternalPollRequest
 		if err != nil {
 			return ExternalResponse{}, safeErr(err)
 		}
-		return externalReply(data, typ), nil
+		return b.checkedReply(in.Tool, in.Phase, data, typ)
 	default:
 		return ExternalResponse{}, errors.New("external_poll_phase_unavailable")
 	}

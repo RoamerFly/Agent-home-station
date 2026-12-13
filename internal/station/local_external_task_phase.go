@@ -119,6 +119,9 @@ func (p *localExternalTaskPolicy) saved(ctx context.Context, job pluginhost.Job)
 	if err != nil {
 		return state, nil, err
 	}
+	if err := p.task.env.bridge.CheckStoredResponse(p.request.Tool, data, "application/json"); err != nil {
+		return state, nil, errors.New("外部任务历史结果含受保护的连接信息，请核对原请求")
+	}
 	if json.Unmarshal(data, &state) != nil || state.Ticket.Tool != p.request.Tool || state.Ticket.Fingerprint != p.request.Ticket.Fingerprint {
 		return state, nil, errors.New("外部任务的已核验结果不可读")
 	}
@@ -221,7 +224,7 @@ func (p *localExternalTaskPolicy) Validate(ctx context.Context, job pluginhost.J
 	}
 	ticket.Output = plugins.Output{}
 	metadata["ticket"] = ticket
-	return p.saveOutput(ctx, job, cap, tool.Name, output, externalConnectionSecrets(p.task.env.connections, tool.Name), metadata)
+	return p.saveOutput(ctx, job, cap, tool.Name, output, metadata)
 }
 
 const maxLocalExternalInitial = 2 << 20

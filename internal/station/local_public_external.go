@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/plugins"
@@ -37,7 +36,7 @@ func (s *localProjectTools) publicExternalCatalog(ctx context.Context, fish stri
 	}
 	var httpTools, taskTools []plugins.ExternalProtocolTool
 	if len(config.Connections) != 0 {
-		if _, bridge, bridgeErr := externalBridgeRegistration(raw); bridgeErr == nil {
+		if bridge, bridgeErr := externalBridgeRegistration(raw); bridgeErr == nil {
 			httpTools, taskTools = bridge.Protocol().Tools, bridge.TaskTools()
 		}
 	}
@@ -77,7 +76,7 @@ func (s *localProjectTools) publicExternalHTTP(ctx context.Context, fish, regist
 	if err != nil || externalDigest(raw) != registration {
 		return empty, errors.New("工作站外部工具登记已变化")
 	}
-	connections, bridge, err := externalBridgeRegistration(raw)
+	bridge, err := externalBridgeRegistration(raw)
 	if err != nil {
 		return empty, err
 	}
@@ -142,9 +141,6 @@ func (s *localProjectTools) publicExternalHTTP(ctx context.Context, fish, regist
 		if err := s.savePublicExternalMedia(taskID, registration, name, tool.Fingerprint, media.Kind, media.URL); err != nil {
 			return empty, errors.New("外部媒体引用尚未安全保存，请核对原请求")
 		}
-	}
-	for _, secret := range externalConnectionSecrets(connections, name) {
-		text = strings.ReplaceAll(text, secret, "[已隐藏]")
 	}
 	return publicExternalHTTPResult{Output: plugins.Output{Text: text}, MediaPending: mediaPending}, nil
 }

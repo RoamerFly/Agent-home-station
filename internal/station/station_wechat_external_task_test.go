@@ -286,8 +286,34 @@ func TestWechatExternalJobAndPollUseDurableApplicationTasks(t *testing.T) {
 	if unknownStarts.Load() != 1 {
 		t.Fatal("unknown submission was repeated")
 	}
+	if _, ok := adapter.externalTaskMediaAllowed(in, "external-task-"+mediaID); !ok {
+		t.Fatal("active media receipt not recognized")
+	}
+	old, err := adapter.readExternalTaskJob(mediaID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := externalMediaProof{fish: old.Fish, registration: old.Registration, tool: old.Tool, fingerprint: old.Ticket.Fingerprint, mime: old.MIME, size: old.Bytes, digest: old.SHA256}
+	if _, err := adapter.projects.externalMediaSnapshot(t.Context(), strings.NewReader("verified-url-media"), proof); err != nil {
+		t.Fatal("authorized task media refused", err)
+	}
+	proof.size, proof.digest = int64(len(secret)), externalDigest([]byte(secret))
+	if _, err := adapter.projects.externalMediaSnapshot(t.Context(), strings.NewReader(secret), proof); err == nil {
+		t.Fatal("legacy file contains connection credential")
+	}
+	old.Text = "stale " + secret
+	if err := adapter.writeExternalTaskJob(old, nil); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := json.Marshal(map[string]string{"action": "status", "task_id": mediaID})
+	if result, err := adapter.Call(t.Context(), localExternalTaskCall, status); err == nil || strings.Contains(result, secret) || mediaStarts.Load() != 1 {
+		t.Fatal("unsafe saved task visible or replayed")
+	}
 	if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := adapter.externalTaskMediaAllowed(in, "external-task-"+mediaID); ok {
+		t.Fatal("stale media receipt after registration change")
 	}
 	again, _ := call("start", "async__job", "", "run")
 	if again["state"] != "needs_review" || jobStarts.Load() != 2 {

@@ -259,11 +259,11 @@ func (p *permittedTools) callPluginJob(ctx context.Context, name string, args js
 		if _, _, _, err := p.manager.externalPackageCapability(check, externalTaskCapability(task)); err != nil {
 			return err
 		}
-		_, hash, err := p.manager.externalHTTPBridge()
+		bridge, hash, err := p.manager.externalHTTPBridge()
 		if err != nil || hash != task.PluginJob.LegacyConfigurationSHA256 {
 			return plugins.ErrJobConfigChanged
 		}
-		return nil
+		return bridge.CheckStoredTicket(task.PluginJob.Ticket)
 	})
 	if err = checkOutputAuthority(ctx); err != nil {
 		return "", err

@@ -533,5 +533,5 @@ func (p *localExternalMCPPolicy) Validate(ctx context.Context, job pluginhost.Jo
 	if wire.IsError {
 		output.Media = nil
 	}
-	return p.saveOutput(ctx, job, cap, p.server.ID+"__"+p.request.Tool, output, nil, map[string]any{"is_error": wire.IsError})
+	return p.saveOutput(ctx, job, cap, p.server.ID+"__"+p.request.Tool, output, map[string]any{"is_error": wire.IsError})
 }

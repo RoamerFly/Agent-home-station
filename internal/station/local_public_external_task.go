@@ -26,7 +26,7 @@ func (s *localProjectTools) publicExternalTaskDefinition(ctx context.Context, fi
 	if err != nil {
 		return empty, errors.New("工作站外部任务登记不可读")
 	}
-	_, bridge, err := externalBridgeRegistration(raw)
+	bridge, err := externalBridgeRegistration(raw)
 	if err != nil {
 		return empty, err
 	}
@@ -65,7 +65,7 @@ func (s *localProjectTools) publicExternalTaskPhase(ctx context.Context, fish, r
 	if err != nil || externalDigest(raw) != registration {
 		return result, errors.New("工作站外部任务登记已变化")
 	}
-	connections, bridge, err := externalBridgeRegistration(raw)
+	bridge, err := externalBridgeRegistration(raw)
 	if err != nil {
 		return result, err
 	}
@@ -201,9 +201,6 @@ func (s *localProjectTools) publicExternalTaskPhase(ctx context.Context, fish, r
 		}
 	}
 	result.Text = next.Output.Text
-	for _, secret := range externalConnectionSecrets(connections, name) {
-		result.Text = strings.ReplaceAll(result.Text, secret, "[已隐藏]")
-	}
 	result.Ticket.Output = plugins.Output{}
 	if tool.Job == nil && phase == "start" && state == "waiting" {
 		result.Initial = reply
