@@ -27,7 +27,7 @@ func (l *Library) SyncComments(ctx context.Context, mid, login, id string) error
 	if err != nil {
 		return err
 	}
-	if warn, _ := result.(map[string]any)["sync_warning"].(string); warn != "" {
+	if warn, _ := result.(map[string]any)["sync_warning"].(string); warn != "" && result.(map[string]any)["picture_warning"] != true {
 		return errors.New(warn)
 	}
 	return nil

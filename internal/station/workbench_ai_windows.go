@@ -21,14 +21,16 @@ import (
 )
 
 type workbenchLease struct {
-	chats    sync.Map
-	roleSalt string
-	grant    workbenchlink.Grant
-	login    *http.Request
-	owner    stationservices.Owner
-	ctx      context.Context
-	cancel   context.CancelFunc
-	seen     map[string]int64
+	visionRevision uint64
+	vision         bool
+	chats          sync.Map
+	roleSalt       string
+	grant          workbenchlink.Grant
+	login          *http.Request
+	owner          stationservices.Owner
+	ctx            context.Context
+	cancel         context.CancelFunc
+	seen           map[string]int64
 }
 
 type workbenchAI struct {
@@ -66,6 +68,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		var in struct {
 			Action string `json:"action"`
+			Vision bool   `json:"vision"`
 		}
 		if !websession.Decode(w, r, &in) {
 			return
@@ -88,6 +91,10 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 				websession.Fail(w, 409, "请先保存工作站模型和密钥")
 				return
 			}
+			if in.Vision && model.Provider != "openai-compatible" {
+				websession.Fail(w, 409, "评论图片需要支持视觉的 OpenAI 兼容模型")
+				return
+			}
 			grant, err := workbenchlink.Publish(a.base, addr.Port)
 			if err != nil {
 				websession.Fail(w, 409, "无法保存本机连接，请检查当前用户目录")
@@ -99,7 +106,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 			session := &http.Request{Header: make(http.Header)}
 			session.AddCookie(&http.Cookie{Name: localOwnerCookie, Value: login})
 			ctx, cancel := context.WithCancel(a.chat.ctx)
-			a.active = &workbenchLease{roleSalt: rand.Text(), grant: grant, login: session, owner: owner, ctx: ctx, cancel: cancel, seen: map[string]int64{}}
+			a.active = &workbenchLease{vision: in.Vision, visionRevision: model.Revision, roleSalt: rand.Text(), grant: grant, login: session, owner: owner, ctx: ctx, cancel: cancel, seen: map[string]int64{}}
 		case "revoke":
 			if a.active != nil {
 				a.active.cancel()
@@ -110,7 +117,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	websession.Respond(w, 200, map[string]bool{"active": a.valid(a.active)})
+	websession.Respond(w, 200, map[string]bool{"active": a.valid(a.active), "vision": a.active != nil && a.active.vision})
 }
 
 func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +143,7 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reply.Model = model.Model
 		}
-	case "draft", "review-context", "chat":
+	case "draft", "review-context", "chat", "comment-vision":
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(l.ctx, cancel)
@@ -173,8 +180,13 @@ func (a *workbenchAI) accept(l *workbenchLease, req workbenchlink.Request) bool 
 }
 
 func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenchlink.Request) workbenchlink.Reply {
+	if req.Operation == "comment-vision" {
+		if !l.vision || req.Inherit || req.Role != "" || req.ExpectedStation == "" || len(req.Frames) < 1 || len(req.Frames) > 3 {
+			return workbenchlink.Reply{Error: "未授权评论图片识别"}
+		}
+	}
 	changed := workbenchlink.Reply{Error: "授权、模型或角色已变化，请核对当前设置后重新生成"}
-	if (req.Operation == "draft" && strings.TrimSpace(req.Comment.Message) == "") || !workbenchlink.Current(a.base, req.Revision) {
+	if (req.Operation == "draft" && strings.TrimSpace(req.Comment.Message) == "" && req.Comment.Observation == "") || !workbenchlink.Current(a.base, req.Revision) {
 		return changed
 	}
 	model, settings, err := a.chat.models.clientSnapshotForRole(localChatModelSelection{}, req.Inherit)
@@ -202,13 +214,21 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	}
 	if req.Operation == "review-context" {
 		reply.ChatAvailable = true
+		reply.VisionAvailable = l.vision && l.visionRevision == settings.Revision && settings.Provider == "openai-compatible"
 		return reply
 	}
 	if req.ExpectedStation != "" && (reply.Meter.StationRevision != req.ExpectedStation || reply.Meter.PersonaVersion != req.ExpectedPersona) {
 		return changed
 	}
 	var answer string
-	if req.Operation == "chat" {
+	if req.Operation == "comment-vision" {
+		client, ok := model.(*deepseek.Client)
+		if !ok || settings.Provider != "openai-compatible" || l.visionRevision != settings.Revision {
+			return changed
+		}
+		ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
+		answer, err = client.VisionWithBudget(deepseek.WithRequestGuard(ctx, guard), workbenchlink.PictureInstruction, req.Frames, 384)
+	} else if req.Operation == "chat" {
 		client, ok := model.(*deepseek.Client)
 		if !ok {
 			return changed
@@ -220,6 +240,8 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	}
 	if guard(ctx) != nil {
 		reply.Error = changed.Error
+	} else if req.Operation == "comment-vision" && (err != nil || strings.TrimSpace(answer) == "") {
+		reply.Error = "工作站模型未能识别评论图片，请确认模型支持图像输入"
 	} else if req.Operation == "chat" && (err != nil || strings.TrimSpace(answer) == "") {
 		reply.Error = "工作站对话失败，请检查模型和工具支持，或缩小查询范围"
 	} else if err != nil || strings.TrimSpace(answer) == "" {

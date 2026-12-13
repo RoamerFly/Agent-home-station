@@ -15,6 +15,7 @@ import (
 // This is a receipt for a generation, not conversation history. Keep only
 // references and measured counts. Never add comment, role or answer text.
 type generation struct {
+	Kind        string              `json:"kind,omitempty"`
 	ID          string              `json:"id"`
 	Application string              `json:"application"`
 	Target      Target              `json:"target"`
@@ -111,7 +112,7 @@ func (s *Store) finishGeneration(ctx context.Context, task *generation, err erro
 		task.State = "cancelled"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		task.State = "timeout"
-	case errors.Is(err, errChanged) || errors.Is(err, errChatChanged):
+	case errors.Is(err, errChanged) || errors.Is(err, errChatChanged) || errors.Is(err, errPictureStale):
 		task.State = "changed"
 	case errors.Is(err, workbenchlink.ErrOffline):
 		task.State = "offline"

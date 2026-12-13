@@ -72,6 +72,8 @@ func TestLiveTargetAndReceipts(t *testing.T) {
 			t.Fatal(out, reserved, posts)
 		}
 	}
+	raw = strings.Replace(thread, `"message":"first"`, `"message":"first","pictures":[{"img_src":"https://cover.hdslb.com/bfs/new.png"}]`, 1)
+	check("unavailable", 0)
 	raw = strings.Replace(thread, "first", "changed", 1)
 	check("unavailable", 0)
 	raw = answered

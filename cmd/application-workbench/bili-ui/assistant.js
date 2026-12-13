@@ -74,11 +74,11 @@ function showAccount(){
   if(page) $("linked").replaceChildren(pill(a?.logged_in?"已连接":"未连接",a?.logged_in?"green":"neutral"),
     element("p","muted",a?.logged_in?(a.name+" · UID "+a.mid):"登录后可刷新本人作品和评论。"));
 }
-let config, editing, pending, configTask;
+let config, editing, pending, configTask, savingConfig;
 const statusText = text => { $("draftStatus").textContent=text; };
 const settingsText = text => { $("settingsStatus").textContent=text; };
 function updateConfig(next) {
-  if(config && config.revision!==next.revision) cancelProposal();
+  if(config && config.revision!==next.revision){cancelProposal();clearPictures();}
   host.configureChat(next);
   config=next;
   if(next.source==="station"){
@@ -169,6 +169,7 @@ async function loadSettings(){
 function leaving(from,to){
   if(to==="settings"&&from!=="settings")previous=from;
   if(from==="settings"&&to!=="settings"){
+    if(savingConfig){settingsText("正在保存，请稍候。");return false;}
     ++reads;
     $("credential").value="";
     configTask?.abort();
@@ -185,6 +186,7 @@ async function configure(action) {
   if (configTask) return;
   const controller=new AbortController();
   configTask=controller;
+  savingConfig=action!=="probe";
   const v=action==="forget"?{revision:config.revision}:$("source").value==="station"?{
     revision:config.revision,source:"station",inherit:$("inherit").checked,role:$("role").value
   }:{
@@ -204,11 +206,12 @@ async function configure(action) {
       cancelProposal();
       fillSettings(result);
       statusText(action==="forget"?"已清除密钥":result.source==="station"?"已连接工作站":"独立 AI 设置已保存");
+      savingConfig=false;
       if(action==="save") host.showPage(previous);
       else { settingsText("已清除本机保存的密钥。"); await host.loadInteraction(); }
     }
   } catch(e){if(!controller.signal.aborted) settingsText(e.message);}
-  finally {configTask=null;inputs.forEach(e=>e.disabled=false);showSource();host.render();}
+  finally {savingConfig=false;configTask=null;inputs.forEach(e=>e.disabled=false);showSource();host.render();}
 }
 function dirty(){return editing?.saved && editing.saved.text!==$("draft").value;}
 function leaveDraft(){
@@ -309,7 +312,9 @@ $("generate").onclick=async()=>{
   $("generate").textContent="取消生成";
   statusText("正在生成，不影响编辑…");
   try {
-    const result=await request("generate",{target,comment,revision:config.revision},controller.signal);
+    const result=editing.work.account&&hasPictures(item)
+      ? await picture(editing.work,item,"draft",controller.signal,{revision:config.revision})
+      : await request("generate",{target,comment,revision:config.revision},controller.signal);
     if(pending!==controller || result.revision!==config.revision) return;
     if (result.source==="station") updateConfig({...config,station_model:result.model});
     $("suggestion").textContent=result.text;
@@ -337,9 +342,56 @@ $("generate").onclick=async()=>{
   }
 };
 
+const pictureStates=new Map();
+function clearPictures(){
+  for(const v of pictureStates.values())v.controller?.abort();
+  pictureStates.clear();
+}
+function hasPictures(row){return row.images?.length||row.rootImage||row.missingImage;}
+function picture(work,row,action,signal,extra={}){
+  if(!host.state.works.includes(work)||work.account!==host.state.account.mid)throw Error("账号或作品已变化。");
+  return request("picture",{action,work:work.id,comment:row.id,account:work.account,login:host.state.account.revision,
+    checked:row.pictureChecked,...extra},signal);
+}
+function pictureControl(actions,content,work,row){
+  if(row.missingImage){
+    content.append(element("small","cw-status error","评论图片不完整，请刷新评论后核对。"));
+    return;
+  }
+  const key=JSON.stringify([work.scope,work.id,row.id,row.pictureChecked]);
+  const state=pictureStates.get(key);
+  if(state?.text)content.append(element("p","cw-message-body","图片识别 · "+state.text));
+  if(state?.error)content.append(element("small","cw-status error",state.error));
+  const control=button(state?.controller?"停止识别":state?.text?"收起识别":"识别图片","quiet",async()=>{
+    if(state?.controller){state.controller.abort();return;}
+    if(state?.text){pictureStates.delete(key);host.render();return;}
+    const controller=new AbortController();
+    const entry={controller};
+    pictureStates.set(key,entry);
+    host.render();
+    try{
+      let plan=await picture(work,row,"preview",controller.signal);
+      if(!plan.text){
+        if(!confirm("确认 "+plan.model+" 支持图像输入，并允许识别这条评论和所属主评论的 "+plan.count+" 张附件？\n图片或动图采样帧将交给模型，可能产生费用。识别结果保存在本机，可用于回复，不会直接发送评论。"))return;
+        plan=await picture(work,row,"identify",controller.signal,{confirm:plan.proof});
+      }
+      if(controller.signal.aborted)return;
+      entry.text=plan.text;
+      host.clearPictureWarning(work);
+    }catch(e){entry.error=controller.signal.aborted?"已停止识别。":e.message;}
+    finally{
+      entry.controller=null;
+      if(pictureStates.get(key)===entry&&host.state.page==="works")host.render();
+      void host.usageBoard.refresh();
+      if(host.state.works.includes(work))void host.loadWorkUsage(work);
+    }
+  });
+  actions.append(control);
+}
 return {
-  settings, loadSettings, leaving, leaveDraft, showAccount, hasDraftChanges:dirty,
+  pictureControl,settings, loadSettings, leaving, leaveDraft, showAccount, hasDraftChanges:dirty,
   resetAccount(){
+    clearPictures();
     if(!editing?.work.account)return;
     cancelProposal();
     editing=null;

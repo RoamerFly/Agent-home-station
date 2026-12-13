@@ -9768,8 +9768,13 @@
     if (!grant || !revoke || !status || grant.disabled) return;
     grant.disabled = revoke.disabled = true;
     try {
-      const options = action ? {method: "POST", body: JSON.stringify({action})} : {};
-      const {active} = await request("/api/local/workbench-ai", options);
+      const vision = $("#bili-ai-vision");
+      const options = action ? {method: "POST", body: JSON.stringify({action,vision:action==="grant" && !!vision?.checked})} : {};
+      const {active, vision:enabled} = await request("/api/local/workbench-ai", options);
+      if (vision) {
+        vision.checked = active && !!enabled;
+        vision.disabled = active;
+      }
       grant.hidden = active;
       revoke.hidden = !active;
       status.textContent = active ? "已允许。请在 B 站工作台的「角色及设置」中选择连接工作站并保存。" : "未开放连接。请先保存模型配置。";

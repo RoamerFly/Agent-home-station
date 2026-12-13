@@ -39,6 +39,7 @@ func (q reviewRequest) target(id string) Target {
 func (q reviewRequest) name() string { return "review-" + q.target("").digest() }
 
 type reviewStatus struct {
+	Unseen    int    `json:"unseen,omitempty"`
 	ID        string `json:"id"`
 	State     string `json:"state"`
 	Phase     string `json:"phase"`
@@ -79,6 +80,9 @@ type reviewer struct {
 
 func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib ReviewLibrary) {
 	svc := &reviewer{s, lib, ctx}
+	if pictures, ok := lib.(pictureLibrary); ok {
+		svc.registerPictures(mux, pictures)
+	}
 	if chat, ok := lib.(chatLibrary); ok {
 		svc.registerChat(mux, chat)
 	}
@@ -206,6 +210,15 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 	} else if !cfg.public().Ready {
 		return j, nil, "", errors.New("请先核对独立 AI 设置")
 	}
+	var available []bilibili.ReviewTarget
+	for _, t := range set.Items {
+		if !s.includePicture(q, &t, cfg.Revision, j.Scope.Station) {
+			j.Unseen++
+			continue
+		}
+		available = append(available, t)
+	}
+	set.Items = available
 	var ids []string
 	if q.Resume {
 		if old.ID == "" || old.Scope != j.Scope {
@@ -309,6 +322,9 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 	if set.Unknown > 0 {
 		j.Notice = fmt.Sprintf("已跳过 %d 个作者不明的楼层，请刷新评论。", set.Unknown)
 	}
+	if j.Unseen > 0 {
+		j.Notice += fmt.Sprintf("跳过 %d 条未识别或缺图的评论。请先识别图片，再点「一键回复」。", j.Unseen)
+	}
 	var disk reviewJob
 	err = s.record(q.name()+".bin", &disk, func() error {
 		if disk.ID != old.ID || disk.State == "running" {
@@ -384,7 +400,7 @@ func (s *reviewer) work(q reviewRequest, j reviewJob, set bilibili.ReviewSet, ro
 			call, stop := context.WithTimeout(ctx, 5*time.Minute)
 			answer, err := s.generate(call, generateRequest{Target: target, Revision: j.Scope.Revision,
 				expectedStation: j.Scope.Station, expectedPersona: j.Scope.Persona,
-				Comment: prompt{Author: row.Author, Message: row.Text, Root: row.RootText, OwnerNote: set.Note}})
+				Comment: prompt{Observation: row.Observation, Author: row.Author, Message: row.Text, Root: row.RootText, OwnerNote: set.Note}})
 			stop()
 			if err != nil {
 				return err

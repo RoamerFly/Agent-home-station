@@ -221,7 +221,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		words := strings.Fields(v.Keywords)
 		var candidates []bilibili.ReactionTarget
 		for _, t := range set.Reactions {
-			if !skipText(words, t.Text) {
+			if !t.Missing && t.Pictures == 0 && !skipText(words, t.Text) {
 				candidates = append(candidates, t)
 			}
 		}
@@ -261,7 +261,10 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 				return out, errors.New("该评论已在队列、已有回执或结果待核对，请查看「执行回合」")
 			}
 			if !ok {
-				return out, errors.New("仅支持未回复的文字主评论和直接回复号主的文字楼层，请刷新评论核对")
+				return out, errors.New("仅支持未回复的主评论和直接回复号主的楼层，请刷新评论核对")
+			}
+			if t.Missing {
+				return out, errPictureMissing
 			}
 			if t.Identity == "" || !q.target(t.ID).valid() {
 				return out, errApproval

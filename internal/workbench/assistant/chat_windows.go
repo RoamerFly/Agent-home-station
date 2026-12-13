@@ -272,10 +272,7 @@ func (s *reviewer) converse(ctx context.Context, lib chatLibrary, cfg settings, 
 		} else {
 			var r workbenchlink.Reply
 			r, err = s.station(ctx, cfg, workbenchlink.Request{Operation: "chat", Revision: cfg.Revision, Role: cfg.Role, Inherit: cfg.Inherit, ExpectedStation: pin.Station, ExpectedPersona: pin.Persona, Chat: &input})
-			task.Meter.Attempts += r.Meter.Attempts
-			task.Meter.Reported += r.Meter.Reported
-			task.Meter.Input += r.Meter.Input
-			task.Meter.Output += r.Meter.Output
+			task.Meter.Add(r.Meter)
 			if r.Meter.StationRevision != "" {
 				task.Meter.StationRevision, task.Meter.PersonaVersion = r.Meter.StationRevision, r.Meter.PersonaVersion
 				task.Model, task.Inherit = r.Model, cfg.Inherit

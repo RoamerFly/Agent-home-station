@@ -13,6 +13,14 @@ type Meter struct {
 	Output          int64  `json:"output"`
 }
 
+// Add combines attempts without changing the caller's pinned identity.
+func (m *Meter) Add(other Meter) {
+	m.Attempts += other.Attempts
+	m.Reported += other.Reported
+	m.Input += other.Input
+	m.Output += other.Output
+}
+
 func (m *Meter) Observe(u deepseek.Usage) {
 	m.Attempts++
 	if !u.Reported {

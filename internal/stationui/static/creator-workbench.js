@@ -78,7 +78,7 @@
   }
   function biliCommentImages(urls) {
     return Array.isArray(urls) ? urls.filter((url) => typeof url === "string" &&
-      url.startsWith("/api/local/apps/bilibili/workbench/comment-image?")) : [];
+      (url.startsWith("/api/local/apps/bilibili/workbench/comment-image?") || /^\/api\/local\/media\/[a-f0-9]{64}\/BV[A-Za-z0-9]{10}\/picture-\d+-[a-f0-9]{64}$/.test(url))) : [];
   }
 
   function optionalText(value) {
@@ -91,6 +91,8 @@
       author: row.member?.uname,
       avatar: row.member?.avatar_url, level: Number(row.member?.level_info?.current_level) || 0,
       images: biliCommentImages(row.content?.image_urls),
+      pictureChecked: row.content?.picture_checked, rootImage: !!row.content?.root_image,
+      missingImage: !!(row.content?.missing_image || row.content?.invalid_image),
       text: row.content?.message, time: row.ctime, likes: Number(row.like) || 0,
       likeKnown: ["0", "1"].includes(String(row.action)), liked: String(row.action) === "1", replyCount: Number(row.rcount) || 0
     };
@@ -465,7 +467,7 @@
       }
     }
     function showPage(page) {
-      if (standalone) standalone.leaving(state.page, page);
+      if (standalone && standalone.leaving(state.page, page) === false) return;
       if (state.accountPage) {
         state.accountPage = false;
         accountPage.leave();
@@ -1433,9 +1435,9 @@
         if (reviewKey(work) !== scope || (standalone && !state.works.includes(work))) return;
         if (result.sync_warning) {
           error("comments-" + key, result.sync_warning);
-          if (previous?.page && refresh) return;
+          if (previous?.page && refresh && !result.picture_warning) return;
         }
-        if (standalone && sync && !root && !result.sync_warning) {
+        if (standalone && sync && !root && (!result.sync_warning || result.picture_warning)) {
           for (const cached of state.commentStatus.keys()) {
             if (cached.startsWith(commentKey(work))) state.commentStatus.delete(cached);
           }
@@ -2165,6 +2167,9 @@
           actions.append(more);
         }
       } else if (row.likes) actions.append(element("small", "", row.likes + " 赞"));
+      if (standalone && work.account && (row.images?.length || row.missingImage || row.rootImage)) {
+        standalone.pictureControl(actions, content, work, row);
+      }
       if (standalone && !review) standalone.replyButtons(actions, work, row, root);
       const status = state.commentStatus.get(key);
       content.append(actions, message("like-" + key));
@@ -2851,7 +2856,7 @@
           field("评论自动点赞", likes), field("评论自动回复", replies), commentKeywords(interactionReady),
           commentSettingsStatus(), message("comment-settings"), message("automation"),
           field("互动窗口", element("div", "readonly", "每 30 分钟同步本人视频和评论。仅处理开启后发布的新评论。")),
-          field("自动回复范围", element("div", "readonly", "未回复的文字主评论及直接回复号主的文字楼层。已有人工草稿的评论会跳过。"))
+          field("自动回复范围", element("div", "readonly", "未回复的主评论及直接回复号主的楼层。跳过未识图和已有人工草稿的评论。"))
         ];
         return standalone.settings({intro, form, appRole, count, controls});
       }
@@ -2904,6 +2909,10 @@
     });
     if (standalone) {
       standalone.mount({state, showPage, render, openWork, openAccount, usageBoard, loadSelectedWork, loadWorkComments,
+        clearPictureWarning(work) {
+          const key = "review-" + reviewKey(work);
+          if (state.errors.get(key)?.includes("缺图或尚未识别")) state.errors.delete(key);
+        },
         currentWork, commentListKey, navButtons, panel, error, loadWorkUsage, sendSavedReview, reflectReactions, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
       render();
       void standalone.enter(state.page);

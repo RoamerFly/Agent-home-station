@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,6 +92,10 @@ func (l *Library) Media(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, kind := r.PathValue("id"), r.PathValue("kind")
 	a, err := l.session()
+	if err == nil && a.MID != "" && r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Site") == "same-origin" && strings.HasPrefix(kind, "picture-") {
+		l.servePicture(w, r, a, id, kind)
+		return
+	}
 	if err != nil || a.MID == "" || r.Method != http.MethodGet || r.Header.Get("Sec-Fetch-Site") != "same-origin" ||
 		!hmac.Equal([]byte(l.ticket(a, id)), []byte(r.PathValue("key"))) {
 		http.Error(w, "作品访问已失效", http.StatusForbidden)

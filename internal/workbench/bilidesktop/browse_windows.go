@@ -169,12 +169,21 @@ func comment(row map[string]any) map[string]any {
 	if mid == "" {
 		mid = id(object(row["member"]), "mid")
 	}
+	original := object(row["content"])
+	data := map[string]any{"message": str(original["message"])}
+	sources, invalid := biliplatform.CommentImages(original)
+	if len(sources) > 0 {
+		data["image_sources"] = strings.Join(sources, "\n")
+	}
+	if invalid {
+		data["invalid_image"] = true
+	}
 	return map[string]any{
 		"mid":      mid,
 		"rpid_str": id(row, "rpid"), "parent_str": id(row, "parent"), "root_str": id(row, "root"),
 		"ctime": str(row["ctime"]), "like": str(row["like"]), "rcount": str(row["rcount"]), "action": str(row["action"]),
 		"member":  map[string]any{"uname": str(object(row["member"])["uname"])},
-		"content": map[string]any{"message": str(object(row["content"])["message"])},
+		"content": data,
 	}
 }
 
@@ -354,6 +363,7 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 		return nil, err
 	}
 	var notice string
+	pictureWarning := false
 	if sync {
 		var fresh bilibili.Snapshot
 		e := l.refresh(ctx, a, func(get biliplatform.Get, _ map[string]any) error {
@@ -364,6 +374,10 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 		if e != nil {
 			notice = warning(checked, e)
 		} else {
+			if n := l.syncPictures(ctx, db, a, item.ID, fresh); n > 0 {
+				pictureWarning = true
+				notice = fmt.Sprintf("%d 张图片未能同步，相关评论需手动核对", n)
+			}
 			checked, err = l.cache(ctx, db, a.MID, "comments", item.ID, fresh, true)
 			if err != nil {
 				return nil, err
@@ -376,11 +390,15 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 		return nil, err
 	}
 	page, err := snap.Page(view, nil)
+	if err == nil {
+		l.pictureURLs(a, item.ID, checked, page)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if notice != "" {
 		page["sync_warning"] = notice
+		page["picture_warning"] = pictureWarning
 	}
 	return page, nil
 }

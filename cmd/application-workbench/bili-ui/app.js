@@ -97,9 +97,9 @@
       const work=url.searchParams.get("work_id");
       const rows=all.filter(row=>(!work || (row.target.account && row.target.work===work)) &&
         (day==="all" || ui.dateKey.format(new Date(row.started))===day));
-      const items=["station","independent"].flatMap(source=>[false,true].map(chat=>
-        aggregate(rows.filter(row=>row.source===source&&(row.target.scope==="chat")===chat),
-          sourceName({source})+(chat?" · 应用内聊天":" · 评论回复"))));
+      const category=row=>row.kind==="vision"?"图片识别":row.target.scope==="chat"?"应用内聊天":"评论回复";
+      const items=["station","independent"].flatMap(source=>["应用内聊天","评论回复","图片识别"].map(name=>
+        aggregate(rows.filter(row=>row.source===source&&category(row)===name),sourceName({source})+" · "+name)));
       return {total:aggregate(rows),items:items.filter(item=>item.requests)};
     }
     throw Error("此功能尚未接入独立工作台。");
@@ -181,12 +181,13 @@
     const args={previous:previous?.id||"",resume};
     const {job,proof,unknown}=await review(work,"preview",args);
     if(host.currentWork()!==work||host.state.page!=="works"||host.state.accountPage)return;
+    if(!job.total&&job.unseen)throw Error("有 "+job.unseen+" 条评论缺图或尚未识别，请先识别图片。");
     if(!job.total&&unknown)throw Error("有 "+unknown+" 个楼层缺少作者信息，请先刷新评论。");
     if(job.total){
       const source=job.source==="station"?"工作站 AI":"独立 AI";
       if(!confirm("将按本机快照逐条生成 "+job.total+" 条待审草稿，保留已保存的草稿。\n"+
         source+" · "+job.model+" 将收到目标评论、主评论和已保存的号主备注，可能产生费用。\n"+
-        (unknown?"跳过 "+unknown+" 个作者不明的楼层。\n":"")+"只保存到本机，不发送到平台。继续吗？"))return;
+        (job.unseen?"跳过 "+job.unseen+" 条缺图或尚未识别的评论。\n":"")+(unknown?"跳过 "+unknown+" 个作者不明的楼层。\n":"")+"只保存到本机，不发送到平台。继续吗？"))return;
     }
     if(!assistant.leaveDraft())return;
     return review(work,"start",{...args,confirm:proof});
@@ -227,11 +228,11 @@
     const items=element("div","cw-cleanup-results");
     for(const row of round.items){
       items.append(element("article","cw-comment",element("b","",row.author+" · 评论 "+row.id),
-        element("p","",row.text||"无文字评论"),reaction?null:element("p","cw-message-body","回复 · "+row.draft)));
+        element("p","",(row.text||"无文字评论")+(row.pictures?" · 含 "+row.pictures+" 张附件，请核对原评论":"")),reaction?null:element("p","cw-message-body","回复 · "+row.draft)));
     }
     dialog.append(element("h3","",reaction?"在 B 站为 "+round.items.length+" 条评论"+reaction+"？":"向 B 站发送 "+round.items.length+" 条公开回复？"),
       element("p","","UID "+work.account+" · "+work.title+" · "+work.id),items,
-      element("p","muted",reaction?(args.comment?"提交前会复核原评论及点赞状态。":"包含本作品已同步的主评论和楼中楼。跳过本人、已点赞、手动取消和状态不明的评论。"):"发送前会复核原评论。取消回合只能停止尚未提交的回复。"),
+      element("p","muted",reaction?(args.comment?"提交前会复核原评论及点赞状态。":"包含本作品已同步的主评论和楼中楼。跳过含图、本人、已点赞、手动取消和状态不明的评论。"):"发送前会复核原评论。取消回合只能停止尚未提交的回复。"),
       element("div","cw-tools",back,button(reaction?"确认"+reaction:"确认发送到 B 站","primary",()=>dialog.close("approve"))));
     root.append(dialog);
     const decision=new Promise(resolve=>dialog.addEventListener("close",()=>resolve(dialog.returnValue),{once:true}));
@@ -445,7 +446,7 @@
         const version=task.inherit?"已继承人格":task.source==="station"&&!meter.station_revision&&task.state!=="generated"?"继承状态未确认":"未继承人格";
         const count=meter.reported?"输入 "+meter.input+" · 输出 "+meter.output+" Token"+(meter.attempts>meter.reported?"（部分用量未知）":""):"用量未知";
         area.append(element("details","cw-panel",
-          element("summary","cw-titleline",element("strong","",sourceName(task)+" · "+(task.model||"模型未确认")),pill(names[task.state]||"状态未知",task.state==="generated"?"green":""),element("small","",prettyTime(task.started)+" · "+count)),
+          element("summary","cw-titleline",element("strong","",(task.kind==="vision"?"图片识别 · ":"")+sourceName(task)+" · "+(task.model||"模型未确认")),pill(names[task.state]||"状态未知",task.state==="generated"?"green":""),element("small","",prettyTime(task.started)+" · "+count)),
           element("p","",target.scope==="chat"?"应用内聊天"+(target.account?" · UID "+target.account:""):(target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件")+" · "+target.work+" · 评论 "+target.id," · "+version),
           element("p","muted","任务 "+task.id+" · 应用 "+task.application),
           element("p","muted","应用设置与角色版本 "+task.revision),

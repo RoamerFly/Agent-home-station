@@ -3,10 +3,8 @@ package station
 import (
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"wechat-bot/internal/websession"
@@ -84,46 +82,7 @@ func biliCreatorAvatarPath(raw string) string {
 const biliCreatorCommentImageRoute = "/api/local/apps/bilibili/workbench/comment-image"
 
 func biliCommentImageURLs(content map[string]any) []string {
-	var images []string
-	seen := map[string]bool{}
-	add := func(raw string) {
-		u, err := biliCreatorCoverURL(raw)
-		if err != nil || len(raw) > 1024 {
-			return
-		}
-		u.Fragment, u.RawQuery, u.ForceQuery = "", "", false
-		key := u.String()
-		if !seen[key] {
-			seen[key] = true
-			images = append(images, key)
-		}
-	}
-	pictures, _ := content["pictures"].([]any)
-	for _, picture := range pictures {
-		entry := biliMap(picture)
-		raw := biliString(entry["gif_url"])
-		if raw == "" {
-			raw = biliString(entry["img_src"])
-		}
-		add(raw)
-	}
-	emotes := biliMap(content["emote"])
-	message := biliString(content["message"])
-	for _, token := range slices.Sorted(maps.Keys(emotes)) {
-		if token == "" || !strings.Contains(message, token) {
-			continue
-		}
-		emote := biliMap(emotes[token])
-		raw := biliString(emote["gif_url"])
-		if raw == "" {
-			raw = biliString(emote["url"])
-			u, err := url.Parse(raw)
-			if err != nil || !strings.HasSuffix(strings.ToLower(u.Path), ".gif") {
-				continue
-			}
-		}
-		add(raw)
-	}
+	images, _ := biliplatform.CommentImages(content)
 	return images
 }
 

@@ -71,7 +71,7 @@ func (s *Store) ApplyLikes(mid, work string, snap *bilibili.Snapshot) error {
 	return nil
 }
 
-var errNoLikes = errors.New("没有可批量点赞的评论。已跳过过滤词命中、本人、已点赞、手动取消和状态不明的评论。")
+var errNoLikes = errors.New("没有可批量点赞的评论。已跳过含图、过滤词命中、本人、已点赞、手动取消和状态不明的评论。")
 
 func (b deliveryBook) planReactions(in deliveryRequest, set bilibili.ReviewSet) ([]deliveryItem, error) {
 	var items []deliveryItem
@@ -86,6 +86,12 @@ func (b deliveryBook) planReactions(in deliveryRequest, set bilibili.ReviewSet) 
 	for _, t := range set.Reactions {
 		if !batch && t.ID != in.Comment {
 			continue
+		}
+		if t.Missing && in.Operation == bilibili.Like {
+			if batch {
+				continue
+			}
+			return nil, errPictureMissing
 		}
 		h, ok := history[t.ID]
 		shared := b.shared.Get(in.Work, t.ID)

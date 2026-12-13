@@ -38,8 +38,10 @@ type chatArgs struct {
 var chatVideo = regexp.MustCompile("^BV[A-Za-z0-9]{10}$")
 var errTool = errors.New("仅可按工具定义查询当前账号本机视频和评论，请核对名称、编号和分页参数")
 
+func lenImageURLs(c map[string]any) int { v, _ := c["image_urls"].([]string); return len(v) }
 func publicComment(row map[string]any) map[string]any {
-	return map[string]any{"id": id(row, "rpid"), "root": id(row, "root"), "parent": id(row, "parent"), "author": object(row["member"])["uname"], "text": object(row["content"])["message"], "likes": row["like"], "reply_count": row["rcount"], "time": row["ctime"]}
+	c := pictureContent(row)
+	return map[string]any{"has_image": c["image_urls"] != nil && lenImageURLs(c) > 0 || c["invalid_image"] == true || c["missing_image"] == true, "id": id(row, "rpid"), "root": id(row, "root"), "parent": id(row, "parent"), "author": object(row["member"])["uname"], "text": object(row["content"])["message"], "likes": row["like"], "reply_count": row["rcount"], "time": row["ctime"]}
 }
 
 func (l *Library) ChatRead(ctx context.Context, mid, login, name string, raw json.RawMessage) (string, error) {

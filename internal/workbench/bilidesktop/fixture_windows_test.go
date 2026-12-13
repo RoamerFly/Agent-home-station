@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
 	"io"
 	"net/http"
@@ -22,7 +23,7 @@ type fixtureTransport struct {
 	Fail   func() bool
 }
 
-var reviewFixture, deliveryFixture bool
+var reviewFixture, deliveryFixture, pictureFixture bool
 var rootLike atomic.Int32
 var fixtureMP4 = []byte("test-only-video")
 
@@ -38,6 +39,23 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			http.ServeContent(rr, r, "test.mp4", time.Time{}, bytes.NewReader(fixtureMP4))
 		} else {
 			f.Record(r.URL.Path)
+			if r.URL.Path == "/bfs/animation.gif" {
+				if r.URL.RawQuery != "" {
+					return nil, fmt.Errorf("unexpected query")
+				}
+				rr.Header().Set("Content-Type", "image/gif")
+				g := gif.GIF{}
+				for i := 0; i < 3; i++ {
+					img := image.NewPaletted(image.Rect(0, 0, 30, 20), color.Palette{color.Black, color.White})
+					img.SetColorIndex(4+i*8, 10, 1)
+					g.Image = append(g.Image, img)
+					g.Delay = append(g.Delay, 10)
+				}
+				if e := gif.EncodeAll(rr, &g); e != nil {
+					return nil, e
+				}
+				return rr.Result(), nil
+			}
 			rr.Header().Set("Content-Type", "image/png")
 			img := image.NewRGBA(image.Rect(0, 0, 80, 45))
 			for x := 0; x < 80; x++ {
@@ -131,6 +149,10 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
         {"oid":777,"type":1,"mid":101,"rpid":104,"root":0,"action":0,"rcount":1,"member":{"uname":"作者"},"content":{"message":"作者根评论"}},
         {"oid":777,"type":1,"mid":305,"rpid":105,"root":0,"action":1,"rcount":1,"member":{"uname":"访客丙"},"content":{"message":"已回复"}}]}}`
 		}
+		if pictureFixture {
+			raw = strings.ReplaceAll(raw, `"message":"第一条"`, `"message":"","pictures":[{"img_src":"https://cover.hdslb.com/bfs/photo.png?private=1"}]`)
+			raw = strings.ReplaceAll(raw, `"message":"第二条"`, `"message":"第二条","pictures":[{"img_src":"https://example.invalid/bfs/untrusted.png"}]`)
+		}
 		if autoFixture {
 			raw = strings.ReplaceAll(raw, `"rcount":0`, fmt.Sprintf(`"ctime":%d,"rcount":0`, time.Now().Unix()-2))
 		}
@@ -151,6 +173,9 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				mid, id = "101", "107"
 			}
 			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0,"mid":101,"content":{"message":"作者根评论"}},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"action":0,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
+			if pictureFixture && root == "104" {
+				raw = strings.ReplaceAll(raw, `"message":"子回复"`, `"message":"子回复[动图]","emote":{"[动图]":{"gif_url":"//cover.hdslb.com/bfs/animation.gif"}}`)
+			}
 			break
 		}
 		if q.Get("root") != "101" {

@@ -33,6 +33,8 @@ func (l *simulatedAuto) Review(context.Context, string, string, string) (bilibil
 		{ID: "14", Created: 108, Text: "draft"},
 		{ID: "15", Created: 111, Text: "next"},
 		{ID: "16", Text: "unknown time"},
+		{ID: "17", Created: 107, Text: "unrecognized picture", Pictures: 1, Keys: "abc"},
+		{ID: "18", Created: 107, Text: "missing picture", Missing: true},
 	} {
 		t.Root, t.Identity = t.ID, "proof"
 		set.Items = append(set.Items, t)

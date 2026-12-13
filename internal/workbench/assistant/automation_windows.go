@@ -371,7 +371,7 @@ func (s *reviewer) interact(ctx context.Context, lib autoLibrary, q reviewReques
 		if op != "" {
 			var candidates []bilibili.ReactionTarget
 			for _, t := range set.Reactions {
-				if eligible(t.ReviewTarget, v.LikeSince) && b.shared.Get(q.Work, t.ID).Like == "" {
+				if eligible(t.ReviewTarget, v.LikeSince) && s.includePicture(q, &t.ReviewTarget, v.Config, v.Station) && b.shared.Get(q.Work, t.ID).Like == "" {
 					candidates = append(candidates, t)
 				}
 			}
@@ -411,7 +411,7 @@ func (s *reviewer) autoReplies(ctx context.Context, lib autoLibrary, q reviewReq
 	blocked := b.blocked(q.Work)
 	var items []deliveryItem
 	for _, t := range set.Items {
-		if blocked[t.ID] || !eligible(t) {
+		if blocked[t.ID] || !eligible(t) || !s.includePicture(q, &t, v.Config, v.Station) {
 			continue
 		}
 		target := q.target(t.ID)
@@ -431,7 +431,7 @@ func (s *reviewer) autoReplies(ctx context.Context, lib autoLibrary, q reviewReq
 		}
 		call, stop := context.WithTimeout(ctx, 5*time.Minute)
 		answer, e := s.generate(call, generateRequest{Target: target, Revision: v.Config, expectedStation: v.Station, expectedPersona: v.Persona,
-			Comment: prompt{Author: t.Author, Message: t.Text, Root: t.RootText, OwnerNote: set.Note}})
+			Comment: prompt{Observation: t.Observation, Author: t.Author, Message: t.Text, Root: t.RootText, OwnerNote: set.Note}})
 		stop()
 		if e != nil {
 			return nil, e

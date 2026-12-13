@@ -393,7 +393,7 @@ func (s *Store) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/generations", s.history)
 	mux.HandleFunc("POST /api/generate", func(w http.ResponseWriter, r *http.Request) {
 		var in generateRequest
-		if !readRequest(r, &in) || !in.Target.valid() || strings.TrimSpace(in.Comment.Message) == "" {
+		if !readRequest(r, &in) || !in.Target.valid() || in.Comment.Observation != "" || strings.TrimSpace(in.Comment.Message) == "" {
 			http.Error(w, "请选择有文字内容的评论", 400)
 			return
 		}

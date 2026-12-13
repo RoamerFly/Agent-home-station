@@ -50,9 +50,13 @@ func (s Snapshot) Export(bvid string) (OfflineComments, error) {
 		if parent == "0" {
 			parent = ""
 		}
+		message := nested(row, "content", "message")
+		if c, ok := row["content"].(map[string]any); ok && (c["image_sources"] != nil || c["invalid_image"] == true) {
+			message += "[离线文件未包含评论图片]"
+		}
 		file.Comments = append(file.Comments, Comment{
 			ID: id(row, "rpid"), Root: root, Parent: parent,
-			Author: nested(row, "member", "uname"), Message: nested(row, "content", "message"),
+			Author: nested(row, "member", "uname"), Message: message,
 			Time: number(row["ctime"]), Likes: number(row["like"]), Liked: field(row["action"]) == "1",
 		})
 	}
