@@ -94,6 +94,11 @@ func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
 		t.Fatalf("creator replay: %d %#v submits=%d", code, reused, backend.submits)
 	}
 	jobID := started["result"].(map[string]any)["job_id"]
+	for _, action := range []string{"status", "cancel"} {
+		if code, _ := f.request("POST", route, map[string]any{"request_id": "main-foreign-" + action, "action": "job", "job_action": action, "job_id": jobID}, true); code != http.StatusConflict || backend.cancels != 0 {
+			t.Fatalf("foreign job %s: status=%d cancels=%d", action, code, backend.cancels)
+		}
+	}
 	backend.state = comfyui.Completed
 	code, final := f.request("POST", route, map[string]any{"request_id": "bili-comfy-creation-status", "app_id": "bilibili", "action": "job", "job_id": jobID}, true)
 	if code != http.StatusOK || final["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
@@ -210,6 +215,14 @@ func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 	oldView, _ := old["result"].(map[string]any)
 	if oldView["state"] != "legacy_in_progress" {
 		t.Fatalf("legacy state=%#v", oldView)
+	}
+	if err := store.AcceptLocalConversation(t.Context(), legacy, []string{"private synthetic result"}, localConversationConfig(""), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	code, old = f.request("POST", route, map[string]any{"request_id": legacy.TraceID, "action": "run", "workflow_id": "smoke", "shared_only": true}, true)
+	oldView, _ = old["result"].(map[string]any)
+	if code != http.StatusOK || oldView["state"] != "legacy_completed" || oldView["messages"] != nil || backend.submits != 1 {
+		t.Fatalf("legacy replay leaked: %d %#v", code, oldView)
 	}
 }
 

@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"wechat-bot/internal/comfyui"
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/pluginhost"
 )
 
 // comfyDirectSnapshot is read-only and independent of the local chat turn.
 // A long model/tool call must not prevent the owner from checking its render.
-func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID string) (map[string]any, error) {
+func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID, appID string) (map[string]any, error) {
 	if h.projectTools == nil || h.projectTools.comfy == nil {
 		return nil, errors.New("station_comfy_service_unavailable")
 	}
@@ -24,9 +25,13 @@ func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID 
 	if err != nil {
 		return nil, err
 	}
+	thread := identity.Thread
+	if appID != "" {
+		thread = companion.LocalCreatorThread(identity.Sender, appID)
+	}
 	allowed := func(job pluginhost.Job) bool {
 		return job.Plugin == localComfyPackage && job.Tool == localComfyCapability &&
-			job.Context.Account == identity.Account && job.Context.Requester == identity.Sender && job.Context.Thread == identity.Thread
+			job.Context.Account == identity.Account && job.Context.Requester == identity.Sender && job.Context.Thread == identity.Thread && comfyInThread(job, thread)
 	}
 	var job pluginhost.Job
 	if requestedID != "" {

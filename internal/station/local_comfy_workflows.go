@@ -20,6 +20,7 @@ import (
 
 	"wechat-bot/internal/comfyui"
 	"wechat-bot/internal/strictjson"
+	"wechat-bot/internal/workspacefs"
 )
 
 const (
@@ -61,6 +62,7 @@ type localComfyWorkflow struct {
 	OutputKind  string
 	Fingerprint string
 	graphPath   string
+	bundled     bool
 	parameters  []localComfyWorkflowParameter
 }
 
@@ -159,6 +161,10 @@ func loadLocalComfyWorkflows(root string) ([]localComfyWorkflow, error) {
 }
 
 func localComfyBuildWorkflow(root, version string, record localComfyWorkflowRecord) (localComfyWorkflow, error) {
+	return loadComfyGraph(root, version, record, false)
+}
+
+func loadComfyGraph(root, version string, record localComfyWorkflowRecord, bundled bool) (localComfyWorkflow, error) {
 	if !localComfyWorkflowID.MatchString(record.ID) || !safeRVCDisplay(record.Label, 96) || !localComfyGraphName(record.Graph) ||
 		!validLocalRVCHex(record.SHA256, 64) || !localComfyNodeID.MatchString(record.SaveNode) || len(record.Parameters) > 32 {
 		return localComfyWorkflow{}, errors.New("station_comfy_workflow_registry_invalid")
@@ -167,7 +173,7 @@ func localComfyBuildWorkflow(root, version string, record localComfyWorkflowReco
 	if rel, err := filepath.Rel(root, graphPath); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return localComfyWorkflow{}, errors.New("station_comfy_workflow_registry_invalid")
 	}
-	raw, err := localComfyReadRegular(graphPath, localComfyWorkflowMaxJSON)
+	raw, err := comfyGraphBytes(graphPath, bundled)
 	if err != nil || localComfyDigest(raw) != record.SHA256 {
 		return localComfyWorkflow{}, errors.New("station_comfy_workflow_approval_invalid")
 	}
@@ -190,7 +196,7 @@ func localComfyBuildWorkflow(root, version string, record localComfyWorkflowReco
 	if !localComfyOutputBoundedWithParameters(graph, parameters) {
 		return localComfyWorkflow{}, errors.New("station_comfy_workflow_registry_invalid")
 	}
-	workflow := localComfyWorkflow{ID: record.ID, Label: record.Label, Version: version, Digest: record.SHA256, SaveNode: record.SaveNode, OutputKind: outputKind, graphPath: graphPath, parameters: parameters}
+	workflow := localComfyWorkflow{ID: record.ID, Label: record.Label, Version: version, Digest: record.SHA256, SaveNode: record.SaveNode, OutputKind: outputKind, graphPath: graphPath, bundled: bundled, parameters: parameters}
 	workflow.Fingerprint = localComfyFingerprint(workflow)
 	return workflow, nil
 }
@@ -211,10 +217,17 @@ func (w localComfyWorkflow) view() localComfyWorkflowView {
 	return view
 }
 
+func comfyGraphBytes(path string, bundled bool) ([]byte, error) {
+	if bundled {
+		return localComfyStarters.ReadFile(filepath.ToSlash(path))
+	}
+	return localComfyReadRegular(path, localComfyWorkflowMaxJSON)
+}
+
 // prepare patches only host-approved scalar locations and returns raw Comfy
 // API graph JSON.  Digest identifies the immutable approved source graph.
 func (w localComfyWorkflow) prepare(inputs map[string]json.RawMessage) ([]byte, string, error) {
-	raw, err := localComfyReadRegular(w.graphPath, localComfyWorkflowMaxJSON)
+	raw, err := comfyGraphBytes(w.graphPath, w.bundled)
 	if err != nil || localComfyDigest(raw) != w.Digest {
 		return nil, "", errors.New("station_comfy_workflow_approval_changed")
 	}
@@ -515,11 +528,12 @@ func localComfyReadRegular(path string, limit int) ([]byte, error) {
 	if limit <= 0 || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, errors.New("regular file required")
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || !localComfyLinkFree(path) {
-		return nil, errors.New("regular file required")
+	parent, err := workspacefs.OpenPath(filepath.Dir(path))
+	if err != nil {
+		return nil, err
 	}
-	file, err := os.Open(path)
+	defer parent.Close()
+	file, err := openComfyRegular(parent, filepath.Base(path))
 	if err != nil {
 		return nil, err
 	}

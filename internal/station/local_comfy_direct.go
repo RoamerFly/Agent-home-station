@@ -26,6 +26,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		RequestID  string                     `json:"request_id"`
 		AppID      string                     `json:"app_id,omitempty"`
+		SharedOnly bool                       `json:"shared_only,omitempty"`
 		Action     string                     `json:"action"`
 		WorkflowID string                     `json:"workflow_id"`
 		Inputs     map[string]json.RawMessage `json:"inputs"`
@@ -103,9 +104,17 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 操作无效")
 		return
 	}
+	resources := request.Action == "files" || request.Action == "register" || request.Action == "models"
+	if request.Action != "job" && request.Action != "jobs" {
+		grants, err := h.grants.load()
+		if err != nil || !grants.Media || resources && (!grants.Files || request.SharedOnly) {
+			websession.Fail(w, http.StatusForbidden, "本次操作所需的文件或媒体授权未开启")
+			return
+		}
+	}
 	var pendingView map[string]any
 	if request.Action == "jobs" || request.Action == "job" && request.JobAction == "status" {
-		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID)
+		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID, request.AppID)
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, "ComfyUI 作业查询失败："+comfyDirectReason(err))
 			return
@@ -143,7 +152,11 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep only a digest in the local transcript. The actual arguments remain
 	// in the tool checkpoint and project job rather than bloating future chats.
-	digest := sha256.Sum256(append([]byte(request.Action+":"), args...))
+	actionKey := request.Action
+	if request.SharedOnly {
+		actionKey = "shared:" + actionKey
+	}
+	digest := sha256.Sum256(append([]byte(actionKey+":"), args...))
 	text := "微信 ComfyUI 工具调用 " + request.Action + " " + hex.EncodeToString(digest[:])
 	if request.AppID != "" {
 		text = "创作者工作台 ComfyUI " + request.Action + " " + hex.EncodeToString(digest[:])
@@ -166,13 +179,21 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 				if prior.Completed {
 					state = "legacy_completed"
 				}
-				websession.Respond(w, http.StatusOK, map[string]any{"result": map[string]any{"state": state, "messages": prior.Messages}, "reused": true})
+				// A legacy model reply can contain private workflow details.
+				// Only report the deduplication state across authorization changes.
+				websession.Respond(w, http.StatusOK, map[string]any{"result": map[string]any{"state": state}, "reused": true})
 				return
 			}
 			websession.Fail(w, http.StatusConflict, "同一 ComfyUI 请求编号的参数已变化")
 			return
 		}
 		input.MessageTime = prior.OccurredAt
+		if prior.Completed && (resources || request.Action == "workflows") {
+			// A completed read may contain data no longer granted. Never
+			// replay stored contents or apply an old mutation a second time.
+			websession.Fail(w, http.StatusConflict, "该资源请求已处理，请使用新请求编号重新查阅当前状态")
+			return
+		}
 		if prior.Completed {
 			if len(prior.Messages) != 1 || !json.Valid([]byte(prior.Messages[0])) {
 				websession.Fail(w, http.StatusConflict, "原 ComfyUI 请求结果不可用")
@@ -194,6 +215,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	input.Source, _ = store.SourceForInput(input)
 	tools := h.tools(store, input)
 	tools.run = run
+	tools.comfySharedOnly = request.SharedOnly
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	stop := context.AfterFunc(h.ctx, cancel)
@@ -203,7 +225,15 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusConflict, "ComfyUI 工具执行未完成："+comfyDirectReason(err))
 		return
 	}
-	if err := store.AcceptLocalConversation(ctx, input, []string{result}, localConversationConfig(""), time.Now().UTC()); err != nil {
+	saved := result
+	if resources || request.Action == "workflows" {
+		if err := tools.ValidateGenerationSources(ctx); err != nil {
+			websession.Fail(w, http.StatusConflict, "资源授权已变化")
+			return
+		}
+		saved = `{"resource_checked":true}`
+	}
+	if err := store.AcceptLocalConversation(ctx, input, []string{saved}, localConversationConfig(""), time.Now().UTC()); err != nil {
 		websession.Fail(w, http.StatusServiceUnavailable, "ComfyUI 作业已执行但结果未能保存，请按原请求编号查询")
 		return
 	}

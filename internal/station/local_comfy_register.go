@@ -7,32 +7,24 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
-	"time"
+	"strings"
 
 	"wechat-bot/internal/comfyui"
+	"wechat-bot/internal/workspacefs"
 )
 
 // comfyRegister is the public ComfyUI tool's authoring entry point. The agent
 // writes a graph in its own home; this function validates and registers it.
-func (s *localProjectTools) comfyRegister(ctx context.Context, fish string, raw json.RawMessage) (string, error) {
+func comfyRegister(ctx context.Context, home, shared string, raw json.RawMessage) (string, error) {
 	var record localComfyWorkflowRecord
 	if localComfyStrictDecode(raw, &record) != nil || record.ID == "" || record.Graph == "" || record.SaveNode == "" {
 		return "", errors.New("ComfyUI 工作流登记参数无效")
-	}
-	identity, err := s.home.identity.Read()
-	if err != nil || identity.FishID != fish || identity.LocalOwner == nil {
-		return "", errors.New("ComfyUI 家目录身份不可用")
-	}
-	home, err := s.home.directory(identity)
-	if err != nil {
-		return "", err
 	}
 	root, err := localComfyPersonalTemplateRoot(ctx, home)
 	if err != nil {
 		return "", err
 	}
-	if !localComfySafeDirectory(root) || !localComfyGraphName(record.Graph) {
+	if !localComfySafeDirectory(root) || !localComfyGraphName(record.Graph) || strings.EqualFold(record.Graph, localComfyWorkflowRegistryFile) {
 		return "", errors.New("请先在大肥鱼工作区写入工作流图文件")
 	}
 	graph, err := localComfyReadRegular(filepath.Join(root, record.Graph), localComfyWorkflowMaxJSON)
@@ -60,12 +52,8 @@ func (s *localProjectTools) comfyRegister(ctx context.Context, fish string, raw 
 			return "", err
 		}
 	}
-	if s.comfy != nil {
-		deployment, err := s.comfy.Info(ctx, fish)
-		if err != nil {
-			return "", err
-		}
-		installed, err := loadLocalComfyWorkflows(deployment.WorkflowRoot)
+	{
+		installed, err := loadLocalComfyWorkflows(shared)
 		if err != nil {
 			return "", err
 		}
@@ -94,13 +82,12 @@ func (s *localProjectTools) comfyRegister(ctx context.Context, fish string, raw 
 	if err != nil || len(data) > localComfyWorkflowMaxJSON {
 		return "", errors.New("工作流登记内容过大")
 	}
-	target := filepath.Join(root, localComfyWorkflowRegistryFile)
-	tmp := target + "." + strconv.FormatInt(time.Now().UnixNano(), 36) + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
+	parent, err := workspacefs.OpenPath(root)
+	if err != nil {
 		return "", err
 	}
-	defer os.Remove(tmp)
-	if err := os.Rename(tmp, target); err != nil {
+	defer parent.Close()
+	if err := writeComfyText(ctx, parent, localComfyWorkflowRegistryFile, append(data, '\n')); err != nil {
 		return "", err
 	}
 	return localProcessJSON(map[string]any{"registered": workflow.view(), "updated_existing": replaced, "workflow_count": len(registration.Workflows)})

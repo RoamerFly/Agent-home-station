@@ -120,25 +120,8 @@ func (p *permittedTools) hostConfig() (agenthost.Config, error) {
 		}
 	}
 
-	if x.Owner {
-		comfyData := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(p.manager.dir))), "resources", "comfyui")
-		comfyWritable := []string{}
-		for _, sub := range []string{"workflows", "custom_nodes"} {
-			path := filepath.Join(comfyData, sub)
-			if validProjectDirectory(path) {
-				comfyWritable = append(comfyWritable, path)
-			}
-		}
-		// An owner may maintain public projects and the current account's private
-		// workspace, but the public workspace root also holds runtime definitions,
-		// model registrations and manifests consumed by trusted host components.
-		// Never turn that parent into a writable mount: it would let a workspace
-		// edit indirectly alter a host control plane. Keep only projects writable;
-		// package/runtime/model/manifests stay explicit read-only mounts.
-		// Account-wide private access remains an explicit global=true elevation;
-		// the normal owner mount retains only this conversation plus public code.
-		c.Roots = append(c.Roots, comfyWritable...)
-	}
+	// A directory's existence is not an authorization to edit deployed
+	// workflows or executable nodes. Use station_comfy for personal graphs.
 	if p.workspaceExecutionAllowed() {
 		// No external registration can promote a private workspace or a host
 		// control directory into a read mount shared by all conversations.

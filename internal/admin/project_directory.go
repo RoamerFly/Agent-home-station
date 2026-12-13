@@ -135,13 +135,8 @@ func (p *projectPluginPolicy) directoryStatus(ctx context.Context, cfg agenthost
 		source := projectDirectorySource(path, x, settings.ExternalReadOnly)
 		if writable {
 			ops = write
-			switch {
-			case in.FishHome:
+			if in.FishHome {
 				source = "fish_home"
-			case source == "runtime" && filepath.Base(path) == "workflows":
-				source = "comfyui_workflows"
-			case source == "runtime" && filepath.Base(path) == "custom_nodes":
-				source = "comfyui_custom_nodes"
 			}
 		}
 		if len(ops) == 0 || !validProjectDirectory(path) {

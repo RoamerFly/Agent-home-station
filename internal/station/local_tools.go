@@ -62,10 +62,12 @@ type localToolSet struct {
 	catalog map[string]any
 	// grants are the owner's general-capability consents for this turn. Groups
 	// the owner withdrew never reach the tool surface.
-	grants         localToolGrants
-	homeRevision   uint64
-	fileEvidence   *localWorkspaceGrant
-	sourceEvidence []localSourceGrant
+	grants          localToolGrants
+	homeRevision    uint64
+	fileEvidence    *localWorkspaceGrant
+	sourceEvidence  []localSourceGrant
+	comfySharedOnly bool
+	comfyEvidence   *comfyResourceEvidence
 	// Application turns can call workstation tools, but never manage their lifecycle.
 	publicUseOnly bool
 }
@@ -154,6 +156,11 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 		current, err := (localAppPersonaStore{dir: t.publications.home.dataDir}).View(id)
 		if err != nil || current != original {
 			return apphost.ErrObservationForbidden
+		}
+	}
+	if t.comfyEvidence != nil {
+		if err := t.comfyEvidence.check(ctx, t); err != nil {
+			return err
 		}
 	}
 	if t.fileEvidence != nil {

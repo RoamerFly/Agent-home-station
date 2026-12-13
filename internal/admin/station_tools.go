@@ -23,6 +23,7 @@ import (
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/plugins"
+	"wechat-bot/internal/strictjson"
 )
 
 // stationToolView is deliberately a projection of the Station public tool
@@ -337,6 +338,54 @@ func (p *permittedTools) stationToolRequest(ctx context.Context, session station
 	return data, nil
 }
 
+// The compatibility client signs in as the workstation owner. Keep its
+// private workflow and model privileges narrower than that HTTP session.
+func (p *permittedTools) comfyResourceAuthority(action string, args json.RawMessage) (string, bool) {
+	if !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) || p.trace.TraceID == "" {
+		return "", false
+	}
+	// An ordinary conversation can only invoke the deployment's shared catalog.
+	if (action == "workflows" || action == "run" || action == "job" || action == "status") && (p.trace.IsGroup || !p.privileged() || p.trace.Thread != p.trace.Sender) {
+		return "shared", true
+	}
+	_, fish, err := p.boundFishHome()
+	if err != nil {
+		switch action {
+		case "workflows", "run", "job", "status":
+			return "shared", true
+		default:
+			return "", false
+		}
+	}
+	mode := p.manager.agent.config().Host.Mode
+	if mode == "read" {
+		switch action {
+		case "workflows", "run", "job", "status":
+			return "shared", true
+		case "models":
+		case "files":
+			value, err := strictjson.Decode(args)
+			fields, ok := value.(map[string]any)
+			if err != nil || !ok {
+				return "", false
+			}
+			for key := range fields {
+				if key != "action" && strings.EqualFold(key, "action") {
+					return "", false
+				}
+			}
+			switch fields["action"] {
+			case "list", "read", "roots":
+			default:
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	return agentID(fish, p.trace.Account, p.trace.Thread, p.trace.Sender, p.trace.TraceID, mode), true
+}
+
 // The legacy WeChat worker remains the sole owner of its native session. This
 // compatibility call gives it the same registered workstation generator as
 // local chat without transferring group delivery or duplicating a worker.
@@ -600,9 +649,30 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 	default:
 		return "", toolInputError("station_comfy_action_invalid")
 	}
+	authority, allowed := p.comfyResourceAuthority(in.Action, in.Arguments)
+	if !allowed {
+		return "", toolInputError("station_comfy_resource_denied")
+	}
 	session, err := p.stationToolLogin(ctx)
 	if err != nil {
 		return "", err
+	}
+	current := func() bool {
+		next, ok := p.comfyResourceAuthority(in.Action, in.Arguments)
+		return ok && next == authority && ctx.Err() == nil
+	}
+	if !current() {
+		return "", toolInputError("station_comfy_resource_denied")
+	}
+	legacy := func(id string) (string, error) {
+		if authority == "shared" || !current() {
+			return "", toolInputError("station_comfy_resource_denied")
+		}
+		value, err := p.stationComfyLegacyChat(ctx, session, id, instruction)
+		if !current() {
+			return "", toolInputError("station_comfy_resource_denied")
+		}
+		return value, err
 	}
 	if in.Action == "run" || in.Action == "job" || in.Action == "status" || in.Action == "workflows" || in.Action == "models" || in.Action == "files" || in.Action == "register" {
 		requestID := "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw))
@@ -612,7 +682,7 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 				Action string `json:"action"`
 			}
 			_ = json.Unmarshal(in.Arguments, &file)
-			readOnlyFile = file.Action == "list" || file.Action == "read"
+			readOnlyFile = file.Action == "list" || file.Action == "read" || file.Action == "roots"
 		}
 		if in.Action == "workflows" || in.Action == "models" || readOnlyFile || ((in.Action == "job" || in.Action == "status") && in.JobAction != "cancel") {
 			// Status and catalog are read-only snapshots. A later poll must
@@ -624,6 +694,9 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 			requestAction = "job"
 		}
 		request := map[string]any{"request_id": requestID, "action": requestAction}
+		if authority == "shared" && (requestAction == "workflows" || requestAction == "run") {
+			request["shared_only"] = true
+		}
 		if in.Action == "run" {
 			request["workflow_id"], request["inputs"] = in.WorkflowID, in.Inputs
 		}
@@ -641,7 +714,7 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 			// do not create a second ComfyUI job under a new ID.
 			var conflict *stationComfyFailure
 			if (in.Action == "run" || in.JobAction == "cancel") && errors.As(err, &conflict) && conflict.Code == "station_comfy_request_id_conflict" {
-				return p.stationComfyLegacyChat(ctx, session, requestID, instruction)
+				return legacy(requestID)
 			}
 			return "", err
 		}
@@ -651,13 +724,16 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if json.Unmarshal(data, &reply) != nil || !json.Valid(reply.Result) {
 			return "", errors.New("station_comfy_result_unavailable")
 		}
+		if !current() {
+			return "", toolInputError("station_comfy_resource_denied")
+		}
 		if requestAction == "run" || requestAction == "job" && in.JobAction == "status" {
 			p.observeComfyJob(requestAction, in.JobID, reply.Result)
 		}
 		return string(reply.Result), nil
 	}
 	requestID := "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw))
-	return p.stationComfyLegacyChat(ctx, session, requestID, instruction)
+	return legacy(requestID)
 }
 
 func (p *permittedTools) stationComfyLegacyChat(ctx context.Context, session stationToolSession, requestID, instruction string) (string, error) {

@@ -118,20 +118,29 @@ func (t *localWorkspaceFileTools) status(ctx context.Context, grant localWorkspa
 		}
 		dirs = append(dirs, sources...)
 	}
-	page, err := agenthost.PageDirectories(localCheckpointKey(localFileCheckpointGrant(grant), toolsRevision), dirs, query)
+	var resources *comfyResourceView
+	scope := localCheckpointKey(localFileCheckpointGrant(grant), toolsRevision)
+	if t.turn != nil {
+		resources = t.turn.comfyDirectoryView(ctx, grant)
+		if resources != nil {
+			scope = localCheckpointKey(scope, resources)
+		}
+	}
+	page, err := agenthost.PageDirectories(scope, dirs, query)
 	if err != nil {
 		return "", err
 	}
 	result := struct {
 		agenthost.DirectoryPage
-		OS           string   `json:"os"`
-		Arch         string   `json:"architecture"`
-		Mode         string   `json:"mode"`
-		Roots        []string `json:"roots"`
-		Capabilities []string `json:"capabilities"`
-		Execution    string   `json:"execution_tool,omitempty"`
-		Windows      bool     `json:"windows_hidden_executor"`
-	}{page, runtime.GOOS, runtime.GOARCH, mode, []string{grant.Directory}, ops, execution, execution != ""}
+		Comfy        *comfyResourceView `json:"comfyui,omitempty"`
+		OS           string             `json:"os"`
+		Arch         string             `json:"architecture"`
+		Mode         string             `json:"mode"`
+		Roots        []string           `json:"roots"`
+		Capabilities []string           `json:"capabilities"`
+		Execution    string             `json:"execution_tool,omitempty"`
+		Windows      bool               `json:"windows_hidden_executor"`
+	}{page, resources, runtime.GOOS, runtime.GOARCH, mode, []string{grant.Directory}, ops, execution, execution != ""}
 	data, err := json.Marshal(result)
 	return string(data), err
 }
