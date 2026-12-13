@@ -101,8 +101,8 @@ func init(){
 
 
 @contextmanager
-def launch(browser, exe, root):
-    env = dict(SystemRoot=os.environ["SystemRoot"], PATH="", TEMP=str(root), USERPROFILE=str(root), LOCALAPPDATA=str(root))
+def launch(browser, exe, root, *, decoder_path=""):
+    env = dict(SystemRoot=os.environ["SystemRoot"], PATH=decoder_path, TEMP=str(root), USERPROFILE=str(root), LOCALAPPDATA=str(root))
     with subprocess.Popen([exe, "--desktop-stdio"], cwd=root, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
         page = browser.new_page(viewport={"width": 1340, "height": 900})

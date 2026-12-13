@@ -23,6 +23,7 @@ import (
 type workbenchLease struct {
 	visionRevision uint64
 	workVideo      bool
+	workAudio      bool
 	vision         bool
 	chats          sync.Map
 	roleSalt       string
@@ -71,6 +72,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 			Action    string `json:"action"`
 			Vision    bool   `json:"vision"`
 			WorkVideo bool   `json:"work_video"`
+			WorkAudio bool   `json:"work_audio"`
 		}
 		if !websession.Decode(w, r, &in) {
 			return
@@ -93,6 +95,10 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 				websession.Fail(w, 409, "请先保存工作站模型和密钥")
 				return
 			}
+			if in.WorkAudio && !in.WorkVideo {
+				websession.Fail(w, 409, "音轨转写需要同时允许本人视频解读")
+				return
+			}
 			if (in.Vision || in.WorkVideo) && model.Provider != "openai-compatible" {
 				websession.Fail(w, 409, "图片和视频解读需要支持视觉的 OpenAI 兼容模型")
 				return
@@ -108,7 +114,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 			session := &http.Request{Header: make(http.Header)}
 			session.AddCookie(&http.Cookie{Name: localOwnerCookie, Value: login})
 			ctx, cancel := context.WithCancel(a.chat.ctx)
-			a.active = &workbenchLease{workVideo: in.WorkVideo, vision: in.Vision, visionRevision: model.Revision, roleSalt: rand.Text(), grant: grant, login: session, owner: owner, ctx: ctx, cancel: cancel, seen: map[string]int64{}}
+			a.active = &workbenchLease{workAudio: in.WorkAudio, workVideo: in.WorkVideo, vision: in.Vision, visionRevision: model.Revision, roleSalt: rand.Text(), grant: grant, login: session, owner: owner, ctx: ctx, cancel: cancel, seen: map[string]int64{}}
 		case "revoke":
 			if a.active != nil {
 				a.active.cancel()
@@ -119,7 +125,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	websession.Respond(w, 200, map[string]bool{"active": a.valid(a.active), "vision": a.active != nil && a.active.vision, "work_video": a.active != nil && a.active.workVideo})
+	websession.Respond(w, 200, map[string]bool{"active": a.valid(a.active), "vision": a.active != nil && a.active.vision, "work_audio": a.active != nil && a.active.workAudio, "work_video": a.active != nil && a.active.workVideo})
 }
 
 func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +151,7 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reply.Model = model.Model
 		}
-	case "draft", "review-context", "chat", "comment-vision", "work-vision", "work-understanding", "work-interests":
+	case "work-audio-context", "work-audio", "draft", "review-context", "chat", "comment-vision", "work-vision", "work-understanding", "work-interests":
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(l.ctx, cancel)
@@ -224,12 +230,22 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	if req.Operation == "review-context" {
 		reply.ChatAvailable = true
 		reply.InterestsAvailable = true
+		reply.AudioAvailable = l.workAudio && l.workVideo && l.visionRevision == settings.Revision
 		reply.ReadingAvailable = true
 		reply.WorkVideoAvailable = l.workVideo && l.visionRevision == settings.Revision && settings.Provider == "openai-compatible"
 		reply.VisionAvailable = l.vision && l.visionRevision == settings.Revision && settings.Provider == "openai-compatible"
 		return reply
 	}
 	if req.ExpectedStation != "" && (reply.Meter.StationRevision != req.ExpectedStation || reply.Meter.PersonaVersion != req.ExpectedPersona) {
+		return changed
+	}
+	if req.Operation == "work-audio-context" || req.Operation == "work-audio" {
+		if !l.workAudio || !l.workVideo || req.ExpectedStation == "" || l.visionRevision != settings.Revision || req.Inherit || req.Role != "" || guard(ctx) != nil {
+			return changed
+		}
+		return stationAudioPage(ctx, stationLocalASR{version: a.chat.home.localStationASRVersion, transcribe: a.chat.home.transcribeLocalStationAudio}, guard, l.roleSalt, req, reply)
+	}
+	if req.Material.Transcript != "" && (req.Operation != "work-understanding" || !l.workAudio) {
 		return changed
 	}
 	var answer string

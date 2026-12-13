@@ -2651,7 +2651,7 @@
         } else frame = work.galleryURL ? renderWorkGallery(work) : element("div", "cw-preview", cover(work));
         const recognizing = state.busy.has("recognition-" + work.id);
         const analyzing = standalone && standalone.video.busy(work);
-        const analyze = button(analyzing ? "停止解读" : recognizing ? "处理中…" : standalone && work.understanding ? "更新解读" : "生成作品解读", "quiet",
+        const analyze = button(analyzing ? (work.transcribing ? "停止转写" : "停止解读") : recognizing ? "处理中…" : standalone && work.understanding ? "更新解读" : "生成作品解读", "quiet",
           () => standalone ? void standalone.video.analyze(work) : void analyzeWork(work));
         analyze.disabled = recognizing;
         const recognition = element("div", "cw-recognition", element("div", "cw-titleline",
@@ -2665,8 +2665,12 @@
         if (!douyin || work.video) middle.append(renderWorkNote(work));
         if (standalone && work.account) {
           if (work.videoInfo) recognition.append(element("small", "muted", work.videoInfo));
+          if (work.track?.speech && work.track.id !== work.audioID && !analyzing) {
+            recognition.append(button("结合转写解读", "quiet", () => void standalone.video.analyze(work, work.track.id)));
+          }
+          recognition.append(standalone.video.audioPanel(work));
           if (work.videoError) recognition.append(element("p", "cw-status error", work.videoError));
-          if (analyzing) recognition.append(element("small", "muted", "正在核对视频和生成解读…"));
+          if (analyzing) recognition.append(element("small", "muted", work.transcribing ? "正在核对视频和转写音轨…" : "正在核对视频和生成解读…"));
           middle.append(recognition);
         } else if (!standalone) middle.append(recognition, message("recognition-" + work.id));
         middle.append(renderWorkComments(work));

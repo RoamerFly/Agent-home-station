@@ -473,7 +473,7 @@
     pageSize:20,
     mount(context) {
       host=context;
-      local.video=window.createWorkbenchUnderstanding(host,api);
+      local.video=window.createWorkbenchUnderstanding(host,api,()=>assistant?.independent());
       host.video=local.video;
       host.loadInteraction=loadInteraction;
       ui=context.ui;

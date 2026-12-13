@@ -43,6 +43,8 @@ type Comment struct {
 }
 
 type Request struct {
+	AudioVersion                     string         `json:",omitempty"`
+	Audio                            []byte         `json:",omitempty"`
 	Interests                        []InterestWork `json:",omitempty"`
 	Overview                         VideoOverview
 	Material                         WorkMaterial
@@ -59,6 +61,9 @@ type Request struct {
 }
 
 type Reply struct {
+	AudioVersion       string `json:",omitempty"`
+	AudioAvailable     bool
+	NoSpeech           bool
 	InterestsAvailable bool
 	ReadingAvailable   bool
 	WorkVideoAvailable bool

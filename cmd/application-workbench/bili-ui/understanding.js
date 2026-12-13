@@ -57,14 +57,16 @@ async function sampleVideo(url, signal) {
   }
 }
 
-window.createWorkbenchUnderstanding=function(host,api){
+window.createWorkbenchUnderstanding=function(host,api,isIndependent){
   const active=new Map(),reads=new WeakMap();
   const {state,render}=host;
   function clear(work){
     reads.delete(work);
     active.get(work)?.abort();
     active.delete(work);
-    work.readingProof=work.understanding=work.summary=work.videoInfo=work.videoError="";
+    work.track=work.audioInput=undefined;
+    work.audioOpen=work.transcribing=false;
+    work.audio=work.audioID=work.readingProof=work.understanding=work.summary=work.videoInfo=work.videoError="";
   }
   function reset(){
     state.interestReport=null;
@@ -76,11 +78,82 @@ window.createWorkbenchUnderstanding=function(host,api){
     if(!state.works.includes(work)||work.account!==state.account.mid)throw Error("作品或账号已变化。");
     return api("understanding",{action,work:work.id,account:work.account,login:state.account.revision,...data},signal);
   }
+  function trackView(work,result){
+    work.track=result.track;
+    const tr=work.track;
+    work.audio=tr?tr.via+" · 视频 "+tr.duration.toFixed(3)+" 秒\n"+tr.text+(tr.notice?"\n"+tr.notice:""):"";
+  }
+  function audioPanel(work){
+    const {element,button,field}=host.ui;
+    const box=element("details","",element("summary","","本机音轨转写"));
+    box.open=!!work.audioOpen;
+    box.ontoggle=()=>{if(box.isConnected)work.audioOpen=box.open;};
+    const local=isIndependent();
+    const choice=work.audioInput??={start:"0",length:"60",port:"",model:""};
+    function entry(label,key,type="number"){
+      const input=element("input");
+      input.type=type;
+      if(type==="number"){
+        input.step=key==="port"?"1":"0.001";
+        input.min=key==="start"?"0":input.step;
+        if(key==="port")input.max="65535";
+      }
+      input.disabled=active.has(work);
+      input.value=choice[key];
+      input.setAttribute("aria-label",label);
+      input.dataset.focusKey="audio-"+key;
+      input.oninput=()=>{choice[key]=input.value;};
+      return field(label,input);
+    }
+    box.append(element("p","muted","按时间段转写。需 FFmpeg 和 FFprobe，完整视频将在本机临时保存。"+(local?
+      "请使用可信的本机免密语音服务，接口为 /v1/audio/transcriptions。":"使用已单独授权的工作站本机语音识别。")));
+    if(local)box.append(element("div","cw-tools",entry("本机服务端口","port"),entry("转写模型名","model","text")));
+    const run=button("开始转写","quiet",()=>void transcribe(work,choice,local));
+    run.disabled=active.has(work);
+    box.append(element("div","cw-tools",entry("起点（秒）","start"),entry("时长（秒）","length"),run));
+    if(work.track && work.track.end+0.001<work.track.duration){
+      const more=button("从上次末尾继续","quiet",()=>{
+        choice.start=String(work.track.end);
+        void transcribe(work,choice,local,work.track.id);
+      });
+      more.disabled=active.has(work);
+      box.append(more);
+    }
+    return box;
+  }
+  async function transcribe(work,choice,local,resume=""){
+    if(active.has(work))return;
+    const audio={resume,start:Number(choice.start),length:Number(choice.length)};
+    if(local)Object.assign(audio,{port:Number(choice.port),model:choice.model.trim()});
+    work.audioOpen=true;
+    work.videoError="";
+    reads.delete(work);
+    const controller=new AbortController(),signal=controller.signal;
+    active.set(work,controller);
+    work.transcribing=true;
+    const current=()=>active.get(work)===controller&&state.works.includes(work);
+    render();
+    try{
+      if(!choice.start || !choice.length || audio.start<0 || !(audio.length>0))throw Error("请填写有效的起点和时长。");
+      if(local&&(!Number.isInteger(audio.port)||audio.port<1||audio.port>65535||!audio.model))throw Error("请填写本机语音服务端口和模型名。");
+      const plan=await query(work,"audio-plan",{audio},signal);
+      if(!current()||signal.aborted)return;
+      if(!confirm("用"+plan.via+"转写《"+work.title+"》？\n从第 "+audio.start+" 秒开始读取 "+audio.length+" 秒，最长到音轨末尾。将联网暂存完整视频，仅把所选音频分段交给该服务。请确认服务在本机处理且不会外传。\n转写文字加密保存到本机，"+(resume?"接在上次转写之后。":"替换上次转写。")+"不会自动交给解读模型。"))return;
+      const result=await query(work,"audio",{audio,confirm:plan.proof},signal);
+      if(current())trackView(work,result);
+    }catch(error){
+      if(current())work.videoError=signal.aborted?"已停止转写。":error.message;
+    }finally{
+      if(current()){active.delete(work);work.transcribing=false;render();if(signal.aborted)void cached(work);}
+    }
+  }
   function apply(work,result){
+    trackView(work,result);
+    work.audioID=result.understanding?result.audio_id:"";
     work.understanding=result.understanding||"";
     work.readingProof=work.understanding?result.proof:"";
     work.summary=result.summary||"";
-    work.videoInfo=result.summary?result.model+" · "+host.ui.prettyTime(result.captured)+" · "+result.overview.times.length+" 帧 · "+result.overview.duration.toFixed(1)+" 秒 · 未分析音轨":"";
+    work.videoInfo=result.summary?result.model+" · "+host.ui.prettyTime(result.captured)+" · "+result.overview.times.length+" 帧 · "+result.overview.duration.toFixed(1)+" 秒 · "+(work.audioID?result.audio_range:"未分析音轨"):"";
   }
   async function cached(work){
     if(active.has(work))return;
@@ -96,7 +169,7 @@ window.createWorkbenchUnderstanding=function(host,api){
     }
     if(host.currentWork()===work && state.page==="works")render();
   }
-  async function analyze(work){
+  async function analyze(work,use_audio=""){
     const pending=active.get(work);
     if(pending){pending.abort();return;}
     reads.delete(work);
@@ -106,16 +179,17 @@ window.createWorkbenchUnderstanding=function(host,api){
     const current=()=>active.get(work)===controller&&state.works.includes(work);
     render();
     try{
-      const refresh=!!work.understanding;
-      const plan=await query(work,"preview",{refresh},signal);
+      const refresh=!!work.understanding&&!use_audio;
+      const plan=await query(work,"preview",{refresh,use_audio},signal);
       if(!current())return;
-      if(!refresh)apply(work,plan);
+      if(!refresh&&!use_audio)apply(work,plan);
       if(plan.understanding)return;
       const intro=plan.summary?"复用已保存的画面观察。":"将联网读取本人视频，按时间取 12 帧给模型观察，不发送音轨。";
+      const audio=use_audio?"将把 "+plan.audio_range+" 的转写文字交给模型。":"本次不使用音轨转写。";
       const role=plan.inherit?"解读将继承工作站人格。":"";
       if(!confirm("用"+plan.model+"解读《"+work.title+"》？\n"+intro+
-          "标题、简介、已保存的号主备注和画面观察将用于生成解读。"+role+"可能产生费用。解读保存在本机，同一配置下生成评论回复时会参考解读文字。"))return;
-      const input={confirm:plan.proof,refresh};
+          "标题、简介、已保存的号主备注和画面观察将用于生成解读。"+audio+role+"可能产生费用。解读保存在本机，同一配置下生成评论回复时会参考解读文字。"))return;
+      const input={confirm:plan.proof,refresh,use_audio};
       let result=await query(work,"prepare",input,signal);
       if(!result.understanding){
         if(!result.summary){
@@ -139,5 +213,5 @@ window.createWorkbenchUnderstanding=function(host,api){
       }
     }
   }
-  return {reset,clear,cached,analyze,busy:work=>active.has(work)};
+  return {reset,clear,cached,analyze,audioPanel,busy:work=>active.has(work)};
 };

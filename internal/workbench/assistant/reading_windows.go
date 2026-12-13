@@ -12,6 +12,9 @@ import (
 var errReadingChanged = errors.New("作品解读已变化，请重新打开作品核对后生成")
 
 func interpretationName(base string, obs videoObservation, noteRevision, note, persona string) string {
+	if obs.AudioID != "" {
+		base = videoHash(base, obs.AudioID)
+	}
 	return "understanding-" + videoHash(base, obs.CID, obs.Captured, noteRevision, note, persona) + ".bin"
 }
 

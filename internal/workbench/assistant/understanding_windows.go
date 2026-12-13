@@ -23,7 +23,9 @@ type videoLibrary interface {
 }
 
 type videoInput struct {
-	Refresh bool `json:"refresh"`
+	Audio    audioChoice `json:"audio"`
+	UseAudio string      `json:"use_audio"`
+	Refresh  bool        `json:"refresh"`
 	reviewRequest
 	CID      string                      `json:"cid"`
 	Overview workbenchlink.VideoOverview `json:"overview"`
@@ -31,13 +33,17 @@ type videoInput struct {
 }
 
 type videoObservation struct {
-	Captured time.Time                   `json:"captured"`
-	CID      string                      `json:"cid,omitempty"`
-	Summary  string                      `json:"summary,omitempty"`
-	Overview workbenchlink.VideoOverview `json:"overview"`
+	AudioID    string                      `json:"audio_id,omitempty"`
+	AudioRange string                      `json:"audio_range,omitempty"`
+	Captured   time.Time                   `json:"captured"`
+	CID        string                      `json:"cid,omitempty"`
+	Summary    string                      `json:"summary,omitempty"`
+	Overview   workbenchlink.VideoOverview `json:"overview"`
 }
 
 type videoResult struct {
+	Track *workTranscript `json:"track,omitempty"`
+	Via   string          `json:"via,omitempty"`
 	videoObservation
 	Understanding string `json:"understanding,omitempty"`
 	Proof         string `json:"proof"`
@@ -53,7 +59,14 @@ func (s *reviewer) registerUnderstanding(mux *http.ServeMux, lib videoLibrary) {
 			respond(w, nil, errChanged)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		// Bound the model request, not the total number of local ASR pages.
+		var ctx context.Context
+		var cancel context.CancelFunc
+		if in.Action == "audio" {
+			ctx, cancel = context.WithCancel(r.Context())
+		} else {
+			ctx, cancel = context.WithTimeout(r.Context(), 5*time.Minute)
+		}
 		defer cancel()
 		stop := context.AfterFunc(s.lifetime, cancel)
 		defer stop()
@@ -87,6 +100,8 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 	}
 	out.Model = "独立 AI · " + cfg.Model
 	var station, persona string
+	audioAction := q.Action == "audio-plan" || q.Action == "audio"
+	audioAllowed := true
 	info := func(ctx context.Context) (workbenchlink.Reply, error) {
 		return s.station(ctx, cfg, workbenchlink.Request{Operation: "review-context", Revision: cfg.Revision, Inherit: cfg.Inherit})
 	}
@@ -98,6 +113,7 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 		if !status.WorkVideoAvailable || status.Meter.StationRevision == "" {
 			return out, errors.New("请在新版工作站单独允许本人视频解读，再重新保存工作站连接")
 		}
+		audioAllowed = status.AudioAvailable
 		station, persona = status.Meter.StationRevision, status.Meter.PersonaVersion
 		out.Model = "工作站 AI · " + status.Model
 		out.Inherit = cfg.Inherit
@@ -142,14 +158,46 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 		}
 		return nil
 	}
+	if (audioAction || in.UseAudio != "") && !audioAllowed {
+		return out, errors.New("请在配套工作站单独开启本人视频音轨转写并重新连接")
+	}
+	if audioAction {
+		watched, stop := watchWork(ctx, check)
+		defer stop(nil)
+		return s.transcribeWork(watched, lib, in, cfg, source, base, station, confirm)
+	}
+	if audioAllowed {
+		var track workTranscript
+		if e := s.record("audio-"+base+".bin", &track, nil); e != nil {
+			return out, e
+		}
+		if track.ID != "" {
+			out.Track = &track
+		}
+	}
 	if err = s.record(summary, &out.videoObservation, nil); err != nil {
 		return out, err
 	}
-	name := resultName(out.videoObservation)
-	out.Proof = videoHash(name, in.Refresh)
+	previous := resultName(out.videoObservation)
 	if in.Refresh {
 		out.videoObservation = videoObservation{}
-	} else if err = s.record(name, &out.Understanding, nil); err != nil {
+	}
+	if in.UseAudio != "" {
+		if out.Track == nil || !out.Track.Speech || out.Track.ID != in.UseAudio {
+			return out, errors.New("请先核对当前作品的音轨转写")
+		}
+		if out.CID != "" && out.CID != out.Track.CID {
+			return out, errors.New("视频分 P 已更换，请更新画面解读后再试")
+		}
+		out.AudioID = in.UseAudio
+		out.AudioRange = fmt.Sprintf("转写 %.3f–%.3f 秒", out.Track.Start, out.Track.End)
+	}
+	name := resultName(out.videoObservation)
+	out.Proof = videoHash(name, in.Refresh)
+	if !in.Refresh && previous == name {
+		err = s.record(name, &out.Understanding, nil)
+	}
+	if err != nil {
 		return out, err
 	}
 	if err = check(ctx); err != nil {
@@ -161,13 +209,25 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 	if q.Confirm != out.Proof || q.Action != "prepare" && q.Action != "analyze" {
 		return out, errChanged
 	}
-	if out.Understanding != "" {
+	if out.Understanding != "" && previous == name {
 		return out, nil
+	}
+	if in.UseAudio != "" && out.Summary != "" {
+		cid, e := lib.VideoCID(ctx, q.Account, q.Login, q.Work, source.AID)
+		if e != nil {
+			return out, e
+		}
+		if cid != out.Track.CID {
+			return out, errors.New("视频分 P 已变化，请重新转写")
+		}
 	}
 	if out.Summary == "" {
 		cid, e := lib.VideoCID(ctx, q.Account, q.Login, q.Work, source.AID)
 		if e != nil {
 			return out, e
+		}
+		if in.UseAudio != "" && cid != out.Track.CID {
+			return out, errors.New("分 P 已变化，请重新转写")
 		}
 		if q.Action == "prepare" {
 			out.CID = cid
@@ -190,16 +250,21 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 	if e = s.record(summary, &latest, nil); e != nil {
 		return out, e
 	}
-	if resultName(latest) != name {
+	if resultName(latest) != previous {
 		return out, errChanged
 	}
-	if !in.Refresh {
+	if in.UseAudio != "" {
+		var track workTranscript
+		if e = s.record("audio-"+base+".bin", &track, nil); e != nil || track.ID != in.UseAudio {
+			return out, errChanged
+		}
+	} else if !in.Refresh {
 		if e = s.record(name, &out.Understanding, nil); e != nil || out.Understanding != "" {
 			return out, e
 		}
-		if latest.Summary != "" {
-			out.videoObservation = latest
-		}
+		// An edited note may reuse the frames, but never re-send an old transcript.
+		out.AudioID, out.AudioRange = "", ""
+		name = resultName(out.videoObservation)
 	}
 	if err = confirm(ctx); err != nil {
 		return out, err
@@ -221,7 +286,7 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 		out.Summary = text
 		out.Captured = time.Now().UTC()
 		name = resultName(out.videoObservation)
-		if !in.Refresh {
+		if !in.Refresh && in.UseAudio == "" {
 			var disk videoObservation
 			if e = s.record(summary, &disk, func() error { disk = out.videoObservation; return ctx.Err() }); e != nil {
 				return out, e
@@ -229,9 +294,12 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 		}
 	}
 	material := workbenchlink.WorkMaterial{Title: source.Title, Description: source.Description, Note: source.Note, Observation: out.Summary}
+	if in.UseAudio != "" {
+		material.Transcript = out.Track.Text
+	}
 	messages := material.Messages()
 	if len(messages) == 0 {
-		return out, errors.New("作品资料过长，请缩短备注后再试")
+		return out, errors.New("作品资料过长，请缩短备注或转写时间范围后再试")
 	}
 	text, e := invoke("work-understanding", workbenchlink.Request{Operation: "work-understanding", Material: material, Role: cfg.Role, Inherit: cfg.Inherit, ExpectedPersona: persona}, func(ctx context.Context, c *deepseek.Client) (string, error) {
 		return c.Chat(ctx, workbenchlink.WorkInstruction+cfg.Role, messages)
@@ -243,7 +311,7 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 	if e = s.record(name, &disk, func() error { disk = text; return ctx.Err() }); e != nil {
 		return out, e
 	}
-	if in.Refresh {
+	if in.Refresh || in.UseAudio != "" || latest.AudioID != "" {
 		// Publish the new observation only after both stages have succeeded.
 		if e = confirm(ctx); e != nil {
 			return out, e

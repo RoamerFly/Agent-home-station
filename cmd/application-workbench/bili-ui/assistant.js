@@ -407,6 +407,7 @@ return {
     $("draft").value="";
     editor.remove();
   },
+  independent:()=>config?.source!=="station",
   source:()=>$("providerLabel").textContent,
   replyButtons(actions,work,row,root){
     if(!row.placeholder) actions.append(
