@@ -34,7 +34,7 @@ python -B -X utf8 scripts/check_portable_release.py --tool-root <公共工具目
 
 ### 工作台原生工具发现
 
-在开发树构建工作台的发现入口。对抖音或微信分别将 `bilibili` 换成 `douyin` 或 `wechat` 并调整输出文件名。当前入口只提供只读的 `--list-tools` 命令，工作台图形界面和独立业务仍待接入。
+在开发树构建工作台的发现入口。对抖音或微信分别将 `bilibili` 换成 `douyin` 或 `wechat` 并调整输出文件名。当前入口支持只读发现与下文的项目文件摘要调用，工作台图形界面和平台业务仍待接入。
 
 ~~~powershell
 go build -trimpath -ldflags "-X main.applicationID=bilibili" -o .\temp\Bilibili.exe ./cmd/application-workbench
@@ -44,6 +44,25 @@ go build -trimpath -ldflags "-X main.applicationID=bilibili" -o .\temp\Bilibili.
 省略 `--tool-root` 时，独立目录从 EXE 旁的 `publictools` 查找。放在 `applications/<应用目录>/` 时从与 `applications` 同级的 `publictools` 查找。默认目录不存在时返回空列表，明确指定的目录不存在时返回错误。移动后可以重新指定位置，不读取工作站登记库或系统 Python。
 
 结果中的 `tools` 是通过索引和必需依赖检查的候选，包含交付形式、声明权限及能力状态。`issues` 按目录报告重复、损坏或依赖问题，`optional: true` 表示可选项。返回清单不意味着已授权执行。单个坏包不会使其他无关工具消失。
+
+### 本机任务协议 v1
+
+独立入口从标准输入读取一个 JSON 请求，读到 EOF 后输出一个 JSON 回执。以下为开发验证命令。只对自己选定的样例文件执行，另选私有目录存放账本。
+
+~~~powershell
+go build -trimpath -o .\temp\Tool.exe ./cmd/project-tool
+$request = '{"protocol":1,"task_id":"check-01","caller":"local-owner","tool":"project-development","action":"submit","operation":"project.digest","resources":["input"],"parameters":{"offset":0,"page_bytes":1048576}}'
+$request | .\temp\Tool.exe --input "D:\样例\视频.mp4" --state "D:\工具数据"
+'{"protocol":1,"task_id":"check-01","caller":"local-owner","tool":"project-development","action":"status"}' | .\temp\Tool.exe --input "D:\样例\视频.mp4" --state "D:\工具数据"
+~~~
+
+- `submit` 指定调用方、任务 ID、操作、资源引用和操作参数。负责人在命令行显式选择文件，JSON 只能引用 `input`。此处 `caller` 是本机调用来源标签，用于隔离请求键，不授予账户权限。实际接入还须由调用方验证当前身份、账号和授权。
+- `project.digest` 按字节计算 SHA-256。可指定非负 `offset` 和 `length`，默认从开头到文件末尾。越界会拒绝。正整数 `page_bytes` 控制本次处理量，`timeout_ms` 是处理时间预算，按块检查。默认处理整个请求范围。内部每 1 MiB 核对进度和取消状态，范围不随内部块大小改变。
+- `effective_parameters` 记录生效参数。进度给出单位、起点、已处理量和请求总量。`artifacts` 中的字节数与摘要仅覆盖当次实际处理段。分段摘要不能拼接成整文件 SHA-256。需要完整摘要时不传分页参数。
+- `partial` 表示本次有已核验的结果且还有剩余。新建任务 ID，把 `continuation` 整个对象作为下一次的 `parameters`。其中 `resource_version` 绑定本机路径、文件标识、大小和修改时间等元数据，变化后须重新选择范围。版本检查本身不能证明文件内容相同。
+- `status` 和 `cancel` 只传协议、调用方、任务 ID、工具和动作。取消请求已登记时 `cancel_requested` 为真，收到 `cancelled` 才能确认停止。进程中断可能留下 `in_progress_or_unknown` 或 `needs_review`，应查看原任务及产物，避免再次提交副作用。
+- 相同调用方和工具下，原 ID 绑定输入参数、授权版本、程序和配置。重试复用原账本，改变请求会报冲突。错误通过 `error_code` 区分。主人的选择和授权来自运行入口，模型请求中不能指定程序路径、数据目录或任意文件名。
+- 原生工作台入口支持 `--project-task --tool-root <目录> --approved-sha256 <主人独立核准的程序摘要> --input <样例文件> --state <私有目录>`。请求中的调用方应改为绑定的应用 ID。工具目录需要带 CLI 入口的项目开发包，旧源码包不适用。接入方会复核程序、任务、处理范围、续办位置和输入字节摘要。此命令用于本机主人直接操作，尚未接到平台账号、AI 调度或图形界面。
 
 ## 程序与数据
 

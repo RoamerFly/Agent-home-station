@@ -19,10 +19,14 @@ var ErrRequestConflict = errors.New("request key already bound to another invoca
 var applicationJobID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
 const applicationJobPrefix = "application/"
+const componentJobPrefix = "component/"
 
 // CreateJob binds an idempotency key to the complete immutable request, including
 // source versions, plugin bytes and configuration revision. It never submits work.
 func (s *Store) CreateJob(ctx context.Context, input Job) (Job, bool, error) {
+	if strings.HasPrefix(input.Plugin, componentJobPrefix) {
+		return Job{}, false, errors.New("component jobs require the local component host")
+	}
 	if strings.HasPrefix(input.Plugin, applicationJobPrefix) {
 		return Job{}, false, errors.New("application jobs require the trusted application host")
 	}
@@ -43,7 +47,38 @@ func (s *Store) CreateApplicationJob(ctx context.Context, appID string, input Jo
 	return s.createJob(ctx, input, true)
 }
 
-func (s *Store) createJob(ctx context.Context, input Job, application bool) (Job, bool, error) {
+// CreateComponentJob records a native tool call in its own namespace. The
+// trusted caller resolves resource grants, never an installed plugin identity.
+func (s *Store) CreateComponentJob(ctx context.Context, component string, input Job) (Job, bool, error) {
+	if !identifier.MatchString(component) || input.Plugin != "" || input.Version == "" ||
+		input.PackageDigest == "" || input.ConfigRevision == "" || input.Context.Authorization == "" {
+		return Job{}, false, errors.New("invalid local component binding")
+	}
+	input.Plugin = componentJobPrefix + component
+	return s.createJob(ctx, input, true)
+}
+
+func (s *Store) ComponentJob(ctx context.Context, component, caller, taskID string) (Job, error) {
+	return s.JobByRequest(ctx, componentJobPrefix+component, caller, taskID)
+}
+
+// CheckpointComponent records verified progress without marking a submission
+// successful. Only a confirmed stop may make a cancellation terminal.
+func (s *Store) CheckpointComponent(ctx context.Context, id string, revision int, progress json.RawMessage, stopped bool) (Job, error) {
+	return s.mutateJob(ctx, id, revision, func(j *Job) error {
+		if !strings.HasPrefix(j.Plugin, componentJobPrefix) || j.State != "submitting" || !json.Valid(progress) {
+			return errors.New("invalid component checkpoint")
+		}
+		if stopped {
+			j.State = "cancelled"
+			j.CancelRequested = true
+		}
+		j.Result = append(json.RawMessage(nil), progress...)
+		return nil
+	})
+}
+
+func (s *Store) createJob(ctx context.Context, input Job, hostManaged bool) (Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var empty Job
@@ -66,19 +101,23 @@ func (s *Store) createJob(ctx context.Context, input Job, application bool) (Job
 	var previous []byte
 	var oldFP string
 	err := s.db.QueryRowContext(ctx, `SELECT record,fingerprint FROM jobs WHERE plugin=? AND thread=? AND request_key=?`, input.Plugin, c.Thread, c.RequestKey).Scan(&previous, &oldFP)
-	if err == nil {
+	reuse := func() (Job, bool, error) {
 		if oldFP != fp {
-			return empty, false, ErrRequestConflict
+			return Job{}, false, ErrRequestConflict
 		}
-		if json.Unmarshal(previous, &empty) != nil {
+		var previousJob Job
+		if json.Unmarshal(previous, &previousJob) != nil {
 			return Job{}, false, errors.New("invalid job record")
 		}
-		return empty, false, nil
+		return previousJob, false, nil
+	}
+	if err == nil {
+		return reuse()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return empty, false, err
 	}
-	if !application {
+	if !hostManaged {
 		var digest string
 		var enabled, removed int
 		var manifest []byte
@@ -108,8 +147,24 @@ func (s *Store) createJob(ctx context.Context, input Job, application bool) (Job
 	request.Created = time.Now().UTC().Format(time.RFC3339Nano)
 	request.Updated = request.Created
 	raw, _ = json.Marshal(request)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO jobs(id,plugin,thread,request_key,fingerprint,record,revision,state) VALUES(?,?,?,?,?,?,?,?)`, request.ID, request.Plugin, c.Thread, c.RequestKey, fp, raw, 1, request.State)
-	return request, err == nil, err
+	// Independent CLI processes can race after the initial SELECT. The
+	// unique key elects a single owner even across different Store instances.
+	result, err := s.db.ExecContext(ctx, `INSERT INTO jobs(id,plugin,thread,request_key,fingerprint,record,revision,state)
+		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(plugin,thread,request_key) DO NOTHING`, request.ID, request.Plugin, c.Thread, c.RequestKey, fp, raw, 1, request.State)
+	if err != nil {
+		return empty, false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return empty, false, err
+	}
+	if n == 1 {
+		return request, true, nil
+	}
+	if err = s.db.QueryRowContext(ctx, `SELECT record,fingerprint FROM jobs WHERE plugin=? AND thread=? AND request_key=?`, input.Plugin, c.Thread, c.RequestKey).Scan(&previous, &oldFP); err != nil {
+		return empty, false, err
+	}
+	return reuse()
 }
 func (s *Store) Job(ctx context.Context, id string) (Job, error) {
 	var raw []byte

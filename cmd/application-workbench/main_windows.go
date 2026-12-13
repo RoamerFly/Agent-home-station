@@ -35,12 +35,17 @@ func run(id, exe string, args []string, out, diagnostic io.Writer) error {
 	options.SetOutput(diagnostic)
 	list := options.Bool("list-tools", false, "检查公共工具目录，输出 JSON")
 	root := options.String("tool-root", "", "指定公共工具目录")
+	task := options.Bool("project-task", false, "调用已批准的项目开发工具，标准输入为一条 JSON 请求")
+	var project projectOptions
+	options.StringVar(&project.input, "input", "", "本次选定的只读文件")
+	options.StringVar(&project.state, "state", "", "任务数据目录")
+	options.StringVar(&project.approved, "approved-sha256", "", "主人批准的工具程序 SHA-256")
 	if err := options.Parse(args); err != nil {
 		return err
 	}
-	if !*list || options.NArg() != 0 {
+	if *list == *task || options.NArg() != 0 {
 		options.Usage()
-		return errors.New("请使用 --list-tools")
+		return errors.New("请选择 --list-tools 或 --project-task")
 	}
 	directory := *root
 	if directory == "" {
@@ -49,6 +54,9 @@ func run(id, exe string, args []string, out, diagnostic io.Writer) error {
 	catalog, err := pluginhost.DiscoverTools(directory)
 	if err != nil && !(*root == "" && errors.Is(err, os.ErrNotExist)) {
 		return errors.New("无法读取公共工具目录，请检查位置、链接和访问权限")
+	}
+	if *task {
+		return project.invoke(id, directory, catalog, os.Stdin, out)
 	}
 	return json.NewEncoder(out).Encode(struct {
 		Application string `json:"application"`
