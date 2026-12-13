@@ -74,7 +74,7 @@ func (s *Store) history(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := items[:0]
 	for _, item := range items {
-		if item.Target.Account == "" || item.Target.Account == filter.Account {
+		if item.Target.Account == filter.Account || item.Target.Account == "" && item.Target.Scope != "chat" {
 			visible = append(visible, item)
 		}
 	}
@@ -97,6 +97,13 @@ func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion
 		return suggestion{}, err
 	}
 	result, err := s.compose(ctx, input, cfg, &task)
+	if saveErr := s.finishGeneration(ctx, &task, err); saveErr != nil && err == nil {
+		result.Notice = "建议已生成，但本机记录未能更新，请勿重复生成"
+	}
+	return result, err
+}
+
+func (s *Store) finishGeneration(ctx context.Context, task *generation, err error) error {
 	end := time.Now().UTC()
 	task.Ended = &end
 	switch {
@@ -104,7 +111,7 @@ func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion
 		task.State = "cancelled"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		task.State = "timeout"
-	case errors.Is(err, errChanged):
+	case errors.Is(err, errChanged) || errors.Is(err, errChatChanged):
 		task.State = "changed"
 	case errors.Is(err, workbenchlink.ErrOffline):
 		task.State = "offline"
@@ -113,10 +120,6 @@ func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion
 	default:
 		task.State = "generated"
 	}
-	if _, saveErr := s.generations(&task); saveErr != nil {
-		if err == nil {
-			result.Notice = "建议已生成，但本机记录未能更新，请勿重复生成"
-		}
-	}
-	return result, err
+	_, saveErr := s.generations(task)
+	return saveErr
 }

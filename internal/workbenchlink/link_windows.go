@@ -1,5 +1,5 @@
 // Package workbenchlink connects two local Windows processes owned by the
-// same user. The one-session capability authorizes Bilibili drafts only.
+// same user. The session capability authorizes Bilibili drafts and chat.
 package workbenchlink
 
 import (
@@ -39,6 +39,7 @@ type Comment struct {
 }
 
 type Request struct {
+	Chat                             *ChatInput
 	ID                               string
 	At                               int64
 	Operation                        string
@@ -50,10 +51,12 @@ type Request struct {
 }
 
 type Reply struct {
-	Meter Meter
-	Model string
-	Text  string
-	Error string
+	ChatAvailable bool
+	Next          string
+	Meter         Meter
+	Model         string
+	Text          string
+	Error         string
 }
 
 func exchange(base, name string, v any, save bool) error {

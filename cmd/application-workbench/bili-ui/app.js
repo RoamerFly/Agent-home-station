@@ -97,7 +97,9 @@
       const work=url.searchParams.get("work_id");
       const rows=all.filter(row=>(!work || (row.target.account && row.target.work===work)) &&
         (day==="all" || ui.dateKey.format(new Date(row.started))===day));
-      const items=["station","independent"].map(source=>aggregate(rows.filter(row=>row.source===source),sourceName({source})+" · 评论回复"));
+      const items=["station","independent"].flatMap(source=>[false,true].map(chat=>
+        aggregate(rows.filter(row=>row.source===source&&(row.target.scope==="chat")===chat),
+          sourceName({source})+(chat?" · 应用内聊天":" · 评论回复"))));
       return {total:aggregate(rows),items:items.filter(item=>item.requests)};
     }
     throw Error("此功能尚未接入独立工作台。");
@@ -111,6 +113,7 @@
     const changed=state.account.revision!==next.revision;
     if(changed){
       ++accountEpoch;
+      local.resetChat();
       ++interactionRead;
       state.automation=null;
       state.commentSettingsSaved="";
@@ -365,6 +368,8 @@
       host.navButtons.get("settings").id="settingsButton";
       host.state.account=initialAccount;
       host.state.commentSort="time";
+      Object.assign(local,window.createWorkbenchChat(host,api,local.fileControls));
+      host.configureChat=local.configureChat;
       assistant=window.createStandaloneAssistant(context,api);
       Object.assign(local,assistant);
     },
@@ -376,6 +381,7 @@
       if(page!=="rounds")void loadInteraction();
       if(page==="overview") {
         await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false)]);
+        if(host.state.page===page)await local.loadChat();
         if(host.state.page===page)host.render();
       } else if(page==="settings") await assistant.loadSettings();
       else if(page==="rounds")await loadRounds();
@@ -427,17 +433,11 @@
       };
       return ui.element("label","cw-tools","每页",input);
     },
-    overview(conversation,log,input,send){
-      input.disabled=send.disabled=true;
-      input.placeholder="独立版暂未接入应用内聊天";
-      conversation.querySelector(".cw-chat-head button").disabled=true;
-      log.replaceChildren(ui.blank("进入「作品与发布」刷新本人作品和评论，或打开离线评论文件。选中评论即可起草回复。"),local.fileControls());
-    },
     history(){
       const {element,prettyTime,pill,dateKey}=ui;
       const {day,workFilter,statusFilter}=host.state;
       const names=local.statuses;
-      const area=element("div","cw-round-list",element("h3","","本机回复生成记录"));
+      const area=element("div","cw-round-list",element("h3","","本机生成记录"));
       for(const task of tasks){
         const {meter,target}=task;
         if(dateKey.format(new Date(task.started))!==day || (workFilter && target.work!==workFilter))continue;
@@ -446,7 +446,7 @@
         const count=meter.reported?"输入 "+meter.input+" · 输出 "+meter.output+" Token"+(meter.attempts>meter.reported?"（部分用量未知）":""):"用量未知";
         area.append(element("details","cw-panel",
           element("summary","cw-titleline",element("strong","",sourceName(task)+" · "+(task.model||"模型未确认")),pill(names[task.state]||"状态未知",task.state==="generated"?"green":""),element("small","",prettyTime(task.started)+" · "+count)),
-          element("p","",target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件"," · "+target.work+" · 评论 "+target.id+" · "+version),
+          element("p","",target.scope==="chat"?"应用内聊天"+(target.account?" · UID "+target.account:""):(target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件")+" · "+target.work+" · 评论 "+target.id," · "+version),
           element("p","muted","任务 "+task.id+" · 应用 "+task.application),
           element("p","muted","应用设置与角色版本 "+task.revision),
           meter.station_revision?element("p","muted","工作站模型版本 "+meter.station_revision+(meter.persona_version?" · 会话内人格版本 "+meter.persona_version:"")):null,
@@ -458,6 +458,7 @@
   };
 
   try {
+    await import("/assets/chat.js");
     await import("/assets/assistant.js");
     try{initialAccount=await api("library",{action:"status",cache_mode:"local"});}
     catch(error){initialAccount={logged_in:false};report(error.message);}

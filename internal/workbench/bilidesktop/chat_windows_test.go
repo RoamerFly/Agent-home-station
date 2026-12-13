@@ -1,0 +1,86 @@
+package bilidesktop
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"wechat-bot/internal/workbench/biliplatform"
+)
+
+func TestChatCacheScopeAndContinuation(t *testing.T) {
+	l := New(t.TempDir(), func() error { return nil })
+	defer l.Close()
+	if _, e := l.session(); e != nil {
+		t.Fatal(e)
+	}
+	l.client.Transport = fixtureTransport{func(string) { t.Error("unexpected platform call") }, func() bool { return true }}
+	if _, err := l.replace(account{MID: "101", Cookie: "private-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := l.session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	db, err := l.open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var videos []work
+	for i := 0; i < 27; i++ {
+		videos = append(videos, work{WorkItem: biliplatform.WorkItem{ID: fmt.Sprintf("BV%010d", i), Title: fmt.Sprint(i), Text: strings.Repeat("甲", 650)}})
+	}
+	if _, err = l.cache(ctx, db, "101", "works", "", videos, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct{ mid, login, op, args string }{
+		{"202", a.Revision, "bilibili_videos", "{}"},
+		{"101", "stale", "bilibili_videos", "{}"},
+		{"101", a.Revision, "bilibili_publish", "{}"},
+		{"101", a.Revision, "bilibili_videos", `{"account":"202"}`},
+		{"101", a.Revision, "bilibili_comments", `{"bvid":"BV0000000001","cache_mode":"sync"}`},
+		{"101", a.Revision, "bilibili_comments", `{"bvid":"BV9999999999"}`},
+		{"101", a.Revision, "bilibili_comments", `{"bvid":"BV0000000001","root":"../"}`},
+	} {
+		if _, e := l.ChatRead(ctx, bad.mid, bad.login, bad.op, json.RawMessage(bad.args)); e == nil {
+			t.Fatal(bad.op, bad.args)
+		}
+	}
+	for _, size := range []int{7, 50} {
+		page, start, count := 1, 0, 0
+		for count < len(videos) {
+			raw, _ := json.Marshal(chatArgs{Page: page, Size: size, Start: start})
+			text, e := l.ChatRead(ctx, a.MID, a.Revision, "bilibili_videos", raw)
+			if e != nil || strings.Contains(text, "private-fixture") || strings.Contains(text, "media/") {
+				t.Fatal("unsafe result", e)
+			}
+			var result struct {
+				Items []biliplatform.WorkItem
+				Total int
+				Size  int `json:"page_size"`
+				Next  int `json:"next_page"`
+				Start int `json:"next_start"`
+			}
+			if e = json.Unmarshal([]byte(text), &result); e != nil || result.Total != len(videos) || result.Size != size || len(result.Items) == 0 {
+				t.Fatal("page", e)
+			}
+			for _, item := range result.Items {
+				if item.Title != fmt.Sprint(count) {
+					t.Fatal("missing or duplicate item")
+				}
+				count++
+			}
+			if result.Start > 0 {
+				if result.Start <= start {
+					t.Fatal("invalid offset")
+				}
+				start = result.Start
+			} else {
+				page, start = result.Next, 0
+			}
+		}
+	}
+}

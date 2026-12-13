@@ -79,6 +79,7 @@ const statusText = text => { $("draftStatus").textContent=text; };
 const settingsText = text => { $("settingsStatus").textContent=text; };
 function updateConfig(next) {
   if(config && config.revision!==next.revision) cancelProposal();
+  host.configureChat(next);
   config=next;
   if(next.source==="station"){
     $("providerLabel").textContent=next.ready?"工作站 AI · "+next.station_model:"工作站已断开";

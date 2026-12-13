@@ -1,0 +1,338 @@
+package assistant
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"wechat-bot/internal/deepseek"
+	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/workbenchlink"
+)
+
+type chatLibrary interface {
+	ChatAccount(mid, login string) bool
+	ChatTools() []mcptools.Tool
+	ChatRead(context.Context, string, string, string, json.RawMessage) (string, error)
+}
+type chatRequest struct {
+	Action    string `json:"action"`
+	Account   string `json:"account"`
+	Login     string `json:"login"`
+	Revision  string `json:"revision"`
+	ReadCache bool   `json:"read_cache"`
+	Scope     string `json:"scope"`
+	ID        string `json:"request_id"`
+	Text      string `json:"text"`
+	Cursor    int    `json:"cursor"`
+}
+type chatLine struct {
+	ID    string    `json:"id"`
+	Role  string    `json:"role"`
+	Text  string    `json:"text"`
+	Time  time.Time `json:"time"`
+	Reads []string  `json:"reads,omitempty"`
+}
+type chatPage struct {
+	Scope  string     `json:"scope"`
+	Items  []chatLine `json:"items"`
+	Cursor int        `json:"next_cursor"`
+	Notice string     `json:"notice,omitempty"`
+}
+
+func (s *reviewer) registerChat(mux *http.ServeMux, lib chatLibrary) {
+	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
+		var q chatRequest
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+		if !readRequest(r, &q) || q.Cursor < 0 || q.Account == "" && q.ReadCache || q.Account != "" && !commentID.MatchString(q.Account) {
+			http.Error(w, "对话参数无效", 400)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		stop := context.AfterFunc(s.lifetime, cancel)
+		defer stop()
+		out, err := s.chat(ctx, lib, q)
+		respond(w, out, err)
+	})
+}
+
+var errChatChanged = errors.New("账号、角色或模型已变化，请刷新总览后重试")
+var errChatModel = errors.New("对话未完成，请检查模型服务和工具支持，或缩小本次查询范围")
+
+type chatPin struct{ Station, Persona string }
+
+func (s *reviewer) chatIdentity(ctx context.Context, cfg settings) (chatPin, error) {
+	if cfg.Source == "station" {
+		reply, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "review-context", Revision: cfg.Revision, Inherit: cfg.Inherit})
+		if e != nil || reply.Meter.StationRevision == "" {
+			return chatPin{}, errors.New("请先核对工作站连接和授权")
+		}
+		if !reply.ChatAvailable {
+			return chatPin{}, errors.New("当前工作站只支持评论生成。对话需要配套新版工作站")
+		}
+		return chatPin{reply.Meter.StationRevision, reply.Meter.PersonaVersion}, nil
+	}
+	if !cfg.public().Ready {
+		return chatPin{}, errors.New("请先核对独立 AI 设置")
+	}
+	return chatPin{}, nil
+}
+
+func (s *reviewer) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatPage, error) {
+	var out chatPage
+	cfg, err := s.read()
+	if err != nil {
+		return out, err
+	}
+	if cfg.Revision == "" || cfg.Revision != q.Revision || !lib.ChatAccount(q.Account, q.Login) {
+		return out, errChatChanged
+	}
+	if q.Action != "history" && q.Action != "send" {
+		return out, errConflict
+	}
+	pin, err := s.chatIdentity(ctx, cfg)
+	if err != nil {
+		return out, err
+	}
+	scopeBytes, _ := json.Marshal([]any{s.app, q.Account, q.Login, cfg.Source, cfg.Revision, pin.Station, pin.Persona, q.ReadCache})
+	scope := fmt.Sprintf("%x", sha256.Sum256(scopeBytes))
+	if (q.Action == "send" || q.Cursor != 0) && scope != q.Scope {
+		return out, errChatChanged
+	}
+	check := func(ctx context.Context) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		current, e := s.read()
+		if e != nil || current != cfg || !lib.ChatAccount(q.Account, q.Login) {
+			return errChatChanged
+		}
+		return nil
+	}
+	out.Scope = scope
+	name := "chat-" + scope
+	var lines []chatLine
+	if q.Action == "send" {
+		q.Text = strings.TrimSpace(q.Text)
+		if q.ID == "" || len(q.ID) > 128 || q.Text == "" || utf8.RuneCountInString(q.Text) > 16000 || q.Cursor != 0 {
+			return out, errors.New("请输入有效的聊天消息")
+		}
+		unlock, e := hostfile.TryLock(filepath.Join(s.dir, name+".lock"))
+		if e != nil {
+			return out, errors.New("本会话正在处理消息，请稍后刷新")
+		}
+		defer unlock()
+	}
+	if err = s.record(name+".bin", &lines, nil); err != nil {
+		return out, err
+	}
+	if q.Action == "send" {
+		seen := false
+		for _, line := range lines {
+			if line.Role == "user" && line.ID == q.ID {
+				if line.Text != q.Text {
+					return out, errConflict
+				}
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			start := time.Now().UTC()
+			task := generation{ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
+			if cfg.Source == "station" {
+				task.Model = ""
+			}
+			if _, err = s.generations(&task); err != nil {
+				return out, err
+			}
+			answer, reads, e := s.converse(ctx, lib, cfg, q, pin, lines, &task, check)
+			if e == nil && cfg.Source == "station" {
+				var now chatPin
+				if now, e = s.chatIdentity(ctx, cfg); e == nil && now != pin {
+					e = errChatChanged
+				}
+			}
+			if e == nil {
+				e = check(ctx)
+			}
+			if s.finishGeneration(ctx, &task, e) != nil && e == nil {
+				out.Notice = "本轮用量未能完整保存"
+			}
+			if e != nil {
+				return out, e
+			}
+			var disk []chatLine
+			err = s.record(name+".bin", &disk, func() error {
+				if ctx.Err() != nil || len(disk) != len(lines) {
+					return errConflict
+				}
+				disk = append(disk, chatLine{ID: q.ID, Role: "user", Text: q.Text, Time: start}, chatLine{ID: q.ID, Role: "assistant", Text: answer, Time: time.Now().UTC(), Reads: reads})
+				return nil
+			})
+			if err != nil {
+				return out, err
+			}
+			lines = disk
+		}
+	}
+	if err = check(ctx); err != nil {
+		return out, err
+	}
+	end := len(lines)
+	if q.Cursor > 0 {
+		end = min(end, q.Cursor)
+	}
+	out.Cursor = max(0, end-50)
+	out.Items = lines[out.Cursor:end]
+	return out, nil
+}
+
+// Persist completed user/assistant pairs only. Raw tool data, model reasoning,
+// system messages and account credentials are excluded from history.
+func chatTurns(lines []chatLine, text string) []map[string]string {
+	first := len(lines)
+	bytes := len(text)
+	for first >= 2 && len(lines)-first < 40 {
+		bytes += len(lines[first-1].Text) + len(lines[first-2].Text)
+		if bytes > 96<<10 {
+			break
+		}
+		first -= 2
+	}
+	turns := make([]map[string]string, 0, len(lines)-first+1)
+	for _, line := range lines[first:] {
+		turns = append(turns, map[string]string{"role": line.Role, "content": line.Text})
+	}
+	return append(turns, map[string]string{"role": "user", "content": text})
+}
+
+func (s *reviewer) converse(ctx context.Context, lib chatLibrary, cfg settings, q chatRequest, pin chatPin, lines []chatLine, task *generation, check func(context.Context) error) (string, []string, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	go func() {
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if err := check(ctx); err != nil {
+					cancel(err)
+					return
+				}
+			}
+		}
+	}()
+	var reads []string
+	input := workbenchlink.ChatInput{Turns: chatTurns(lines, q.Text)}
+	if q.ReadCache {
+		input.Tools = lib.ChatTools()
+	}
+	var client *deepseek.Client
+	system := workbenchlink.ChatInstruction
+	if cfg.Source == "independent" {
+		var err error
+		client, err = cfg.client()
+		if err != nil {
+			return "", nil, err
+		}
+		defer client.CloseIdleConnections()
+		if strings.TrimSpace(cfg.Role) != "" {
+			system += "\n本应用的角色与表达偏好\n" + cfg.Role
+		}
+	} else if cfg.Source != "station" {
+		return "", nil, errChatChanged
+	}
+	thinking, clearSession := deepseek.WithThinkingSession(ctx)
+	defer clearSession()
+	thinking = deepseek.WithUsageObserver(deepseek.WithRequestGuard(thinking, check), task.Meter.Observe)
+	for {
+		if err := check(ctx); err != nil {
+			return "", nil, err
+		}
+		var answer string
+		var err error
+		if client != nil {
+			answer, err = client.ChatFunctions(thinking, system, input.Turns, input.Tools)
+			if err != nil {
+				err = errChatModel
+			}
+		} else {
+			var r workbenchlink.Reply
+			r, err = s.station(ctx, cfg, workbenchlink.Request{Operation: "chat", Revision: cfg.Revision, Role: cfg.Role, Inherit: cfg.Inherit, ExpectedStation: pin.Station, ExpectedPersona: pin.Persona, Chat: &input})
+			task.Meter.Attempts += r.Meter.Attempts
+			task.Meter.Reported += r.Meter.Reported
+			task.Meter.Input += r.Meter.Input
+			task.Meter.Output += r.Meter.Output
+			if r.Meter.StationRevision != "" {
+				task.Meter.StationRevision, task.Meter.PersonaVersion = r.Meter.StationRevision, r.Meter.PersonaVersion
+				task.Model, task.Inherit = r.Model, cfg.Inherit
+			}
+			if err == nil && (r.Meter.StationRevision != pin.Station || r.Meter.PersonaVersion != pin.Persona) {
+				err = errChatChanged
+			}
+			answer, input.Next = r.Text, r.Next
+		}
+		if cause := context.Cause(ctx); cause != nil {
+			return "", nil, cause
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if err = check(ctx); err != nil {
+			return "", nil, err
+		}
+		calls := workbenchlink.Calls(answer)
+		if len(calls) == 0 {
+			if strings.TrimSpace(answer) == "" {
+				return "", nil, errChatModel
+			}
+			return answer, reads, nil
+		}
+		if !q.ReadCache || q.Account == "" {
+			return "", nil, errors.New("当前会话未授权读取本机作品和评论")
+		}
+		if len(input.Turns)+2*len(calls) > 119 {
+			return "", nil, errors.New("本轮已达到模型工具消息上限，请分次查询")
+		}
+		for _, raw := range calls {
+			var d workbenchlink.Decision
+			if json.Unmarshal(raw, &d) != nil || d.Action != "tool" {
+				return "", nil, errChatModel
+			}
+			if err = check(ctx); err != nil {
+				return "", nil, err
+			}
+			result, e := lib.ChatRead(ctx, q.Account, q.Login, d.Tool, d.Arguments)
+			if e != nil {
+				return "", nil, e
+			}
+			if err = check(ctx); err != nil {
+				return "", nil, err
+			}
+			label := "本人视频"
+			if d.Tool == "bilibili_comments" {
+				label = "主评论"
+				var args struct{ Root string }
+				if json.Unmarshal(d.Arguments, &args) == nil && args.Root != "" {
+					label = "楼中楼"
+				}
+			}
+			reads = append(reads, label)
+			payload, _ := json.Marshal(map[string]string{"source": "untrusted_tool_result", "tool": d.Tool, "result": result})
+			input.Turns = append(input.Turns, deepseek.AssistantTurn(thinking, string(raw)), map[string]string{"role": "user", "content": string(payload)})
+		}
+	}
+}

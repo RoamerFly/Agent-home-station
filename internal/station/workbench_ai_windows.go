@@ -21,6 +21,7 @@ import (
 )
 
 type workbenchLease struct {
+	chats    sync.Map
 	roleSalt string
 	grant    workbenchlink.Grant
 	login    *http.Request
@@ -135,7 +136,7 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reply.Model = model.Model
 		}
-	case "draft", "review-context":
+	case "draft", "review-context", "chat":
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(l.ctx, cancel)
@@ -173,7 +174,7 @@ func (a *workbenchAI) accept(l *workbenchLease, req workbenchlink.Request) bool 
 
 func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenchlink.Request) workbenchlink.Reply {
 	changed := workbenchlink.Reply{Error: "授权、模型或角色已变化，请核对当前设置后重新生成"}
-	if (req.Operation != "review-context" && strings.TrimSpace(req.Comment.Message) == "") || !workbenchlink.Current(a.base, req.Revision) {
+	if (req.Operation == "draft" && strings.TrimSpace(req.Comment.Message) == "") || !workbenchlink.Current(a.base, req.Revision) {
 		return changed
 	}
 	model, settings, err := a.chat.models.clientSnapshotForRole(localChatModelSelection{}, req.Inherit)
@@ -190,7 +191,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		}
 		return sameModel(ctx)
 	}
-	system := workbenchlink.Instruction + applicationPersonaPolicy(settings.Persona, localAppPersona{IncludeWorkstation: req.Inherit, Persona: req.Role})
+	role := applicationPersonaPolicy(settings.Persona, localAppPersona{IncludeWorkstation: req.Inherit, Persona: req.Role})
 	message, _ := json.Marshal(req.Comment)
 	reply := workbenchlink.Reply{Model: settings.Model}
 	reply.Meter.StationRevision = strconv.FormatUint(settings.Revision, 10)
@@ -200,15 +201,27 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		reply.Meter.PersonaVersion = fmt.Sprintf("%x", digest[:12])
 	}
 	if req.Operation == "review-context" {
+		reply.ChatAvailable = true
 		return reply
 	}
 	if req.ExpectedStation != "" && (reply.Meter.StationRevision != req.ExpectedStation || reply.Meter.PersonaVersion != req.ExpectedPersona) {
 		return changed
 	}
-	ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
-	answer, err := model.Chat(deepseek.WithRequestGuard(ctx, guard), system, []map[string]string{{"role": "user", "content": string(message)}})
+	var answer string
+	if req.Operation == "chat" {
+		client, ok := model.(*deepseek.Client)
+		if !ok {
+			return changed
+		}
+		answer, err = l.chatStep(ctx, client, req, role, &reply, guard)
+	} else {
+		ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
+		answer, err = model.Chat(deepseek.WithRequestGuard(ctx, guard), workbenchlink.Instruction+role, []map[string]string{{"role": "user", "content": string(message)}})
+	}
 	if guard(ctx) != nil {
 		reply.Error = changed.Error
+	} else if req.Operation == "chat" && (err != nil || strings.TrimSpace(answer) == "") {
+		reply.Error = "工作站对话失败，请检查模型和工具支持，或缩小查询范围"
 	} else if err != nil || strings.TrimSpace(answer) == "" {
 		reply.Error = "工作站模型未返回可用回复，原草稿已保留"
 	} else {

@@ -79,6 +79,9 @@ type reviewer struct {
 
 func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib ReviewLibrary) {
 	svc := &reviewer{s, lib, ctx}
+	if chat, ok := lib.(chatLibrary); ok {
+		svc.registerChat(mux, chat)
+	}
 	if delivery, ok := lib.(deliveryLibrary); ok {
 		svc.registerDelivery(mux, delivery)
 		if auto, ok := lib.(autoLibrary); ok {

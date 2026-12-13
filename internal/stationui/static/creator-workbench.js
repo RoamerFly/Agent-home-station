@@ -430,7 +430,7 @@
       const activityScroll = panel.querySelector(".cw-activity-list")?.scrollTop || 0;
       const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
-      if (state.page === "overview") titleBlock.append(element("p", "muted", "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
+      if (state.page === "overview") titleBlock.append(element("p", "muted", standalone ? "与大肥鱼讨论创作、查询本机作品和分析评论。" : "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
       header.classList.toggle("intro", state.page === "overview");
       const refreshingRounds = !state.accountPage && state.page === "rounds" &&
         (state.busy.has("round-action") || state.busy.has("round-refresh"));
@@ -750,6 +750,7 @@
     }
     let chatTimer;
     async function loadChat(older = false) {
+      if (standalone) return standalone.loadChat(older);
       if (!older) clearTimeout(chatTimer);
       await run("chat-history", async () => {
         const params = new URLSearchParams({ app_id: app, limit: "50" });
@@ -763,6 +764,7 @@
       });
     }
     async function sendChat(text) {
+      if (standalone) return standalone.sendChat(text);
       const normalized = text.trim();
       if (!normalized || state.busy.has("chat-send")) return;
       const pending = state.chatRequest?.text === normalized ? state.chatRequest : { text: normalized, request_id: crypto.randomUUID() };
@@ -777,7 +779,7 @@
     }
     function overview() {
       const strip = element("div", "cw-panel cw-strip",
-        element("div", "", element("strong", "", "应用内角色：大肥鱼"), element("small", "", "创作协作 · 评论互动 · 发布协助")),
+        element("div", "", element("strong", "", standalone ? "角色 · 大肥鱼" : "应用内角色：大肥鱼"), element("small", "", standalone ? "创作协作 · 评论互动" : "创作协作 · 评论互动 · 发布协助")),
         element("div", "", element("strong", "", standalone?.source() || "工作站与应用设定"), element("small", "", title + " · 应用内角色优先")),
         usageBoard.node);
       const stats = element("div", "cw-activity-stats");
@@ -799,7 +801,8 @@
         const sender = item.role === "user" ? "你" : "大肥鱼";
         const bubble = element("article", "cw-message " + item.role, element("small", "", sender),
           element("p", "cw-message-body", item.text), element("time", "", prettyTime(item.time)));
-        const artifacts = new Set(item.role === "assistant" ? item.text.match(/\bwork-[a-f0-9]{64}\b/g) || [] : []);
+        if (standalone && item.reads?.length) bubble.append(element("small", "muted", "已查询本机快照 · " + item.reads.join("、")));
+        const artifacts = new Set(!standalone && item.role === "assistant" ? item.text.match(/\bwork-[a-f0-9]{64}\b/g) || [] : []);
         for (const id of artifacts) {
           const reveal = button("打开成品目录", "quiet", async () => {
             try { await sendJSON("/api/local/works/artifact-" + id + "/reveal", {}); }
