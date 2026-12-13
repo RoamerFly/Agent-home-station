@@ -168,3 +168,31 @@ func TestWindowsDocumentScriptRejectsDependencyJunction(t *testing.T) {
 		t.Fatal("project disabled but dependencies remained", paths)
 	}
 }
+
+func TestSpeechScopeWindowsJunction(t *testing.T) {
+	f := setup(t)
+	public, _, _ := writeNamedSpeechMigrationManifest(t, f.manager)
+	for _, source := range []string{public, filepath.Join(public, "manifests"), filepath.Join(public, "models", "gpt-sovits")} {
+		target := source + "-moved"
+		if err := os.Rename(source, target); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", source, target)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal("fixture junction", err, string(output))
+		}
+		if _, ok, _ := namedSpeechManifestResourceProof(t.Context(), public); ok {
+			t.Fatal("linked registration accepted")
+		}
+		if err := os.Remove(source); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(target, source); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := namedSpeechManifestResourceProof(t.Context(), public); err != nil || !ok {
+			t.Fatal("restored registration refused", err)
+		}
+	}
+}

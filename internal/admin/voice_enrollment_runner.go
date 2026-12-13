@@ -99,6 +99,25 @@ func enrollmentLockedPath(base string, lock enrollmentModelLock) (string, error)
 	return path, nil
 }
 
+func (project speechProject) trainingOverlay(public, action string) (string, error) {
+	trainingPackages := ""
+	if action == "train" {
+		trainingPackages = project.TrainingPackages
+		if trainingPackages == "" && runtime.GOOS == "windows" {
+			// Existing native installations register the shared training overlay
+			// separately from their inference-only GPT environment.
+			runtimes := filepath.Join(public, "runtimes")
+			if regularMusicPath(filepath.Join(runtimes, "windows-rvc-training-package-versions.json"), false) == nil {
+				trainingPackages = filepath.Join(runtimes, "windows-rvc-training-packages")
+			}
+		}
+		if trainingPackages != "" && !speechSubdirectory(filepath.Join(public, "runtimes"), trainingPackages) {
+			return "", errors.New("voice_training_packages_invalid")
+		}
+	}
+	return trainingPackages, nil
+}
+
 // runEnrollment stages immutable normalized samples and invokes the exact
 // runner from the currently installed speech package.  `root` is the private
 // profile directory, never a caller-supplied workspace path.
@@ -144,34 +163,13 @@ func (p *permittedTools) runEnrollment(ctx context.Context, pr enrollmentProfile
 		return zero, errors.New("voice_enrollment_base_model_lock_invalid")
 	}
 	x := p.executionContext()
-	manifests, _, err := readProjectManifests(ctx, x.Public, "gpt-sovits", true)
-	var project struct {
-		Root             string `json:"root"`
-		Python           string `json:"python"`
-		Models           string `json:"base_models"`
-		Packages         string `json:"packages"`
-		TrainingPackages string `json:"training_packages"`
-	}
-	if err != nil || len(manifests) != 1 || json.Unmarshal(manifests[0], &project) != nil || regularMusicPath(project.Root, true) != nil || regularMusicPath(project.Python, false) != nil || regularMusicPath(project.Models, true) != nil {
+	project, proof, err := readSpeechProject(ctx, x.Public)
+	if err != nil {
 		return zero, errors.New("voice_enrollment_runtime_unavailable")
 	}
-	if project.Packages != "" && regularMusicPath(project.Packages, true) != nil {
-		return zero, errors.New("voice_enrollment_runtime_unavailable")
-	}
-	trainingPackages := ""
-	if job.Action == "train" {
-		trainingPackages = project.TrainingPackages
-		if trainingPackages == "" && runtime.GOOS == "windows" {
-			// Existing native installations register the shared training overlay
-			// separately from their inference-only GPT environment.
-			runtimes := filepath.Join(x.Public, "runtimes")
-			if regularMusicPath(filepath.Join(runtimes, "windows-rvc-training-package-versions.json"), false) == nil {
-				trainingPackages = filepath.Join(runtimes, "windows-rvc-training-packages")
-			}
-		}
-		if trainingPackages != "" && (!pathWithin(x.Public, trainingPackages) || regularMusicPath(trainingPackages, true) != nil) {
-			return zero, errors.New("voice_training_packages_invalid")
-		}
+	trainingPackages, err := project.trainingOverlay(x.Public, job.Action)
+	if err != nil {
+		return zero, err
 	}
 	gpt, err := enrollmentLockedPath(project.Models, locks.GPT)
 	if err != nil {
@@ -248,27 +246,7 @@ func (p *permittedTools) runEnrollment(ctx context.Context, pr enrollmentProfile
 	}
 	cfg.Roots = []string{jobDir}
 	cfg.Isolation.GPU = true
-	cfg.Isolation.ReadOnly = []string{packageDir, project.Root, project.Models, filepath.Dir(project.Python)}
-	if runtime.GOOS == "windows" {
-		// The managed interpreter's `.pth` resolves torch and CUDA dependencies
-		// from this sibling overlay.  Mounting only the interpreter directory
-		// works in a developer shell but leaves LPAC unable to import torch.
-		musicPackages := filepath.Join(x.Public, "runtimes", "windows-music-packages")
-		if err = regularMusicPath(musicPackages, true); err != nil {
-			return zero, errors.New("voice_enrollment_runtime_unavailable")
-		}
-		// `windows-music-extras` is another managed interpreter overlay (for
-		// ffmpeg-python and other small bridge packages), referenced from its
-		// .pth.  It is a runtime dependency, not a writable job input.
-		musicExtras := filepath.Join(x.Public, "runtimes", "windows-music-extras")
-		if err = regularMusicPath(musicExtras, true); err != nil {
-			return zero, errors.New("voice_enrollment_runtime_unavailable")
-		}
-		cfg.Isolation.ReadOnly = append(cfg.Isolation.ReadOnly, musicPackages, musicExtras, filepath.Join(x.Public, "runtimes", "windows-gpt-nltk-data"))
-	}
-	if project.Packages != "" {
-		cfg.Isolation.ReadOnly = append(cfg.Isolation.ReadOnly, project.Packages)
-	}
+	cfg.Isolation.ReadOnly = project.readOnly(packageDir)
 	if runtime.GOOS == "windows" {
 		base := filepath.Join(x.Private, "scratch")
 		if err = ensureManaged(base); err != nil {
@@ -285,6 +263,21 @@ func (p *permittedTools) runEnrollment(ctx context.Context, pr enrollmentProfile
 		cfg.Isolation.ReadOnly = append(cfg.Isolation.ReadOnly, trainingPackages)
 	}
 	argv := []string{project.Python, "-X", "utf8", "-B", runner, "--manifest", filepath.Join(jobDir, "manifest.json")}
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		latest, now, e := readSpeechProject(ctx, x.Public)
+		overlay, overlayErr := latest.trainingOverlay(x.Public, job.Action)
+		current, lookupErr := store.Installed(ctx, "speech")
+		if e != nil || now != proof || overlayErr != nil || overlay != trainingPackages || lookupErr != nil || current.Digest != installed.Digest || current.Revision != installed.Revision || !p.enrollmentAllowed() {
+			return errors.New("voice_enrollment_authorization_changed")
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return zero, err
+	}
 	var output []byte
 	if runtime.GOOS == "windows" {
 		output, _, err = p.manager.runWindowsNamedModel(ctx, cfg, jobDir, argv)
@@ -293,6 +286,9 @@ func (p *permittedTools) runEnrollment(ctx context.Context, pr enrollmentProfile
 	}
 	_ = output
 	runErr := err
+	if err := check(); err != nil {
+		return zero, err
+	}
 	resultBytes, err := readEnrollmentFile(filepath.Join(jobDir, "result.json"), 128<<10)
 	var reported enrollmentWorkerResult
 	if err != nil || json.Unmarshal(resultBytes, &reported) != nil {

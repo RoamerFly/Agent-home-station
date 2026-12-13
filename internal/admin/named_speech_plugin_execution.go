@@ -58,14 +58,9 @@ func (p *namedSpeechPluginPolicy) execute(ctx context.Context, j pluginhost.Job,
 		return empty, nil, errors.New("named_speech_durable_job_required")
 	}
 	x := p.p.executionContext()
-	manifests, _, err := readProjectManifests(ctx, x.Public, "gpt-sovits", true)
-	var project struct {
-		Root, Python string
-		Models       string `json:"base_models"`
-		Packages     string `json:"packages"`
-	}
-	if err != nil || len(manifests) != 1 || json.Unmarshal(manifests[0], &project) != nil {
-		return empty, nil, errors.New("named_speech_registration_invalid")
+	project, proof, err := readSpeechProject(ctx, x.Public)
+	if err != nil || proof != p.manifestProof {
+		return empty, nil, errors.New("named_speech_registration_changed")
 	}
 	packageDir, err := p.store.PackageDirectory(p.packageDigest)
 	if err != nil {
@@ -99,12 +94,9 @@ func (p *namedSpeechPluginPolicy) execute(ctx context.Context, j pluginhost.Job,
 		name string
 		file voiceFile
 	}{{"gpt", p.resource.GPT}, {"sovits", p.resource.SoVITS}, {"reference", p.resource.Reference}, {"prompt", p.resource.Prompt}} {
-		path, err := p.p.namedSpeechFilePath(p.resource.Voice, item.file)
+		path, err := namedSpeechFileAt(p.resource.library, p.resource.Voice.Public, item.file)
 		if err != nil {
 			return empty, nil, err
-		}
-		if err = regularMusicPath(path, false); err != nil {
-			return empty, nil, errors.New("named_speech_resource_path_invalid")
 		}
 		paths[item.name] = path
 		selectedPaths = append(selectedPaths, path)
@@ -146,7 +138,7 @@ func (p *namedSpeechPluginPolicy) execute(ctx context.Context, j pluginhost.Job,
 	// Individual selected files are read-only mounts. The inference process
 	// receives no grant to browse the account's complete voice library, and
 	// completed jobs retain no duplicate copies of large model checkpoints.
-	cfg.Isolation.ReadOnly = append([]string{x.Public, packageDir}, selectedPaths...)
+	cfg.Isolation.ReadOnly = append(project.readOnly(packageDir), selectedPaths...)
 	if runtime.GOOS == "windows" {
 		base := filepath.Join(x.Private, "scratch")
 		if err = ensureManaged(base); err != nil {
@@ -240,11 +232,8 @@ func utf8ValidPrompt(data []byte) bool {
 }
 
 func (p *namedSpeechPluginPolicy) readPrompt(item voiceFile) ([]byte, error) {
-	base := p.p.manager.privateVoiceLibrary()
-	if p.resource.Voice.Public {
-		base = filepath.Join(p.p.executionContext().Public, "models", "voice-library")
-	}
-	path, err := p.p.namedSpeechFilePath(p.resource.Voice, item)
+	base := p.resource.library
+	path, err := namedSpeechFileAt(base, p.resource.Voice.Public, item)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +241,7 @@ func (p *namedSpeechPluginPolicy) readPrompt(item voiceFile) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := workspacefs.EnsurePath(base)
+	root, err := workspacefs.OpenPath(base)
 	if err != nil {
 		return nil, err
 	}

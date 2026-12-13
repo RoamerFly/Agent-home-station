@@ -57,8 +57,53 @@ func readVoiceEntries(dir string) ([]voiceEntry, error) {
 	return catalog.Items, nil
 }
 
+// A relocated library may be outside the managed tree. Its marker must
+// never make another account or private application data a shared catalogue.
+func (p *permittedTools) voiceLibraryRoot(shared bool) (string, error) {
+	m := p.manager
+	x := p.executionContext()
+	private := m.privateVoiceLibrary()
+	public := m.publicVoiceLibrary()
+	invalid := errors.New("voice_library_registration_invalid")
+	if workspacePathsOverlap(private, public) {
+		return "", invalid
+	}
+	selected := private
+	if shared {
+		selected = public
+	}
+	for _, other := range m.otherVoiceLibraries() {
+		if workspacePathsOverlap(selected, other) {
+			return "", invalid
+		}
+	}
+	if shared && strictWorkspaceChild(filepath.Join(x.Public, "models"), public) {
+		return public, nil
+	}
+	if !shared && (private == filepath.Join(m.dir, "voice-library") || strictWorkspaceChild(x.Private, private)) {
+		return private, nil
+	}
+	protected := []string{m.dir, m.managedRoot(), x.Private}
+	if root := m.releaseWorkspaces(); root != "" {
+		protected = append(protected, filepath.Dir(root))
+	}
+	if m.accounts != nil && m.accounts.root != nil && m.accounts.root.manager != nil {
+		protected = append(protected, m.accounts.root.manager.dir)
+	}
+	for _, root := range protected {
+		if workspacePathsOverlap(selected, root) {
+			return "", invalid
+		}
+	}
+	return selected, nil
+}
+
 func (p *permittedTools) accessibleVoices() ([]voiceEntry, error) {
-	public, err := readVoiceEntries(p.manager.publicVoiceLibrary())
+	publicRoot, err := p.voiceLibraryRoot(true)
+	if err != nil {
+		return nil, err
+	}
+	public, err := readVoiceEntries(publicRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +113,11 @@ func (p *permittedTools) accessibleVoices() ([]voiceEntry, error) {
 		seen[public[i].ID] = true
 	}
 	if p.privateVoiceAllowed() {
-		private, err := readVoiceEntries(p.manager.privateVoiceLibrary())
+		privateRoot, err := p.voiceLibraryRoot(false)
+		if err != nil {
+			return nil, err
+		}
+		private, err := readVoiceEntries(privateRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -117,6 +166,9 @@ func voiceEntryDigest(v voiceEntry) string {
 
 func privateVoiceRelative(f voiceFile) (string, error) {
 	if f.Relative == "" {
+		if !voiceObjectName.MatchString(f.File) {
+			return "", errors.New("private_voice_relative_path_invalid")
+		}
 		return filepath.Join("files", f.File), nil
 	}
 	name := filepath.FromSlash(f.Relative)
@@ -207,6 +259,10 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 		}
 		original := p.trace
 		signature := voiceEntryDigest(v)
+		sourceDir, err := p.voiceLibraryRoot(v.Public)
+		if err != nil {
+			return "", err
+		}
 		current := func() error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -215,6 +271,10 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 				p.trace.Sender != original.Sender || p.trace.TaskID != original.TaskID || p.trace.TraceID != original.TraceID ||
 				!v.Public && (!p.privileged() || !p.manager.agent.config().CrossConversation) {
 				return errors.New("voice_prepare_authorization_changed")
+			}
+			root, err := p.voiceLibraryRoot(v.Public)
+			if err != nil || root != sourceDir {
+				return errors.New("voice_prepare_registration_changed")
 			}
 			entries, err := p.accessibleVoices()
 			if err == nil {
@@ -235,9 +295,9 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 		// mount. Verify and return its canonical files instead of duplicating
 		// hundreds of MB for every prepare call. Legacy control archives still
 		// need an explicit verified copy into the global workspace.
-		canonical := !v.Public && (p.manager.privateVoiceLibrary() == filepath.Join(p.executionContext().Private, "voice-library") || voiceLibraryPath(p.executionContext().Private, "") != "")
+		canonical := !v.Public && pathWithin(p.executionContext().Private, sourceDir)
 		if canonical {
-			dest = p.manager.privateVoiceLibrary()
+			dest = sourceDir
 		}
 		root, e := workspacefs.EnsurePath(dest)
 		if e != nil {
@@ -297,19 +357,11 @@ func (p *permittedTools) callVoiceLibrary(ctx context.Context, name string, raw 
 			if !voiceObjectName.MatchString(f.File) || len(f.Hash) != 64 || !strings.HasPrefix(f.File, f.Hash+".") || f.Bytes <= 0 {
 				return "", toolInputError("invalid_voice_file_metadata")
 			}
-			sourceDir := p.manager.privateVoiceLibrary()
-			relative, e := privateVoiceRelative(f)
-			if e != nil {
-				return "", e
+			relative, e := voiceSourceRelative(sourceDir, v.Public, f)
+			if e != nil || regularMusicPath(filepath.Join(sourceDir, relative), false) != nil {
+				return "", toolInputError("voice_resource_unavailable")
 			}
-			if v.Public {
-				sourceDir = p.manager.publicVoiceLibrary()
-				relative, e = publicVoiceRelative(sourceDir, f)
-				if e != nil {
-					return "", toolInputError("public_voice_path_outside_models")
-				}
-			}
-			srcRoot, e := workspacefs.EnsurePath(sourceDir)
+			srcRoot, e := workspacefs.OpenPath(sourceDir)
 			if e != nil {
 				return "", e
 			}

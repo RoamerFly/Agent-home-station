@@ -47,8 +47,23 @@ func TestProjectDirectoryWindowsProcess(t *testing.T) {
 	p.SetTrace(trace)
 	own := workspace()
 	external := t.TempDir()
-	public := filepath.Join(p.executionContext().Public, "projects")
-	for _, dir := range []string{external, public} {
+	x := p.executionContext()
+	public := filepath.Join(x.Public, "projects")
+	models := filepath.Join(x.Public, "models")
+	runtimes := filepath.Join(x.Public, "runtimes")
+	manifests := filepath.Join(x.Public, "manifests")
+	private := filepath.Join(t.TempDir(), "private-voices")
+	if err := ensureManaged(private); err != nil {
+		t.Fatal(err)
+	}
+	hidden := filepath.Join(private, "selected.pth")
+	if err := writePrivate(hidden, []byte("synthetic private voice")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(filepath.Join(x.Private, "voice-library-root"), []byte(private)); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{external, public, models, runtimes, manifests} {
 		if err := os.WriteFile(filepath.Join(dir, "source.txt"), []byte("synthetic"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +74,7 @@ func TestProjectDirectoryWindowsProcess(t *testing.T) {
 	}
 	pythonw := filepath.Join(filepath.Dir(python), "pythonw.exe")
 	cfg := p.manager.agent.config()
-	cfg.ExternalReadOnly = []string{external}
+	cfg.ExternalReadOnly = []string{external, private, filepath.Dir(private)}
 	cfg.Host.Windows = &agenthost.WindowsConfig{Pythonw: pythonw, Helper: filepath.Join(helpers, "windows_agent_host.pyw"), Spool: t.TempDir()}
 	if err := p.manager.agent.save(cfg); err != nil {
 		t.Fatal(err)
@@ -81,17 +96,22 @@ func TestProjectDirectoryWindowsProcess(t *testing.T) {
 	rest := readProjectDirectories(t, p, map[string]any{"cursor": first.Next})
 	rest.expect(t, "external_project", external, "list", "read", "search")
 	rest.expect(t, "public_projects", public, "list", "read", "search")
+	for kind, dir := range map[string]string{"public_models": models, "public_runtimes": runtimes, "project_manifests": manifests} {
+		rest.expect(t, kind, dir, "list", "read", "search")
+	}
+	deniedAccountTool(t, p, "server_read", map[string]any{"path": hidden})
 	rest.expect(t, "wechat_artifact_task", own, "list", "read", "search", "write", "edit", "execute")
 	deniedAccountTool(t, p, "server_read", map[string]any{"path": other})
 	deniedAccountTool(t, p, "server_write", map[string]any{"path": filepath.Join(filepath.Dir(other), "bad.txt"), "content": "unexpected"})
 	script := `import pathlib, sys
-try:
-    pathlib.Path(sys.argv[1]).read_bytes()
-except (PermissionError, FileNotFoundError):
-    pass
-else:
-    raise ValueError("read another task")
-for path in sys.argv[2:]:
+for path in sys.argv[1:3]:
+    try:
+        pathlib.Path(path).read_bytes()
+    except (PermissionError, FileNotFoundError):
+        pass
+    else:
+        raise ValueError("read another task or private voice")
+for path in sys.argv[3:]:
     directory = pathlib.Path(path)
     if (directory / "source.txt").read_text() != "synthetic":
         raise ValueError("missing read access")
@@ -104,7 +124,7 @@ pathlib.Path("verified.txt").write_text("read-only verified")
 print("read-only verified")
 `
 	accountTool(t, p, "server_write", map[string]any{"path": filepath.Join(own, "check.py"), "content": script})
-	start := accountTool(t, p, "server_windows_process", map[string]any{"action": "start", "request_key": "check-read-only", "path": own, "argv": []string{python, "check.py", other, external, public}, "timeout_seconds": 30})
+	start := accountTool(t, p, "server_windows_process", map[string]any{"action": "start", "request_key": "check-read-only", "path": own, "argv": []string{python, "check.py", other, hidden, external, public, models, runtimes, manifests}, "timeout_seconds": 30})
 	var job agenthost.Process
 	if json.Unmarshal([]byte(start), &job) != nil || job.ID == "" {
 		t.Fatal(start)

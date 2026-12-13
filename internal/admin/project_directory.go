@@ -21,8 +21,8 @@ func validProjectDirectory(path string) bool {
 	return err == nil && root.Close() == nil
 }
 
-func (p *permittedTools) externalProjectAllowed(path string, x ExecutionContext, c agenthost.Config) bool {
-	protected := []string{p.manager.dir, p.manager.managedRoot(), x.Private}
+func (p *permittedTools) externalProjectAllowed(path string, x ExecutionContext, c agenthost.Config, privateLibraries []string) bool {
+	protected := append([]string{p.manager.dir, p.manager.managedRoot(), x.Private}, privateLibraries...)
 	if root := p.manager.releaseWorkspaces(); root != "" {
 		protected = append(protected, filepath.Dir(root))
 	}
@@ -41,7 +41,7 @@ func (p *permittedTools) externalProjectAllowed(path string, x ExecutionContext,
 	}
 	protected = append(protected, c.Roots...)
 	for _, base := range protected {
-		if base != "" && (pathWithin(base, path) || pathWithin(path, base)) {
+		if base != "" && workspacePathsOverlap(base, path) {
 			return false
 		}
 	}

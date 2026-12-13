@@ -88,6 +88,14 @@ func (p *permittedTools) workspaceConfig(documentTask bool) (agenthost.Config, e
 		c.Windows = &windows
 	}
 	x := p.executionContext()
+	privateLibraries := append(p.manager.otherVoiceLibraries(), p.manager.privateVoiceLibrary())
+	// A mistaken relocation into a shared tree must not publish a private
+	// library. These roots are also mounted by the isolated process broker.
+	for _, library := range privateLibraries {
+		if workspacePathsOverlap(library, x.Public) || workspacePathsOverlap(library, x.Conversation) {
+			return c, toolInputError("private_voice_library_conflicts_with_shared_workspace")
+		}
+	}
 	publicProjects := filepath.Join(x.Public, "projects")
 	models, runtimes := filepath.Join(x.Public, "models"), filepath.Join(x.Public, "runtimes")
 	if err := ensureManaged(x.Conversation, x.Private, publicProjects, models, runtimes, filepath.Join(x.Public, "manifests")); err != nil {
@@ -129,7 +137,7 @@ func (p *permittedTools) workspaceConfig(documentTask bool) (agenthost.Config, e
 		// No external registration can promote a private workspace or a host
 		// control directory into a read mount shared by all conversations.
 		for _, path := range settings.ExternalReadOnly {
-			if p.externalProjectAllowed(path, x, c) {
+			if p.externalProjectAllowed(path, x, c, privateLibraries) {
 				c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, path)
 			}
 		}
