@@ -209,7 +209,10 @@ func analyzeCreatorInterests(ctx context.Context, home *localHomeService, a crea
 	var model companion.LanguageModel
 	var config LocalModelSettings
 	if chat.modelFactory != nil {
-		model, err = chat.modelFactory()
+		config, err = chat.models.View()
+		if err == nil {
+			model, err = chat.modelFactory()
+		}
 	} else {
 		model, config, err = chat.models.clientSnapshotForRole(localChatModelSelection{}, false)
 	}
@@ -229,7 +232,15 @@ func analyzeCreatorInterests(ctx context.Context, home *localHomeService, a crea
 		}
 	})
 	ctx = deepseek.WithUsageObserver(ctx, chat.creatorTextUsage(config, a, "", "interests"))
-	result, err := model.Chat(ctx, policy, []map[string]string{{"role": "user", "content": string(raw)}})
+	result, err := chat.models.neutralCreatorChat(ctx, model, config, policy, string(raw), func() error {
+		if !current() {
+			return errors.New("创作者账号或请求状态已变化")
+		}
+		return nil
+	})
+	if errors.Is(err, errModelScopeChanged) {
+		return report, err
+	}
 	report.Analysis = strings.TrimSpace(result)
 	if err != nil || report.Analysis == "" || len(report.Analysis) > 48<<10 {
 		return report, errors.New("工作站模型未返回有效的兴趣分析")

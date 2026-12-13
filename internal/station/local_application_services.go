@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
-	"path/filepath"
 
-	"wechat-bot/internal/companion"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/stationservices"
 )
@@ -26,7 +25,7 @@ func (s *localModelStore) applicationModel(app string) stationservices.Model {
 			if err != nil || !view.KeyConfigured {
 				return "", errors.New("本机模型尚未就绪")
 			}
-			_, err = (localAppPersonaStore{dir: filepath.Dir(s.path)}).View(app)
+			_, err = (localAppPersonaStore{dir: s.dataDir}).View(app)
 			return "", err
 		},
 		Client: localApplicationModel{store: s, app: app},
@@ -38,38 +37,52 @@ type localApplicationModel struct {
 	app   string
 }
 
-func (m localApplicationModel) prepare(system string) (companion.LanguageModel, string, error) {
-	model, settings, err := m.store.ClientSnapshot()
+type applicationModelCall struct {
+	client  *deepseek.Client
+	current func(context.Context) error
+}
+
+func (m localApplicationModel) prepare(system string) (*applicationModelCall, string, error) {
+	store := localAppPersonaStore{dir: m.store.dataDir}
+	profile, err := store.View(m.app)
 	if err != nil {
 		return nil, "", err
 	}
-	profile, err := (localAppPersonaStore{dir: filepath.Dir(m.store.path)}).View(m.app)
+	model, settings, err := m.store.clientSnapshotForRole(localChatModelSelection{}, profile.IncludeWorkstation)
 	if err != nil {
 		return nil, "", err
 	}
-	return model, system + applicationPersonaPolicy(settings.Persona, profile), nil
+	client, ok := model.(*deepseek.Client)
+	if !ok {
+		return nil, "", errors.New("应用模型不可用")
+	}
+	check := m.store.applicationGuard(m.app, profile, settings, true)
+	return &applicationModelCall{client: client, current: check}, system + applicationPersonaPolicy(settings.Persona, profile), nil
+}
+
+func (m localApplicationModel) invoke(ctx context.Context, system string, send func(context.Context, *deepseek.Client, string) (string, error)) (string, error) {
+	call, policy, err := m.prepare(system)
+	if err != nil {
+		return "", err
+	}
+	defer call.client.CloseIdleConnections()
+	answer, err := send(deepseek.WithRequestGuard(ctx, call.current), call.client, policy)
+	if checkErr := call.current(ctx); checkErr != nil {
+		return "", checkErr
+	}
+	return answer, err
 }
 
 func (m localApplicationModel) Chat(ctx context.Context, system string, history []map[string]string) (string, error) {
-	model, system, err := m.prepare(system)
-	if err != nil {
-		return "", err
-	}
-	return model.Chat(ctx, system, history)
+	return m.invoke(ctx, system, func(ctx context.Context, c *deepseek.Client, policy string) (string, error) {
+		return c.Chat(ctx, policy, history)
+	})
 }
 
 func (m localApplicationModel) ChatFunctions(ctx context.Context, system string, history []map[string]string, tools []mcptools.Tool) (string, error) {
-	model, system, err := m.prepare(system)
-	if err != nil {
-		return "", err
-	}
-	native, ok := model.(interface {
-		ChatFunctions(context.Context, string, []map[string]string, []mcptools.Tool) (string, error)
+	return m.invoke(ctx, system, func(ctx context.Context, c *deepseek.Client, policy string) (string, error) {
+		return c.ChatFunctions(ctx, policy, history, tools)
 	})
-	if !ok {
-		return "", errors.New("station_model_functions_unavailable")
-	}
-	return native.ChatFunctions(ctx, system, history, tools)
 }
 
 func (s *localArtifactStore) HomeRevision() (uint64, error) {

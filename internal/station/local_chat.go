@@ -16,6 +16,7 @@ import (
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/identity"
 	"wechat-bot/internal/stationruntime"
 	"wechat-bot/internal/websession"
@@ -80,7 +81,7 @@ func newLocalChatService(home *localHomeService) *localChatService {
 		toolOptions.CatalogDirectory = filepath.Clean(home.toolPackages)
 	}
 	toolOptions.DocumentRuntimeRoot = portableDocumentRoot(home.toolPackages, home.root, toolOptions.DocumentRuntimeRoot)
-	models := newLocalModelStore(stationAuthorityDir(home.dataDir))
+	models := newLocalModelStore(home.dataDir)
 	models.personaPath = sharedPersonaDocumentPath(home.dataDir)
 	h := &localChatService{home: home, models: models, grants: newLocalToolGrantsStore(home.dataDir), ctx: ctx, cancel: cancel,
 		closeDone:    make(chan struct{}),
@@ -272,8 +273,11 @@ func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/local/memory/palace/{id}", s.Protect(h.memoryPalace))
 	mux.HandleFunc("POST /api/local/chat", s.Protect(h.send))
 	mux.HandleFunc("GET /api/local/model", s.Protect(h.modelView))
-	mux.HandleFunc("GET /api/local/model/models", s.Protect(h.modelChoices))
-	mux.HandleFunc("GET /api/local/model/balance", s.Protect(h.modelBalance))
+	mux.HandleFunc("GET /api/local/model/models", h.modelChoices(s))
+	balance := h.modelBalance(s, (*deepseek.Client).Balance)
+	mux.HandleFunc("GET /api/local/model/balance", balance)
+	mux.HandleFunc("GET /api/local/apps/{app}/model/balance", balance)
+	mux.HandleFunc("GET /api/local/apps/{app}/model", h.applicationModelView(s))
 	mux.HandleFunc("PUT /api/local/model", s.Protect(h.modelSave))
 	h.personaDocumentRoutes(s, mux)
 	h.toolGrantsRoutes(s, mux)
@@ -282,21 +286,6 @@ func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
 	h.interactionRoutes(s, mux)
 	h.liveRoutes(s, mux)
 	h.localFollowupRoutes(s, mux)
-}
-
-func (h *localChatService) modelChoices(w http.ResponseWriter, r *http.Request) {
-	settings, err := h.models.View()
-	if err != nil {
-		websession.Fail(w, 409, "本机模型配置不可读")
-		return
-	}
-	models, lookupErr := h.models.Models(r.Context())
-	out := map[string]any{"models": models, "configured_model": settings.Model}
-	if lookupErr != nil {
-		out["warning"] = "在线模型目录暂不可用，已提供可选模型"
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	websession.Respond(w, 200, out)
 }
 
 func (h *localChatService) modelView(w http.ResponseWriter, r *http.Request) {

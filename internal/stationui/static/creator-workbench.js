@@ -163,7 +163,7 @@
       balance.textContent = "正在查询…";
       balanceRefresh.disabled = true;
       try {
-        const data = await request("/api/local/model/balance");
+        const data = await request(appURL + "/model/balance");
         if (current === balanceVersion) {
           balance.textContent = data.balance_infos.map((info) =>
             usageMoney.format(Number(info.total_balance)) + (info.currency === "CNY" ? " 元" : " 美元")).join(" · ");
@@ -2388,15 +2388,15 @@
       return content;
     }
 
+    let settingsVersion = 0;
     async function loadSettings() {
       await run("settings", async () => {
-        const [profile, persona, model] = await Promise.all([
-          request(appURL + "/persona"), request("/api/persona-document").catch((err) => {
-            if (douyin) throw err;
-            return {};
-          }),
-          request("/api/local/model").catch(() => ({}))
-        ]);
+        const version = ++settingsVersion;
+        state.global = "";
+        state.model = "";
+        const view = await request(appURL + "/model");
+        if (version !== settingsVersion) return;
+        const profile = view.profile;
         const editPending = state.profile && (state.settingsDraft !== (state.profile.persona || "") ||
           state.includeWorkstationDraft !== !!state.profile.include_workstation);
         if (!editPending) {
@@ -2404,8 +2404,10 @@
           state.settingsDraft = profile.persona || "";
           state.includeWorkstationDraft = !!profile.include_workstation;
         }
-        state.global = persona.content || "";
-        state.model = model.model || "";
+        if (profile.include_workstation && state.includeWorkstationDraft && state.profile.revision === profile.revision) {
+          state.global = view.workstation_persona || "";
+        }
+        state.model = view.model ? view.model + (view.key_configured ? "" : " · 未配置密钥") : "暂不可用";
       });
     }
     async function loadAutomationSettings() {
@@ -2563,12 +2565,16 @@
     async function saveSettings() {
       await run("settings-save", async () => {
         if (!state.profile) throw new Error("请先读取角色设定。");
+        ++settingsVersion;
         state.profile = await sendJSON(appURL + "/persona", {
           revision: state.profile.revision, persona: state.settingsDraft || "",
           include_workstation: state.includeWorkstationDraft
         }, "PUT");
         state.settingsDraft = state.profile.persona || "";
+        state.includeWorkstationDraft = !!state.profile.include_workstation;
+        state.global = "";
         state.settingsSaved = true;
+        await loadSettings();
       });
     }
     function field(label, value) {
@@ -2620,7 +2626,7 @@
       appRole.maxLength = 8000;
       appRole.setAttribute("aria-label", "应用内角色设定");
       appRole.value = state.settingsDraft || "";
-      appRole.disabled = !state.profile;
+      appRole.disabled = !state.profile || state.busy.has("settings-save");
       const countText = () => Array.from(appRole.value).length + " / " + appRole.maxLength;
       const count = element("small", "", countText());
       appRole.addEventListener("input", () => {
@@ -2641,20 +2647,24 @@
       }
       const save = button("保存角色设定", "primary");
       save.type = "submit";
-      save.disabled = !state.profile || state.busy.has("settings-save");
+      save.disabled = !state.profile || state.busy.has("settings-save") || state.busy.has("settings");
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveSettings(); });
       const shared = element("details", "readonly", element("summary", "", state.global ? "查看主角色 Markdown" : "未读取工作站角色设定"),
         element("p", "", state.global));
       const include = element("input");
       include.type = "checkbox";
       include.checked = state.includeWorkstationDraft;
-      include.disabled = !state.profile;
+      include.disabled = !state.profile || state.busy.has("settings-save");
       include.dataset.focusKey = "include-workstation-role";
       include.addEventListener("change", () => {
         state.includeWorkstationDraft = include.checked;
+        if (!include.checked) state.global = "";
         state.settingsSaved = false;
+        render();
       });
-      const sharedSetting = element("div", "cw-shared-role", element("label", "", include, "叠加工作站角色"), shared);
+      shared.hidden = !state.profile?.include_workstation || !state.includeWorkstationDraft;
+      const sharedSetting = element("div", "cw-shared-role", element("label", "", include, "继承工作站人格"), shared,
+        element("small", "muted", "关闭后仅用应用角色，留空时采用中性表达。保存后生效。"));
       form.append(element("h3", "", "角色设定"),
         field("工作站角色设定", sharedSetting), field("应用内角色设定", element("div", "", appRole, count)),
         field("工作站模型", element("div", "readonly", state.model ? "沿用工作站配置 · " + state.model : "沿用工作站配置")),
@@ -2672,7 +2682,7 @@
         element("h3", "cw-side-heading", "当前生效的角色顺序"),
         element("ol", "", element("li", "", element("b", "", "应用内角色设定（优先）"), element("p", "", state.profile?.persona?.slice(0, 200) || "可编辑应用内角色 Markdown。")),
           element("li", "", element("b", "", "工作站角色设定"), element("p", "", !state.profile?.include_workstation ? "未启用" :
-            state.global.split("\n").find((line) => line.trim() && !line.startsWith("#"))?.slice(0, 150) || "主角色 Markdown"))),
+            state.global.split("\n").find((line) => line.trim() && !line.startsWith("#"))?.slice(0, 150) || "未加载预览"))),
         element("div", "cw-side-heading", "账号与授权"), connection(),
         element("div", "cw-account-tools",
           button("管理账号与授权", "", openAccount)), creativeInterests());

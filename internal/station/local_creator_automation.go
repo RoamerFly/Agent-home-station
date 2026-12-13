@@ -1062,6 +1062,8 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	}
 	if profile.Persona != "" {
 		policy += "\n应用内角色设定（表达和创作偏好优先）：\n" + profile.Persona
+	} else if !includeWorkstation {
+		policy += "\n未设置应用角色，使用中性表达，不代入示例身份。"
 	}
 	if app == "bilibili" {
 		policy += "\n视频由当前 B 站账号的号主人制作并发布。号主备注（owner_note）明确说明的人物关系和指代优先。comment_chain 按回复关系从上游到下游排列，最后一条是本次回复对象；account_owner 标示号主发言，chain_incomplete 表示部分上游缺失。生成每条回复时，先判定评论谈的是画面人物、画面物件，还是在和号主对话。明确点名、@号主或追问号主上一句时沿评论链回答。其余剧情评论先从视频的画面、台词和具体动作找对应人物或事物，再用标题、简介和作品解读辅助判断。回复正文直接接对应的那一幕，涉及人物时用第三人称或画面称谓（如‘收钱的那位’‘小肥鱼’），没有证据就用已知动作来写。始终按应用内角色设定确定回复者自己的身份、自称与口吻，勾选的工作站设定只补充未覆盖的部分。回复者是在替该账号交流的应用角色。作品、号主备注或评论链可以说明出镜者是谁，不能改变回复者的身份。"
@@ -1106,6 +1108,8 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 	}); ok {
 		call = provider.ChatJSONObject
 	}
+	check := chat.models.applicationGuard(app, profile, config, chat.modelFactory == nil)
+	ctx = deepseek.WithRequestGuard(ctx, check)
 	ctx = deepseek.WithUsageObserver(ctx, chat.creatorTextUsage(config, a, work.WorkID, "replies"))
 	for attempt := 0; attempt < 2; attempt++ {
 		purpose := "creator_comment_draft"
@@ -1114,7 +1118,13 @@ func generateCreatorReplies(ctx context.Context, chat *localChatService, a creat
 		}
 		wrapped, _ := json.Marshal(request)
 		history := []map[string]string{{"role": "user", "content": string(wrapped)}}
+		if err := check(ctx); err != nil {
+			return nil, err
+		}
 		value, callErr := call(deepseek.WithPurpose(ctx, purpose), policy, history)
+		if err := check(ctx); err != nil {
+			return nil, err
+		}
 		if callErr != nil {
 			if ctx.Err() != nil {
 				return collected, ctx.Err()

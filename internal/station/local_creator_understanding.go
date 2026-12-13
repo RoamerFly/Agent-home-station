@@ -145,7 +145,10 @@ func (c *localChatService) loadCreatorUnderstanding(ctx context.Context, a creat
 		}
 	})
 	ctx = deepseek.WithUsageObserver(ctx, c.creatorTextUsage(config, a, work.WorkID, "understanding"))
-	text, err := model.Chat(ctx, policy, []map[string]string{{"role": "user", "content": string(raw)}})
+	text, err := c.models.neutralCreatorChat(ctx, model, config, policy, string(raw), authorize)
+	if errors.Is(err, errModelScopeChanged) {
+		return work, err
+	}
 	if err != nil {
 		return work, errors.New("作品解读生成失败：" + deepseek.UserMessage(err))
 	}

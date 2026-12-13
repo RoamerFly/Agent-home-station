@@ -260,8 +260,10 @@ func (r *WorkerRun) RunQueue(ctx context.Context, native *linuxnative.Sender, qu
 func (r *WorkerRun) queueConfig(account string, queue WorkerQueue, checkActivation func() error) (companion.Config, bot.Config) {
 	character := companion.Defaults()
 	character.Enabled, character.Name = true, "大肥鱼"
-	// The application model supplies the live main and application personas.
-	character.Persona = "使用宿主在本轮提供的主角色设定，并结合当前应用的子角色补充。"
+	// The application model resolves inheritance on every call. Do not add
+	// the default companion appearance, style or relationships independently.
+	character.PersonaDocument = true
+	character.Persona = "按本轮提供的应用角色设定和群聊规则回应。"
 	character.Permissions = companion.Permissions{
 		ReplyText: true, Remember: true, SendImage: queue.AllowMediaReplies,
 		SendVideo: queue.AllowMediaReplies, SendVoice: queue.AllowMediaReplies, SendFile: queue.AllowMediaReplies,

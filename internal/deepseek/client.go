@@ -111,7 +111,7 @@ func normalizeConfig(config Config) (Config, error) {
 	if config.ToolMaxTokens < 64 || config.ToolMaxTokens > 393216 {
 		return Config{}, errors.New("invalid tool output limit")
 	}
-	if len(config.SystemPrompt) > 16384 || !utf8.ValidString(config.SystemPrompt) || config.MaxTokens < 64 || config.MaxTokens > 393216 {
+	if len(config.SystemPrompt) > 32000 || !utf8.ValidString(config.SystemPrompt) || config.MaxTokens < 64 || config.MaxTokens > 393216 {
 		return Config{}, errors.New("invalid model role or output limit")
 	}
 	if config.ReasoningEffort == "" {
@@ -129,6 +129,18 @@ func normalizeConfig(config Config) (Config, error) {
 		return Config{}, errors.New("invalid model")
 	}
 	return config, nil
+}
+
+func (c *Client) reflectsKey(fields ...string) bool {
+	if c.key == "" {
+		return false
+	}
+	for _, field := range fields {
+		if strings.Contains(field, c.key) {
+			return true
+		}
+	}
+	return false
 }
 
 func validAPIKey(key string) bool {
@@ -390,6 +402,16 @@ func (c *Client) requestOnce(ctx context.Context, body []byte) (answer string, f
 		return "", requestFailure("model_invalid_response", "decode", 200, false)
 	}
 	choice := result.Choices[0]
+	// Never forward a reflected bearer credential to chat history, a tool or
+	// the next reasoning turn. Keep usage from this attempt for accounting.
+	if c.reflectsKey(choice.Message.Content, choice.Message.Reasoning) {
+		return "", requestFailure("model_invalid_response", "decode", 200, false)
+	}
+	for _, item := range choice.Message.ToolCalls {
+		if c.reflectsKey(item.Function.Name, item.Function.Arguments) {
+			return "", requestFailure("model_invalid_response", "decode", 200, false)
+		}
+	}
 	transientReasoning = choice.Message.Reasoning
 	metadata.FinishReason = safeFinishReason(choice.FinishReason)
 	metadata.ContentBytes = len(choice.Message.Content)

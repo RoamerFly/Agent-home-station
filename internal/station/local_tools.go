@@ -33,6 +33,7 @@ type localToolSet struct {
 	threadID                    string
 	creatorApp                  string
 	appRoles                    map[string]localAppPersona
+	modelGuard                  func(context.Context) error
 	inspectOnly                 bool
 	store                       *companion.Store
 	wechat                      *stationWechat
@@ -148,6 +149,11 @@ func (h *localChatService) tools(store *companion.Store, in companion.Input) *lo
 }
 
 func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
+	if t.modelGuard != nil {
+		if err := t.modelGuard(ctx); err != nil {
+			return err
+		}
+	}
 	if t.creatorApp != "" && !t.allowsApplication(t.creatorApp) {
 		return apphost.ErrObservationForbidden
 	}

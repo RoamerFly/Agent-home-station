@@ -81,7 +81,7 @@ func TestLocalChatDouyinPersonaRequiresExplicitRequestScope(t *testing.T) {
 func TestApplicationPersonasAreScopedVersionedAndReadAtCallTime(t *testing.T) {
 	dir := t.TempDir()
 	store := localAppPersonaStore{dir: dir}
-	wechat, err := store.Save("wechat", localAppPersona{Persona: "合成微信喜好"})
+	wechat, err := store.Save("wechat", localAppPersona{Persona: "合成微信喜好", IncludeWorkstation: true})
 	if err != nil {
 		t.Fatal(err)
 	}

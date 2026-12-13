@@ -132,6 +132,7 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
 		defer client.CloseIdleConnections()
 	}
+	tools.modelGuard = h.models.modelGuard(settings, !standaloneCreator && h.modelFactory == nil)
 	persona := settings.Persona
 	if standaloneCreator {
 		persona = "在当前创作者工作台与账号主人协作，按应用内角色设定交流。"
@@ -154,6 +155,8 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 					prompt += "，主角色设定补足其余内容"
 				}
 				prompt += "：\n" + appRole.Persona
+			} else if standaloneCreator {
+				prompt += "\n未设置应用角色，使用中性表达，不代入其他身份。"
 			}
 		} else {
 			prompt += applicationPersonaSupplement(appRole)

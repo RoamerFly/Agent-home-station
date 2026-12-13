@@ -29,9 +29,7 @@ func (s localAppPersonaStore) viewCreatorPersona(app string) (localAppPersona, e
 	content, revision, err := readSharedPersonaDocument(s.creatorPersonaPath(app))
 	if errors.Is(err, os.ErrNotExist) {
 		legacy, err := s.read()
-		persona := legacy.Apps[app]
-		persona.IncludeWorkstation = app == "douyin"
-		return persona, err
+		return legacy.Apps[app].profile(app), err
 	}
 	if err != nil {
 		return localAppPersona{}, err
@@ -73,7 +71,7 @@ func (s localAppPersonaStore) saveCreatorPersona(app string, input localAppPerso
 	}
 	content := input.Persona
 	if strings.TrimSpace(content) == "" {
-		content = "# 应用内角色\n"
+		content = ""
 	}
 	first, _, _ := strings.Cut(strings.TrimPrefix(content, "\ufeff"), "\n")
 	if line := strings.TrimSuffix(first, "\r"); line == creatorPersonaInclude || line == creatorPersonaStandalone {
@@ -81,7 +79,7 @@ func (s localAppPersonaStore) saveCreatorPersona(app string, input localAppPerso
 	}
 	if input.IncludeWorkstation {
 		content = creatorPersonaInclude + "\n" + content
-	} else if app == "douyin" {
+	} else if app == "douyin" || content == "" {
 		content = creatorPersonaStandalone + "\n" + content
 	}
 	if !validSharedPersonaDocument(content) || utf8.RuneCountInString(input.Persona) > 8000 {

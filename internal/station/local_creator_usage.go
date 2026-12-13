@@ -167,37 +167,56 @@ func (h *localHomeService) creatorUsageRoutes(owner *websession.Store, mux *http
 			websession.Fail(w, 503, "本地消耗记录暂不可读")
 			return
 		}
+		latest, err := h.applicationOwner()
+		_, _, loggedIn := owner.Lookup(r)
+		if err != nil || latest != current || !loggedIn {
+			websession.Fail(w, 409, "主人或登录状态已变化，请刷新后重试")
+			return
+		}
 		websession.Respond(w, 200, result)
 	}))
 }
 
-func (h *localChatService) modelBalance(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if _, err := h.home.applicationOwner(); err != nil {
-		websession.Fail(w, 409, err.Error())
-		return
-	}
-	h.models.mu.Lock()
-	record, err := h.models.readLocked()
-	h.models.mu.Unlock()
-	if err != nil || record.APIKey == "" {
-		websession.Fail(w, 409, "请先配置工作站聊天模型")
-		return
-	}
-	if !billing.Official(billing.ModelConfig{Provider: record.Provider, BaseURL: record.BaseURL, Model: record.Model}) {
-		websession.Fail(w, 409, "当前聊天模型服务未提供余额查询")
-		return
-	}
-	client, err := deepseek.NewWithAPIKey(deepseek.Config{BaseURL: record.BaseURL, Model: record.Model}, record.APIKey)
-	if err != nil {
-		websession.Fail(w, 409, "当前聊天模型配置不可用")
-		return
-	}
-	defer client.CloseIdleConnections()
-	result, err := client.Balance(r.Context())
-	if err != nil {
-		websession.Fail(w, 502, "模型账户余额暂不可查")
-		return
-	}
-	websession.Respond(w, 200, result)
+func (h *localChatService) modelBalance(owner *websession.Store, query func(*deepseek.Client, context.Context) (deepseek.Balance, error)) http.HandlerFunc {
+	return owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		current := h.modelQueryGuard(owner, r)
+		if current == nil {
+			websession.Fail(w, 409, "当前应用或主人身份不可用")
+			return
+		}
+		h.models.mu.Lock()
+		record, err := h.models.readLocked()
+		h.models.mu.Unlock()
+		if err != nil || record.APIKey == "" {
+			websession.Fail(w, 409, "请先配置工作站聊天模型")
+			return
+		}
+		if !billing.Official(billing.ModelConfig{Provider: record.Provider, BaseURL: record.BaseURL, Model: record.Model}) {
+			websession.Fail(w, 409, "当前聊天模型服务未提供余额查询")
+			return
+		}
+		client, err := deepseek.NewWithAPIKey(deepseek.Config{BaseURL: record.BaseURL, Model: record.Model}, record.APIKey)
+		if err != nil {
+			websession.Fail(w, 409, "当前聊天模型配置不可用")
+			return
+		}
+		defer client.CloseIdleConnections()
+		if !current(record.LocalModelSettings) {
+			websession.Fail(w, 409, "模型设置或登录已变化，请刷新后重试")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		result, err := query(client, ctx)
+		if !current(record.LocalModelSettings) {
+			websession.Fail(w, 409, "模型设置或登录已变化，请刷新后重试")
+			return
+		}
+		if err != nil {
+			websession.Fail(w, 502, "模型账户余额暂不可查")
+			return
+		}
+		websession.Respond(w, 200, result)
+	})
 }

@@ -51,7 +51,7 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 	seen := map[string]bool{}
 	for _, item := range data.Data {
 		id := item.ID
-		if id == "" || len(id) > 128 || strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		if id == "" || c.reflectsKey(id) || len(id) > 128 || strings.IndexFunc(id, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 			return nil, errors.New("model_catalogue_response_invalid")
 		}
 		if !seen[id] {

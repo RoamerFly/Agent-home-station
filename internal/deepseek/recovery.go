@@ -103,6 +103,19 @@ func WithRequestObserver(ctx context.Context, observer func(string, Diagnostics)
 // attempt, including retries and format repair. A guard failure is returned
 // to the host without opening a connection or recording a provider attempt.
 func WithRequestGuard(ctx context.Context, check func(context.Context) error) context.Context {
+	// An application can narrow the station guard, never displace it.
+	if previous, _ := ctx.Value(requestGuardKey{}).(func(context.Context) error); previous != nil {
+		if check == nil {
+			return ctx
+		}
+		next := check
+		check = func(attempt context.Context) error {
+			if err := previous(attempt); err != nil {
+				return err
+			}
+			return next(attempt)
+		}
+	}
 	return context.WithValue(ctx, requestGuardKey{}, check)
 }
 

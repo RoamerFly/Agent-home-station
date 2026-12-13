@@ -6466,7 +6466,7 @@
   }
   function appPersonaRow(record) {
     const current = apps, id = record.id, label = record.name || id;
-    const douyin = id === "douyin";
+    const douyin = id === "douyin", wechat = id === "wechat";
     const draft = current.personas.get(id) || { revision: 0, text: "", loaded: false, editing: false, busy: false, error: "" };
     current.personas.set(id, draft);
     const form = appElement("form", "", "app-persona-form");
@@ -6475,10 +6475,23 @@
     const edit = appElement("button", draft.busy ? "读取中…" : "编辑", "text-action");
     edit.type = "button"; edit.disabled = draft.busy; edit.hidden = draft.editing;
     heading.append(appElement("strong", douyin ? "抖音子角色" : "应用补充设定"), edit);
-    const note = appElement("p", draft.error || (draft.editing ? (douyin ? "仅用于明确选择抖音范围的请求。留空时只使用工作站主角色设定。" : "仅在本应用使用。留空时只使用共享主角色设定。") : draft.loaded && draft.text ? draft.text : (douyin ? "可用 Markdown 补充抖音场景下的表达方式、兴趣和偏好。" : "可用 Markdown 补充本应用的表达方式、兴趣和偏好。")), "app-persona-note");
+    const tip = wechat ? "微信使用工作站 AI。关闭继承后仅使用微信角色，留空时采用中性表达。" :
+      "仅在本应用中使用。可用 Markdown 描述表达方式、兴趣和偏好。";
+    const note = appElement("p", draft.error || (!draft.editing && draft.loaded && draft.text || tip), "app-persona-note");
+    if (wechat && draft.editing) {
+      const label = appElement("label", "", "app-persona-note");
+      const inherit = document.createElement("input");
+      inherit.type = "checkbox";
+      inherit.checked = draft.includeWorkstation;
+      inherit.disabled = draft.busy;
+      inherit.addEventListener("change", () => { draft.includeWorkstation = inherit.checked; });
+      label.append(inherit, " 继承工作站人格");
+      note.append(document.createElement("br"), label);
+    }
     const input = document.createElement("textarea");
     input.setAttribute("aria-label", `${label}补充设定 Markdown 内容`); input.maxLength = 4000; input.rows = 5;
-    input.placeholder = "留空时只使用主角色。例如：在这个应用里更喜欢聊音乐…"; input.value = draft.text; input.hidden = !draft.editing;
+    input.disabled = draft.busy;
+    input.placeholder = "例如，在这个应用里更喜欢聊音乐…"; input.value = draft.text; input.hidden = !draft.editing;
     input.addEventListener("input", () => { draft.text = input.value; });
     const actions = appElement("div", "", "settings-actions"); actions.hidden = !draft.editing;
     const save = appElement("button", draft.busy ? "保存中…" : "保存补充设定", "button compact primary"); save.type = "submit"; save.disabled = draft.busy;
@@ -6487,7 +6500,14 @@
     edit.addEventListener("click", async () => {
       draft.busy = true; edit.disabled = true;
       try {
-        if (!draft.loaded) { const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`); if (current !== apps) return; draft.revision = value.revision || 0; draft.text = value.persona || ""; draft.loaded = true; }
+        if (!draft.loaded) {
+          const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`);
+          if (current !== apps) return;
+          draft.revision = value.revision || 0;
+          draft.text = value.persona || "";
+          draft.includeWorkstation = !!value.include_workstation;
+          draft.loaded = true;
+        }
         draft.editing = true; draft.error = "";
       } catch (error) { draft.error = error.message; }
       finally { draft.busy = false; if (current === apps) renderApps(); }
@@ -6495,15 +6515,18 @@
     cancel.addEventListener("click", () => { draft.editing = false; draft.loaded = false; draft.error = ""; renderApps(); });
     form.addEventListener("submit", async (event) => {
       event.preventDefault(); if (draft.busy || !draft.editing) return;
-      draft.busy = true; save.disabled = true;
+      draft.busy = true;
+      renderApps();
       try {
-        const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`, { method: "PUT", body: JSON.stringify({ revision: draft.revision, persona: draft.text }) });
+        const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`, { method: "PUT", body: JSON.stringify({ revision: draft.revision, persona: draft.text, include_workstation: wechat ? draft.includeWorkstation : undefined }) });
         if (current !== apps) return;
-        draft.revision = value.revision; draft.text = value.persona; draft.editing = false; draft.error = "";
+        draft.revision = value.revision; draft.text = value.persona;
+        draft.includeWorkstation = !!value.include_workstation;
+        draft.editing = false; draft.error = "";
         appFeedback(douyin ? "抖音应用内角色设定已保存，下次明确选择抖音范围的模型调用生效。" : `${label}补充设定已保存，下次模型调用生效。`);
       } catch (error) {
         draft.error = error.message;
-        if (error.status === 409) { try { const latest = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`); if (current === apps) draft.revision = latest.revision; } catch (_) { /* Keep the draft and its revision until a fresh read succeeds. */ } }
+        if (error.status === 409) draft.error += " 请先复制草稿，再取消并重新编辑以读取最新设置。";
       } finally { draft.busy = false; if (current === apps) renderApps(); }
     });
     form.append(heading, note, input, actions); return form;
