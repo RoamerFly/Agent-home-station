@@ -114,6 +114,13 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	return l.submitLocked(parent, q, owner, w, c, row, author)
+}
+
+// Both paths hold profileUse and mu. Manual requests require a reachable
+// cache proof above. The worker instead passes the just-verified browser row.
+func (l *Library) submitLocked(parent context.Context, q request, owner string, w work, c catalog, row comment, author string) (any, error) {
+	reply, check := q.Action == "reply", q.Action == "check-like"
 	name, book, err := l.interactions(q.Work)
 	if err != nil {
 		return nil, err
@@ -253,7 +260,7 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 		if errors.Is(err, sb.ErrDouyinWebLoginRequired) {
 			return nil, sb.ErrDouyinWebLoginRequired
 		}
-		if errors.Is(err, errDraft) || errors.Is(err, errStorage) {
+		if errors.Is(err, errSkipped) || errors.Is(err, errDraft) || errors.Is(err, errStorage) {
 			return nil, err
 		}
 		if code == "platform_rejected" || code == "platform_rate_limited" {

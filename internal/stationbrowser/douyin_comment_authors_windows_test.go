@@ -33,7 +33,7 @@ func TestDouyinCommentAuthorEvidence(t *testing.T) {
 				req.VideoID = "201"
 			case "conflict":
 				a := dyAuthors{}
-				r := DouyinCommentRelation{CID: "400", AuthorUID: "901", secUID: "self", Text: "root", ReplyID: "0"}
+				r := DouyinCommentRelation{CID: "400", AuthorUID: "901", SecUID: "self", Text: "root", ReplyID: "0"}
 				a.add([]DouyinCommentRelation{r}, "")
 				r.AuthorUID = "999"
 				a.add([]DouyinCommentRelation{r}, "")

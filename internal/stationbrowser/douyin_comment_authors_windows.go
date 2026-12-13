@@ -18,7 +18,7 @@ func (a dyAuthors) add(rows []DouyinCommentRelation, root string) {
 		if (root == "" && row.ReplyID != "0") || (root != "" && row.ReplyID != root) {
 			continue
 		}
-		v := dyAuthorEvidence{row.AuthorUID, row.secUID, strings.TrimSpace(row.Text), row.liked}
+		v := dyAuthorEvidence{row.AuthorUID, row.SecUID, strings.TrimSpace(row.Text), row.Liked}
 		if prior, ok := a[row.CID]; ok && prior != v {
 			v = dyAuthorEvidence{}
 		}

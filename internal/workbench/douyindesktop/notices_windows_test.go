@@ -24,7 +24,7 @@ func TestDesktopNoticeScopeAndCheckpoint(t *testing.T) {
 	}
 	do := func(q request, expected error) any {
 		t.Helper()
-		out, e := l.handle(ctx, q)
+		out, e := lockedAction(ctx, l, q)
 		if !errors.Is(e, expected) {
 			t.Fatalf("%s: got %v, expected %v", q.Action, e, expected)
 		}
@@ -47,7 +47,7 @@ func TestDesktopNoticeScopeAndCheckpoint(t *testing.T) {
 	do(read, sb.ErrDouyinNoticeCursorChanged)
 	read.Cursor = ""
 	read.Limit = sb.MaxDouyinNoticePages + 1
-	if _, err := l.handle(ctx, read); err == nil {
+	if _, err := lockedAction(ctx, l, read); err == nil {
 		t.Fatal("silent page cap")
 	}
 	read.Limit = 1

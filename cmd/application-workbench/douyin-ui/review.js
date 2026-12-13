@@ -4,7 +4,48 @@ window.attachDouyinReview = function(local, host, assistant, root) {
   const {state, currentWork, reviewKey, openWork, loadRounds} = host;
   const {button, element} = host.ui;
   const call = (path, data) => local.ai(path, {login:state.account.revision, ...data});
-  let sequence=0;
+  let sequence=0, timer;
+  const autoState=revision=>local.interact({action:"auto-status",revision});
+  local.autoReady=()=>!!(state.automation?.auto_version && state.account?.likes_enabled &&
+    state.account.comments_enabled && state.account.notices_enabled && !state.account.attempt_id);
+  const follow=()=>{
+    clearTimeout(timer);
+    const current=state.automation, login=state.account?.revision;
+    if (!current?.likes || state.accountPage || !["works","settings"].includes(state.page)) return;
+    timer=setTimeout(async()=>{
+      try {
+        const next=await autoState(login);
+        if (current!==state.automation || login!==state.account?.revision || state.busy.has("comment-settings")) return;
+        Object.assign(current,next);
+        if (!next.likes) {
+          state.commentSettingsSaved="";
+          host.render();
+        } else {
+          const status=root.querySelector("[data-auto-status]");
+          if (status) status.replaceWith(host.commentSettingsStatus());
+        }
+      } catch (reason) {
+        if (current===state.automation) host.error("automation",reason);
+      } finally { if (current===state.automation) follow(); }
+    },4000);
+  };
+  local.autoLikes=async (current,enabled)=>{
+    if (current!==state.automation || !local.autoReady()) throw Error("请核对评论、通知和点赞授权。");
+    const revision=state.account.revision;
+    if (enabled && !window.confirm("开启自动点赞？\n每 30 分钟联网读取互动通知，手动同步通知也会触发。抖音可能标为已读。\n仅对开启后已同步作品下的新主评论和直接回复我的楼中楼公开点赞。跳过命中过滤词及手动取消过的评论。\n关闭、变更授权或退出后停止后续操作。无需 AI。")) return false;
+    ++sequence;
+    try {
+      const next=await local.interact({action:enabled?"auto-start":"auto-stop",revision,
+        version:current.auto_version,confirm:enabled,allow_mark_read:enabled});
+      if (state.account?.revision!==revision || current!==state.automation) return false;
+      Object.assign(current,next);
+      follow();
+    } catch (reason) {
+      if (state.account?.revision!==revision) return false;
+      await local.loadInteraction();
+      throw reason;
+    }
+  };
   local.loadInteraction = async () => {
     const ticket=++sequence;
     const account=state.account;
@@ -12,12 +53,19 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     host.error("automation");
     if (!account?.comments_enabled || account.attempt_id) return;
     try {
-      const settings=await call("interaction",{action:"read"});
+      const auto=await autoState(account.revision);
+      // A broken keyword file must not prevent the owner from stopping a worker.
+      if (auto.likes && ticket===sequence && state.account?.revision===account.revision) state.automation=auto;
+      const rules=await call("interaction",{action:"read"});
+      const settings={...rules,...auto};
       if (ticket===sequence && state.account?.revision===account.revision) state.automation=settings;
     } catch (e) {
       if (ticket===sequence && state.account?.revision===account.revision) host.error("automation",e);
     } finally {
-      if (ticket===sequence && state.page==="settings" && !state.accountPage) host.render();
+      if (ticket===sequence && ["settings","works"].includes(state.page) && !state.accountPage) {
+        follow();
+        host.render();
+      }
     }
   };
   local.saveKeywords = async (current,keywords) => {
@@ -26,9 +74,11 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     ++sequence;
     try {
       const next=await call("interaction",{action:"keywords",revision:current.revision,keywords});
-      if (login!==state.account?.revision) return false;
+      const auto=await autoState(login);
+      if (login!==state.account?.revision || state.account?.attempt_id) return false;
       ++sequence;
-      state.automation=next;
+      state.automation={...next,...auto};
+      follow();
       if (next.revision!==current.revision) {
         for (const rows of state.reviews.values()) for (const row of rows) row.selected=false;
       }
@@ -61,6 +111,7 @@ window.attachDouyinReview = function(local, host, assistant, root) {
       element("div","",element("b","","类型 "+item.type),
         element("time","",(item.observed?"收录于 ":"")+prettyTime(item.time))),
       element("p","","通知编号 "+item.id));
+    if (item.auto_like) card.append(element("small","cw-status","自动点赞 · "+item.auto_like));
     const result=item.check;
     if (result) {
       card.append(element("small","muted",(result.at?prettyTime(result.at)+" · ":"")+(noticeStates[result.state]||"待核对")));

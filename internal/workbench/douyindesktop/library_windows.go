@@ -78,6 +78,7 @@ type status struct {
 	Verifying bool   `json:"verifying"`
 }
 type request struct {
+	poll         *autoLikes
 	Notice       string `json:"notice_id"`
 	beforeReview func(context.Context) error
 	AllowLikes   bool   `json:"allow_likes"`
@@ -100,6 +101,9 @@ type request struct {
 	Limit        int    `json:"limit"`
 }
 type Library struct {
+	Filtered          func(owner, text string) (bool, error)
+	auto              *autoLikes
+	autoView          autoStatus
 	SavedDraft        func(account, work, id, revision string) (string, error)
 	cancelInteraction context.CancelFunc
 	preview           *previewSession
@@ -198,6 +202,7 @@ func (l *Library) setSession(s session) error {
 	if l.cancelInteraction != nil {
 		l.cancelInteraction()
 	}
+	l.stopAuto("")
 	l.session = s
 	return nil
 }
@@ -303,6 +308,7 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 		if e != nil {
 			return nil, errors.New("未能打开专属 Edge 窗口，请检查 Edge 安装及工作台目录")
 		}
+		l.stopAuto("")
 		l.win, l.profile, l.attempt, l.verifying = w, key, rand.Text(), verify
 	case "confirm", "cancel":
 		if l.win == nil || q.Attempt != l.attempt {
@@ -317,6 +323,8 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			return nil, e
 		}
 		return l.statusAfter(l.setSession(session{}))
+	case "auto-status", "auto-start", "auto-stop":
+		return l.autoAction(q)
 	case "notice-check":
 		return l.checkNotice(ctx, q)
 	case "notice-enable", "notice-disable", "notice-list", "notice-sync":

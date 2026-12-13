@@ -14,6 +14,7 @@ import (
 
 // Display only. Candidate paths and raw account IDs stay out of the UI.
 type noticeEntry struct {
+	Auto     string       `json:"auto_like,omitempty"`
 	Version  string       `json:"version,omitempty"`
 	Check    *noticeCheck `json:"check,omitempty"`
 	ID       string       `json:"id"`
@@ -86,13 +87,26 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 		return nil, errors.New("每批可读取 1 到 5 页，请分批继续")
 	}
 	req := sb.DouyinNoticeRequest{Account: s.NoticeAccount, AllowMarkRead: true, Pages: max(1, q.Limit)}
-	if q.Cursor != "" {
+	if q.poll != nil {
+		req.After = q.poll.after
+	} else if q.Cursor != "" {
 		if q.Cursor != store.List.Cursor || store.After.Pages < 1 {
 			return nil, sb.ErrDouyinNoticeCursorChanged
 		}
 		req.After = store.After
 	}
+	// profileUse is held. Let stop, disconnect and revocation cancel a live read.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	receiver := l.auto
+	l.cancelInteraction = cancel
+	l.mu.Unlock()
 	page, err := l.web.notices(ctx, path, req, ctx.Err)
+	l.mu.Lock()
+	l.cancelInteraction = nil
+	if ctx.Err() != nil || s.Revision != l.session.Revision {
+		return nil, errSession
+	}
 	if err != nil {
 		return nil, noticeError(err)
 	}
@@ -104,6 +118,7 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 	}
 	now := time.Now().UTC()
 	result := noticeList{Updated: now, Pages: req.After.Pages + page.PagesRead, Progress: page.Progress}
+	previous := store.After
 	store.After = sb.DouyinNoticeCheckpoint{}
 	if page.HasMore && page.Progress != "cursor_stalled" {
 		if page.Next.Pages != result.Pages || page.Next.Digest == [32]byte{} {
@@ -165,9 +180,25 @@ func (l *Library) noticeAction(ctx context.Context, q request) (any, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	if q.poll != nil {
+		// Keep the manual continuation independent from the automatic scan.
+		a := q.poll
+		a.after = sb.DouyinNoticeCheckpoint{}
+		if page.Progress == "cursor_stalled" {
+			return nil, sb.ErrDouyinNoticeCursorChanged
+		}
+		if page.HasMore && (page.MinTime <= 0 || page.MinTime > a.since) {
+			a.after = store.After
+		}
+		store.After = previous
+		result.Cursor, result.Pages, result.Progress = store.List.Cursor, store.List.Pages, store.List.Progress
+	}
 	store.List = result
 	if e := l.save(name, store); e != nil {
 		return nil, e
+	}
+	if l.auto != nil && receiver == l.auto {
+		l.auto.enqueue(page.Items, store, now)
 	}
 	return store.view(s), nil
 }

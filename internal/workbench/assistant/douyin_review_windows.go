@@ -111,6 +111,19 @@ func (s *Store) registerDouyinReview(life context.Context, mux *http.ServeMux, l
 	})
 }
 
+// DouyinFiltered reads the same encrypted account rules as batch review.
+// The caller supplies the authenticated owner, never a request field.
+func (s *Store) DouyinFiltered(owner, body string) (bool, error) {
+	if s.app != "douyin" || owner == "" {
+		return true, errConflict
+	}
+	var v interaction
+	if err := s.record((reviewRequest{Account: owner}).controls(), &v, nil); err != nil {
+		return true, err
+	}
+	return skipText(strings.Fields(v.Keywords), body), nil
+}
+
 type dyFilterRequest struct {
 	Action, Login, Revision string
 	Keywords                *string

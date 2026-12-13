@@ -179,7 +179,7 @@
             !active && connected ? action("打开网页验证", () => douyinAction("verify", { approve_profile: true })) : null,
             !active && connected ? action("断开账号", () => douyinAction("disconnect"), "quiet") : null,
             action("刷新账号状态", refreshState, "quiet")));
-        publishing.append(element("p", "muted", "同步本人公开作品的评论与楼中楼。点赞和发送回复需分别授权，每次操作前还会请你确认。"),
+        publishing.append(element("p", "muted", "同步本人公开作品的评论与楼中楼。点赞和发送回复需分别授权。自动点赞还需在作品页或设置中单独确认开启。"),
           connected && !active ? grantSwitch("读取作品评论", account.comments_enabled,
             value => douyinAction("authorize", { allow_comments: value })) : null,
           connected && !active && account.comments_enabled ? grantSwitch("允许点赞和取消点赞", account.likes_enabled,
@@ -187,7 +187,7 @@
           connected && !active && account.comments_enabled ? grantSwitch("允许发送已确认的回复", account.replies_enabled,
             value => douyinAction("interactions", {allow_likes:account.likes_enabled, allow_replies:value})) : null,
           connected && !active ? disclosure("douyin-notices", "互动通知",
-            element("p", "muted", "开启时联网核对本人账号。仅在「执行回合」手动同步时读取，抖音可能将通知标为已读。关闭后隐藏本机记录。"),
+            element("p", "muted", "开启时联网核对本人账号。手动同步和开启自动点赞后的定时检查都可能将通知标为已读。关闭后停止自动点赞并隐藏本机记录。"),
             grantSwitch("允许同步互动通知并接受可能标为已读", account.notices_enabled,
               value => douyinAction(value ? "notice-enable" : "notice-disable", { allow_mark_read: value }))) : null,
           element("p", "muted", "断开后仍保留本机记录和原浏览器目录。切换账号时使用新目录。"));

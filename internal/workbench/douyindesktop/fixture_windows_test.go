@@ -49,6 +49,12 @@ func fixtureBrowser() browser {
 		mode, _ := os.ReadFile(filepath.Join(folder, "scenario"))
 		return string(mode)
 	}
+	created := func(path string) int64 {
+		if info, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(path)), "new-notices")); err == nil {
+			return info.ModTime().Unix()
+		}
+		return 0
+	}
 	owner := func(path string) string {
 		if note(path) == "relations" {
 			return fmt.Sprintf("%x", sha256.Sum256([]byte("901")))
@@ -64,7 +70,7 @@ func fixtureBrowser() browser {
 	}
 	return browser{
 		relation: func(ctx context.Context, path string, q sb.DouyinCommentRelationRequest, guard func() error) (sb.DouyinCommentRelation, error) {
-			row := sb.DouyinCommentRelation{CID: q.TargetID, WorkID: q.WorkID, AuthorUID: "902", ReplyID: "0", ReplyToReplyID: "0", AuthorName: "旅人", Text: "日落是在几点？"}
+			row := sb.DouyinCommentRelation{CreatedAt: created(path), SecUID: "author_1", CID: q.TargetID, WorkID: q.WorkID, AuthorUID: "902", ReplyID: "0", ReplyToReplyID: "0", AuthorName: "旅人", Text: "日落是在几点？"}
 			switch q.TargetID {
 			case "400":
 			case "500":
@@ -126,6 +132,9 @@ func fixtureBrowser() browser {
 			}
 			first := sb.DouyinNotice{ID: "880001", WorkID: "7181234567890123456", Type: 2, CreatedAt: 1796083500}
 			if note(path) == "relations" {
+				if ts := created(path); ts > 0 {
+					first.CreatedAt = ts
+				}
 				for i, target := range []string{"400", "600", "700", "800"} {
 					entry := first
 					entry.Type, entry.ID = 31, fmt.Sprint(880001+i)

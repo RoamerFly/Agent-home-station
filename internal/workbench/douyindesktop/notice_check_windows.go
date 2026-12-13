@@ -15,6 +15,7 @@ type noticeEvidence struct {
 	Ref            douyin.Notice
 	Epoch, Version string
 	Last           *noticeCheck
+	Auto           string
 }
 type noticeCheck struct {
 	State  string `json:"state"`
@@ -43,6 +44,7 @@ func (store noticeStore) view(s session) noticeList {
 				out.Items[i].Check = &noticeCheck{State: "unresolved"}
 				continue
 			}
+			out.Items[i].Auto = ev.Auto
 			out.Items[i].Version = ev.Version
 			out.Items[i].Check = ev.Last
 		}

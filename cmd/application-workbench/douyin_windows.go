@@ -60,6 +60,7 @@ func init() {
 		drafts.ActiveAccount = lib.Active
 		lib.BeforeChange = drafts.ChangeAccount
 		lib.SavedDraft = drafts.DouyinSavedDraft
+		lib.Filtered = drafts.DouyinFiltered
 		life, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		drafts.RegisterDouyin(life, api, lib)
