@@ -156,9 +156,11 @@ type Decision struct {
 	ExperienceReflection *ExperienceReflectionSelection `json:"experience_reflection,omitempty"`
 }
 type GeneratedMedia struct {
-	VoiceProfile string `json:"voice_profile_id,omitempty"`
-	VoiceID      string `json:"voice_id,omitempty"`
-	VoiceEngine  string `json:"voice_engine,omitempty"`
+	// Trusted host metadata only. The worker checkpoints this separately.
+	RequiresSourceProof bool   `json:"-"`
+	VoiceProfile        string `json:"voice_profile_id,omitempty"`
+	VoiceID             string `json:"voice_id,omitempty"`
+	VoiceEngine         string `json:"voice_engine,omitempty"`
 	// SynthesisText is the exact text supplied to a successful speech
 	// synthesizer.  It is deliberately distinct from a caption or the user's
 	// broader request: a later turn may need to tell whether a word was spoken

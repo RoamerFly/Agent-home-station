@@ -83,7 +83,7 @@ func (g localMusicRecoveryGrant) proof(ctx context.Context, p *permittedTools, m
 		return "", errors.New("music_local_recovery_scope_denied")
 	}
 	msg, err := p.manager.native.Message(ctx, t.RecoveryMessageID)
-	if err != nil || msg.ID != t.RecoveryMessageID || msg.Direction != "incoming" || msg.ThreadID != t.Thread || msg.SenderID != t.Sender || msg.Body != t.RequestedText {
+	if err != nil || msg.ID != t.RecoveryMessageID || msg.AccountID != t.Account || msg.ServerID != t.QuoteServerID || msg.Direction != "incoming" || msg.ThreadID != t.Thread || msg.SenderID != t.Sender || msg.Body != t.RequestedText {
 		return "", errors.New("music_local_recovery_source_changed")
 	}
 	at, err := time.Parse(time.RFC3339Nano, msg.CreatedAt)

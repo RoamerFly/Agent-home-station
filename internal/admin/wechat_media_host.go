@@ -318,7 +318,7 @@ func (s *wechatMediaSession) Prepare(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: "file"}); e != nil {
+		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: "file", Song: a.songUpload()}); e != nil {
 			return e
 		}
 		outputs = []companion.GeneratedMedia{{ID: a.ID + "-file", SourceID: upload.ID, AssetID: a.ID, Kind: "file", Title: a.Title, CachedMIME: a.MIME, VoiceID: a.VoiceID, VoiceEngine: a.VoiceEngine, VoiceProfile: a.VoiceProfile}}

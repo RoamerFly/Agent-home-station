@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"wechat-bot/internal/bot"
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/linuxnative"
 )
 
@@ -174,6 +175,12 @@ func (s *Server) toolsSend(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, exists := s.manager.tools.source(input.SourceID, s.manager.native.Account(), input.Kind); !exists {
 			fail(w, 400, "附件不是本账号已上传的对应类型")
+			return
+		}
+		// A console upload handle alone carries no originating conversation
+		// or requester. Use the task-bound delivery route for generated songs.
+		if !(&permittedTools{manager: s.manager}).songSourceAllowed(r.Context(), input.SourceID, companion.GeneratedMedia{Kind: input.Kind}, false) {
+			fail(w, 403, "请从原会话使用已授权的歌曲素材发送")
 			return
 		}
 	}

@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
-	"wechat-bot/internal/companion"
 
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/pluginhost"
 )
 
@@ -64,7 +64,7 @@ func (p *permittedTools) songAccessible(ctx context.Context, a mediaAsset, items
 func (p *permittedTools) checkSongOrigin(ctx context.Context, a mediaAsset, catalog *songCatalog, verify bool) bool {
 	origin := a.Song
 	if origin == nil || ctx.Err() != nil || a.Scope != assetScope(p.trace) || a.Account != p.trace.Account || !p.manager.Config().Companion.Permissions.Remember ||
-		p.localMusicAuthorization() == "" || !p.servicePluginsAllowed() || a.Hash == "" || a.ID != recordingID(a.Scope, a.Hash, origin, a.Music) {
+		origin.CloudJob != "" && a.Music != nil || a.Hash == "" || a.ID != recordingID(a.Scope, a.Hash, origin, a.Music) {
 		return false
 	}
 	if catalog.visiting == nil {
@@ -75,10 +75,17 @@ func (p *permittedTools) checkSongOrigin(ctx context.Context, a mediaAsset, cata
 	}
 	catalog.visiting[a.ID] = true
 	defer delete(catalog.visiting, a.ID)
-	if origin.CloudJob != "" {
-		return origin.TaskID == "" && a.Music == nil && p.cloudSongAccessible(ctx, *origin)
+	return p.songJobAccessible(ctx, origin, catalog, verify)
+}
+
+func (p *permittedTools) songJobAccessible(ctx context.Context, origin *songOrigin, catalog *songCatalog, verify bool) bool {
+	if origin == nil || origin.Version == "" || p.localMusicAuthorization() == "" || !p.servicePluginsAllowed() {
+		return false
 	}
-	task, ok := p.manager.agent.lookupTask(origin.TaskID, a.Account, p.trace.Thread)
+	if origin.CloudJob != "" {
+		return origin.TaskID == "" && p.cloudSongAccessible(ctx, *origin)
+	}
+	task, ok := p.manager.agent.lookupTask(origin.TaskID, p.trace.Account, p.trace.Thread)
 	if !ok || task.ID == "" || task.MusicJob == "" || task.Sender == "" || task.Sender != p.trace.Sender && !p.privileged() ||
 		task.State == "cancelled" || task.State == "stopped" || musicAudioTaskVersion(task) != origin.Version ||
 		p.manager.validateTaskSource(task) != nil || !p.manager.localMusicPluginConfigured(ctx) {
@@ -125,6 +132,15 @@ func (p *permittedTools) cloudSongAccessible(ctx context.Context, origin songOri
 }
 
 func (p *permittedTools) stagedSongAllowed(ctx context.Context, media companion.GeneratedMedia, verify bool) bool {
+	if media.AssetID == "" && p.manager != nil && p.manager.tools != nil {
+		id := media.SourceID
+		if id == "" {
+			id = media.ID
+		}
+		if media.RequiresSourceProof || p.manager.uploadByID(id).Song != nil {
+			return p.songSourceAllowed(ctx, id, media, verify)
+		}
+	}
 	if !strings.HasPrefix(media.AssetID, songAssetPrefix) {
 		return true
 	}

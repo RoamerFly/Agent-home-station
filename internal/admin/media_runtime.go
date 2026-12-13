@@ -259,16 +259,16 @@ func (s *Server) recoverMedia(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	job, err := native.ToolSendStatus(ctx, in.JobID)
-	if err != nil || job.SourceID == "" || !permittedRecipient(m.Config().Config, job.ThreadID) || !companion.MediaPermitted(m.Config().Companion.Permissions, in.Kind) {
+	if err != nil || job.ID != in.JobID || job.AccountID != "" && job.AccountID != m.native.Account() || job.SourceID == "" || !permittedRecipient(m.Config().Config, job.ThreadID) || !companion.MediaPermitted(m.Config().Companion.Permissions, in.Kind) {
 		fail(w, 400, "原任务不存在、发送权限未开放或会话不在白名单")
 		return
 	}
 	message, err := m.native.Message(ctx, in.Trace)
-	if err != nil || message.ThreadID != job.ThreadID {
+	if err != nil || message.ID != in.Trace || message.AccountID != m.native.Account() || message.Direction != "incoming" || message.SenderID == "" || message.ThreadID != job.ThreadID {
 		fail(w, 400, "原任务与接收消息不属于同一会话")
 		return
 	}
-	input := companion.Input{Channel: "wechat", Account: m.native.Account(), Thread: job.ThreadID, Text: message.Body, Sender: message.SenderID, Mode: "direct", Directed: true, IsGroup: strings.HasSuffix(job.ThreadID, "@chatroom")}
+	input := companion.Input{Channel: "wechat", TraceID: message.ID, Account: m.native.Account(), Thread: job.ThreadID, Text: message.Body, Sender: message.SenderID, Mode: "direct", Directed: true, IsGroup: strings.HasSuffix(job.ThreadID, "@chatroom")}
 	asset, err := m.rememberLegacyAsset(input, in.Kind, job.SourceID)
 	if err != nil {
 		fail(w, 400, "原始素材未通过账号归属校验")
@@ -285,6 +285,10 @@ func (s *Server) recoverMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, old := range m.mediaSeeds {
 		if old.JobID == seed.JobID {
+			if old.Trace != seed.Trace || old.SourceID != seed.SourceID || old.Input.Account != input.Account || old.Input.Sender != input.Sender || old.Input.Thread != input.Thread || old.Media.Kind != in.Kind || old.Media.AssetID != asset.ID {
+				fail(w, 409, "原任务已绑定其他消息或素材，未覆盖原回执")
+				return
+			}
 			respond(w, 200, map[string]any{"adopted": true, "asset_id": old.Media.AssetID})
 			return
 		}

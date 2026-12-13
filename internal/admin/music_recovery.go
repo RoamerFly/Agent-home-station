@@ -34,7 +34,7 @@ func (s *Server) recoverMusicMessage(w http.ResponseWriter, r *http.Request) {
 	m.op.Lock()
 	defer m.op.Unlock()
 	msg, err := m.native.Message(r.Context(), in.MessageID)
-	if err != nil || msg.ID != in.MessageID || msg.Direction != "incoming" || !permittedRecipient(m.Config().Config, msg.ThreadID) {
+	if err != nil || msg.ID != in.MessageID || msg.AccountID != m.native.Account() || msg.SenderID == "" || msg.Direction != "incoming" || !permittedRecipient(m.Config().Config, msg.ThreadID) {
 		fail(w, 400, "未找到已授权会话中的接收消息")
 		return
 	}
@@ -170,6 +170,13 @@ func (s *Server) recoverMusicMessage(w http.ResponseWriter, r *http.Request) {
 		t.MusicTitle = songTitle(recovered.Title)
 		t.MusicKind = "voice"
 		t.MusicSpec = &recovered.Recipe.songSpec
+		// A prepared provider job can name a managed voice or recording.
+		// Bind it under the original requester before accepting the handoff.
+		t.MusicResources, err = p.musicResourceDigest(ctx, t.MusicSpec, t.Sender, true)
+		if err != nil || !m.Config().Companion.Permissions.SendVoice || m.validateTaskSource(t) != nil {
+			fail(w, 409, "原歌曲来源、声线或语音权限已变化，未安排补发")
+			return
+		}
 		t.MusicDeadline = time.Now().Add(30 * time.Minute)
 		t.State = "waiting"
 		t.Checkpoint = "管理员已准备完成歌曲，补发原请求；只查询并交付，不重新生成或转换"

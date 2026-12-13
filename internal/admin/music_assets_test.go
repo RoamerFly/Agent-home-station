@@ -9,7 +9,7 @@ import (
 
 func TestGeneratedSongHistoryAndRecipeStayWithOriginalTask(t *testing.T) {
 	f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
-	f.manager.native = &fakeTools{fakeNative: f.native}
+	f.manager.native = &fullMusicStager{fakeTools: &fakeTools{fakeNative: f.native}}
 	f.manager.config.Companion.Permissions.SendFile = true
 	f.manager.config.GroupRules = []GroupRule{{ID: "room@chatroom", Mode: "mention"}}
 	p, _, _ := f.manager.toolAccess()

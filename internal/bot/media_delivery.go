@@ -33,6 +33,7 @@ type MediaSeed struct {
 	JobID        string                   `json:"job_id"`
 }
 type mediaDelivery struct {
+	RequiresSourceProof bool `json:"requires_source_proof,omitempty"`
 	// Cancellation is a durable decision made by a particular incoming
 	// message.  It is deliberately separate from a native job state: native
 	// may still report receipts for chunks which had already been claimed when
@@ -269,6 +270,29 @@ func (w *Worker) pendingMedia() bool {
 	}
 	return false
 }
+func (d *mediaDelivery) deliverySeed() MediaSeed {
+	media := companion.GeneratedMedia{RequiresSourceProof: d.RequiresSourceProof, VoiceProfile: d.VoiceProfile, VoiceID: d.VoiceID, VoiceEngine: d.VoiceEngine, SynthesisText: d.SynthesisText, SynthesisTextKnown: d.SynthesisTextKnown, ParentAssetID: d.ParentAssetID, CachedMIME: d.CachedMIME, DurationMS: d.DurationMS, URL: d.URL, Description: d.Description, AssetID: d.AssetID, Kind: d.Kind, Title: d.Title}
+	return MediaSeed{OriginInput: d.OriginInput, Key: d.Key, Trace: d.Trace, SourceID: d.SourceID, Input: d.Input, Media: media, Requester: d.CrossRequester, OriginThread: d.CrossOrigin, SourceThread: d.CrossSource, OriginTask: d.CrossTask}
+}
+
+func (w *Worker) authorizeMediaSeed(ctx context.Context, seed MediaSeed) bool {
+	if w.config.AuthorizeMediaAttempt == nil {
+		return !seed.Media.RequiresSourceProof
+	}
+	return w.config.AuthorizeMediaAttempt(ctx, seed)
+}
+
+func (w *Worker) mediaAttemptAllowed(ctx context.Context, d *mediaDelivery) bool {
+	seed := d.deliverySeed()
+	seed.Input.TraceID = d.Trace
+	if d.ResumedFrom != "" && d.Input.OriginTraceID != "" {
+		// The new operation has its own Trace, but the upload belongs to
+		// the original authorizing request.
+		seed.Input.TraceID = d.Input.OriginTraceID
+	}
+	return w.authorizeMediaSeed(ctx, seed)
+}
+
 func (w *Worker) mediaAllowed(d *mediaDelivery) bool {
 	in := d.Input
 	in.TraceID = d.Trace
@@ -280,8 +304,7 @@ func (w *Worker) mediaAllowed(d *mediaDelivery) bool {
 	}
 	routeAllowed := w.allowed[d.Input.Thread]
 	if d.CrossRequester != "" {
-		media := companion.GeneratedMedia{VoiceProfile: d.VoiceProfile, VoiceID: d.VoiceID, VoiceEngine: d.VoiceEngine, SynthesisText: d.SynthesisText, SynthesisTextKnown: d.SynthesisTextKnown, ParentAssetID: d.ParentAssetID, CachedMIME: d.CachedMIME, DurationMS: d.DurationMS, URL: d.URL, Description: d.Description, AssetID: d.AssetID, Kind: d.Kind, Title: d.Title}
-		if w.config.MediaSeedAllowed == nil || !w.config.MediaSeedAllowed(MediaSeed{OriginInput: d.OriginInput, Key: d.Key, Trace: d.Trace, SourceID: d.SourceID, Input: d.Input, Media: media, Requester: d.CrossRequester, OriginThread: d.CrossOrigin, SourceThread: d.CrossSource, OriginTask: d.CrossTask}) {
+		if w.config.MediaSeedAllowed == nil || !w.config.MediaSeedAllowed(d.deliverySeed()) {
 			return false
 		}
 		// An authenticated owner task may target a known account conversation
@@ -373,7 +396,7 @@ func (w *Worker) queueMedia(ctx context.Context, c *companion.Engine, input comp
 		w.activity(Record{Event: "send_failed", Category: "error", ThreadID: input.Thread, MessageID: input.TraceID, Reason: "media_queue_full", Status: "failed"})
 		return true
 	}
-	d := &mediaDelivery{VoiceProfile: m.VoiceProfile, VoiceID: m.VoiceID, VoiceEngine: m.VoiceEngine, SynthesisText: m.SynthesisText, SynthesisTextKnown: m.SynthesisTextKnown, ParentAssetID: m.ParentAssetID, CachedMIME: m.CachedMIME, DurationMS: m.DurationMS, URL: m.URL, Description: m.Description, Key: key, Trace: input.TraceID, Input: input, SourceID: source, AssetID: m.AssetID, Kind: m.Kind, Title: m.Title, State: "prepared", Created: time.Now().UTC()}
+	d := &mediaDelivery{RequiresSourceProof: m.RequiresSourceProof, VoiceProfile: m.VoiceProfile, VoiceID: m.VoiceID, VoiceEngine: m.VoiceEngine, SynthesisText: m.SynthesisText, SynthesisTextKnown: m.SynthesisTextKnown, ParentAssetID: m.ParentAssetID, CachedMIME: m.CachedMIME, DurationMS: m.DurationMS, URL: m.URL, Description: m.Description, Key: key, Trace: input.TraceID, Input: input, SourceID: source, AssetID: m.AssetID, Kind: m.Kind, Title: m.Title, State: "prepared", Created: time.Now().UTC()}
 	if deferred {
 		d.DeferredSource, d.SourceID = true, ""
 	}
@@ -420,7 +443,7 @@ func (w *Worker) adoptMediaSeeds() {
 		if exists || !w.allowed[seed.Input.Thread] && seed.Key == "" {
 			continue
 		}
-		d := &mediaDelivery{OriginInput: seed.OriginInput, VoiceProfile: seed.Media.VoiceProfile, VoiceID: seed.Media.VoiceID, VoiceEngine: seed.Media.VoiceEngine, SynthesisText: seed.Media.SynthesisText, SynthesisTextKnown: seed.Media.SynthesisTextKnown, ParentAssetID: seed.Media.ParentAssetID, CachedMIME: seed.Media.CachedMIME, URL: seed.Media.URL, Description: seed.Media.Description, DurationMS: seed.Media.DurationMS, Key: "adopt-" + seed.JobID, Trace: seed.Trace, Input: seed.Input, SourceID: seed.SourceID, AssetID: seed.Media.AssetID, Kind: seed.Media.Kind, Title: seed.Media.Title, ID: seed.JobID, State: "queued", Created: time.Now().UTC()}
+		d := &mediaDelivery{RequiresSourceProof: seed.Media.RequiresSourceProof, OriginInput: seed.OriginInput, VoiceProfile: seed.Media.VoiceProfile, VoiceID: seed.Media.VoiceID, VoiceEngine: seed.Media.VoiceEngine, SynthesisText: seed.Media.SynthesisText, SynthesisTextKnown: seed.Media.SynthesisTextKnown, ParentAssetID: seed.Media.ParentAssetID, CachedMIME: seed.Media.CachedMIME, URL: seed.Media.URL, Description: seed.Media.Description, DurationMS: seed.Media.DurationMS, Key: "adopt-" + seed.JobID, Trace: seed.Trace, Input: seed.Input, SourceID: seed.SourceID, AssetID: seed.Media.AssetID, Kind: seed.Media.Kind, Title: seed.Media.Title, ID: seed.JobID, State: "queued", Created: time.Now().UTC()}
 		if seed.Key != "" {
 			d.CrossTask = seed.OriginTask
 			d.CrossRequester = seed.Requester
@@ -792,6 +815,14 @@ func (w *Worker) reconcileMedia(ctx context.Context) {
 							return
 						}
 						retryCtx, stop := context.WithTimeout(ctx, 8*time.Second)
+						if !w.mediaAttemptAllowed(retryCtx, d) {
+							stop()
+							d.Retries--
+							d.State, d.Reason = "stopped", "media_source_or_authorization_changed"
+							w.mediaRecord(d, "media_stopped", "decision")
+							w.refreshMediaParent(d.Trace)
+							continue
+						}
 						next, e := n.RetryMediaJob(retryCtx, d.ID)
 						stop()
 						d.State = "queued"
@@ -854,6 +885,13 @@ func (w *Worker) reconcileMedia(ctx context.Context) {
 				}
 				w.advanceSendGate(d.Input.Thread)
 				retryCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+				if !w.mediaAttemptAllowed(retryCtx, d) {
+					stop()
+					// Reconciliation can itself resume a send. Poll only the old
+					// receipt when permission was withdrawn.
+					w.awaitMediaReceipt(d)
+					continue
+				}
 				next, e := retry.ReconcileMediaJob(retryCtx, d.ID)
 				stop()
 				d.Retries++

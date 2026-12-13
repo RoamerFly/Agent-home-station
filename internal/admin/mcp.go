@@ -829,10 +829,14 @@ func (p *permittedTools) stageOutputWithAsset(ctx context.Context, output plugin
 		if err = checkOutputAuthority(ctx); err != nil {
 			return "", err
 		}
-		if err = p.manager.tools.upload(stagedUpload{UploadSource: source, Account: p.manager.native.Account(), Kind: media.Kind}); err != nil {
+		upload := stagedUpload{UploadSource: source, Account: p.manager.native.Account(), Kind: media.Kind}
+		if original != nil && original.Song != nil {
+			upload.Song = p.bindSongUpload(original)
+		}
+		if err = p.manager.tools.upload(upload); err != nil {
 			return "", err
 		}
-		item := companion.GeneratedMedia{ID: source.ID, Kind: media.Kind, Title: filename}
+		item := companion.GeneratedMedia{ID: source.ID, Kind: media.Kind, Title: filename, RequiresSourceProof: upload.Song != nil && upload.Song.AssetID == ""}
 		if original != nil {
 			item.URL = original.URL
 			item.VoiceID, item.VoiceEngine, item.VoiceProfile = original.VoiceID, original.VoiceEngine, original.VoiceProfile
@@ -847,7 +851,7 @@ func (p *permittedTools) stageOutputWithAsset(ctx context.Context, output plugin
 			originalMedia = &assetOriginal{VoiceComplete: media.Kind == "voice", Data: data, MIME: contentType, Filename: filename}
 		}
 		originals = append(originals, *originalMedia)
-		uploads = append(uploads, stagedUpload{UploadSource: source, Account: p.trace.Account, Kind: media.Kind})
+		uploads = append(uploads, upload)
 		items = append(items, item)
 	}
 	if err := checkOutputAuthority(ctx); err != nil {

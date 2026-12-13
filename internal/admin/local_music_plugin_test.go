@@ -752,7 +752,7 @@ func TestLocalMusicProviderErrorsRequireObservedProof(t *testing.T) {
 
 func TestLocalMusicAdministratorRecoveryGrantCannotExpandJobOrSource(t *testing.T) {
 	f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
-	native := &localMusicRecoveryNative{fakeNative: f.native, message: linuxnative.Message{ID: "original-request", ThreadID: "filehelper", SenderID: "synthetic-owner", Direction: "incoming", Body: "唱个生日歌", CreatedAt: time.Now().Format(time.RFC3339Nano)}}
+	native := &localMusicRecoveryNative{fakeNative: f.native, message: linuxnative.Message{ID: "original-request", AccountID: "test", ThreadID: "filehelper", SenderID: "synthetic-owner", Direction: "incoming", Body: "唱个生日歌", CreatedAt: time.Now().Format(time.RFC3339Nano)}}
 	f.manager.native = native
 	access.trace = companion.Input{Channel: "wechat", Account: "test", Thread: "filehelper", Sender: "synthetic-owner", TraceID: "original-request"}
 	task := agentTask{ID: "adoption-task", Account: "test", Thread: "filehelper", Sender: "synthetic-owner", OriginTrace: "original-request", RecoveryMessageID: "original-request", RequestedText: native.message.Body}
@@ -772,6 +772,11 @@ func TestLocalMusicAdministratorRecoveryGrantCannotExpandJobOrSource(t *testing.
 		calls++
 		return []byte(`{"id":"prepared-job"}`), "application/json", 200, nil
 	}
+	native.message.AccountID = "another"
+	if _, err = access.newLocalMusicPluginPolicy(ctx, "GET", "/jobs/prepared-job", nil, ""); err == nil {
+		t.Fatal("foreign account adopted")
+	}
+	native.message.AccountID = "test"
 	native.message.Body = "已更正的原始消息"
 	if _, err = p.Service(ctx, j, cap, "wechat/music_bridge", p.arguments); err == nil || calls != 0 {
 		t.Fatal("changed original source retained recovery authority", err, calls)

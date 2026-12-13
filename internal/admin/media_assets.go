@@ -100,16 +100,9 @@ func assetScope(in companion.Input) string {
 // to clear its derived document index, while a missing or malformed catalogue
 // cannot establish that no media exists and must leave the derived index alone.
 func (m *Manager) loadAssetsSnapshot() ([]mediaAsset, error) {
-	b, err := os.ReadFile(filepath.Join(m.dir, "media-assets.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	var items []mediaAsset
-	if err != nil || len(b) > 16<<20 || json.Unmarshal(b, &items) != nil {
-		return nil, errors.New("媒体素材索引无法读取")
-	}
-	if items == nil { // Older writers encoded an empty catalogue as null.
-		return nil, nil
+	items, err := m.loadAssetIndex()
+	if err != nil || items == nil {
+		return items, err
 	}
 	if err := m.recoverAssetHistoryPaths(items); err != nil {
 		return nil, err
@@ -120,6 +113,20 @@ func (m *Manager) loadAssetsSnapshot() ([]mediaAsset, error) {
 		}
 	}
 	return items, nil
+}
+
+// Submission checks need the immutable upload and origin fields only. Never
+// turn a send attempt into a scan or repair of every association history.
+func (m *Manager) loadAssetIndex() ([]mediaAsset, error) {
+	b, err := os.ReadFile(filepath.Join(m.dir, "media-assets.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var items []mediaAsset
+	if err != nil || len(b) > 16<<20 || json.Unmarshal(b, &items) != nil {
+		return nil, errors.New("媒体素材索引无法读取")
+	}
+	return items, nil // Legacy writers used null for an empty catalogue.
 }
 
 func (m *Manager) loadAssets() ([]mediaAsset, error) {
@@ -580,6 +587,19 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		}
 		m.assetMu.Unlock()
 		locked = false
+		if a.Song != nil {
+			upstream := ctx
+			media := companion.GeneratedMedia{AssetID: a.ID, Kind: kind, VoiceID: a.VoiceID, VoiceProfile: a.VoiceProfile, CachedMIME: a.MIME}
+			ctx = withOutputAuthority(ctx, func(current context.Context) error {
+				if err := checkOutputAuthority(upstream); err != nil {
+					return err
+				}
+				if !p.stagedSongAllowed(current, media, false) {
+					return errMusicInputs
+				}
+				return current.Err()
+			})
+		}
 		output, err := preparePublicAudioRange(ctx, m.dir, data, conversion.effective())
 		if err != nil {
 			return "", err
@@ -640,7 +660,10 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		if e != nil {
 			return "", e
 		}
-		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: kind}); e != nil {
+		if a.generatedSong() && (!p.musicKindPermitted(kind) || !p.songAccessible(ctx, a, items, false)) {
+			return "", errMusicInputs
+		}
+		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: kind, Song: a.songUpload()}); e != nil {
 			return "", e
 		}
 		source = upload.ID
@@ -745,6 +768,24 @@ func (m *Manager) rememberLegacyAsset(in companion.Input, kind, source string) (
 	items, e := m.loadAssets()
 	if e != nil {
 		return mediaAsset{}, e
+	}
+	// Never turn an old voice chunk into an unrelated, unrestricted file.
+	// An uncached upload is usable only by the original delivery attempt.
+	proof := m.uploadByID(source).Song
+	for _, a := range items {
+		if !a.generatedSong() || !a.hasUpload(source) && (proof == nil || proof.AssetID != a.ID) {
+			continue
+		}
+		if proof != nil && (proof.AssetID != a.ID || a.Song == nil || *a.Song != proof.Origin) {
+			return mediaAsset{}, errMusicInputs
+		}
+		if _, ok := m.tools.source(source, in.Account, kind); !ok || !(&permittedTools{manager: m, trace: in}).songAccessible(context.Background(), a, items, true) {
+			return mediaAsset{}, errMusicInputs
+		}
+		return a, nil
+	}
+	if proof != nil {
+		return mediaAsset{}, errMusicInputs
 	}
 	if kind == "file" {
 		for _, a := range items {

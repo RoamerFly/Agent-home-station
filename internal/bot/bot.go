@@ -69,6 +69,7 @@ type Config struct {
 	AuthorizeMedia          func(companion.Input) bool
 	AuthorizeMediaAsset     func(companion.Input, string, string) bool
 	AuthorizeMediaSubmit    func(context.Context, companion.Input, string, string) bool
+	AuthorizeMediaAttempt   func(context.Context, MediaSeed) bool // All writes, including retries. Read-only receipts remain available.
 	PrepareMediaSource      func(context.Context, companion.Input, string, string) (string, error)
 	AgentTask               func(time.Time, func(string) bool) (*companion.Input, error)
 	AgentTaskDone           func(companion.Input, string) error
@@ -1087,6 +1088,11 @@ func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engin
 			sendTimeout = 12 * time.Minute
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+		if !w.authorizeMediaSeed(sendCtx, MediaSeed{Trace: input.TraceID, Input: input, SourceID: sourceID, Media: media}) {
+			cancel()
+			w.activity(Record{Event: "media_stopped", Category: "decision", ThreadID: input.Thread, MessageID: input.TraceID, Reason: "media_source_or_authorization_changed", Status: "stopped"})
+			return
+		}
 		status, err := sender.SendMedia(sendCtx, input.Thread, media.Kind, sourceID)
 		cancel()
 		if err != nil {

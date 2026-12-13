@@ -110,7 +110,16 @@ func (s *wechatDeliverySession) retryAllowed(ctx context.Context, status linuxna
 		return toolInputError("用户已取消原发送，停止补发")
 	}
 	for _, kind := range []string{"voice", "file", "image", "video"} {
-		if _, exists := p.manager.tools.source(status.SourceID, p.trace.Account, kind); exists && companion.MediaPermitted(p.manager.Config().Companion.Permissions, kind) {
+		if upload, exists := p.manager.tools.source(status.SourceID, p.trace.Account, kind); exists && companion.MediaPermitted(p.manager.Config().Companion.Permissions, kind) {
+			media := companion.GeneratedMedia{Kind: kind}
+			if upload.Song != nil {
+				media.AssetID = upload.Song.AssetID
+			}
+			source := p.trace
+			source.Thread = status.ThreadID
+			if !(&permittedTools{manager: p.manager, trace: source}).songSourceAllowed(ctx, status.SourceID, media, true) {
+				return errMusicInputs
+			}
 			return p.manager.checkWechatSubmission(ctx)
 		}
 	}
