@@ -107,6 +107,10 @@ func (a *accountRegistry) open(record accountRecord, initialize bool) (*accountR
 			a.root.manager.mu.Lock()
 			c := cloneConfig(a.root.manager.config)
 			a.root.manager.mu.Unlock()
+			if a.root.manager.bridge != nil {
+				// Standalone accounts never receive another account's key or station grant.
+				c = defaults()
+			}
 			// Reuse model/persona defaults, not other accounts' chat rules, memories,
 			// scheduled work or host/owner privileges. Starting is an explicit action.
 			c.Enabled = false
@@ -127,7 +131,7 @@ func (a *accountRegistry) open(record accountRecord, initialize bool) (*accountR
 			return nil, err
 		}
 	}
-	m, err := newManager(dir, filepath.Join(a.root.manager.stateDir, "accounts", accountDirectory(record.ID)), native, a.fish, a.root.manager.mobileRetired, a.root.manager.deviceIO)
+	m, err := newManager(dir, filepath.Join(a.root.manager.stateDir, "accounts", accountDirectory(record.ID)), native, a.fish, a.root.manager.mobileRetired, a.root.manager.deviceIO, a.root.manager.bridge)
 	if err != nil {
 		return nil, err
 	}

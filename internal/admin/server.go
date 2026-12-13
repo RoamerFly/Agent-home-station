@@ -106,6 +106,28 @@ func newConsoleHandler(manager *Manager, auth *websession.Store, root, standalon
 	}
 	mux.HandleFunc("GET /api/config", s.protected(func(w http.ResponseWriter, r *http.Request) { respond(w, 200, s.manager.Config()) }))
 	mux.HandleFunc("POST /api/config", s.protected(s.saveConfig))
+	if manager.bridge != nil {
+		mux.HandleFunc("POST /api/desktop-ai/probe", s.protected(func(w http.ResponseWriter, r *http.Request) {
+			var input struct {
+				Inherit bool `json:"inherit"`
+			}
+			if !decode(w, r, &input) {
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			snap, err := manager.bridge.snapshot(ctx, manager.dir, input.Inherit)
+			if err != nil {
+				fail(w, 409, err.Error())
+				return
+			}
+			manager.mu.Lock()
+			saved := *manager.config.AI
+			manager.mu.Unlock()
+			snap.Revision = saved.Revision
+			respond(w, 200, map[string]any{"model": snap.Model, "current": snap == saved})
+		}))
+	}
 	mux.HandleFunc("GET /api/persona-document", s.protected(s.getPersonaDocument))
 	mux.HandleFunc("POST /api/persona-document", s.protected(s.savePersonaDocument))
 	mux.HandleFunc("GET /api/status", s.protected(s.status))

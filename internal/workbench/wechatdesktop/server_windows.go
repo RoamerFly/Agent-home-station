@@ -60,7 +60,7 @@ func Run(control io.Reader, out io.Writer) (result error) {
 		defer func() { result = errors.Join(result, stop()) }()
 		native = client
 	}
-	m, err := admin.NewManagerWithRetiredDeviceControl(dir, filepath.Join(dir, "bot-state"), native)
+	m, err := admin.NewDesktopManager(dir, filepath.Join(dir, "bot-state"), native)
 	if err != nil {
 		return err
 	}

@@ -185,7 +185,9 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 保留整个 `wechat` 文件夹，双击 WeChat.exe。需要本机 Microsoft Edge，无需运行工作站或安装 Python。
 窗口沿用工作站“打开微信工作台”的原版控制台。可在“总览 → 流程画布”修改名称并保存，关闭后重新打开可继续编辑。
-通过左侧会话、活动、工具、角色和设置查看本机独立数据。{service}工作站 AI 连接和人格继承尚未接入，请勿用正式账号、密钥或会话测试。
+通过左侧会话、活动、工具、角色和设置查看本机独立数据。{service}请勿用正式账号、密钥或会话测试。
+
+在「设置 → 模型与语音」按账号选择 AI 来源。独立配置只使用本账号的接口和密钥，不能继承工作站人格。连接工作站时，在配套工作站保存模型并允许微信连接，再到这里检查连接、按需勾选继承工作站人格，保存并应用。检查连接不调用模型。授权限本次主人会话，断开后请重新授权和保存。连接只支持文字回复，角色引擎使用单独记录。切换来源后核对回复范围，再启动 Agent。模型调用可能收费，启动后可能自动发送。
 
 本机数据和浏览器资料在 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat`。配置和画布等文件未全部加密，请勿分享数据目录。
 升级或回退前先关闭窗口，备份本机数据，再整体替换程序文件夹。不要覆盖正式版微信目录。
@@ -712,7 +714,7 @@ def build(kind, key, output, wechat_runtime=None):
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.2"
+                version = "0.2.3"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

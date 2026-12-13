@@ -56,6 +56,7 @@ func (h *localChatService) workbenchAIRoutes(auth *websession.Store, mux *http.S
 		mux.HandleFunc("POST "+path, a.process)
 	}
 	register("bilibili", "/api/local/workbench-ai", workbenchlink.Path)
+	register("wechat", "/api/local/workbench-ai/wechat", workbenchlink.WeChatPath)
 	register("douyin", "/api/local/workbench-ai/douyin", workbenchlink.DouyinPath)
 }
 
@@ -84,8 +85,8 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		switch in.Action {
 		case "grant":
-			if a.app == "douyin" && (in.Vision || in.WorkAudio || in.WorkVideo) {
-				websession.Fail(w, 400, "当前抖音工作台仅开放文字聊天与回复草稿")
+			if a.app != "bilibili" && (in.Vision || in.WorkAudio || in.WorkVideo) {
+				websession.Fail(w, 400, "当前工作台仅开放文字请求")
 				return
 			}
 			addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
@@ -138,6 +139,36 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 }
 
 // The station forwards text decisions. Only the app can read a local snapshot.
+func wechatTextRequest(req workbenchlink.Request) bool {
+	w := req.WeChat
+	if w == nil || !workbenchlink.ValidWeChatScope(w.Scope) || req.Comment != (workbenchlink.Comment{}) || req.Chat != nil {
+		return false
+	}
+	// Reuse the text-only filter to exclude media and business data.
+	op := req.Operation
+	req.Operation = "status"
+	if !douyinTextRequest(req) {
+		return false
+	}
+	switch op {
+	case "review-context":
+		return len(w.Messages) == 0 && req.Role == ""
+	case "wechat-text":
+		for _, msg := range w.Messages {
+			if len(msg) != 2 || (msg["role"] != "user" && msg["role"] != "assistant") || strings.TrimSpace(msg["content"]) == "" {
+				return false
+			}
+		}
+		return req.ExpectedStation != "" && req.Revision != "" && len(w.Messages) > 0 && req.Inherit == (req.ExpectedPersona != "")
+	}
+	return false
+}
+func (a *workbenchAI) current(req workbenchlink.Request) bool {
+	if a.app == "wechat" {
+		return req.WeChat != nil && (req.Operation == "review-context" && req.Revision == "" || workbenchlink.CurrentWeChat(a.base, req.WeChat.Scope, req.Revision))
+	}
+	return workbenchlink.CurrentFor(a.base, a.app, req.Revision)
+}
 func douyinTextRequest(req workbenchlink.Request) bool {
 	if req.Comment.Observation != "" || req.Comment.Understanding != "" || req.Comment.OwnerNote != "" ||
 		len(req.Audio) != 0 || req.AudioVersion != "" || len(req.Frames) != 0 || len(req.Interests) != 0 ||
@@ -175,7 +206,7 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	if a.app == "douyin" && !douyinTextRequest(req) {
+	if a.app == "wechat" && !wechatTextRequest(req) || a.app != "wechat" && (req.WeChat != nil || req.Operation == "wechat-text") || a.app == "douyin" && !douyinTextRequest(req) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -188,7 +219,7 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reply.Model = model.Model
 		}
-	case "work-audio-context", "work-audio", "draft", "review-context", "chat", "comment-vision", "work-vision", "work-understanding", "work-interests":
+	case "wechat-text", "work-audio-context", "work-audio", "draft", "review-context", "chat", "comment-vision", "work-vision", "work-understanding", "work-interests":
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(l.ctx, cancel)
@@ -235,7 +266,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		return workbenchlink.Reply{Error: "未授权本人视频解读"}
 	}
 	changed := workbenchlink.Reply{Error: "授权、模型或角色已变化，请核对当前设置后重新生成"}
-	if (req.Operation == "draft" && strings.TrimSpace(req.Comment.Message) == "" && req.Comment.Observation == "") || !workbenchlink.CurrentFor(a.base, a.app, req.Revision) {
+	if (req.Operation == "draft" && strings.TrimSpace(req.Comment.Message) == "" && req.Comment.Observation == "") || !a.current(req) {
 		return changed
 	}
 	model, settings, err := a.chat.models.clientSnapshotForRole(localChatModelSelection{}, req.Inherit)
@@ -247,7 +278,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	}
 	sameModel := a.chat.models.modelGuard(settings, req.Inherit)
 	guard := func(ctx context.Context) error {
-		if !a.valid(l) || !workbenchlink.CurrentFor(a.base, a.app, req.Revision) {
+		if !a.valid(l) || !a.current(req) {
 			return errModelScopeChanged
 		}
 		return sameModel(ctx)
@@ -266,7 +297,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	}
 	if req.Operation == "review-context" {
 		reply.ChatAvailable = true
-		if a.app == "douyin" {
+		if a.app != "bilibili" {
 			return reply
 		}
 		reply.InterestsAvailable = true
@@ -289,7 +320,10 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		return changed
 	}
 	var answer string
-	if req.Operation == "work-interests" {
+	if req.Operation == "wechat-text" {
+		ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
+		answer, err = model.Chat(deepseek.WithRequestGuard(ctx, guard), "按微信工作台当前文字任务的格式要求回复。不要声称执行了任何工具操作。\n"+role, req.WeChat.Messages)
+	} else if req.Operation == "work-interests" {
 		messages := workbenchlink.InterestMessages(req.Interests, l.workVideo && l.visionRevision == settings.Revision)
 		if req.Inherit || req.Role != "" || req.ExpectedStation == "" || len(req.Frames) != 0 || len(messages) == 0 {
 			return changed

@@ -1,0 +1,228 @@
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"wechat-bot/internal/bot"
+	"wechat-bot/internal/companion"
+)
+
+// DesktopAI is account-local. Only the desktop entrypoint may enable this
+// provider. Never trust a client-supplied grant or model fingerprint.
+type DesktopAI struct {
+	Source   string `json:"source"`
+	Inherit  bool   `json:"inherit"`
+	Revision string `json:"revision"`
+	Model    string `json:"model,omitempty"`
+	Grant    string `json:"grant,omitempty"`
+	Station  string `json:"station,omitempty"`
+	Persona  string `json:"persona,omitempty"`
+}
+
+type desktopBridge interface {
+	protect(string, []byte, bool) ([]byte, error)
+	snapshot(context.Context, string, bool) (DesktopAI, error)
+	bind(string, string) error
+	verify(context.Context, string, DesktopAI) error
+	reply(context.Context, string, DesktopAI, string, []map[string]string) (string, error)
+}
+
+func (c Config) linked() bool { return c.AI != nil && c.AI.Source == "station" }
+func initDesktopAI(c *Config, b desktopBridge) error {
+	if b == nil && c.AI == nil {
+		return nil
+	}
+	if b != nil && c.AI == nil {
+		c.AI = &DesktopAI{Source: "independent"}
+		return nil
+	}
+	if b != nil {
+		a := *c.AI
+		if c.linked() && a.Grant != "" && a.Revision != "" && a.Station != "" && c.APIKey == "" && a.Inherit == (a.Persona != "") {
+			return nil
+		}
+		if a == (DesktopAI{Source: "independent", Revision: a.Revision}) {
+			return nil
+		}
+	}
+	return errors.New("微信模型来源配置无效，已停止启动")
+}
+
+type localProviderKey struct{ URL, Key string }
+
+func (m *Manager) prepareDesktopAI(old Config, c *Config, clear bool) error {
+	if m.bridge == nil && c.AI == nil {
+		return nil
+	}
+	if m.bridge == nil || c.AI == nil || old.AI == nil || old.AI.Revision != c.AI.Revision {
+		return errors.New("模型来源已变化，请刷新后重试")
+	}
+	a := DesktopAI{Source: c.AI.Source, Revision: old.AI.Revision}
+	switch a.Source {
+	case "independent":
+		if old.linked() && !clear && c.APIKey == "" {
+			path := filepath.Join(m.dir, "independent-provider.bin")
+			data, err := os.ReadFile(path)
+			if err == nil {
+				var saved localProviderKey
+				data, err = m.bridge.protect(path, data, false)
+				if err != nil || json.Unmarshal(data, &saved) != nil {
+					return errors.New("独立模型密钥文件不可读")
+				}
+				if c.BaseURL == saved.URL {
+					c.APIKey = saved.Key
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	case "station":
+		if clear || c.APIKey != old.APIKey {
+			return errors.New("连接工作站时无需填写本地密钥")
+		}
+		c.APIKey = ""
+		c.Provider, c.Model, c.BaseURL = old.Provider, old.Model, old.BaseURL
+		// Stopping must work even when the station is offline.
+		if old.linked() && old.Enabled && !c.Enabled && old.AI.Inherit == c.AI.Inherit {
+			a = *old.AI
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			snapshot, err := m.bridge.snapshot(ctx, m.dir, c.AI.Inherit)
+			if err != nil {
+				return err
+			}
+			a = snapshot
+			a.Revision = old.AI.Revision
+		}
+	default:
+		return errors.New("请选择独立配置或连接工作站")
+	}
+	if a != *old.AI {
+		// Changing consent, model or persona never restarts or resumes old work.
+		a.Revision = rand.Text()
+		c.Enabled = false
+	}
+	c.AI = &a
+	return nil
+}
+func (m *Manager) commitDesktopAI(old, c Config) error {
+	if m.bridge == nil || old.AI.Revision == c.AI.Revision {
+		return nil
+	}
+	if c.linked() && !old.linked() {
+		data, err := json.Marshal(localProviderKey{old.BaseURL, old.APIKey})
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(m.dir, "independent-provider.bin")
+		data, err = m.bridge.protect(path, data, true)
+		if err != nil {
+			return err
+		}
+		if err = writePrivate(path, data); err != nil {
+			return err
+		}
+	}
+	// The old worker has stopped before invalidating its revision.
+	return m.bridge.bind(m.dir, c.AI.Revision)
+}
+func (m *Manager) currentWorkerStateDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.workerStateDir(m.config)
+}
+func (m *Manager) workerStateDir(c Config) string {
+	if c.AI == nil || c.AI.Revision == "" {
+		return m.stateDir
+	}
+	return filepath.Join(m.stateDir, fmt.Sprintf("ai-%x", sha256.Sum256([]byte(c.AI.Revision))))
+}
+
+type stationTextModel struct {
+	m *Manager
+	c Config
+}
+
+func (p stationTextModel) Complete(ctx context.Context, prompt string) (string, error) {
+	return p.Chat(ctx, p.c.SystemPrompt, []map[string]string{{"role": "user", "content": prompt}})
+}
+func (p stationTextModel) Chat(ctx context.Context, system string, messages []map[string]string) (string, error) {
+	return p.m.bridge.reply(ctx, p.m.dir, *p.c.AI, system, messages)
+}
+
+// Only the live text chain is connected. No independent memory, local tools,
+// scheduled work, cross-media queues or provider keys enter this worker.
+func (m *Manager) runStationText(ctx context.Context, c Config) {
+	check := func(ctx context.Context) error {
+		if err := m.checkWechatSubmission(ctx); err != nil {
+			return err
+		}
+		return m.bridge.verify(ctx, m.dir, *c.AI)
+	}
+	if check(ctx) != nil {
+		m.setState("error")
+		m.log("station_authorization_expired")
+		return
+	}
+	rules := map[string]bot.GroupRule{}
+	for _, r := range c.GroupRules {
+		rules[r.ID] = bot.GroupRule{Mode: r.Mode, Prefix: r.Prefix, Persona: r.Persona, ForceReplyWhenMentioned: r.ForceReplyWhenMentioned, MentionContextEachSide: r.MentionContextEachSide}
+	}
+	friendCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	m.warmFriends(friendCtx)
+	cancel()
+	c.friendIDs = m.cachedFriends()
+	provider := stationTextModel{m, c}
+	var model bot.Model = provider
+	if c.Companion.Enabled {
+		store, err := companion.NewStore(filepath.Join(m.workerStateDir(c), "companion"))
+		if err != nil {
+			m.setState("error")
+			m.log("station_memory_unavailable")
+			return
+		}
+		defer store.Close()
+		settings := c.sharedCompanion()
+		settings.Permissions.Proactive = false
+		settings.Permissions.SendImage = false
+		settings.Permissions.SendVoice = false
+		settings.Permissions.SendVideo = false
+		settings.Permissions.SendFile = false
+		character, err := companion.New(settings, store, provider, c.SystemPrompt)
+		if err != nil {
+			m.setState("error")
+			m.log("character_configuration_error")
+			return
+		}
+		model = character
+	}
+	worker, err := bot.New(bot.Config{
+		BeforeSubmit: check, AuthorizeThread: m.authorizeConversation, Draining: m.draining,
+		StateDir: m.workerStateDir(c), Options: &c.Behavior, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second,
+		GroupRules: rules, Log: m.log, Record: m.record,
+	}, m.native, model, m.native)
+	if err != nil {
+		m.setState("error")
+		m.log("bot_configuration_error")
+		return
+	}
+	m.setWorker(worker)
+	defer m.clearWorker(worker)
+	m.setState("running")
+	if err = worker.Run(ctx); err != nil && ctx.Err() == nil {
+		m.setState("error")
+		m.log("bot_stopped_check_connection_or_checkpoint")
+	}
+	if ctx.Err() == nil && m.draining() {
+		m.setState("drained")
+	}
+}

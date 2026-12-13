@@ -109,6 +109,7 @@ type BotStatus struct {
 	LastEvent string `json:"last_event"`
 }
 type Manager struct {
+	bridge              desktopBridge
 	enrollment          enrollmentRuntime
 	packageMu           sync.Mutex
 	packages            *pluginhost.Store
@@ -216,7 +217,7 @@ func NewManagerWithRetiredDeviceControl(dir, stateDir string, native Native) (*M
 	return newManager(dir, stateDir, native, nil, true, nil)
 }
 
-func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry, mobileRetired bool, deviceIO devicespec.IOHost) (*Manager, error) {
+func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry, mobileRetired bool, deviceIO devicespec.IOHost, desktop ...desktopBridge) (*Manager, error) {
 	if native == nil || dir == "" {
 		return nil, errors.New("missing admin runtime configuration")
 	}
@@ -277,6 +278,13 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 		return nil, surfErr
 	}
 	surf.applyAutonomy(&c)
+	var bridge desktopBridge
+	if len(desktop) > 0 {
+		bridge = desktop[0]
+	}
+	if err := initDesktopAI(&c, bridge); err != nil {
+		return nil, err
+	}
 	if err := validate(c); err != nil {
 		return nil, err
 	}
@@ -284,7 +292,7 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{agent: agent, dir: dir, stateDir: stateDir, native: native, config: c, status: BotStatus{State: "disabled"}, logs: []LogEntry{}, memory: memory, tools: tools, actions: actions, mcp: mcp, plugins: plug, fish: fish, mobileRetired: mobileRetired, deviceIO: deviceIO, reminderWake: make(chan struct{}, 1)}
+	m := &Manager{bridge: bridge, agent: agent, dir: dir, stateDir: stateDir, native: native, config: c, status: BotStatus{State: "disabled"}, logs: []LogEntry{}, memory: memory, tools: tools, actions: actions, mcp: mcp, plugins: plug, fish: fish, mobileRetired: mobileRetired, deviceIO: deviceIO, reminderWake: make(chan struct{}, 1)}
 	constructionReady := false
 	defer func() {
 		if constructionReady {
@@ -443,6 +451,10 @@ func (m *Manager) Config() ConfigView {
 	return c.view()
 }
 func cloneConfig(c Config) Config {
+	if c.AI != nil {
+		v := *c.AI
+		c.AI = &v
+	}
 	if c.Companion.Grounding != nil {
 		copy := *c.Companion.Grounding
 		c.Companion.Grounding = &copy
@@ -519,6 +531,9 @@ func (m *Manager) saveLocked(input ConfigInput) (ConfigView, error) {
 	} else if next.APIKey == "" {
 		next.APIKey = previous.APIKey
 	}
+	if err := m.prepareDesktopAI(previous, &next, input.ClearKey); err != nil {
+		return ConfigView{}, err
+	}
 	if err := validate(next); err != nil {
 		return ConfigView{}, err
 	}
@@ -531,11 +546,25 @@ func (m *Manager) saveLocked(input ConfigInput) (ConfigView, error) {
 	if err = m.stop(); err != nil {
 		return ConfigView{}, err
 	}
-	if err = writePrivate(filepath.Join(m.dir, "config.json"), data); err != nil {
+	if err = m.commitDesktopAI(previous, next); err != nil {
 		if previous.Enabled {
 			m.start(previous)
 		}
 		return ConfigView{}, err
+	}
+	if err = writePrivate(filepath.Join(m.dir, "config.json"), data); err != nil {
+		if previous.linked() && m.bridge.bind(m.dir, previous.AI.Revision) != nil {
+			return ConfigView{}, err
+		}
+		if previous.Enabled {
+			m.start(previous)
+		}
+		return ConfigView{}, err
+	}
+	if m.bridge != nil && !next.linked() {
+		if e := os.Remove(filepath.Join(m.dir, "independent-provider.bin")); e != nil && !os.IsNotExist(e) {
+			m.log("independent_backup_remove_failed")
+		}
 	}
 	if next.APIKey == "" {
 		_ = os.Remove(filepath.Join(m.dir, "provider-key"))
@@ -563,6 +592,13 @@ func (m *Manager) Toggle(enabled bool) error {
 	m.mu.Lock()
 	c := cloneConfig(m.config)
 	m.mu.Unlock()
+	if enabled && c.linked() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := m.bridge.verify(ctx, m.dir, *c.AI); err != nil {
+			return err
+		}
+	}
 	c.Enabled = enabled
 	_, err := m.saveLocked(ConfigInput{Config: c})
 	return err
@@ -698,6 +734,10 @@ func (m *Manager) start(c Config) {
 		if ctx.Err() != nil {
 			return
 		}
+		if c.linked() {
+			m.runStationText(ctx, c)
+			return
+		}
 		provider, err := m.makeModel(c)
 		if err != nil {
 			m.setState("error")
@@ -768,7 +808,7 @@ func (m *Manager) start(c Config) {
 			m.log("bot_saved_state_unavailable")
 			return
 		}
-		worker, err := bot.New(bot.Config{BeforeSubmit: m.checkWechatSubmission, AuthorizeMediaAttempt: m.authorizeMediaAttempt, ObservationFailed: m.queueOwnerDetail, MediaRepairRequired: m.queueMediaRepair, BacklogSettled: m.settleBacklogReviews, AuthorizeThread: m.authorizeConversation, AgentTaskActive: m.agentTaskActive, AgentTaskReplyReady: m.taskReplyReady, AgentTask: m.claimAgentTask, AgentTaskDone: m.finishAgentTask, AgentTaskRetry: m.retryAgentTask, AgentTaskDelivery: m.updateAgentDelivery, Draining: m.draining, MediaSeeds: m.takeMediaSeeds, MediaSeedKnown: m.crossSeedKnown, MediaSeedAllowed: m.crossSeedAllowed, MediaSeedSettled: m.settleCrossMediaPart, MediaSeedReceipt: m.crossPartReceipt, MentionHistoryAllowed: m.mentionHistoryAllowed, StateDir: m.stateDir, ClosedRounds: closedRounds, SurfTask: m.claimSurf, SurfAllowed: m.surfAllowed, Options: &c.Behavior, Analyzer: mediaUnderstanding{manager: m}, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second, GroupRules: rules, Log: m.log, Record: m.record, Usage: func(thread, message string, u deepseek.Usage) {
+		worker, err := bot.New(bot.Config{BeforeSubmit: m.checkWechatSubmission, AuthorizeMediaAttempt: m.authorizeMediaAttempt, ObservationFailed: m.queueOwnerDetail, MediaRepairRequired: m.queueMediaRepair, BacklogSettled: m.settleBacklogReviews, AuthorizeThread: m.authorizeConversation, AgentTaskActive: m.agentTaskActive, AgentTaskReplyReady: m.taskReplyReady, AgentTask: m.claimAgentTask, AgentTaskDone: m.finishAgentTask, AgentTaskRetry: m.retryAgentTask, AgentTaskDelivery: m.updateAgentDelivery, Draining: m.draining, MediaSeeds: m.takeMediaSeeds, MediaSeedKnown: m.crossSeedKnown, MediaSeedAllowed: m.crossSeedAllowed, MediaSeedSettled: m.settleCrossMediaPart, MediaSeedReceipt: m.crossPartReceipt, MentionHistoryAllowed: m.mentionHistoryAllowed, StateDir: m.workerStateDir(c), ClosedRounds: closedRounds, SurfTask: m.claimSurf, SurfAllowed: m.surfAllowed, Options: &c.Behavior, Analyzer: mediaUnderstanding{manager: m}, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second, GroupRules: rules, Log: m.log, Record: m.record, Usage: func(thread, message string, u deepseek.Usage) {
 			m.recordModelUsage(thread, message, modelForBilling(c), u)
 		}}, m.native, model, m.native)
 		if err != nil {

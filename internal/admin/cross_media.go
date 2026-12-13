@@ -399,7 +399,7 @@ type crossMediaWorkerState struct {
 // a pre-submit stop. Reading both prevents a stopped batch from appearing
 // indefinitely queued to the Agent and in the private console.
 func (m *Manager) crossMediaWorkerStates() map[string]crossMediaWorkerState {
-	data, err := os.ReadFile(filepath.Join(m.stateDir, "messages-v2.json"))
+	data, err := os.ReadFile(filepath.Join(m.currentWorkerStateDir(), "messages-v2.json"))
 	if err != nil {
 		return nil
 	}

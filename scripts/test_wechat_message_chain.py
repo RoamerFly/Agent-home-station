@@ -164,7 +164,7 @@ def wait_for(condition, description):
         time.sleep(0.1)
 
 
-def run(exe, profile, platform, browser, output, restart=False):
+def run(exe, profile, platform, browser, output, restart=False, exercise=None):
     env = dict(os.environ, LOCALAPPDATA=str(profile), PATH="")
     private = profile / "AgentHome/Workbenches/wechat/Private"
     private.mkdir(parents=True, exist_ok=True)
@@ -193,6 +193,8 @@ def run(exe, profile, platform, browser, output, restart=False):
         assert get("status")["native"]["authenticated"]
         for kind, target in (("contacts", FRIEND), ("groups", ROOM)):
             assert get("catalog?kind=" + kind)["items"][0]["id"] == target
+        if exercise:
+            return exercise(page, get, post)
         if restart:
             previous = len(platform.polls)
             assert get("config")["key_configured"] and not get("config").get("api_key")
