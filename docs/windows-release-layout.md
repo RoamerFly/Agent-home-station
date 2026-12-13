@@ -28,10 +28,10 @@
 | 目标 | 入口 | 可实测范围 |
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
-| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权查询目录和读文件。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list` 和 `server_read`。尚不提供独立写入或执行 |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索和读取文件。尚无独立平台界面、账号登录或 AI |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read` 和 `server_search`。尚不提供独立写入或执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.1`，其余三包为 `0.1.1`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.2`，其余三包为 `0.1.2`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -105,13 +105,13 @@ $request | .\temp\Tool.exe --input "D:\样例\视频.mp4" --state "D:\工具数�
 - 相同调用方和工具下，原 ID 绑定输入参数、授权版本、程序和配置。重试复用原账本，改变请求会报冲突。错误通过 `error_code` 区分。主人的选择和授权来自运行入口，摘要请求中不能指定程序路径、数据目录或任意文件名。
 - 原生工作台入口支持 `--project-task --tool-root <目录> --approved-sha256 <主人独立核准的程序摘要> --input <样例文件> --state <私有目录>`。请求中的调用方应改为绑定的应用 ID。工具目录需要带 CLI 入口的项目开发包，旧源码包不适用。接入方会复核程序、任务、处理范围、续办位置和输入字节摘要。此命令用于本机主人直接操作，尚未接到平台账号、AI 调度或图形界面。
 
-### 在项目目录内查询和分段读取
+### 在项目目录内查询、搜索和分段读取
 
 在 Windows 上将项目文件和私有数据分开放置。示例使用 `D:\示例项目` 与 `D:\工具数据`，目录不能相同或相互包含。只登记愿意让当前调用方读取的项目内容。私有状态目录中的 `project-grants.json` 存有真实路径与授权，移动或备份时请妥善保管。命令行由本机主人操作，不能用来防范能自行运行本机程序或改写授权文件的其他进程。
 
 ~~~powershell
 $state = "D:\工具数据"
-.\Tool.exe --state $state --grant work --directory "D:\示例项目" --allow list,read
+.\Tool.exe --state $state --grant work --directory "D:\示例项目" --allow list,read,search
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $q = @{protocol=1; caller="local-owner"; task_id="query-1"; tool="project-development"; action="query"; operation="server_status"; parameters=@{}}
 $q | ConvertTo-Json -Compress | .\Tool.exe --state $state
@@ -124,11 +124,34 @@ $q.parameters = @{path="文档/说明.txt"; page_bytes=65536; encoding="utf8"}
 $q | ConvertTo-Json -Compress | .\Tool.exe --state $state
 ~~~
 
-- `query` 即时查询，每次核对当前授权，使用相同 ID 也会重新查读。查询结果不进入任务账本。`server_status` 返回当前可用的根 ID、授权版本及操作。根内路径从 `.` 开始，子项用 `/` 分隔。`server_list` 需要 `list` 权限，`server_read` 需要 `read` 权限，互不附带。两项都在 `resources` 传一个根 ID。明确禁止绝对路径、上跳、目录联接及硬链接文件。工具会跳过已识别的私有文件名，无法识别任意命名的敏感内容。
+- `query` 即时查询，每次核对当前授权，使用相同 ID 也会重新查读。查询结果不进入任务账本。`server_status` 返回当前可用的根 ID、授权版本及操作。根内路径从 `.` 开始，子项用 `/` 分隔。`server_list` 需要 `list` 权限，`server_read` 需要 `read` 权限，互不附带。`server_search` 另需 `search` 授权。列表、读取、搜索都在 `resources` 传一个根 ID。明确禁止绝对路径、上跳、目录联接及硬链接文件。工具会跳过已识别的私有文件名，无法识别任意命名的敏感内容。
 - 根列表默认每页 32 项，目录列表默认 200 项，可传正整数 `limit`。文件可指定非负 `offset`、`length` 和正整数 `page_bytes`，按字节计算。每次默认读 64 KiB，返回页内实际字节数及 `page_sha256`。正文默认按字节是否为有效 UTF-8 选择 `utf8` 或 `base64`。二进制建议指定 `base64`，文本指定 `utf8` 时分页避开不完整的末尾字符，页大小应足以放下一个字符。
 - 收到 `partial` 后将 `continuation` 整体传入下次 `parameters`，保留原根 ID。授权、目录列表或源文件版本变更后请重新查询。可传 `--authorization-version` 固定本次操作的授权版本。`resource_changed`、`not_found`、`access_denied` 分别表示原版本失效、目标不存在和没有可用授权。响应页要在内存中编码，较大文件请分段查读。
 - 让工作台访问前，先用 `.\Tool.exe --state $state --grant work --caller bilibili --session demo --allow list` 将目录授权给应用与指定会话。可换成 `douyin` 或 `wechat`。工作台以 `--project-task --approved-sha256 <核准摘要> --state <私有目录> --session demo` 调用，查询的 `caller` 改为工作台 ID，省略 `--input`。应用只接受已声明、已批准的程序，并按调用前的权限版本独立检查返回内容。当前会话代号由本机主人选择，尚未绑定在线身份。
 - 运行 `.\Tool.exe --state $state --revoke work --caller bilibili --session demo` 撤销一个会话。运行 `.\Tool.exe --state $state --revoke work` 撤销整个根。主人收窄权限后再恢复，已清除的会话权限需要重新授予。
+
+### 搜索文件名和内容
+
+沿用上面的 `$state`、`$q` 和 `work` 目录代号。只想让工作台查文件名时，可以只给该会话 `--allow search`。查正文需要 `--allow read,search`。每次 `--grant` 都会替换对应范围的权限，已有的权限要一并列出。
+
+~~~powershell
+$q.operation = "server_search"
+$q.parameters = @{path="."; mode="name"; content=".txt"}
+$q | ConvertTo-Json -Compress | .\Tool.exe --state $state
+
+$q.parameters = @{path="."; mode="content"; content="示例"; limit=20; exclude_dirs=@("node_modules")}
+do {
+    $page = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+    if ($page.state -eq "rejected") { throw $page.error_code }
+    $page.result.matches | Format-Table path, line, offset, length
+    if ($page.state -eq "partial") { $q.parameters = $page.continuation }
+} while ($page.state -eq "partial")
+~~~
+
+- `path` 默认为根目录 `.`，递归查找。`mode=name` 只匹配文件名，返回相对路径。默认 `mode=content` 也可直接指定单个文件。按字节精确匹配，区分大小写，保留重叠结果。`content` 默认传 UTF-8 文字，搜索任意字节串时设置 `encoding=base64` 并传入标准 Base64。
+- 正文命中给出从 1 开始的行号（按 LF 计数）、从 0 开始的字节偏移、长度和文件版本。将单个命中的 `path`、`offset`、`length`、`resource_version` 四个字段作为 `server_read` 的参数，可核对原版本对应内容。
+- 默认每页最多返回 100 个匹配、检查 1000 个文件、扫描 8 MiB 正文。可改 `limit`、`max_files`、`page_bytes`，后两项设为 0 取消该项分段边界。`bytes_scanned` 表示本页已处理字节，`total_bytes` 和 `total_matches` 为累计值。空页也要按 `partial` 继续。保留路径、匹配内容、编码和目录过滤条件，允许调整分页大小。
+- `exclude_dirs` 按目录名排除子树，不区分大小写。默认搜索全部可见文件，私有名称和链接仍受访问规则限制。检查 `coverage_complete`、`skipped_entries`、`excluded_directories` 判断覆盖情况。目录按当前内容遍历，已走过的子树不会被重新扫描。游标校验当前目录分支和正在续读的文件，项目在搜索期间有变动时建议从头重查。按 Ctrl+C 可中断，继续时重提交最后一个未完成页的参数。
 
 ## 程序与数据
 

@@ -259,7 +259,7 @@
     if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
     const label = "独立命令行预览 " + preview.version;
     if (!preview.dependencies_ready) return label + " · 待核对依赖";
-    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
     return label + " · " + (names.join("、") || "暂无可用命令");
   }
   function appSourceRow(record, listing) {

@@ -64,7 +64,7 @@ def verify_workspace(native, root, apps, pin):
     (project / "说明.txt").write_text("仅在当前会话读取", encoding="utf8")
     (project / ".env").write_text("synthetic-private", encoding="utf8")
     grant(native, root, "--grant", "overlap", "--directory", private, "--allow", "read", fail=True)
-    grant(native, root, "--grant", "work", "--directory", project, "--allow", "list,read")
+    grant(native, root, "--grant", "work", "--directory", project, "--allow", "list,read,search")
     status = dict(protocol=1, task_id="q1", caller="local-owner", action="query",
                   operation="server_status", tool="project-development", parameters={})
     listing = dict(status, operation="server_list", resources=["work"], parameters={"limit": 1})
@@ -83,6 +83,14 @@ def verify_workspace(native, root, apps, pin):
                 {"path": "图.bin", "allow": "read"}):
         rejected = invoke(native, root, dict(read, parameters=bad))
         require(rejected["state"] == "rejected" and "result" not in rejected, "ambient read succeeded")
+    search = dict(listing, operation="server_search", parameters={"content": "当前", "path": "说明.txt",
+                                                                 "page_bytes": 8})
+    first = invoke(native, root, search)
+    second = invoke(native, root, dict(search, parameters=first["continuation"]))
+    require(first["state"] == "partial" and first["result"]["matches"] == [] and
+            second["result"]["matches"][0]["offset"] == 6, "Chinese match crossing direct pages")
+    hidden = invoke(native, root, dict(search, parameters={"content": "synthetic-private"}))
+    require(hidden["state"] == "completed" and hidden["result"]["total_matches"] == 0, "private search hit")
     for key, exe in apps.items():
         app = root / "applications" / key / exe.name
         options = ("--project-task", "--approved-sha256", pin, "--session", "demo")
@@ -98,7 +106,23 @@ def verify_workspace(native, root, apps, pin):
         require(invoke(app, root, app_read, *options)["result"]["content"] == "仅在当前会话读取",
                 "authorized app could not read text")
         require(invoke(app, root, app_read, *options[:-1], "other")["state"] == "rejected", "session leak")
+        app_search = dict(search, caller=key)
+        require(invoke(app, root, app_search, *options)["error_code"] == "access_denied", "read implied search")
+        grant(native, root, "--grant", "work", *scope, "--allow", "search")
+        names = dict(app_search, parameters={"mode": "name", "content": "说明"})
+        require(invoke(app, root, names, *options)["result"]["matches"] == [{"path": "说明.txt"}], "name match")
+        require(invoke(app, root, app_search, *options)["error_code"] == "access_denied", "search implied read")
+        grant(native, root, "--grant", "work", *scope, "--allow", "read,search")
+        part = invoke(app, root, app_search, *options)
+        continuation = dict(app_search, parameters=part["continuation"])
+        rest = invoke(app, root, continuation, *options)
+        hit, = rest["result"]["matches"]
+        params = {field: hit[field] for field in ("path", "offset", "length", "resource_version")}
+        require(invoke(app, root, dict(app_read, parameters=params), *options)["result"]["content"] == "当前",
+                "search and read versions disagree")
+        require(invoke(app, root, continuation, *options[:-1], "other")["state"] == "rejected", "cursor shared")
         grant(native, root, "--revoke", "work", *scope)
+        require(invoke(app, root, continuation, *options)["state"] == "rejected", "revoked search returned data")
         require(invoke(app, root, app_read, *options)["state"] == "rejected", "revoked read returned data")
     grant(native, root, "--revoke", "work")
     require(invoke(native, root, read)["state"] == "rejected", "removed root still readable")
@@ -219,7 +243,7 @@ def verify(package=None, station_catalog=False):
             row, = catalog["tools"]
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
-                    ["project.digest", "server_status", "server_list", "server_read"], "wrong native catalog")
+                    ["project.digest", "server_status", "server_list", "server_read", "server_search"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
             invoke(app, root, app_request, *flags, "0" * 64, fail=True)
@@ -254,7 +278,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, binary and session revocation, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

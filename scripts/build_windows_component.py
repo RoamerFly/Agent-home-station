@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 CHANNEL = "development-preview"
 
 
@@ -72,12 +72,17 @@ def directory_capabilities():
         ("server_read", "按资源 ID、相对路径和字节范围读取文件",
          dict(path=text, offset=nonnegative, length=nonnegative, page_bytes=positive,
               resource_version=text, encoding={"type": "string", "enum": ["utf8", "base64"]})),
+        ("server_search", "按文件名或正文精确搜索。文件名需要 search 权限，正文另需 read。按 continuation 续查，命中位置可交给 server_read",
+         dict(paging, path=text, content={"type": "string", "minLength": 1},
+              mode={"type": "string", "enum": ["name", "content"]},
+              encoding={"type": "string", "enum": ["utf8", "base64"]},
+              max_files=nonnegative, page_bytes=nonnegative, exclude_dirs={"type": "array", "items": text})),
     ]
     for op, label, fields in queries:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
                "permissions": ["workspace.read"],
                "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
-                                "required": ["path"] if op == "server_read" else []},
+                                "required": {"server_read": ["path"], "server_search": ["content"]}.get(op, [])},
                "output_schema": {"type": "object"}}
 
 
@@ -115,11 +120,11 @@ $pin = "替换为获准的工具程序摘要"
 $q = '{{"protocol":1,"task_id":"roots","caller":"{key}","tool":"project-development","action":"query","operation":"server_status","parameters":{{}}}}'
 $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" --session demo
 ~~~
-可按工具说明使用 server_list 和 server_read，同样保留本工作台的 caller 与会话参数。
+可按工具说明使用 server_list、server_read，项目开发 0.1.2 起还可用 server_search。同样保留本工作台的 caller 与会话参数。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
     return text + """
-本版可计算单文件 SHA-256，也支持在授权目录列出文件和分段读取。以下路径请换成自己的样例文件和私有任务目录。
+本版可计算单文件 SHA-256，也支持在授权目录列出文件、搜索和分段读取。以下路径请换成自己的样例文件和私有任务目录。
 
 ~~~powershell
 $request = '{"protocol":1,"task_id":"example-1","caller":"local-owner","tool":"project-development","action":"submit","operation":"project.digest","resources":["input"],"parameters":{}}'
@@ -133,10 +138,10 @@ $request | .\\Tool.exe --input "D:\\示例\\文件.bin" --state "D:\\工具数�
 ## 选择目录和权限
 
 只登记用于开发的普通目录。不要把账号、登录凭据或其他私密资料放在其中。工具数据与项目须分开放置，不能互相包含。
-将以下示例路径替换成实际目录。`work` 是自定义的目录代号，`list` 允许列目录，`read` 允许读文件。
+将以下示例路径替换成实际目录。`work` 是自定义的目录代号，`list` 允许列目录，`read` 允许读文件，`search` 允许查文件名。搜索正文同时需要 search 和 read。
 ~~~powershell
 $state = "D:\\工具数据"
-.\\Tool.exe --state $state --grant work --directory "D:\\示例项目" --allow list,read
+.\\Tool.exe --state $state --grant work --directory "D:\\示例项目" --allow list,read,search
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $q = @{protocol=1;task_id="q1";caller="local-owner";tool="project-development";action="query";operation="server_status";parameters=@{}}
 $q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
@@ -147,14 +152,23 @@ $q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
 $q.operation = "server_read"
 $q.parameters = @{path="文档/说明.txt";page_bytes=65536;encoding="utf8"}
 $q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
+$q.operation = "server_search"
+$q.parameters = @{path=".";mode="name";content=".txt"}
+$q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
+$q.parameters = @{path=".";mode="content";content="示例";limit=20}
+$q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
 ~~~
+搜索按字节精确匹配并区分大小写。正文默认按 UTF-8 查找，二进制可在 content 传标准 Base64 并设 encoding 为 base64。
+正文命中结果中的 path、offset、length、resource_version 可直接作为 server_read 参数，读取同一版本的匹配内容。
+每页默认 100 个匹配、1000 个文件和 8 MiB 扫描量。可设置 limit、max_files、page_bytes，后两项设 0 取消对应分页边界。
+空页仍可能有后续。coverage_complete 为 false 时请检查续查位置、排除目录和跳过的条目。
 查询使用相对路径，子目录用 / 分隔。返回 partial 时将 continuation 整体作为下一次 parameters。
 按字节读取二进制文件时用 base64。查询每次重新检查权限，文件正文不会写入任务账本。
 
 要给工作台单独开放目录，将下面的 bilibili 换成 bilibili、douyin 或 wechat，demo 换成指定会话 ID。
 按需要分别执行授权或撤销命令。撤销目录会同时清除该目录的会话授权。
 ~~~powershell
-.\\Tool.exe --state $state --grant work --caller bilibili --session demo --allow list,read
+.\\Tool.exe --state $state --grant work --caller bilibili --session demo --allow list,read,search
 .\\Tool.exe --state $state --revoke work --caller bilibili --session demo
 .\\Tool.exe --state $state --revoke work
 ~~~
@@ -185,7 +199,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.1"
+            version = "0.2.2"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

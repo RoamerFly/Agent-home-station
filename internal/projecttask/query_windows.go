@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"wechat-bot/internal/agenthost"
@@ -160,6 +160,11 @@ func (w workspace) query(ctx context.Context, req tooltask.Request, check func()
 			return "", nil, nil, tooltask.ErrDenied
 		}
 		result, next, err = grant.list(ctx, page.Version, req.Parameters, check)
+	case "server_search":
+		if !slices.Contains(grant.Allow, "search") {
+			return "", nil, nil, tooltask.ErrDenied
+		}
+		result, next, err = grant.search(ctx, page.Version, w.scope, req.Parameters, check)
 	case "server_read":
 		if !slices.Contains(grant.Allow, "read") {
 			return "", nil, nil, tooltask.ErrDenied
@@ -207,6 +212,63 @@ func (g selectedRoot) openDir(path string) (*os.Root, error) {
 	return dir, nil
 }
 
+// Only the visible names are shared by listing and recursive search.
+// A skipped entry never becomes an alternate route to its contents.
+func (g selectedRoot) entries(ctx context.Context, path string, check func() error) ([]entry, int, error) {
+	dir, err := g.openDir(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer dir.Close()
+	f, err := workspacefs.OpenDirectory(dir, ".")
+	if err != nil {
+		return nil, 0, tooltask.ErrDenied
+	}
+	defer f.Close()
+	entries := []entry{}
+	skipped := 0
+	for {
+		if err := check(); err != nil {
+			return nil, 0, err
+		}
+		batch, err := f.ReadDir(128)
+		if err != nil && err != io.EOF {
+			return nil, 0, tooltask.ErrDenied
+		}
+		for _, d := range batch {
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			if !publicPath(d.Name()) || d.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			var file *os.File
+			var e error
+			if d.IsDir() {
+				file, e = workspacefs.OpenDirectory(dir, d.Name())
+			} else {
+				file, e = workspacefs.OpenRegular(dir, d.Name())
+			}
+			if e != nil {
+				skipped++
+				continue
+			}
+			_, e = identity(file, filepath.Join(g.Path, filepath.FromSlash(path), d.Name()))
+			file.Close()
+			if e == nil {
+				entries = append(entries, entry{d.Name(), d.IsDir()})
+			} else {
+				skipped++
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.Name, b.Name) })
+	return entries, skipped, nil
+}
+
 type listParams struct {
 	Path   string `json:"path"`
 	Cursor string `json:"cursor,omitempty"`
@@ -225,53 +287,10 @@ func (g selectedRoot) list(ctx context.Context, version string, raw json.RawMess
 	if p.Path == "" {
 		p.Path = "."
 	}
-	dir, err := g.openDir(p.Path)
+	entries, _, err := g.entries(ctx, p.Path, check)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer dir.Close()
-	f, err := workspacefs.OpenDirectory(dir, ".")
-	if err != nil {
-		return nil, nil, tooltask.ErrDenied
-	}
-	defer f.Close()
-	entries := []entry{}
-	for {
-		if err := check(); err != nil {
-			return nil, nil, err
-		}
-		batch, err := f.ReadDir(128)
-		if err != nil && err != io.EOF {
-			return nil, nil, tooltask.ErrDenied
-		}
-		for _, d := range batch {
-			if ctx.Err() != nil {
-				return nil, nil, ctx.Err()
-			}
-			if !publicPath(d.Name()) || d.Type()&os.ModeSymlink != 0 {
-				continue
-			}
-			var file *os.File
-			var e error
-			if d.IsDir() {
-				file, e = workspacefs.OpenDirectory(dir, d.Name())
-			} else {
-				file, e = workspacefs.OpenRegular(dir, d.Name())
-			}
-			if e != nil {
-				continue
-			}
-			_, e = identity(file, filepath.Join(g.Path, filepath.FromSlash(p.Path), d.Name()))
-			file.Close()
-			if e == nil {
-				entries = append(entries, entry{d.Name(), d.IsDir()})
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-	}
-	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.Name, b.Name) })
 	revision := sumJSON([]any{version, g.Identity, p.Path, entries})
 	limit, offset := 200, 0
 	if p.Limit != nil {
@@ -294,6 +313,55 @@ func (g selectedRoot) list(ctx context.Context, version string, raw json.RawMess
 	return result, nil, nil
 }
 
+// The read and search operations must agree on the exact file version.
+func (g selectedRoot) openFile(version, name string) (*localinput.File, string, error) {
+	if !fs.ValidPath(name) || strings.Contains(name, `\`) || !publicPath(filepath.FromSlash(name)) {
+		return nil, "", tooltask.ErrDenied
+	}
+	rel := filepath.FromSlash(name)
+	dir, err := g.openDir(filepath.ToSlash(filepath.Dir(rel)))
+	if err != nil {
+		return nil, "", err
+	}
+	defer dir.Close()
+	st, err := dir.Lstat(filepath.Base(rel))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", errMissing
+	}
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, "", tooltask.ErrDenied
+	}
+	path := filepath.Join(g.Path, rel)
+	f, err := localinput.Open(path)
+	if err != nil {
+		return nil, "", tooltask.ErrDenied
+	}
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(st, actual) {
+		f.Close()
+		return nil, "", tooltask.ErrChanged
+	}
+	if _, err = identity(f.File, path); err != nil {
+		f.Close()
+		return nil, "", err
+	}
+	// FILE_BASIC_INFO.ChangeTime also changes if a same-size edit restores
+	// the previous last-write timestamp. Do not combine those two files.
+	// Windows requires an aligned FILE_BASIC_INFO (four 64-bit times,
+	// followed by attributes and padding), not a byte-aligned buffer.
+	var basic struct {
+		Creation, Access, Write, Change int64
+		Attributes                      uint32
+		_                               uint32
+	}
+	if windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))) != nil {
+		f.Close()
+		return nil, "", tooltask.ErrDenied
+	}
+	revision := sumJSON([]any{version, g.Identity, f.Revision, basic.Change})
+	return f, revision, nil
+}
+
 type readParams struct {
 	Path            string `json:"path"`
 	Offset          int64  `json:"offset"`
@@ -308,42 +376,11 @@ func (g selectedRoot) read(version string, raw json.RawMessage, check func() err
 	if tooltask.Decode(raw, &p) != nil || p.Offset < 0 || p.Length != nil && *p.Length < 0 || p.PageBytes != nil && *p.PageBytes < 1 || p.Encoding != "" && p.Encoding != "base64" && p.Encoding != "utf8" {
 		return nil, nil, tooltask.ErrInvalid
 	}
-	if !fs.ValidPath(p.Path) || strings.Contains(p.Path, `\`) || !publicPath(filepath.FromSlash(p.Path)) {
-		return nil, nil, tooltask.ErrDenied
-	}
-	rel := filepath.FromSlash(p.Path)
-	dir, err := g.openDir(filepath.ToSlash(filepath.Dir(rel)))
+	f, revision, err := g.openFile(version, p.Path)
 	if err != nil {
 		return nil, nil, err
-	}
-	defer dir.Close()
-	st, err := dir.Lstat(filepath.Base(rel))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, errMissing
-	}
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, nil, tooltask.ErrDenied
-	}
-	path := filepath.Join(g.Path, rel)
-	f, err := localinput.Open(path)
-	if err != nil {
-		return nil, nil, tooltask.ErrDenied
 	}
 	defer f.Close()
-	actual, err := f.Stat()
-	if err != nil || !os.SameFile(st, actual) {
-		return nil, nil, tooltask.ErrChanged
-	}
-	if _, err = identity(f.File, path); err != nil {
-		return nil, nil, err
-	}
-	// FILE_BASIC_INFO.ChangeTime also changes if a same-size edit restores
-	// the previous last-write timestamp. Do not combine those two files.
-	var basic [40]byte
-	if windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo, &basic[0], uint32(len(basic))) != nil {
-		return nil, nil, tooltask.ErrDenied
-	}
-	revision := sumJSON([]any{version, g.Identity, f.Revision, binary.LittleEndian.Uint64(basic[24:32])})
 	if p.ResourceVersion != "" && p.ResourceVersion != revision {
 		return nil, nil, tooltask.ErrChanged
 	}

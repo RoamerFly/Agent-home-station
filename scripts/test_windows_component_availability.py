@@ -64,7 +64,7 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-def verify_ui(origin, offline, directory_access):
+def verify_ui(origin, offline, capabilities):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
@@ -82,7 +82,9 @@ def verify_ui(origin, offline, directory_access):
         page.locator('[data-tool="project-development"]').click()
         dialog = page.locator("#tool-dialog")
         expect(dialog).to_contain_text("文件摘要")
-        if directory_access:
+        if "server_search" in capabilities:
+            expect(dialog).to_contain_text("分段读取、搜索文件")
+        if "server_read" in capabilities:
             expect(dialog).to_contain_text("授权目录、目录列表、分段读取")
         expect(dialog).to_contain_text("未获调用授权")
         expect(dialog.get_by_role("button", name="启用", exact=True)).to_have_count(0)
@@ -167,7 +169,7 @@ def verify(previews, ui):
                 for row in rows:
                     check_preview(row, repaired or row["id"] != "wechat", "tools.list")
                     if row["id"] == "bilibili":
-                        offline = row["native"]["version"] in ("0.2.0", "0.2.1")
+                        offline = row["native"]["version"] in ("0.2.0", "0.2.1", "0.2.2")
                     if row["switch"] != "not_registered" or row["workbench_mounted"]:
                         raise RuntimeError("preview exposed a workbench")
                     if row["source_available"] or row["install_state"] != "not_installed":
@@ -180,7 +182,7 @@ def verify(previews, ui):
                     template = Path(__file__).resolve().parents[1] / "templates/plugins/python-stdio"
                     shutil.copytree(template, package / "publictools/example-echo")
                     preview = next(row for row in tools if row["id"] == tool)
-                    verify_ui(origin, offline, "server_read" in preview["native"]["capabilities"])
+                    verify_ui(origin, offline, preview["native"]["capabilities"])
                     tools = request("/api/local/project-tools")["tools"]
                     echo = next(row for row in tools if row["id"] == "example-echo")
                     if not echo["installed"] or echo["enabled"]:
@@ -209,10 +211,12 @@ def check_preview(row, valid, operation):
     if row["catalog_state"] != ("standalone" if valid else "invalid") or native["verified"] != valid:
         raise RuntimeError("incorrect preview state for " + row["id"])
     expected = [operation] if valid else []
-    if valid and row["id"] == "bilibili" and native["version"] in ("0.2.0", "0.2.1"):
+    if valid and row["id"] == "bilibili" and native["version"] in ("0.2.0", "0.2.1", "0.2.2"):
         expected.append("bilibili.comments")
-    if valid and row["id"] == "project-development" and native["version"] == "0.1.1":
+    if valid and row["id"] == "project-development" and native["version"] in ("0.1.1", "0.1.2"):
         expected.extend(["server_status", "server_list", "server_read"])
+        if native["version"] == "0.1.2":
+            expected.append("server_search")
     if native["station_authorized"] or native.get("capabilities", []) != expected:
         raise RuntimeError("incorrect capability or authorization for " + row["id"])
 

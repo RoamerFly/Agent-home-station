@@ -111,7 +111,7 @@ func main() {
 	grant := flag.String("grant", "", "登记目录 ID，或授权工作台会话使用此目录")
 	revoke := flag.String("revoke", "", "撤销指定目录或对应会话的授权")
 	directory := flag.String("directory", "", "主人选定的项目目录，仅用于登记")
-	allow := flag.String("allow", "", "授权操作，用逗号分隔 list 和 read")
+	allow := flag.String("allow", "", "授权操作，用逗号分隔 list、read、search")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

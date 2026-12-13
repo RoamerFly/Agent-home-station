@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,8 +28,8 @@ type projectOptions struct {
 	input, state, approved, session string
 }
 
-func runProject(name string, raw []byte, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
+func runProject(ctx context.Context, name string, raw []byte, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = filepath.Dir(name)
 	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH="}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
@@ -75,7 +76,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 		return errors.New("工具程序与主人批准的 SHA-256 不符")
 	}
 	if req.Action == "query" {
-		if o.input != "" || o.session == "" || !slices.Contains([]string{"server_status", "server_list", "server_read"}, req.Operation) ||
+		if o.input != "" || o.session == "" || !slices.Contains([]string{"server_status", "server_list", "server_read", "server_search"}, req.Operation) ||
 			!slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
 				return c.ID == req.Operation && c.Discoverable && c.Implementation == "ready"
 			}) {
@@ -88,7 +89,8 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 		access := projecttask.Access{Caller: id, Session: o.session, State: state}
 		// The application revalidates the query independently of the child.
 		// Only the application-verified result may leave this boundary.
-		ctx := context.Background()
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
 		probe := req
 		probe.Operation, probe.Resources, probe.Parameters = "server_status", nil, json.RawMessage(`{}`)
 		expected := access.Query(ctx, probe)
@@ -96,7 +98,10 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 			expected.Operation = req.Operation
 			return json.NewEncoder(out).Encode(expected)
 		}
-		data, err := runProject(name, raw, "--caller", id, "--state", state, "--session", o.session, "--authorization-version", expected.Authorization)
+		data, err := runProject(ctx, name, raw, "--caller", id, "--state", state, "--session", o.session, "--authorization-version", expected.Authorization)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			return tooltask.ErrDenied
 		}
@@ -119,7 +124,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 	if err != nil {
 		return tooltask.ErrDenied
 	}
-	data, err := runProject(name, raw, "--caller", id, "--input", input.Name(), "--state", state)
+	data, err := runProject(context.Background(), name, raw, "--caller", id, "--input", input.Name(), "--state", state)
 	var r tooltask.Receipt
 	if err != nil || tooltask.Decode(data, &r) != nil || r.Protocol != tooltask.Protocol ||
 		r.TaskID != req.TaskID || r.Caller != id || r.Tool != req.Tool {
