@@ -1,5 +1,6 @@
 """Direct and workbench calls against fresh Windows binaries, no station or login."""
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -33,7 +34,8 @@ def build(root, target, key):
 def invoke(exe, root, request, *extra, fail=False):
     env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
     env.update(PATH="", TEMP=str(root), TMP=str(root), USERPROFILE=str(root))
-    process = subprocess.run([exe, "--input", root / "输入 样例.bin", "--state", root / "ledger", *extra],
+    selected = [] if request["action"] == "query" else ["--input", root / "输入 样例.bin"]
+    process = subprocess.run([exe, *selected, "--state", root / "ledger", *extra],
                              input=json.dumps(request).encode(), cwd=root, capture_output=True, env=env,
                              creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
     if fail:
@@ -42,6 +44,66 @@ def invoke(exe, root, request, *extra, fail=False):
     require(process.returncode == 0, "call failed: " + process.stderr.decode("utf8", "replace"))
     require(str(root).encode() not in process.stdout and b"plugins.sqlite" not in process.stdout, "path leak")
     return json.loads(process.stdout)
+
+
+def grant(native, root, *args, fail=False):
+    result = subprocess.run([native, "--state", root / "ledger", *args], cwd=root, capture_output=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=30, stdin=subprocess.DEVNULL)
+    if fail:
+        require(result.returncode != 0 and not result.stdout, "invalid grant accepted")
+        return
+    require(result.returncode == 0 and json.loads(result.stdout)["saved"], "grant edit failed")
+
+
+def verify_workspace(native, root, apps, pin):
+    project = root / "中文 项目"
+    project.mkdir()
+    private = root / "ledger"
+    data = bytes(range(256)) * 1025
+    (project / "图.bin").write_bytes(data)
+    (project / "说明.txt").write_text("仅在当前会话读取", encoding="utf8")
+    (project / ".env").write_text("synthetic-private", encoding="utf8")
+    grant(native, root, "--grant", "overlap", "--directory", private, "--allow", "read", fail=True)
+    grant(native, root, "--grant", "work", "--directory", project, "--allow", "list,read")
+    status = dict(protocol=1, task_id="q1", caller="local-owner", action="query",
+                  operation="server_status", tool="project-development", parameters={})
+    listing = dict(status, operation="server_list", resources=["work"], parameters={"limit": 1})
+    read = dict(listing, operation="server_read", parameters={"path": "图.bin", "page_bytes": 150001})
+    require(invoke(native, root, status)["result"]["directories"][0]["id"] == "work", "grant lost")
+    first = invoke(native, root, listing)
+    second = invoke(native, root, dict(listing, parameters=first["continuation"]))
+    require(first["state"] == "partial" and second["state"] == "completed" and
+            [p["result"]["entries"][0]["name"] for p in (first, second)] == ["图.bin", "说明.txt"],
+            "directory page or private filter mismatch")
+    first = invoke(native, root, read)
+    second = invoke(native, root, dict(read, parameters=first["continuation"]))
+    require(b"".join(base64.b64decode(p["result"]["content"]) for p in (first, second)) == data,
+            "binary continuation changed content")
+    for bad in ({"path": "../ledger/project-grants.json"}, {"path": ".env"}, {"path": str(project / "图.bin")},
+                {"path": "图.bin", "allow": "read"}):
+        rejected = invoke(native, root, dict(read, parameters=bad))
+        require(rejected["state"] == "rejected" and "result" not in rejected, "ambient read succeeded")
+    for key, exe in apps.items():
+        app = root / "applications" / key / exe.name
+        options = ("--project-task", "--approved-sha256", pin, "--session", "demo")
+        scope = ("--caller", key, "--session", "demo")
+        app_read = dict(read, caller=key, parameters={"path": "说明.txt"})
+        require(invoke(app, root, dict(status, caller=key), *options)["result"]["total"] == 0,
+                "app inherited owner grants")
+        grant(native, root, "--grant", "work", *scope, "--allow", "list")
+        require(invoke(app, root, dict(listing, caller=key), *options)["state"] == "partial", "list failed")
+        require(invoke(app, root, app_read, *options)["error_code"] == "access_denied", "list implied read")
+        grant(native, root, "--grant", "work", *scope, "--allow", "list,read")
+        invoke(app, root, app_read, "--project-task", "--session", "demo", "--approved-sha256", "0"*64, fail=True)
+        require(invoke(app, root, app_read, *options)["result"]["content"] == "仅在当前会话读取",
+                "authorized app could not read text")
+        require(invoke(app, root, app_read, *options[:-1], "other")["state"] == "rejected", "session leak")
+        grant(native, root, "--revoke", "work", *scope)
+        require(invoke(app, root, app_read, *options)["state"] == "rejected", "revoked read returned data")
+    grant(native, root, "--revoke", "work")
+    require(invoke(native, root, read)["state"] == "rejected", "removed root still readable")
+    require(not any("仅在当前会话读取".encode() in f.read_bytes() for f in private.rglob("*") if f.is_file()),
+            "transient file content persisted")
 
 
 def verify_offline_comments(exe, key, root):
@@ -79,7 +141,7 @@ def verify_offline_comments(exe, key, root):
     call(fail=True)
 
 
-def verify(package=None):
+def verify(package=None, station_catalog=False):
     if package is not None:
         # Older verification commands pass a station sample. Never use it
         # to populate a standalone package or supply its runtime.
@@ -156,7 +218,8 @@ def verify(package=None):
             catalog = discover(app, key, root)
             row, = catalog["tools"]
             require(not catalog["issues"] and row["delivery"] == "standalone" and
-                    [cap["id"] for cap in row["capabilities"]] == ["project.digest"], "wrong native catalog")
+                    [cap["id"] for cap in row["capabilities"]] ==
+                    ["project.digest", "server_status", "server_list", "server_read"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
             invoke(app, root, app_request, *flags, "0" * 64, fail=True)
@@ -172,6 +235,7 @@ def verify(package=None):
         combined = check_components(tools, root / "applications", require_runtimes=True)
         require(combined["ok"] and not combined["warnings"], "native component dependency mismatch")
         native = tools / "项目开发" / native.name
+        verify_workspace(native, root, apps, pin)
         # Reject a tool outside the declared range even when the EXE is still pinned.
         manifest = native.parent / "plugin.json"
         original = manifest.read_bytes()
@@ -181,10 +245,21 @@ def verify(package=None):
         sample.write_bytes(raw + b"changed")
         stale = invoke(native, root, dict(resume, task_id="stale"))
         require(stale["error_code"] == "resource_changed", "stale continuation accepted")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, concurrent replay, conflict, pin, partial, resume, stale source")
+        if station_catalog:
+            native.parent.rename(tools / "project-development")
+            test = subprocess.run(
+                ["go", "test", "./internal/station", "-count=1", "-run", "^TestNativeComponentCatalog$", "-v"],
+                cwd=SOURCE, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=180,
+                env=dict(os.environ, AHS_NATIVE_PREVIEW_ROOT=str(root), AGENT_STATION_URL="http://127.0.0.1:1"))
+            require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
+                    (test.stdout + test.stderr).decode("utf8", "replace"))
+            print("Passed: TestNativeComponentCatalog against the four temporary builds")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, binary and session revocation, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", type=Path, help="optional legacy adapter regression sample")
-    verify(parser.parse_args().package)
+    parser.add_argument("--station-catalog", action="store_true", help="also check isolated station discovery")
+    args = parser.parse_args()
+    verify(args.package, args.station_catalog)

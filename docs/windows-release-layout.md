@@ -28,10 +28,10 @@
 | 目标 | 入口 | 可实测范围 |
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
-| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可调用文件摘要。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，不含旧版依赖宿主的文件操作 |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权查询目录和读文件。尚无独立平台界面、账号登录或 AI |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list` 和 `server_read`。尚不提供独立写入或执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.0`，其余三包为 `0.1.0`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.1`，其余三包为 `0.1.1`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -102,8 +102,33 @@ $request | .\temp\Tool.exe --input "D:\样例\视频.mp4" --state "D:\工具数�
 - `effective_parameters` 记录生效参数。进度给出单位、起点、已处理量和请求总量。`artifacts` 中的字节数与摘要仅覆盖当次实际处理段。分段摘要不能拼接成整文件 SHA-256。需要完整摘要时不传分页参数。
 - `partial` 表示本次有已核验的结果且还有剩余。新建任务 ID，把 `continuation` 整个对象作为下一次的 `parameters`。其中 `resource_version` 绑定本机路径、文件标识、大小和修改时间等元数据，变化后须重新选择范围。版本检查本身不能证明文件内容相同。
 - `status` 和 `cancel` 只传协议、调用方、任务 ID、工具和动作。取消请求已登记时 `cancel_requested` 为真，收到 `cancelled` 才能确认停止。进程中断可能留下 `in_progress_or_unknown` 或 `needs_review`，应查看原任务及产物，避免再次提交副作用。
-- 相同调用方和工具下，原 ID 绑定输入参数、授权版本、程序和配置。重试复用原账本，改变请求会报冲突。错误通过 `error_code` 区分。主人的选择和授权来自运行入口，模型请求中不能指定程序路径、数据目录或任意文件名。
+- 相同调用方和工具下，原 ID 绑定输入参数、授权版本、程序和配置。重试复用原账本，改变请求会报冲突。错误通过 `error_code` 区分。主人的选择和授权来自运行入口，摘要请求中不能指定程序路径、数据目录或任意文件名。
 - 原生工作台入口支持 `--project-task --tool-root <目录> --approved-sha256 <主人独立核准的程序摘要> --input <样例文件> --state <私有目录>`。请求中的调用方应改为绑定的应用 ID。工具目录需要带 CLI 入口的项目开发包，旧源码包不适用。接入方会复核程序、任务、处理范围、续办位置和输入字节摘要。此命令用于本机主人直接操作，尚未接到平台账号、AI 调度或图形界面。
+
+### 在项目目录内查询和分段读取
+
+在 Windows 上将项目文件和私有数据分开放置。示例使用 `D:\示例项目` 与 `D:\工具数据`，目录不能相同或相互包含。只登记愿意让当前调用方读取的项目内容。私有状态目录中的 `project-grants.json` 存有真实路径与授权，移动或备份时请妥善保管。命令行由本机主人操作，不能用来防范能自行运行本机程序或改写授权文件的其他进程。
+
+~~~powershell
+$state = "D:\工具数据"
+.\Tool.exe --state $state --grant work --directory "D:\示例项目" --allow list,read
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$q = @{protocol=1; caller="local-owner"; task_id="query-1"; tool="project-development"; action="query"; operation="server_status"; parameters=@{}}
+$q | ConvertTo-Json -Compress | .\Tool.exe --state $state
+$q.resources = @("work")
+$q.operation = "server_list"
+$q.parameters = @{path="."; limit=20}
+$q | ConvertTo-Json -Compress | .\Tool.exe --state $state
+$q.operation = "server_read"
+$q.parameters = @{path="文档/说明.txt"; page_bytes=65536; encoding="utf8"}
+$q | ConvertTo-Json -Compress | .\Tool.exe --state $state
+~~~
+
+- `query` 即时查询，每次核对当前授权，使用相同 ID 也会重新查读。查询结果不进入任务账本。`server_status` 返回当前可用的根 ID、授权版本及操作。根内路径从 `.` 开始，子项用 `/` 分隔。`server_list` 需要 `list` 权限，`server_read` 需要 `read` 权限，互不附带。两项都在 `resources` 传一个根 ID。明确禁止绝对路径、上跳、目录联接及硬链接文件。工具会跳过已识别的私有文件名，无法识别任意命名的敏感内容。
+- 根列表默认每页 32 项，目录列表默认 200 项，可传正整数 `limit`。文件可指定非负 `offset`、`length` 和正整数 `page_bytes`，按字节计算。每次默认读 64 KiB，返回页内实际字节数及 `page_sha256`。正文默认按字节是否为有效 UTF-8 选择 `utf8` 或 `base64`。二进制建议指定 `base64`，文本指定 `utf8` 时分页避开不完整的末尾字符，页大小应足以放下一个字符。
+- 收到 `partial` 后将 `continuation` 整体传入下次 `parameters`，保留原根 ID。授权、目录列表或源文件版本变更后请重新查询。可传 `--authorization-version` 固定本次操作的授权版本。`resource_changed`、`not_found`、`access_denied` 分别表示原版本失效、目标不存在和没有可用授权。响应页要在内存中编码，较大文件请分段查读。
+- 让工作台访问前，先用 `.\Tool.exe --state $state --grant work --caller bilibili --session demo --allow list` 将目录授权给应用与指定会话。可换成 `douyin` 或 `wechat`。工作台以 `--project-task --approved-sha256 <核准摘要> --state <私有目录> --session demo` 调用，查询的 `caller` 改为工作台 ID，省略 `--input`。应用只接受已声明、已批准的程序，并按调用前的权限版本独立检查返回内容。当前会话代号由本机主人选择，尚未绑定在线身份。
+- 运行 `.\Tool.exe --state $state --revoke work --caller bilibili --session demo` 撤销一个会话。运行 `.\Tool.exe --state $state --revoke work` 撤销整个根。主人收窄权限后再恢复，已清除的会话权限需要重新授予。
 
 ## 程序与数据
 

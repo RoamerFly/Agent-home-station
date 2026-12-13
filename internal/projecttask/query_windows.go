@@ -1,0 +1,415 @@
+package projecttask
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/sys/windows"
+	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/localinput"
+	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workspacefs"
+)
+
+var errMissing = errors.New("not_found")
+
+// Protect known private state even in a selected project. A grant is for a
+// project directory, never the user's whole disk or the tool's own state.
+func publicPath(path string) bool {
+	if !filepath.IsLocal(path) || filepath.Clean(path) != path || strings.ContainsAny(path, ":\x00") {
+		return false
+	}
+	for _, part := range strings.Split(strings.ToLower(filepath.ToSlash(path)), "/") {
+		if part == "" || strings.TrimRight(part, " .") != part || strings.HasPrefix(part, ".env") || strings.HasPrefix(part, ".settings-") || strings.HasPrefix(part, "plugins.sqlite") {
+			return false
+		}
+		switch part {
+		case ".git", ".ssh", ".aws", ".azure", ".gnupg", ".codex", ".npmrc", ".netrc", "id_rsa", "id_ed25519", "credentials", "credentials.json", "secrets.json", "cookies", "cookies.db", "cookies.json", "login data", "main_setting", "authority", "legacy-admin", "plugin-host", "provider-key", "admin-password", "component-tasks", grantFile, grantFile + ".lock":
+			return false
+		}
+		switch filepath.Ext(part) {
+		case ".pem", ".key", ".pfx", ".p12":
+			return false
+		}
+	}
+	return true
+}
+
+// Query responses are transient. The durable component ledger must never
+// retain directory contents or file bytes, even when the task ID is reused.
+type QueryReply struct {
+	Protocol      int    `json:"protocol"`
+	Caller        string `json:"caller"`
+	Tool          string `json:"tool"`
+	TaskID        string `json:"task_id"`
+	Operation     string `json:"operation"`
+	State         string `json:"state"`
+	ErrorCode     string `json:"error_code,omitempty"`
+	Authorization string `json:"authorization_version,omitempty"`
+	Result        any    `json:"result,omitempty"`
+	Continuation  any    `json:"continuation,omitempty"`
+}
+
+func (a Access) checkRevision(ctx context.Context, revision string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return a.withRegistry(false, func(_ string, current registry) error {
+		if sumJSON(current) != revision {
+			return tooltask.ErrChanged
+		}
+		return nil
+	})
+}
+
+func (a Access) Query(ctx context.Context, req tooltask.Request) QueryReply {
+	return a.QueryAt(ctx, req, "")
+}
+
+// A caller can pin a narrower invocation to the version it just inspected.
+// A version alone never conveys rights or restores a previous grant.
+func (a Access) QueryAt(ctx context.Context, req tooltask.Request, expected string) QueryReply {
+	r := QueryReply{Protocol: tooltask.Protocol, Caller: a.Caller, Tool: ID, State: "rejected", ErrorCode: "invalid_request"}
+	if req.Protocol != r.Protocol || req.Caller != a.Caller || req.Tool != ID || req.Action != "query" || !idPattern.MatchString(req.TaskID) || !idPattern.MatchString(req.Operation) || !bytes.HasPrefix(bytes.TrimSpace(req.Parameters), []byte("{")) {
+		return r
+	}
+	r.TaskID, r.Operation = req.TaskID, req.Operation
+	w, err := a.snapshot()
+	if err == nil && expected != "" {
+		page, e := agenthost.PageDirectories(w.scope, w.directories, agenthost.DirectoryQuery{})
+		if e != nil || page.Version != expected {
+			err = tooltask.ErrChanged
+		}
+	}
+	if err == nil {
+		var value, more any
+		var version string
+		check := func() error { return a.checkRevision(ctx, w.revision) }
+		version, value, more, err = w.query(ctx, req, check)
+		if err == nil {
+			fresh, e := a.snapshot()
+			if e != nil || fresh.scope != w.scope || sumJSON(fresh.directories) != sumJSON(w.directories) {
+				err = tooltask.ErrChanged
+			}
+		}
+		if err == nil && ctx.Err() == nil {
+			r.State, r.ErrorCode, r.Authorization, r.Result, r.Continuation = "completed", "", version, value, more
+			if more != nil {
+				r.State = "partial"
+			}
+			return r
+		}
+	}
+	switch {
+	case ctx.Err() != nil:
+		r.ErrorCode = "interrupted"
+	case errors.Is(err, errMissing):
+		r.ErrorCode = "not_found"
+	case errors.Is(err, tooltask.ErrInvalid):
+		r.ErrorCode = "invalid_request"
+	case errors.Is(err, tooltask.ErrChanged):
+		r.ErrorCode = "resource_changed"
+	default:
+		r.ErrorCode = "access_denied"
+	}
+	return r
+}
+
+func (w workspace) query(ctx context.Context, req tooltask.Request, check func() error) (string, any, any, error) {
+	var params agenthost.DirectoryQuery
+	if req.Operation == "server_status" {
+		if len(req.Resources) != 0 || tooltask.Decode(req.Parameters, &params) != nil || params.Limit != nil && *params.Limit <= 0 {
+			return "", nil, nil, tooltask.ErrInvalid
+		}
+	} else if len(req.Resources) != 1 {
+		return "", nil, nil, tooltask.ErrInvalid
+	}
+	page, err := agenthost.PageDirectories(w.scope, w.directories, params)
+	if err != nil {
+		return "", nil, nil, tooltask.ErrChanged
+	}
+	if req.Operation == "server_status" {
+		if page.Next != "" {
+			params.Cursor = page.Next
+			return page.Version, page, params, nil
+		}
+		return page.Version, page, nil, nil
+	}
+	grant, ok := w.roots[req.Resources[0]]
+	if !ok {
+		return "", nil, nil, tooltask.ErrDenied
+	}
+	var result, next any
+	switch req.Operation {
+	case "server_list":
+		if !slices.Contains(grant.Allow, "list") {
+			return "", nil, nil, tooltask.ErrDenied
+		}
+		result, next, err = grant.list(ctx, page.Version, req.Parameters, check)
+	case "server_read":
+		if !slices.Contains(grant.Allow, "read") {
+			return "", nil, nil, tooltask.ErrDenied
+		}
+		result, next, err = grant.read(page.Version, req.Parameters, check)
+	default:
+		err = tooltask.ErrInvalid
+	}
+	return page.Version, result, next, err
+}
+
+func (g selectedRoot) openDir(path string) (*os.Root, error) {
+	if path != "." && (!fs.ValidPath(path) || strings.Contains(path, `\`) || !publicPath(filepath.FromSlash(path))) {
+		return nil, tooltask.ErrDenied
+	}
+	base, err := workspacefs.OpenPath(g.Path)
+	if err != nil {
+		return nil, tooltask.ErrDenied
+	}
+	defer base.Close()
+	current, err := workspacefs.OpenDirectory(base, ".")
+	if err != nil {
+		return nil, tooltask.ErrDenied
+	}
+	defer current.Close()
+	if id, e := identity(current, g.Path); e != nil || id != g.Identity {
+		return nil, tooltask.ErrChanged
+	}
+	dir, err := workspacefs.OpenExistingDirectory(base, filepath.FromSlash(path))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errMissing
+	}
+	if err != nil {
+		return nil, tooltask.ErrDenied
+	}
+	handle, err := workspacefs.OpenDirectory(dir, ".")
+	if err == nil {
+		_, err = identity(handle, filepath.Join(g.Path, filepath.FromSlash(path)))
+		handle.Close()
+	}
+	if err != nil {
+		dir.Close()
+		return nil, tooltask.ErrDenied
+	}
+	return dir, nil
+}
+
+type listParams struct {
+	Path   string `json:"path"`
+	Cursor string `json:"cursor,omitempty"`
+	Limit  *int   `json:"limit,omitempty"`
+}
+type entry struct {
+	Name      string `json:"name"`
+	Directory bool   `json:"directory"`
+}
+
+func (g selectedRoot) list(ctx context.Context, version string, raw json.RawMessage, check func() error) (any, any, error) {
+	var p listParams
+	if tooltask.Decode(raw, &p) != nil || p.Limit != nil && *p.Limit <= 0 {
+		return nil, nil, tooltask.ErrInvalid
+	}
+	if p.Path == "" {
+		p.Path = "."
+	}
+	dir, err := g.openDir(p.Path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer dir.Close()
+	f, err := workspacefs.OpenDirectory(dir, ".")
+	if err != nil {
+		return nil, nil, tooltask.ErrDenied
+	}
+	defer f.Close()
+	entries := []entry{}
+	for {
+		if err := check(); err != nil {
+			return nil, nil, err
+		}
+		batch, err := f.ReadDir(128)
+		if err != nil && err != io.EOF {
+			return nil, nil, tooltask.ErrDenied
+		}
+		for _, d := range batch {
+			if ctx.Err() != nil {
+				return nil, nil, ctx.Err()
+			}
+			if !publicPath(d.Name()) || d.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			var file *os.File
+			var e error
+			if d.IsDir() {
+				file, e = workspacefs.OpenDirectory(dir, d.Name())
+			} else {
+				file, e = workspacefs.OpenRegular(dir, d.Name())
+			}
+			if e != nil {
+				continue
+			}
+			_, e = identity(file, filepath.Join(g.Path, filepath.FromSlash(p.Path), d.Name()))
+			file.Close()
+			if e == nil {
+				entries = append(entries, entry{d.Name(), d.IsDir()})
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.Name, b.Name) })
+	revision := sumJSON([]any{version, g.Identity, p.Path, entries})
+	limit, offset := 200, 0
+	if p.Limit != nil {
+		limit = *p.Limit
+	}
+	if p.Cursor != "" {
+		before, pos, ok := strings.Cut(p.Cursor, ":")
+		offset, err = strconv.Atoi(pos)
+		if !ok || before != revision || err != nil || offset <= 0 || offset >= len(entries) || strconv.Itoa(offset) != pos {
+			return nil, nil, tooltask.ErrChanged
+		}
+	}
+	end := offset + min(limit, len(entries)-offset)
+	result := map[string]any{"path": p.Path, "offset": offset, "limit": limit, "total": len(entries), "entries": entries[offset:end], "resource_version": revision}
+	if end < len(entries) {
+		p.Cursor = revision + ":" + strconv.Itoa(end)
+		result["next_cursor"] = p.Cursor
+		return result, p, nil
+	}
+	return result, nil, nil
+}
+
+type readParams struct {
+	Path            string `json:"path"`
+	Offset          int64  `json:"offset"`
+	Length          *int64 `json:"length,omitempty"`
+	PageBytes       *int64 `json:"page_bytes,omitempty"`
+	ResourceVersion string `json:"resource_version,omitempty"`
+	Encoding        string `json:"encoding,omitempty"`
+}
+
+func (g selectedRoot) read(version string, raw json.RawMessage, check func() error) (any, any, error) {
+	var p readParams
+	if tooltask.Decode(raw, &p) != nil || p.Offset < 0 || p.Length != nil && *p.Length < 0 || p.PageBytes != nil && *p.PageBytes < 1 || p.Encoding != "" && p.Encoding != "base64" && p.Encoding != "utf8" {
+		return nil, nil, tooltask.ErrInvalid
+	}
+	if !fs.ValidPath(p.Path) || strings.Contains(p.Path, `\`) || !publicPath(filepath.FromSlash(p.Path)) {
+		return nil, nil, tooltask.ErrDenied
+	}
+	rel := filepath.FromSlash(p.Path)
+	dir, err := g.openDir(filepath.ToSlash(filepath.Dir(rel)))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer dir.Close()
+	st, err := dir.Lstat(filepath.Base(rel))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, errMissing
+	}
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, nil, tooltask.ErrDenied
+	}
+	path := filepath.Join(g.Path, rel)
+	f, err := localinput.Open(path)
+	if err != nil {
+		return nil, nil, tooltask.ErrDenied
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(st, actual) {
+		return nil, nil, tooltask.ErrChanged
+	}
+	if _, err = identity(f.File, path); err != nil {
+		return nil, nil, err
+	}
+	// FILE_BASIC_INFO.ChangeTime also changes if a same-size edit restores
+	// the previous last-write timestamp. Do not combine those two files.
+	var basic [40]byte
+	if windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo, &basic[0], uint32(len(basic))) != nil {
+		return nil, nil, tooltask.ErrDenied
+	}
+	revision := sumJSON([]any{version, g.Identity, f.Revision, binary.LittleEndian.Uint64(basic[24:32])})
+	if p.ResourceVersion != "" && p.ResourceVersion != revision {
+		return nil, nil, tooltask.ErrChanged
+	}
+	remaining := f.Size - p.Offset
+	if remaining < 0 || p.Length != nil && *p.Length > remaining {
+		return nil, nil, tooltask.ErrInvalid
+	}
+	if p.Length != nil {
+		remaining = *p.Length
+	}
+	page := int64(64 << 10)
+	if p.PageBytes != nil {
+		page = *p.PageBytes
+	}
+	size := min(remaining, page)
+	section := io.NewSectionReader(f, p.Offset, size)
+	var buf bytes.Buffer
+	for left := size; left > 0; {
+		if err = check(); err != nil {
+			return nil, nil, err
+		}
+		n, e := io.CopyN(&buf, section, min(left, 1<<20))
+		if e != nil {
+			return nil, nil, tooltask.ErrChanged
+		}
+		left -= n
+	}
+	data := buf.Bytes()
+	encoding := p.Encoding
+	if encoding == "" {
+		encoding = "utf8"
+		if !utf8.Valid(data) {
+			encoding = "base64"
+		}
+	}
+	var content string
+	if encoding == "base64" {
+		content = base64.StdEncoding.EncodeToString(data)
+	} else {
+		if !utf8.Valid(data) {
+			// A UTF-8 page may end in the middle of a character. Do not silently
+			// consume that prefix: continue from the exact next byte.
+			if size < remaining {
+				start := len(data) - 1
+				for start > 0 && !utf8.RuneStart(data[start]) {
+					start--
+				}
+				if !utf8.FullRune(data[start:]) {
+					data = data[:start]
+				}
+			}
+			if len(data) == 0 || !utf8.Valid(data) {
+				return nil, nil, tooltask.ErrInvalid
+			}
+			size = int64(len(data))
+		}
+		content = string(data)
+	}
+	hash := sha256.Sum256(data)
+	result := map[string]any{"path": p.Path, "encoding": encoding, "content": content, "offset": p.Offset, "bytes": size, "page_bytes": page, "length": remaining, "file_bytes": f.Size, "page_sha256": hex.EncodeToString(hash[:]), "resource_version": revision}
+	if size < remaining {
+		p.Offset += size
+		remaining -= size
+		p.Length = &remaining
+		p.ResourceVersion = revision
+		return result, p, nil
+	}
+	return result, nil, nil
+}

@@ -46,6 +46,7 @@ func run(id, exe string, args []string, out, diagnostic io.Writer) error {
 	var project projectOptions
 	options.StringVar(&project.input, "input", "", "本次选定的只读文件")
 	options.StringVar(&project.state, "state", "", "任务数据目录")
+	options.StringVar(&project.session, "session", "", "工作台访问已授权目录的会话 ID")
 	options.StringVar(&project.approved, "approved-sha256", "", "主人批准的工具程序 SHA-256")
 	var business applicationAction
 	if bindApplication != nil {
@@ -55,7 +56,7 @@ func run(id, exe string, args []string, out, diagnostic io.Writer) error {
 		return err
 	}
 	if business != nil && business.selected() {
-		if *list || *task || options.NArg() != 0 || *root != "" || project.state != "" || project.approved != "" {
+		if *list || *task || options.NArg() != 0 || *root != "" || project.state != "" || project.approved != "" || project.session != "" {
 			return errors.New("应用操作不能与公共工具操作混用")
 		}
 		return business.execute(project.input, out)

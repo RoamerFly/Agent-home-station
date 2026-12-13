@@ -29,7 +29,7 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.0")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.1")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
@@ -40,7 +40,7 @@ class SingleComponentTests(unittest.TestCase):
         report = check_component(self.out)
         self.assertTrue(report["ok"], report["errors"])
         row, = report["public_tools"]
-        self.assertEqual(set(row["capabilities"]), {"project.digest"})
+        self.assertEqual(set(row["capabilities"]), {"project.digest", "server_status", "server_list", "server_read"})
         self.assertEqual(row["permissions"], ["workspace.read"])
         self.assertEqual(row["standalone"]["sha256"], digest(self.out / "Tool.exe"))
         self.assertNotIn(self.out.parent.name, (self.out / "plugin.json").read_text("utf8"))
@@ -77,7 +77,7 @@ class SingleComponentTests(unittest.TestCase):
         row, = report["applications"]
         self.assertEqual(row["release_channel"], "development-preview")
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
-        self.assertEqual(row["delegated_operations"], {"project.digest": "project-development"})
+        self.assertEqual(row["delegated_operations"], dict.fromkeys(["project.digest", "server_status", "server_list", "server_read"], "project-development"))
         self.assertTrue(report["warnings"][0]["optional"])
         path = self.out / "app.json"
         path.write_text(json.dumps(dict(json.loads(path.read_bytes()), optional_dependencies=[])), encoding="utf8")

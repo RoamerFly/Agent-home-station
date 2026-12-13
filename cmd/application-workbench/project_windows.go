@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,11 +24,20 @@ import (
 // Owner-selected options are deliberately outside the untrusted task envelope.
 // Discovery does not approve an executable or select an input on the user's behalf.
 type projectOptions struct {
-	input, state, approved string
+	input, state, approved, session string
+}
+
+func runProject(name string, raw []byte, args ...string) ([]byte, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = filepath.Dir(name)
+	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH="}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Stdin = bytes.NewReader(raw)
+	return cmd.Output()
 }
 
 func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCatalog, in io.Reader, out io.Writer) error {
-	if o.input == "" || o.state == "" || len(o.approved) != 64 {
+	if o.state == "" || len(o.approved) != 64 {
 		return tooltask.ErrDenied
 	}
 	var tool pluginhost.CatalogTool
@@ -64,6 +74,42 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 	if _, err = io.Copy(h, program); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), o.approved) {
 		return errors.New("工具程序与主人批准的 SHA-256 不符")
 	}
+	if req.Action == "query" {
+		if o.input != "" || o.session == "" || !slices.Contains([]string{"server_status", "server_list", "server_read"}, req.Operation) ||
+			!slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
+				return c.ID == req.Operation && c.Discoverable && c.Implementation == "ready"
+			}) {
+			return tooltask.ErrDenied
+		}
+		state, err := filepath.Abs(o.state)
+		if err != nil {
+			return tooltask.ErrDenied
+		}
+		access := projecttask.Access{Caller: id, Session: o.session, State: state}
+		// The application revalidates the query independently of the child.
+		// Only the application-verified result may leave this boundary.
+		ctx := context.Background()
+		probe := req
+		probe.Operation, probe.Resources, probe.Parameters = "server_status", nil, json.RawMessage(`{}`)
+		expected := access.Query(ctx, probe)
+		if expected.State == "rejected" {
+			expected.Operation = req.Operation
+			return json.NewEncoder(out).Encode(expected)
+		}
+		data, err := runProject(name, raw, "--caller", id, "--state", state, "--session", o.session, "--authorization-version", expected.Authorization)
+		if err != nil {
+			return tooltask.ErrDenied
+		}
+		verified := access.QueryAt(ctx, req, expected.Authorization)
+		encoded, err := json.Marshal(verified)
+		if err != nil || !bytes.Equal(bytes.TrimSpace(data), encoded) {
+			return tooltask.ErrChanged
+		}
+		return json.NewEncoder(out).Encode(verified)
+	}
+	if o.input == "" || o.session != "" {
+		return tooltask.ErrInvalid
+	}
 	input, err := localinput.Open(o.input)
 	if err != nil {
 		return tooltask.ErrDenied
@@ -73,12 +119,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 	if err != nil {
 		return tooltask.ErrDenied
 	}
-	cmd := exec.Command(name, "--caller", id, "--input", input.Name(), "--state", state)
-	cmd.Dir = filepath.Dir(name)
-	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH="}
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Stdin = bytes.NewReader(raw)
-	data, err := cmd.Output()
+	data, err := runProject(name, raw, "--caller", id, "--input", input.Name(), "--state", state)
 	var r tooltask.Receipt
 	if err != nil || tooltask.Decode(data, &r) != nil || r.Protocol != tooltask.Protocol ||
 		r.TaskID != req.TaskID || r.Caller != id || r.Tool != req.Tool {

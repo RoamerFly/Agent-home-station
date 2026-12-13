@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 CHANNEL = "development-preview"
 
 
@@ -61,6 +61,26 @@ def capability(kind):
     }
 
 
+def directory_capabilities():
+    positive = {"type": "integer", "minimum": 1}
+    nonnegative = {"type": "integer", "minimum": 0}
+    text = {"type": "string"}
+    paging = {"limit": positive, "cursor": text}
+    queries = [
+        ("server_status", "列出当前调用方有权访问的根目录和逐项权限", paging),
+        ("server_list", "按资源 ID 列出授权目录的直接子项", dict(paging, path=text)),
+        ("server_read", "按资源 ID、相对路径和字节范围读取文件",
+         dict(path=text, offset=nonnegative, length=nonnegative, page_bytes=positive,
+              resource_version=text, encoding={"type": "string", "enum": ["utf8", "base64"]})),
+    ]
+    for op, label, fields in queries:
+        yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
+               "permissions": ["workspace.read"],
+               "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
+                                "required": ["path"] if op == "server_read" else []},
+               "output_schema": {"type": "object"}}
+
+
 def instructions(name, exe, key, app, version):
     text = f"""# {name} · Windows x64 命令行开发预览 {version}
 
@@ -87,10 +107,19 @@ def instructions(name, exe, key, app, version):
 
 只有发现兼容的项目开发工具并单独核准其程序摘要后，才能用 `--project-task` 调用文件摘要。
 该操作还需要 `--approved-sha256`、`--input`、`--state`，标准输入的 caller 填 `{key}`。
+
+查询目录需要项目开发预览 0.1.1 或兼容的新版本。先按工具说明登记目录并授权给 `{key}` 的指定会话。
+将下面的程序摘要替换为可信构建记录中的 SHA-256，使用登记时的私有数据目录和会话 ID。
+~~~powershell
+$pin = "替换为获准的工具程序摘要"
+$q = '{{"protocol":1,"task_id":"roots","caller":"{key}","tool":"project-development","action":"query","operation":"server_status","parameters":{{}}}}'
+$q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" --session demo
+~~~
+可按工具说明使用 server_list 和 server_read，同样保留本工作台的 caller 与会话参数。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
     return text + """
-本版可读取指定的单个文件并计算 SHA-256。以下路径请换成自己的样例文件和私有任务目录。
+本版可计算单文件 SHA-256，也支持在授权目录列出文件和分段读取。以下路径请换成自己的样例文件和私有任务目录。
 
 ~~~powershell
 $request = '{"protocol":1,"task_id":"example-1","caller":"local-owner","tool":"project-development","action":"submit","operation":"project.digest","resources":["input"],"parameters":{}}'
@@ -100,6 +129,36 @@ $request | .\\Tool.exe --input "D:\\示例\\文件.bin" --state "D:\\工具数�
 新任务请更换 task_id。相同请求重试时读取原回执。任务数据请放在组件目录外并妥善保留。
 可用 offset 和 length 指定字节范围，用 page_bytes 分页。每页摘要仅覆盖该页实际处理的字节。
 若状态为 partial，使用新任务 ID 并把 continuation 作为下一次 parameters。
+
+## 选择目录和权限
+
+只登记用于开发的普通目录。不要把账号、登录凭据或其他私密资料放在其中。工具数据与项目须分开放置，不能互相包含。
+将以下示例路径替换成实际目录。`work` 是自定义的目录代号，`list` 允许列目录，`read` 允许读文件。
+~~~powershell
+$state = "D:\\工具数据"
+.\\Tool.exe --state $state --grant work --directory "D:\\示例项目" --allow list,read
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$q = @{protocol=1;task_id="q1";caller="local-owner";tool="project-development";action="query";operation="server_status";parameters=@{}}
+$q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
+$q.resources = @("work")
+$q.operation = "server_list"
+$q.parameters = @{path=".";limit=20}
+$q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
+$q.operation = "server_read"
+$q.parameters = @{path="文档/说明.txt";page_bytes=65536;encoding="utf8"}
+$q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
+~~~
+查询使用相对路径，子目录用 / 分隔。返回 partial 时将 continuation 整体作为下一次 parameters。
+按字节读取二进制文件时用 base64。查询每次重新检查权限，文件正文不会写入任务账本。
+
+要给工作台单独开放目录，将下面的 bilibili 换成 bilibili、douyin 或 wechat，demo 换成指定会话 ID。
+按需要分别执行授权或撤销命令。撤销目录会同时清除该目录的会话授权。
+~~~powershell
+.\\Tool.exe --state $state --grant work --caller bilibili --session demo --allow list,read
+.\\Tool.exe --state $state --revoke work --caller bilibili --session demo
+.\\Tool.exe --state $state --revoke work
+~~~
+请妥善保管工具数据目录。命令行中的应用和会话是本机主人指定的范围，尚未接入平台登录身份。
 完整文件管理和旧 MCP 适配器暂未随本预览交付。
 """
 
@@ -122,9 +181,11 @@ def build(kind, key, output):
         root.mkdir()
         command = ["go", "build", "-trimpath", "-buildvcs=true", "-o", str(root / exe)]
         capabilities = [capability(kind)]
+        if not app:
+            capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.0"
+            version = "0.2.1"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
@@ -149,7 +210,7 @@ def build(kind, key, output):
         if app:
             descriptor.update(application_protocol=1, capability_ids=[item["id"] for item in capabilities],
                               optional_dependencies=[{"id": "project-development", "version": "^0.1.0"}],
-                              delegated_operations={"project.digest": "project-development"})
+                              delegated_operations=dict.fromkeys(["project.digest", *(c["id"] for c in directory_capabilities())], "project-development"))
         write_json(root / ("app.json" if app else "plugin.json"), descriptor)
         report = check_component(root)
         if not report["ok"]:

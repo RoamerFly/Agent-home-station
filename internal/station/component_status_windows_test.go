@@ -132,8 +132,11 @@ func TestNativeComponentCatalog(t *testing.T) {
 		}
 		caps, ok := v["capabilities"].([]any)
 		expected := []any{op}
-		if row["id"] == "bilibili" && v["version"] == "0.2.0" {
+		if row["id"] == "bilibili" && (v["version"] == "0.2.0" || v["version"] == "0.2.1") {
 			expected = append(expected, "bilibili.comments")
+		}
+		if row["id"] == tool && v["version"] == "0.1.1" {
+			expected = append(expected, "server_status", "server_list", "server_read")
 		}
 		if !ok || !slices.Equal(caps, expected) {
 			t.Fatal(row)

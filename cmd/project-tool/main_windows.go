@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 
 	"wechat-bot/internal/localinput"
 	"wechat-bot/internal/pluginhost"
@@ -22,18 +23,28 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
-func run(ctx context.Context, caller, input, state string, in io.Reader, out io.Writer) error {
+func run(ctx context.Context, caller, input, state, session, expected string, in io.Reader, out io.Writer) error {
 	switch caller {
 	case "local-owner", "bilibili", "douyin", "wechat", "station":
 	default:
 		return tooltask.ErrDenied
 	}
-	if input == "" || state == "" {
+	if state == "" {
 		return tooltask.ErrInvalid
 	}
 	var req tooltask.Request
 	data, err := io.ReadAll(in)
 	if err != nil || tooltask.Decode(data, &req) != nil || req.Caller != caller || req.Tool != projecttask.ID {
+		return tooltask.ErrInvalid
+	}
+	if req.Action == "query" {
+		if input != "" {
+			return tooltask.ErrInvalid
+		}
+		access := projecttask.Access{State: state, Caller: caller, Session: session}
+		return json.NewEncoder(out).Encode(access.QueryAt(ctx, req, expected))
+	}
+	if input == "" || session != "" || expected != "" {
 		return tooltask.ErrInvalid
 	}
 	file, err := localinput.Open(input)
@@ -95,10 +106,43 @@ func main() {
 	input := flag.String("input", "", "本机主人本次选定的只读文件")
 	state := flag.String("state", "", "本机主人指定的私有任务数据目录")
 	caller := flag.String("caller", "local-owner", "本机调用来源，用于隔离回执，不授予额外权限")
+	expected := flag.String("authorization-version", "", "只接受指定版本的目录授权")
+	session := flag.String("session", "", "工作台当前会话 ID")
+	grant := flag.String("grant", "", "登记目录 ID，或授权工作台会话使用此目录")
+	revoke := flag.String("revoke", "", "撤销指定目录或对应会话的授权")
+	directory := flag.String("directory", "", "主人选定的项目目录，仅用于登记")
+	allow := flag.String("allow", "", "授权操作，用逗号分隔 list 和 read")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := run(ctx, *caller, *input, *state, os.Stdin, os.Stdout); err != nil {
+	var err error
+	switch {
+	case flag.NArg() != 0:
+		err = tooltask.ErrInvalid
+	case *grant != "" || *revoke != "":
+		if *grant != "" && *revoke != "" || *input != "" || *expected != "" {
+			err = tooltask.ErrInvalid
+			break
+		}
+		id := *grant
+		if *revoke != "" {
+			id = *revoke
+		}
+		var ops []string
+		if *allow != "" {
+			ops = strings.Split(*allow, ",")
+		}
+		access := projecttask.Access{State: *state, Caller: *caller, Session: *session}
+		err = access.Change(id, *directory, ops, *revoke != "")
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(map[string]any{"root_id": id, "revoked": *revoke != "", "saved": true})
+		}
+	case *directory != "" || *allow != "":
+		err = tooltask.ErrInvalid
+	default:
+		err = run(ctx, *caller, *input, *state, *session, *expected, os.Stdin, os.Stdout)
+	}
+	if err != nil {
 		code := "component_unavailable"
 		if errors.Is(err, tooltask.ErrInvalid) || errors.Is(err, tooltask.ErrDenied) {
 			code = err.Error()
