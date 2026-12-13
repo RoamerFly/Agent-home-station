@@ -276,6 +276,7 @@ type stationAttachmentTools struct {
 	projectOwnerAllowed func(companion.Input) bool
 	projectScope        *wechatProjectScope
 	projectUsed         *wechatProjectGrant
+	audioUsed           []wechatAudioEvidence
 	speechMu            *sync.Mutex
 	yueMu               *sync.Mutex
 	comfyMu             *sync.Mutex
@@ -295,6 +296,7 @@ func (t *stationAttachmentTools) ForkTools() companion.ToolAccess {
 	copy.legacyReadCursors = nil
 	copy.cross = nil
 	copy.projectUsed = nil
+	copy.audioUsed = nil
 	return &copy
 }
 
@@ -302,6 +304,7 @@ func (t *stationAttachmentTools) SetTrace(in companion.Input) {
 	t.trace, t.prepared, t.readCursors, t.legacyReadCursors = in, nil, wechatapp.HistoryCursors{}, nil
 	t.cross = nil
 	t.projectUsed = nil
+	t.audioUsed = nil
 }
 
 func (t *stationAttachmentTools) allowed() bool {
@@ -477,11 +480,10 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	if name == "wechat_work_reply" {
 		return t.workReply(ctx, raw)
 	}
-	if name == localTTSStartTool {
-		return t.callPublicSpeech(ctx, raw)
-	}
-	if name == localTTSVoicesTool {
-		return t.callPublicSpeechVoices(ctx, raw)
+	switch name {
+	case localTTSStartTool, localTTSVoicesTool, localRVCVoicesTool, localRVCStartTool, localRVCJobTool,
+		localAudioCppModelsTool, localAudioCppSynthesizeTool, localAudioCppTranscribeTool, localAudioToolName:
+		return t.callWechatAudio(ctx, name, raw)
 	}
 	if name == localComfyListTool {
 		return t.callPublicComfyWorkflows(ctx, raw)
@@ -498,15 +500,6 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	if name == localYuEJobTool {
 		return t.callPublicYuEJob(ctx, raw)
 	}
-	if name == localRVCVoicesTool {
-		return t.callPublicRVCVoices(ctx, raw)
-	}
-	if name == localRVCStartTool {
-		return t.callPublicRVCConvert(ctx, raw)
-	}
-	if name == localRVCJobTool {
-		return t.callPublicRVCJob(ctx, raw)
-	}
 	if name == localExternalHTTPCall {
 		return t.callPublicExternalHTTP(ctx, raw)
 	}
@@ -515,12 +508,6 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	}
 	if name == localExternalMCPList || name == localExternalMCPCall {
 		return t.callPublicExternalMCP(ctx, name, raw)
-	}
-	if name == localAudioCppModelsTool || name == localAudioCppSynthesizeTool || name == localAudioCppTranscribeTool {
-		return t.callPublicAudioCpp(ctx, name, raw)
-	}
-	if name == localAudioToolName {
-		return t.callPublicAudioPrepare(ctx, raw)
 	}
 	if name == localExternalHTTPList || name == localExternalTaskList || name == localExternalMCPServers {
 		return t.callPublicExternalCatalog(ctx, name, raw)

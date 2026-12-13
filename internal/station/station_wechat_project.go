@@ -146,6 +146,11 @@ func (t *stationAttachmentTools) ValidateGenerationSources(ctx context.Context) 
 	if err := t.checkCrossResults(ctx); err != nil {
 		return err
 	}
+	for _, proof := range t.audioUsed {
+		if !proof.current(ctx, t) {
+			return errAudioAccess
+		}
+	}
 	if t.projectUsed != nil {
 		return t.projectUsed.check(ctx, t)
 	}

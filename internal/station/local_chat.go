@@ -92,6 +92,7 @@ func newLocalChatService(home *localHomeService) *localChatService {
 			tts:   newLocalTTSBackend(home.dataDir, home.root, home.toolPackages),
 			audio: newLocalAudioCppService(home.dataDir, home.root, home.toolPackages),
 		}}
+	h.projectTools.grants = h.grants
 	h.followups = &localTaskFollowupWorker{service: h, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	h.surfActions = newLocalSurfActionWorker(h)
 	return h

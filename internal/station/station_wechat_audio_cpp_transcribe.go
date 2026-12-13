@@ -42,7 +42,7 @@ func (t *stationAttachmentTools) audioCppTranscriptView(j stationWechatExternalH
 	return localProcessJSON(view)
 }
 
-func (t *stationAttachmentTools) transcribePublicAudioCpp(ctx context.Context, raw json.RawMessage, fish, binding string) (string, error) {
+func (t *stationAttachmentTools) transcribePublicAudioCpp(ctx context.Context, raw json.RawMessage, fish, binding string, proof *wechatAudioEvidence) (string, error) {
 	if t.externalMu == nil || t.store == nil || !t.allowed() {
 		return "", wechatapp.ErrAttachmentDenied
 	}
@@ -81,6 +81,7 @@ func (t *stationAttachmentTools) transcribePublicAudioCpp(ctx context.Context, r
 		return "", err
 	}
 	origin := func(ctx context.Context) error { return access.confirmObservationSource(ctx, source, epoch) }
+	proof.extra = func(ctx context.Context) bool { return origin(ctx) == nil }
 	if err := origin(ctx); err != nil {
 		return "", err
 	}
@@ -88,7 +89,7 @@ func (t *stationAttachmentTools) transcribePublicAudioCpp(ctx context.Context, r
 	if !ok {
 		return "", errors.New("微信原消息来源已变化")
 	}
-	j := stationWechatExternalHTTPJob{Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender, Trace: t.trace.TraceID,
+	j := stationWechatExternalHTTPJob{AudioAuthorization: proof.stamp, Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender, Trace: t.trace.TraceID,
 		Fish: fish, Source: *current, Grant: t.grants[t.trace.Thread], Registration: binding, Tool: localAudioCppTranscribeTool,
 		Fingerprint: localCheckpointKey(source), RequestHash: localCheckpointKey(localAudioCppTranscribeTool, source.AssetID(), input.Start, input.Duration), State: "submitting"}
 	j.ID = j.expectedID()
@@ -111,6 +112,9 @@ func (t *stationAttachmentTools) transcribePublicAudioCpp(ctx context.Context, r
 	}
 	if input.Offset != 0 {
 		return "", mcptools.ArgumentError("$.text_offset", "首次转写请从正文起点读取")
+	}
+	if !t.externalHTTPAllowed(t.trace, j) {
+		return "", wechatapp.ErrAttachmentDenied
 	}
 	if err := t.writeExternalHTTPJob(j, nil); err != nil {
 		return "", err
@@ -175,6 +179,9 @@ func (t *stationAttachmentTools) transcribePublicAudioCpp(ctx context.Context, r
 	}
 	cancel()
 	<-done
+	if ctx.Err() != nil || !t.externalHTTPAllowed(t.trace, j) {
+		return "", wechatapp.ErrAttachmentDenied
+	}
 	if err != nil {
 		j.State = "needs_review"
 	} else {

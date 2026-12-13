@@ -62,6 +62,8 @@ type localAudioProof struct {
 
 func audioResources(info any) string {
 	switch d := info.(type) {
+	case string:
+		return d
 	case localRVCDeployment:
 		return localCheckpointKey(d.Binding, d.Profiles)
 	case localAudioCppDeployment:
@@ -99,6 +101,8 @@ func (p localAudioProof) current(ctx context.Context, t *localToolSet) bool {
 	}
 	var info any
 	switch {
+	case p.pkg == localAudioPackage:
+		info, err = s.publicAudioPrepareBinding(ctx, p.grant.FishID)
 	case p.pkg == localTTSPackage && s.tts != nil:
 		info, err = s.tts.Info(ctx, p.grant.FishID)
 	case p.pkg == localRVCPackage && s.rvc != nil:

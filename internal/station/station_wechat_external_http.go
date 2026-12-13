@@ -30,6 +30,8 @@ type stationWechatExternalHTTPJob struct {
 	ID, Account, Thread, Sender, Trace, Fish     string
 	Source                                       companion.SourceRef
 	Grant, MediaGrant                            time.Time
+	AudioInput                                   string `json:",omitempty"`
+	AudioAuthorization                           string `json:",omitempty"`
 	Registration, RequestHash, Tool, Fingerprint string
 	State, Text                                  string
 	Cursor, NextCursor                           string
@@ -86,7 +88,13 @@ func (t *stationAttachmentTools) externalHTTPAllowed(in companion.Input, j stati
 		return false
 	}
 	current, ok := t.store.SourceForInput(in)
-	return ok && *current == j.Source
+	if !ok || *current != j.Source {
+		return false
+	}
+	if j.Tool == localAudioToolName || j.Tool == localAudioCppSynthesizeTool || j.Tool == localAudioCppTranscribeTool || j.AudioAuthorization != "" {
+		return t.currentAudioReceipt(in, j.Tool, j.AudioAuthorization)
+	}
+	return true
 }
 
 func (t *stationAttachmentTools) externalHTTPRoot(id string) (*os.Root, error) {
@@ -444,7 +452,7 @@ func (t *stationAttachmentTools) externalHTTPMediaAllowed(in companion.Input, as
 
 func (t *stationAttachmentTools) stageExternalHTTP(ctx context.Context, in companion.Input, asset string) (string, error) {
 	j, ok := t.externalHTTPMediaAllowed(in, asset)
-	if !ok {
+	if !ok || !t.audioOriginalCurrent(ctx, in, j) {
 		return "", wechatapp.ErrAttachmentDenied
 	}
 	root, err := t.externalHTTPRoot(j.ID)
@@ -471,7 +479,7 @@ func (t *stationAttachmentTools) stageExternalHTTP(ctx context.Context, in compa
 	if err != nil {
 		return "", err
 	}
-	if _, ok := t.externalHTTPMediaAllowed(in, asset); !ok {
+	if _, ok := t.externalHTTPMediaAllowed(in, asset); !ok || !t.audioOriginalCurrent(ctx, in, j) {
 		return "", wechatapp.ErrAttachmentDenied
 	}
 	return upload, nil

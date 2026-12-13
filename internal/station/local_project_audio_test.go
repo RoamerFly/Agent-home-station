@@ -193,6 +193,17 @@ func TestLiveLocalProjectAudioPreparesRegisteredWAVThroughChat(t *testing.T) {
 		t.Fatalf("output trim mismatch: first=%d last=%d", samples[0], samples[len(samples)-1])
 	}
 
+	stale := noticeToolSet(t, f, "workshop-stale", true)
+	audioConsent(t, f, false)
+	args := map[string]any{"artifact_id": inputID}
+	denyDirectoryCall(t, stale, localAudioToolName, args)
+	denyDirectoryCall(t, noticeToolSet(t, f, "workshop-off", true), localAudioToolName, args)
+	audioConsent(t, f, true)
+	denyDirectoryCall(t, stale, localAudioToolName, args)
+	jobs, err := f.handler.chat.projectTools.host.store.Jobs(t.Context(), localAudioPackage, 0, 10)
+	if err != nil || len(jobs.Items) != 1 {
+		t.Fatal("revoked audio work was scheduled", err)
+	}
 	current := localProjectToolByID(t, f, localAudioPackage)
 	if code, out := f.request("PUT", route, map[string]any{"action": "disable", "revision": localProjectToolRevision(t, current)}, true); code != http.StatusOK {
 		t.Fatalf("disable audio tool: %d %#v", code, out)

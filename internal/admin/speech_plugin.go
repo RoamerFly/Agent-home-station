@@ -76,15 +76,20 @@ func (m *Manager) speechPluginConfigured(ctx context.Context) bool {
 	}
 	for _, key := range c.ConfiguredSecrets {
 		if key == "tts_key" {
-			caps, err := s.Capabilities(ctx, "speech")
-			if err != nil {
-				return false
-			}
-			for _, cap := range caps {
-				if cap.ID == "speech.synthesize" && cap.Implementation == "ready" && cap.Discoverable && !cap.Async {
-					return true
-				}
-			}
+			return speechSynthesisAvailable(ctx, s)
+		}
+	}
+	return false
+}
+
+func speechSynthesisAvailable(ctx context.Context, s *pluginhost.Store) bool {
+	caps, err := s.Capabilities(ctx, "speech")
+	if err != nil {
+		return false
+	}
+	for _, cap := range caps {
+		if cap.ID == "speech.synthesize" && cap.Implementation == "ready" && cap.Discoverable && !cap.Async {
+			return true
 		}
 	}
 	return false
@@ -375,6 +380,11 @@ func (p *speechPluginPolicy) synthesize(ctx context.Context) (speechPluginResult
 	j := pluginhost.Job{Plugin: "speech", Tool: "speech.synthesize", Context: p.invocation}
 	if err := p.Check(ctx, j, pluginhost.Capability{}); err != nil {
 		return speechPluginResult{}, err
+	}
+	// Retired packages can retain credentials and old settings for migration.
+	// Never start their runtime for an operation no longer declared executable.
+	if !speechSynthesisAvailable(ctx, p.store) {
+		return speechPluginResult{}, errors.New("speech_plugin_migration_required: 请在工作站启用 station-speech 并登记声线")
 	}
 	c, ready, err := p.hostManager().installedPluginRuntime()
 	if err != nil || !ready {

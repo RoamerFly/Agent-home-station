@@ -36,6 +36,7 @@ type localProjectTools struct {
 	mcpMu           sync.Mutex
 	mcpSessions     map[string]publicExternalMCPSession
 	home            *localHomeService
+	grants          *localToolGrantsStore
 	options         pluginruntime.Options
 	mu              sync.Mutex
 	update          sync.Mutex

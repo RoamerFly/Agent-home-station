@@ -260,9 +260,26 @@ func (t *localToolSet) projectCheckpointView(op companion.LocalToolCheckpoint, g
 		return view
 	}
 	operation := projectOperation(op.Tool)
+	if op.Tool == localAudioToolName && (!t.audioAllowed(ctx, op.Tool, grant) || op.Target == "") {
+		return view
+	}
 	job, err := host.store.JobByRequest(ctx, operation.pkg, grant.OwnerID, op.Key)
 	if err != nil || job.Context.Authorization != op.Grant || job.Context.Requester != grant.OwnerID || job.Context.Account != grant.FishID {
 		return view
+	}
+	if op.Tool == localAudioToolName {
+		source, ok := t.artifactSource(grant)
+		if !ok || source == nil || !grant.ownsProjectSource(source) || job.Context.SourceVersions[source.EventID] != source.Revision {
+			return view
+		}
+		installed, err := installedLocalProject(ctx, host, operation)
+		if err != nil || installed.Digest != job.PackageDigest {
+			return view
+		}
+		cfg, err := host.store.Configuration(ctx, operation.pkg)
+		if err != nil || strconv.Itoa(cfg.Revision) != job.ConfigRevision {
+			return view
+		}
 	}
 	if job.Tool != operation.capability {
 		return view
@@ -391,6 +408,9 @@ func (p *localProjectPolicy) Validate(ctx context.Context, job pluginhost.Job, c
 func (p *localProjectPolicy) Check(ctx context.Context, job pluginhost.Job, cap pluginhost.Capability) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if p.capability == localAudioCapability && !p.tool.audioAllowed(ctx, localAudioToolName, p.grant) {
+		return errAudioAccess
 	}
 	if job.Plugin != p.installed.Package.ID || job.Tool != p.capability || cap.Async ||
 		job.PackageDigest != p.installed.Digest || job.Version != p.installed.Package.Version ||

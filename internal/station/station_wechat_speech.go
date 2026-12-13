@@ -22,6 +22,7 @@ import (
 // operation only receives localTTSRequest and returns localTTSResult.
 type stationWechatSpeechProduct struct {
 	ID, Account, Thread, Sender, Trace, VoiceID, VoiceVersion string
+	Authorization                                             string
 	RequestHash, WAVHash                                      string
 	Bytes                                                     int64
 	Source                                                    companion.SourceRef
@@ -39,7 +40,7 @@ func (p stationWechatSpeechProduct) media() companion.GeneratedMedia {
 }
 
 func (t *stationAttachmentTools) publicSpeechTool(ctx context.Context) (mcptools.Tool, bool) {
-	if t.projects == nil || t.projectOwnerAllowed == nil || !t.projectOwnerAllowed(t.trace) || !t.replyAllowed(t.trace) {
+	if t.wechatAudioStamp(ctx, t.trace, localTTSStartTool) == "" {
 		return mcptools.Tool{}, false
 	}
 	record, err := t.projects.home.identity.Read()
@@ -107,7 +108,7 @@ func (t *stationAttachmentTools) speechProductAllowed(in companion.Input, p stat
 		return false
 	}
 	current, ok := t.store.SourceForInput(in)
-	return ok && *current == p.Source
+	return ok && *current == p.Source && t.currentAudioReceipt(in, localTTSStartTool, p.Authorization)
 }
 
 func (t *stationAttachmentTools) speechProduct(id string) (stationWechatSpeechProduct, *os.File, error) {
@@ -183,7 +184,7 @@ func (t *stationAttachmentTools) saveSpeechProduct(p stationWechatSpeechProduct,
 	return root.Rename(stage, p.ID)
 }
 
-func (t *stationAttachmentTools) callPublicSpeech(ctx context.Context, raw json.RawMessage) (string, error) {
+func (t *stationAttachmentTools) callPublicSpeech(ctx context.Context, raw json.RawMessage, stamp string) (string, error) {
 	if t.speechMu == nil {
 		return "", errors.New("微信语音处理暂不可用")
 	}
@@ -204,7 +205,7 @@ func (t *stationAttachmentTools) callPublicSpeech(ctx context.Context, raw json.
 		return "", errors.New("微信原消息来源已变化")
 	}
 	requestHash := sha256.Sum256(raw)
-	p := stationWechatSpeechProduct{Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender,
+	p := stationWechatSpeechProduct{Authorization: stamp, Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender,
 		Trace: t.trace.TraceID, Source: *source, MediaGrant: t.replies[t.trace.Thread], RequestHash: hex.EncodeToString(requestHash[:])}
 	p.ID = p.id()
 	if previous, file, err := t.speechProduct(p.ID); err == nil {
@@ -215,6 +216,11 @@ func (t *stationAttachmentTools) callPublicSpeech(ctx context.Context, raw json.
 		media := previous.media()
 		t.preparedSpeech(media)
 		return localProcessJSON(map[string]any{"status": "prepared", "media": []companion.GeneratedMedia{media}, "reused": true})
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", wechatapp.ErrAttachmentDenied
+	}
+	if !t.speechProductAllowed(t.trace, p) {
+		return "", wechatapp.ErrAttachmentDenied
 	}
 	record, err := t.projects.home.identity.Read()
 	if err != nil || record.LocalOwner == nil {

@@ -8,9 +8,9 @@
 
 ## 当前进度与下次起点
 
-**2026-12-13 · 阶段 2 进行中，2.1a 本机目录、2.1b 微信文件授权已验。2.1c 已验源码、工作站工具状态的可见字段、ComfyUI 文件与模型清单、微信兼容任务及附件的会话隔离，主聊天和创作者会话的 TTS、RVC、audio.cpp 授权与任务隔离。** 开发分支为 `codex/creator-workbench-b-20261130`。1.1 至 1.7、1.8a、1.9a 和 1.9b 有对应验收。零组件基础包已在开发机隔离桌面流程中完成首次配置、模拟模型对话、重启后的原文检索和读取。工作站已能区分独立命令行预览、宿主安装及调用前检查，外部宿主包新增和更新由主人确认。基础工作站、三款工作台和项目开发工具都可独立构建。文件摘要已通过独立工具和三个工作台调用，现有 MCP 文件操作仍需宿主。B 站 0.2.0 命令行预览已可单独阅读指定的评论快照。创作者路由和后台任务按应用登记挂载。应用预览、源码副本与运行登记分开显示，工作台聊天按所属应用限制平台工具和任务。三款工作台完整图形界面、在线业务及两种 AI 模式尚未验收。
+**2026-12-13 · 阶段 2 进行中，2.1a 本机目录、2.1b 微信文件授权已验。2.1c 已验源码、工作站工具状态的可见字段、ComfyUI 文件与模型清单、微信兼容任务及附件的会话隔离，主聊天和创作者会话的 TTS、RVC、audio.cpp 授权与任务隔离。原生微信三项语音入口及音频工坊、本机音频工坊和兼容端工作站语音接口已通过分项验证。** 开发分支为 `codex/creator-workbench-b-20261130`。1.1 至 1.7、1.8a、1.9a 和 1.9b 有对应验收。零组件基础包已在开发机隔离桌面流程中完成首次配置、模拟模型对话、重启后的原文检索和读取。工作站已能区分独立命令行预览、宿主安装及调用前检查，外部宿主包新增和更新由主人确认。基础工作站、三款工作台和项目开发工具都可独立构建。文件摘要已通过独立工具和三个工作台调用，现有 MCP 文件操作仍需宿主。B 站 0.2.0 命令行预览已可单独阅读指定的评论快照。创作者路由和后台任务按应用登记挂载。应用预览、源码副本与运行登记分开显示，工作台聊天按所属应用限制平台工具和任务。三款工作台完整图形界面、在线业务及两种 AI 模式尚未验收。
 
-**下一项仍为 2.1c。** 从 [微信语音合成](../../internal/station/station_wechat_speech.go)、[微信换声](../../internal/station/station_wechat_rvc.go)、[微信识别与合成](../../internal/station/station_wechat_audio_cpp.go) 和 [兼容端](../../internal/admin/shared_station_speech.go) 接续。区分微信工作台自己的任务授权与只读代查声线，检查账号、会话、发起人、旧回执、在途撤权和成品取用。继续核对 YuE、音频工坊、微信自管工具配置、文档工具、通用挂载与可执行节点。2.1d 继续独立工具与进程权限。1.8b 等待干净机器和真实模型，1.9c 随阶段 4 继续。
+**下一项仍为 2.1c。** 从 [YuE 本机调用](../../internal/station/local_yue_tool.go)、[原任务](../../internal/station/local_yue_jobs.go)、[原生微信](../../internal/station/station_wechat_yue.go) 和 [兼容微信](../../internal/admin/yue.go) 接续，查参考原件、部署和声线、授权、续办、成品及取消。核对兼容端 [音乐换声](../../internal/admin/music_rvc.go)、[语音换声](../../internal/admin/speech_rvc.go)、自管工具设置及历史交付，继续核查文档工具、通用挂载与可执行节点。2.1d 继续独立工具与进程权限。1.8b 等待干净机器和真实模型，1.9c 随阶段 4 继续。
 
 ### 持续目标如何读取和回写
 
@@ -89,6 +89,11 @@
 - 2026-12-13，2.1c 任务与成品 · [TTS](../../internal/station/local_tts_tool.go)在调用后端及登记结果前后复核授权。[RVC](../../internal/station/local_rvc_tool.go)按实际创作者会话定位原请求，换声结果须待任务提交成功才能取用。[audio.cpp](../../internal/station/local_audio_cpp_tool.go)记录请求来源，不保存合成正文。原检查点和任务库重复命中均只读原记录，旧记录缺少来源时仅接受能够从已提交成品验证的回执，否则返回待核对。转写前后复核输入成品。项目成品输入和发布均检查上游来源所属会话。
 - 2026-12-13，Windows 验收 · [新增测试](../../internal/station/local_audio_access_test.go)和[微信代查测试](../../internal/station/local_tts_integration_test.go)用隔离工作站、合成 WAV 与模拟后端，覆盖撤权重授、迟到结果、跨工作台任务号、成品转写、TTS 接 RVC、重复恢复和工具停用。`go test ./internal/station -run '^Test(LocalAudio|LocalSpeech|LocalRVCConversion|LocalRVCRecovers|LocalTaskFollowupCollects|LocalProjectArtifact|LocalArtifact|PublicToolFactory|MergeStationToolAccess|WechatPublicToolsFollow|WechatAudioCpp|WechatSpeech|PublicSpeech|LocalDirectory|LocalTTSInfo|LocalComfyRegisterIsCallable|WechatExternalCatalog)' -count=1` 中 31 项通过，1 项空检查点模拟不完整。改为保留来源检查、单独提供空检查点后，以 `-run '^Test(LocalAudioCppReplayAndScope|ArtifactNotificationSources|UnknownNoticeRead|ProjectArtifactRetains|DirectComfyCreator)'` 复验该项及成品来源等共 6 项通过。两批共 37 个不同的顶层用例通过，`go vet ./...` 通过。最初单工具组合包缺 audio.cpp，核对已安装包清单与源码摘要一致后，使用其 publictools 与 env 作为只读测试输入。未验证历史版本实物迁移、真实模型、微信服务端或独立 AI。未跑全仓 Go 测试、部署或发行。
 
+- 2026-12-13，2.1c 原生微信音频 · 从 `361f244a` 接续。[应用授权和结果复核](../../internal/station/station_wechat_audio_access.go)把账号、会话、发起人和相应授权时间与工作站身份、工具授权版本、安装配置和登记资源绑定。[语音](../../internal/station/station_wechat_speech.go)、[换声](../../internal/station/station_wechat_rvc.go)、[转写](../../internal/station/station_wechat_audio_cpp_transcribe.go)和[回复附件](../../internal/station/station_wechat_attachment_reply.go)在调用、读取已存结果、生成回复或交付对应环节复核。RVC 保存输入成品引用，未能核实原件的任务不恢复。旧回执缺少授权证明、工具停用、授权版本变化后均不从缓存交付。当前使用工作站统一授权版本，修改其他工具授权也可能使先前的微信音频回执失效。已保存文件保留。
+- 2026-12-13，2.1c 音频工坊 · [本机工具](../../internal/station/local_audio_tool.go)和[微信工作台](../../internal/station/station_wechat_audio_prepare.go)均核实当前媒体权限、安装配置和输入。微信在暂存及提交前再次核对本条或引用的 WAV 来源。本机从任务库恢复时核对原消息版本，目录移动后不重新裁剪。未把接入模式计作独立运行。
+- 2026-12-13，2.1c 兼容管理端 · [工作站接口](../../internal/station/local_public_speech_route.go)与[微信客户端](../../internal/admin/shared_station_speech.go)须配套更新。读取与合成核对同一授权版本，应用复核请求身份、任务归属与提交授权，模型看不到内部校验字段。此前旧版合成测试使用退役的 0.3.5，无法执行历史协议。[历史测试](../../internal/admin/named_speech_plugin_contract_test.go)使用仓库 `6a81f990` 的两份原清单和逐文件摘要一致的源码。当前包另有[退役测试](../../internal/admin/speech_default_migration_test.go)，保留旧设置也不启动旧进程。旧版使用合成配置，真实用户配置的迁移仍待验证。
+- 2026-12-13，Windows 验收 · 临时工作站以 `AHS_LOCAL_PROJECT_TOOL_RUNTIME_ROOT` 指向 `d47e8bf9` 组合包的 env，`AHS_LOCAL_PROJECT_TOOL_CATALOG` 只读已安装的 publictools，audio-cpp 与 audio-workshop 清单摘要与源码各自一致。启用 `AHS_LOCAL_PROJECT_AUDIO_LPAC_TEST=1`，运行 `go test ./internal/station -run '^Test(WechatAudioCpp|WechatSpeech|LocalRVCConversion|PublicSpeech|WechatPublicToolsFollow|WechatExternal|StationWechatVoiceTranscription|LiveLocalProjectAudio|SharedSpeech|LocalAudioCreator|LocalAudioGrant)' -count=1 -timeout=180s -v`。联合运行发现独立音频用例把工坊下载也计入自身，改为分别核对各自增量，复跑 `^Test(StationWechatVoiceTranscription|LiveLocalProjectAudioPrepares)` 通过。共 16 个工作站顶层用例通过。[工作站](../../internal/station/local_project_audio_test.go)及[微信](../../internal/station/station_wechat_voice_test.go)走真实 Windows 隔离进程，本机输出为 8000 Hz 单声道 4000 帧，重启和移动目录后原任务可查。兼容端使用隔离地址，`go test ./internal/admin -run '^Test(SpeechDefault|SpeechPlugin|AdminSpeechPlugin|NamedSpeechPolicy|LegacySpeechMigrationSource|StationSpeech|OutputAuthority|NamedSpeechNeverDefaults|PersistentSpeechVoiceBinding|StationToolLegacySettings|CloudSpeechConfiguration)' -count=1 -timeout=150s -v` 共 29 项通过。`go vet ./...` 通过。使用合成消息、WAV、模拟语音引擎及本机测试接口，未跑全仓 Go 测试、跨版本实物迁移、真实模型或微信线上收发。未部署或发行。
+
 ## 一、十项缺口与验收目标
 
 | 编号 | 原评估项 | 已有基础和缺口 | 完成标志 | 阶段 | 当前状态 |
@@ -101,7 +106,7 @@
 | 06 | 目录简洁明确 | 独立预览目录现有四个文件。工具登记、运行状态、环境仍有多处位置 | 根目录说明标明放包位置与数据保护范围，模型、配置和运行时各有明确归属 | 1、5 | 进行中 |
 | 07 | 新手安装与更新 | 外部宿主工具已有清单确认安装与更新，缺少统一 ZIP 安装和恢复流程 | 新用户只看随包说明即可选装、升级和移除组件，失败可恢复 | 5、6 | 进行中 |
 | 08 | 公共工具职责独立 | 原生摘要操作只回传核验结果。旧适配器仍有微信专用回调和宿主业务逻辑 | 工具只处理获准输入并返回结果。平台选择、接收人、投递和回执在应用内完成 | 1、3、4 | 进行中 |
-| 09 | Agent 访问授权目录 | 主聊天、两个创作者会话、微信兼容管理端及工作站原生微信已有授权目录查询。主聊天和两个创作者会话可按入口授权查读公共工具及对应应用包、创建开发副本。原生微信支持单独授权本人在指定会话查读和复制公共工具。兼容管理端已区分主人私聊原包与会话副本。ComfyUI 已区分当前工作区图、共享图及模型元数据。兼容微信任务、上传和取附件按账号、会话和发起人隔离。工作站工具状态和微信代查按公开字段返回。主聊天和创作者会话的 TTS、RVC、audio.cpp 已隔离任务、声线或模型查询和成品输入。微信自有音频任务及其他资源仍需核对 | Agent 可查询可见目录与逐项权限，按当前授权直接操作，撤权立即生效 | 2 | 进行中 |
+| 09 | Agent 访问授权目录 | 主聊天、两个创作者会话、微信兼容管理端及工作站原生微信已有授权目录查询。主聊天和两个创作者会话可按入口授权查读公共工具及对应应用包、创建开发副本。原生微信支持单独授权本人在指定会话查读和复制公共工具。兼容管理端已区分主人私聊原包与会话副本。ComfyUI 已区分当前工作区图、共享图及模型元数据。兼容微信任务、上传和取附件按账号、会话和发起人隔离。工作站工具状态和微信代查按公开字段返回。主聊天和创作者会话的 TTS、RVC、audio.cpp 已隔离任务、声线或模型查询和成品输入。已复核原生微信读声线、合成、换声和转写，本机与微信裁剪 WAV，以及兼容端工作站语音调用。YuE、兼容端自有换声和其他资源仍需核对 | Agent 可查询可见目录与逐项权限，按当前授权直接操作，撤权立即生效 | 2 | 进行中 |
 | 10 | 项目开发工具文件管理 | 已有新建、读、改、搜索，缺少删除等五个专用入口 | Agent 可直接完成增删改查及文件整理，支持大文件、二进制、取消和恢复 | 2 | 待实施 |
 
 ### 实施次序
@@ -109,7 +114,7 @@
 | 阶段 | 首要交付 | 进入下一阶段的依据 | 当前状态 |
 | --- | --- | --- | --- |
 | 1 | 三类组件的接口、目录约定、空工作站和依赖清单 | 基础包可独立启动，能识别可用、缺失和不兼容组件 | 1.8a、1.9a、1.9b 已验，1.8b 待验，1.9c 随阶段 4 继续 |
-| 2 | 统一目录授权与项目开发工具 | 不开工作站也能在主人选定的临时目录完成文件操作，接入后权限收紧有效 | 2.1a、2.1b 文件范围已验，2.1c 已验源码与 ComfyUI 资源的一部分，兼容微信 ComfyUI 任务隔离、工具状态及本机三项音频工具的会话授权已验，继续微信音频入口 |
+| 2 | 统一目录授权与项目开发工具 | 不开工作站也能在主人选定的临时目录完成文件操作，接入后权限收紧有效 | 2.1a、2.1b 文件范围已验，2.1c 已验源码与 ComfyUI 资源的一部分，兼容微信 ComfyUI 任务隔离、工具状态及本机三项音频工具的会话授权已验，原生微信三项语音入口、兼容代调站内语音与音频工坊分项已验，继续 YuE |
 | 3 | 公共工具逐包改造 | 完成下表逐包核对，未就绪能力明确列为待办且不能被误调用 | 待实施 |
 | 4 | 三款独立工作台、各自的应用内工具和 AI 选择 | 先验证 B 站，再复用到抖音，最后迁移微信。各应用既可单独运行，也能组合工作 | B 站离线阅读已验，其余待实施 |
 | 5 | 目录整理、安装、升级、停用与回滚 | 原数据受保护，新手可按说明操作，无须编辑配置文件才能完成安装 | 已有外部工具授权步骤，ZIP 待实施 |
@@ -160,7 +165,9 @@
   - [x] 微信兼容端 ComfyUI 的按编号和最近任务查询、取消、上传与附件取回。旧版任务只凭同一有效任务中可验证的原始提交回执续办。其他文件和进程通道按下项及 2.1d 继续核对。
   - [x] 工作站工具状态、启停及修复结果与微信代查。仅返回组件元数据、授权、依赖及后端配置状态，保留主人设置页和独立预览的能力信息。
   - [x] 主聊天、B 站和抖音工作台接入工作站的 TTS、RVC、audio.cpp 专用入口。按当前授权和原会话复核声线或模型、任务、成品和检查点。微信借用本机身份的公共入口限于代查 TTS 声线。
-  - [ ] 微信自有音频任务和兼容入口、YuE、音频工坊、其他模型与声线、微信自管工具配置、文档工具和自定义节点独立授权。专用接口和通用目录权限逐一核对。
+  - [x] 原生微信站内语音、RVC、audio.cpp。核验工具启用、媒体授权、声线或模型登记、会话和原请求。撤权后不凭缓存恢复交付，旧记录缺少授权依据时禁止取用。
+  - [x] 音频工坊本机与原生微信入口。已验 Windows 隔离裁剪、来源、重复调用、撤权和本机重启恢复。兼容管理端调用工作站语音接口已核对会话和前后授权，旧 speech 包与当前退役包分开验证。
+  - [ ] YuE、兼容端自有换声与历史交付、其他模型与声线、微信自管工具配置、文档工具和自定义节点独立授权。专用接口和通用目录权限逐一核对。
 - [ ] **2.1d 独立与接入权限**　主人指定独立工具根和逐项权限，接入时取交集。核验跨入口拒绝、撤权、在途任务及重启，补齐工作台限定的进程和专用文件入口检查。
 
 | 资源 | 建议授权方式 | 需要验证 |
@@ -203,14 +210,14 @@
 | 工具 ID | 当前入口 | 要拆出的职责或依赖 | 单包代表任务与结果 |
 | --- | --- | --- | --- |
 | `project-development` | Python 宿主和原生 CLI 预览 | 原生 `project.digest` 已通过独立和三款工作台实测。其余 `wechat/workspace_request` 待接阶段 2 授权执行层 | 仅用工具包和授权目录完成整套文件管理 |
-| `audio-workshop` | Python | 支持独立选择输入与输出，不依赖会话附件 | 裁剪 WAV，核对时长、声道和新文件 |
+| `audio-workshop` | Python | 已验本机和原生微信接入的 Windows 隔离进程。仍需支持独立选择输入与输出 | 裁剪 WAV，核对时长、声道和新文件 |
 | `document-workshop` | Python | 分离文档输入、字体及 OCR、PDF 可选环境 | 读取并修改样例文档，回读标题。缺转换依赖时基础能力仍可用 |
 | `external-tools` | Python | 将 `wechat/external_request` 等改接通用 HTTP/MCP 授权代理 | 对本机测试服务调用并查询、取消任务，确认凭据不出现在结果中 |
 | `media-understanding` | Python | 将 `wechat/model_request` 与 ASR 资源接到明确选定的模型服务 | 识别样例图片并转写短音频，标明覆盖范围、截断和用量 |
 | `web-search` | Python | 将 `wechat/http_read` 和网络路由移到通用授权服务 | 检索、读取公开测试页，回传来源和续读位置 |
 | `share-reader` | Python | 公开分享解析独立，`wechat/channels_bridge` 涉及的账号读取留在微信 | 可独立解析公开分享，未连接微信时明确提示视频号能力缺失 |
 | `music` | Python | 将 `wechat/music_bridge` 中平台投递和组合流程归微信，通用作曲、换声分别归 YuE、RVC | 旧组合任务可查原回执，独立音频处理不触发投递。确认保留或迁移的准备能力 |
-| `speech` | Python | 现有说明与能力声明冲突，正式包四项均标为待迁移，1.7 已验证宿主显示待迁移。查清 `wechat/local_speech` 的调用方及声线兼容性 | 用旧配置验证接续或给出明确迁移提示。未恢复的能力不列为可用 |
+| `speech` | Python | 0.3.5 四项均待迁移，合成前提示改用 station-speech。旧版 `speech.synthesize_named` 经 `wechat/local_speech` 进入微信管理端。已验 0.3.3 原清单和模拟声线，待迁移实际配置并统一说明 | 用旧配置验证接续或给出明确迁移提示。未恢复的能力不列为可用 |
 | `audio-cpp` | 受管服务 | 保留已有独立引擎入口，核对模型、DLL、发音器及路径可迁移性 | 无工作站环境下合成与转写，核对音频和文本 |
 | `comfyui` | 受管服务 | 独立登记后端、工作流、节点和模型，保留队列查询与取消 | 运行样例图，核对实际队列、历史和图片文件 |
 | `obs-preview` | 受管服务 | 独立登记实例、配置与预览权限 | 获取并刷新本地预览，停止预览不影响其他实例，不开播 |
