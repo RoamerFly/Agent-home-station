@@ -9,7 +9,62 @@ import tempfile
 from test_windows_base_station import serve
 
 
-def verify_ui(origin):
+def verify_comment_download(browser, static):
+    """Exercise the shipping creator page with intercepted, synthetic API data."""
+    from urllib.parse import urlsplit
+    import json
+
+    page = browser.new_page(accept_downloads=True)
+    page.set_default_timeout(6000)
+    work = "BV1GJ411x7h7"
+    sample = dict(version=1, application="bilibili", bvid=work, synced_at=123,
+                  comments_closed=False, comments=[dict(id="1", message="测试")])
+    exports = []
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def respond(route):
+        req = route.request
+        dest = urlsplit(req.url)
+        if dest.hostname != "workbench.invalid":
+            return route.abort()
+        path = dest.path
+        if path == "/workbench/bilibili":
+            return route.fulfill(path=static / "creator-workbench.html")
+        if path.startswith("/assets/"):
+            name = Path(path).name
+            if (static / name).is_file() and name.endswith((".js", ".css")):
+                return route.fulfill(path=static / name)
+            return route.abort()
+        data = dict(items=[], total={}, groups=[], csrf="synthetic")
+        if path == "/api/local/apps/bilibili/workbench":
+            params = req.post_data_json
+            action = params["action"]
+            if action == "status":
+                data = dict(logged_in=True, mid="123")
+            elif action == "works":
+                data = dict(items=[dict(id=work, title="示例作品")], synced_at=123)
+            elif action == "comments":
+                data = dict(replies=[], page=dict(count=0), synced_at=123)
+            elif action == "export-comments":
+                exports.append(params)
+                data = dict(file=sample)
+        return route.fulfill(json=data)
+
+    page.route("**/*", respond)
+    page.goto("https://workbench.invalid/workbench/bilibili")
+    page.get_by_role("button", name="作品与发布").click()
+    with page.expect_download() as download:
+        page.get_by_role("button", name="导出离线评论").click()
+    result = download.value
+    if exports != [dict(action="export-comments", kind="video", bvid=work, cache_mode="local", account_mid="123")]:
+        raise RuntimeError("export request not bound to selected work and account")
+    if result.suggested_filename != work + "-comments.json" or json.loads(result.path().read_bytes()) != sample or errors:
+        raise RuntimeError(f"offline download did not match snapshot: {errors}")
+    page.close()
+
+
+def verify_ui(origin, offline):
     from playwright.sync_api import expect, sync_playwright
 
     with sync_playwright() as playwright:
@@ -22,6 +77,7 @@ def verify_ui(origin):
         expect(apps.locator('.app-record[data-connection="not_connected"]')).to_have_count(3)
         expect(apps.get_by_text("列出公共工具", exact=False)).to_have_count(3)
         expect(apps.get_by_role("switch")).to_have_count(0)
+        expect(apps.get_by_text("离线评论浏览", exact=False)).to_have_count(int(offline))
         page.locator("#project-tools-tab").click()
         page.locator('[data-tool="project-development"]').click()
         dialog = page.locator("#tool-dialog")
@@ -38,10 +94,13 @@ def verify_ui(origin):
         page.locator("#app-tools-tab").click()
         panel = page.locator("#app-tools-panel")
         expect(panel.get_by_text("列出公共工具", exact=False)).to_have_count(3)
+        expect(panel.get_by_text("离线评论浏览", exact=False)).to_have_count(int(offline))
         expect(panel.get_by_role("button", name="打开工作台")).to_have_count(0)
         expect(panel.locator(".app-tool-capabilities")).to_have_count(0)
+        if offline:
+            verify_comment_download(browser, Path(__file__).resolve().parents[1] / "internal/stationui/static")
         browser.close()
-    print("Edge UI OK: three previews, digest only, no platform actions")
+    print("Edge UI OK: three previews, version-specific capabilities, no platform actions")
 
 
 def verify(previews, ui):
@@ -74,6 +133,8 @@ def verify(previews, ui):
                     raise RuntimeError("unexpected application registration or catalog")
                 for row in rows:
                     check_preview(row, repaired or row["id"] != "wechat", "tools.list")
+                    if row["id"] == "bilibili":
+                        offline = row["native"]["version"] == "0.2.0"
                     if row["source_available"] or row["install_state"] != "not_installed":
                         raise RuntimeError("unexpected source checkout")
                 tools = request("/api/local/project-tools")["tools"]
@@ -83,7 +144,7 @@ def verify(previews, ui):
                 if ui and repaired:
                     template = Path(__file__).resolve().parents[1] / "templates/plugins/python-stdio"
                     shutil.copytree(template, package / "publictools/example-echo")
-                    verify_ui(origin)
+                    verify_ui(origin, offline)
                     tools = request("/api/local/project-tools")["tools"]
                     echo = next(row for row in tools if row["id"] == "example-echo")
                     if not echo["installed"] or echo["enabled"]:
@@ -95,7 +156,10 @@ def check_preview(row, valid, operation):
     native = row["native"]
     if row["catalog_state"] != ("standalone" if valid else "invalid") or native["verified"] != valid:
         raise RuntimeError("incorrect preview state for " + row["id"])
-    if native["station_authorized"] or native.get("capabilities", []) != ([operation] if valid else []):
+    expected = [operation] if valid else []
+    if valid and row["id"] == "bilibili" and native["version"] == "0.2.0":
+        expected.append("bilibili.comments")
+    if native["station_authorized"] or native.get("capabilities", []) != expected:
         raise RuntimeError("incorrect capability or authorization for " + row["id"])
 
 

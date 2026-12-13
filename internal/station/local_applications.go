@@ -33,16 +33,23 @@ func (h *localChatService) attachApplications(registry apphost.Registry) (apphos
 		h.home.appPersonaRoutes(owner, mux, registry)
 		h.home.bilibiliRoutes(owner, mux, registry)
 		h.home.douyinRoutes(owner, mux, registry, h.ctx)
-		h.creator.routes(owner, mux)
-		h.creator.biliCleanupJobRoutes(owner, mux)
-		h.creator.biliDanmakuRoutes(owner, mux)
-		go h.creator.runBiliDanmaku(h.ctx)
-		go h.creator.runBiliCleanupJobs(h.ctx)
-		h.home.creatorUsageRoutes(owner, mux)
-		h.creator.douyinCommentRoutes(owner, mux)
-		h.creator.douyinUnderstandingRoutes(owner, mux)
-		go h.creator.run(h.ctx, "bilibili")
-		go h.creator.run(h.ctx, "douyin")
+		mountCreator := func(app string) {
+			h.creator.routes(owner, mux, app)
+			h.home.creatorUsageRoutes(owner, mux, app)
+			go h.creator.run(h.ctx, app)
+		}
+		if h.home.biliWorkbench != nil {
+			h.creator.biliCleanupJobRoutes(owner, mux)
+			h.creator.biliDanmakuRoutes(owner, mux)
+			go h.creator.runBiliDanmaku(h.ctx)
+			go h.creator.runBiliCleanupJobs(h.ctx)
+			mountCreator("bilibili")
+		}
+		if _, ok := registry.Lookup("douyin"); ok {
+			h.creator.douyinCommentRoutes(owner, mux)
+			h.creator.douyinUnderstandingRoutes(owner, mux)
+			mountCreator("douyin")
+		}
 	}}}
 	if h.wechat != nil {
 		h.wechat.stationConversation = h.conversation

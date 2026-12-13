@@ -28,6 +28,11 @@ class SingleComponentTests(unittest.TestCase):
                 patch.object(builder.subprocess, "run", side_effect=compile_go):
             return builder.build(kind, key, self.out)
 
+    def test_bilibili_app_owns_comment_capability(self):
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.0")
+        row, = check_component(self.out)["applications"]
+        self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
+
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])

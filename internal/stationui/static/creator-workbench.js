@@ -2107,6 +2107,22 @@
         order.setAttribute("aria-label", "评论排序");
         order.dataset.focusKey = "comment-sort";
         tools.append(order);
+        if (entry?.syncedAt && work.video && state.account?.mid) {
+          const account = reviewAccount();
+          const download = button("导出离线评论", "quiet", () => run("comments-" + key, async () => {
+            const { file } = await bili("export-comments", { kind: "video", bvid: work.id, cache_mode: "local", ...account });
+            const link = document.createElement("a");
+            link.download = work.id + "-comments.json";
+            link.href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: "application/json" }));
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+          }));
+          download.title = "保存上次同步的评论快照，含昵称与正文，不含图片、单独刷新的楼层增量或草稿。请妥善保管。";
+          download.disabled = busy || !!filling;
+          tools.append(download);
+        }
       }
       let reviewFor = () => null;
       let updateNavigation = () => {};

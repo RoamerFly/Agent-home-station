@@ -61,10 +61,23 @@ def capability(kind):
     }
 
 
-def instructions(name, exe, key, app):
-    text = f"""# {name} · Windows x64 命令行开发预览 {VERSION}
+def instructions(name, exe, key, app, version):
+    text = f"""# {name} · Windows x64 命令行开发预览 {version}
 
 请在本目录打开 PowerShell。移动时保留整个文件夹。无需运行工作站或安装 Python。
+"""
+    if key == "bilibili":
+        text += """
+在新版工作站的 B 站工作台中同步作品列表和评论，点击“导出离线评论”。文件含昵称与正文，请自行保管。
+将以下路径换成该 JSON 文件的位置。离线阅读时无需启动工作站、连接账号或安装公共工具。
+
+~~~powershell
+.\\Bilibili.exe --comments --input "D:\\我的评论.json" --sort hot --page 1 --page-size 20
+.\\Bilibili.exe --comments --input "D:\\我的评论.json" --root 12345
+~~~
+
+默认按时间倒序，按热度用 hot。用返回的 rpid_str 替换 12345 查看该楼回复，有下一页时用 page.next_page 继续。
+只包含上次作品评论同步快照和导出时已记录的删除、点赞变化，不含单独刷新楼层的增量、图片和本机草稿。
 """
     if app:
         return text + f"""
@@ -74,7 +87,7 @@ def instructions(name, exe, key, app):
 
 只有发现兼容的项目开发工具并单独核准其程序摘要后，才能用 `--project-task` 调用文件摘要。
 该操作还需要 `--approved-sha256`、`--input`、`--state`，标准输入的 caller 填 `{key}`。
-应用平台登录、平台业务、图形界面和 AI 设置尚未接入此预览。
+应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
     return text + """
 本版可读取指定的单个文件并计算 SHA-256。以下路径请换成自己的样例文件和私有任务目录。
@@ -108,6 +121,13 @@ def build(kind, key, output):
         root = Path(temp) / "package"
         root.mkdir()
         command = ["go", "build", "-trimpath", "-buildvcs=true", "-o", str(root / exe)]
+        capabilities = [capability(kind)]
+        version = VERSION
+        if key == "bilibili":
+            version = "0.2.0"
+            command.extend(["-tags", "workbench_bilibili"])
+            source = SOURCE / "internal/workbench/bilibili/capabilities.json"
+            capabilities.extend(json.loads(source.read_bytes()))
         if app:
             command.extend(["-ldflags", "-X main.applicationID=" + key, "./cmd/application-workbench"])
         else:
@@ -115,10 +135,10 @@ def build(kind, key, output):
         subprocess.run(command, cwd=SOURCE, check=True, env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
         if source_state() != (revision, modified):
             raise ValueError("Source revision changed while compiling")
-        (root / "README.md").write_text(instructions(name, exe, key, app), encoding="utf8", newline="\n")
-        write_json(root / "capabilities.json", {"version": 1, "capabilities": [capability(kind)]})
+        (root / "README.md").write_text(instructions(name, exe, key, app, version), encoding="utf8", newline="\n")
+        write_json(root / "capabilities.json", {"version": 1, "capabilities": capabilities})
         descriptor = {
-            "schema_version": 1, "id": key, "name": name, "version": VERSION,
+            "schema_version": 1, "id": key, "name": name, "version": version,
             "release_channel": CHANNEL, "source_revision": revision, "source_modified": modified,
             "host_protocol": 1, "platforms": [PLATFORM], "status": "ready",
             "permissions": ["workspace.read"], "dependencies": [], "optional_dependencies": [],
@@ -127,7 +147,7 @@ def build(kind, key, output):
             "files": {n: digest(root / n) for n in (exe, "README.md", "capabilities.json")},
         }
         if app:
-            descriptor.update(application_protocol=1, capability_ids=["tools.list"],
+            descriptor.update(application_protocol=1, capability_ids=[item["id"] for item in capabilities],
                               optional_dependencies=[{"id": "project-development", "version": "^0.1.0"}],
                               delegated_operations={"project.digest": "project-development"})
         write_json(root / ("app.json" if app else "plugin.json"), descriptor)
@@ -135,7 +155,7 @@ def build(kind, key, output):
         if not report["ok"]:
             raise ValueError("Component check failed: " + str(report["errors"]))
         root.rename(output)
-    return dict(selected, version=VERSION, source_revision=revision, source_modified=modified,
+    return dict(selected, version=version, source_revision=revision, source_modified=modified,
                 executable_sha256=descriptor["files"][exe])
 
 

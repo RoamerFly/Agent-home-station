@@ -116,14 +116,13 @@ func (c *creatorAutomation) localBiliRoundAccount(ctx context.Context) (creatorP
 	return c.account(ctx, "bilibili")
 }
 
-func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) {
+func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux, app string) {
 	handle := owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(c.chat.ctx, cancel)
 		defer stop()
-		app := r.PathValue("app")
 		var a creatorPlatformAccount
 		var err error
 		if app == "bilibili" {
@@ -200,8 +199,8 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux) 
 		}
 		websession.Respond(w, 200, out)
 	})
-	mux.HandleFunc("GET /api/local/apps/{app}/creator-rounds", handle)
-	mux.HandleFunc("POST /api/local/apps/{app}/creator-rounds", handle)
+	mux.HandleFunc("GET /api/local/apps/"+app+"/creator-rounds", handle)
+	mux.HandleFunc("POST /api/local/apps/"+app+"/creator-rounds", handle)
 }
 
 func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request, ctx context.Context, db *sql.DB, a creatorPlatformAccount) {

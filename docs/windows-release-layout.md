@@ -28,10 +28,10 @@
 | 目标 | 入口 | 可实测范围 |
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
-| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。另装并核准项目开发工具后可调用文件摘要。尚无独立平台界面、账号登录或 AI |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可调用文件摘要。尚无独立平台界面、账号登录或 AI |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，不含旧版依赖宿主的文件操作 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，当前为 `0.1.0`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.0`，其余三包为 `0.1.0`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -62,16 +62,29 @@ python -B -X utf8 scripts/check_portable_release.py --tool-root <公共工具目
 
 ### 工作台原生工具发现
 
-在开发树构建工作台的发现入口。对抖音或微信分别将 `bilibili` 换成 `douyin` 或 `wechat` 并调整输出文件名。当前入口支持只读发现与下文的项目文件摘要调用，工作台图形界面和平台业务仍待接入。
+在开发树单独编译 B 站入口可使用以下命令。抖音或微信需去掉 `-tags workbench_bilibili`，将 `main.applicationID` 改成 `douyin` 或 `wechat` 并调整输出文件名。生成可移动目录请使用上文的单组件构建命令。
 
 ~~~powershell
-go build -trimpath -ldflags "-X main.applicationID=bilibili" -o .\temp\Bilibili.exe ./cmd/application-workbench
+go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bilibili" -o .\temp\Bilibili.exe ./cmd/application-workbench
 .\temp\Bilibili.exe --list-tools --tool-root "D:\我的工具\publictools"
 ~~~
 
 省略 `--tool-root` 时，独立目录从 EXE 旁的 `publictools` 查找。放在 `applications/<应用目录>/` 时从与 `applications` 同级的 `publictools` 查找。默认目录不存在时返回空列表，明确指定的目录不存在时返回错误。移动后可以重新指定位置，不读取工作站登记库或系统 Python。
 
 结果中的 `tools` 是通过索引和必需依赖检查的候选，包含交付形式、声明权限及能力状态。`issues` 按目录报告重复、损坏或依赖问题，`optional: true` 表示可选项。返回清单不意味着已授权执行。单个坏包不会使其他无关工具消失。
+
+### B 站离线评论
+
+在支持导出的工作站中，进入 B 站工作台的「作品与发布」，同步本人作品列表与评论，选中作品，点击「导出离线评论」。文件中有昵称、正文、评论编号、时间和点赞状态，请保存在个人目录。文件不含账号凭据、头像、图片或草稿。它记录最近一次作品评论同步快照，并应用导出前本机已记录的删除和点赞变化。单独刷新某个楼层得到的增量不在其中。
+
+单独打开 B 站程序所在目录，在 PowerShell 中把路径换成刚保存的文件。阅读无需工作站、登录或公共工具。
+
+~~~powershell
+.\Bilibili.exe --comments --input "D:\我的评论.json" --sort hot --page 1 --page-size 20
+.\Bilibili.exe --comments --input "D:\我的评论.json" --root 12345
+~~~
+
+`replies` 是当页数据。默认主评论按时间倒序，`hot` 按点赞数排序。用主评论的 `rpid_str` 替换第二行的 `12345` 后按原序显示楼内回复。`page.count` 是当前列表的总条数，`page.next_page` 存在时可继续翻页。离线文件为普通 JSON，可被编辑，仅供本机阅读，不能据此证明平台账号、授予操作权限或确认平台回执。
 
 ### 本机任务协议 v1
 

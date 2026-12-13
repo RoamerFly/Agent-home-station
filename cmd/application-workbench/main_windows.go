@@ -17,6 +17,13 @@ import (
 
 var applicationID string // set by go build -ldflags "-X main.applicationID=bilibili"
 
+type applicationAction interface {
+	selected() bool
+	execute(input string, out io.Writer) error
+}
+
+var bindApplication func(string, *flag.FlagSet) applicationAction
+
 func defaultToolRoot(exe string) string {
 	dir := filepath.Dir(exe)
 	if strings.EqualFold(filepath.Base(filepath.Dir(dir)), "applications") {
@@ -40,12 +47,22 @@ func run(id, exe string, args []string, out, diagnostic io.Writer) error {
 	options.StringVar(&project.input, "input", "", "本次选定的只读文件")
 	options.StringVar(&project.state, "state", "", "任务数据目录")
 	options.StringVar(&project.approved, "approved-sha256", "", "主人批准的工具程序 SHA-256")
+	var business applicationAction
+	if bindApplication != nil {
+		business = bindApplication(id, options)
+	}
 	if err := options.Parse(args); err != nil {
 		return err
 	}
+	if business != nil && business.selected() {
+		if *list || *task || options.NArg() != 0 || *root != "" || project.state != "" || project.approved != "" {
+			return errors.New("应用操作不能与公共工具操作混用")
+		}
+		return business.execute(project.input, out)
+	}
 	if *list == *task || options.NArg() != 0 {
 		options.Usage()
-		return errors.New("请选择 --list-tools 或 --project-task")
+		return errors.New("请选择一项操作")
 	}
 	directory := *root
 	if directory == "" {

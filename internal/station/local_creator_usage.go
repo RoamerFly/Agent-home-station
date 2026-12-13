@@ -136,10 +136,10 @@ func queryCreatorUsage(ctx context.Context, db *sql.DB, scope, date, work string
 	return result, rows.Err()
 }
 
-func (h *localHomeService) creatorUsageRoutes(owner *websession.Store, mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/local/apps/{app}/workbench/usage", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+func (h *localHomeService) creatorUsageRoutes(owner *websession.Store, mux *http.ServeMux, app string) {
+	mux.HandleFunc("GET /api/local/apps/"+app+"/workbench/usage", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		app, work := r.PathValue("app"), r.URL.Query().Get("work_id")
+		work := r.URL.Query().Get("work_id")
 		if !isCreatorPersonaApp(app) {
 			websession.Fail(w, 404, "此应用未提供消耗看板")
 			return

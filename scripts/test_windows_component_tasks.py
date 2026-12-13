@@ -44,6 +44,41 @@ def invoke(exe, root, request, *extra, fail=False):
     return json.loads(process.stdout)
 
 
+def verify_offline_comments(exe, key, root):
+    sample = root / "评论 快照.json"
+    sample.write_text(json.dumps({
+        "version": 1, "application": "bilibili", "bvid": "BV1GJ411x7h7", "synced_at": 123,
+        "comments_closed": False, "comments": [
+            {"id": "1", "likes": 5, "time": 1, "message": "热门"},
+            {"id": "2", "likes": 1, "time": 2, "message": "最新"},
+            {"id": "3", "root": "1", "parent": "1", "message": "回复"},
+        ],
+    }, ensure_ascii=False), encoding="utf8")
+    env = dict(SystemRoot=os.environ["SystemRoot"], PATH="", TEMP=str(root), USERPROFILE=str(root))
+
+    def call(*flags, fail=False):
+        result = subprocess.run([exe, "--comments", "--input", sample, *flags],
+                                cwd=root, env=env, capture_output=True, timeout=30,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        if fail:
+            require(result.returncode != 0 and not result.stdout, "invalid offline action accepted")
+            return
+        require(result.returncode == 0, result.stderr.decode("utf8", "replace"))
+        return json.loads(result.stdout)
+
+    if key != "bilibili":
+        call(fail=True)
+        return
+    hot = call("--sort", "hot", "--page-size", "1")
+    require(hot["replies"][0]["rpid_str"] == "1" and hot["page"]["next_page"] == 2, "offline sort")
+    require(call("--page-size", "500")["replies"][0]["rpid_str"] == "2", "offline time order")
+    require(call("--root", "1")["replies"][0]["content"]["message"] == "回复", "offline thread")
+    for flags in [("--list-tools",), ("--page", "0"), ("--sort", "other"), ("--project-task",)]:
+        call(*flags, fail=True)
+    sample.write_text("{}", encoding="utf8")
+    call(fail=True)
+
+
 def verify(package=None):
     if package is not None:
         # Older verification commands pass a station sample. Never use it
@@ -69,11 +104,13 @@ def verify(package=None):
         repeated = invoke(native, root, request)
         require(repeated == dict(direct, reused=True), "replay did not preserve receipt")
         with ThreadPoolExecutor(max_workers=2) as pool:
-            calls = [pool.submit(invoke, native, root, dict(request, task_id="concurrent")) for _ in range(2)]
-            results = [call.result() for call in calls]
-        require(sum(not row["reused"] for row in results) == 1 and
-                all(row["state"] in ("partial", "in_progress_or_unknown") for row in results),
-                "concurrent submissions did not share one task")
+            for index in range(8):
+                concurrent = dict(request, task_id=f"concurrent-{index}")
+                calls = [pool.submit(invoke, native, root, concurrent) for _ in range(2)]
+                results = [call.result() for call in calls]
+                require(sum(not row["reused"] for row in results) == 1 and
+                        all(row["state"] in ("partial", "in_progress_or_unknown") for row in results),
+                        f"concurrent submissions did not share one task at {index}")
         changed = invoke(native, root, dict(request, parameters={"offset": 1}))
         require(changed["error_code"] == "task_conflict", "idempotency conflict lost")
         resume = dict(request, task_id="read-2", parameters=direct["continuation"])
@@ -91,6 +128,7 @@ def verify(package=None):
             exe = build(root, "Application", key)
             empty = discover(exe, key, root)
             require(empty["tools"] == [] and empty["issues"] == [], "standalone catalog is not empty")
+            verify_offline_comments(exe, key, root)
             apps[key] = exe
         tools = root / "publictools"
         tools.mkdir()
@@ -125,7 +163,7 @@ def verify(package=None):
         sample.write_bytes(raw + b"changed")
         stale = invoke(native, root, dict(resume, task_id="stale"))
         require(stale["error_code"] == "resource_changed", "stale continuation accepted")
-        print("Passed: independent packages, direct and 3 workbenches, independent receipts, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 package station
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"wechat-bot/internal/workbench/bilibili"
 )
 
 func TestBiliBrowseReadsSQLiteWithoutPlatformAndKeepsLastGoodSync(t *testing.T) {
@@ -37,7 +40,7 @@ func TestBiliBrowseReadsSQLiteWithoutPlatformAndKeepsLastGoodSync(t *testing.T) 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/browse", nil).WithContext(t.Context())
 		b.browse(rec, req, f.handler.home, biliWorkbenchInput{Kind: "video", Action: action, CacheMode: mode, Sort: order,
-			BVID: work, Root: root, Page: 1, PageSize: 1})
+			AccountMID: "123", BVID: work, Root: root, Page: 1, PageSize: 1})
 		var result map[string]any
 		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != 200 {
 			t.Fatalf("unexpected browse response %d: %s", rec.Code, rec.Body.String())
@@ -65,6 +68,22 @@ func TestBiliBrowseReadsSQLiteWithoutPlatformAndKeepsLastGoodSync(t *testing.T) 
 	}
 	if out := request(cold, "thread", "local", "", "100"); len(out["replies"].([]any)) != 1 {
 		t.Fatalf("saved thread lost: %+v", out)
+	}
+	file := request(cold, "export-comments", "local", "", "")["file"]
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := bilibili.ReadPage(bytes.NewReader(data), bilibili.Query{Root: "100", Page: 1, PageSize: 5})
+	if err != nil || len(thread["replies"].([]map[string]any)) != 1 || calls != 3 {
+		t.Fatalf("export %v: %s", err, data)
+	}
+	for _, args := range [][3]string{{"local", "", work}, {"local", "124", work}, {"sync", "123", work}, {"local", "123", "BV1GJ411x7h8"}} {
+		rec := httptest.NewRecorder()
+		cold.browse(rec, httptest.NewRequest(http.MethodPost, "/browse", nil), f.handler.home, biliWorkbenchInput{Kind: "video", Action: "export-comments", CacheMode: args[0], AccountMID: args[1], BVID: args[2]})
+		if rec.Code != 400 && rec.Code != 409 || bytes.Contains(rec.Body.Bytes(), []byte("楼中楼")) || calls != 3 {
+			t.Fatalf("unexpected export %d %s", rec.Code, rec.Body.String())
+		}
 	}
 	b.throttlePlatform(time.Now(), 412, "")
 	out := request(b, "comments", "sync", "time", "")

@@ -7,12 +7,14 @@ import (
 	"testing"
 	"time"
 
+	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/billing"
 	"wechat-bot/internal/deepseek"
 )
 
 func TestCreatorUsageBoardSeparatesDateAppAndVideo(t *testing.T) {
-	f := localChatFixture(t)
+	f, _ := newLocalDouyinWebFixture(t, biliapp.New(t.TempDir()).Registration())
+	initializeDouyinWeb(t, f)
 	owner, err := f.handler.home.applicationOwner()
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +76,8 @@ func TestCreatorUsageBoardSeparatesDateAppAndVideo(t *testing.T) {
 }
 
 func TestCreatorUsageUsesWorkstationPriceForActualModel(t *testing.T) {
-	f := localChatFixture(t)
+	f, _ := newLocalDouyinWebFixture(t, biliapp.New(t.TempDir()).Registration())
+	initializeDouyinWeb(t, f)
 	chat := f.handler.chat
 	settings, err := chat.models.View()
 	if err != nil {

@@ -54,14 +54,18 @@ func OpenStore(dir, account string) (*Store, error) {
 	if err = os.MkdirAll(absolute, 0700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", filepath.Join(absolute, "plugins.sqlite"))
+	// Set the timeout on every connection before WAL recovery. Acquire the
+	// writer reservation before reading a revision in a write transaction:
+	// upgrading a deferred WAL snapshot can fail immediately with SQLITE_BUSY
+	// if another process claims the same job after our SELECT.
+	db, err := sql.Open("sqlite", filepath.Join(absolute, "plugins.sqlite")+"?_pragma=busy_timeout(5000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	fail := func(e error) (*Store, error) { db.Close(); return nil, e }
 	for _, query := range []string{
-		`PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=5000`,
+		`PRAGMA journal_mode=WAL`,
 		`CREATE TABLE IF NOT EXISTS owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),account TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS preparations(token TEXT PRIMARY KEY,digest TEXT NOT NULL,manifest BLOB NOT NULL,created TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS installed(id TEXT PRIMARY KEY,digest TEXT NOT NULL,manifest BLOB NOT NULL,permissions BLOB NOT NULL,enabled INTEGER NOT NULL DEFAULT 0,removed INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL)`,

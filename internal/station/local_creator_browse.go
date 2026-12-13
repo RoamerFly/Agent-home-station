@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strconv"
 	"time"
 
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/bilibili"
 )
 
 func readCreatorBrowse(ctx context.Context, db *sql.DB, scope, kind, work, page string, into any) (int64, error) {
@@ -121,7 +121,7 @@ func (b *biliWorkbench) browse(w http.ResponseWriter, r *http.Request, h *localH
 		return
 	}
 	if in.CacheMode != "local" && in.CacheMode != "sync" || in.Kind != "video" ||
-		in.Action != "works" && in.Action != "status" && in.Action != "comments" && in.Action != "thread" {
+		in.Action != "works" && in.Action != "status" && in.Action != "comments" && in.Action != "thread" && in.Action != "export-comments" {
 		websession.Fail(w, 400, "本机浏览请求无效")
 		return
 	}
@@ -143,13 +143,17 @@ func (b *biliWorkbench) browse(w http.ResponseWriter, r *http.Request, h *localH
 		}
 		return
 	}
+	if in.Action == "export-comments" && (in.CacheMode != "local" || in.AccountMID == "" || !validCreatorWorkID("bilibili", in.BVID)) {
+		websession.Fail(w, 400, "导出需要当前账号和已同步的本机作品")
+		return
+	}
 	if in.AccountMID != "" && mid != in.AccountMID {
 		websession.Fail(w, 409, "B 站账号已变化")
 		return
 	}
 	if in.Action == "comments" || in.Action == "thread" {
 		if !validCreatorWorkID("bilibili", in.BVID) || in.Action == "thread" && !biliInteger.MatchString(in.Root) ||
-			in.Page < 1 || in.Page > 1_000_000 || in.PageSize < 1 || in.PageSize > biliCommentPageSize ||
+			in.Page < 1 || in.PageSize < 1 || in.CacheMode == "sync" && (in.Page > 1_000_000 || in.PageSize > biliCommentPageSize) ||
 			in.Sort != "" && in.Sort != "hot" && in.Sort != "time" {
 			websession.Fail(w, 400, "作品、楼层或评论页码无效")
 			return
@@ -175,6 +179,21 @@ func (b *biliWorkbench) browse(w http.ResponseWriter, r *http.Request, h *localH
 		websession.Fail(w, 409, "B 站账号或授权已变化")
 		return
 	}
+	if in.Action == "export-comments" {
+		var works []biliBrowseWork
+		checked, readErr := readCreatorBrowse(ctx, db, scope, "bili-works", "", "", &works)
+		owned := false
+		for _, item := range works {
+			if item.BVID == in.BVID {
+				owned = true
+				break
+			}
+		}
+		if readErr != nil || checked <= 0 || !owned {
+			websession.Fail(w, 409, "请先同步当前账号的作品列表")
+			return
+		}
+	}
 	var out map[string]any
 	switch in.Action {
 	case "status":
@@ -194,6 +213,17 @@ func (b *biliWorkbench) browse(w http.ResponseWriter, r *http.Request, h *localH
 	if err != nil {
 		websession.Fail(w, 503, "本机工作台数据暂不可读")
 		return
+	}
+	if in.Action == "export-comments" {
+		current, err := h.applicationOwner()
+		if err != nil || current.ID != owner.ID || current.FishID != owner.FishID || b.savedSession() != saved || b.powerCheck() != nil {
+			websession.Fail(w, 409, "B 站账号或授权已变化")
+			return
+		}
+		if out["file"] == nil {
+			websession.Fail(w, 409, "请先同步该作品的评论")
+			return
+		}
 	}
 	if warning != "" {
 		out["sync_warning"] = warning
@@ -336,6 +366,9 @@ func (b *biliWorkbench) readBrowseComments(ctx context.Context, db *sql.DB, scop
 	if err != nil {
 		return nil, err
 	}
+	if checked == 0 && in.Action == "export-comments" {
+		return nil, nil
+	}
 	if checked == 0 {
 		snapshot, err = readKnownBiliBrowseComments(ctx, db, scope, in.BVID)
 		if err != nil {
@@ -352,23 +385,44 @@ func (b *biliWorkbench) readBrowseComments(ctx context.Context, db *sql.DB, scop
 			snapshot, checked = thread, at
 		}
 	}
-	out := map[string]any{"synced_at": checked, "not_synced": checked == 0, "comments_closed": snapshot.Closed}
-	if snapshot.Closed {
-		return out, nil
+	view := bilibili.Snapshot{Checked: checked, Closed: snapshot.Closed, Roots: snapshot.Roots, Threads: snapshot.Threads}
+	if !view.Closed {
+		if err := loadBiliBrowseActions(ctx, db, scope, in.BVID, &view); err != nil {
+			return nil, err
+		}
 	}
+	if in.Action == "export-comments" {
+		file, err := view.Export(in.BVID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"file": file}, nil
+	}
+	query := bilibili.Query{Page: in.Page, PageSize: in.PageSize, Sort: in.Sort}
+	var recent []map[string]any
+	if in.Action == "thread" {
+		query.Root = in.Root
+		if in.Page == 1 && !view.Closed && !view.Deleted[in.Root] {
+			recent = b.recentBiliThreadReplies(ctx, mid, in.BVID, in.Root, time.Now())
+		}
+	}
+	return view.Page(query, recent)
+}
+
+func loadBiliBrowseActions(ctx context.Context, db *sql.DB, scope, work string, view *bilibili.Snapshot) error {
 	actions, err := db.QueryContext(ctx, `SELECT id,kind,state FROM bili_human_action WHERE scope=? AND work=? AND kind IN ('delete','like')
  UNION ALL SELECT id,'round-like',like_state FROM event WHERE scope=? AND work=? AND id NOT LIKE 'dm:%' AND like_state='accepted'
  UNION ALL SELECT id,'delete','accepted' FROM event WHERE scope=? AND work=? AND reply_state='unavailable'`,
-		scope, in.BVID, scope, in.BVID, scope, in.BVID)
+		scope, work, scope, work, scope, work)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer actions.Close()
 	deleted, liked, unliked := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for actions.Next() {
 		var id, kind, state string
 		if err := actions.Scan(&id, &kind, &state); err != nil {
-			return nil, err
+			return err
 		}
 		if kind == "delete" {
 			deleted[id] = state == "accepted"
@@ -379,58 +433,8 @@ func (b *biliWorkbench) readBrowseComments(ctx context.Context, db *sql.DB, scop
 		}
 	}
 	if err := actions.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	visible := func(rows []map[string]any) []map[string]any {
-		filtered := make([]map[string]any, 0, len(rows))
-		for _, row := range rows {
-			id := biliCommentID(row, "rpid")
-			if deleted[id] {
-				continue
-			}
-			value := biliString(row["action"]) == "1"
-			count, _ := strconv.Atoi(biliString(row["like"]))
-			if !value && liked[id] && !unliked[id] {
-				row["action"], row["like"] = "1", count+1
-			} else if value && unliked[id] {
-				row["action"], row["like"] = "0", max(0, count-1)
-			}
-			filtered = append(filtered, row)
-		}
-		return filtered
-	}
-	rows := visible(snapshot.Roots)
-	if in.Action == "thread" {
-		for _, row := range rows {
-			if biliCommentID(row, "rpid") == in.Root {
-				out["root"] = row
-				break
-			}
-		}
-		rows = visible(snapshot.Threads[in.Root])
-		if deleted[in.Root] {
-			rows = nil
-		}
-		if in.Page == 1 && !deleted[in.Root] {
-			out["local_replies"] = visible(b.recentBiliThreadReplies(ctx, mid, in.BVID, in.Root, time.Now()))
-		}
-	} else {
-		number := func(v any) int64 {
-			if n, ok := v.(int); ok {
-				return int64(n)
-			}
-			n, _ := strconv.ParseInt(biliString(v), 10, 64)
-			return n
-		}
-		sort.SliceStable(rows, func(i, j int) bool {
-			if in.Sort == "hot" && number(rows[i]["like"]) != number(rows[j]["like"]) {
-				return number(rows[i]["like"]) > number(rows[j]["like"])
-			}
-			return number(rows[i]["ctime"]) > number(rows[j]["ctime"])
-		})
-	}
-	offset := min((in.Page-1)*in.PageSize, len(rows))
-	out["replies"] = rows[offset:min(offset+in.PageSize, len(rows))]
-	out["page"] = map[string]int{"count": len(rows)}
-	return out, nil
+	view.Deleted, view.Liked, view.Unliked = deleted, liked, unliked
+	return nil
 }
