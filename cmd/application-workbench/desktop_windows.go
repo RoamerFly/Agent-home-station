@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"wechat-bot/internal/workbench/assistant"
 
 	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/desktop"
@@ -24,7 +25,12 @@ func init() {
 		if err != nil {
 			return err
 		}
+		base, e := os.UserCacheDir()
+		if e != nil {
+			return e
+		}
 		api := http.NewServeMux()
+		assistant.New(base, id).Register(api)
 		api.HandleFunc("POST /api/comments", commentPage)
 		var input io.Reader
 		if stdio {

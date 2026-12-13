@@ -82,6 +82,20 @@ func NewWithAPIKey(config Config, key string) (*Client, error) {
 	return newConfiguredClient(config, key)
 }
 
+// NewLocalCompatible is exclusively for an explicitly selected, keyless
+// local endpoint. It never reads a file or falls back to a hosted model.
+func NewLocalCompatible(config Config) (*Client, error) {
+	u, err := url.Parse(config.BaseURL)
+	if err != nil || !loopbackModelURL(u) || !config.Compatible || !config.AllowLoopbackHTTP || config.KeyFile != "" {
+		return nil, errors.New("local compatible endpoint required")
+	}
+	config, err = normalizeConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return newConfiguredClient(config, "")
+}
+
 // Require a literal loopback address and a specific port. Never resolve a
 // hostname or consult a proxy to select the destination of a plaintext call.
 func loopbackModelURL(u *url.URL) bool {
@@ -350,7 +364,9 @@ func (c *Client) requestOnce(ctx context.Context, body []byte) (answer string, f
 		return "", requestFailure("model_invalid_request", "request", 0, false)
 	}
 	request.GetBody = nil // Transport replay is disabled; recovery.go owns the bounded retry.
-	request.Header.Set("Authorization", "Bearer "+c.key)
+	if c.key != "" {
+		request.Header.Set("Authorization", "Bearer "+c.key)
+	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.http.Do(request)
 	if err != nil {

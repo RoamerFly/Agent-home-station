@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const token = location.hash.slice(1) || sessionStorage.getItem("session");
 if (token) sessionStorage.setItem("session", token);
 history.replaceState(null, "", "/");
-const post = (path, body) => fetch(path, {method: "POST", headers: {"X-Workbench":token}, body});
+const post = (path, body, signal) => fetch(path, {signal, method: "POST", headers: {"X-Workbench":token}, body});
 function report(message="") {
   $("notice").hidden = !message;
   $("notice").textContent = message;
@@ -38,6 +38,11 @@ function row(item, active) {
   } else if (item.parent_str && item.parent_str !== state.root) {
     node.append(element("span","回复评论 "+item.parent_str,"info"));
   }
+  if (!isMain) {
+    const reply = element("button","写回复","reply");
+    reply.onclick = () => editComment(item);
+    node.append(reply);
+  }
   return node;
 }
 function pager(id,page,key) {
@@ -69,7 +74,8 @@ async function load(next, keep=false) {
     const thread = next.root ? await fetchPage(next,true) : null;
     if (seq!==generation) return;
     if (thread && !thread.root) throw Error("评论文件已变化，请重新选择。");
-    state = {...next,data:main};
+    if (!leaveDraft()) return;
+    state = {...next,data:main,thread};
     $("start").hidden = true;
     $("desk").hidden = false;
     $("work").textContent = (next.demo ? "示例作品  " : "") + main.bvid;
@@ -96,6 +102,7 @@ async function load(next, keep=false) {
     }
     if (!thread?.page.count) stream.append(element("p",thread?"这条评论暂无回复":"暂无可查看的回复","empty"));
     stream.scrollTop=0;
+    if (thread) editComment(thread.root);
     pager("more",thread?.page,"sub");
   } catch (e) {
     if (seq===generation) report(e.message || "无法读取文件，请重新选择。");
@@ -105,6 +112,7 @@ const openFile = (file,demo=false) => file && load({file,demo,sort:"time",size:2
 $("open").onclick = $("choose").onclick = ()=>$("pick").click();
 $("pick").onchange = e=>{openFile(e.target.files[0]);e.target.value="";};
 $("reset").onclick = ()=>{
+  if (!leaveDraft()) return;
   generation++;
   state=null;
   $("list").replaceChildren();

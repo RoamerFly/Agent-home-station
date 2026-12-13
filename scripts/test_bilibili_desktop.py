@@ -1,5 +1,7 @@
 """Build, move, and exercise the standalone Bilibili desktop with isolated Edge."""
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 import os
 from pathlib import Path
 import subprocess
@@ -9,8 +11,90 @@ from playwright.sync_api import expect, sync_playwright
 from test_windows_component_tasks import build, verify_offline_comments
 
 
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, payload):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode())
+
+    def do_GET(self):
+        assert self.path == "/v1/models"
+        self.reply(dict(data=[dict(id="test-model")]))
+
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        assert self.headers.get("Authorization") == "Bearer synthetic-offline-value"
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.calls.append(data)
+        self.reply(dict(choices=[dict(message=dict(content="模拟草稿"), finish_reason="stop")]))
+
+
 def desktop(exe, root):
-    env = dict(SystemRoot=os.environ["SystemRoot"], PATH="", TEMP=str(root), USERPROFILE=str(root))
+    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as model:
+        model.calls = []
+        worker = threading.Thread(target=model.serve_forever, daemon=True)
+        worker.start()
+        try:
+            exercise(exe, root, model, False)
+            exercise(exe, root, model, True)
+        finally:
+            model.shutdown()
+            worker.join()
+        assert len(model.calls) == 1
+        request, = model.calls
+        system, message = request["messages"]
+        assert request["model"] == "test-model" and "测试账号人设" in system["content"]
+        selected = json.loads(message["content"])
+        assert "五点半" in selected["message"] and "海边日出" in selected["root"]
+        assert "人工" not in str(request)
+
+
+def check_assistant(page, model, restart):
+    page.locator("#replies .reply").nth(1).click()
+    expect(page.locator("#to")).to_contain_text("山间放映室")
+    expect(page.locator("#draft")).to_be_enabled()
+    if restart:
+        expect(page.locator("#draft")).to_have_value("人工核对后的草稿")
+        expect(page.locator("#providerLabel")).to_contain_text("test-model")
+        page.locator("#settingsButton").click()
+        expect(page.locator("#credential")).to_have_value("")
+        expect(page.locator("#role")).to_have_value("测试账号人设")
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator("#forget").click()
+        expect(page.locator("#settingsStatus")).to_contain_text("已清除")
+        page.locator("#closeSettings").click()
+        return
+    page.locator("#settingsButton").click()
+    page.locator("#endpoint").fill(f"http://127.0.0.1:{model.server_port}/v1")
+    page.locator("#model").fill("test-model")
+    page.locator("#role").fill("测试账号人设")
+    page.locator("#credential").fill("synthetic-offline-value")
+    page.locator("#probe").click()
+    expect(page.locator("#settingsStatus")).to_contain_text("连接成功")
+    assert not model.calls
+    page.locator("#saveSettings").click()
+    expect(page.locator("#providerLabel")).to_contain_text("test-model")
+    page.locator("#draft").fill("人工编辑中")
+    page.locator("#generate").click()
+    expect(page.locator("#suggestion")).to_have_text("模拟草稿")
+    expect(page.locator("#draft")).to_have_value("人工编辑中")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#accept").click()
+    expect(page.locator("#draft")).to_have_value("模拟草稿")
+    page.locator("#draft").fill("人工核对后的草稿")
+    page.locator("#saveDraft").click()
+    expect(page.locator("#draftStatus")).to_have_text("已保存到本机")
+    page.locator("#replies .reply").first.click()
+    expect(page.locator("#draft")).to_be_enabled()
+    expect(page.locator("#draft")).to_have_value("")
+
+
+def exercise(exe, root, model, restart):
+    env = dict(SystemRoot=os.environ["SystemRoot"], PATH="", TEMP=str(root), USERPROFILE=str(root), LOCALAPPDATA=str(root))
     with subprocess.Popen([exe, "--desktop-stdio"], cwd=root, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as process:
         try:
@@ -56,6 +140,7 @@ def desktop(exe, root):
                 page.reload()
                 page.locator("#demo").click()
                 expect(page.locator("#replies article")).to_have_count(3)
+                check_assistant(page, model, restart)
                 assert not errors, errors
                 browser.close()
             assert process.wait(timeout=15) == 0

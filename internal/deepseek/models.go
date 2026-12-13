@@ -26,7 +26,9 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, errors.New("model_catalogue_request_invalid")
 	}
-	req.Header.Set("Authorization", "Bearer "+c.key)
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
 	response, err := c.http.Do(req)
 	if err != nil {
 		return nil, errors.New("model_catalogue_network_failed")
