@@ -41,6 +41,7 @@ func (m *localDouyinWebLogin) coordinateLike(prior douyincoord.State, in station
 			return douyincoord.ErrPending
 		}
 		next := prior
+		next.LegacyLike = false
 		next.Like = "uncertain"
 		if err := reserveDouyinIntent(ctx, lease, id, prior, next, before); err != nil {
 			return err
@@ -55,6 +56,7 @@ func (m *localDouyinWebLogin) coordinateLike(prior douyincoord.State, in station
 			return stationbrowser.DouyinCommentLikeResult{State: "unknown"}, douyincoord.ErrPending
 		}
 		next := prior
+		next.LegacyLike = false
 		next.Like, next.ManualUnlike, next.Version = "liked", false, ""
 		if e := lease.Put(id, next); e != nil {
 			return result, e
@@ -101,6 +103,7 @@ func (m *localDouyinWebLogin) coordinateReply(expected string, in stationbrowser
 			return douyincoord.ErrPending
 		}
 		next := prior
+		next.LegacyReply = false
 		next.Reply, next.ReplyID = "uncertain", ""
 		if err := reserveDouyinIntent(ctx, lease, id, prior, next, before); err != nil {
 			return err
@@ -115,6 +118,7 @@ func (m *localDouyinWebLogin) coordinateReply(expected string, in stationbrowser
 			return stationbrowser.DouyinInteractionResult{State: "unknown", Code: "receipt_unknown"}, douyincoord.ErrPending
 		}
 		next := prior
+		next.LegacyReply = false
 		next.Reply, next.ReplyID, next.Version = "accepted", result.RemoteID, ""
 		if e := lease.Put(id, next); e != nil {
 			return result, e

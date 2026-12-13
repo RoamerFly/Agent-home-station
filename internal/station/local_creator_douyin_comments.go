@@ -32,6 +32,7 @@ type creatorDouyinCommentInput struct {
 func (c *creatorAutomation) douyinCommentRoutes(owner *websession.Store, mux *http.ServeMux) {
 	home := c.chat.home
 	if home.douyinWeb != nil {
+		c.douyinHistoryRoutes(owner, mux)
 		creatorInterestRoutes(owner, mux, home, "douyin", func(ctx context.Context) (creatorPlatformAccount, func() bool, func(int) (biliCreativeWorksPage, error), error) {
 			owner, err := home.applicationOwner()
 			if err != nil {

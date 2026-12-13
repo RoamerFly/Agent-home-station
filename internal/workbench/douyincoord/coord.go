@@ -31,6 +31,9 @@ type State struct {
 	Like           string
 	ManualUnlike   bool
 	Reply, ReplyID string
+	// Old records have no common clock. Only old imports may be combined
+	// with each other. A browser observation always takes precedence.
+	LegacyLike, LegacyReply bool
 }
 
 // View omits local revision tokens and cancellation provenance.
@@ -138,6 +141,10 @@ func (l *Lease) Put(id string, v State) error {
 		}
 		l.records[id] = v
 	}
+	return l.save()
+}
+
+func (l *Lease) save() error {
 	raw, e := json.Marshal(l.records)
 	if e != nil {
 		return ErrStorage

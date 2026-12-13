@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchAccount = function ({ douyin, standalone, localDouyin, request, send, getAccount, updateAccount, isActive, openWorks, back, ui }) {
+  window.createCreatorWorkbenchAccount = function ({ douyin, standalone, localDouyin, request, send, getAccount, updateAccount, isActive, refreshInteractions, openWorks, back, ui }) {
     const { element, button, pill } = ui;
     const loginURL = "/api/local/apps/douyin/web-login";
     const noticeURL = "/api/local/apps/douyin/web-notice";
@@ -160,6 +160,44 @@
       control.addEventListener("change", () => void perform(() => apply(control.checked)));
       return element("label", "cw-switch", control, element("span", "", label));
     }
+    let historyResult;
+    function douyinHistory(account) {
+      const source = localDouyin ? "独立工作台" : "工作站";
+      const allowed = account.works_enabled && account.comments_enabled;
+      if (!allowed || historyResult?.revision !== account.revision) historyResult = null;
+      const summary = (r, done) => [
+        "账号标识 " + r.account,
+        (done ? "已合并 " : "可合并 ") + r.changed + " 条评论，保留现有记录 " + r.preserved + " 条，待核对 " + r.pending + " 条。",
+        r.unverified ? r.unverified + " 条来源记录缺少有效凭据，已跳过。" : "",
+        r.orphans ? r.orphans + " 条回合找不到对应提交任务，已跳过。" : "",
+        r.unreadable ? r.unreadable + " 份作品记录无法读取，已跳过。" : "",
+        r.partial_catalog ? "作品尚未同步完整，可继续同步作品后再核对。" : ""
+      ].filter(Boolean).join("\n");
+      const notice = element("p", "cw-status", historyResult?.text || "");
+      notice.setAttribute("role", "status");
+      return disclosure("douyin-history", "本机互动记录",
+        element("p", "muted", allowed
+          ? "将" + source + "里当前账号的历史点赞和回复记录合并到本机。保留新版操作，不会发送消息、恢复任务或复制登录资料。"
+          : "请先开启本人作品和评论读取，并同步作品。"),
+        allowed && localDouyin ? element("p", "muted", "仅核对已同步作品。若用过工作站，请在新版工作站里也核对一次。") : null,
+        action("核对历史互动记录", async () => {
+          const input = { action: "history", revision: account.revision };
+          const url = "/api/local/apps/douyin/workbench/history";
+          historyResult = null;
+          const first = await send(url, input);
+          if (!isActive() || getAccount()?.revision !== input.revision) return;
+          const preview = summary(first, false);
+          let text = preview;
+          if (first.changed && window.confirm(source + "\n" + preview + "\n\n确认合并到当前 Windows 用户的本机记录？")) {
+            const result = await send(url, { ...input, version: first.version, confirm: true });
+            if (getAccount()?.revision !== input.revision) return;
+            refreshInteractions?.();
+            text = summary(result, true) + "\n重新打开作品查看评论状态。";
+          }
+          historyResult = { revision: input.revision, text };
+          keepOpen.add("douyin-history");
+        }, "quiet", !allowed), notice);
+    }
     function douyinPanels(account) {
       if (!account) {
         login.append(element("p", "muted", "正在读取抖音账号状态。"));
@@ -179,6 +217,7 @@
             !active && connected ? action("打开网页验证", () => douyinAction("verify", { approve_profile: true })) : null,
             !active && connected ? action("断开账号", () => douyinAction("disconnect"), "quiet") : null,
             action("刷新账号状态", refreshState, "quiet")));
+        if (connected && !active) login.append(douyinHistory(account));
         publishing.append(element("p", "muted", "同步本人公开作品的评论与楼中楼。点赞和发送回复需分别授权。自动点赞和自动回复还需分别确认开启。自动回复会直接公开发送。"),
           connected && !active ? grantSwitch("读取作品评论", account.comments_enabled,
             value => douyinAction("authorize", { allow_comments: value })) : null,
@@ -225,6 +264,7 @@
             : "一次确认即可读取本人公开作品、视频页文字、评论和互动通知。抖音可能将通知标为已读。"),
           commentsAuthorized ? null : element("label", "cw-switch", replies, element("span", "", "同时允许发送评论回复")),
           commentsAuthorized ? null : action("一次授权评论工作台", () => authorizeDouyinComments(replies.checked), "primary")));
+        login.append(douyinHistory(account));
         login.append(disclosure("douyin-login", "登录与网页验证",
           element("p", "muted", "抖音网页要求验证时，请在工作台打开的抖音窗口完成。重新登录后可重新选择账号授权。"),
           action("打开抖音登录窗口", () => douyinAction("begin", { approve_profile: true }))));

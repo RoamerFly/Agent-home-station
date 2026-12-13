@@ -23,7 +23,7 @@
   const base="/api/local/apps/douyin";
   function request(url,options={}){
     if(url===base+"/web-login")return call(options.body?JSON.parse(options.body):{action:"status"});
-    if(url===base+"/workbench/comments")return call(JSON.parse(options.body));
+    if(url===base+"/workbench/comments"||url===base+"/workbench/history")return call(JSON.parse(options.body));
     throw Error("当前独立版尚未接入该操作。");
   }
   // Notification metadata is separate from comments and carries no reply grant.

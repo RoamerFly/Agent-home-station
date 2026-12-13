@@ -218,8 +218,10 @@ func (l *Library) submitLocked(parent context.Context, q request, owner string, 
 		shared := prior
 		shared.Version = next.Version
 		if reply {
+			shared.LegacyReply = false
 			shared.Reply, shared.ReplyID = next.Reply, next.ReplyID
 		} else {
+			shared.LegacyLike = false
 			shared.Like, shared.ManualUnlike = next.Like, record.ManualUnlike
 		}
 		// Persist the cross-process intent before permitting the browser

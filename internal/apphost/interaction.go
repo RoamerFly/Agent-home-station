@@ -672,6 +672,35 @@ func interactionManifest(d InteractionDraft) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
+
+// InspectStoredInteraction validates an existing job for a local history
+// import. It never resolves a provider or submits, resumes or queries a job.
+func (p *Interactor) InspectStoredInteraction(ctx context.Context, actor pluginhost.Invocation, job pluginhost.Job) (InteractionQuery, error) {
+	var q InteractionQuery
+	if !sameActor(actor, job.Context) {
+		return q, ErrInteractionDenied
+	}
+	rec, err := interactionFromJob(job)
+	if err != nil {
+		return q, err
+	}
+	if p.allowApp != nil && !p.allowApp(rec.Draft.Target.AppID) || p.queryGuard != nil && p.queryGuard(ctx, job, rec.Draft) != nil {
+		return q, ErrInteractionDenied
+	}
+	if job.State == "completed" {
+		var receipt InteractionReceipt
+		if json.Unmarshal(job.Result, &receipt) != nil || receipt.State != "applied" || receipt.Reference.RemoteID != job.RemoteID || !validInteractionReceipt(job, rec, receipt) {
+			return q, ErrInteractionReceipt
+		}
+	}
+	state, err := p.checkpoint(ctx, job, rec)
+	if err != nil {
+		return q, err
+	}
+	rec.Draft.Text = ""
+	return InteractionQuery{Reference: p.reference(job, rec), Draft: rec.Draft, Checkpoint: state.Records[interactionCheckpointKey]}, nil
+}
+
 func interactionFromJob(job pluginhost.Job) (interactionRecord, error) {
 	var r interactionRecord
 	if job.Tool != "interaction" || json.Unmarshal(job.Arguments, &r) != nil || !validInteractionDraft(r.Draft) || r.Manifest == "" || r.Manifest != interactionManifest(r.Draft) || job.Plugin != "application/"+r.Draft.Target.AppID {

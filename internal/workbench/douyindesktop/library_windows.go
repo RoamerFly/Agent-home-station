@@ -287,6 +287,8 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 		defer l.profileUse.Unlock()
 	}
 	switch q.Action {
+	case "history":
+		return l.importHistory(ctx, q)
 	case "begin", "verify":
 		if !q.Approve || l.win != nil {
 			return nil, errSession

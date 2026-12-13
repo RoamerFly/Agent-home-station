@@ -284,6 +284,10 @@
         }
       },
       isActive: () => state.accountPage,
+      refreshInteractions() {
+        state.workComments.clear();
+        state.commentStatus.clear();
+      },
       openWorks: () => { state.workTab = "drafts"; showPage("works"); },
       back: () => showPage("settings"),
       ui: { element, button, pill }
