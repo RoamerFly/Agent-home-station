@@ -462,8 +462,8 @@ func stdioRequest(ctx context.Context, c ServerConfig, method string, params any
 	if err = rpcErr(rsp); err != nil {
 		return err
 	}
-	*result = rsp.Result
-	return nil
+	*result, err = protectMCPResult(c, rsp.Result)
+	return err
 }
 func readRPC(r *bufio.Reader, id int) (rpcResponse, error) {
 	for i := 0; i < 20; i++ {
@@ -483,6 +483,17 @@ func readRPC(r *bufio.Reader, id int) (rpcResponse, error) {
 	return rpcResponse{}, errors.New("no matching MCP response")
 }
 
+// net/http errors can include the complete request URL, including query credentials.
+func mcpHTTPError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	return errors.New("MCP HTTP request failed")
+}
+
 func httpRequest(ctx context.Context, c ServerConfig, method string, params any, result *json.RawMessage) error {
 	ctx, cancel := serverTimeout(ctx, c)
 	defer cancel()
@@ -492,6 +503,7 @@ func httpRequest(ctx context.Context, c ServerConfig, method string, params any,
 	}
 	defer client.CloseIdleConnections()
 	session := ""
+	var sentSession string
 	do := func(id int, m string, p any, want bool) (rpcResponse, error) {
 		b, e := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: id, Method: m, Params: p})
 		if e != nil {
@@ -499,7 +511,7 @@ func httpRequest(ctx context.Context, c ServerConfig, method string, params any,
 		}
 		req, e := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(b))
 		if e != nil {
-			return rpcResponse{}, e
+			return rpcResponse{}, mcpHTTPError(e)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
@@ -507,19 +519,20 @@ func httpRequest(ctx context.Context, c ServerConfig, method string, params any,
 		for k, v := range c.Headers {
 			req.Header.Set(k, v)
 		}
+		sentSession = session
 		if session != "" {
 			req.Header.Set("Mcp-Session-Id", session)
 		}
 		resp, e := client.Do(req)
 		if e != nil {
-			return rpcResponse{}, e
+			return rpcResponse{}, mcpHTTPError(e)
 		}
 		defer resp.Body.Close()
 		if got := resp.Header.Get("Mcp-Session-Id"); got != "" {
 			session = got
 		}
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			return rpcResponse{}, fmt.Errorf("MCP HTTP status %s", resp.Status)
+			return rpcResponse{}, fmt.Errorf("MCP HTTP status %d", resp.StatusCode)
 		}
 		if !want {
 			return rpcResponse{}, nil
@@ -543,8 +556,8 @@ func httpRequest(ctx context.Context, c ServerConfig, method string, params any,
 	if err = rpcErr(rsp); err != nil {
 		return err
 	}
-	*result = rsp.Result
-	return nil
+	*result, err = protectMCPResult(c, rsp.Result, sentSession, session)
+	return err
 }
 func readHTTPRPC(body io.Reader, id int) (rpcResponse, error) {
 	br := bufio.NewReaderSize(body, maxFrame+1)
@@ -633,7 +646,7 @@ func (r *boundedReader) Read(p []byte) (int, error) {
 func validMCPURL(raw string) error {
 	u, e := url.Parse(raw)
 	if e != nil {
-		return e
+		return errors.New("invalid MCP URL")
 	}
 	if u.User != nil || u.Fragment != "" || u.Hostname() == "" {
 		return errors.New("MCP URL must not contain credentials or fragment")

@@ -72,7 +72,7 @@ func TestWechatExternalMCPDirectoryAndSubmitOnce(t *testing.T) {
 				t.Error("MCP page lost its session")
 			}
 			if request.Params.Cursor == "" {
-				result = json.RawMessage(`{"tools":[{"name":"allowed","description":"public tool","inputSchema":{"type":"object"}},{"name":"images","inputSchema":{"type":"object"}},{"name":"denied"}],"nextCursor":"private-provider-cursor"}`)
+				result = json.RawMessage(`{"tools":[{"name":"allowed","description":"public tool synthetic-session","inputSchema":{"type":"object","examples":["synthetic-mcp-private-secret"]}},{"name":"images","inputSchema":{"type":"object"}},{"name":"denied"}],"nextCursor":"private-provider-cursor"}`)
 			} else if request.Params.Cursor == "private-provider-cursor" {
 				result = json.RawMessage(`{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`)
 			}
@@ -139,7 +139,7 @@ func TestWechatExternalMCPDirectoryAndSubmitOnce(t *testing.T) {
 		t.Fatal("MCP tools missing", err)
 	}
 	first, err := adapter.Call(t.Context(), localExternalMCPList, json.RawMessage(`{"server_id":"remote"}`))
-	if err != nil || !strings.Contains(first, "remote__allowed") || strings.Contains(first, "denied") || strings.Contains(first, "private-provider-cursor") || strings.Contains(first, secret) {
+	if err != nil || !strings.Contains(first, "remote__allowed") || strings.Contains(first, "denied") || strings.Contains(first, "private-provider-cursor") || strings.Contains(first, secret) || strings.Contains(first, "synthetic-session") {
 		t.Fatal("first page invalid", first, err)
 	}
 	var page struct {

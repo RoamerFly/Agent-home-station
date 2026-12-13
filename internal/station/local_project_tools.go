@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/billing"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/fishidentity"
 	"wechat-bot/internal/localasr"
 	"wechat-bot/internal/pluginhost"
@@ -520,7 +521,7 @@ func (s *localProjectTools) packages(ctx context.Context, host *localProjectTool
 
 func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) {
 	s.toolFileRoutes(owner, mux)
-	mux.HandleFunc("POST /api/local/project-tools/{id}/balance", owner.Protect(s.publicToolBalance))
+	mux.HandleFunc("POST /api/local/project-tools/{id}/balance", s.toolBalanceHandler(owner, (*deepseek.Client).Balance))
 	s.visionConfigurationRoutes(owner, mux)
 	mux.HandleFunc("GET "+sharedASRRoute, owner.Protect(s.sharedASR))
 	mux.HandleFunc("POST "+sharedASRRoute, owner.Protect(s.sharedASR))

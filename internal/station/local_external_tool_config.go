@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/strictjson"
 	"wechat-bot/internal/workspacefs"
 	catalog "wechat-bot/plugins"
 )
@@ -164,13 +165,21 @@ func readExternalToolConfig(root *os.Root) (externalToolConfig, error) {
 	if len(raw) > externalToolConfigLimit {
 		return config, errors.New("tool configuration exceeds size limit")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&config); err != nil {
-		return config, err
+	raw = bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	// Reject ambiguous keys before unmarshalling into a Go struct, whose JSON
+	// field matching otherwise ignores case and merges repeated objects.
+	decoded, err := strictjson.Decode(raw)
+	fields, ok := decoded.(map[string]any)
+	if err != nil || !ok {
+		return externalToolConfig{}, errors.New("invalid tool configuration JSON")
 	}
-	if decoder.Decode(new(any)) != io.EOF || config.Values == nil {
-		return config, errors.New("tool configuration must contain a values object")
+	for field, value := range fields {
+		if _, ok := value.(map[string]any); !ok || (field != "values" && field != "secrets") {
+			return externalToolConfig{}, errors.New("invalid tool configuration section")
+		}
+	}
+	if json.Unmarshal(raw, &config) != nil || config.Values == nil {
+		return externalToolConfig{}, errors.New("tool configuration must contain a values object and optional secrets object")
 	}
 	return config, nil
 }

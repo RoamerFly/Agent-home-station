@@ -182,10 +182,6 @@ func (s *localProjectTools) publicExternalMCP(ctx context.Context, fish, registr
 	if err != nil {
 		return empty, err
 	}
-	for i := range result.Tools {
-		result.Tools[i].Description = maskMCPText(result.Tools[i].Description, server.Headers)
-	}
-	result.Output.Text = maskMCPText(result.Output.Text, server.Headers)
 	if result.IsError {
 		result.Output.Media = nil
 	}

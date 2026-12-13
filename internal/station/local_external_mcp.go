@@ -229,6 +229,9 @@ func (t *localToolSet) callLocalExternalMCP(ctx context.Context, name string, ra
 	if output == nil {
 		return localProcessJSON(view)
 	}
+	if err := mcptools.CheckStoredMCPResult(server, output); err != nil {
+		return "", errors.New("MCP 历史结果含受保护的连接信息，请核对原请求")
+	}
 	view["untrusted_external_content"] = true
 	if operation == "list" {
 		return localExternalMCPPage(session, view, output, input)
@@ -524,30 +527,11 @@ func (p *localExternalMCPPolicy) Validate(ctx context.Context, job pluginhost.Jo
 		return pluginruntime.VerifiedResult{}, err
 	}
 	if p.request.Operation == "list" {
-		for i := range wire.Tools {
-			wire.Tools[i].Description = maskMCPText(wire.Tools[i].Description, p.server.Headers)
-		}
 		data, _ := json.Marshal(map[string]any{"tools": wire.Tools, "next_cursor": wire.NextCursor})
 		return pluginruntime.VerifiedResult{Result: json.RawMessage(`{"host_observed":true}`), Private: data}, nil
 	}
-	output.Text = maskMCPText(output.Text, p.server.Headers)
 	if wire.IsError {
 		output.Media = nil
 	}
 	return p.saveOutput(ctx, job, cap, p.server.ID+"__"+p.request.Tool, output, nil, map[string]any{"is_error": wire.IsError})
-}
-
-func maskMCPText(text string, headers map[string]string) string {
-	for key, value := range headers {
-		switch strings.ToLower(key) {
-		case "authorization", "cookie", "x-api-key", "api-key":
-			if value != "" {
-				text = strings.ReplaceAll(text, value, "[已隐藏]")
-				if _, token, ok := strings.Cut(value, " "); ok && !strings.Contains(token, " ") && token != "" {
-					text = strings.ReplaceAll(text, token, "[已隐藏]")
-				}
-			}
-		}
-	}
-	return text
 }

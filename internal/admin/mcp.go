@@ -213,9 +213,15 @@ func (p *permittedTools) enabled(name string) bool {
 	if name == "web_discover" {
 		return p.trace.Surf && p.servicePluginsAllowed() && p.serviceWebAllowed("web.discover") && p.installedWebCapability(context.Background(), "web.discover") == nil
 	}
-	if name == "web_media_download" {
+	if name == "web_douyin_resolve" || name == "web_media_download" {
+		if !p.settings.WebFetchEnabled || !p.serviceWebAllowed("web.read") {
+			return false
+		}
+		if name == "web_douyin_resolve" {
+			return true
+		}
 		c := p.manager.Config().Companion.Permissions
-		return p.settings.WebFetchEnabled && (c.SendImage || c.SendVoice || c.SendVideo || c.SendFile)
+		return c.SendImage || c.SendVoice || c.SendVideo || c.SendFile
 	}
 	if name == "media_recent" || name == "media_reuse" || name == "media_history" || name == "music_library_search" {
 		return p.trace.Thread != "" && p.manager.Config().Companion.Permissions.Remember

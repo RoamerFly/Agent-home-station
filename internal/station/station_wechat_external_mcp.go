@@ -80,6 +80,14 @@ func (t *stationAttachmentTools) callPublicExternalMCP(ctx context.Context, name
 	return t.invokePublicExternalMCP(ctx, input, servers[index], base)
 }
 
+func checkWechatMCPResult(server mcptools.ServerConfig, job stationWechatExternalHTTPJob) error {
+	raw, err := json.Marshal(map[string]any{"tools": job.Tools, "text": job.Text, "nextCursor": job.NextCursor})
+	if err != nil || mcptools.CheckStoredMCPResult(server, raw) != nil {
+		return errors.New("MCP 历史结果含受保护的连接信息，请核对原请求")
+	}
+	return nil
+}
+
 func (t *stationAttachmentTools) mcpPageJob(base stationWechatExternalHTTPJob, serverID, cursor string) stationWechatExternalHTTPJob {
 	base.Tool, base.Cursor, base.RequestHash, base.State = serverID, cursor, localCheckpointKey("mcp-list", serverID, cursor), "cursor"
 	base.ID = base.expectedID()
@@ -133,6 +141,9 @@ func (t *stationAttachmentTools) listPublicExternalMCP(ctx context.Context, in l
 		if err := t.writeExternalHTTPJob(page, nil); err != nil {
 			return "", err
 		}
+	}
+	if err := checkWechatMCPResult(server, page); err != nil {
+		return "", err
 	}
 	if in.PageOffset > len(page.Tools) {
 		return "", mcptools.ArgumentError("$.offset", "目录偏移超过当前页")
@@ -217,6 +228,9 @@ func (t *stationAttachmentTools) invokePublicExternalMCP(ctx context.Context, in
 		}
 		if previous.State == "submitting" {
 			previous.State = "needs_review"
+		}
+		if err := checkWechatMCPResult(server, previous); err != nil {
+			return "", err
 		}
 		return t.externalHTTPView(previous, in.TextOffset, in.TextLimit, true)
 	}

@@ -142,17 +142,26 @@ func TestExtractedToolPackageLifecycle(t *testing.T) {
 	if err != nil || unchanged.Revision != loaded.Revision {
 		t.Fatal("no-op start changed configuration revision", err)
 	}
-	invalid := []byte(`{"values":{"label":13}}`)
-	if err = os.WriteFile(configPath, invalid, 0600); err != nil {
-		t.Fatal(err)
-	}
-	mutate(map[string]any{"action": "restart", "revision": localProjectToolRevision(t, localProjectToolByID(t, f, id))}, 409)
-	retained, err := host.store.ConfigurationForExecution(t.Context(), id)
-	if err != nil || retained.Revision != loaded.Revision {
-		t.Fatal("invalid config replaced accepted revision", err)
-	}
-	if raw, err := os.ReadFile(configPath); err != nil || !bytes.Equal(raw, invalid) {
-		t.Fatal("invalid config was replaced", err)
+	for _, invalid := range [][]byte{
+		[]byte(`{"values":{"label":13}}`),
+		[]byte(`{"values":{"label":"ok","label":"overridden"}}`),
+		[]byte(`{"values":{},"Values":{"label":"overridden"}}`),
+		[]byte(`{"values":{},"secrets":{"api_key":"first","api\u005fkey":"synthetic-overridden-secret"}}`),
+		[]byte(`{"values":{},"secrets":{"api_key":"first"},"secrets":{"api_key":"second"}}`),
+		[]byte(`{"values":{},"secrets":null}`),
+		[]byte(`{"values":{}} {}`),
+	} {
+		if err = os.WriteFile(configPath, invalid, 0600); err != nil {
+			t.Fatal(err)
+		}
+		mutate(map[string]any{"action": "restart", "revision": localProjectToolRevision(t, localProjectToolByID(t, f, id))}, 409)
+		retained, err := host.store.ConfigurationForExecution(t.Context(), id)
+		if err != nil || retained.Revision != loaded.Revision || !bytes.Equal(retained.Values["api_key"], loaded.Values["api_key"]) {
+			t.Fatal("invalid config replaced accepted revision", err)
+		}
+		if raw, err := os.ReadFile(configPath); err != nil || !bytes.Equal(raw, invalid) {
+			t.Fatal("invalid config was replaced", err)
+		}
 	}
 	// Even a compatible update with unchanged permissions requires approval
 	// for the exact external manifest and must respect in-flight work.
