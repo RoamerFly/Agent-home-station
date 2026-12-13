@@ -253,6 +253,8 @@
     };
 
     const batchReview = standalone || localDouyin;
+    const desktopPublisher = standalone || localDouyin;
+    if (localDouyin) localDouyin.getLogin = () => connected() && !state.account.attempt_id ? state.account.revision : "";
     const nav = element("nav");
     nav.setAttribute("aria-label", "创作者工作台导航");
     const brand = element("div", "cw-brand");
@@ -316,7 +318,10 @@
         }
       });
     }
-    const reviewer = window.createPublicationReview({ request, onChange: loadPublications, standalone: !!standalone });
+    const reviewer = window.createPublicationReview({
+      request, onChange: loadPublications, standalone: !!desktopPublisher,
+      saveLocal: localDouyin ? saveReviewChanges : null
+    });
     const rail = element("aside", "cw-rail", brand, nav);
     const navButtons = new Map();
     for (const [page, label, glyph] of pages) {
@@ -404,6 +409,9 @@
       state.account = value;
       if (!changed) return;
       releaseDouyinMedia();
+      reviewer.reset?.();
+      state.publications = []; state.materials = []; state.publicationTotalKnown = false;
+      resetLocalDraft();
       keywordDrafts.clear();
       state.commentSettingsSaved = "";
       state.automation = null;
@@ -512,7 +520,7 @@
       }
       const content = state.accountPage ? accountPage.node : ({ overview, rounds, works, settings })[state.page]();
       if (panel.firstElementChild !== content) panel.replaceChildren(content);
-      generation.setVisible((!standalone || state.account?.logged_in) && !state.accountPage && state.page === "works" && state.workTab === "drafts");
+      generation.setVisible(!localDouyin && (!standalone || state.account?.logged_in) && !state.accountPage && state.page === "works" && state.workTab === "drafts");
       if (cleanup?.dialog.open) cleanup.syncCatalog();
       cleanup?.syncSettings(state.page === "settings" && !state.accountPage);
       const workList = panel.querySelector(".cw-work-list");
@@ -550,6 +558,10 @@
           void localDouyin.loadInteraction();
         }
         if (page === "overview") void enterDouyinOverview();
+        if (page === "works" && state.workTab === "drafts") {
+          if (localDouyin.getLogin()) void Promise.all([loadPublications(), queryMaterials()]);
+          return;
+        }
         if (page === "works") {
           void localDouyin.loadInteraction();
           if (state.workLoaded) void loadSelectedWork();
@@ -575,6 +587,7 @@
       }
     }
     function openAccount(section) {
+      if (localDouyin && localDraftDirty() && !window.confirm("账号或授权变化时会清空未保存的作品修改，继续吗？")) return;
       if (localDouyin && [...state.reviews.values()].some(rows => rows.some(row => row.editor !== row.draft)) &&
           !window.confirm("进入账号与授权后切换账号或权限会丢失未保存的审核修改，继续吗？")) return;
       if (dyAssistant && (!dyAssistant.leaveDraft() || dyAssistant.leaving(state.page, "account") === false)) return;
@@ -609,6 +622,10 @@
       if (localDouyin) {
         await loadAccount();
         if (state.page === "settings") await Promise.all([dyAssistant.loadSettings(),localDouyin.loadInteraction()]);
+        if (state.page === "works" && state.workTab === "drafts") {
+          if (localDouyin.getLogin()) await Promise.all([loadPublications(), queryMaterials()]);
+          return !["account", "publication-list", "materials"].some(key => state.errors.get(key));
+        }
         if (state.page === "works") await localDouyin.loadInteraction();
         if (state.page === "overview") await enterDouyinOverview();
         if (connected() && !state.account.attempt_id) await loadCatalog();
@@ -847,9 +864,9 @@
       if (state.page === "works" && state.workTab === "public") void loadSelectedWork();
     }
     async function loadPublications() {
-      if (standalone && !state.account?.logged_in) return;
+      if (standalone && !state.account?.logged_in || localDouyin && !localDouyin.getLogin()) return;
       await run("publication-list", async () => {
-        if (standalone) {
+        if (desktopPublisher) {
           const revision = state.account.revision;
           const jobs = [];
           for (const scope of [app, "local"]) {
@@ -1409,7 +1426,8 @@
     }
     async function queryMaterials(file) {
       await run("materials", async () => {
-        const imported = file && standalone ? await standalone.importVideo(file) : null;
+        const login = localDouyin?.getLogin();
+        const imported = file && desktopPublisher ? await desktopPublisher.importVideo(file) : null;
         const items = [];
         let cursor = "";
         for (;;) {
@@ -1423,6 +1441,7 @@
           if (cursor === result.next_cursor) throw new Error("作品列表续读位置未前进。");
           cursor = result.next_cursor;
         }
+        if (localDouyin && login !== localDouyin.getLogin()) return;
         state.materials = items;
         if (imported) {
           state.material = imported.id;
@@ -1431,9 +1450,55 @@
         }
       });
     }
+    function resetLocalDraft() {
+      state.draftTitle = state.draftBody = state.material = state.publicationKey = "";
+      state.draftJob = state.editDraft = null;
+    }
+    function localDraftDirty() {
+      return !state.draftJob && !!(state.draftTitle || state.draftBody || state.material || state.editDraft);
+    }
+    function rememberDraft(saved, options) {
+      state.draftJob = saved;
+      state.editDraft = { job_id: saved.job_id, revision: saved.revision,
+        manifest_sha256: saved.manifest_sha256, platform_options: options };
+    }
+    async function editLocalDraft(job) {
+      if (localDraftDirty() && !window.confirm("放弃当前未保存的修改并读取所选草稿？")) return;
+      await run("draft", async () => {
+        const saved = await localDouyin.publishing("review", { app_id: app, job_id: job.job_id });
+        state.draftTitle = saved.title || ""; state.draftBody = saved.body || "";
+        state.material = saved.artifacts[0].id;
+        state.publicationKey = "";
+        rememberDraft({ ...saved.task, revision: saved.revision }, saved.platform_options);
+      });
+    }
+    async function saveReviewChanges(review, changes) {
+      const saved = await localDouyin.publishing("revise", {
+        ...changes, artifact_ids: [review.artifacts[0].id]
+      });
+      if (state.editDraft?.job_id === saved.job_id && !localDraftDirty()) {
+        state.draftTitle = changes.title; state.draftBody = changes.body;
+        rememberDraft(saved, changes.platform_options);
+      }
+      await loadPublications();
+      return saved;
+    }
     async function saveDraft(openReview = false) {
       await run("draft", async () => {
         if (!state.draftTitle.trim() || !state.material) throw new Error("请填写标题，并选择一个已登记的视频成品。");
+        if (localDouyin) {
+          if (!state.draftJob) {
+            const edit = state.editDraft;
+            const saved = await localDouyin.publishing(edit ? "revise" : "draft", {
+              app_id: app, title: state.draftTitle.trim(), body: state.draftBody.trim(), artifact_ids: [state.material],
+              ...(edit || { key: state.publicationKey ||= crypto.randomUUID() })
+            });
+            rememberDraft(saved, edit?.platform_options);
+            await loadPublications();
+          }
+          if (openReview && state.draftJob) await reviewer.open(app, state.draftJob.job_id);
+          return;
+        }
         if (standalone && state.draftJob) {
           if (openReview) await reviewer.open(app, state.draftJob.job_id);
           return;
@@ -1447,6 +1512,13 @@
       });
     }
     async function updatePublication(job, action) {
+      if (localDouyin) {
+        if (action !== "cancel" || !window.confirm("取消这份草稿？已导入的成片仍保留在本机。")) return;
+        await localDouyin.publishing("cancel", { app_id: app, job_id: job.job_id, manifest_sha256: job.manifest_sha256 });
+        if (state.editDraft?.job_id === job.job_id) resetLocalDraft();
+        await loadPublications();
+        return;
+      }
       const updated = await sendJSON(publicationsURL, { action, job_id: job.job_id });
       if (state.draftJob?.job_id === job.job_id) {
         state.draftJob = updated;
@@ -1465,12 +1537,12 @@
       const input = element(multiline ? "textarea" : "input");
       input.value = state[key];
       input.dataset.focusKey = key;
-      if (standalone) input.disabled = state.busy.has("draft");
+      if (desktopPublisher) input.disabled = state.busy.has("draft");
       input.addEventListener("input", () => { state[key] = input.value; state.draftJob = null; state.publicationKey = ""; });
       return [element("label", "", label, input), input];
     }
     function draftEditor() {
-      const form = element("form", "cw-draft");
+      const form = element("form", localDouyin ? "cw-draft cw-douyin-draft" : "cw-draft");
       const [titleField, titleInput] = editableDraft("draftTitle", "标题");
       const [bodyField] = editableDraft("draftBody", "简介", true);
       titleInput.required = true;
@@ -1478,11 +1550,11 @@
         state.material = value; state.draftJob = null; state.publicationKey = ""; render();
       });
       const locked = state.busy.has("draft") || state.busy.has("materials");
-      if (standalone) materials.disabled = locked;
-      const importer = button("导入 MP4", "quiet", () => {
+      if (desktopPublisher) materials.disabled = locked;
+      const importer = button(localDouyin ? "导入视频" : "导入 MP4", "quiet", () => {
         const file = element("input");
         file.type = "file";
-        file.accept = ".mp4,video/mp4";
+        file.accept = localDouyin ? ".mp4,.webm,video/mp4,video/webm" : ".mp4,video/mp4";
         const revision = state.account.revision;
         file.onchange = () => {
           if (file.files[0] && revision === state.account.revision) void queryMaterials(file.files[0]);
@@ -1491,7 +1563,7 @@
       });
       importer.disabled = locked;
       const chosen = state.materials.find((item) => item.id === state.material);
-      const preview = chosen?.preview_url?.startsWith(standalone ? "/api/local/media/" : "/api/local/works/") ? element("video", "cw-local-draft-video") : null;
+      const preview = chosen?.preview_url?.startsWith(desktopPublisher ? "/api/local/media/" : "/api/local/works/") ? element("video", "cw-local-draft-video") : null;
       if (preview) {
         preview.src = chosen.preview_url;
         preview.controls = true;
@@ -1500,7 +1572,7 @@
       }
       form.append(element("h3", "", "作品草稿"), titleField, bodyField,
         element("div", "", element("h4", "", "添加素材"), element("div", "cw-tools",
-          element("label", "", "视频成品", materials), standalone ? importer : button("读取作品大全", "quiet", () => void queryMaterials()))));
+          element("label", "", "视频成品", materials), desktopPublisher ? importer : button("读取作品大全", "quiet", () => void queryMaterials()))));
       if (preview) form.append(preview);
       if (chosen?.path) form.append(element("small", "", chosen.path));
       const save = button("保存草稿", "", null);
@@ -1510,15 +1582,16 @@
       });
       review.disabled = !state.material || state.busy.has("draft");
       save.disabled = state.busy.has("draft");
-      if (standalone) {
+      if (desktopPublisher) {
         save.disabled = locked || !chosen;
         review.disabled = locked || !chosen;
-        if (!chosen) form.append(element("small", "muted", "选择本账号已导入的成片，或导入 MP4。本机会保留视频副本。"));
+        if (localDouyin) form.append(element("small", "muted", "可导入 MP4 或 WebM。本机保留视频副本，本版仅保存草稿和审核参数。"));
+        else if (!chosen) form.append(element("small", "muted", "选择本账号已导入的成片，或导入 MP4。本机会保留视频副本。"));
       }
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveDraft(); });
       form.append(message("materials"), message("draft"));
       if (state.draftJob) {
-        const job = standalone && state.publications.find(item => item.job_id === state.draftJob.job_id);
+        const job = desktopPublisher && state.publications.find(item => item.job_id === state.draftJob.job_id);
         if (job && !job.available_actions?.includes("review")) {
           save.disabled = review.disabled = true;
           for (const input of form.querySelectorAll("input, textarea, select, button")) input.disabled = true;
@@ -1565,9 +1638,17 @@
           element("time", "", prettyTime(job.updated_at)),
           job.remote_id ? element("small", "", "平台作品编号 " + job.remote_id) : null);
         const actions = element("div", "cw-tools");
+        if (localDouyin && job.available_actions?.includes("review")) {
+          actions.append(button("编辑草稿", "quiet", () => void editLocalDraft(job)));
+        }
         const labels = { status: "查看状态", review: "审核作品", resume: "继续发布", cancel: "取消" };
         for (const action of job.available_actions || []) {
           if (labels[action]) actions.append(button(labels[action], action === "review" ? "primary" : "quiet", () => {
+            if (localDouyin && action === "review" && state.editDraft?.job_id === job.job_id && localDraftDirty()) {
+              error("draft", "当前作品还有未保存的修改，请先保存草稿。");
+              render();
+              return;
+            }
             if (action === "review") void reviewer.open(app, job.job_id);
             else void publicationAction(job, action);
           }));
@@ -1578,7 +1659,7 @@
             : job.progress.stage === "merged" ? "成片已合并，可继续投稿" : "请先核对平台记录，避免重复投稿。";
           row.append(element("small", "muted", text));
         }
-        if (standalone && (state.busy.has("draft") || state.busy.has("publication-list"))) {
+        if (desktopPublisher && (state.busy.has("draft") || state.busy.has("publication-list") || state.busy.has("materials"))) {
           for (const control of actions.children) control.disabled = true;
         }
         row.append(actions);
@@ -2846,7 +2927,7 @@
       for (const [id, label] of [["public", "公开作品"], ["drafts", "制作与发布"]]) {
         const tab = element("button", "cw-tab", label);
         tab.type = "button"; tab.setAttribute("aria-pressed", String(state.workTab === id));
-        if (localDouyin && id === "drafts") { tab.disabled = true; tab.title = "独立版暂未开放投稿"; }
+        if (localDouyin && id === "drafts") tab.title = "本机成片、草稿和审核";
         if (standalone && id === "drafts") tab.title = "本机草稿与投稿审核";
         tab.addEventListener("click", () => {
           if (standalone || localDouyin) { state.workTab = id; showPage("works"); return; }
@@ -2866,26 +2947,33 @@
       search.value = state.query;
       search.addEventListener("input", () => { state.query = search.value; render(); });
       const newWork = button("新建作品", "primary", () => {
-        if (standalone && !state.draftJob && (state.draftTitle || state.draftBody) &&
+        if ((localDouyin ? localDraftDirty() : standalone && !state.draftJob && (state.draftTitle || state.draftBody)) &&
             !window.confirm("放弃尚未保存的标题和简介，开始新作品？")) return;
         state.draftTitle = state.draftBody = state.material = state.publicationKey = ""; state.draftJob = null;
+        state.editDraft = null;
         state.workTab = "drafts";
         render();
         panel.querySelector("[data-focus-key=draftTitle]")?.focus();
       }, "plus");
+      if (localDouyin) newWork.disabled = !localDouyin.getLogin() || state.busy.has("draft") || state.busy.has("materials");
       if (standalone) newWork.disabled = !state.account.logged_in || state.busy.has("draft") || state.busy.has("materials");
       bar.append(tabs, element("div", "cw-work-actions",
         state.workTab === "public" ? commentControls() : null,
-        element("div", "cw-tools", state.workTab === "public" ? search : null, localDouyin ? button("账号与授权", "quiet", () => openAccount()) : standalone && state.workTab === "public" ? standalone.fileControls() : newWork)));
+        element("div", "cw-tools", state.workTab === "public" ? search : null, localDouyin && state.workTab === "public" ? button("账号与授权", "quiet", () => openAccount()) : standalone && state.workTab === "public" ? standalone.fileControls() : newWork)));
       content.append(bar);
       if (state.workTab === "drafts") {
+        if (localDouyin && !localDouyin.getLogin()) {
+          content.append(element("section", "cw-panel", blank("连接抖音账号后可导入成片、保存草稿和审核作品。"),
+            button("账号与授权", "primary", () => openAccount())));
+          return content;
+        }
         if (standalone && !state.account.logged_in) {
           content.append(element("section", "cw-panel", blank("连接 B 站账号后可导入成片、保存草稿和审核投稿。"),
             button("账号与授权", "primary", () => openAccount())));
           return content;
         }
         content.append(message("publication-list"), element("div", "cw-works cw-creation-works",
-          element("section", "", generation.node, queue()), element("section", "cw-draft-column", draftEditor())));
+          element("section", "", localDouyin ? null : generation.node, queue()), element("section", "cw-draft-column", draftEditor())));
         return content;
       }
       content.append(message("automation"), message("comment-settings"), commentSettingsStatus(), message("round-action"));

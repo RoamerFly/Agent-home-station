@@ -38,7 +38,7 @@ class SingleComponentTests(unittest.TestCase):
         self.assertNotIn("图形界面和 AI 设置尚未接入", instructions)
 
     def test_douyin_desktop(self):
-        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.13")
+        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.14")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
         guide = (self.out / "README.md").read_text("utf8")
@@ -54,6 +54,8 @@ class SingleComponentTests(unittest.TestCase):
         self.assertIn("跨窗口核对", guide)
         self.assertIn("旧版回执", guide)
         self.assertIn("核对历史互动记录", guide)
+        self.assertIn("保存审核修改", guide)
+        self.assertIn("Library/Publications", guide)
         self.assertIn("账号标识", guide)
         self.assertIn("不再逐条确认", guide)
         self.assertNotIn("互动写入及发布尚未接入", guide)

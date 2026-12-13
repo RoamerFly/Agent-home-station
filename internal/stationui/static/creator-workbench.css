@@ -309,6 +309,11 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-generation-options .cw-button { align-self: end; }
 .cw-generation progress { width: 100%; accent-color: var(--accent); }
 .cw-generation .cw-local-draft-video { max-height: 300px; }
+.cw-douyin-draft { gap: 10px; height: auto; min-height: 100%; }
+.cw-douyin-draft .cw-local-draft-video { max-height: clamp(120px, 18vh, 210px); }
+.cw-douyin-draft .cw-tools > label { min-width: 0; }
+.cw-douyin-draft select { width: 100%; min-width: 0; }
+.cw-douyin-draft .cw-status:empty { display: none; }
 @media (max-width: 1080px) {
   .cw { grid-template-columns: 170px minmax(0,1fr); }
   .cw-main { padding-inline: 14px; }

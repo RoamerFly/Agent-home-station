@@ -68,6 +68,7 @@ func init() {
 		drafts.RegisterDouyin(life, api, lib)
 		api.Handle("POST /api/douyin", lib)
 		lib.RegisterMedia(api)
+		lib.RegisterPublications(api)
 		var in io.Reader
 		if stdio {
 			in = os.Stdin

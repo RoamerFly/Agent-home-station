@@ -118,7 +118,7 @@
     return publicationReconciliation;
   };
 
-  window.createPublicationReview = function ({ request, onChange = () => {}, standalone = false }) {
+  window.createPublicationReview = function ({ request, onChange = () => {}, standalone = false, saveLocal = null }) {
     const dialog = el("dialog", "pub-review-dialog");
     dialog.setAttribute("aria-label", "作品发布审核");
     const heading = el("h2", "", "作品发布审核");
@@ -153,6 +153,7 @@
     }
     function render(app, review) {
       const douyin = app === "douyin";
+      const localDraft = douyin && standalone && review.local_only && !!saveLocal;
       const options = review.platform_options || {};
       const task = review.task;
       const form = el("form", "pub-review-form");
@@ -216,8 +217,10 @@
         video.setAttribute("aria-label", "送审视频");
         media.append(video, el("small", "pub-review-muted", asset.name));
       }
-      media.append(el("h3", "", "封面"), coverDefault, cover);
-      form.append(label("发布账号", connection), label("标题", inputTitle), description,
+      media.append(el("h3", "", "封面"), coverDefault);
+      if (!douyin) media.append(cover);
+      if (!localDraft) form.append(label("发布账号", connection));
+      form.append(label("标题", inputTitle), description,
         label(douyin ? "话题（附在简介末尾）" : "标签", tags), label("可见范围", visibility));
       if (!douyin) {
         form.append(label("发布分区编号", category), label("版权", copyright), sourceField,
@@ -237,12 +240,33 @@
       const footer = el("footer", "pub-review-footer");
       const confirm = action("确认并发布", null, true);
       confirm.type = "submit";
-      confirm.disabled = !review.targets?.length || !["draft", "local_draft"].includes(task.state);
+      confirm.disabled = localDraft || !review.targets?.length || !["draft", "local_draft"].includes(task.state);
       const later = action("暂不发布", () => dialog.close());
-      footer.append(later, confirm);
-      if (!review.targets?.length) form.append(el("p", "pub-review-muted", "请先在目标工作台启用投稿授权。草稿仍可预览。"));
+      if (localDraft) {
+        const save = action("保存审核修改", null, true);
+        save.type = "submit";
+        later.textContent = "返回草稿";
+        footer.append(later, save);
+        form.append(el("p", "pub-review-muted", "修改仅保存到本机，不会上传或发布视频。"));
+        form.addEventListener("submit", async event => {
+          event.preventDefault();
+          if (busy) return;
+          busy = save.disabled = close.disabled = later.disabled = true;
+          notice.textContent = "正在核对视频并保存…";
+          try {
+            await saveLocal(review, { app_id: app, job_id: task.job_id, revision: review.revision,
+              manifest_sha256: task.manifest_sha256, title: inputTitle.value.trim(), body: body.value.trim(),
+              platform_options: { visibility: visibility.value, tags: splitTags(tags.value) } });
+            content.replaceChildren(el("p", "", "审核修改已保存到本机。"));
+            notice.textContent = "";
+          } catch (e) { notice.textContent = e.message; }
+          finally { busy = save.disabled = close.disabled = later.disabled = false; }
+        });
+      } else footer.append(later, confirm);
+      if (!localDraft && !review.targets?.length) form.append(el("p", "pub-review-muted", "请先在目标工作台启用投稿授权。草稿仍可预览。"));
       form.append(footer);
       content.append(el("div", "pub-review-columns", media, form));
+      if (localDraft) return;
       const labels = { private: "确认仅自己可见发布", friends: "确认向好友发布", public: "确认公开投稿" };
       const updateLabel = () => { confirm.textContent = labels[visibility.value] || "确认并发布"; };
       visibility.addEventListener("change", updateLabel);
@@ -309,6 +333,6 @@
         if (current === view) notice.textContent = error.message;
       }
     }
-    return { open, list };
+    return { open, list, reset() { view++; dialog.close(); content.replaceChildren(); } };
   };
 })();
