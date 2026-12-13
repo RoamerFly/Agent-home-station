@@ -181,7 +181,7 @@ def verify_uploads(call, change, project, dirname):
 def verify_changes(native, root, apps, pin):
     project = root / "写入测试"
     project.mkdir()
-    rights = "read,create,mkdir,edit"
+    rights = "read,create,mkdir,edit,delete,restore"
     grant(native, root, "--grant", "write", "--directory", project, "--allow", rights)
     for key in ("local-owner", *apps):
         owner = key == "local-owner"
@@ -244,6 +244,32 @@ def verify_changes(native, root, apps, pin):
                 "retry replaced newer work")
         require(call(dict(status, action="recover")) == dict(result, reused=True)
                 and target.read_bytes() == b"newer", "recover replayed a terminal task")
+        recycle = dict(change, task_id="drop", operation="server_delete",
+                       parameters=dict(path=path, expected_sha256=digest(target)))
+        stale = dict(recycle, task_id="stale-delete", parameters=dict(path=path, expected_sha256="0" * 64))
+        require(call(stale)["error_code"] == "resource_changed" and target.read_bytes() == b"newer",
+                "stale digest deleted current file")
+        removed = call(recycle)
+        require(removed["state"] == "completed" and not target.exists() and
+                removed["artifacts"][0]["sha256"] == recycle["parameters"]["expected_sha256"], "delete failed")
+        inspect = [native, "--state", root / "ledger", *(() if owner else scope), "--inspect-trash", "drop"]
+        checked = subprocess.run(inspect, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                                 creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+        info = json.loads(checked.stdout)
+        backup = root / "ledger" / info["relative_to_state"]
+        require(info["path"] == path and info["sha256"] == digest(backup) and
+                b"relative_to_state" not in json.dumps(removed).encode(), "owner backup check failed")
+        restore = dict(change, task_id="restore", operation="server_restore", parameters=dict(
+            recycle["parameters"], restore_id=removed["effective_parameters"]["restore_id"]))
+        target.write_bytes(b"replacement")
+        require(call(recycle) == dict(removed, reused=True) and
+                call(dict(restore, task_id="occupied"))["error_code"] == "already_exists"
+                and target.read_bytes() == b"replacement", "restore overwrote new file")
+        target.rename(target.with_suffix(".other"))
+        restored = call(restore)
+        require(restored["state"] == "completed" and not backup.exists() and target.read_bytes() == b"newer" and
+                restored["artifacts"][0]["sha256"] == digest(target), "restore failed")
+        require(call(restore) == dict(restored, reused=True), "restore replay")
         verify_uploads(call, change, project, dirname)
         if not owner:
             data = b"cleanup"
@@ -257,6 +283,8 @@ def verify_changes(native, root, apps, pin):
             require(call(status)["state"] == "rejected" and call(edit)["state"] == "rejected"
                     and target.read_bytes() == b"newer", "revoke ignored")
             require(call(dict(status, action="recover"))["state"] == "rejected", "recovery after revoke")
+            require(call(dict(recycle, task_id="revoked-delete"))["state"] == "rejected"
+                    and target.read_bytes() == b"newer", "delete ignored revocation")
             cleanup = [native, "--state", root / "ledger", *scope, "--cleanup-upload", "unused"]
 
             def owner_cleanup(*flags):
@@ -387,7 +415,7 @@ def verify(package=None, station_catalog=False):
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
                     ["project.digest", "server_status", "server_list", "server_read", "server_search",
-                     "server_mkdir", "server_write", "server_edit"], "wrong native catalog")
+                     "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
             invoke(app, root, app_request, *flags, "0" * 64, fail=True)
@@ -423,7 +451,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

@@ -29,9 +29,9 @@
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write` 和 `server_edit`。尚不提供独立执行 |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete` 和 `server_restore`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.5`，其余三包为 `0.1.5`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.6`，其余三包为 `0.1.6`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -185,7 +185,7 @@ $demo
 | `server_write` | `create` | 仅新建，不覆盖同名文件。父目录应已存在。显式传入空字符串可建空文件。 |
 | `server_edit` | `read` 和 `edit` | 必填原文件完整的 `expected_sha256`。默认替换全文，也可按从零开始的字节位置 `offset` 和替换字节数 `length` 编辑。省略长度替换至文件末尾，长度为零表示插入。 |
 
-- 两个文件操作都传 `path` 与 `content`。默认 UTF-8，二进制设置 `encoding=base64`。不使用分段写入时，单次提交的内容需放进内存，进度按原文件扫描和输入处理的字节数合计，最终大小及 SHA-256 见 `artifacts[0]`。只有任务完成才表示已提交。
+- `server_write` 和 `server_edit` 都传 `path` 与 `content`。默认 UTF-8，二进制设置 `encoding=base64`。不使用分段写入时，单次提交的内容需放进内存，进度按原文件扫描和输入处理的字节数合计，最终大小及 SHA-256 见 `artifacts[0]`。只有任务完成才表示已提交。
 - 对于已有文件，用 `query` 调用 `server_read`，参数为 `{"path":"草稿/第一版/说明.txt","length":0,"include_sha256":true}`，从 `result.file_sha256` 取完整摘要。`page_sha256` 仅覆盖返回页。遇到 `resource_changed` 请先重读和核对修订内容，再用新任务编号提交。
 - 工作台需要主人将相应权限另授给应用与会话。沿用目录查询的调用参数，省略 `--input`。工作台按获准程序和授权版本核对持久回执，首次完成时检查文件或目录，重试不重复写入。`reused=true` 的回执描述历史操作，文件当前内容须重新查询。
 - 同一调用方、会话和工具程序使用原任务号与相同参数重试。查询或取消只提交 `protocol`、`caller`、`tool`、`task_id` 及 `action=status` 或 `action=cancel`。取消已完成的任务不会撤销文件修改。更换程序、撤权或更改授权后旧任务可能无法查回。私有账本包含项目内相对路径和内容摘要，不保存输入正文。
@@ -193,7 +193,7 @@ $demo
 
 ### 跨进程分段写入
 
-用项目开发工具 0.1.5 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.6 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -246,6 +246,50 @@ $r.artifacts
 - **找回位置**　如果只丢了回执，先用原任务号查 `status`。如果进程中断，使用原根、操作、目标和首段参数，设 `content=""`、`upload.probe=true`，换新任务号提交。工具会重新计算已确认前缀的摘要，丢弃未确认尾部，返回最新 `continuation`。旧任务状态可能仍为 `in_progress_or_unknown`。遇到 `resource_changed` 先核对原件、授权、输入与偏移，不要直接覆盖目标。
 - **取消或放弃**　`cancel` 只取消正在执行的那一段，可通过 `probe` 续办。要放弃整份暂存，把最新 `continuation` 作为参数，设 `content=""`、`upload.abort=true` 并换新任务号提交。收到 `cancelled` 后不再续写该传输。已结束的传输拒绝再次使用，返回 `upload_closed`。
 - **私有数据**　未完成的内容和摘要计算状态保存在工具私有目录 `component-tasks/project-development/uploads`，完成或主动放弃时清理正文。授权版本、调用身份、会话或工具程序改变后不能沿用原传输，失效的暂存可能仍占用空间。最终改名阶段突然中断可能返回 `recovery_required`，需先核对原件和目标，不能假设已自动恢复。
+
+### 可恢复删除一个文件
+
+项目开发工具 0.1.6 和配套工作台支持普通文件的删除和原位恢复。这两项都要有 `read`，另分别需要 `delete` 和 `restore`。只授权编辑不能删除。工具会拒绝目录、链接、附加数据流和无法按当前目录继承权限重建的文件。
+
+以下示例会在临时目录新建一份测试文件。工具核对原件摘要，将内容写入私有目录并回读核验，成功后才移除原件。复制和回读各计一次字节进度，`artifacts[0].bytes` 是文件实际大小。请给工具数据所在盘留足空间。
+
+~~~powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$project = Join-Path $demo "临时项目"
+New-Item -ItemType Directory -Path $project | Out-Null
+$file = Join-Path $project "演示.txt"
+[IO.File]::WriteAllText($file, "用于核对恢复的内容")
+function Get-ProjectFileSHA256([string]$filePath) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $inputFile = [IO.File]::OpenRead($filePath)
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($inputFile)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $inputFile.Dispose()
+        $sha.Dispose()
+    }
+}
+$sha = Get-ProjectFileSHA256 $file
+.\Tool.exe --state $state --grant work --directory $project --allow read,delete,restore
+$q = @{protocol=1; caller="local-owner"; task_id="remove-demo"; tool="project-development"; action="submit"; resources=@("work"); operation="server_delete"; parameters=@{path="演示.txt"; expected_sha256=$sha}}
+$deleted = $q | ConvertTo-Json -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($deleted.state -ne "completed" -or (Test-Path -LiteralPath $file)) { throw "删除未核实" }
+$id = $deleted.effective_parameters.restore_id
+.\Tool.exe --state $state --inspect-trash $id
+$q.task_id = "restore-demo"
+$q.operation = "server_restore"
+$q.parameters.restore_id = $id
+$restored = $q | ConvertTo-Json -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($restored.state -ne "completed" -or (Get-ProjectFileSHA256 $file) -ne $sha) { throw "恢复未核实" }
+$demo
+~~~
+
+- **恢复编号**来自删除成功回执的 `effective_parameters.restore_id`，等于原删除任务号。恢复要换新任务号，保留原目录 ID、相对路径和完整摘要。同名时返回 `already_exists`，先核对新文件并另存，再用新任务号恢复。恢复会重建文件和核对内容，文件 ID、创建和修改时间可能变化。
+- **私有副本**按原始字节保存在工具数据的 `component-tasks/project-development/trash` 下。请保管整个私有目录。恢复成功后移除副本。当前不支持递归或永久删除。
+- **授权变化**会使旧恢复编号无法由应用继续使用。改授权或换程序前请先恢复所需文件。变更后，主人仍可用 `.\Tool.exe --state $state --inspect-trash $id` 核对已完成删除的副本。工作台任务再带原来的 `--caller bilibili --session demo` 等参数。`relative_to_state` 给出相对于工具数据目录的副本位置，可由主人复制到安全的新位置。此命令只查验内容，不改项目，也不会给应用重新授权。
+- **进程中断**时保留副本和原账本，按下节核对原任务。`not_deleted` 表示原件仍在，`not_published` 表示恢复未写入目标。状态未定时保留全部资料，尤其不要重发删除。
 
 ### 写入中断后如何核对
 

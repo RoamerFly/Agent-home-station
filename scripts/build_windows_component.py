@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 CHANNEL = "development-preview"
 
 
@@ -95,6 +95,10 @@ def directory_capabilities():
         ("server_edit", "submit 修改文件，需 read 与 edit，先核对原文件完整摘要。默认替换全文，也可按字节指定 offset 和 length",
          dict(payload, expected_sha256=sha,
               offset=nonnegative, length=nonnegative), ["path", "content", "expected_sha256"]),
+        ("server_delete", "submit 可恢复删除单个普通文件，需 read 与 delete。先核对完整摘要。成功时 effective_parameters.restore_id 为恢复编号",
+         dict(path=text, expected_sha256=sha), ["path", "expected_sha256"]),
+        ("server_restore", "submit 将已删除文件恢复到原位置，需 read 与 restore。使用新任务号，保留原路径和摘要。同名不覆盖",
+         dict(path=text, expected_sha256=sha, restore_id=upload["properties"]["id"]), ["path", "expected_sha256", "restore_id"]),
     ]
     for op, label, fields in queries:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
@@ -106,7 +110,7 @@ def directory_capabilities():
 
     for op, label, fields, required in writes:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
-               "permissions": ["workspace.read", "workspace.write"] if op == "server_edit" else ["workspace.write"],
+               "permissions": ["workspace.read", "workspace.write"] if op in ("server_edit", "server_delete", "server_restore") else ["workspace.write"],
                "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
                                 "required": required}, "output_schema": {"type": "object"}}
 
@@ -148,11 +152,12 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 可按工具说明使用 server_list、server_read，项目开发 0.1.2 起还可用 server_search。0.1.3 起可按工具说明单独授权建目录、新建和修改。
 分段写入需要项目开发工具 0.1.4 及配套工作台，请一并更新。
 若写入在最终改名时异常退出，用项目开发工具 0.1.5 与配套工作台，按工具说明对原任务调用 recover。
+项目开发 0.1.6 起可按工具说明分别授权可恢复删除和原位恢复，操作前请同时更新工作台和工具。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
     return text + """
-本版可计算单文件 SHA-256，也支持在授权目录列出文件、搜索、分段读取、建目录、新建和修改文件。以下路径请换成自己的样例文件和私有任务目录。
+本版可计算单文件 SHA-256，也支持在授权目录列出文件、搜索、分段读取、建目录、新建、修改、可恢复删除和恢复文件。以下路径请换成自己的样例文件和私有任务目录。
 
 ~~~powershell
 $request = '{"protocol":1,"task_id":"example-1","caller":"local-owner","tool":"project-development","action":"submit","operation":"project.digest","resources":["input"],"parameters":{}}'
@@ -227,6 +232,17 @@ completed 表示任务已完成，not_published 表示未发布，新建文件�
 3. 只有最后返回 completed 才表示写入目标。若丢失续传位置，用首段参数、空 content 和 upload.probe=true 查询已确认的位置。需要放弃整个暂存时用最新 continuation、空 content 和 upload.abort=true。这两种操作也要换新 task_id。
 4. cancel 只取消正在执行的任务。已确认分段仍可继续。更换授权、会话或程序会使旧传输失效。工具数据目录会保存未完成的文件片段，请按私有文件保护。
 
+## 删除和恢复单个文件
+
+仅在确认需要时给选定目录及调用会话增加 delete 和 restore 两项授权，同时保留 read。在一个测试目录内先试用。
+使用新的任务号提交 server_delete，参数为 path、expected_sha256。完成后保存 effective_parameters.restore_id，它等于这次删除任务的编号。
+恢复时换新任务号提交 server_restore，使用原目录、path、expected_sha256 和 restore_id。同名不覆盖。
+恢复前保留原工具、私有数据目录、任务账本、应用和会话。任何登记或授权变化都会使旧恢复编号失效，请先恢复需要的文件。
+副本以原始字节保存于私有数据目录 component-tasks/project-development/trash，恢复成功后清除。不要分享该目录。
+撤权或升级后，主人可在本机用 Tool.exe --state <私有目录> --inspect-trash <恢复编号> 核对原副本。工作台任务加原 --caller 和 --session。
+relative_to_state 是副本相对私有目录的位置，主人可手动复制到新位置。查询不会改动项目，也不会恢复已撤销的授权。
+意外退出可用 recover 核对原任务，结果不明时保留副本。仅支持普通文件，不支持递归或永久删除。
+
 ## 主人清理未完成的传输
 
 0.1.5 起，用原调用方及会话执行 Tool.exe --state <私有目录> --cleanup-upload <传输编号> 预览暂存字节数。
@@ -267,7 +283,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.5"
+            version = "0.2.6"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

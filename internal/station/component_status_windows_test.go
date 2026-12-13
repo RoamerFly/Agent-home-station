@@ -133,16 +133,19 @@ func TestNativeComponentCatalog(t *testing.T) {
 		caps, ok := v["capabilities"].([]any)
 		expected := []any{op}
 		version, _ := v["version"].(string)
-		if row["id"] == "bilibili" && slices.Contains([]string{"0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5"}, version) {
+		if row["id"] == "bilibili" && slices.Contains([]string{"0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6"}, version) {
 			expected = append(expected, "bilibili.comments")
 		}
-		if row["id"] == tool && slices.Contains([]string{"0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5"}, version) {
+		if row["id"] == tool && slices.Contains([]string{"0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6"}, version) {
 			expected = append(expected, "server_status", "server_list", "server_read")
-			if slices.Contains([]string{"0.1.2", "0.1.3", "0.1.4", "0.1.5"}, version) {
+			if slices.Contains([]string{"0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6"}, version) {
 				expected = append(expected, "server_search")
 			}
-			if slices.Contains([]string{"0.1.3", "0.1.4", "0.1.5"}, version) {
+			if slices.Contains([]string{"0.1.3", "0.1.4", "0.1.5", "0.1.6"}, version) {
 				expected = append(expected, "server_mkdir", "server_write", "server_edit")
+			}
+			if version == "0.1.6" {
+				expected = append(expected, "server_delete", "server_restore")
 			}
 		}
 		if !ok || !slices.Equal(caps, expected) {

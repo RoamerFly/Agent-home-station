@@ -24,6 +24,7 @@ import (
 // removes it atomically with the final receipt.
 type publicationRecord struct {
 	Temp, Parent, Original, Output string
+	TrashID                        string `json:"trash_id,omitempty"`
 	Artifact                       tooltask.Artifact
 	MAC                            []byte
 }
@@ -31,7 +32,9 @@ type publication struct {
 	ctx               context.Context
 	store             *pluginhost.Store
 	caller, task, key string
+	trashID           string
 	seal              func() error
+	checkStage        func(parent, stage *os.File) error
 	observe           func(string)
 }
 
@@ -67,7 +70,12 @@ func renameToken(f *os.File) (string, error) {
 }
 
 func (j *publication) prepare(parent, old, stage *os.File, temp string, artifact tooltask.Artifact) error {
-	r := publicationRecord{Temp: temp, Artifact: artifact}
+	if j.checkStage != nil {
+		if err := j.checkStage(parent, stage); err != nil {
+			return err
+		}
+	}
+	r := publicationRecord{Temp: temp, Artifact: artifact, TrashID: j.trashID}
 	var err error
 	if r.Parent, err = renameToken(parent); err != nil {
 		return err
@@ -110,19 +118,48 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	job, err := svc.Store.ComponentJob(ctx, ID, a.Caller, control.TaskID)
 	var req tooltask.Request
 	var p changeSpec
-	if err != nil || tooltask.Decode(job.Arguments, &req) != nil || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil || req.Operation != "server_write" && req.Operation != "server_edit" {
+	if err != nil || tooltask.Decode(job.Arguments, &req) != nil || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil || req.Operation != "server_write" && req.Operation != "server_edit" && req.Operation != "server_delete" && req.Operation != "server_restore" {
 		return prior
 	}
 	raw, err := svc.Store.ComponentRecovery(ctx, job)
 	var r publicationRecord
-	if err != nil || tooltask.Decode(raw, &r) != nil || !hmac.Equal(r.MAC, r.sign(publicationKey(w, req, svc.Digest, p))) || !strings.HasPrefix(r.Temp, stagingPrefix) || !idPattern.MatchString(strings.TrimPrefix(r.Temp, stagingPrefix)) {
+	if err != nil || tooltask.Decode(raw, &r) != nil || !hmac.Equal(r.MAC, r.sign(publicationKey(w, req, svc.Digest, p))) {
 		return status()
 	}
 	g, ok := w.roots[req.Resources[0]]
 	if !ok {
 		return status()
 	}
+	if req.Operation == "server_delete" {
+		a.recoverDeletion(ctx, w, svc, job, g, p, r)
+		return status()
+	}
+	if !strings.HasPrefix(r.Temp, stagingPrefix) || !idPattern.MatchString(strings.TrimPrefix(r.Temp, stagingPrefix)) {
+		return status()
+	}
 	var finish func(bool) error
+	if req.Operation == "server_restore" {
+		backup, e := a.openTrash(w, svc.Digest, p, false)
+		if e != nil && !errors.Is(e, errMissing) {
+			return status()
+		}
+		if backup != nil {
+			defer backup.Close()
+			if id, e := renameToken(backup); e != nil || id != r.TrashID || checkTrashFile(backup, r.Artifact, func() error { return a.checkRevision(ctx, w.revision) }) != nil {
+				return status()
+			}
+		}
+		finish = func(published bool) error {
+			// Never discard a verified stage if the private copy vanished.
+			if !published && backup == nil {
+				return errRecovery
+			}
+			if published && backup != nil {
+				return discardPinned(backup)
+			}
+			return nil
+		}
+	}
 	if p.Upload != nil {
 		reconcile, release, e := a.lockRecoveryUpload(w, req, svc.Digest, g, p)
 		if e != nil {

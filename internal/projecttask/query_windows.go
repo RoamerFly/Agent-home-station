@@ -373,10 +373,14 @@ func fileChangeTime(f *os.File) (int64, error) {
 // A full-file precondition for server_edit is distinct from the digest
 // of one response page. Hash the same pinned file, without retaining it.
 func pinnedSHA256(r io.ReaderAt, size int64, check func() error) (string, error) {
+	return hashWithProgress(r, size, func(int64) error { return check() })
+}
+
+func hashWithProgress(r io.ReaderAt, size int64, check func(int64) error) (string, error) {
 	stream := io.NewSectionReader(r, 0, size)
 	h := sha256.New()
 	for left := size; left > 0; {
-		if e := check(); e != nil {
+		if e := check(size - left); e != nil {
 			return "", e
 		}
 		n, e := io.CopyN(h, stream, min(left, 1<<20))
@@ -385,7 +389,7 @@ func pinnedSHA256(r io.ReaderAt, size int64, check func() error) (string, error)
 		}
 		left -= n
 	}
-	return hex.EncodeToString(h.Sum(nil)), check()
+	return hex.EncodeToString(h.Sum(nil)), check(size)
 }
 
 type readParams struct {

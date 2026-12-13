@@ -62,7 +62,7 @@ func validOps(ops []string) bool {
 		return false
 	}
 	for i, op := range ops {
-		if (op != "list" && op != "read" && op != "search" && op != "mkdir" && op != "create" && op != "edit") || slices.Contains(ops[:i], op) {
+		if (op != "list" && op != "read" && op != "search" && op != "mkdir" && op != "create" && op != "edit" && op != "delete" && op != "restore") || slices.Contains(ops[:i], op) {
 			return false
 		}
 	}

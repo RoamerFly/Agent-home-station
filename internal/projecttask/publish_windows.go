@@ -128,15 +128,16 @@ func canReplace(old, stage *os.File) bool {
 	if windows.GetFileInformationByHandleEx(h, windows.FileStreamInfo, (*byte)(unsafe.Pointer(&stream)), uint32(unsafe.Sizeof(stream))) != nil || stream.Next != 0 || stream.Length != 14 || windows.UTF16ToString(stream.Name[:7]) != "::$DATA" {
 		return false
 	}
-	security := func(f *os.File) string {
-		sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.GROUP_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-		if err != nil {
-			return ""
-		}
-		return sd.String()
+	acl := fileSecurity(old)
+	return acl != "" && acl == fileSecurity(stage)
+}
+
+func fileSecurity(f *os.File) string {
+	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.GROUP_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return ""
 	}
-	acl := security(old)
-	return acl != "" && acl == security(stage)
+	return sd.String()
 }
 
 // Stream the unchanged portions of an edit into the new file. The expected

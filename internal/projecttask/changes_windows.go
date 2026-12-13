@@ -25,14 +25,15 @@ import (
 // A durable task binds the exact input by digest. The submitted bytes never
 // enter the ledger, the effective parameters or a status response.
 type changeSpec struct {
-	Upload   *uploadSpec `json:"upload,omitempty"`
-	Path     string      `json:"path"`
-	Parents  bool        `json:"parents,omitempty"`
-	Expected string      `json:"expected_sha256,omitempty"`
-	Offset   int64       `json:"offset,omitempty"`
-	Length   *int64      `json:"length,omitempty"`
-	Digest   string      `json:"input_sha256,omitempty"`
-	Bytes    int64       `json:"input_bytes"`
+	RestoreID string      `json:"restore_id,omitempty"`
+	Upload    *uploadSpec `json:"upload,omitempty"`
+	Path      string      `json:"path"`
+	Parents   bool        `json:"parents,omitempty"`
+	Expected  string      `json:"expected_sha256,omitempty"`
+	Offset    int64       `json:"offset,omitempty"`
+	Length    *int64      `json:"length,omitempty"`
+	Digest    string      `json:"input_sha256,omitempty"`
+	Bytes     int64       `json:"input_bytes"`
 }
 
 func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
@@ -41,7 +42,30 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 		return req, nil, tooltask.ErrInvalid
 	}
 	var data []byte
-	if req.Operation == "server_mkdir" {
+	switch req.Operation {
+	case "server_delete", "server_restore":
+		var f struct {
+			Path      string          `json:"path"`
+			Expected  string          `json:"expected_sha256"`
+			RestoreID json.RawMessage `json:"restore_id"`
+		}
+		if tooltask.Decode(req.Parameters, &f) != nil {
+			return req, nil, tooltask.ErrInvalid
+		}
+		decoded, err := hex.DecodeString(f.Expected)
+		if err != nil || len(decoded) != sha256.Size {
+			return req, nil, tooltask.ErrInvalid
+		}
+		p.Path, p.Expected = f.Path, strings.ToLower(f.Expected)
+		if req.Operation == "server_delete" {
+			if f.RestoreID != nil {
+				return req, nil, tooltask.ErrInvalid
+			}
+			p.RestoreID = req.TaskID
+		} else if json.Unmarshal(f.RestoreID, &p.RestoreID) != nil || !idPattern.MatchString(p.RestoreID) || p.RestoreID == req.TaskID {
+			return req, nil, tooltask.ErrInvalid
+		}
+	case "server_mkdir":
 		var m struct {
 			Path    string `json:"path"`
 			Parents bool   `json:"parents"`
@@ -50,7 +74,7 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 			return req, nil, tooltask.ErrInvalid
 		}
 		p.Path, p.Parents = m.Path, m.Parents
-	} else {
+	default:
 		var f struct {
 			Upload   json.RawMessage `json:"upload"`
 			Path     string          `json:"path"`
@@ -146,8 +170,8 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		return plan, tooltask.ErrInvalid
 	}
 	g, ok := w.roots[req.Resources[0]]
-	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit"}[req.Operation]
-	if !ok || right == "" || !slices.Contains(g.Allow, right) || right == "edit" && !slices.Contains(g.Allow, "read") {
+	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}[req.Operation]
+	if !ok || right == "" || !slices.Contains(g.Allow, right) || (right == "edit" || right == "delete" || right == "restore") && !slices.Contains(g.Allow, "read") {
 		return plan, tooltask.ErrDenied
 	}
 	plan.Authorization = w.scope
@@ -199,7 +223,12 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			}
 		} else {
 			var artifact tooltask.Artifact
-			artifact, err = g.writeFile(p, bytes.NewReader(data), progress, commit, &journal)
+			switch right {
+			case "delete", "restore":
+				artifact, err = a.recycle(w, req, binary, g, p, progress, commit, &journal)
+			default:
+				artifact, err = g.writeFile(p, bytes.NewReader(data), progress, commit, &journal)
+			}
 			if err == nil {
 				out.Artifacts = []tooltask.Artifact{artifact}
 			}
@@ -353,6 +382,10 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 					return empty, e
 				}
 				dir.Close()
+			} else if child.Operation == "server_delete" {
+				if err := a.verifyDeleted(ctx, w, binary, g, want, verified); err != nil {
+					return empty, err
+				}
 			} else {
 				f, _, e := g.openFile(expected, want.Path)
 				if e != nil {
@@ -365,6 +398,9 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 				}
 				actual := tooltask.Artifact{Ref: "output", Bytes: f.Size, SHA256: digest}
 				inputDigest := want.Digest
+				if child.Operation == "server_restore" && digest != want.Expected {
+					return empty, tooltask.ErrChanged
+				}
 				if want.Upload != nil {
 					inputDigest = want.Upload.SHA256
 				}

@@ -119,7 +119,8 @@ func main() {
 	grant := flag.String("grant", "", "登记目录 ID，或授权工作台会话使用此目录")
 	revoke := flag.String("revoke", "", "撤销指定目录或对应会话的授权")
 	directory := flag.String("directory", "", "主人选定的项目目录，仅用于登记")
-	allow := flag.String("allow", "", "授权操作，用逗号分隔 list、read、search、mkdir、create、edit")
+	allow := flag.String("allow", "", "授权操作，用逗号分隔 list、read、search、mkdir、create、edit、delete、restore")
+	inspect := flag.String("inspect-trash", "", "本机主人核对删除任务的私有副本，传原恢复编号")
 	cleanup := flag.String("cleanup-upload", "", "本机主人预览指定传输的暂存清理，调用方与会话选择原记录")
 	confirm := flag.String("confirm-cleanup", "", "确认清理预览中相同版本的暂存")
 	flag.Parse()
@@ -129,6 +130,17 @@ func main() {
 	switch {
 	case flag.NArg() != 0:
 		err = tooltask.ErrInvalid
+	case *inspect != "":
+		if *cleanup != "" || *confirm != "" || *grant != "" || *revoke != "" || *input != "" || *expected != "" || *directory != "" || *allow != "" {
+			err = tooltask.ErrInvalid
+			break
+		}
+		access := projecttask.Access{State: *state, Caller: *caller, Session: *session}
+		var info projecttask.TrashInfo
+		info, err = access.InspectTrash(ctx, *inspect)
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(info)
+		}
 	case *cleanup != "" || *confirm != "":
 		if *cleanup == "" || *grant != "" || *revoke != "" || *input != "" || *expected != "" || *directory != "" || *allow != "" {
 			err = tooltask.ErrInvalid

@@ -18,6 +18,10 @@ func crashRequest(a Access, kind string) tooltask.Request {
 	in := []byte("新文件内容")
 	before := sumBytes([]byte("original"))
 	switch kind {
+	case "delete":
+		return recycleReq(a, "write", "示例.txt", before, "")
+	case "restore":
+		return recycleReq(a, "write", "示例.txt", before, "drop")
 	case "create":
 		return changeRequest(a, "write", "server_write", map[string]string{"path": "示例.txt", "content": string(in)})
 	case "upload":
@@ -64,6 +68,14 @@ func crashDuringPublish(t *testing.T, kind, stop string) (Access, string, toolta
 	file := filepath.Join(root, "示例.txt")
 	if kind != "create" {
 		writeSample(t, file, []byte("original"))
+	}
+	if kind == "delete" || kind == "restore" {
+		if err := a.Change("work", root, []string{"read", "delete", "restore"}, false); err != nil {
+			t.Fatal(err)
+		}
+		if kind == "restore" {
+			runChange(t, a, recycleReq(a, "drop", "示例.txt", sumBytes([]byte("original")), ""), "completed")
+		}
 	}
 	if kind == "upload" {
 		in := []byte("新文件内容")
