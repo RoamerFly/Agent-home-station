@@ -429,7 +429,7 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	if t.trace.PrivateQuote != "" || t.cross != nil && t.cross.Required {
 		return "", errors.New("跨会话查询结果仅供本轮私聊答复，其他工具请另起请求")
 	}
-	if wechatProjectPermission(name) != "" {
+	if name == localCheckoutName || wechatProjectPermission(name) != "" {
 		return t.callWechatProject(ctx, name, raw)
 	}
 	if name == stationWechatForwardToolName {

@@ -19,6 +19,14 @@ import (
 )
 
 func TestWechatProjectInstalledWorkspace(t *testing.T) {
+	testWechatProjectInstalled(t, false)
+}
+
+func TestWechatProjectSources(t *testing.T) {
+	testWechatProjectInstalled(t, true)
+}
+
+func testWechatProjectInstalled(t *testing.T, sources bool) {
 	if os.Getenv("AHS_LOCAL_PROJECT_TOOL_RUNTIME_ROOT") == "" {
 		t.Skip("Windows isolated project runtime required")
 	}
@@ -129,6 +137,158 @@ func TestWechatProjectInstalledWorkspace(t *testing.T) {
 			t.Fatal(page, err)
 		}
 		return page
+	}
+	if sources {
+		// The policy snapshot used by this synthetic run is also the one
+		// consulted by the owner's settings endpoint.
+		worker.policy.Grants, worker.policy.ProjectReadGrants, worker.policy.ProjectWriteGrants = scope.reply, scope.read, scope.write
+		previous := chat.wechat
+		chat.wechat = &stationWechat{workers: map[string]*stationWechatWorker{worker.connectionID: worker}}
+		defer func() { chat.wechat = previous }()
+		code, targets := f.request("GET", "/api/local/tool-grants/wechat", nil, false)
+		if code != 200 {
+			t.Fatal(code, targets)
+		}
+		rows := targets["targets"].([]any)
+		if len(rows) != 2 {
+			t.Fatal(rows)
+		}
+		grant := localSourceGrant{PluginID: projectplugin.ID, Scope: "wechat", Revision: enabled.Revision, Digest: enabled.Digest, Checkout: true}
+		group := grant
+		for _, v := range rows {
+			row := v.(map[string]any)
+			if row["thread"] == owner {
+				grant.Binding = row["source_binding"].(string)
+			} else if row["thread"] == room {
+				group.Binding = row["source_binding"].(string)
+			}
+		}
+		if grant.Binding == group.Binding || grant.Binding == "" || group.Binding == "" {
+			t.Fatal("no isolated bindings")
+		}
+		setSources(t, f, 409, group)
+		group.Checkout = false
+		wrong := grant
+		wrong.Binding = localCheckpointKey("other-account")
+		setSources(t, f, 409, wrong)
+		main := grant
+		main.Scope, main.Binding = "main", ""
+		setSources(t, f, 200, main)
+		dir, err := host.store.PackageDirectory(grant.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := filepath.Join(dir, "plugin.json")
+		read, _ := json.Marshal(map[string]string{"path": source})
+		args, _ := json.Marshal(map[string]string{"plugin_id": grant.PluginID, "package_digest": grant.Digest})
+		if listed(localCheckoutName) {
+			t.Fatal("main consent inherited")
+		}
+		denied("server_read", string(read))
+		denied(localCheckoutName, string(args))
+		grant.Since = before.Format(time.RFC3339Nano)
+		setSources(t, f, 200, grant)
+		a.SetTrace(original)
+		if listed(localCheckoutName) {
+			t.Fatal("old message acquired new permission")
+		}
+		denied("server_read", string(read))
+		a.SetTrace(trace(room, owner, "other-thread", time.Now().UTC()))
+		denied("server_read", string(read))
+		a.SetTrace(trace(owner, owner, "copy-interrupted", time.Now().UTC()))
+		page := status("{}")
+		parent := filepath.Join(page.Directories[0].Path, "projects", "tool-sources")
+		checkCheckoutRevocation(t, a, parent, localCheckoutName, args, &chat.projectTools.update, func() { setSources(t, f, 200) })
+		setSources(t, f, 200, grant, group)
+		a.SetTrace(trace(room, "other-member", "other-group-message", time.Now().UTC()))
+		denied("server_read", string(read))
+		a.SetTrace(trace(room, owner, "group-read", time.Now().UTC()))
+		if listed(localCheckoutName) || !strings.Contains(call("server_read", string(read)), projectplugin.ID) {
+			t.Fatal("group read")
+		}
+		denied(localCheckoutName, string(args))
+		fresh := trace(owner, owner, "copy-authorized", time.Now().UTC())
+		a.SetTrace(fresh)
+		if !listed(localCheckoutName) || !a.EphemeralToolResult(localCheckoutName) {
+			t.Fatal("missing host checkout or retry guard")
+		}
+		a.crossConnection = "other"
+		denied(localCheckoutName, string(args))
+		a.crossConnection = worker.connectionID
+		var installed agenthost.Directory
+		for _, d := range status("{}").Directories {
+			if d.Source == "installed_tool" {
+				installed = d
+			}
+		}
+		if installed.Digest != grant.Digest || installed.Path != dir || !slices.Contains(installed.Operations, "checkout") || slices.Contains(installed.Operations, "write") {
+			t.Fatal(installed)
+		}
+		if !strings.Contains(call("server_read", string(read)), projectplugin.ID) {
+			t.Fatal("source not read")
+		}
+		list, _ := json.Marshal(map[string]string{"path": dir})
+		if !strings.Contains(call("server_list", string(list)), "plugin.json") {
+			t.Fatal("source not listed")
+		}
+		search, _ := json.Marshal(map[string]any{"path": source, "content": projectplugin.ID, "limit": 1})
+		if !strings.Contains(call("server_search", string(search)), "plugin.json") {
+			t.Fatal("source not found")
+		}
+		write, _ := json.Marshal(map[string]string{"path": filepath.Join(dir, "must-not-create"), "content": "unauthorized"})
+		denied("server_write", string(write))
+		denied(localCheckoutName, `{"plugin_id":"project-development","package_digest":"wrong"}`)
+		if out := call(localCheckoutName, string(args)); !strings.Contains(out, `"created"`) {
+			t.Fatal(out)
+		}
+		var copyPath string
+		for _, d := range status("{}").Directories {
+			if d.Source == "tool_checkout" {
+				copyPath = d.Path
+			}
+		}
+		if filepath.Dir(copyPath) != parent {
+			t.Fatal(copyPath)
+		}
+		marker := filepath.Join(copyPath, "marker.txt")
+		write, _ = json.Marshal(map[string]string{"path": marker, "content": "preserved"})
+		call("server_write", string(write))
+		if out := call(localCheckoutName, string(args)); !strings.Contains(out, `"existing"`) {
+			t.Fatal(out)
+		}
+		stamp := a.MemoryResultAuthorization()
+		if !a.MemoryResultAuthorized(stamp) {
+			t.Fatal("missing evidence")
+		}
+		setSources(t, f, 200)
+		if a.MemoryResultAuthorized(stamp) || a.ValidateGenerationSources(ctx) == nil {
+			t.Fatal("revoked evidence")
+		}
+		a.SetTrace(fresh)
+		denied("server_read", string(read))
+		readMarker, _ := json.Marshal(map[string]string{"path": marker})
+		if !strings.Contains(call("server_read", string(readMarker)), "preserved") {
+			t.Fatal("working copy lost")
+		}
+		a.SetTrace(trace(room, owner, "group-denied", time.Now().UTC()))
+		denied("server_read", string(readMarker))
+		scope.account = map[string]time.Time{owner: before}
+		setSources(t, f, 200, grant)
+		a.SetTrace(trace(owner, owner, "global-request", time.Now().UTC()))
+		global, _ := json.Marshal(map[string]any{"path": source, "global": true})
+		denied("server_read", string(global))
+		for _, d := range status(`{"global":true}`).Directories {
+			if d.Source != "wechat_account" {
+				t.Fatal(d)
+			}
+		}
+		binding.Revision++
+		if err := worker.saveWechatOwner(binding); err != nil {
+			t.Fatal(err)
+		}
+		a.SetTrace(trace(owner, owner, "rebound-request", time.Now().UTC()))
+		denied("server_read", string(read))
+		return
 	}
 	page := status(`{"limit":1}`)
 	next := `{"cursor":"` + page.Next + `"}`

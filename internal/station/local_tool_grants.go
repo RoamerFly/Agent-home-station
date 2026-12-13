@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
+	"time"
 
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
@@ -85,6 +87,14 @@ func (s *localToolGrantsStore) Save(input localToolGrants) (localToolGrants, err
 		return current, errSourceGrant
 	}
 	next := input
+	// Only the server can date new source grants. Old messages cannot
+	// acquire permission by reusing the timestamp of a revoked consent.
+	next.Sources = slices.Clone(input.Sources)
+	for i, g := range next.Sources {
+		if g.Scope == "wechat" && !slices.Contains(current.Sources, g) {
+			next.Sources[i].Since = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+	}
 	if len(next.Sources) == 0 {
 		next.Sources = nil
 	}
@@ -131,6 +141,10 @@ func (h *localChatService) toolGrantsRoutes(owner *websession.Store, mux *http.S
 			websession.Fail(w, http.StatusMethodNotAllowed, "不支持的请求方式")
 		}
 	}
+	mux.HandleFunc("GET /api/local/tool-grants/wechat", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		websession.Respond(w, http.StatusOK, map[string]any{"targets": h.wechatSourceTargets()})
+	}))
 	mux.HandleFunc("GET /api/local/tool-grants", owner.Protect(serve))
 	mux.HandleFunc("PUT /api/local/tool-grants", owner.Protect(serve))
 }

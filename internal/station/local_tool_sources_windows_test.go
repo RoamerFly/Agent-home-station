@@ -264,7 +264,9 @@ func TestLocalToolSourceInFlightRevocation(t *testing.T) {
 	})
 }
 
-func checkCheckoutRevocation(t *testing.T, tools *localToolSet, parent, name string, raw json.RawMessage, lock sync.Locker, revoke func()) {
+func checkCheckoutRevocation(t *testing.T, tools interface {
+	Call(context.Context, string, json.RawMessage) (string, error)
+}, parent, name string, raw json.RawMessage, lock sync.Locker, revoke func()) {
 	t.Helper()
 	// Hold the same update lock as the installer until the stage exists.
 	lock.Lock()

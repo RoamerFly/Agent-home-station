@@ -39,6 +39,7 @@ type wechatProjectGrant struct {
 	host                                         *localProjectToolHost
 	installed                                    pluginhost.InstalledPackage
 	tools                                        []projectplugin.Tool
+	sources                                      []localToolSource
 	home                                         localWorkspaceGrant
 	ownerRevision, configRevision, eventRevision int
 	grantsRevision                               uint64
@@ -129,6 +130,7 @@ func (t *stationAttachmentTools) wechatProjectGrant(ctx context.Context) (*wecha
 	}
 	g.version = localCheckpointKey("wechat-files-v1", directory, state.Revision, b.Sender, record.LocalOwner.Revision, grants.Revision,
 		s.reply[in.Thread], s.read[in.Thread], s.write[in.Thread], s.account[in.Thread], g.global, g.tools, installed.Digest, installed.Revision, cfg.Revision)
+	g.loadWechatSources(ctx, t, grants, state, stamp)
 	return g, nil
 }
 
@@ -174,6 +176,9 @@ func (t *stationAttachmentTools) wechatProjectTools(ctx context.Context) []mcpto
 		}
 		delete(props, "fish_home")
 		desc := descriptions[row.Name] + " 默认使用本微信会话的项目目录。"
+		if len(g.sources) > 0 && row.Permission == "workspace.read" {
+			desc += " server_status 列出的 installed_tool 仅限查读，使用其绝对路径且不传 global。tool_checkout 是本会话开发副本。"
+		}
 		if !g.global || row.Permission == "workspace.write" {
 			delete(props, "global")
 		} else {
@@ -182,6 +187,9 @@ func (t *stationAttachmentTools) wechatProjectTools(ctx context.Context) []mcpto
 		}
 		raw, _ := json.Marshal(obj)
 		tools = append(tools, mcptools.Tool{Name: row.Name, Description: desc, InputSchema: raw})
+	}
+	if slices.ContainsFunc(g.sources, func(s localToolSource) bool { return s.grant.Checkout }) {
+		tools = append(tools, localCheckoutTool())
 	}
 	return tools
 }
@@ -300,6 +308,9 @@ func (p *wechatProjectPolicy) execute(ctx context.Context) (any, error) {
 			projects.Close()
 			dirs = append(dirs, agenthost.Directory{ID: "projects", Parent: source, Path: filepath.Join(grant.Directory, "projects"), Source: "projects", Operations: ops})
 		}
+		if !p.global {
+			dirs = append(dirs, g.sourceDirectories(ops)...)
+		}
 		page, err := agenthost.PageDirectories(g.version, dirs, q)
 		if err != nil {
 			return nil, err
@@ -316,6 +327,9 @@ func (p *wechatProjectPolicy) execute(ctx context.Context) (any, error) {
 	}
 	path, err := localWorkspacePath(grant, input.Path)
 	if err != nil {
+		if !p.global && p.row.Permission == "workspace.read" && filepath.IsAbs(input.Path) {
+			return g.readSource(ctx, p.row.Name, input)
+		}
 		return nil, agenthost.ErrPathOutsideRoots
 	}
 	encoded, err := json.Marshal(input.hostInput(path))
@@ -327,29 +341,36 @@ func (p *wechatProjectPolicy) execute(ctx context.Context) (any, error) {
 	if p.row.Permission == "workspace.read" {
 		return host.Call(ctx, p.row.Name, encoded)
 	}
-	s := p.t.projectScope
-	s.worker.ownerMu.Lock()
-	defer s.worker.ownerMu.Unlock()
-	current, err := readStationWechatOwner(s.worker, p.t.trace.Account)
-	if err != nil || current.Revision != g.ownerRevision || current.Binding == nil || current.Binding.Sender != p.t.trace.Sender {
-		return nil, errWechatProject
-	}
-	s.grants.mu.Lock()
-	defer s.grants.mu.Unlock()
-	grants, err := s.grants.readLocked()
-	if err != nil || !grants.Files || grants.Revision != g.grantsRevision {
-		return nil, errWechatProject
-	}
 	var result any
-	err = p.t.projects.home.identity.GuardHome(grant.FishID, grant.OwnerID, grant.Revision, func(fishidentity.Record) error {
-		if p.t.blocked() || ctx.Err() != nil {
-			return errWechatProject
-		}
+	err = g.withWrite(ctx, p.t, func() error {
 		var e error
 		result, e = host.Call(ctx, p.row.Name, encoded)
 		return e
 	})
 	return result, err
+}
+
+func (g *wechatProjectGrant) withWrite(ctx context.Context, t *stationAttachmentTools, write func() error) error {
+	s := t.projectScope
+	grant := g.home
+	s.worker.ownerMu.Lock()
+	defer s.worker.ownerMu.Unlock()
+	current, err := readStationWechatOwner(s.worker, t.trace.Account)
+	if err != nil || current.Revision != g.ownerRevision || current.Binding == nil || current.Binding.Sender != t.trace.Sender {
+		return errWechatProject
+	}
+	s.grants.mu.Lock()
+	defer s.grants.mu.Unlock()
+	grants, err := s.grants.readLocked()
+	if err != nil || !grants.Files || grants.Revision != g.grantsRevision {
+		return errWechatProject
+	}
+	return t.projects.home.identity.GuardHome(grant.FishID, grant.OwnerID, grant.Revision, func(fishidentity.Record) error {
+		if t.blocked() || ctx.Err() != nil {
+			return errWechatProject
+		}
+		return write()
+	})
 }
 
 func (t *stationAttachmentTools) callWechatProject(ctx context.Context, name string, raw json.RawMessage) (string, error) {
@@ -361,6 +382,9 @@ func (t *stationAttachmentTools) callWechatProject(ctx context.Context, name str
 	g, err := t.wechatProjectGrant(ctx)
 	if err != nil {
 		return "", err
+	}
+	if name == localCheckoutName {
+		return t.checkoutWechatSource(ctx, g, raw)
 	}
 	idx := slices.IndexFunc(g.tools, func(tool projectplugin.Tool) bool { return tool.Name == name })
 	if idx < 0 {

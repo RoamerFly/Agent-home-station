@@ -32,6 +32,12 @@ def verify(runtime_root):
                 page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
+                # Supply synthetic names only. Actual saves still reach the
+                # isolated server, which must reject these unbound targets.
+                page.route(origin + "/api/local/tool-grants/wechat", lambda route: route.fulfill(json={"targets": [
+                    {"account": "fixture", "thread": "owner", "source_binding": "a" * 64, "write": True},
+                    {"account": "fixture", "thread": "room@chatroom", "source_binding": "b" * 64, "write": False},
+                ]}))
                 page.goto(origin)
                 page.locator("#project-tools-tab").click()
                 page.locator('[data-tool="example-echo"]').click()
@@ -45,6 +51,15 @@ def verify(runtime_root):
                 expect(main).to_have_value("off")
                 expect(bili).to_have_value("off")
                 expect(douyin).to_have_value("off")
+                owner = dialog.get_by_label("微信 fixture · owner源码权限", exact=True)
+                room = dialog.get_by_label("微信 fixture · room@chatroom源码权限", exact=True)
+                expect(owner.locator("option")).to_have_count(3)
+                expect(room.locator("option")).to_have_count(2)
+                with page.expect_response(lambda r: r.url.endswith("/api/local/tool-grants") and r.request.method == "PUT") as denied:
+                    owner.select_option("checkout")
+                assert denied.value.status == 409
+                expect(owner).to_have_value("off")
+                expect(room).to_have_value("off")
                 for field, value in [(main, "checkout"), (bili, "read")]:
                     field.select_option(value)
                     expect(field).to_be_enabled()

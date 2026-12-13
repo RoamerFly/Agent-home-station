@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/companion"
@@ -33,6 +34,7 @@ type localSourceGrant struct {
 	PluginID string `json:"plugin_id,omitempty"`
 	AppID    string `json:"app_id,omitempty"`
 	Binding  string `json:"source_binding,omitempty"`
+	Since    string `json:"source_since,omitempty"`
 	Digest   string `json:"package_digest"`
 	Revision int    `json:"revision,omitempty"`
 	Checkout bool   `json:"checkout"`
@@ -42,14 +44,27 @@ func validSourceGrants(grants []localSourceGrant) bool {
 	seen := map[[3]string]bool{}
 	for _, g := range grants {
 		k := [3]string{g.Scope, g.PluginID, g.AppID}
-		if seen[k] || g.Scope != "main" && g.Scope != "bilibili" && g.Scope != "douyin" {
+		if g.Scope == "wechat" {
+			if g.AppID != "" || len(g.Binding) != 64 {
+				return false
+			}
+			k[2] = g.Binding
+			if g.Since != "" {
+				if _, err := time.Parse(time.RFC3339Nano, g.Since); err != nil {
+					return false
+				}
+			}
+		} else if g.Since != "" || g.Scope != "main" && g.Scope != "bilibili" && g.Scope != "douyin" {
+			return false
+		}
+		if seen[k] {
 			return false
 		}
 		if g.AppID != "" {
 			if g.PluginID != "" || g.Revision != 0 || len(g.Binding) != 64 || !slices.Contains([]string{"wechat", "bilibili", "douyin"}, g.AppID) || g.Scope != "main" && g.Scope != g.AppID {
 				return false
 			}
-		} else if g.Revision < 1 || g.Binding != "" {
+		} else if g.Revision < 1 || g.Scope != "wechat" && g.Binding != "" {
 			return false
 		}
 		if _, err := packagecheckout.PluginDirectory(g.id(), g.Digest); err != nil {
@@ -72,6 +87,13 @@ func (h *localChatService) validateNewSources(ctx context.Context, in localToolG
 		// Revocation must also work after a package is removed or disabled.
 		if slices.Contains(old.Sources, g) {
 			continue
+		}
+		if g.Scope == "wechat" {
+			if !slices.ContainsFunc(h.wechatSourceTargets(), func(target wechatSourceTarget) bool {
+				return target.Binding == g.Binding && (!g.Checkout || target.Write)
+			}) {
+				return errSourceGrant
+			}
 		}
 		if h.projectTools == nil {
 			return errSourceGrant
@@ -189,7 +211,7 @@ func (t *localToolSet) sourceGrants() []localSourceGrant {
 	}
 	var out []localSourceGrant
 	for _, g := range t.grants.Sources {
-		if g.Scope == scope {
+		if g.Scope == scope && g.Scope != "wechat" {
 			out = append(out, g)
 		}
 	}
@@ -349,6 +371,24 @@ func (t *localToolSet) publishCheckout(ctx context.Context, grant localWorkspace
 		release := t.projectTools.markActive(s.grant.PluginID)
 		defer release()
 	}
+	return s.publish(ctx, grant, func(write func() error) error {
+		if s.grant.AppID != "" {
+			t.access.home.appInstallMu.Lock()
+			defer t.access.home.appInstallMu.Unlock()
+		} else {
+			t.projectTools.update.Lock()
+			defer t.projectTools.update.Unlock()
+		}
+		if _, err := t.publications.verifiedSource(ctx, grant.FishID, s.grant); err != nil {
+			return errSourceGrant
+		}
+		return t.files.withFileGrant(ctx, grant, write)
+	})
+}
+
+// Both entry points stage the same verified, versioned tree. The caller must
+// recheck its live authority under its own locks at the point of publication.
+func (s localToolSource) publish(ctx context.Context, grant localWorkspaceGrant, guard func(func() error) error) (string, error) {
 	dest := s.checkoutPath(grant)
 	name := filepath.Base(dest)
 	parent, err := workspacefs.EnsurePath(filepath.Dir(dest))
@@ -391,18 +431,8 @@ func (t *localToolSet) publishCheckout(ctx context.Context, grant localWorkspace
 	if err != nil || verifySourceTree(ctx, stage, s.grant.descriptor(), s.grant.Digest, s.pkg) != nil || stage.Close() != nil {
 		return "", errSourceGrant
 	}
-	if s.grant.AppID != "" {
-		t.access.home.appInstallMu.Lock()
-		defer t.access.home.appInstallMu.Unlock()
-	} else {
-		t.projectTools.update.Lock()
-		defer t.projectTools.update.Unlock()
-	}
-	if _, err = t.publications.verifiedSource(ctx, grant.FishID, s.grant); err != nil {
-		return "", errSourceGrant
-	}
 	state := "created"
-	err = t.files.withFileGrant(ctx, grant, func() error {
+	err = guard(func() error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

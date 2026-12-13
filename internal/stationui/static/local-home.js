@@ -8937,8 +8937,8 @@
       panel.append(appElement("span", "授权记录暂时不可读，请刷新。"));
       return panel;
     }
-    const enabled = application ? Boolean(tool.source_binding) : tool.enabled;
-    const identity = application
+    const installed = application ? Boolean(tool.source_binding) : tool.enabled;
+    const packageIdentity = application
       ? { app_id: tool.id, package_digest: tool.digest, source_binding: tool.source_binding }
       : { plugin_id: tool.id, package_digest: tool.installed_digest, revision: tool.revision };
     const scopes = [["main", "主聊天"], ["bilibili", "B 站工作台"], ["douyin", "抖音工作台"]];
@@ -8952,9 +8952,28 @@
     panel.append(appElement("span", "需开启家目录文件权限。收回授权后，已复制的文件仍归工作区管理。"));
     const previous = grants.sources || [];
     const controls = [];
-    for (const [scope, label] of scopes) {
+    if (!application) {
+      const targets = current.wechatTargets || [];
+      for (const target of targets) {
+        scopes.push(["wechat", "微信 " + target.account + " · " + target.thread, target]);
+      }
+      for (const old of previous) {
+        if (old.scope !== "wechat" || old.plugin_id !== tool.id || targets.some((target) => target.source_binding === old.source_binding)) continue;
+        scopes.push(["wechat", "微信旧授权 " + old.source_binding.slice(0, 8), { source_binding: old.source_binding, unavailable: true }]);
+      }
+    }
+    let explained = false;
+    for (const [scope, label, target] of scopes) {
       if (application && scope !== "main" && scope !== tool.id) continue;
-      const match = (item) => item.scope === scope && (application ? item.app_id : item.plugin_id) === tool.id;
+      if (target && !explained) {
+        panel.append(appElement("strong", "微信会话"),
+          appElement("span", "仅绑定的本人可在所选会话发起请求。群内回复对全群可见。副本存入微信会话项目目录，需另开项目写入。"));
+        explained = true;
+      }
+      const enabled = installed && !target?.unavailable;
+      const identity = target ? { ...packageIdentity, source_binding: target.source_binding } : packageIdentity;
+      const match = (item) => item.scope === scope && (application ? item.app_id : item.plugin_id) === tool.id &&
+        (!target || target.source_binding === item.source_binding);
       const old = previous.find(match);
       const active = old && enabled && Object.entries(identity).every(([key, value]) => old[key] === value);
       const row = appElement("label", "", "switch-row");
@@ -8964,7 +8983,7 @@
       if (old && !active) select.add(new Option("旧授权已失效", "stale", false, true));
       if (enabled) {
         select.add(new Option("只读安装包", "read"));
-        select.add(new Option("读取并创建开发副本", "checkout"));
+        if (!target || target.write) select.add(new Option("读取并创建开发副本", "checkout"));
       }
       if (active) select.value = old.checkout ? "checkout" : "read";
       select.disabled = current.loading || Boolean(current.applying) || (!enabled && !old);
@@ -8989,6 +9008,9 @@
       });
       row.append(appElement("span", label), select);
       panel.append(row);
+    }
+    if (!application && !current.wechatTargets?.length) {
+      panel.append(appElement("span", current.wechatTargets ? "如需在微信中查读源码，请先绑定本人并为对应会话开启项目读取。" : "微信会话列表暂不可用，请刷新后核对授权。"));
     }
     return panel;
   }
@@ -9101,9 +9123,11 @@
     if (current.loading || !state.home?.initialized) return;
     current.loading = true; renderProjectTools();
     try {
-      const [payload, grants] = await Promise.all([request("/api/local/project-tools"), request("/api/local/tool-grants").catch(() => null)]);
+      const [payload, grants, wechat] = await Promise.all([request("/api/local/project-tools"), request("/api/local/tool-grants").catch(() => null),
+        request("/api/local/tool-grants/wechat").catch(() => null)]);
       if (current !== projectTools) return;
       state.toolGrants = grants;
+      current.wechatTargets = wechat ? (wechat.targets || []) : null;
       current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
