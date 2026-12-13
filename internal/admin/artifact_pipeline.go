@@ -59,7 +59,7 @@ func (p *permittedTools) artifactTools() []mcptools.Tool {
 	}
 	if p.artifactPipelineAllowed() {
 		tools = append(tools, agentTool("artifact_render_document", "用本机 WPS 渲染生成的 DOCX，返回 PDF、指定页图像及页数，供版式检查；默认第 1 页。", `{"type":"object","properties":{"asset_id":{"type":"string"},"page":{"type":"integer","minimum":1}},"required":["asset_id"],"additionalProperties":false}`))
-		tools = append(tools, agentTool("artifact_workspace", "创建本任务文档脚本目录，返回输入/输出目录、Python/SDK 路径及可复用笔记目录。可按 asset_id 带入附件；用 server_write 编写、server_windows_process 执行，完成后 artifact_publish 登记输出。", `{"type":"object","properties":{"asset_id":{"type":"string"},"source_message_id":{"type":"string"},"task_id":{"type":"string"}},"additionalProperties":false}`))
+		tools = append(tools, agentTool("artifact_workspace", "创建本任务文档脚本目录，返回输入/输出目录及可复用笔记目录。按当前授权提供 Python、文档 SDK 与依赖路径。可按 asset_id 带入附件；用 server_write 编写、server_windows_process 执行，完成后 artifact_publish 登记输出。", `{"type":"object","properties":{"asset_id":{"type":"string"},"source_message_id":{"type":"string"},"task_id":{"type":"string"}},"additionalProperties":false}`))
 	}
 	if p.manager.Config().Behavior.DirectImageInput {
 		tools = append(tools, agentTool("artifact_view_image", "把原图或当前任务输出图片直接交给下一次模型请求。原图用 media_recent 的 asset_id；渲染图用输出目录内的 path。后续比较可再次调用。", `{"type":"object","properties":{"asset_id":{"type":"string"},"source_message_id":{"type":"string"},"path":{"type":"string"}},"additionalProperties":false}`))
@@ -372,7 +372,7 @@ func (p *permittedTools) artifactWorkspace(ctx context.Context, raw json.RawMess
 	if err != nil {
 		return "", err
 	}
-	result := map[string]any{"task_id": task, "input_dir": input, "output_dir": output, "script_dir": filepath.Dir(output), "execution_enabled": p.manager.agent.config().Host.Mode == "full", "publish_tool": "artifact_publish", "instruction": "Write a script, execute it with server_windows_process, read stdout/stderr and exit code, inspect the generated file, then artifact_publish using the output basename. Never claim visual fidelity without rendered page inspection."}
+	result := map[string]any{"task_id": task, "input_dir": input, "output_dir": output, "script_dir": filepath.Dir(output), "execution_enabled": false, "publish_tool": "artifact_publish", "instruction": "Write a script, execute it with server_windows_process, read stdout/stderr and exit code, inspect the generated file, then artifact_publish using the output basename. Never claim visual fidelity without rendered page inspection."}
 	result["learning_dir"] = filepath.Join(p.executionContext().Conversation, "learning")
 	result["learning_instruction"] = "学习写作方式等可复用知识时，自行在learning_dir下按主题创建Markdown和索引；server_write会创建所需父目录。该目录在同会话各任务间稳定。后续先server_list/search/read按需查笔记，修改现有文件用server_edit。记录来源素材编号、适用场景及可复用规律，具体姓名/证号不是通用写作规则。脚本目录保持原位置。"
 	// Python's embedded runtime may lack Windows long-path manifest support.
@@ -389,26 +389,28 @@ func (p *permittedTools) artifactWorkspace(ctx context.Context, raw json.RawMess
 		result["input_path"] = a.InputPath
 		result["source_sha256"] = a.SHA256
 	}
-	options, e := runtimeDeploymentOptions()
-	if e == nil {
-		result["python"] = options.Python
+	python := p.scriptPython(ctx)
+	mounts := p.documentScriptMounts(ctx, true)
+	if python != "" {
+		result["execution_enabled"] = true
+		result["python"] = python
 		scriptPath := filepath.Join(filepath.Dir(output), "generate.py")
 		if runtime.GOOS == "windows" {
 			scriptPath = `\\?\` + scriptPath
 		}
-		result["script_execution"] = map[string]any{"tool": "server_windows_process", "arguments": map[string]any{"action": "start", "path": filepath.Dir(output), "argv": []string{options.Python, "-I", scriptPath}, "request_key": "generate-" + task}, "script_io": "Use pathlib.Path(__file__).parent / 'output' inside the script; __file__ preserves the Windows extended path. Use argv rather than a shell command for Python."}
+		result["script_execution"] = map[string]any{"tool": "server_windows_process", "arguments": map[string]any{"action": "start", "path": filepath.Dir(output), "argv": []string{python, "-I", "-B", scriptPath}, "request_key": "generate-" + task}, "script_io": "Use pathlib.Path(__file__).parent / 'output' inside the script; __file__ preserves the Windows extended path. Use argv rather than a shell command for Python."}
 
-		if options.DocumentRuntimeRoot != "" {
-			result["python_packages"] = filepath.Join(options.DocumentRuntimeRoot, "python-packages")
-			result["fonts_dir"] = filepath.Join(options.DocumentRuntimeRoot, "fonts")
-		}
+	} else {
+		result["instruction"] = "当前任务目录可用。脚本执行需要已授权的项目开发工具、Windows 执行器和 Python。请检查 server_status 和 server_tools。"
 	}
-	if store, e := p.manager.packageStore(); e == nil {
-		if installed, e := store.Installed(ctx, documentWorkshopPluginID); e == nil && installed.Enabled && !installed.Removed {
-			if path, e := store.PackageDirectory(installed.Digest); e == nil {
-				result["document_sdk"] = filepath.Join(path, "runtime")
-			}
-		}
+	if mounts.SDK != "" {
+		result["document_sdk"] = mounts.SDK
+	}
+	if mounts.Packages != "" {
+		result["python_packages"] = mounts.Packages
+	}
+	if mounts.Fonts != "" {
+		result["fonts_dir"] = mounts.Fonts
 	}
 	if err := p.checkArtifactTask(ctx, task); err != nil {
 		return "", err

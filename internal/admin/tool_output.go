@@ -305,7 +305,8 @@ func (p *permittedTools) stampMemoryQuery(ctx context.Context, epoch, authorizat
 func (p *permittedTools) pageAccess(ctx context.Context, stored retainedToolOutput) (string, error) {
 	denied := toolInputError("分页权限或内容已变化，请重新查询原任务或诊断")
 	switch stored.Tool {
-	case "agent_diagnostics", "agent_tasks", "agent_task", "plugin_job_status", "plugin_job_cancel", "service_plugins":
+	case "agent_diagnostics", "agent_tasks", "agent_task", "plugin_job_status", "plugin_job_cancel", "service_plugins",
+		"server_read", "server_search", "server_list", "server_status", "server_tools", "project_list", "project_read", "artifact_workspace":
 	default:
 		return "", nil
 	}
@@ -315,6 +316,25 @@ func (p *permittedTools) pageAccess(ctx context.Context, stored retainedToolOutp
 	cfg := p.manager.agent.config()
 	scope := []any{"scoped-pages-v1", p.trace.Account, p.trace.Thread, p.trace.Sender, p.privileged(), cfg.CrossConversation, cfg.ExternalOwnerOnly, cfg.Host.Mode, p.manager.Config().Companion.Permissions}
 	switch stored.Tool {
+	case "server_read", "server_search", "server_list", "server_status", "server_tools", "project_list", "project_read", "artifact_workspace":
+		// Bind retained pages to the live roots and installation revisions.
+		// Disabled packages and replaced grants cannot reuse older pages.
+		host, err := p.hostConfig()
+		if err != nil || !p.workspaceExecutionAllowed() {
+			return "", denied
+		}
+		store, err := p.manager.packageStore()
+		if err != nil {
+			return "", denied
+		}
+		items, err := store.List(ctx)
+		if err != nil {
+			return "", denied
+		}
+		scope = append(scope, cfg.Revision, host, p.trace.TaskID, p.trace.IsGroup, (&projectPluginPolicy{p: p}).sourceScope())
+		for _, item := range items {
+			scope = append(scope, item.Package.ID, item.Digest, item.Revision, item.Enabled, item.Removed)
+		}
 	case "agent_diagnostics":
 		var view struct {
 			Thread string  `json:"thread_id"`

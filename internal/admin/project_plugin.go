@@ -143,7 +143,7 @@ type projectPluginPolicy struct {
 }
 
 func (p *permittedTools) projectPluginAuthorization(raw json.RawMessage) string {
-	if !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) {
+	if !p.workspaceExecutionAllowed() || !p.requestingTaskActive() {
 		return ""
 	}
 	cfg, err := p.scopedHostConfig(raw)
@@ -298,9 +298,9 @@ func (p *projectPluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap p
 	if err != nil || epoch != p.invocation.EvidenceEpoch {
 		return errors.New("project_plugin_evidence_changed")
 	}
-	for id := range p.invocation.SourceVersions {
+	for id, revision := range p.invocation.SourceVersions {
 		ev, e := p.p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", p.invocation.Account, p.invocation.Thread)}, id)
-		if e != nil {
+		if e != nil || ev.Revision != revision {
 			return errors.New("project_plugin_source_changed")
 		}
 		if source := p.p.trace.Source; source != nil && source.EventID == id && (ev.Role != "user" || ev.Sender != p.p.trace.Sender) {

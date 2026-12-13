@@ -118,3 +118,53 @@ func TestWindowsArtifactRejectsOutputJunction(t *testing.T) {
 		t.Fatal("preview read outside document")
 	}
 }
+
+func TestWindowsDocumentScriptRejectsDependencyJunction(t *testing.T) {
+	_, pair := managedAccountPair(t)
+	p := pair[0]
+	env := syntheticDocumentEnvironment(t)
+	store := installProjectPluginTestRuntime(t, p)
+	installDocumentWorkshopFixture(t, p)
+	fonts := filepath.Join(env, "fonts")
+	if err := os.Rename(fonts, fonts+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "marker.txt"), []byte("synthetic outside"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", fonts, outside)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(output))
+	}
+	raw := accountTool(t, p, "artifact_workspace", map[string]any{})
+	var w struct {
+		SDK      string `json:"document_sdk"`
+		Fonts    string `json:"fonts_dir"`
+		Packages string `json:"python_packages"`
+	}
+	if json.Unmarshal([]byte(raw), &w) != nil || w.Fonts != "" || w.Packages == "" || w.SDK == "" {
+		t.Fatal(raw)
+	}
+	deniedAccountTool(t, p, "server_read", map[string]any{"path": filepath.Join(fonts, "marker.txt")})
+	host, err := p.scopedHostConfig(json.RawMessage(`{"global":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range host.Isolation.ReadOnly {
+		if dir == w.SDK || dir == w.Packages || dir == fonts {
+			t.Fatal("account-wide dependency mount")
+		}
+	}
+	installed, err := store.Installed(t.Context(), projectPluginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.SetEnabled(t.Context(), projectPluginID, installed.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	if paths := p.documentScriptMounts(t.Context(), true).paths(); len(paths) != 0 {
+		t.Fatal("project disabled but dependencies remained", paths)
+	}
+}

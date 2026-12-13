@@ -29,8 +29,15 @@ func (p *permittedTools) externalProjectAllowed(path string, x ExecutionContext,
 	if p.manager.accounts != nil && p.manager.accounts.root != nil && p.manager.accounts.root.manager != nil {
 		protected = append(protected, p.manager.accounts.root.manager.dir)
 	}
+	options, err := runtimeDeploymentOptions()
+	if err != nil {
+		return false
+	}
+	protected = append(protected, options.DocumentRuntimeRoot, options.CatalogDirectory, options.WindowsHelper, options.Python, options.Pythonw)
+	protected = append(protected, options.RuntimeRoots...)
+	protected = append(protected, options.DeviceToolsRoots...)
 	if c.Windows != nil {
-		protected = append(protected, c.Windows.Spool)
+		protected = append(protected, c.Windows.Helper, c.Windows.Pythonw, c.Windows.MusicRegistration, c.Windows.Spool)
 	}
 	protected = append(protected, c.Roots...)
 	for _, base := range protected {
@@ -125,6 +132,10 @@ func (p *projectPluginPolicy) directoryStatus(ctx context.Context, cfg agenthost
 	x := p.p.executionContext()
 	settings := p.p.manager.agent.config()
 	read, write, executor := p.directoryOperations(cfg)
+	var documents documentMounts
+	if !in.Global && !in.FishHome {
+		documents = p.p.documentScriptMounts(ctx, false)
+	}
 	dirs := []agenthost.Directory{}
 	for _, path := range append(slices.Clone(cfg.Roots), cfg.Isolation.ReadOnly...) {
 		if err := ctx.Err(); err != nil {
@@ -136,6 +147,9 @@ func (p *projectPluginPolicy) directoryStatus(ctx context.Context, cfg agenthost
 		writable := slices.Contains(cfg.Roots, path)
 		ops := read
 		source := projectDirectorySource(path, x, settings.ExternalReadOnly)
+		if kind := documents.source(path); kind != "" {
+			source = kind
+		}
 		if writable {
 			ops = write
 			if in.FishHome {

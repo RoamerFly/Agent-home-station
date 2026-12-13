@@ -130,3 +130,108 @@ print("read-only verified")
 		t.Fatal(read)
 	}
 }
+
+func TestDocumentMountsWindowsScript(t *testing.T) {
+	release := os.Getenv("STATION_DOCUMENT_TEST_RELEASE")
+	if release == "" {
+		t.Skip("set STATION_DOCUMENT_TEST_RELEASE to an isolated Windows fixture")
+	}
+	python := filepath.Join(release, "env", "windows-python-cli", "python.exe")
+	pythonw := filepath.Join(filepath.Dir(python), "pythonw.exe")
+	env := filepath.Join(release, "env", "document-workshop")
+	helpers, err := filepath.Abs("../../scripts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := pluginruntime.Options{Python: python, Pythonw: pythonw, WindowsHelper: filepath.Join(helpers, "windows_plugin_host.pyw"), RuntimeRoots: []string{filepath.Dir(python)}, DocumentRuntimeRoot: env}
+	raw, err := json.Marshal(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WECHAT_PLUGIN_RUNTIME_CONFIG", string(raw))
+	_, pair := managedAccountPair(t)
+	p := pair[0]
+	trace := p.trace
+	trace.Sender = "member"
+	p.SetTrace(trace)
+	cfg := p.manager.agent.config()
+	cfg.Host.Windows = &agenthost.WindowsConfig{Pythonw: pythonw, Helper: filepath.Join(helpers, "windows_agent_host.pyw"), Spool: t.TempDir()}
+	if err := p.manager.agent.save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	store := installProjectPluginFixture(t, p)
+	installed := installDocumentWorkshopFixture(t, p)
+	original, err := store.PackageDirectory(installed.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, err := pluginruntime.NewController(store, pluginruntime.InstalledExecutor(store, options))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.manager.packageRuntime, p.manager.packageRuntimeReady = controller, true
+	t.Cleanup(func() { _ = controller.Close() })
+	var w struct {
+		Python    string `json:"python"`
+		Execution bool   `json:"execution_enabled"`
+		SDK       string `json:"document_sdk"`
+		Packages  string `json:"python_packages"`
+		Fonts     string `json:"fonts_dir"`
+		Script    string `json:"script_dir"`
+	}
+	result := accountTool(t, p, "artifact_workspace", map[string]any{})
+	if json.Unmarshal([]byte(result), &w) != nil || w.SDK == "" || w.Packages == "" || w.Fonts == "" || w.Script == "" || !w.Execution || w.Python != python {
+		t.Fatal(result)
+	}
+	script := `import sys, pathlib
+def inaccessible(path):
+    try:
+        path.read_bytes()
+    except (PermissionError, FileNotFoundError):
+        return
+    raise ValueError("unexpected read: " + str(path))
+sdk, packages, fonts, installed, env = map(pathlib.Path, sys.argv[2:])
+inaccessible(installed / "runtime" / "document_logic.py")
+inaccessible(env / "runtime-manifest.json")
+if sys.argv[1] == "enabled":
+    sys.path[:0] = [str(sdk), str(packages)]
+    import document_logic, pypdf
+    assert (fonts / "OFL-1.1.txt").read_bytes()
+    try:
+        (sdk / "injected.py").write_bytes(b"invalid")
+    except PermissionError:
+        pass
+    else:
+        raise ValueError("SDK write succeeded")
+else:
+    inaccessible(sdk / "document_logic.py")
+    inaccessible(packages / "pypdf" / "__init__.py")
+    inaccessible(fonts / "OFL-1.1.txt")
+print("checked",sys.argv[1])
+`
+	accountTool(t, p, "server_write", map[string]any{"path": filepath.Join(w.Script, "check.py"), "content": script})
+	run := func(state string) {
+		t.Helper()
+		start := accountTool(t, p, "server_windows_process", map[string]any{"action": "start", "request_key": "check-doc-" + state, "path": w.Script, "argv": []string{python, "-I", "-B", "check.py", state, w.SDK, w.Packages, w.Fonts, original, env}, "timeout_seconds": 30})
+		var job agenthost.Process
+		if json.Unmarshal([]byte(start), &job) != nil || job.ID == "" {
+			t.Fatal(start)
+		}
+		deadline := time.Now().Add(45 * time.Second)
+		for job.State == "running" && time.Now().Before(deadline) {
+			time.Sleep(200 * time.Millisecond)
+			status := accountTool(t, p, "server_windows_process", map[string]any{"action": "status", "id": job.ID})
+			if json.Unmarshal([]byte(status), &job) != nil {
+				t.Fatal(status)
+			}
+		}
+		if job.State != "completed" || job.ExitCode != 0 || !strings.Contains(job.Output, "checked "+state) {
+			t.Fatalf("%s %s %s", job.State, job.Reason, job.Output)
+		}
+	}
+	run("enabled")
+	if _, err = store.SetEnabled(t.Context(), installed.Package.ID, installed.Revision, false); err != nil {
+		t.Fatal(err)
+	}
+	run("disabled")
+}

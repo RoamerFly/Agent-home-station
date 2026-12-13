@@ -76,6 +76,10 @@ func ensureManaged(paths ...string) error {
 	return nil
 }
 func (p *permittedTools) hostConfig() (agenthost.Config, error) {
+	return p.workspaceConfig(true)
+}
+
+func (p *permittedTools) workspaceConfig(documentTask bool) (agenthost.Config, error) {
 	settings := p.manager.agent.config()
 	c := settings.Host
 	if c.Windows != nil {
@@ -115,17 +119,8 @@ func (p *permittedTools) hostConfig() (agenthost.Config, error) {
 	// only audited non-control children needed by generic workspace work; never
 	// expose the desktop executable, broker, device tools or the package root.
 	c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, stationruntime.PackagedCommandRuntimeRoots(c.Windows)...)
-	if p.workspaceExecutionAllowed() {
-		if options, err := runtimeDeploymentOptions(); err == nil && options.DocumentRuntimeRoot != "" {
-			c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, options.DocumentRuntimeRoot)
-		}
-		if store, err := p.manager.packageStore(); err == nil {
-			if installed, err := store.Installed(context.Background(), documentWorkshopPluginID); err == nil && installed.Enabled && !installed.Removed {
-				if path, err := store.PackageDirectory(installed.Digest); err == nil {
-					c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, filepath.Join(path, "runtime"))
-				}
-			}
-		}
+	if documentTask {
+		c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, p.documentScriptMounts(context.Background(), false).paths()...)
 	}
 
 	// A directory's existence is not an authorization to edit deployed
@@ -156,7 +151,7 @@ func (p *permittedTools) scopedHostConfig(raw json.RawMessage) (agenthost.Config
 	if in.Global && in.FishHome {
 		return agenthost.Config{}, toolInputError("fish_home cannot be combined with global scope")
 	}
-	c, e := p.hostConfig()
+	c, e := p.workspaceConfig(!in.Global && !in.FishHome)
 	if e != nil {
 		return c, e
 	}
