@@ -1093,6 +1093,7 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				args, _ := json.Marshal(map[string]string{"action": "job", "job_id": jobID, "job_action": "status"})
 				access.trace.TraceID = "task-poll-" + t.ID
+				access.trace.TaskID = t.ID
 				result, pollErr := access.callStationComfy(ctx, args)
 				cancel()
 				if err := m.agent.finishComfyPoll(t, jobID, args, result, pollErr, now); err != nil {

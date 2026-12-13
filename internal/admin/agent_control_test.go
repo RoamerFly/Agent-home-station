@@ -370,6 +370,14 @@ func TestStationComfyArtifactStagesWechatImageWithoutSending(t *testing.T) {
 	id := "work-" + strings.Repeat("a", 64)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/local/project-tools/comfyui/action":
+			var req map[string]any
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req["action"] != "artifact" || req["artifact_id"] != id || req["wechat_scope"] != p.stationComfyScope() {
+				t.Error("missing scoped artifact proof")
+				http.Error(w, "denied", 409)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"wechat_scope": req["wechat_scope"], "job_id": strings.Repeat("b", 64), "artifact_id": id}})
 		case "/api/local/artifacts/" + id:
 			_ = json.NewEncoder(w).Encode(map[string]any{"artifact_id": id, "filename": "finished.png", "sha256": hex.EncodeToString(hash[:]), "bytes": len(content), "status": "registered"})
 		case "/api/local/artifacts/" + id + "/download":

@@ -67,6 +67,7 @@ type localToolSet struct {
 	fileEvidence    *localWorkspaceGrant
 	sourceEvidence  []localSourceGrant
 	comfySharedOnly bool
+	comfyCaller     comfyCaller
 	comfyEvidence   *comfyResourceEvidence
 	// Application turns can call workstation tools, but never manage their lifecycle.
 	publicUseOnly bool

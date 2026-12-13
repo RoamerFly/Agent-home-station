@@ -390,9 +390,11 @@ func (p *permittedTools) comfyResourceAuthority(action string, args json.RawMess
 // compatibility call gives it the same registered workstation generator as
 // local chat without transferring group delivery or duplicating a worker.
 func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessage) (string, error) {
-	if !p.workspaceExecutionAllowed() || p.trace.TraceID == "" {
+	scope := p.stationComfyScope()
+	if scope == "" {
 		return "", toolInputError("station_comfy_not_authorized")
 	}
+	currentScope := func() bool { return ctx.Err() == nil && p.stationComfyScope() == scope }
 	var in struct {
 		Action               string                     `json:"action"`
 		WorkflowID           string                     `json:"workflow_id"`
@@ -422,10 +424,8 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		return "", toolInputError("station_comfy_duration_invalid")
 	}
 	var instruction string
-	var effectiveFrames int
 	switch in.Action {
 	case "workflows":
-		instruction = "只调用本机 project_comfy_workflows，逐项返回工作流编号、用途和参数，不发送到微信。"
 	case "models":
 		if in.Offset < 0 || in.Limit < 0 || len(in.Category) > 32 {
 			return "", toolInputError("station_comfy_arguments_invalid")
@@ -534,15 +534,9 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 					}
 				}
 				in.Inputs["length"], _ = json.Marshal(frames)
-				effectiveFrames = frames
 			}
 		} else if in.DurationSeconds != 0 {
 			return "", toolInputError("station_comfy_duration_requires_video_workflow")
-		}
-		parameters, _ := json.Marshal(in.Inputs)
-		instruction = "调用本机 project_comfy_run，workflow_id=" + in.WorkflowID + "，inputs=" + string(parameters) + "。返回实际 job_id、状态和有效参数；若已完成也返回 artifact_id。不发送到微信。"
-		if effectiveFrames > 0 {
-			instruction += fmt.Sprintf(" 目标时长 %.2f 秒，必须保留 inputs.length=%d 帧。", float64(effectiveFrames)/24, effectiveFrames)
 		}
 	case "upload":
 		if in.OwnMini {
@@ -560,6 +554,7 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		var data []byte
 		var mime string
 		var err error
+		sourceAllowed := func() bool { return true }
 		if in.SourceMessageID != "" {
 			if len(in.SourceMessageID) > 8192 {
 				return "", toolInputError("station_comfy_image_source_unavailable")
@@ -567,6 +562,10 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 			message, err := p.manager.native.Message(ctx, in.SourceMessageID)
 			if err != nil || message.AccountID != p.trace.Account || message.ThreadID != p.trace.Thread || message.Direction != "incoming" || (message.Type != 3 && message.Type != 43) {
 				return "", toolInputError("station_comfy_image_source_unavailable")
+			}
+			sourceAllowed = func() bool {
+				now, err := p.manager.native.Message(ctx, in.SourceMessageID)
+				return err == nil && now.ID == message.ID && now.ThreadID == message.ThreadID && now.AccountID == message.AccountID && now.Direction == "incoming" && now.Type == message.Type
 			}
 			reader, ok := p.manager.native.(incomingReader)
 			if !ok {
@@ -577,30 +576,42 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 				return "", err
 			}
 		} else {
-			// A verified owner can upload the fish's shared character references
-			// from any authorized conversation, without mounting the rest of home.
+			// Keep the built-in mini reference available for normal creation.
+			// Other gallery files require a bound private owner.
 			root := ""
 			if characterrefs.Contains(p.manager.personaDocumentPath(), in.SourcePath) {
 				root = characterrefs.Directory(p.manager.personaDocumentPath())
+				sourceAllowed = func() bool {
+					if root != characterrefs.Directory(p.manager.personaDocumentPath()) {
+						return false
+					}
+					if in.SourcePath == filepath.Join(root, "大肥鱼-mini可爱版.jpg") {
+						return true
+					}
+					_, _, err := p.boundFishHome()
+					return err == nil
+				}
+				if !sourceAllowed() {
+					return "", toolInputError("station_comfy_image_source_unavailable")
+				}
 			} else {
 				cfg, err := p.scopedHostConfig(raw)
 				if err != nil || len(cfg.Roots) == 0 {
 					return "", toolInputError("station_comfy_workspace_unavailable")
 				}
 				root = cfg.Roots[0]
+				sourceAllowed = func() bool {
+					cfg, err := p.scopedHostConfig(raw)
+					return err == nil && len(cfg.Roots) > 0 && cfg.Roots[0] == root
+				}
 			}
 			rel, err := filepath.Rel(root, in.SourcePath)
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 				return "", toolInputError("station_comfy_image_source_unavailable")
 			}
-			base, err := os.OpenRoot(root)
+			file, err := openComfySource(root, rel)
 			if err != nil {
-				return "", err
-			}
-			defer base.Close()
-			file, err := base.Open(rel)
-			if err != nil {
-				return "", err
+				return "", toolInputError("station_comfy_image_source_unavailable")
 			}
 			defer file.Close()
 			data, err = io.ReadAll(io.LimitReader(file, (128<<20)+1))
@@ -621,8 +632,24 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if err != nil {
 			return "", err
 		}
-		result, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/input", map[string]string{"data_base64": base64.StdEncoding.EncodeToString(data), "sha256": hex.EncodeToString(digest[:])})
-		return string(result), err
+		if !currentScope() || !sourceAllowed() {
+			return "", toolInputError("station_comfy_not_authorized")
+		}
+		sha := hex.EncodeToString(digest[:])
+		result, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/input", map[string]string{"data_base64": base64.StdEncoding.EncodeToString(data), "sha256": sha, "wechat_scope": scope})
+		if err != nil {
+			return "", err
+		}
+		var staged struct {
+			Scope    string `json:"wechat_scope"`
+			Filename string `json:"filename"`
+			SHA      string `json:"sha256"`
+		}
+		if !currentScope() || !sourceAllowed() || json.Unmarshal(result, &staged) != nil || staged.Scope != scope || staged.SHA != sha || !strings.HasPrefix(staged.Filename, "wxref-") {
+			return "", toolInputError("station_comfy_image_stage_failed")
+		}
+		view, _ := json.Marshal(map[string]string{"filename": staged.Filename, "sha256": sha})
+		return string(view), nil
 	case "job", "status":
 		if in.JobID != "" && (len(in.JobID) > 128 || !validID(in.JobID)) {
 			return "", toolInputError("station_comfy_job_required")
@@ -636,7 +663,6 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if in.JobAction == "cancel" && in.JobID == "" {
 			return "", toolInputError("station_comfy_job_required")
 		}
-		instruction = "查询 ComfyUI 作业状态和进度。"
 	case "attach":
 		if !strings.HasPrefix(in.ArtifactID, "work-") || len(in.ArtifactID) != len("work-")+64 || !validID(in.ArtifactID) {
 			return "", toolInputError("station_comfy_artifact_required")
@@ -644,6 +670,9 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		session, err := p.stationToolLogin(ctx)
 		if err != nil {
 			return "", err
+		}
+		if !currentScope() {
+			return "", toolInputError("station_comfy_not_authorized")
 		}
 		return p.attachStationComfyArtifact(ctx, session, in.ArtifactID)
 	default:
@@ -659,7 +688,7 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 	}
 	current := func() bool {
 		next, ok := p.comfyResourceAuthority(in.Action, in.Arguments)
-		return ok && next == authority && ctx.Err() == nil
+		return ok && next == authority && currentScope()
 	}
 	if !current() {
 		return "", toolInputError("station_comfy_resource_denied")
@@ -694,6 +723,14 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 			requestAction = "job"
 		}
 		request := map[string]any{"request_id": requestID, "action": requestAction}
+		if requestAction == "run" || requestAction == "job" {
+			request["wechat_scope"] = scope
+		}
+		if requestAction == "job" {
+			if old := p.legacyComfyRun(in.JobID); old != "" {
+				request["legacy_job_id"] = old
+			}
+		}
 		if authority == "shared" && (requestAction == "workflows" || requestAction == "run") {
 			request["shared_only"] = true
 		}
@@ -709,13 +746,8 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		}
 		data, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/action", request)
 		if err != nil {
-			// An in-flight request created by an older release already owns this
-			// ID in local chat. Re-read that exact request through its old route;
-			// do not create a second ComfyUI job under a new ID.
-			var conflict *stationComfyFailure
-			if (in.Action == "run" || in.JobAction == "cancel") && errors.As(err, &conflict) && conflict.Code == "station_comfy_request_id_conflict" {
-				return legacy(requestID)
-			}
+			// A changed scope or a legacy receipt must never start another
+			// conversation or create a second render on request-ID conflict.
 			return "", err
 		}
 		var reply struct {
@@ -726,6 +758,12 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		}
 		if !current() {
 			return "", toolInputError("station_comfy_resource_denied")
+		}
+		if requestAction == "job" && in.JobID != "" {
+			var result comfyPollReceipt
+			if json.Unmarshal(reply.Result, &result) != nil || result.JobID != in.JobID {
+				return "", toolInputError("station_comfy_job_receipt_mismatch")
+			}
 		}
 		if requestAction == "run" || requestAction == "job" && in.JobAction == "status" {
 			p.observeComfyJob(requestAction, in.JobID, reply.Result)
@@ -857,6 +895,10 @@ func stationComfyExplicitReference(text string) bool {
 // native upload and delivery ledger. Import the verified bytes through the
 // owner's artifact API, then use the normal WeChat staging path.
 func (p *permittedTools) attachStationComfyArtifact(ctx context.Context, session stationToolSession, id string) (string, error) {
+	scope := p.stationComfyScope()
+	if err := p.verifyComfyAttachment(ctx, session, scope, id); err != nil {
+		return "", err
+	}
 	data, err := p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/artifacts/"+id, nil)
 	if err != nil {
 		return "", err
@@ -913,6 +955,9 @@ func (p *permittedTools) attachStationComfyArtifact(ctx context.Context, session
 	digest := sha256.Sum256(content)
 	if !bytes.Equal(digest[:], want) {
 		return "", errors.New("station_comfy_artifact_digest_mismatch")
+	}
+	if err := p.verifyComfyAttachment(ctx, session, scope, id); err != nil {
+		return "", err
 	}
 	return p.stageOutputWithAsset(ctx, plugins.Output{Text: "工作站成品已准备为微信附件，尚未发送。", Media: []plugins.MediaResult{{Kind: kind, Data: content, MIMEType: mimeType, Filename: artifact.Filename}}}, &assetOriginal{Data: content, MIME: mimeType, Filename: artifact.Filename})
 }

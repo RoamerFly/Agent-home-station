@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 
 	"wechat-bot/internal/pluginhost"
 )
@@ -161,12 +162,42 @@ func (e localComfyInvocation) resourceCall(ctx context.Context, name string, raw
 	return value, nil
 }
 
+// The trusted compatibility client derives Scope from the WeChat account,
+// conversation and initiating sender. Never accept these fields in model args.
+// LegacyJob is a single pre-upgrade run proven by the worker's task ledger.
+type comfyCaller struct {
+	Scope     string `json:"wechat_scope,omitempty"`
+	LegacyJob string `json:"legacy_job_id,omitempty"`
+}
+
+func (c comfyCaller) valid(app, action, id string) bool {
+	if c.Scope == "" {
+		return c.LegacyJob == ""
+	}
+	if app != "" || !validLocalRVCHex(c.Scope, 64) {
+		return false
+	}
+	switch action {
+	case "run":
+		return c.LegacyJob == ""
+	case "job", "artifact":
+		return c.LegacyJob == "" || validLocalRVCHex(c.LegacyJob, 64) && (id == "" || c.LegacyJob == id)
+	default:
+		return false
+	}
+}
+
 // Earlier jobs used the local owner as the plugin thread even for creator
 // chats. The durable request source carries the originating conversation.
-func comfyInThread(job pluginhost.Job, thread string) bool {
+func (c comfyCaller) allows(job pluginhost.Job, thread string) bool {
 	var args localComfyJobInput
 	if json.Unmarshal(job.Arguments, &args) != nil {
 		return false
+	}
+	if c.Scope != args.WechatScope {
+		if c.Scope == "" || args.WechatScope != "" || job.ID != c.LegacyJob || !strings.HasPrefix(args.Trace, "wechat-comfy-") || !validLocalRVCHex(strings.TrimPrefix(args.Trace, "wechat-comfy-"), 64) {
+			return false
+		}
 	}
 	if args.Origin != nil && args.Origin.Thread != "" {
 		return args.Origin.Thread == thread

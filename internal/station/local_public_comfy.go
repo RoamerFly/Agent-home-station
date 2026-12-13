@@ -73,6 +73,9 @@ func (s *localProjectTools) submitPublicComfy(ctx context.Context, fish, jobID, 
 	if selected == nil {
 		return submission, errors.New("指定的 ComfyUI 工作流未获批准")
 	}
+	if err := selected.checkComfyInputs(s.home.dataDir, fish, "", inputs); err != nil {
+		return submission, err
+	}
 	graph, digest, err := selected.prepare(inputs)
 	if err != nil {
 		return submission, err

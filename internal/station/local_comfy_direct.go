@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,8 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
+		comfyCaller
+		ArtifactID string                     `json:"artifact_id,omitempty"`
 		RequestID  string                     `json:"request_id"`
 		AppID      string                     `json:"app_id,omitempty"`
 		SharedOnly bool                       `json:"shared_only,omitempty"`
@@ -42,6 +45,10 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 请求编号无效")
 		return
 	}
+	if !request.comfyCaller.valid(request.AppID, request.Action, request.JobID) || (request.Action != "artifact" && request.ArtifactID != "") {
+		websession.Fail(w, 400, "ComfyUI 会话标识无效")
+		return
+	}
 	if request.AppID != "" && companion.LocalCreatorThread("owner", request.AppID) == "" {
 		websession.Fail(w, http.StatusBadRequest, "创作者工作台标识无效")
 		return
@@ -54,6 +61,18 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	var tool string
 	var args json.RawMessage
 	switch request.Action {
+	case "artifact":
+		if request.Scope == "" || request.JobID != "" || !strings.HasPrefix(request.ArtifactID, "work-") || !validLocalRVCHex(strings.TrimPrefix(request.ArtifactID, "work-"), 64) {
+			websession.Fail(w, 400, "需要微信会话和成品编号")
+			return
+		}
+		id, ok := h.comfyAttachmentJob(r.Context(), request.comfyCaller, request.ArtifactID)
+		if !ok {
+			websession.Fail(w, 409, "该会话没有可用成品")
+			return
+		}
+		websession.Respond(w, 200, map[string]any{"result": map[string]any{"artifact_id": request.ArtifactID, "job_id": id, "wechat_scope": request.Scope}})
+		return
 	case "workflows":
 		if request.WorkflowID != "" || request.JobID != "" || request.Title != "" || len(request.Inputs) != 0 {
 			websession.Fail(w, http.StatusBadRequest, "工作流列表不需要其他参数")
@@ -114,7 +133,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	var pendingView map[string]any
 	if request.Action == "jobs" || request.Action == "job" && request.JobAction == "status" {
-		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID, request.AppID)
+		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID, request.AppID, request.comfyCaller)
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, "ComfyUI 作业查询失败："+comfyDirectReason(err))
 			return
@@ -126,6 +145,11 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 			if state, _ := view["state"].(string); state == "finalizing" ||
 				(state == "failed" || state == "cancelled") && view["persisted_state"] != nil {
 				pendingView = view
+				// Finalize the same job selected by the scoped latest-job lookup.
+				if request.JobID == "" {
+					request.JobID, _ = view["job_id"].(string)
+					args, _ = json.Marshal(map[string]string{"job_id": request.JobID, "action": "status"})
+				}
 			}
 		}
 		if pendingView == nil {
@@ -153,6 +177,9 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	// Keep only a digest in the local transcript. The actual arguments remain
 	// in the tool checkpoint and project job rather than bloating future chats.
 	actionKey := request.Action
+	if request.Scope != "" {
+		actionKey += ":" + request.Scope
+	}
 	if request.SharedOnly {
 		actionKey = "shared:" + actionKey
 	}
@@ -216,6 +243,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	tools := h.tools(store, input)
 	tools.run = run
 	tools.comfySharedOnly = request.SharedOnly
+	tools.comfyCaller = request.comfyCaller
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	stop := context.AfterFunc(h.ctx, cancel)
@@ -238,6 +266,33 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	websession.Respond(w, http.StatusOK, map[string]any{"result": json.RawMessage(result)})
+}
+
+// WeChat may stage only a still-live output of its own completed job. The
+// artifact store records the producing job, so this never scans unrelated jobs.
+func (h *localChatService) comfyAttachmentJob(ctx context.Context, caller comfyCaller, id string) (string, bool) {
+	grants, err := h.grants.load()
+	if err != nil || !grants.Media || h.projectTools == nil || h.home.artifacts == nil {
+		return "", false
+	}
+	_, in, err := h.conversation()
+	if err != nil {
+		return "", false
+	}
+	host, err := h.projectTools.forFish(in.Account)
+	if err != nil {
+		return "", false
+	}
+	a, err := h.home.artifacts.read(id)
+	if err != nil || a.ID != id || a.Owner != in.Sender || a.Fish != in.Account || !validLocalRVCHex(a.Request, 64) || !h.home.artifacts.sourceValid(a) {
+		return "", false
+	}
+	job, err := host.store.Job(ctx, a.Request)
+	if err != nil || job.Plugin != localComfyPackage || job.Tool != localComfyCapability || job.Context.Account != in.Account || job.Context.Requester != in.Sender || job.Context.Thread != in.Thread ||
+		!caller.allows(job, in.Thread) || job.State != "completed" || job.CancelRequested || !slices.Contains(job.Artifacts, id) {
+		return "", false
+	}
+	return job.ID, true
 }
 
 func comfyDirectReason(err error) string {

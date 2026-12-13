@@ -232,6 +232,7 @@ func (t *localToolSet) callLocalComfy(ctx context.Context, name string, raw json
 }
 
 type localComfyJobInput struct {
+	WechatScope string               `json:"wechat_scope,omitempty"`
 	Origin      *companion.SourceRef `json:"origin"`
 	Trace       string               `json:"trace"`
 	Binding     string               `json:"binding"`
@@ -263,6 +264,12 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 	if workflow == nil {
 		return "", errors.New("指定的 ComfyUI 工作流未获批准")
 	}
+	checkInputs := func() error {
+		return workflow.checkComfyInputs(e.tool.projectTools.home.dataDir, e.grant.FishID, e.tool.comfyCaller.Scope, in.Inputs)
+	}
+	if err := checkInputs(); err != nil {
+		return "", err
+	}
 	graph, digest, err := workflow.prepare(in.Inputs)
 	if err != nil {
 		return "", err
@@ -279,7 +286,7 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 	if !ok || source == nil {
 		return "", errors.New("本轮来源已变化，未提交 ComfyUI")
 	}
-	args := localComfyJobInput{Origin: source, Trace: t.traceID, Binding: e.deployment.Binding, Workflow: in.Workflow,
+	args := localComfyJobInput{WechatScope: t.comfyCaller.Scope, Origin: source, Trace: t.traceID, Binding: e.deployment.Binding, Workflow: in.Workflow,
 		Approval: workflow.Fingerprint, Bundled: workflow.bundled, GraphSHA256: digest, SaveNode: workflow.SaveNode, VideoOutput: workflow.OutputKind == "video", Title: in.Title}
 	op := companion.LocalToolCheckpoint{Tool: localComfyStartTool, Target: in.Workflow, Grant: g.projectJobAuthorization(),
 		Key: localCheckpointKey(localComfyStartTool, source.EventID, source.Revision, args)}
@@ -300,15 +307,19 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		}
 		var startErr error
 		if created {
-			job, startErr = e.submit(ctx, job, args, graph)
+			job, startErr = e.submit(ctx, job, args, graph, checkInputs)
 		}
 		view := comfyJobView(job)
 		if startErr != nil && job.State == "pending" {
 			view["reason"], view["next_step"] = localComfyStartupFailure(startErr)
 		} else if errors.Is(startErr, comfyui.ErrRejected) {
 			view["reason"] = "workflow_validation_failed"
-			view["validation"] = startErr.Error()
-			view["next_step"] = "用 project_comfy_models 和 project_comfy_files 查看实际模型文件与工作流；修正文件名后用 project_comfy_register 更新登记，再提交新作业。"
+			if t.comfySharedOnly || !t.grants.Files {
+				view["next_step"] = "请核对共享工作流参数或联系工作站主人检查模型配置。"
+			} else {
+				view["validation"] = startErr.Error()
+				view["next_step"] = "用 project_comfy_models 和 project_comfy_files 查看实际模型文件与工作流，修正后用 project_comfy_register 更新登记。"
+			}
 		}
 		value, err := localProcessJSON(view)
 		return value, "registered", err
@@ -349,7 +360,7 @@ func (e localComfyInvocation) checkWorkflow(ctx context.Context, args localComfy
 	return errors.New("ComfyUI 部署或工作流批准已变化")
 }
 
-func (e localComfyInvocation) submit(ctx context.Context, job pluginhost.Job, args localComfyJobInput, graph []byte) (pluginhost.Job, error) {
+func (e localComfyInvocation) submit(ctx context.Context, job pluginhost.Job, args localComfyJobInput, graph []byte, checkInputs func() error) (pluginhost.Job, error) {
 	ref, err := comfyui.NewJobRef(job.ID, args.SaveNode)
 	if err != nil {
 		return job, err
@@ -370,6 +381,10 @@ func (e localComfyInvocation) submit(ctx context.Context, job pluginhost.Job, ar
 			return err
 		}
 		if err := e.checkWorkflow(ctx, args); err != nil {
+			return err
+		}
+		// The backend may have spent time starting since the initial check.
+		if err := checkInputs(); err != nil {
 			return err
 		}
 		claimed, err := e.host.store.ClaimJob(ctx, job.ID, job.Revision)
@@ -470,7 +485,7 @@ func (t *localToolSet) comfyCheckpointView(op companion.LocalToolCheckpoint, g l
 		return view
 	}
 	job, err := host.store.JobByRequest(ctx, localComfyPackage, g.OwnerID, op.Key)
-	if err != nil || !comfyInThread(job, t.localThread(g.OwnerID)) || job.Context.Authorization != op.Grant || job.Context.Account != g.FishID || job.Context.Requester != g.OwnerID {
+	if err != nil || !t.comfyCaller.allows(job, t.localThread(g.OwnerID)) || job.Context.Authorization != op.Grant || job.Context.Account != g.FishID || job.Context.Requester != g.OwnerID {
 		return view
 	}
 	view = liveComfyJobSnapshot(ctx, t.projectTools.comfy, job)

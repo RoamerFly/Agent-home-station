@@ -13,7 +13,7 @@ import (
 
 // comfyDirectSnapshot is read-only and independent of the local chat turn.
 // A long model/tool call must not prevent the owner from checking its render.
-func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID, appID string) (map[string]any, error) {
+func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID, appID string, caller comfyCaller) (map[string]any, error) {
 	if h.projectTools == nil || h.projectTools.comfy == nil {
 		return nil, errors.New("station_comfy_service_unavailable")
 	}
@@ -31,7 +31,7 @@ func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID,
 	}
 	allowed := func(job pluginhost.Job) bool {
 		return job.Plugin == localComfyPackage && job.Tool == localComfyCapability &&
-			job.Context.Account == identity.Account && job.Context.Requester == identity.Sender && job.Context.Thread == identity.Thread && comfyInThread(job, thread)
+			job.Context.Account == identity.Account && job.Context.Requester == identity.Sender && job.Context.Thread == identity.Thread && caller.allows(job, thread)
 	}
 	var job pluginhost.Job
 	if requestedID != "" {
