@@ -7,6 +7,7 @@ import (
 	"time"
 
 	sb "wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/douyincoord"
 	"wechat-bot/internal/workbench/reviewdata"
 )
 
@@ -111,7 +112,7 @@ func TestDesktopAutoReplyConfirmation(t *testing.T) {
 }
 
 func TestDesktopAutoReply(t *testing.T) {
-	for _, mode := range []string{"both", "stop-like", "stop-reply", "draft", "late-filter", "late-draft", "late-config", "wrong-parent", "uncertain", "sent", "lost", "changed-target", "duplicate", "revoke"} {
+	for _, mode := range []string{"both", "stop-like", "stop-reply", "draft", "late-filter", "late-draft", "late-config", "wrong-parent", "uncertain", "sent", "lost", "changed-target", "duplicate", "revoke", "station-before", "station-during"} {
 		t.Run(mode, func(t *testing.T) {
 			l, q := relationLibrary(t)
 			l.session.Replies, l.session.Likes = true, true
@@ -156,7 +157,24 @@ func TestDesktopAutoReply(t *testing.T) {
 				}
 				return nil
 			}
+			stationReply := func() {
+				lease, e := l.coord.Acquire(l.session.Account, q.Work)
+				if e != nil {
+					t.Error(e)
+					return
+				}
+				defer lease.Close()
+				if e := lease.Put("600", douyincoord.State{Reply: "accepted", ReplyID: "766"}); e != nil {
+					t.Error(e)
+				}
+			}
+			if mode == "station-before" {
+				stationReply()
+			}
 			m.compose = func(in reviewdata.AutoReplyInput) {
+				if mode == "station-during" {
+					stationReply()
+				}
 				calls++
 				if in.Parent != "傍晚六点左右" || in.ID != "600" || in.Root != "日落是在几点？" {
 					t.Error("wrong context")
@@ -247,7 +265,7 @@ func TestDesktopAutoReply(t *testing.T) {
 			if mode == "both" || mode == "stop-like" || mode == "duplicate" || mode == "lost" {
 				wantSent = 1
 			}
-			if mode == "stop-reply" || mode == "uncertain" || mode == "sent" || mode == "draft" {
+			if mode == "station-before" || mode == "stop-reply" || mode == "uncertain" || mode == "sent" || mode == "draft" {
 				wantCalls = 0
 			}
 			if calls != wantCalls || likes != wantLike || sent != wantSent {
@@ -256,6 +274,12 @@ func TestDesktopAutoReply(t *testing.T) {
 			if mode == "lost" || mode == "late-config" || mode == "revoke" {
 				if l.auto != nil {
 					t.Fatal("did not stop")
+				}
+			}
+			if mode == "station-before" || mode == "station-during" {
+				_, book, e := l.interactions(q.Work)
+				if e != nil || book["600"].Current.ReplyID != "766" || l.auto == nil {
+					t.Fatal("lost concurrent station reply", e)
 				}
 			}
 			if sent != 0 {

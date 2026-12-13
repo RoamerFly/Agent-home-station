@@ -26,8 +26,11 @@ type DouyinInteractionRequest struct {
 	// parent comment. It is not model-provided text and prevents a delayed
 	// reply from being sent to edited/replaced comment content.
 	ExpectedCommentSHA256 string
-	BeforeSubmit          func(context.Context) error
-	expectedParentText    string
+	// BindCreator binds station replies to the authenticated browser before
+	// the durable intent. It cannot supply or override the observed identity.
+	BindCreator        func(string) error
+	BeforeSubmit       func(context.Context) error
+	expectedParentText string
 }
 
 type DouyinInteractionResult struct {

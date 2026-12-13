@@ -15,6 +15,7 @@ import (
 
 	"wechat-bot/internal/stationbrowser"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/douyincoord"
 )
 
 type creatorDouyinCommentInput struct {
@@ -112,7 +113,14 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 			douyinWorksCatalogGrant(record), record.ProfileEpoch, record.Revision)
 		cachePage := in.Root + "/" + in.Cursor
 		access := (&localDouyinWebObservation{home: h}).access(owner.FishID, owner.ID, record, localDouyinWebView{})
+		shared, e := m.coord.Read(catalog.AccountID, work.ID)
+		if e != nil {
+			return nil, e
+		}
 		liked := func(likes *sql.DB, id string) bool {
+			if v := shared[id]; v.Like != "" {
+				return v.Like == "liked"
+			}
 			if likes == nil {
 				return false
 			}
@@ -138,14 +146,15 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 				return nil, err
 			}
 			if items, ok := result["items"].([]any); ok && len(items) > 0 {
-				if likes, _ := openDouyinAutoCommentLikes(ctx, h, owner.FishID, false); likes != nil {
+				likes, _ := openDouyinAutoCommentLikes(ctx, h, owner.FishID, false)
+				if likes != nil {
 					defer likes.Close()
-					for _, item := range items {
-						row := biliMap(item)
-						if liked(likes, biliString(row["id"])) {
-							row["liked"] = true
-						}
-					}
+				}
+				for _, item := range items {
+					row := biliMap(item)
+					id := biliString(row["id"])
+					row["liked"] = liked(likes, id)
+					row["interaction"] = shared[id].View()
 				}
 			}
 			result["synced_at"], result["not_synced"] = at, at == 0
@@ -174,12 +183,13 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 			return nil, err
 		}
 		type comment struct {
-			ID         string `json:"id"`
-			Author     string `json:"author"`
-			Text       string `json:"text"`
-			Time       string `json:"time"`
-			HasReplies bool   `json:"has_replies"`
-			Liked      bool   `json:"liked"`
+			ID          string `json:"id"`
+			Author      string `json:"author"`
+			Text        string `json:"text"`
+			Time        string `json:"time"`
+			HasReplies  bool   `json:"has_replies"`
+			Liked       bool   `json:"liked"`
+			Interaction any    `json:"interaction,omitempty"`
 		}
 		rows := make([]comment, 0, len(page.Comments))
 		likes, _ := openDouyinAutoCommentLikes(ctx, h, owner.FishID, false)
@@ -187,7 +197,7 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 			defer likes.Close()
 		}
 		for _, item := range page.Comments {
-			row := comment{ID: item.ID, Author: item.Author, Text: item.Text, Time: item.CreatedAt, HasReplies: item.HasReplies, Liked: liked(likes, item.ID)}
+			row := comment{ID: item.ID, Author: item.Author, Text: item.Text, Time: item.CreatedAt, HasReplies: item.HasReplies, Liked: liked(likes, item.ID), Interaction: shared[item.ID].View()}
 			rows = append(rows, row)
 		}
 		result := map[string]any{"items": rows, "next_cursor": page.NextCursor, "complete": page.Complete}
@@ -199,7 +209,7 @@ func (c *creatorAutomation) douyinCommentAction(ctx context.Context, in creatorD
 		}
 		return result, nil
 	case "like":
-		input := localDouyinAutoCommentLikeInput{Action: "creator_manual", Revision: record.Revision, WorkID: work.ID, RootCommentID: in.Root, targetComment: in.Target, beforeWrite: check}
+		input := localDouyinAutoCommentLikeInput{Action: "creator_manual", explicit: true, Revision: record.Revision, WorkID: work.ID, RootCommentID: in.Root, targetComment: in.Target, beforeWrite: check}
 		state, err := c.douyinLikeTarget(ctx, owner.FishID, owner.ID, record, catalog.AccountID, input)
 		return map[string]any{"state": state}, err
 	case "draft", "reply":
@@ -220,6 +230,16 @@ func (c *creatorAutomation) douyinSingleReply(ctx context.Context, in creatorDou
 	}
 	if !a.Douyin.RepliesEnabled {
 		return nil, errLocalDouyinNoticeGrant
+	}
+	shared, e := m.coord.Read(account, work.ID)
+	if e != nil {
+		return nil, e
+	}
+	switch shared[in.Target].Reply {
+	case "accepted":
+		return nil, douyincoord.ErrDuplicate
+	case "uncertain":
+		return nil, douyincoord.ErrPending
 	}
 	scope := localDouyinExecutionScope(a.Fish, a.Owner, a.Douyin)
 	db, err := openLocalDouyinExecutionDB(ctx, c.chat.home, false)

@@ -19,6 +19,7 @@ import (
 
 	"wechat-bot/internal/hostfile"
 	sb "wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/douyincoord"
 	"wechat-bot/internal/workbenchlink"
 	"wechat-bot/internal/workspacefs"
 )
@@ -102,6 +103,7 @@ type request struct {
 	Limit        int    `json:"limit"`
 }
 type Library struct {
+	coord             *douyincoord.Store
 	Filtered          func(owner, text string) (bool, error)
 	auto              *autoRun
 	Responder         autoResponder
@@ -136,7 +138,7 @@ func New(base string) (*Library, error) {
 		return nil, errors.New("独立抖音工作台已在运行或数据目录不可用")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &Library{root: root, dir: dir, release: release, web: nativeBrowser(), life: ctx, stop: cancel}
+	l := &Library{coord: douyincoord.New(base), root: root, dir: dir, release: release, web: nativeBrowser(), life: ctx, stop: cancel}
 	if err = l.read("session.bin", &l.session); err != nil || l.session.Account != "" && (!profileID.MatchString(l.session.Profile) || l.session.Revision == "") {
 		l.Close()
 		return nil, errStorage

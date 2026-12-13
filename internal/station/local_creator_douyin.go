@@ -210,6 +210,17 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 				}
 			}
 			if wantReply {
+				shared, e := m.coord.Read(evidence.creatorAccount, work)
+				if e != nil {
+					deferred = e
+					continue
+				}
+				if state := shared[relation.CID].Reply; state != "" {
+					if err := saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", state); err != nil {
+						return err
+					}
+					continue
+				}
 				verified = append(verified, verifiedCreatorDouyinReply{Event: event, Evidence: evidence, Input: in, Relation: relation, Source: source})
 			}
 		}
@@ -301,6 +312,18 @@ func (c *creatorAutomation) douyinLikeTarget(ctx context.Context, fish, owner st
 			return "", err
 		}
 		if slices.Contains(view.PageCommentIDs, input.targetComment) {
+			shared, e := m.coord.Read(creatorAccount, input.WorkID)
+			if e != nil {
+				return "", e
+			}
+			switch shared[input.targetComment].Like {
+			case "liked":
+				return "accepted", nil
+			case "uncertain":
+				return "uncertain", nil
+			case "unliked":
+				return "skipped", nil
+			}
 			db, err := openDouyinAutoCommentLikes(ctx, c.chat.home, fish, false)
 			if err != nil {
 				return "", err

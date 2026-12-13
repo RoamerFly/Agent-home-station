@@ -81,6 +81,9 @@ func TestDouyinReplyPacingKeepsSubmittedJobQueryOnly(t *testing.T) {
 			queries++
 			return stationbrowser.DouyinInteractionResult{State: "applied", RemoteID: returnID}, nil
 		}
+		if err := in.BindCreator("synthetic-account"); err != nil {
+			t.Fatal(err)
+		}
 		if err := in.BeforeSubmit(ctx); err != nil {
 			return stationbrowser.DouyinInteractionResult{}, err
 		}

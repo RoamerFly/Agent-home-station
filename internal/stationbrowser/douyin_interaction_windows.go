@@ -245,9 +245,19 @@ func runDouyinInteractionSession(ctx context.Context, session readerSession, tar
 			}
 		}
 	}
-	if req.CreatorAccount != "" && noticePageState(ctx, session, id, world, target, false).CreatorAccount != req.CreatorAccount {
-		result.State, result.Code = DouyinInteractionCancelled, "creator_changed"
-		return result, ErrDouyinWebLoginRequired
+	if req.CreatorAccount != "" || req.BindCreator != nil {
+		actor := noticePageState(ctx, session, id, world, target, false).CreatorAccount
+		if actor == "" || req.CreatorAccount != "" && actor != req.CreatorAccount {
+			result.State, result.Code = DouyinInteractionCancelled, "creator_changed"
+			return result, ErrDouyinWebLoginRequired
+		}
+		if req.BindCreator != nil {
+			if err := req.BindCreator(actor); err != nil {
+				result.State, result.Code = DouyinInteractionCancelled, "creator_guard"
+				return result, err
+			}
+			req.CreatorAccount = actor
+		}
 	}
 	if err := req.BeforeSubmit(ctx); err != nil {
 		result.State, result.Code = DouyinInteractionCancelled, "cancelled_before_submit"

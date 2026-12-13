@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/workbench/douyin"
+	"wechat-bot/internal/workbench/douyincoord"
 	"wechat-bot/internal/workbench/reviewdata"
 )
 
@@ -60,6 +61,8 @@ func (l *Library) replyNotice(g *autoGrant, s session, c catalog, w work, p douy
 	resolveError := func(e error) (bool, error) {
 		switch {
 		case errors.Is(e, reviewdata.ErrDraftProtected), errors.Is(e, reviewdata.ErrFiltered):
+			return finish(e.Error())
+		case errors.Is(e, douyincoord.ErrDuplicate), errors.Is(e, douyincoord.ErrPending):
 			return finish(e.Error())
 		case errors.Is(e, errSkipped):
 			return finish("评论或过滤条件已变化")

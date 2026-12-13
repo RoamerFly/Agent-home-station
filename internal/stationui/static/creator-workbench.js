@@ -2478,6 +2478,11 @@
         like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
         like.setAttribute("aria-pressed", String(row.liked));
         like.disabled = state.busy.has("like-" + key) || (douyin && row.liked) || !!(standalone && !row.likeKnown);
+        if (douyin && row.interaction?.like === "uncertain") {
+          like.disabled = true;
+          like.textContent = "点赞待核对";
+          like.setAttribute("aria-label", like.textContent);
+        }
         if (standalone && !row.likeKnown) like.title = "未取得点赞状态，请刷新评论";
         function openEditor(ai) {
           if (review) {
@@ -2492,7 +2497,7 @@
           if (ai && !editor.requestID && !state.busy.has("draft-" + key)) void draftComment(work, root, row, editor);
         }
         actions.append(like);
-        if (!standalone && (!douyin || state.account?.replies_enabled)) {
+        if (!standalone && (!douyin || (state.account?.replies_enabled && !row.interaction?.reply))) {
           const drafting = review && state.busy.has("review-draft-" + reviewKey(work) + "/" + row.id);
           const ai = button(drafting ? "正在生成…" : "AI 回复", "quiet", () => openEditor(true), "spark");
           ai.disabled = !!(drafting || review?.busy || review?.row.requestID);
@@ -2515,7 +2520,7 @@
       if (!review) (standalone || dyAssistant)?.replyButtons(actions, work, row, root);
       const status = state.commentStatus.get(key);
       content.append(actions, message("like-" + key));
-      if (localDouyin && row.interaction?.reply) content.append(element("small", "cw-status",
+      if (douyin && row.interaction?.reply) content.append(element("small", "cw-status",
         row.interaction.reply === "accepted" ? "已收到回复编号 " + row.interaction.reply_id : "回复待核对，请查看抖音原页面，勿重复发送"));
       if (!douyin) content.append(message("delete-" + key));
       if (status) content.append(element("small", "", status));

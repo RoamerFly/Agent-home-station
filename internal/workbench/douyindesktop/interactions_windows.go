@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	sb "wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/douyincoord"
 	"wechat-bot/internal/workbench/reviewdata"
 )
 
@@ -30,8 +31,27 @@ type interactionBook map[string]interactionRecord
 func (l *Library) interactions(work string) (string, interactionBook, error) {
 	name := "interactions-" + cacheName(l.session.Account+"/"+work)
 	book := interactionBook{}
-	err := l.read(name, &book)
-	return name, book, err
+	if err := l.read(name, &book); err != nil {
+		return name, nil, err
+	}
+	shared, err := l.coord.Read(l.session.Account, work)
+	if err != nil {
+		return name, nil, err
+	}
+	for id, v := range shared {
+		r := book[id]
+		if v.Like != "" {
+			r.Current.Like = v.Like
+			r.ManualUnlike = v.ManualUnlike
+			r.CheckedOnly = v.Like == "unliked" && !v.ManualUnlike
+		}
+		if v.Reply != "" {
+			r.Current.Reply, r.Current.ReplyID = v.Reply, v.ReplyID
+		}
+		r.Current.Version = v.Version
+		book[id] = r
+	}
+	return name, book, nil
 }
 func (l *Library) withReceipts(work string, p commentPage) (commentPage, error) {
 	p.Authors, p.Ownership, p.Liked = nil, nil, nil
@@ -122,17 +142,49 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 // cache proof above. The worker instead passes the just-verified browser row.
 func (l *Library) submitLocked(parent context.Context, q request, owner string, w work, c catalog, row comment, author string) (any, error) {
 	reply, check := q.Action == "reply", q.Action == "check-like"
+	lease, err := l.coord.Acquire(owner, q.Work)
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Close()
+	prior := lease.Get(q.Comment)
 	name, book, err := l.interactions(q.Work)
 	if err != nil {
 		return nil, err
 	}
 	record := book[q.Comment]
 	receipt := record.Current
+	if q.autoReply != nil && prior.Reply != "" {
+		if prior.Reply == "uncertain" {
+			return nil, douyincoord.ErrPending
+		}
+		return nil, douyincoord.ErrDuplicate
+	}
 	if receipt.Version != q.Version {
 		if q.Action == "like" && q.beforeReview != nil {
 			return nil, errSkipped
 		}
 		return nil, errors.New("互动记录已变化，请刷新评论核对结果")
+	}
+	if reply && prior.Reply == "accepted" {
+		// Only this desktop knows whether a deliberately edited follow-up
+		// differs from its prior reply. A station receipt has no private digest.
+		local := false
+		for _, seen := range record.Sent {
+			if seen == prior.ReplyID {
+				local = true
+				break
+			}
+		}
+		if !local || q.beforeReview != nil {
+			return nil, douyincoord.ErrDuplicate
+		}
+	}
+	if q.Action == "like" && prior.Like == "liked" {
+		return nil, errAlreadyLiked
+	}
+	if q.Action == "like" && q.beforeReview != nil && prior.ManualUnlike {
+		return nil, errSkipped
 	}
 	var text, digest string
 	if reply {
@@ -163,6 +215,18 @@ func (l *Library) submitLocked(parent context.Context, q request, owner string, 
 	}
 	persist := func(next interactionReceipt) error {
 		next.Version = rand.Text()
+		shared := prior
+		shared.Version = next.Version
+		if reply {
+			shared.Reply, shared.ReplyID = next.Reply, next.ReplyID
+		} else {
+			shared.Like, shared.ManualUnlike = next.Like, record.ManualUnlike
+		}
+		// Persist the cross-process intent before permitting the browser
+		// to click. Keep the account lock through both durable receipts.
+		if e := lease.Put(row.ID, shared); e != nil {
+			return e
+		}
 		record.Current = next
 		book[row.ID] = record
 		return l.save(name, book)
@@ -225,6 +289,9 @@ func (l *Library) submitLocked(parent context.Context, q request, owner string, 
 	switch {
 	case reply && reserved && err == nil && state == sb.DouyinInteractionApplied && code == "applied" && numeric.MatchString(remote):
 		// A previously recorded ID cannot establish a second submission.
+		if remote == row.ID || lease.SeenReply(remote) {
+			return record.Current, nil
+		}
 		for _, previous := range book {
 			for _, seen := range previous.Sent {
 				if seen == remote {
@@ -257,6 +324,9 @@ func (l *Library) submitLocked(parent context.Context, q request, owner string, 
 	default:
 		if reserved {
 			// A proven cancellation or rejection left the visible state unchanged.
+			if e := lease.Put(row.ID, prior); e != nil {
+				return nil, errPending
+			}
 			record.ManualUnlike = manual
 			record.Current = receipt
 			book[row.ID] = record

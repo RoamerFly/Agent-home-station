@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	sb "wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/douyincoord"
 )
 
 func interactionFixture(t *testing.T) (*Library, request) {
@@ -48,6 +49,52 @@ func lockedAction(ctx context.Context, l *Library, q request) (any, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.handle(ctx, q)
+}
+
+func TestDesktopUsesStationCommentReceipts(t *testing.T) {
+	l, q := interactionFixture(t)
+	owner := l.session.Account
+	ctx := t.Context()
+	set, err := l.Review(ctx, owner, q.Revision, q.Work)
+	if err != nil || len(set.Items) != 1 {
+		t.Fatal(err)
+	}
+	lease, e := l.coord.Acquire(owner, q.Work)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := lockedAction(ctx, l, q); !errors.Is(e, douyincoord.ErrBusy) {
+		t.Fatal("lock bypass", e)
+	}
+	if e := lease.Put(q.Comment, douyincoord.State{Like: "unliked", ManualUnlike: true, Reply: "accepted", ReplyID: "987"}); e != nil {
+		t.Fatal(e)
+	}
+	q.Version = lease.Get(q.Comment).Version
+	lease.Close()
+	if l.ReviewCurrent(ctx, owner, q.Revision, q.Work, set) {
+		t.Fatal("stale batch")
+	}
+	likes, skips, e := l.LikeReview(ctx, owner, q.Revision, q.Work)
+	if e != nil || len(likes.Items) != 0 || skips["manual"] != 1 {
+		t.Fatal(likes, skips, e)
+	}
+	l.SavedDraft = func(string, string, string, string) (string, error) {
+		t.Fatal("reopened blocked draft")
+		return "", nil
+	}
+	q.Action = "reply"
+	if _, e := lockedAction(ctx, l, q); !errors.Is(e, douyincoord.ErrDuplicate) {
+		t.Fatal("station receipt ignored", e)
+	}
+	q.Action = "like"
+	v, e := lockedAction(ctx, l, q)
+	if e != nil || v.(interactionReceipt).Like != "liked" {
+		t.Fatal(v, e)
+	}
+	shared, e := l.coord.Read(owner, q.Work)
+	if e != nil || shared[q.Comment].ReplyID != "987" || shared[q.Comment].Like != "liked" || shared[q.Comment].ManualUnlike {
+		t.Fatal(shared, e)
+	}
 }
 
 func TestDesktopActionTargetAndDedup(t *testing.T) {

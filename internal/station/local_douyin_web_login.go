@@ -18,6 +18,7 @@ import (
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/stationbrowser"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/douyincoord"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -123,6 +124,7 @@ type localDouyinLoginWindow interface {
 }
 
 type localDouyinWebLogin struct {
+	coord            *douyincoord.Store
 	mu               sync.Mutex
 	home             *localHomeService
 	ctx              context.Context
@@ -162,7 +164,8 @@ type localDouyinWebLogin struct {
 }
 
 func (h *localHomeService) douyinWebLoginRoutes(owner *websession.Store, mux *http.ServeMux, ctx context.Context) {
-	m := &localDouyinWebLogin{home: h, ctx: ctx, available: stationbrowser.Available, readPage: stationbrowser.ReadDouyinHome, readVideo: stationbrowser.ReadDouyinVideo, readWorks: stationbrowser.ReadDouyinCreatorWorks, readComments: stationbrowser.ReadDouyinComments, commentLike: stationbrowser.RunDouyinCommentLike, interact: stationbrowser.RunDouyinInteraction, sampleVideo: stationbrowser.SampleDouyinWebVideo,
+	base, _ := os.UserCacheDir()
+	m := &localDouyinWebLogin{coord: douyincoord.New(base), home: h, ctx: ctx, available: stationbrowser.Available, readPage: stationbrowser.ReadDouyinHome, readVideo: stationbrowser.ReadDouyinVideo, readWorks: stationbrowser.ReadDouyinCreatorWorks, readComments: stationbrowser.ReadDouyinComments, commentLike: stationbrowser.RunDouyinCommentLike, interact: stationbrowser.RunDouyinInteraction, sampleVideo: stationbrowser.SampleDouyinWebVideo,
 		readMedia: stationbrowser.ReadDouyinWebMedia, audio: stationLocalASR{version: h.localDouyinAudioVersion, transcribe: h.transcribeLocalStationAudio},
 		readImages: stationbrowser.ReadDouyinCreatorImages, readLivePhoto: stationbrowser.ReadDouyinLivePhoto, readNoteMotion: stationbrowser.ReadDouyinNoteLivePhotos, imageVision: stationLocalVision{version: h.localStationVisionVersion, observe: h.observeLocalStationImages},
 		probeNotice: stationbrowser.DouyinNoticeAccount, readNotice: stationbrowser.ReadDouyinNotice,

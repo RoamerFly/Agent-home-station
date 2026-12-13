@@ -106,6 +106,39 @@ func TestCreatorDouyinCommentsRouteKeepsExactThreadAndReusesLikeReceipt(t *testi
 			t.Fatalf("local cache reopened the page or lost the like receipt: %d %v reads=%d", code, out, reads)
 		}
 	}
+	if m.coord != nil {
+		// A separate desktop explicitly cancelled the like and replied. The old
+		// SQLite receipt must not hide that cancellation or cause a second reply.
+		lease, e := m.coord.Acquire(catalog.Account, work)
+		if e != nil {
+			t.Fatal(e)
+		}
+		receipt := lease.Get(child)
+		if receipt.Like != "liked" {
+			t.Fatal(receipt)
+		}
+		receipt.Like, receipt.ManualUnlike, receipt.Version = "unliked", true, ""
+		receipt.Reply, receipt.ReplyID = "accepted", "987"
+		if e := lease.Put(child, receipt); e != nil {
+			t.Fatal(e)
+		}
+		lease.Close()
+		code, out := f.request(http.MethodPost, path, map[string]any{"action": "read", "work_id": work, "root_id": root, "cache_mode": "local"}, true)
+		if code != 200 {
+			t.Fatal(code, out)
+		}
+		row := out["items"].([]any)[0].(map[string]any)
+		if row["liked"] != false || row["interaction"].(map[string]any)["reply_id"] != "987" {
+			t.Fatal(row)
+		}
+		if code, out := f.request(http.MethodPost, path, input, true); code != 200 || out["state"] != "accepted" || writes != 2 {
+			t.Fatal(code, out, writes)
+		}
+		records, e := m.coord.Read(catalog.Account, work)
+		if e != nil || records[child].ManualUnlike || records[child].ReplyID != "987" {
+			t.Fatal(e, records)
+		}
+	}
 	m.readComments = func(context.Context, string, stationbrowser.DouyinCommentsRequest, func() error) (stationbrowser.DouyinCommentPage, error) {
 		return stationbrowser.DouyinCommentPage{}, stationbrowser.ErrDouyinWebLoginRequired
 	}
