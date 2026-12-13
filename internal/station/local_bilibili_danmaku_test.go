@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"wechat-bot/internal/workbench/bilicoord"
 )
 
 func biliDanmakuFixtureRow(id uint64, when time.Time, sender string) []byte {
@@ -95,6 +96,8 @@ func TestBiliDanmakuOwnRoundsAndBatchReceipts(t *testing.T) {
 			return ""
 		}
 	})
+	base := t.TempDir()
+	b.coordinate = videoCoordinator(base)
 	fixture.handler.home.biliWorkbench = b
 	c := &creatorAutomation{chat: fixture.handler.chat}
 	a, err := c.account(ctx, "bilibili")
@@ -164,6 +167,10 @@ func TestBiliDanmakuOwnRoundsAndBatchReceipts(t *testing.T) {
 	job, err = readBiliDanmakuBatch(ctx, db, a.Scope)
 	if err != nil {
 		t.Fatal(err)
+	}
+	history, e := bilicoord.Read(base, a.ID)
+	if e != nil || history.Get(work, "dm:88:201").Like != "accepted" {
+		t.Fatal(history, e)
 	}
 	status, err := biliDanmakuBatchStatus(ctx, db, a.Scope, job)
 	if err != nil || writes != 1 || status["state"] != "completed" || status["liked"] != 1 || status["already"] != 1 {

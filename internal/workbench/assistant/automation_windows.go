@@ -25,6 +25,7 @@ type autoLibrary interface {
 }
 
 type interactionView struct {
+	Danmaku  bool   `json:"danmaku_likes"`
 	Revision string `json:"revision"`
 	Keywords string `json:"keywords"`
 	Likes    bool   `json:"likes"`
@@ -34,8 +35,8 @@ type interactionView struct {
 }
 type interaction struct {
 	interactionView
-	Login, Config, Station, Persona string
-	LikeSince, ReplySince, Through  int64
+	Login, Config, Station, Persona         string
+	DMSince, LikeSince, ReplySince, Through int64
 }
 
 type interactionRequest struct {
@@ -54,7 +55,7 @@ func (s *reviewer) interaction(q reviewRequest) (interaction, error) {
 	err := s.record(q.controls(), &v, nil)
 	return v, err
 }
-func (v interaction) active() bool { return v.Likes || v.Replies }
+func (v interaction) active() bool { return v.Likes || v.Replies || v.Danmaku }
 func (v *interaction) stop(reason string) {
 	*v = interaction{interactionView: interactionView{Keywords: v.Keywords, Revision: rand.Text(), Notice: reason}}
 }
@@ -154,11 +155,17 @@ func (s *reviewer) control(ctx context.Context, lib autoLibrary, in interactionR
 		v.Keywords = strings.Join(strings.Fields(in.Keywords), " ")
 	case "enable", "preview", "disable":
 		reply := in.Key == "replies"
-		if !reply && in.Key != "likes" {
+		dm := in.Key == "danmaku"
+		if dm {
+			if _, ok := lib.(danmakuLibrary); !ok {
+				return nil, errConflict
+			}
+		}
+		if !dm && !reply && in.Key != "likes" {
 			return nil, errConflict
 		}
 		enable := in.Action != "disable"
-		if enable == (reply && old.Replies || !reply && old.Likes) {
+		if enable == (reply && old.Replies || dm && old.Danmaku || !reply && !dm && old.Likes) {
 			return nil, errConflict
 		}
 		if enable {
@@ -182,7 +189,9 @@ func (s *reviewer) control(ctx context.Context, lib autoLibrary, in interactionR
 				v.Next = now + int64(interactionWindow/time.Second)
 			}
 		}
-		if reply {
+		if dm {
+			v.Danmaku, v.DMSince = enable, now
+		} else if reply {
 			v.Replies, v.ReplySince = enable, now
 		} else {
 			v.Likes, v.LikeSince = enable, now
@@ -280,7 +289,7 @@ func (s *reviewer) automate(lib autoLibrary, q reviewRequest, release func()) {
 				}
 				disk.Through = end - 1
 				disk.Next = end + int64(interactionWindow/time.Second)
-				disk.Notice = "正在同步本人作品和评论…"
+				disk.Notice = "正在同步本人作品和互动…"
 				return nil
 			})
 			if err == nil {
@@ -339,6 +348,14 @@ func (s *reviewer) scan(parent context.Context, lib autoLibrary, q reviewRequest
 		work.Work = id
 		if err = s.currentInteraction(ctx, lib, work, v, false); err != nil {
 			return err
+		}
+		if v.Danmaku {
+			if err = s.autoDM(ctx, lib, work, v, end); err != nil {
+				return err
+			}
+			if !v.Likes && !v.Replies {
+				continue
+			}
 		}
 		if err = lib.SyncComments(ctx, q.Account, q.Login, id); err != nil {
 			return err

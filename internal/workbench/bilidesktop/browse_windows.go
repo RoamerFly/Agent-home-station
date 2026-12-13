@@ -1,6 +1,7 @@
 package bilidesktop
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -42,38 +43,51 @@ func id(row map[string]any, name string) string {
 var errClosed = errors.New("B 站已关闭评论区")
 var errIncomplete = errors.New("列表不完整或已变化，请稍后刷新")
 
+func (l *Library) rawRead(ctx context.Context, cookie, path string, params url.Values) ([]byte, error) {
+	pause := filepath.Join(l.dir, "retry-at")
+	if data, e := os.ReadFile(pause); e == nil {
+		if until, e := time.Parse(time.RFC3339, string(data)); e == nil && time.Now().Before(until) {
+			return nil, fmt.Errorf("平台暂缓请求，请在 %s 后重试", until.Local().Format("01-02 15:04:05"))
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.bilibili.com"+path+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, errors.New("B 站请求无效")
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	req.Header.Set("Referer", "https://www.bilibili.com/")
+	req.Header.Set("Origin", "https://www.bilibili.com")
+	req.Header.Set("Cookie", cookie)
+	res, err := l.client.Do(req)
+	if err != nil {
+		return nil, errors.New("无法连接 B 站")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 412 || res.StatusCode == 429 {
+		return nil, l.throttle(res)
+	}
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("B 站 HTTP %d", res.StatusCode)
+	}
+	const limit = 8 << 20
+	raw, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if e != nil || len(raw) > limit {
+		return nil, errIncomplete
+	}
+	return raw, nil
+}
+
 func (l *Library) reader(cookie string) biliplatform.Get {
 	return func(ctx context.Context, path string, params url.Values) (map[string]any, error) {
-		pause := filepath.Join(l.dir, "retry-at")
-		if data, e := os.ReadFile(pause); e == nil {
-			if until, e := time.Parse(time.RFC3339, string(data)); e == nil && time.Now().Before(until) {
-				return nil, fmt.Errorf("平台暂缓请求，请在 %s 后重试", until.Local().Format("01-02 15:04:05"))
-			}
-		}
-		req, err := http.NewRequestWithContext(ctx, "GET", "https://api.bilibili.com"+path+"?"+params.Encode(), nil)
+		raw, err := l.rawRead(ctx, cookie, path, params)
 		if err != nil {
-			return nil, errors.New("B 站请求无效")
-		}
-		req.Header.Set("User-Agent", "Mozilla/5.0")
-		req.Header.Set("Referer", "https://www.bilibili.com/")
-		req.Header.Set("Origin", "https://www.bilibili.com")
-		req.Header.Set("Cookie", cookie)
-		res, err := l.client.Do(req)
-		if err != nil {
-			return nil, errors.New("无法连接 B 站")
-		}
-		defer res.Body.Close()
-		if res.StatusCode == 412 || res.StatusCode == 429 {
-			return nil, l.throttle(res)
-		}
-		if res.StatusCode != 200 {
-			return nil, fmt.Errorf("B 站 HTTP %d", res.StatusCode)
+			return nil, err
 		}
 		var env struct {
 			Code *int
 			Data map[string]any
 		}
-		dec := json.NewDecoder(io.LimitReader(res.Body, 8<<20))
+		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
 		if dec.Decode(&env) != nil || env.Code == nil {
 			return nil, errIncomplete

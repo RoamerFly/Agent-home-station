@@ -500,6 +500,18 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 	if queued, err := check(); err != nil || !queued {
 		return err
 	}
+	var permit videoPermit
+	if b.coordinate != nil {
+		p, e := b.coordinate(a.ID, event.Work, biliWorkbenchInput{Action: "like", Liked: true, Target: event.ID, expectedMID: a.ID})
+		if e != nil {
+			return e
+		}
+		permit = p
+		defer permit.Close()
+		if permit.Prior() == "accepted" {
+			return saveCreatorOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
+		}
+	}
 	liked, err := b.danmakuLiked(ctx, a.Cookie, cid, id)
 	if err != nil {
 		return err
@@ -514,10 +526,21 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 	if queued, err := check(); err != nil || !queued {
 		return err
 	}
+	if permit != nil {
+		if err := permit.Reserve(); err != nil {
+			return err
+		}
+	}
 	lane.nextWrite = time.Now().Add(time.Duration(6+rand.IntN(10)) * time.Second)
 	_, err = b.api(ctx, biliDanmakuLike, url.Values{"oid": {cid}, "dmid": {id}, "op": {"1"}, "platform": {"web_player"}, "csrf": {csrf}}, a.Cookie, true)
 	var response *biliResponseError
-	if errors.As(err, &response) && response.code == 65006 {
+	already := errors.As(err, &response) && response.code == 65006
+	if permit != nil && (err == nil || already) {
+		if e := permit.Finish("accepted"); e != nil {
+			return e
+		}
+	}
+	if already {
 		return saveCreatorOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
 	}
 	if err != nil {

@@ -2,6 +2,7 @@ package bilidesktop
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -10,13 +11,24 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
 // Used by Go tests and by the test-only desktop overlay. No network fallback.
-var autoFixture bool
+var autoFixture, dmFixture bool
+
+func dmRow(id uint64, at time.Time, text string) string {
+	row := binary.AppendUvarint([]byte{8}, id)
+	row = binary.AppendUvarint(append(row, 64), uint64(at.Unix()))
+	field := func(k byte, v string) { row = append(binary.AppendUvarint(append(row, k*8+2), uint64(len(v))), v...) }
+	field(6, "abcd")
+	field(7, text)
+	field(12, strconv.FormatUint(id, 10))
+	return string(append(binary.AppendUvarint([]byte{10}, uint64(len(row))), row...))
+}
 
 type fixtureTransport struct {
 	Record func(string)
@@ -82,6 +94,20 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":null}`))}, nil
 	}
+	if dmFixture && r.Method == "POST" && r.URL.String() == "https://api.bilibili.com/x/v2/dm/thumbup/add" {
+		if r.ParseForm() != nil || r.Form.Get("csrf") != "fixture-csrf" || r.Form.Get("oid") != "888" || r.Form.Get("op") != "1" || r.Form.Get("platform") != "web_player" || !strings.Contains(r.Header.Get("Cookie"), "fixture-first") {
+			return nil, fmt.Errorf("wrong dm request")
+		}
+		id := r.Form.Get("dmid")
+		f.Record("DMLIKE " + id)
+		if id == "903" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		if id == "904" {
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"125"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":0}`))}, nil
+	}
 	if deliveryFixture && r.Method == "POST" && r.URL.String() == "https://api.bilibili.com/x/v2/reply/add" {
 		if r.ParseForm() != nil || r.PostForm.Get("csrf") != "fixture-csrf" || r.PostForm.Get("oid") != "777" || !strings.Contains(r.Header.Get("Cookie"), "fixture-first") {
 			return nil, fmt.Errorf("invalid synthetic credentials")
@@ -132,6 +158,50 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			mid = "999"
 		}
 		raw = fmt.Sprintf(`{"code":0,"data":{"aid":777,"bvid":"BV1DEMO00001","cid":888,"owner":{"mid":%s}}}`, mid)
+		if dmFixture {
+			raw = strings.Replace(raw, `"cid":888`, `"cid":888,"duration":370`, 1)
+		}
+	case "/x/v2/dm/web/seg.so":
+		if !dmFixture || q.Get("pid") != "777" || q.Get("oid") != "888" || q.Get("type") != "1" {
+			return nil, fmt.Errorf("incorrect player query")
+		}
+		if q.Get("segment_index") == "2" {
+			raw = dmRow(901, time.Date(2024, 1, 10, 3, 0, 0, 0, time.UTC), "已点过")
+			if autoFixture {
+				raw += dmRow(905, time.Now().Add(-2*time.Second), "新弹幕")
+			}
+		}
+	case "/x/v2/dm/history/index":
+		if !dmFixture || q.Get("oid") != "888" {
+			return nil, fmt.Errorf("incorrect history query")
+		}
+		raw = fmt.Sprintf(`{"code":0,"data":["%s-10"]}`, q.Get("month"))
+	case "/x/v2/dm/web/history/seg.so":
+		day, e := time.Parse(time.DateOnly, q.Get("date"))
+		if !dmFixture || e != nil || q.Get("oid") != "888" {
+			return nil, fmt.Errorf("incorrect history day")
+		}
+		switch day.Month() {
+		case 1:
+			raw = dmRow(901, day, "已点过") + dmRow(98123456789012345, day, "合成历史弹幕") + dmRow(902, day, "过滤项")
+		case 2:
+			raw = dmRow(903, day, "无回执")
+		case 3:
+			raw = dmRow(904, day, "限频")
+		case 4:
+			return nil, io.ErrUnexpectedEOF
+		case 5:
+			raw = dmRow(906, day.AddDate(0, -1, 0), "时间不符")
+		}
+	case "/x/v2/dm/thumbup/stats":
+		if !dmFixture || q.Get("oid") != "888" {
+			return nil, fmt.Errorf("incorrect status")
+		}
+		state := 0
+		if q.Get("ids") == "901" {
+			state = 1
+		}
+		raw = fmt.Sprintf(`{"code":0,"data":{"%[1]s":{"id_str":"%[1]s","user_like":%[2]d}}}`, q.Get("ids"), state)
 	case "/x/player/playurl":
 		if q.Get("cid") != "888" || q.Get("bvid") != "BV1DEMO00001" {
 			return nil, fmt.Errorf("unexpected video")

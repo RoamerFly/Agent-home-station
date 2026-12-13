@@ -90,6 +90,9 @@ func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib Revi
 		svc.registerDelivery(mux, delivery)
 		if auto, ok := lib.(autoLibrary); ok {
 			svc.registerInteraction(mux, auto)
+			if dm, ok := auto.(danmakuLibrary); ok {
+				svc.registerDanmaku(mux, dm)
+			}
 		}
 	}
 	mux.HandleFunc("POST /api/review", func(w http.ResponseWriter, r *http.Request) {

@@ -39,6 +39,8 @@ type deliveryItem struct {
 	bilibili.Outcome
 }
 type deliveryRound struct {
+	Danmaku   bool           `json:"danmaku,omitempty"`
+	DMBatch   string         `json:"dm_batch,omitempty"`
 	Automatic bool           `json:"automatic,omitempty"`
 	Batch     bool           `json:"batch,omitempty"`
 	Operation string         `json:"operation,omitempty"`
@@ -326,13 +328,19 @@ func (s *reviewer) startDelivery(ctx context.Context, lib deliveryLibrary, q rev
 		done()
 		return out, err
 	}
-	if r.Automatic {
+	if r.Automatic || r.Danmaku {
 		s.dispatch(ctx, lib, q, r, set, revision, account, done, guard)
 		current, e := s.localBook(q)
 		if e != nil {
 			return out, e
 		}
 		if current.latest() != r.ID || current.Rounds[0].State != "completed" {
+			if r.Danmaku {
+				if current.latest() == r.ID && current.Rounds[0].Reason != "" {
+					return out, errors.New(current.Rounds[0].Reason)
+				}
+				return out, errors.New("弹幕点赞未完成，请查看执行回合")
+			}
 			return out, errors.New("自动互动未完成，请查看执行回合")
 		}
 	} else {
@@ -377,7 +385,10 @@ func (s *reviewer) dispatch(ctx context.Context, lib deliveryLibrary, q reviewRe
 				}
 			}
 			cfg, err := s.read()
-			if err != nil || cfg.Revision != revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
+			if err != nil || cfg.Revision != revision || !r.Danmaku && !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
+				return errApproval
+			}
+			if r.Danmaku && (!lib.CurrentLogin(q.Account, q.Login) || guard == nil || r.Operation != bilibili.Like) {
 				return errApproval
 			}
 			if r.Operation != "" {

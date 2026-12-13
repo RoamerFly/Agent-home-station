@@ -116,6 +116,7 @@
       local.resetChat();
       ++interactionRead;
       state.automation=null;
+      state.danmaku=null;
       state.commentSettingsSaved="";
       assistant.resetAccount();
       tasks=[];
@@ -269,7 +270,7 @@
       tasks=items;
       host.reflectReactions(book.rounds||[]);
       state.groups=(book.rounds||[]).filter(r=>ui.dateKey.format(new Date(r.started))===state.day)
-        .map(r=>({...r,manual:!r.automatic,workID:r.work,start:r.started,comments:r.items.map(item=>({...item,time:r.started}))}));
+        .map(r=>({...r,manual:!r.automatic,workID:r.work,start:r.started,comments:r.items.map(item=>({...item,danmaku:!!r.danmaku,time:r.danmaku?new Date(item.created*1000).toISOString():r.started}))}));
       if(book.rounds?.some(g=>g.state==="running"&&(g.operation||state.page==="rounds"))){
         roundTimer=setTimeout(()=>void loadRounds(),1000);
       }
@@ -342,7 +343,38 @@
   setInterval(()=>{
     if(!document.hidden&&host?.state.automation?.next)refreshInteraction();
   },10000);
+  async function danmaku(action,options={}){
+    const {state}=host, a=state.account, ticket=accountEpoch;
+    const current=()=>ticket===accountEpoch&&a.revision===state.account.revision;
+    const args={account:a.mid,login:a.revision};
+    if(action==="settings"){
+      const key="danmaku";
+      const input={...args,key,revision:state.automation.revision};
+      if(options.enabled){
+        const plan=await api("interaction",{...input,action:"preview"});
+        if(!current()||!confirm("为 UID "+a.mid+" 开启弹幕自动点赞？\n每 30 分钟读取本人视频，直接为开启后收到的新弹幕点赞。沿用互动过滤关键词。退出后需重新确认，已提交的点赞无法撤回。"))return;
+        input.confirm=plan.proof;
+      }
+      ++interactionRead;
+      try{
+        const next=await api("interaction",{...input,action:options.enabled?"enable":"disable"});
+        if(current()){
+          ++interactionRead;
+          state.automation=next;
+        }
+      }catch(e){if(current())await loadInteraction();throw e;}
+      return;
+    }
+    if(action==="start"){
+      const plan=await api("danmaku",{...args,action:"preview",month:options.month});
+      if(!current()||!confirm("为 UID "+a.mid+" 补跑 "+options.month+" 的弹幕点赞？\n将联网检查本人全部视频和历史快照，按北京时间的发送月份筛选，跳过已处理和本人弹幕，直接提交点赞。\n过滤关键词："+(plan.keywords||"无")+"\n历史快照可能不完整。停止补跑无法撤回已提交的点赞。"))return;
+      options={month:options.month,confirm:plan.proof};
+    }
+    const result=await api("danmaku",{...args,action,...options});
+    if(current())return result;
+  }
   const local={
+    danmaku,
     loadInteraction,saveInteraction,
     account,review,beginReview,saveReview,sendReview,react,
     interactionSummary:()=>delivery("summary"),
@@ -384,8 +416,8 @@
         await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false)]);
         if(host.state.page===page)await local.loadChat();
         if(host.state.page===page)host.render();
-      } else if(page==="settings") await assistant.loadSettings();
-      else if(page==="rounds")await loadRounds();
+      } else if(page==="settings") await Promise.all([assistant.loadSettings(),host.loadDanmaku()]);
+      else if(page==="rounds")await Promise.all([loadLibrary(false),loadRounds()]);
       else if(page==="works"){
         if(host.state.account.logged_in)await loadLibrary(false);
         if(refresh&&host.currentWork())await host.loadWorkComments(host.currentWork(),{refresh:true});

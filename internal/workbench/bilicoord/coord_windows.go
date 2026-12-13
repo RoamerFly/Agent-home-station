@@ -1,4 +1,4 @@
-// Package bilicoord coordinates Bilibili video-comment writes on this PC.
+// Package bilicoord coordinates Bilibili video-comment and danmaku writes on this PC.
 // Only identifiers and submission states cross application boundaries.
 package bilicoord
 
@@ -19,6 +19,7 @@ import (
 )
 
 var (
+	danmaku    = regexp.MustCompile("^dm:[1-9][0-9]*:[1-9][0-9]*$")
 	number     = regexp.MustCompile("^[1-9][0-9]*$")
 	video      = regexp.MustCompile("^BV[0-9A-Za-z]{10}$")
 	ErrBusy    = errors.New("该 B 站账号正在其他窗口处理评论，请稍后再试")
@@ -55,7 +56,10 @@ func (h *History) put(work, id string, v State) {
 
 // Newer local decisions take precedence over a repeatedly imported snapshot.
 func (h *History) Import(work, id string, v State) bool {
-	if !video.MatchString(work) || !number.MatchString(id) {
+	if danmaku.MatchString(id) {
+		v.Reply = ""
+	}
+	if !video.MatchString(work) || !(number.MatchString(id) || danmaku.MatchString(id)) {
 		return false
 	}
 	old := h.Get(work, id)
@@ -156,7 +160,7 @@ type Reservation struct {
 }
 
 func (l *Lease) Reserve(work, id, kind string, batch bool, checked int64) (*Reservation, error) {
-	if !video.MatchString(work) || !number.MatchString(id) {
+	if !video.MatchString(work) || !(number.MatchString(id) || kind == "like" && batch && danmaku.MatchString(id)) {
 		return nil, errStorage
 	}
 	old := l.Get(work, id)
@@ -168,6 +172,9 @@ func (l *Lease) Reserve(work, id, kind string, batch bool, checked int64) (*Rese
 		}
 		next.Reply = "uncertain"
 	case "like", "unlike":
+		if danmaku.MatchString(id) && old.Like != "" {
+			return nil, errors.New("弹幕已有本机回执或待核对记录，已停止重复提交")
+		}
 		if old.Like == "uncertain" && checked <= old.LikeAt {
 			return nil, errors.New("上次点赞操作结果待核对，请先刷新评论")
 		}

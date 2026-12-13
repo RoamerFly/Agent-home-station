@@ -920,7 +920,7 @@
     function reflectReactions(rounds) {
       const byWork = new Map();
       for (const group of rounds) {
-        if (!group.operation) continue;
+        if (!group.operation || group.danmaku) continue;
         if (!byWork.has(group.work)) byWork.set(group.work, new Map());
         const changes = byWork.get(group.work);
         for (const item of group.items) {
@@ -1079,9 +1079,9 @@
         const work = state.works.find((item) => item.id === group.workID);
         const expanded = state.expanded === group.id;
         const status = roundState(group);
-        const name = work?.title || (group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
+        const name = work?.title || (group.danmaku ? "作品 " + group.workID : group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
         const time = standalone ? prettyTime(group.start, displayClock) : group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
-        const verb = group.operation === "like" ? "点赞" : group.operation === "unlike" ? "取消点赞" : "回复";
+        const verb = group.danmaku ? "弹幕点赞" : group.operation === "like" ? "点赞" : group.operation === "unlike" ? "取消点赞" : "回复";
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
           element("span", "", time), pill((standalone?.statuses || statusText)[status], status === "completed" ? "green" : ""),
           element("span", "", standalone ? (group.automatic ? "自动" : "") + verb + " " + group.comments.length + " · 已受理 " + group.comments.filter(item => (group.operation ? item.like : item.reply) === "accepted").length :
@@ -1146,7 +1146,7 @@
       const comments = element("section", "cw-comments", element("h3", "", douyin ? "主评论与对自己的回复" : group.comments.some((row) => row.danmaku) ? "本回合互动" : "本回合评论"));
       for (const row of group.comments) {
         const details = element("article", "cw-comment", element("div", "", element("b", "", row.danmaku ? "弹幕" : row.author || "互动通知"),
-          element("time", "", prettyTime(row.time, displayClock))),
+          element("time", "", standalone && row.danmaku ? prettyTime(row.time) : prettyTime(row.time, displayClock))),
           element("p", "", row.text || (row.danmaku ? "弹幕正文不可用" : "通知已收取，评论正文待读取")));
         if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
         if (standalone) {
@@ -2636,15 +2636,18 @@
       if (!connected()) return;
       await run("danmaku", async () => {
         const account = state.account?.mid;
-        const result = await request(danmakuURL);
-        if (account === state.account?.mid) state.danmaku = result;
+        const result = standalone ? await standalone.danmaku("read") : await request(danmakuURL);
+        if (result && account === state.account?.mid) state.danmaku = result;
       });
       scheduleDanmakuRefresh();
     }
 
     async function changeDanmaku(action, options) {
       await run("danmaku", async () => {
-        state.danmaku = await sendJSON(danmakuURL, { action, ...reviewAccount(), ...options });
+        if (standalone) {
+          const result = await standalone.danmaku(action, options);
+          if (result) state.danmaku = result;
+        } else state.danmaku = await sendJSON(danmakuURL, { action, ...reviewAccount(), ...options });
       });
       scheduleDanmakuRefresh();
     }
@@ -2655,7 +2658,7 @@
       const running = ["scanning", "liking"].includes(job?.state);
       const busy = state.busy.has("danmaku");
       const name = "弹幕自动点赞";
-      const [control, input] = toggle(!!data?.enabled, !data || !interactionReady || busy,
+      const [control, input] = toggle(standalone ? !!state.automation?.danmaku_likes : !!data?.enabled, !data || !interactionReady || busy,
         "对开启后收到的弹幕点赞，按作品计入 30 分钟互动回合。", name);
       input.dataset.focusKey = "danmaku-enabled";
       input.addEventListener("change", () => void changeDanmaku("settings", { enabled: input.checked }));
@@ -2673,9 +2676,10 @@
         }
       });
       start.dataset.focusKey = "danmaku-start";
-      month.disabled = start.disabled = !data || busy || running;
+      month.disabled = start.disabled = !data || busy || running || (standalone && !interactionReady);
       const cancel = running ? button("停止补跑", "quiet", () => void changeDanmaku("cancel", { id: job.id })) : null;
       if (cancel) cancel.disabled = busy;
+      if (cancel && standalone) cancel.disabled = busy || !!job.stopping;
       const labels = { scanning: "正在读取弹幕", liking: "正在点赞", completed: "已完成", partial: "已结束，部分未完成", cancelled: "已停止" };
       const status = job ? element("div", "cw-review-progress", element("div", "cw-review-progress-text",
         element("strong", "", job.month + " · " + (labels[job.state] || job.state)),
@@ -2856,7 +2860,8 @@
           field("评论自动点赞", likes), field("评论自动回复", replies), commentKeywords(interactionReady),
           commentSettingsStatus(), message("comment-settings"), message("automation"),
           field("互动窗口", element("div", "readonly", "每 30 分钟同步本人视频和评论。仅处理开启后发布的新评论。")),
-          field("自动回复范围", element("div", "readonly", "未回复的主评论及直接回复号主的楼层。跳过未识图和已有人工草稿的评论。"))
+          field("自动回复范围", element("div", "readonly", "未回复的主评论及直接回复号主的楼层。跳过未识图和已有人工草稿的评论。")),
+          danmakuSettings(interactionReady)
         ];
         return standalone.settings({intro, form, appRole, count, controls});
       }
@@ -2913,7 +2918,7 @@
           const key = "review-" + reviewKey(work);
           if (state.errors.get(key)?.includes("缺图或尚未识别")) state.errors.delete(key);
         },
-        currentWork, commentListKey, navButtons, panel, error, loadWorkUsage, sendSavedReview, reflectReactions, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
+        currentWork, commentListKey, loadDanmaku, navButtons, panel, error, loadWorkUsage, sendSavedReview, reflectReactions, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
       render();
       void standalone.enter(state.page);
       return { refresh: refreshPage };
