@@ -104,7 +104,11 @@ def check(exe, folder, output, browser, restart, native):
             expect(page.locator("#desktop-ai-inherit")).to_be_disabled()
             source.select_option("station")
             expect(page.locator("#api-key")).to_be_hidden()
-            page.locator("#desktop-ai-probe").click()
+            with page.expect_response("**/api/desktop-ai/probe") as pending:
+                page.locator("#desktop-ai-probe").click()
+            assert pending.value.status == 409, pending.value.status
+            assert errors == [(409, "/api/desktop-ai/probe")], errors
+            errors.clear()
             expect(page.locator("#desktop-ai-result")).to_contain_text("允许微信连接")
             page.screenshot(path=output / "no-station.png", animations="disabled")
             source.select_option("independent")
