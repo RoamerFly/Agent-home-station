@@ -174,7 +174,13 @@ def instructions(name, exe, key, app, version):
 请在本目录打开 PowerShell。移动时保留整个文件夹。无需运行工作站或安装 Python。
 """
     if key == "bilibili":
-        text += """
+        text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
+
+保留整个文件夹，双击 Bilibili.exe。桌面窗口使用本机 Microsoft Edge。可先点「查看示例」了解操作，再点「打开评论文件」选择 JSON。左侧按最新或最热选择评论，右侧查看回复链。关闭窗口后程序自动退出。
+本版只读离线数据，不登录账号、同步平台或发送评论。主程序内嵌页面资源，打开文件无需 Python 或常驻工作站。
+
+## 如何取得评论文件
+
 在新版工作站的 B 站工作台中同步作品列表和评论，点击“导出离线评论”。文件含昵称与正文，请自行保管。
 将以下路径换成该 JSON 文件的位置。离线阅读时无需启动工作站、连接账号或安装公共工具。
 
@@ -457,7 +463,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
         if key == "bilibili":
-            version = "0.2.15"
+            version = "0.2.16"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>哔哩哔哩工作台</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header>
+ <svg class="mark" width="34" height="32" viewBox="0 0 34 32" aria-hidden="true"><path d="M3 4h28v20H16l-8 6v-6H3z" fill="#0786a5"/><path d="m14 9 8 5-8 5z" fill="white"/></svg>
+ <h1>哔哩哔哩工作台</h1><span class="mode">离线评论</span>
+ <button id="open" class="primary">打开评论文件</button>
+ <input type="file" id="pick" accept=".json,application/json" hidden>
+</header>
+<div id="notice" role="alert" hidden></div>
+<main id="start">
+ <svg class="art" width="264" height="196" viewBox="0 0 264 196" aria-hidden="true">
+ <path fill="#d9f3f9" d="M4 102Q26 10 149 17t94 105Q218 192 87 178T4 102"/>
+ <g transform="rotate(-7 120 80)" stroke="#173e54" stroke-width="3.5" stroke-linejoin="round">
+ <path d="M42 39h146q10 0 10 10v73q0 10-10 10h-93l-29 21v-21H42q-10 0-10-10V49q0-10 10-10" fill="white"/>
+ <rect x="49" y="55" width="132" height="59" rx="4" fill="#2cb8d4"/>
+ <path d="M99 68v33l29-17z" fill="white"/>
+ </g>
+ <g stroke="#173e54" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+ <path d="M149 97h73q15 0 15 15v27q0 13-15 13h-5v18l-24-18h-44q-15 0-15-15v-26q0-14 15-14" fill="#f99db4"/>
+ <path d="M155 117h60m-60 15h35M205 54l12-14m1 29 18-5M18 142l-7 8" fill="none"/>
+ </g></svg>
+ <h2>从一份评论文件开始</h2>
+ <p>把 B 站工作台导出的 JSON 文件拖到窗口，<br>或从电脑中选择文件，查看主评论和楼中楼。</p>
+ <div class="actions"><button id="choose" class="primary">选择文件</button><button id="demo">查看示例</button></div>
+ <small>文件仅在本机读取，不会上传或发送回复。</small>
+</main>
+<main id="desk" hidden>
+ <div id="meta"><strong id="work"></strong><span id="date"></span><button id="reset">关闭文件</button></div>
+ <div class="split">
+ <section aria-label="主评论">
+  <div class="bar"><h2 id="count">主评论</h2><div class="sort"><button id="time" aria-pressed="true">最新</button><button id="hot" aria-pressed="false">最热</button></div></div>
+  <div id="list" class="stream"></div>
+  <footer><label>每页 <input id="size" type="number" min="1" value="20" aria-label="每页条数"> 条</label><div id="pages"></div></footer>
+ </section>
+ <section aria-label="回复链">
+  <div class="bar"><h2 id="thread">回复链</h2></div>
+  <div id="replies" class="stream"></div>
+  <footer><div id="more"></div></footer>
+ </section>
+ </div>
+</main>
+</body>
+</html>

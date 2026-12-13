@@ -22,6 +22,7 @@ type applicationAction interface {
 	execute(input string, out io.Writer) error
 }
 
+var openDesktop func(string, bool, io.Writer) error
 var bindApplication func(string, *flag.FlagSet) applicationAction
 
 func defaultToolRoot(exe string) string {
@@ -37,6 +38,9 @@ func run(id, exe string, args []string, out, diagnostic io.Writer) error {
 	case "bilibili", "douyin", "wechat":
 	default:
 		return errors.New("构建时未指定有效工作台")
+	}
+	if openDesktop != nil && id == "bilibili" && (len(args) == 0 || len(args) == 1 && args[0] == "--desktop-stdio") {
+		return openDesktop(id, len(args) != 0, out)
 	}
 	options := flag.NewFlagSet(id, flag.ContinueOnError)
 	options.SetOutput(diagnostic)
