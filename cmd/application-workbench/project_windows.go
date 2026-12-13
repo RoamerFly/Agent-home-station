@@ -82,7 +82,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 			if !slices.Contains(tool.Permissions, "workspace.write") || !slices.Contains([]string{"submit", "status", "cancel", "recover"}, req.Action) {
 				return tooltask.ErrDenied
 			}
-			ops = []string{"server_mkdir", "server_write", "server_edit", "server_delete", "server_restore"}
+			ops = []string{"server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy"}
 		}
 		if o.session == "" || (query || req.Action == "submit") && (!slices.Contains(ops, req.Operation) ||
 			!slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {

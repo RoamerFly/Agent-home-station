@@ -29,9 +29,9 @@
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete` 和 `server_restore`。尚不提供独立执行 |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore` 和 `server_copy`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.8`，其余三包为 `0.1.8`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.9`，其余三包为 `0.1.9`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -193,9 +193,50 @@ $demo
 - 同一调用方、会话和工具程序使用原任务号与相同参数重试。查询或取消只提交 `protocol`、`caller`、`tool`、`task_id` 及 `action=status` 或 `action=cancel`。取消已完成的任务不会撤销文件修改。更换程序、撤权或更改授权后旧任务可能无法查回。私有账本包含项目内相对路径和内容摘要，不保存输入正文。
 - 适用于普通项目文件。修改前会拒绝硬链接、附加数据流及所有者或访问权限与暂存文件不符的原件。修改时先在同目录写入暂存文件，短暂移开原件后再以不覆盖方式改名。意外退出时，保留目标及同目录的 `.ahs-pending-` 文件，后缀 `-original` 标识原件。按下文步骤核对原任务。
 
+### 跨目录复制普通文件
+
+项目开发工具 0.1.9 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
+
+| 复制范围 | `resources` 填法 | 示例 |
+| --- | --- | --- |
+| 同一授权根内 | 一个根 ID，须同时有两项权限 | `["work"]` |
+| 两个授权根之间，可跨盘 | 依次填写来源根 ID、目标根 ID | `["src","dst"]` |
+
+下面的 PowerShell 示例创建两个临时目录，读取原文件的版本与完整摘要，再用工具复制。可以在新版项目开发工具目录中直接运行。
+
+~~~powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$src = Join-Path $demo "资料"
+$dst = Join-Path $demo "交付"
+New-Item -ItemType Directory -Path $src,$dst -ErrorAction Stop | Out-Null
+[IO.File]::WriteAllText((Join-Path $src "说明.txt"), "复制示例")
+.\Tool.exe --state $state --grant src --directory $src --allow read
+.\Tool.exe --state $state --grant dst --directory $dst --allow create
+$q = @{protocol=1; caller="local-owner"; task_id="inspect-source"; tool="project-development"; action="query"; operation="server_read"; resources=@("src"); parameters=@{path="说明.txt"; length=0; include_sha256=$true}}
+$info = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($info.state -ne "completed") { throw "未取得原件版本" }
+$q.task_id = "copy-file"
+$q.action = "submit"
+$q.operation = "server_copy"
+$q.resources = @("src","dst")
+$q.parameters = @{source="说明.txt"; path="说明副本.txt"; resource_version=$info.result.resource_version; expected_sha256=$info.result.file_sha256}
+$copy = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($copy.state -ne "completed" -or $copy.artifacts[0].sha256 -ne $info.result.file_sha256) { throw "副本未核实" }
+if ([IO.File]::ReadAllText((Join-Path $dst "说明副本.txt")) -ne "复制示例") { throw "内容不符" }
+$copy.artifacts | ConvertTo-Json
+$demo
+~~~
+
+- `source` 和 `path` 分别是原件与副本的相对路径。`length=0` 配合 `include_sha256=true` 可以取得版本与完整摘要，不必把正文传给调用方。请用 `file_sha256`，不要用 `page_sha256`。遇到 `resource_changed` 时重新核对来源。
+- 工具分块复制普通文件内容，回读核对暂存副本后才改名。新文件继承目标目录的权限。目录、链接和带附加数据流的文件不适用。`progress` 记录处理字节数，仅 `completed` 表示成功。
+- 途中取消不会删除原件。进程中断后先用原任务号执行 `recover` 核对，详见[写入中断后如何核对](#写入中断后如何核对)。复制途中尚无改名记录时，系统会在进程退出后清理未完成的暂存文件，账本可能仍返回 `in_progress_or_unknown`。先核对原件和目标位置。需要重做时重新读取原件并使用新任务号，当前复制不支持从中断字节续传。
+
 ### 跨进程分段写入
 
-用项目开发工具 0.1.8 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.9 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -296,7 +337,7 @@ $demo
 
 ### 可恢复删除一个目录
 
-项目开发工具 0.1.8 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
+项目开发工具 0.1.9 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
 
 - 空目录的预览和删除要求 `list`、`read`、`delete`，恢复要求 `list`、`read`、`restore`。默认只允许空目录，遇到非空目录返回 `directory_not_empty`。
 - 删除非空目录，还要在主人目录和所用会话分别授权 `recursive`，预览时明确传 `recursive=true`。恢复也检查递归权限。

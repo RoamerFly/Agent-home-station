@@ -80,7 +80,9 @@ func renameExclusive(parent, f *os.File, name string) error {
 }
 
 func discardPinned(f *os.File) error {
-	flag := byte(1)
+	return setDiscard(f, 1)
+}
+func setDiscard(f *os.File, flag byte) error {
 	return windows.NtSetInformationFile(windows.Handle(f.Fd()), &windows.IO_STATUS_BLOCK{}, &flag, 1, windows.FileDispositionInformation)
 }
 
@@ -124,6 +126,14 @@ func canReplace(old, stage *os.File) bool {
 	if windows.GetFileInformationByHandle(h, &meta) != nil || meta.FileAttributes & ^uint32(windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_ATTRIBUTE_ARCHIVE) != 0 {
 		return false
 	}
+	if !singleDataStream(old) {
+		return false
+	}
+	acl := fileSecurity(old)
+	return acl != "" && acl == fileSecurity(stage)
+}
+func singleDataStream(f *os.File) bool {
+	h := windows.Handle(f.Fd())
 	var stream struct {
 		Next, Length    uint32
 		Size, Allocated int64
@@ -132,8 +142,7 @@ func canReplace(old, stage *os.File) bool {
 	if windows.GetFileInformationByHandleEx(h, windows.FileStreamInfo, (*byte)(unsafe.Pointer(&stream)), uint32(unsafe.Sizeof(stream))) != nil || stream.Next != 0 || stream.Length != 14 || windows.UTF16ToString(stream.Name[:7]) != "::$DATA" {
 		return false
 	}
-	acl := fileSecurity(old)
-	return acl != "" && acl == fileSecurity(stage)
+	return true
 }
 
 func fileSecurity(f *os.File) string {
@@ -258,16 +267,48 @@ func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tool
 			_ = discardPinned(stage)
 		}
 	}()
+	// If the process stops mid-copy, Windows drops the incomplete stage.
+	// Only a durable publication record permits keeping it across exit.
+	if p.Source != "" {
+		if _, err = identity(stage, filepath.Join(filepath.Dir(full), temp)); err != nil {
+			return empty, err
+		}
+		if err = discardPinned(stage); err != nil {
+			return empty, err
+		}
+		// Windows may refuse long-name queries while deletion is pending.
+		// Recheck the path on this exclusive handle before publication.
+		journal.seal = func() error {
+			if e := setDiscard(stage, 0); e != nil {
+				return e
+			}
+			_, e := identity(stage, filepath.Join(filepath.Dir(full), temp))
+			return e
+		}
+	}
 	result, err := stageChange(old, stage, p, data, progress)
 	if err != nil {
 		return empty, err
+	}
+	if p.Source != "" {
+		digest, e := pinnedSHA256(stage, result.Bytes, func() error {
+			return progress(tooltask.Progress{Unit: "bytes", Processed: result.Bytes, Total: result.Bytes})
+		})
+		if e != nil {
+			return empty, e
+		}
+		if digest != result.SHA256 {
+			return empty, tooltask.ErrChanged
+		}
 	}
 	err = commit(func() error {
 		if _, err := identity(parent, filepath.Dir(full)); err != nil {
 			return err
 		}
-		if _, err := identity(stage, filepath.Join(filepath.Dir(full), temp)); err != nil {
-			return err
+		if p.Source == "" {
+			if _, err := identity(stage, filepath.Join(filepath.Dir(full), temp)); err != nil {
+				return err
+			}
 		}
 		if old != nil {
 			if _, err := identity(old, full); err != nil {

@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.8"
+VERSION = "0.1.9"
 CHANNEL = "development-preview"
 
 
@@ -103,6 +103,9 @@ def directory_capabilities():
          dict(path=text, expected_sha256=sha, directory=directory, permanent={"type": "boolean"}, confirmation=sha), ["path", "expected_sha256"]),
         ("server_restore", "submit 原位恢复，需 read 与 restore。使用新任务号，保留原路径和摘要。目录另需 list 和原 directory 参数，递归需 recursive 权限。同名不覆盖",
          dict(path=text, expected_sha256=sha, directory=directory, restore_id=upload["properties"]["id"]), ["path", "expected_sha256", "restore_id"]),
+        ("server_copy", "submit 复制普通文件，不覆盖。resources 同根只传一个 ID，跨根按来源、目标顺序传两个 ID。来源需 read，目标需 create。source 是来源相对路径，path 是目标相对路径。用 server_read 获取 resource_version 和完整 file_sha256",
+         dict(source=text, path=text, expected_sha256=sha, resource_version=sha),
+         ["source", "path", "expected_sha256", "resource_version"]),
     ]
     for op, label, fields in queries:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
@@ -114,7 +117,7 @@ def directory_capabilities():
 
     for op, label, fields, required in writes:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
-               "permissions": ["workspace.read", "workspace.write"] if op in ("server_edit", "server_delete", "server_restore") else ["workspace.write"],
+               "permissions": ["workspace.read", "workspace.write"] if op in ("server_edit", "server_delete", "server_restore", "server_copy") else ["workspace.write"],
                "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
                                 "required": required}, "output_schema": {"type": "object"}}
 
@@ -159,6 +162,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 项目开发 0.1.6 起可按工具说明分别授权可恢复删除和原位恢复，操作前请同时更新工作台和工具。
 项目开发 0.1.7 起支持同卷目录的清单预览、删除和恢复，请按工具说明核对 recursive 权限。
 项目开发 0.1.8 和配套工作台支持另行授权的永久删除。默认仍可恢复。永久删除不会生成恢复编号。
+项目开发 0.1.9 和配套工作台可以用 server_copy 复制普通文件。跨目录根时，当前会话需要来源读取和目标创建权限。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
@@ -259,6 +263,15 @@ relative_to_state 是副本相对私有目录的位置，主人可手动复制�
 恢复用新任务号向 server_restore 提交相同参数并增加 restore_id。两项成功回执的 manifest 是实际核对过的相对路径清单。
 目录整体移动，不逐个移除子项。中断后按原任务调用 recover。same_volume_required 表示两处不在同一卷，保留原件。
 
+## 复制普通文件
+
+使用 server_copy。来源需要 read，目标需要 create。目标上级目录须存在，同名文件不会被覆盖。
+用 query 调用 server_read，指定来源根 ID、来源 path、length=0、include_sha256=true。获取完整摘要和版本，无需把正文传给调用方。
+用新任务号 submit。resources 同根只传一个 ID，跨根按来源、目标顺序传两个 ID。
+parameters 中 source 填来源相对路径，path 填目标相对路径，expected_sha256 和 resource_version 分别使用前一步返回的 file_sha256 和 resource_version。
+复制普通文件内容，新文件继承目标目录权限。带附加数据流的文件、目录和链接不适用。文件变化后请重新核对版本。
+中断后先用原任务号 recover 核对。不会再次复制或修改原件。未进入改名步骤的任务可能仍为结果不明。
+
 ## 永久删除须单独授权
 
 仅在确定不需要恢复时授予 permanent。永久删除会直接移除原件，工具不保留副本。不要以此绕过可恢复删除的同卷要求。
@@ -309,7 +322,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.8"
+            version = "0.2.9"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

@@ -349,13 +349,20 @@ func (g selectedRoot) openFile(version, name string) (*localinput.File, string, 
 		f.Close()
 		return nil, "", err
 	}
-	change, e := fileChangeTime(f.File)
+	revision, e := g.fileVersion(version, f)
 	if e != nil {
 		f.Close()
 		return nil, "", e
 	}
-	revision := sumJSON([]any{version, g.Identity, f.Revision, change})
 	return f, revision, nil
+}
+
+func (g selectedRoot) fileVersion(version string, f *localinput.File) (string, error) {
+	change, e := fileChangeTime(f.File)
+	if e != nil {
+		return "", e
+	}
+	return sumJSON([]any{version, g.Identity, f.Revision, change}), nil
 }
 
 func fileChangeTime(f *os.File) (int64, error) {

@@ -2,6 +2,7 @@ package station
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,22 +134,33 @@ func TestNativeComponentCatalog(t *testing.T) {
 		caps, ok := v["capabilities"].([]any)
 		expected := []any{op}
 		version, _ := v["version"].(string)
-		if row["id"] == "bilibili" && slices.Contains([]string{"0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4", "0.2.5", "0.2.6", "0.2.7", "0.2.8"}, version) {
+		previewPatch := func(minor int) int {
+			for i := 0; i <= 9; i++ {
+				if version == fmt.Sprintf("0.%d.%d", minor, i) {
+					return i
+				}
+			}
+			return -1
+		}
+		if row["id"] == "bilibili" && previewPatch(2) >= 0 {
 			expected = append(expected, "bilibili.comments")
 		}
-		if row["id"] == tool && slices.Contains([]string{"0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"}, version) {
+		if patch := previewPatch(1); row["id"] == tool && patch >= 1 {
 			expected = append(expected, "server_status", "server_list", "server_read")
-			if slices.Contains([]string{"0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"}, version) {
+			if patch >= 2 {
 				expected = append(expected, "server_search")
-				if version == "0.1.7" || version == "0.1.8" {
+				if patch >= 7 {
 					expected = append(expected, "server_delete_preview")
 				}
 			}
-			if slices.Contains([]string{"0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7", "0.1.8"}, version) {
+			if patch >= 3 {
 				expected = append(expected, "server_mkdir", "server_write", "server_edit")
 			}
-			if slices.Contains([]string{"0.1.6", "0.1.7", "0.1.8"}, version) {
+			if patch >= 6 {
 				expected = append(expected, "server_delete", "server_restore")
+			}
+			if patch >= 9 {
+				expected = append(expected, "server_copy")
 			}
 		}
 		if !ok || !slices.Equal(caps, expected) {

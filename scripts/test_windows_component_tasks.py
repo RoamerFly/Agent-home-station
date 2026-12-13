@@ -240,6 +240,57 @@ def verify_permanent(call, change, project, dirname):
         require(call(remove) == dict(deleted, reused=True) and target.read_bytes() == b"replacement", "purge replay")
 
 
+def verify_copies(native, root, apps, pin):
+    source = root / "只读来源"
+    dest = root / "只可新建"
+    source.mkdir()
+    dest.mkdir()
+    grant(native, root, "--grant", "src", "--directory", source, "--allow", "read")
+    grant(native, root, "--grant", "dst", "--directory", dest, "--allow", "create")
+    data = bytes(range(256)) * 4113
+    for key in ("local-owner", *apps):
+        owner = key == "local-owner"
+        exe = native if owner else root / "applications" / key / apps[key].name
+        options = () if owner else ("--project-task", "--approved-sha256", pin, "--session", "demo")
+        scope = ("--caller", key, "--session", "demo")
+        if not owner:
+            grant(native, root, "--grant", "src", *scope, "--allow", "read")
+            grant(native, root, "--grant", "dst", *scope, "--allow", "create")
+
+        def call(req):
+            return invoke(exe, root, req, *options, workspace=True)
+
+        src = source / (key + "-原件.bin")
+        out = dest / (key + "-副本.bin")
+        src.write_bytes(data)
+        base = dict(protocol=1, caller=key, tool="project-development")
+        read = dict(base, action="query", task_id="copy-info", operation="server_read", resources=["src"],
+                    parameters=dict(path=src.name, length=0, include_sha256=True))
+        info = call(read)["result"]
+        params = dict(source=src.name, path=out.name, resource_version=info["resource_version"],
+                      expected_sha256=info["file_sha256"])
+        task = dict(base, action="submit", task_id="copy-file", operation="server_copy",
+                    resources=["src", "dst"], parameters=params)
+        require(call(dict(task, resources=["dst", "src"]))["error_code"] == "access_denied", "reversed roots")
+        stale = dict(params, resource_version="0" * 64)
+        require(call(dict(task, task_id="old-source", parameters=stale))["error_code"] == "resource_changed"
+                and not out.exists(), "stale copy")
+        receipt = call(task)
+        require(receipt["state"] == "completed" and receipt["progress"]["processed"] == len(data)
+                and receipt["artifacts"][0]["sha256"] == digest(out) == digest(src) == info["file_sha256"]
+                and out.read_bytes() == data, "cross-root copy mismatch")
+        require(call(dict(read, resources=["dst"], parameters=dict(path=out.name)))["error_code"] == "access_denied",
+                "create granted read")
+        out.write_bytes(b"replacement")
+        require(call(task) == dict(receipt, reused=True)
+                and call(dict(task, task_id="collision-copy"))["error_code"] == "already_exists"
+                and out.read_bytes() == b"replacement", "copy overwrote replacement")
+        if not owner:
+            grant(native, root, "--revoke", "src", *scope)
+            status = dict(base, action="status", task_id="copy-file")
+            require(call(status)["state"] == "rejected" and call(task)["state"] == "rejected", "revocation ignored")
+
+
 def verify_changes(native, root, apps, pin):
     project = root / "写入测试"
     project.mkdir()
@@ -485,7 +536,7 @@ def verify(package=None, station_catalog=False):
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
                     ["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview",
-                     "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore"], "wrong native catalog")
+                     "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
             invoke(app, root, app_request, *flags, "0" * 64, fail=True)
@@ -503,6 +554,7 @@ def verify(package=None, station_catalog=False):
         native = tools / "项目开发" / native.name
         verify_workspace(native, root, apps, pin)
         verify_changes(native, root, apps, pin)
+        verify_copies(native, root, apps, pin)
         # Reject a tool outside the declared range even when the EXE is still pinned.
         manifest = native.parent / "plugin.json"
         original = manifest.read_bytes()
@@ -521,7 +573,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

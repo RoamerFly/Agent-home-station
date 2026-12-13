@@ -120,7 +120,7 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	job, err := svc.Store.ComponentJob(ctx, ID, a.Caller, control.TaskID)
 	var req tooltask.Request
 	var p changeSpec
-	if err != nil || tooltask.Decode(job.Arguments, &req) != nil || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil || req.Operation != "server_write" && req.Operation != "server_edit" && req.Operation != "server_delete" && req.Operation != "server_restore" {
+	if err != nil || tooltask.Decode(job.Arguments, &req) != nil || !validChangeRoots(req) || tooltask.Decode(req.Parameters, &p) != nil || req.Operation != "server_copy" && req.Operation != "server_write" && req.Operation != "server_edit" && req.Operation != "server_delete" && req.Operation != "server_restore" {
 		return prior
 	}
 	raw, err := svc.Store.ComponentRecovery(ctx, job)
@@ -128,7 +128,10 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	if err != nil || tooltask.Decode(raw, &r) != nil || !hmac.Equal(r.MAC, r.sign(publicationKey(w, req, svc.Digest, p))) {
 		return status()
 	}
-	g, ok := w.roots[req.Resources[0]]
+	if req.Operation == "server_copy" && (r.Artifact.SHA256 != p.Expected || r.Original != "") {
+		return status()
+	}
+	g, ok := w.roots[req.Resources[len(req.Resources)-1]]
 	if !ok {
 		return status()
 	}

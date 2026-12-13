@@ -25,18 +25,20 @@ import (
 // A durable task binds the exact input by digest. The submitted bytes never
 // enter the ledger, the effective parameters or a status response.
 type changeSpec struct {
-	Permanent    bool        `json:"permanent,omitempty"`
-	Confirmation string      `json:"confirmation,omitempty"`
-	Directory    *treeSpec   `json:"directory,omitempty"`
-	RestoreID    string      `json:"restore_id,omitempty"`
-	Upload       *uploadSpec `json:"upload,omitempty"`
-	Path         string      `json:"path"`
-	Parents      bool        `json:"parents,omitempty"`
-	Expected     string      `json:"expected_sha256,omitempty"`
-	Offset       int64       `json:"offset,omitempty"`
-	Length       *int64      `json:"length,omitempty"`
-	Digest       string      `json:"input_sha256,omitempty"`
-	Bytes        int64       `json:"input_bytes"`
+	Source          string      `json:"source,omitempty"`
+	ResourceVersion string      `json:"resource_version,omitempty"`
+	Permanent       bool        `json:"permanent,omitempty"`
+	Confirmation    string      `json:"confirmation,omitempty"`
+	Directory       *treeSpec   `json:"directory,omitempty"`
+	RestoreID       string      `json:"restore_id,omitempty"`
+	Upload          *uploadSpec `json:"upload,omitempty"`
+	Path            string      `json:"path"`
+	Parents         bool        `json:"parents,omitempty"`
+	Expected        string      `json:"expected_sha256,omitempty"`
+	Offset          int64       `json:"offset,omitempty"`
+	Length          *int64      `json:"length,omitempty"`
+	Digest          string      `json:"input_sha256,omitempty"`
+	Bytes           int64       `json:"input_bytes"`
 }
 
 func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
@@ -46,6 +48,25 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 	}
 	var data []byte
 	switch req.Operation {
+	case "server_copy":
+		var f struct {
+			Source          string `json:"source"`
+			Path            string `json:"path"`
+			Expected        string `json:"expected_sha256"`
+			ResourceVersion string `json:"resource_version"`
+		}
+		if tooltask.Decode(req.Parameters, &f) != nil {
+			return req, nil, tooltask.ErrInvalid
+		}
+		for _, v := range []string{f.Expected, f.ResourceVersion} {
+			if b, e := hex.DecodeString(v); e != nil || len(b) != sha256.Size {
+				return req, nil, tooltask.ErrInvalid
+			}
+		}
+		if !validChangePath(f.Source) {
+			return req, nil, tooltask.ErrDenied
+		}
+		p.Source, p.Path, p.Expected, p.ResourceVersion = f.Source, f.Path, strings.ToLower(f.Expected), strings.ToLower(f.ResourceVersion)
 	case "server_delete", "server_restore":
 		var f struct {
 			Path         string          `json:"path"`
@@ -161,11 +182,21 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 		sum := sha256.Sum256(data)
 		p.Digest, p.Bytes = hex.EncodeToString(sum[:]), int64(len(data))
 	}
-	if p.Path == "." || !fs.ValidPath(p.Path) || strings.ContainsAny(p.Path, "\\*?<>\"|") || !publicPath(filepath.FromSlash(p.Path)) {
+	if !validChangePath(p.Path) {
 		return req, nil, tooltask.ErrDenied
 	}
 	req.Parameters, _ = json.Marshal(p)
 	return req, data, nil
+}
+
+func validChangePath(name string) bool {
+	return name != "." && fs.ValidPath(name) && !strings.ContainsAny(name, "\\*?<>\"|") && publicPath(filepath.FromSlash(name))
+}
+
+// The first root supplies the source. A second, distinct root names the
+// destination. Single-root changes, including local copies, use one ID.
+func validChangeRoots(req tooltask.Request) bool {
+	return len(req.Resources) == 1 || req.Operation == "server_copy" && len(req.Resources) == 2 && req.Resources[0] != req.Resources[1]
 }
 
 func (a Access) changeWorkspace(expected string) (workspace, error) {
@@ -193,13 +224,20 @@ func (a Access) lockChanges() (func(), error) {
 func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, binary string, store *pluginhost.Store, observe func(string)) (tooltask.Plan, error) {
 	var p changeSpec
 	var plan tooltask.Plan
-	if len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil {
+	if !validChangeRoots(req) || tooltask.Decode(req.Parameters, &p) != nil {
 		return plan, tooltask.ErrInvalid
 	}
-	g, ok := w.roots[req.Resources[0]]
-	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}[req.Operation]
+	g, ok := w.roots[req.Resources[len(req.Resources)-1]]
+	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_copy": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}[req.Operation]
 	if !ok || right == "" || !slices.Contains(g.Allow, right) || (right == "edit" || right == "delete" || right == "restore") && !slices.Contains(g.Allow, "read") {
 		return plan, tooltask.ErrDenied
+	}
+	var source selectedRoot
+	if req.Operation == "server_copy" {
+		source = w.roots[req.Resources[0]]
+		if !slices.Contains(source.Allow, "read") || !validChangePath(p.Source) {
+			return plan, tooltask.ErrDenied
+		}
 	}
 	if p.Permanent && (right != "delete" || !g.permanentAllowed() || p.RestoreID != "") {
 		return plan, tooltask.ErrDenied
@@ -212,6 +250,11 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	plan.Check = func() bool {
 		if a.checkRevision(context.Background(), w.revision) != nil {
 			return false
+		}
+		if req.Operation == "server_copy" && len(req.Resources) == 2 {
+			if id, e := rootIdentity(source.Path); e != nil || id != source.Identity {
+				return false
+			}
 		}
 		current, err := rootIdentity(g.Path)
 		return err == nil && current == g.Identity
@@ -260,8 +303,10 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			}
 		} else {
 			var artifact tooltask.Artifact
-			switch right {
-			case "delete", "restore":
+			switch req.Operation {
+			case "server_copy":
+				artifact, err = copyFile(w, source, g, p, checkpoint, commit, &journal, &out)
+			case "server_delete", "server_restore":
 				artifact, err = a.recycle(w, req, binary, g, p, progress, commit, &journal)
 			default:
 				artifact, err = g.writeFile(p, bytes.NewReader(data), progress, commit, &journal)
@@ -419,7 +464,7 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 	verified := a.purgeProgress(ctx, w, service, service.Run(ctx, probe))
 	if req.Action == "submit" {
 		normalized, _, e := normalizeChange(req)
-		if e != nil || len(req.Resources) != 1 || child.Operation != req.Operation {
+		if e != nil || !validChangeRoots(req) || child.Operation != req.Operation {
 			return empty, tooltask.ErrChanged
 		}
 		job, e := service.Store.ComponentJob(ctx, ID, a.Caller, req.TaskID)
@@ -433,7 +478,7 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 		}
 		verified.Reused = child.Reused
 		if verified.State == "completed" && !verified.Reused {
-			g := w.roots[req.Resources[0]]
+			g := w.roots[req.Resources[len(req.Resources)-1]]
 			if want.Permanent {
 				if e := verifyPurge(w, req, g, want, verified); e != nil {
 					return empty, e
@@ -464,7 +509,7 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 				}
 				actual := tooltask.Artifact{Ref: "output", Bytes: f.Size, SHA256: digest}
 				inputDigest := want.Digest
-				if child.Operation == "server_restore" && digest != want.Expected {
+				if (child.Operation == "server_restore" || child.Operation == "server_copy") && digest != want.Expected {
 					return empty, tooltask.ErrChanged
 				}
 				if want.Upload != nil {
