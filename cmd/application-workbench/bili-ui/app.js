@@ -1,5 +1,5 @@
 // Standalone transport for the same creator workbench shipped by the station.
-// Only explicit local operations are available. Never delegate platform calls.
+// The app reads its own cache. Platform requests require explicit user actions.
 (async () => {
   "use strict";
   const token = location.hash.slice(1) || sessionStorage.getItem("session");
@@ -27,7 +27,7 @@
     return response.json();
   }
 
-  let host, ui, assistant, tasks=[], selection=0;
+  let host, ui, assistant, tasks=[], selection=0, accountEpoch=0, initialAccount, syncing=false, libraryRequest=0;
   const picker=document.createElement("input");
   picker.type="file";
   picker.accept=".json,application/json";
@@ -45,7 +45,7 @@
       const data=await comments(file,{page_size:1});
       if(seq!==selection || !assistant.leaveDraft()) return;
       const {state}=host;
-      const work={id:data.bvid, title:demo?"示例作品 · 海边日出":data.bvid, file,demo,
+      const work={id:(demo?"demo-":"file-")+data.bvid,bvid:data.bvid, title:demo?"示例作品 · 海边日出":data.bvid, file,demo,
         published:data.synced_at,desc:"",scope:seq};
       state.works=[work,...state.works.filter(item=>item.id!==work.id)];
       state.workLoaded=true;
@@ -84,18 +84,76 @@
     if(url.pathname==="/api/local/apps/bilibili/workbench" && options.body) {
       const data=JSON.parse(options.body);
       const work=host.state.works.find(w=>w.id===data.bvid);
-      if(work && ["comments","thread"].includes(data.action))return comments(work.file,data);
+      if(["comments","thread"].includes(data.action)){
+        if(!work)throw Error("作品已变化，请重新选择。");
+        if(work.file)return comments(work.file,data);
+        if(work.account!==host.state.account.mid)throw Error("账号已变化，请重新选择。");
+      }
+      return library(data);
     }
     if(url.pathname==="/api/local/apps/bilibili/workbench/usage") {
       const day=url.searchParams.get("date");
-      const all=await api("generations");
+      const all=await historyRows();
       const rows=all.filter(row=>day==="all"||ui.dateKey.format(new Date(row.started))===day);
       const items=["station","independent"].map(source=>aggregate(rows.filter(row=>row.source===source),sourceName({source})+" · 评论回复"));
       return {total:aggregate(rows),items:items.filter(item=>item.requests)};
     }
     throw Error("此功能尚未接入独立工作台。");
   }
+  function historyRows(){return api("generations",{account:host.state.account.mid||""});}
+  function library(data){
+    return api("library",{...data,revision:host.state.account.revision||""});
+  }
+  function account(next){
+    const {state}=host;
+    const changed=state.account.revision!==next.revision;
+    if(changed){
+      ++accountEpoch;
+      assistant.resetAccount();
+      tasks=[];
+      state.works=state.works.filter(item=>item.file);
+      if(!host.currentWork())state.workID=state.works[0]?.id||"";
+      state.workComments.clear();
+      state.errors.clear();
+      state.workFilter="";
+      state.query="";
+      state.workComplete=state.workLoaded=false;
+    }
+    state.account=next;
+    assistant.showAccount();
+    if(changed){
+      host.render();
+      if(next.logged_in)void loadLibrary(false);
+    }
+  }
+  async function loadLibrary(sync){
+    const {state}=host;
+    if(!state.account.logged_in||syncing)return;
+    const ticket=accountEpoch, request=++libraryRequest;
+    if(sync){syncing=true;host.render();}
+    try{
+      const result=await library({action:"works",kind:"video",cache_mode:sync?"sync":"local",account_mid:state.account.mid});
+      if(request!==libraryRequest||ticket!==accountEpoch||result.account_mid!==state.account.mid)return;
+      const prior=new Map(state.works.map(work=>[work.id,work]));
+      const works=(result.items||[]).map(item=>Object.assign(prior.get(item.id)||{},{
+        id:item.id,bvid:item.id,title:item.title||item.id,desc:item.text,published:item.published,
+        account:result.account_mid,scope:"account-"+state.account.revision
+      }));
+      state.works=[...state.works.filter(work=>work.file),...works];
+      state.workComplete=state.workLoaded=!result.not_synced;
+      host.error("works",result.sync_warning||(result.not_synced?"尚无作品缓存，点「刷新作品」从 B 站读取。":""));
+      if(!host.currentWork()) state.workID=state.works[0]?.id||"";
+    }catch(error){if(request===libraryRequest&&ticket===accountEpoch)host.error("works",error);}
+    finally{
+      if(sync)syncing=false;
+      if(request===libraryRequest&&ticket===accountEpoch){
+        host.render();
+        if(state.page==="works"&&!state.accountPage)await host.loadSelectedWork();
+      }
+    }
+  }
   const local={
+    account,
     statuses:{started:"未收到结束记录",generated:"已生成",offline:"连接中断",changed:"设置已变更",cancelled:"已取消",timeout:"已超时",failed:"生成失败"},
     pageSize:20,
     mount(context) {
@@ -103,21 +161,32 @@
       ui=context.ui;
       host.panel.before(notice,picker);
       host.navButtons.get("settings").id="settingsButton";
-      host.state.account={logged_in:false};
+      host.state.account=initialAccount;
       host.state.commentSort="time";
       assistant=window.createStandaloneAssistant(context,api);
       Object.assign(local,assistant);
     },
     async enter(page,refresh=false){
+      if(refresh){
+        try{account(await library({action:"status",cache_mode:"local"}));}
+        catch(error){report(error.message);return false;}
+      }
       if(page==="overview") {
-        await Promise.all([assistant.loadSettings(),host.usageBoard.refresh()]);
+        await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false)]);
         if(host.state.page===page)host.render();
       } else if(page==="settings") await assistant.loadSettings();
       else if(page==="rounds"){
-        try{tasks=await api("generations");host.error("rounds","");}
+        const ticket=accountEpoch;
+        try{
+          const items=await historyRows();
+          if(ticket!==accountEpoch)return false;
+          tasks=items;
+          host.error("rounds","");
+        }
         catch(error){host.error("rounds",error);}
         if(host.state.page===page)host.render();
       } else if(page==="works"){
+        if(host.state.account.logged_in)await loadLibrary(false);
         if(refresh&&host.currentWork())await host.loadWorkComments(host.currentWork(),{refresh:true});
         else await host.loadSelectedWork();
       }
@@ -139,8 +208,15 @@
         state.workComments.clear();
         host.showPage("works");
       });
-      close.disabled=!host.currentWork();
-      return close;
+      const active=host.currentWork();
+      const tools=ui.element("div","cw-tools");
+      if(active?.file)tools.append(close);
+      if(host.state.account.logged_in){
+        const refresh=ui.button(syncing?"正在同步…":"刷新作品","quiet",()=>loadLibrary(true));
+        refresh.disabled=syncing;
+        tools.append(refresh);
+      }else tools.append(ui.button("连接账号","quiet",()=>{if(assistant.leaveDraft())host.openAccount();}));
+      return tools;
     },
     sizeControl(work){
       const input=ui.element("input");
@@ -161,7 +237,7 @@
       input.disabled=send.disabled=true;
       input.placeholder="独立版暂未接入应用内聊天";
       conversation.querySelector(".cw-chat-head button").disabled=true;
-      log.replaceChildren(ui.blank("在「作品与发布」中打开评论文件，选择评论即可生成回复草稿。"),local.fileControls());
+      log.replaceChildren(ui.blank("进入「作品与发布」刷新本人作品和评论，或打开离线评论文件。选中评论即可起草回复。"),local.fileControls());
     },
     history(){
       const {element,prettyTime,pill,dateKey}=ui;
@@ -176,7 +252,7 @@
         const count=meter.reported?"输入 "+meter.input+" · 输出 "+meter.output+" Token"+(meter.attempts>meter.reported?"（部分用量未知）":""):"用量未知";
         area.append(element("details","cw-panel",
           element("summary","cw-titleline",element("strong","",sourceName(task)+" · "+(task.model||"模型未确认")),pill(names[task.state]||"状态未知",task.state==="generated"?"green":""),element("small","",prettyTime(task.started)+" · "+count)),
-          element("p","",target.scope==="demo"?"示例作品":"离线文件"," · "+target.work+" · 评论 "+target.id+" · "+version),
+          element("p","",target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件"," · "+target.work+" · 评论 "+target.id+" · "+version),
           element("p","muted","任务 "+task.id+" · 应用 "+task.application),
           element("p","muted","应用设置与角色版本 "+task.revision),
           meter.station_revision?element("p","muted","工作站模型版本 "+meter.station_revision+(meter.persona_version?" · 会话内人格版本 "+meter.persona_version:"")):null,
@@ -189,6 +265,8 @@
 
   try {
     await import("/assets/assistant.js");
+    try{initialAccount=await api("library",{action:"status",cache_mode:"local"});}
+    catch(error){initialAccount={logged_in:false};report(error.message);}
     window.mountCreatorWorkbench(root,{app:"bilibili",request,close:()=>window.close(),standalone:local});
   }catch(error){
     ready.textContent="本机工作台打开失败，请重新启动。";

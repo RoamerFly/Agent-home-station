@@ -29,7 +29,11 @@ type generation struct {
 }
 
 func (t Target) digest() string {
-	id := sha256.Sum256([]byte(t.Scope + "\x00" + t.Work + "\x00" + t.ID))
+	scope := t.Scope
+	if t.Account != "" {
+		scope += ":" + t.Account
+	}
+	id := sha256.Sum256([]byte(scope + "\x00" + t.Work + "\x00" + t.ID))
 	return hex.EncodeToString(id[:])
 }
 
@@ -56,8 +60,25 @@ func (s *Store) generations(change *generation) ([]generation, error) {
 }
 
 func (s *Store) history(w http.ResponseWriter, r *http.Request) {
+	var filter struct {
+		Account string `json:"account"`
+	}
+	if r.ContentLength != 0 && !readRequest(r, &filter) {
+		http.Error(w, "账号格式无效", 400)
+		return
+	}
 	items, err := s.generations(nil)
-	respond(w, items, err)
+	if filter.Account != "" && !s.allowed(Target{Scope: "account", Account: filter.Account}) {
+		respond(w, nil, errChanged)
+		return
+	}
+	visible := items[:0]
+	for _, item := range items {
+		if item.Target.Account == "" || item.Target.Account == filter.Account {
+			visible = append(visible, item)
+		}
+	}
+	respond(w, visible, err)
 }
 
 func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion, error) {
@@ -65,7 +86,7 @@ func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion
 	if err != nil {
 		return suggestion{}, err
 	}
-	if cfg.Revision == "" || cfg.Revision != input.Revision {
+	if cfg.Revision == "" || cfg.Revision != input.Revision || !s.allowed(input.Target) {
 		return suggestion{}, errChanged
 	}
 	task := generation{ID: rand.Text(), Application: s.app, Target: input.Target, Source: cfg.Source, Revision: cfg.Revision, Started: time.Now().UTC(), State: "started"}

@@ -29,9 +29,13 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.19")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.20")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
+        instructions = (self.out / "README.md").read_text("utf8")
+        self.assertIn("管理账号与授权", instructions)
+        self.assertIn("刷新作品", instructions)
+        self.assertNotIn("图形界面和 AI 设置尚未接入", instructions)
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()

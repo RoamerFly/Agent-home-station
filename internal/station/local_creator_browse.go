@@ -11,30 +11,14 @@ import (
 
 	"wechat-bot/internal/websession"
 	"wechat-bot/internal/workbench/bilibili"
+	"wechat-bot/internal/workbench/browsecache"
 )
 
 func readCreatorBrowse(ctx context.Context, db *sql.DB, scope, kind, work, page string, into any) (int64, error) {
-	var checked int64
-	var raw []byte
-	if err := db.QueryRowContext(ctx, "SELECT payload,checked FROM creator_browse WHERE scope=? AND kind=? AND work=? AND page=?",
-		scope, kind, work, page).Scan(&raw, &checked); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
-		}
-		return 0, err
-	}
-	return checked, json.Unmarshal(raw, into)
+	return browsecache.Read(ctx, db, scope, kind, work, page, into)
 }
-
 func writeCreatorBrowse(ctx context.Context, db *sql.DB, scope, kind, work, page string, value any, observed int64) error {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	_, err = db.ExecContext(ctx, `INSERT INTO creator_browse(scope,kind,work,page,payload,checked) VALUES(?,?,?,?,?,?)
- ON CONFLICT(scope,kind,work,page) DO UPDATE SET payload=excluded.payload,checked=excluded.checked
- WHERE excluded.checked>=creator_browse.checked`, scope, kind, work, page, raw, observed)
-	return err
+	return browsecache.Write(ctx, db, scope, kind, work, page, value, observed)
 }
 
 type biliBrowseWork struct {

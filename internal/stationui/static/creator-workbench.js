@@ -259,8 +259,9 @@
     panel.setAttribute("aria-label", "工作台内容");
     const main = element("main", "cw-main", header, panel);
     const accountPage = window.createCreatorWorkbenchAccount({
-      douyin, request, send: sendJSON, getAccount: () => state.account,
+      douyin, standalone, request, send: sendJSON, getAccount: () => state.account,
       updateAccount(value, refresh = false) {
+        if (standalone) { standalone.account(value); return; }
         const wasConnected = connected();
         state.account = value;
         if (refresh) {
@@ -369,6 +370,7 @@
       return douyin ? state.account?.state === "saved" && state.account.available === true && !state.account.paused : state.account?.logged_in === true;
     }
     function roundAccess() {
+      if (standalone && connected()) return "独立版支持读取本人作品和评论，自动互动暂未接入。";
       if (!connected()) return "请先连接当前应用的账号。";
       if (douyin && !state.account.notice_agent_enabled) return "授权后可读取本人公开作品、视频页文字、评论和互动通知。抖音可能将通知标为已读。";
       return "";
@@ -509,6 +511,7 @@
     }
 
     async function refreshPageContent() {
+      if (standalone && state.accountPage) return accountPage.enter();
       if (standalone) return standalone.enter(state.page, true);
       if (state.accountPage) return accountPage.enter();
       const page = state.page;
@@ -839,7 +842,7 @@
         stats, activityList);
       for (const work of state.works.slice(0, 5)) {
         const row = element("button", "cw-event", cover(work), element("div", "", element("strong", "", work.title),
-          element("p", "muted", standalone ? (work.demo ? "示例作品" : "离线评论") : "公开作品"), element("time", "", prettyTime(work.published))));
+          element("p", "muted", standalone ? (work.account ? "公开作品" : work.demo ? "示例作品" : "离线评论") : "公开作品"), element("time", "", prettyTime(work.published))));
         row.type = "button";
         row.addEventListener("click", () => openWork(work.id));
         activityList.append(row);
@@ -1349,10 +1352,15 @@
           }
           throw reason;
         }
-        if (reviewKey(work) !== scope) return;
+        if (reviewKey(work) !== scope || (standalone && !state.works.includes(work))) return;
         if (result.sync_warning) {
           error("comments-" + key, result.sync_warning);
           if (previous?.page && refresh) return;
+        }
+        if (standalone && sync && !root && !result.sync_warning) {
+          for (const cached of state.workComments.keys()) {
+            if (cached.startsWith(commentKey(work))) state.workComments.delete(cached);
+          }
         }
         entry.verificationRequired = false;
         entry.notSynced = result.not_synced === true && page === 1;
@@ -1978,7 +1986,7 @@
       }
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
       if (row.localReceipt) actions.append(element("small", "", "发送已受理 · 等待平台列表同步"));
-      if (!row.localReceipt && !row.placeholder && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
+      if (!row.localReceipt && !row.placeholder && !standalone && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
         const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes || 0), "quiet", () => void mutateComment(work, root, row), "like");
         like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
         like.setAttribute("aria-pressed", String(row.liked));
@@ -2112,7 +2120,7 @@
           else if (!state.workComments.get(commentListKey(work))?.page) void loadWorkComments(work);
           else updateCommentColumn(work);
         });
-        order.disabled = !!filling;
+        order.disabled = !!filling || !!(standalone && busy);
         order.setAttribute("aria-label", "评论排序");
         order.dataset.focusKey = "comment-sort";
         tools.append(order);
@@ -2373,8 +2381,8 @@
       const work = currentWork();
       if (work) {
         middle.append(element("div", "cw-public-work-heading" + (work.video ? " has-usage" : ""),
-          element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", (standalone ? "快照时间 " : "") + prettyTime(work.published))),
-          work.video ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.demo ? "示例" : "离线评论") : collectionLink(work)));
+          element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", (standalone && !work.account ? "快照时间 " : "") + prettyTime(work.published))),
+          work.video ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.account ? "本人作品" : work.demo ? "示例" : "离线评论") : collectionLink(work)));
         if (standalone) {
           middle.append(renderWorkComments(work));
           content.append(element("div", "cw-works cw-public-works", side, middle));
@@ -2714,7 +2722,7 @@
       if (state.page === "rounds" && !document.hidden) void loadRounds();
     });
     if (standalone) {
-      standalone.mount({state, showPage, render, openWork, usageBoard, loadSelectedWork, loadWorkComments,
+      standalone.mount({state, showPage, render, openWork, openAccount, usageBoard, loadSelectedWork, loadWorkComments,
         currentWork, commentListKey, navButtons, panel, error, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
       render();
       void standalone.enter(state.page);

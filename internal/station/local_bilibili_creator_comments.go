@@ -7,10 +7,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"wechat-bot/internal/workbench/biliplatform"
 )
 
 // The creator session's /x/v2/reply and /x/v2/reply/reply reject ps above 20.
-const biliCommentPageSize = 20
+const biliCommentPageSize = biliplatform.PageSize
 
 func biliCommentID(row map[string]any, field string) string {
 	if value := biliString(row[field+"_str"]); value != "" {
@@ -36,43 +38,9 @@ func validBiliThreadRoot(root map[string]any, work biliOwnContent, id string) bo
 }
 
 func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work biliOwnContent, rootID string) (map[string]any, []map[string]any, error) {
-	var root map[string]any
-	rows := []map[string]any{}
-	seen := map[string]bool{}
-	for page := 1; ; page++ {
-		q := url.Values{"oid": {work.OID}, "type": {work.Type}, "root": {rootID}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(biliCommentPageSize)}}
-		data, err := b.api(ctx, "/x/v2/reply/reply", q, cookie, false)
-		if err != nil {
-			return nil, nil, err
-		}
-		rootValue, rootReturned := data["root"]
-		pageRows, _ := data["replies"].([]any)
-		if page == 1 && rootReturned && rootValue == nil && len(pageRows) == 0 {
-			return nil, nil, errBiliReplyTargetMissing
-		}
-		root = biliMap(rootValue)
-		if !validBiliThreadRoot(root, work, rootID) {
-			return nil, nil, errors.New("主评论与该视频不匹配")
-		}
-		before := len(rows)
-		for _, value := range pageRows {
-			item := biliMap(value)
-			id := biliCommentID(item, "rpid")
-			if !biliInteger.MatchString(id) || seen[id] || biliCommentID(item, "root") != rootID ||
-				biliString(item["oid"]) != work.OID || biliString(item["type"]) != work.Type {
-				continue
-			}
-			seen[id] = true
-			rows = append(rows, item)
-		}
-		count, countErr := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
-		if countErr == nil && page*biliCommentPageSize >= count || countErr != nil && len(pageRows) < biliCommentPageSize {
-			return root, rows, nil
-		}
-		if before == len(rows) {
-			return nil, nil, errors.New("B 站评论楼层分页未前进")
-		}
-	}
+	return biliplatform.Thread(ctx, func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.api(ctx, path, q, cookie, false)
+	}, work.OID, work.Type, rootID)
 }
 
 func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
@@ -200,7 +168,7 @@ func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid st
 }
 
 var (
-	errBiliReplyTargetMissing = errors.New("目标回复不在该评论楼层")
+	errBiliReplyTargetMissing = biliplatform.ErrMissing
 	errBiliReplyTargetParent  = errors.New("该回复没有指向本账号的直接子评论")
 )
 

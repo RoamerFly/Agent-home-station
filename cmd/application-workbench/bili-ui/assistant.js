@@ -54,10 +54,21 @@ function settings({intro,form,appRole,count}) {
   const preview=element("aside","cw-panel cw-persona-preview",element("h3","cw-side-heading","当前生效的角色顺序"),
     element("ol","",element("li","",element("b","","应用内角色设定（优先）"),bind("activeRole",element("p"))),
     element("li","",element("b","","工作站角色设定"),bind("activeInheritance",element("p")))),
-    element("div","cw-side-heading","账号与授权"),pill("未连接","neutral"),element("p","muted","独立版当前可浏览本地评论文件，账号登录暂未接入。"));
+    element("div","cw-side-heading","账号与授权"),bind("linked",element("div")),
+    element("div","cw-account-tools",button("管理账号与授权","",()=>{
+      if(!leaveDraft())return;
+      leaving("settings","account");
+      host.openAccount();
+    })));
   page=element("div","cw-page",intro,element("div","cw-settings",form,preview));
   wireSettings();
+  showAccount();
   return page;
+}
+function showAccount(){
+  const a=host.state.account;
+  if(page) $("linked").replaceChildren(pill(a?.logged_in?"已连接":"未连接",a?.logged_in?"green":"neutral"),
+    element("p","muted",a?.logged_in?(a.name+" · UID "+a.mid):"登录后可刷新本人作品和评论。"));
 }
 let config, editing, pending, configTask;
 const statusText = text => { $("draftStatus").textContent=text; };
@@ -205,15 +216,15 @@ function leaveDraft(){
 }
 window.addEventListener("beforeunload",e=>{if(dirty()){e.preventDefault();e.returnValue=true;}});
 async function editComment(work,item,root,ai){
-  if(editing?.target.id===item.id && editing.target.work===work.id){
+  if(editing?.item===item && editing.work===work){
     $("draft").focus();
     if(ai&&!pending)$("generate").click();
     return;
   }
   if(!leaveDraft())return;
-  const target={scope:work.demo?"demo":"offline",work:work.id,id:item.id};
+  const target={scope:work.account?"account":work.demo?"demo":"offline",account:work.account,work:work.bvid||work.id,id:item.id};
   const parent=host.state.workComments.get(host.commentListKey(work))?.rows.find(row=>row.id===root);
-  const entry={target,item,parent};
+  const entry={target,item,parent,work};
   editing=entry;
   host.render();
   $("editor").hidden=false;
@@ -287,7 +298,14 @@ $("generate").onclick=async()=>{
 };
 
 return {
-  settings, loadSettings, leaving, leaveDraft,
+  settings, loadSettings, leaving, leaveDraft, showAccount,
+  resetAccount(){
+    if(!editing?.work.account)return;
+    cancelProposal();
+    editing=null;
+    $("draft").value="";
+    editor.remove();
+  },
   source:()=>$("providerLabel").textContent,
   replyButtons(actions,work,row,root){
     if(!row.placeholder) actions.append(
@@ -295,7 +313,7 @@ return {
       button("AI 回复","quiet",()=>editComment(work,row,root,true),"spark"));
   },
   attachEditor(content,work,row){
-    if(editing?.target.work===work.id&&editing.target.id===row.id)content.append(editor);
+    if(editing?.work===work && editing.target.id===row.id)content.append(editor);
   }
 };
 };

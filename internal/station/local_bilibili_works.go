@@ -2,15 +2,11 @@ package station
 
 import (
 	"context"
-	"crypto/md5"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/url"
-	"path"
-	"strings"
-	"time"
+
+	"wechat-bot/internal/workbench/biliplatform"
 )
 
 type biliOwnContent struct {
@@ -60,16 +56,7 @@ type biliPublicWork struct {
 	hasDescription     bool
 }
 
-type biliWorkItem struct {
-	Kind      string `json:"kind"`
-	ID        string `json:"id"`
-	BVID      string `json:"bvid,omitempty"`
-	DynamicID string `json:"dynamic_id,omitempty"`
-	Title     string `json:"title"`
-	Text      string `json:"text"`
-	Published string `json:"published"`
-	URL       string `json:"url"`
-}
+type biliWorkItem = biliplatform.WorkItem
 
 func (b *biliWorkbench) myWorks(ctx context.Context, in biliWorkbenchInput, cookie, mid string, nav map[string]any) (any, error) {
 	if in.Kind == "dynamic" {
@@ -127,37 +114,16 @@ func (b *biliWorkbench) myWorks(ctx context.Context, in biliWorkbenchInput, cook
 	if in.Page < 1 || in.PageSize < 1 || in.PageSize > 50 || len(in.Keyword) > 256 {
 		return nil, errors.New("视频页码需大于0，每页1至50条，关键词最多256字节")
 	}
-	q := url.Values{"mid": {mid}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "order": {"pubdate"}, "tid": {"0"}, "keyword": {in.Keyword}, "platform": {"web"}, "web_location": {"1550101"}}
-	if err := biliSignSpace(q, nav, time.Now().Unix()); err != nil {
-		return nil, err
-	}
-	data, err := b.api(ctx, "/x/space/wbi/arc/search", q, cookie, false)
+	videos, err := biliplatform.Videos(ctx, func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.api(ctx, path, q, cookie, false)
+	}, mid, nav, in.Page, in.PageSize, in.Keyword)
 	if err != nil {
 		return nil, err
 	}
-	rows, ok := biliMap(data["list"])["vlist"].([]any)
-	if !ok {
-		return nil, errors.New("B站视频列表格式无效")
-	}
-	items := []biliWorkItem{}
-	known := make(map[string]biliPublicWork, len(rows))
-	seen := map[string]bool{}
-	for _, row := range rows {
-		item := biliMap(row)
-		bvid := biliString(item["bvid"])
-		if bvid == "" || biliBV.FindString(bvid) != bvid || seen[bvid] || biliString(item["mid"]) != mid {
-			continue
-		}
-		seen[bvid] = true
-		description, hasDescription := item["description"].(string)
-		known[bvid] = biliPublicWork{aid: biliString(item["aid"]), cover: biliString(item["pic"]),
-			title: biliString(item["title"]), description: description, hasDescription: hasDescription}
-		items = append(items, biliWorkItem{Kind: "video", ID: bvid, BVID: bvid, Title: biliString(item["title"]), Text: biliString(item["description"]), Published: biliString(item["created"]), URL: "https://www.bilibili.com/video/" + bvid + "/"})
-	}
-	total := biliString(biliMap(data["page"])["count"])
-	var count int64
-	if _, err := fmt.Sscan(total, &count); err != nil || count < 0 {
-		return nil, errors.New("B站视频总数无效")
+	items, total, count := videos.Items, videos.Total, videos.Count
+	known := make(map[string]biliPublicWork, len(videos.Known))
+	for id, v := range videos.Known {
+		known[id] = biliPublicWork{aid: v.AID, cover: v.Cover, title: v.Title, description: v.Description, hasDescription: v.HasDescription}
 	}
 	session := sha256.Sum256([]byte(cookie))
 	b.publicWorksMu.Lock()
@@ -202,38 +168,5 @@ func (b *biliWorkbench) catalogWork(cookie, mid, id string) biliPublicWork {
 // WBI is Bilibili's request-signature protocol, using keys from the current nav
 // response. MD5 here is the platform protocol, not a password/security digest.
 func biliSignSpace(q url.Values, nav map[string]any, ts int64) error {
-	wbi := biliMap(nav["wbi_img"])
-	key := func(v any) string {
-		u, err := url.Parse(biliString(v))
-		if err != nil {
-			return ""
-		}
-		name := path.Base(u.Path)
-		return strings.TrimSuffix(name, path.Ext(name))
-	}
-	raw := key(wbi["img_url"]) + key(wbi["sub_url"])
-	if len(raw) != 64 {
-		return errors.New("B站未返回视频列表签名信息，请重新连接账号")
-	}
-	table := []int{46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13}
-	mix := make([]byte, 32)
-	for i, n := range table {
-		mix[i] = raw[n]
-	}
-	q.Del("w_rid")
-	q.Set("wts", fmt.Sprint(ts))
-	for k, values := range q {
-		for i, v := range values {
-			values[i] = strings.Map(func(r rune) rune {
-				if strings.ContainsRune("!'()*", r) {
-					return -1
-				}
-				return r
-			}, v)
-		}
-		q[k] = values
-	}
-	digest := md5.Sum([]byte(q.Encode() + string(mix)))
-	q.Set("w_rid", hex.EncodeToString(digest[:]))
-	return nil
+	return biliplatform.SignSpace(q, nav, ts)
 }

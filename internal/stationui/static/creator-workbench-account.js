@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchAccount = function ({ douyin, request, send, getAccount, updateAccount, isActive, openWorks, back, ui }) {
+  window.createCreatorWorkbenchAccount = function ({ douyin, standalone, request, send, getAccount, updateAccount, isActive, openWorks, back, ui }) {
     const { element, button, pill } = ui;
     const loginURL = "/api/local/apps/douyin/web-login";
     const noticeURL = "/api/local/apps/douyin/web-notice";
@@ -58,6 +58,7 @@
         return false;
       } finally {
         busy = false;
+        heading.querySelector("button").disabled = false;
         render();
       }
     }
@@ -109,7 +110,13 @@
       }
       schedulePoll();
     }
-    async function refreshState() {
+    async function refreshState(check = false) {
+      if (standalone) {
+        const current = await bili("status", {cache_mode: check ? "sync" : "local"});
+        updateAccount(current);
+        if (!qr) loginNotice = check && current.logged_in ? "账号已验证，可前往「作品与发布」刷新作品。" : "";
+        return;
+      }
       if (douyin) {
         const login = await request(loginURL);
         updateAccount(login);
@@ -215,16 +222,18 @@
     }
     function biliPanels(account) {
       const linked = account?.logged_in === true;
-      login.append(pill(linked ? "已连接" : "未登录", linked ? "green" : "neutral"));
+      login.append(pill(linked ? (standalone ? "本机已保存" : "已连接") : "未登录", linked ? "green" : "neutral"));
       if (linked) login.append(element("p", "", account.name || "哔哩哔哩账号", account.mid ? " · UID " + account.mid : ""));
       if (qr) {
         const image = element("img", "cw-login-qr");
-        image.src = qr.qr_url;
+        image.src = standalone ? "data:image/png;base64," + qr.qr_image : qr.qr_url;
         image.alt = "哔哩哔哩 App 登录二维码";
         image.width = image.height = 192;
         login.append(image);
       }
-      const hint = element("p", "muted", loginNotice || "使用哔哩哔哩 App 扫码并在手机确认。");
+      const hint = element("p", "muted", loginNotice || (standalone && linked
+        ? "点击「刷新账号状态」检查登录是否有效。断开账号后，已同步的作品、评论和已保存草稿仍保留在本机。"
+        : "使用哔哩哔哩 App 扫码并在手机确认。"));
       hint.dataset.qrStatus = "";
       hint.setAttribute("role", "status");
       login.append(hint, element("div", "cw-tools",
@@ -246,7 +255,7 @@
           qr = null;
           loginNotice = "已取消扫码。";
         }, "quiet") : null,
-        action("刷新账号状态", refreshState, "quiet"),
+        action("刷新账号状态", () => refreshState(true), "quiet"),
         linked ? action("断开账号", async () => {
           stopPoll();
           qr = null;
@@ -267,6 +276,10 @@
           keepOpen.delete("bili-cookie");
         })));
 
+      if (standalone) {
+        publishing.append(element("p", "muted", "当前仅连接本人作品与评论。独立版暂未接入发布授权。"));
+        return;
+      }
       publishing.append(pill(grant?.enabled ? "已授权" : "未授权", grant?.enabled ? "green" : "neutral"),
         element("p", "muted", "使用 B 站开放平台的授权账号提交稿件。私密验收可保存在本机。"));
       const [idField, clientID] = input("Client ID");
@@ -314,7 +327,7 @@
       publishing.replaceChildren();
       if (douyin) douyinPanels(account);
       else biliPanels(account);
-      publishing.append(element("div", "cw-account-review", element("h4", "", "发布验收"),
+      if (!standalone) publishing.append(element("div", "cw-account-review", element("h4", "", "发布验收"),
         element("p", "muted", "从作品大全选择成片，保存草稿并查看提交状态。"),
         button("打开作品与发布", "quiet", openWorks)));
       schedulePoll();

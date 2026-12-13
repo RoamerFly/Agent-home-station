@@ -219,16 +219,18 @@ func (s *Store) configure(input settings, probe bool) (settings, error) {
 }
 
 type Target struct {
-	Scope string `json:"scope"`
-	Work  string `json:"work"`
-	ID    string `json:"id"`
+	Account string `json:"account,omitempty"`
+	Scope   string `json:"scope"`
+	Work    string `json:"work"`
+	ID      string `json:"id"`
 }
 
 var workID = regexp.MustCompile("^BV[A-Za-z0-9]{10}$")
 var commentID = regexp.MustCompile("^[1-9][0-9]*$")
 
 func (t Target) valid() bool {
-	return (t.Scope == "demo" || t.Scope == "offline") && workID.MatchString(t.Work) && commentID.MatchString(t.ID)
+	scope := (t.Scope == "demo" || t.Scope == "offline") && t.Account == "" || t.Scope == "account" && commentID.MatchString(t.Account)
+	return scope && workID.MatchString(t.Work) && commentID.MatchString(t.ID)
 }
 
 type prompt = workbenchlink.Comment
@@ -254,7 +256,7 @@ func (s *Store) compose(ctx context.Context, input generateRequest, cfg settings
 			return ctx.Err()
 		}
 		current, e := s.read()
-		if e != nil || cfg != current {
+		if e != nil || cfg != current || !s.allowed(input.Target) {
 			return errChanged
 		}
 		return nil

@@ -48,7 +48,7 @@ func TestPrivateSettingsAndDrafts(t *testing.T) {
 	if e != nil || current.Revision != initial.Revision {
 		t.Fatal(e)
 	}
-	target := Target{"offline", "BV1GJ411x7h7", "30"}
+	target := Target{Scope: "offline", Work: "BV1GJ411x7h7", ID: "30"}
 	saved, e := s.draft(target, &Draft{Text: "未发布的草稿"})
 	if e != nil {
 		t.Fatal(e)

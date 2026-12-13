@@ -14,7 +14,31 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
-type Store struct{ dir, base, app string }
+type Store struct {
+	dir, base, app string
+	ActiveAccount  func() (string, error)
+}
+
+// Retire requests and station retries before an account transition.
+func (s *Store) ChangeAccount() error {
+	var cfg settings
+	return s.record("model.bin", &cfg, func() error {
+		if cfg.Revision != "" {
+			cfg.Revision = rand.Text()
+		}
+		return nil
+	})
+}
+func (s *Store) allowed(t Target) bool {
+	if t.Account == "" {
+		return t.Scope != "account"
+	}
+	if s.ActiveAccount == nil || t.Scope != "account" {
+		return false
+	}
+	mid, e := s.ActiveAccount()
+	return e == nil && mid == t.Account
+}
 
 func New(base, app string) *Store {
 	return &Store{base: base, app: app, dir: filepath.Join(base, "AgentHome", "Workbenches", app, "Private")}
@@ -95,6 +119,9 @@ type Draft struct {
 
 func (s *Store) draft(target Target, input *Draft) (Draft, error) {
 	var d Draft
+	if !s.allowed(target) {
+		return d, errChanged
+	}
 	var update func() error
 	if input != nil {
 		update = func() error {
@@ -106,5 +133,8 @@ func (s *Store) draft(target Target, input *Draft) (Draft, error) {
 		}
 	}
 	err := s.record("draft-"+target.digest()+".bin", &d, update)
+	if !s.allowed(target) {
+		return Draft{}, errChanged
+	}
 	return d, err
 }

@@ -177,7 +177,12 @@ def instructions(name, exe, key, app, version):
         text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
 
 保留整个文件夹，双击 Bilibili.exe。桌面窗口使用本机 Microsoft Edge。可先点「查看示例」了解操作，再点「打开评论文件」选择 JSON。进入「作品与发布」，左边选作品，右边按时间或热度查看评论。点「查看回复」展开楼中楼，点「加载更多」继续阅读。关闭窗口后程序自动退出。
-本版可离线浏览、手写草稿和用独立 AI 或工作站 AI 生成回复建议，不登录账号、同步平台或发送评论。打开文件无需 Python 或常驻工作站。
+可离线浏览、手写草稿和用独立 AI 或工作站 AI 生成回复建议。打开文件无需 Python 或常驻工作站。
+
+## 连接本人账号
+
+在「角色及设置 → 管理账号与授权」用哔哩哔哩 App 扫码并确认，或导入本人 Cookie。进入「作品与发布」，点「刷新作品」，选择视频后点「刷新评论」。重新打开、切换排序和展开回复只读取本机缓存。同步不完整时会提示并保留上次成功的结果。「刷新账号状态」可联网核验登录。
+账号凭据及缓存正文由 Windows 当前用户加密保存在 `%LOCALAPPDATA%/AgentHome/Workbenches/bilibili/Library`，索引含 UID 和作品编号。断开账号会移除本机登录凭据，已同步内容和已保存草稿仍保留，重新连接同一账号可读回。本版不发送评论或发布作品。
 
 ## 起草一条回复
 
@@ -205,6 +210,8 @@ def instructions(name, exe, key, app, version):
 只包含上次作品评论同步快照和导出时已记录的删除、点赞变化，不含单独刷新楼层的增量、图片和本机草稿。
 """
     if app:
+        scope = ("平台账号操作仅限桌面窗口，命令行评论工具只读取指定的离线文件。" if key == "bilibili" else
+                 "应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。")
         return text + f"""
 运行 `.\\{exe} --list-tools` 可查看可用的本机组件及问题。没有安装工具时列表为空。
 也可运行 `.\\{exe} --list-tools --tool-root "D:\\工具\\publictools"` 选择工具目录。
@@ -234,7 +241,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 项目开发 0.1.15 起可以在授权项目的隔离副本执行程序。须同时更新工具并另授 execute。
 项目开发 0.1.14 和配套工作台支持跨卷 server_move。目标核验后才逐项移除原件，收到 partial 请核对 move 和 continuation。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
-应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
+{scope}
 """
     return text + """
 本版可计算单文件 SHA-256，也支持在授权目录列出文件、搜索、分段读取、建目录、新建、修改、可恢复删除和恢复文件。以下路径请换成自己的样例文件和私有任务目录。
@@ -475,7 +482,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
         if key == "bilibili":
-            version = "0.2.19"
+            version = "0.2.20"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

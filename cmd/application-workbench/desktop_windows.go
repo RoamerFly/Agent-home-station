@@ -15,6 +15,7 @@ import (
 	creatorassets "wechat-bot/internal/stationui/static"
 	"wechat-bot/internal/workbench/assistant"
 	"wechat-bot/internal/workbench/bilibili"
+	"wechat-bot/internal/workbench/bilidesktop"
 	"wechat-bot/internal/workbench/desktop"
 )
 
@@ -49,7 +50,12 @@ func init() {
 			return e
 		}
 		api := http.NewServeMux()
-		assistant.New(base, id).Register(api)
+		drafts := assistant.New(base, id)
+		library := bilidesktop.New(base, drafts.ChangeAccount)
+		defer library.Close()
+		drafts.ActiveAccount = library.Active
+		drafts.Register(api)
+		api.Handle("POST /api/library", library)
 		api.HandleFunc("POST /api/comments", commentPage)
 		var input io.Reader
 		if stdio {
