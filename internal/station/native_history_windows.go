@@ -205,7 +205,12 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			unavailable()
 			return
 		}
-		if view.Directory != nil {
+		if view.Permanent {
+			if view.Operation != "server_delete" || !permitsPurge(b.Writes, view.Directory == nil, view.Directory != nil && view.Directory.Recursive) {
+				unavailable()
+				return
+			}
+		} else if view.Directory != nil {
 			op := strings.TrimPrefix(view.Operation, "server_") + "_directory"
 			if !slices.Contains(b.Writes, op) || view.Directory.Recursive && !slices.Contains(b.Writes, "recursive") {
 				unavailable()
@@ -221,7 +226,7 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			projecttask.RetiredTask
 			Backup map[string]any `json:"backup,omitempty"`
 		}{RetiredTask: view}
-		if view.Operation == "server_delete" && view.State == "completed" {
+		if !view.Permanent && view.Operation == "server_delete" && view.State == "completed" {
 			if copy, err := access.InspectTrash(ctx, original.Target); err == nil && copy.Root == "projects" && copy.Path == view.Path {
 				rel, err := filepath.Rel(tools.home.dataDir, filepath.Join(access.State, copy.Copy))
 				if err == nil && filepath.IsLocal(rel) {

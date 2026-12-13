@@ -271,7 +271,11 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	if !ok || right == "" {
 		return plan, tooltask.ErrDenied
 	}
-	if right == "delete" || right == "restore" {
+	if p.Permanent {
+		if right != "delete" || p.RestoreID != "" || !g.permanentAllowed(p.Directory == nil, p.recursive(), w.confirmPublication != nil) {
+			return plan, tooltask.ErrDenied
+		}
+	} else if right == "delete" || right == "restore" {
 		kind := right + "_file"
 		if p.Directory != nil {
 			kind = right + "_directory"
@@ -302,9 +306,6 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			return plan, tooltask.ErrInvalid
 		}
 	}
-	if p.Permanent && (right != "delete" || !g.permanentAllowed() || p.RestoreID != "") {
-		return plan, tooltask.ErrDenied
-	}
 	if p.Directory != nil && (req.Operation == "server_copy" || isRelocation(req.Operation)) {
 		if !source.canReadTree(p.Directory.Recursive) || !slices.Contains(g.Allow, "mkdir") || p.Directory.Recursive && !slices.Contains(g.Allow, "recursive") {
 			return plan, tooltask.ErrDenied
@@ -312,7 +313,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		if overlaps(filepath.Join(source.Path, filepath.FromSlash(p.Source)), filepath.Join(g.Path, filepath.FromSlash(p.Path))) {
 			return plan, tooltask.ErrInvalid
 		}
-	} else if p.Directory != nil && !g.treeAllowed(right, p.Directory.Recursive) {
+	} else if !p.Permanent && p.Directory != nil && !g.treeAllowed(right, p.Directory.Recursive) {
 		return plan, tooltask.ErrDenied
 	}
 	plan.Authorization = w.scope
@@ -352,6 +353,10 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			if w.confirmPublication != nil {
 				if err := w.confirmPublication(); err != nil {
 					return tooltask.ErrDenied
+				}
+				// Let the owner revoke between individual irreversible steps.
+				if p.Permanent && w.releasePublication != nil {
+					defer w.releasePublication()
 				}
 			}
 			return a.withRegistry(false, func(_ string, r registry) error {
@@ -480,7 +485,7 @@ func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, 
 	if !idPattern.MatchString(req.TaskID) {
 		return tooltask.Receipt{}, tooltask.ErrInvalid
 	}
-	return a.changeTask(ctx, req, expected, binary, nil)
+	return a.changeTask(ctx, req, expected, binary, nil, nil)
 }
 
 func stationFileChange(req tooltask.Request) bool {
@@ -491,15 +496,23 @@ func stationFileChange(req tooltask.Request) bool {
 	case "server_mkdir", "server_write", "server_edit":
 		return true
 	case "server_delete", "server_restore":
-		// Recovery and permanent deletion have distinct authorization.
-		// Reject permanence, confirmations and all other out-of-contract fields.
+		// A permanent request must explicitly opt in with a preview digest.
+		// normalizeChange validates the digest encoding and exact field set.
 		var p struct {
-			Path      string    `json:"path"`
-			Expected  string    `json:"expected_sha256"`
-			Restore   string    `json:"restore_id,omitempty"`
-			Directory *treeSpec `json:"directory,omitempty"`
+			Path         string          `json:"path"`
+			Expected     string          `json:"expected_sha256"`
+			Restore      string          `json:"restore_id,omitempty"`
+			Permanent    json.RawMessage `json:"permanent,omitempty"`
+			Confirmation json.RawMessage `json:"confirmation,omitempty"`
+			Directory    *treeSpec       `json:"directory,omitempty"`
 		}
-		return tooltask.Decode(req.Parameters, &p) == nil && p.Path != "" && p.Expected != "" && (req.Operation == "server_restore") == (p.Restore != "")
+		if tooltask.Decode(req.Parameters, &p) != nil || p.Path == "" || p.Expected == "" || (req.Operation == "server_restore") != (p.Restore != "") {
+			return false
+		}
+		if p.Permanent != nil || p.Confirmation != nil {
+			return req.Operation == "server_delete" && string(p.Permanent) == "true" && p.Confirmation != nil
+		}
+		return true
 	}
 	return false
 }
@@ -511,14 +524,19 @@ func stationSavedChange(req tooltask.Request) bool {
 		return stationFileChange(req)
 	}
 	var p changeSpec
-	if req.Action != "submit" || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil || p.RestoreID == "" || p.Expected == "" || !validChangePath(p.Path) {
+	if req.Action != "submit" || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil || p.Expected == "" || !validChangePath(p.Path) {
 		return false
 	}
 	if d := p.Directory; d != nil && (d.Entries < 1 || !d.Recursive && d.Entries != 1) {
 		return false
 	}
 	allowed := changeSpec{Path: p.Path, Expected: p.Expected, RestoreID: p.RestoreID, Directory: p.Directory}
-	return (req.Operation == "server_delete") == (p.RestoreID == req.TaskID) && sumJSON(p) == sumJSON(allowed)
+	if p.Permanent {
+		allowed.Permanent, allowed.Confirmation = true, p.Confirmation
+		digest, err := hex.DecodeString(p.Confirmation)
+		return req.Operation == "server_delete" && p.RestoreID == "" && err == nil && len(digest) == sha256.Size && sumJSON(p) == sumJSON(allowed)
+	}
+	return p.RestoreID != "" && (req.Operation == "server_delete") == (p.RestoreID == req.TaskID) && sumJSON(p) == sumJSON(allowed)
 }
 
 func stationChangeKey(req tooltask.Request, p changeSpec) string {
@@ -550,13 +568,20 @@ func FileChangeKey(req tooltask.Request) (key string, probe bool, err error) {
 
 // CommitChallenge is exchanged only on the launching host's private pipes.
 type CommitChallenge struct {
-	TaskID string `json:"commit_task"`
-	Nonce  string `json:"nonce"`
+	TaskID   string `json:"commit_task"`
+	Nonce    string `json:"nonce"`
+	Released bool   `json:"released,omitempty"`
 }
 
 // GuardedChangeTask requires a fresh decision on the private parent pipe
 // before publishing any prepared file or creating directories.
 func (a Access) GuardedChangeTask(ctx context.Context, req tooltask.Request, expected, binary string, confirm func() error) (tooltask.Receipt, error) {
+	return a.GuardedChangeSteps(ctx, req, expected, binary, confirm, nil)
+}
+
+// GuardedChangeSteps releases the station approval lock after each
+// confirmed permanent operation. A subsequent step needs a fresh decision.
+func (a Access) GuardedChangeSteps(ctx context.Context, req tooltask.Request, expected, binary string, confirm func() error, release func()) (tooltask.Receipt, error) {
 	if confirm == nil || expected == "" || a.Session == "" || req.Caller != a.Caller || !idPattern.MatchString(req.TaskID) {
 		return tooltask.Receipt{}, tooltask.ErrDenied
 	}
@@ -564,12 +589,12 @@ func (a Access) GuardedChangeTask(ctx context.Context, req tooltask.Request, exp
 	if req.Protocol != tooltask.Protocol || req.Tool != ID || (!control && !stationFileChange(req)) {
 		return tooltask.Receipt{}, tooltask.ErrInvalid
 	}
-	return a.changeTask(ctx, req, expected, binary, confirm)
+	return a.changeTask(ctx, req, expected, binary, confirm, release)
 }
 
-func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, binary string, confirm func() error) (tooltask.Receipt, error) {
+func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, binary string, confirm func() error, release func()) (tooltask.Receipt, error) {
 	w, err := a.changeWorkspace(expected)
-	w.confirmPublication = confirm
+	w.confirmPublication, w.releasePublication = confirm, release
 	var data []byte
 	if err == nil && req.Action == "submit" {
 		req, data, err = normalizeChange(req)

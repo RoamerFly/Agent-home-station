@@ -289,10 +289,11 @@ func (g selectedRoot) previewTree(w workspace, root string, raw json.RawMessage,
 	if q.File && (!q.Permanent || q.Recursive || q.Cursor != "") {
 		return nil, nil, tooltask.ErrInvalid
 	}
-	if q.Permanent && !g.permanentAllowed() {
-		return nil, nil, tooltask.ErrDenied
-	}
-	if !q.File && !g.treeAllowed("delete", q.Recursive) {
+	if q.Permanent {
+		if !g.permanentAllowed(q.File, q.Recursive, false) {
+			return nil, nil, tooltask.ErrDenied
+		}
+	} else if !g.treeAllowed("delete", q.Recursive) {
 		return nil, nil, tooltask.ErrDenied
 	}
 	slot, err := g.projectTree(q.Path)

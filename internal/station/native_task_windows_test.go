@@ -49,8 +49,8 @@ func controlFixtureBuild(t *testing.T, root, dir string) string {
 	patch("publish", "err = commit(func() error {", "journal.event(\"before_commit\")\n err = commit(func() error {")
 	patch("recovery", "if j.observe != nil {", fmt.Sprintf(`
  marker:=%q
- if data,e:=os.ReadFile(marker);e==nil && point==string(data){
-  if point!="before_commit"{os.Exit(72)}
+ if data,e:=os.ReadFile(marker);e==nil && (point==string(data)||point=="purge_confirmed"&&string(data)=="pause_purge"){
+  if point!="before_commit"&&string(data)!="pause_purge"{os.Exit(72)}
   if os.WriteFile(marker+".ready",[]byte("ready"),0600)!=nil{os.Exit(73)}
   for i:=0;i<6000;i++{if _,e:=os.Stat(marker);os.IsNotExist(e){return};time.Sleep(10*time.Millisecond)}
   os.Exit(74)

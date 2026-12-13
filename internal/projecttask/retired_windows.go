@@ -15,13 +15,15 @@ type RetiredSource struct {
 }
 
 type RetiredTask struct {
-	Directory *treeSpec         `json:"directory,omitempty"`
-	Operation string            `json:"operation"`
-	Path      string            `json:"path"`
-	State     string            `json:"state"`
-	Progress  tooltask.Progress `json:"progress"`
-	Segmented bool              `json:"segmented"`
-	Cleanup   *CleanupPreview   `json:"cleanup,omitempty"`
+	Permanent bool                     `json:"permanent,omitempty"`
+	Confirmed []tooltask.ManifestEntry `json:"confirmed,omitempty"`
+	Directory *treeSpec                `json:"directory,omitempty"`
+	Operation string                   `json:"operation"`
+	Path      string                   `json:"path"`
+	State     string                   `json:"state"`
+	Progress  tooltask.Progress        `json:"progress"`
+	Segmented bool                     `json:"segmented"`
+	Cleanup   *CleanupPreview          `json:"cleanup,omitempty"`
 }
 
 func (a Access) retired() bool {
@@ -75,6 +77,17 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 		view.State = "in_progress_or_unknown"
 	} else if job.State == "completed" && len(out.Continuation) > 0 {
 		view.State = "partial"
+	}
+	if p.Permanent {
+		if confirmation != "" {
+			return empty, tooltask.ErrDenied
+		}
+		report, e := a.InspectPermanent(ctx, src.TaskID)
+		if e != nil || report.Root != "projects" || report.Path != p.Path || report.Progress != view.Progress {
+			return empty, tooltask.ErrChanged
+		}
+		view.Permanent, view.Confirmed, view.State = true, report.Confirmed, report.State
+		return view, nil
 	}
 	if p.Upload == nil || p.Upload.Offset != 0 || p.Upload.Abort || p.Upload.Probe || job.Recovery() != "terminal" {
 		if confirmation != "" {

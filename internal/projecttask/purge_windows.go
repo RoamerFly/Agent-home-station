@@ -17,8 +17,18 @@ import (
 	"wechat-bot/internal/tooltask"
 )
 
-func (g selectedRoot) permanentAllowed() bool {
-	return slices.Contains(g.Allow, "read") && slices.Contains(g.Allow, "delete") && slices.Contains(g.Allow, "permanent")
+// Permanent grants are independent of recycle rights, including recursion.
+// Legacy CLI grants remain valid only outside the guarded station protocol.
+func (g selectedRoot) permanentAllowed(file, recursive, guarded bool) bool {
+	has := func(right string) bool { return slices.Contains(g.Allow, right) }
+	if !has("read") {
+		return false
+	}
+	legacy := !guarded && has("delete") && has("permanent")
+	if file {
+		return !recursive && (has("permanent_file") || legacy)
+	}
+	return has("list") && (has("permanent_directory") && (!recursive || has("permanent_recursive")) || legacy && (!recursive || has("recursive")))
 }
 
 // Approval of a recoverable move never authorizes an irreversible unlink.
@@ -312,6 +322,11 @@ func (a Access) recoverPurge(ctx context.Context, w workspace, svc tooltask.Serv
 	defer slot.parent.Close()
 	if parent, e := renameToken(slot.parent); e != nil || parent != r.Parent {
 		return
+	}
+	if w.confirmPublication != nil {
+		if !g.permanentAllowed(p.Directory == nil, p.recursive(), true) || w.confirmPublication() != nil {
+			return
+		}
 	}
 	remain := len(r.Purge) - int(progress.Processed)
 	if remain == 0 {

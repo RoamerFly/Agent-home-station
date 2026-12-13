@@ -78,6 +78,53 @@ func TestGuardedFilePublication(t *testing.T) {
 	}
 }
 
+func TestGuardedPermanentScope(t *testing.T) {
+	owner, root := setupPermanent(t)
+	fillTree(t, root)
+	a := Access{State: owner.State, Caller: "station", Session: "cli-guard"}
+	for _, tc := range []struct {
+		id  string
+		ops []string
+		ok  bool
+	}{
+		{"legacy", []string{"delete", "recursive", "permanent"}, false},
+		{"recoverable", []string{"delete_directory", "recursive"}, false},
+		{"file", []string{"permanent_file", "recursive"}, false},
+		{"empty", []string{"permanent_directory", "recursive"}, false},
+		{"tree", []string{"permanent_directory", "permanent_recursive"}, true},
+	} {
+		rights := append([]string{"read", "list"}, tc.ops...)
+		if e := owner.Change("work", root, rights, false); e != nil {
+			t.Fatal(e)
+		}
+		if e := a.Change("work", "", rights, false); e != nil {
+			t.Fatal(e)
+		}
+		v := query(t, a, "server_status", map[string]any{}, "completed").Authorization
+		preview := map[string]any{"path": "目录", "directory": treeSpec{true, 5}, "expected_sha256": sumBytes(nil), "permanent": true, "confirmation": sumBytes(nil)}
+		if tc.ok || tc.id == "legacy" {
+			preview = previewPermanent(t, a, "目录", false, true)
+		} else {
+			query(t, a, "server_delete_preview", map[string]any{"path": "目录", "permanent": true, "recursive": true}, "access_denied")
+		}
+		req := permanentRequest(a, tc.id, preview)
+		n, release := 0, 0
+		result, e := a.GuardedChangeSteps(t.Context(), req, v, "binary", func() error { n++; return nil }, func() { release++ })
+		if e != nil || n != release || tc.ok != (result.State == "completed") || tc.ok && n != len(result.Manifest)+1 || !tc.ok && (n != 0 || result.ErrorCode != "access_denied") {
+			t.Fatal(tc.id, n, release, e, result)
+		}
+		if tc.ok {
+			if _, e := a.VerifyChange(t.Context(), req, v, "binary", result); e != nil {
+				t.Fatal(e)
+			}
+			result.Manifest[0].Path = "forged"
+			if _, e := a.VerifyChange(t.Context(), req, v, "binary", result); e == nil {
+				t.Fatal("accepted forged manifest")
+			}
+		}
+	}
+}
+
 func TestGuardedTreeScope(t *testing.T) {
 	owner, root := setupTree(t)
 	preview := treePreview(t, owner, false)

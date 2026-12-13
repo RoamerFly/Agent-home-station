@@ -21,7 +21,7 @@ APPLICATIONS = {
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
-PROJECT_VERSION = "0.1.19"
+PROJECT_VERSION = "0.1.20"
 CHANNEL = "development-preview"
 
 
@@ -233,11 +233,14 @@ $request | .\\Tool.exe --input "D:\\示例\\文件.bin" --state "D:\\工具数�
 ## 可选的工作站接入
 
 将完整工具目录放在工作站的 `publictools` 下。请在工作站打开「项目开发」，核对版本和程序摘要，再在「项目目录授权」选择入口。主聊天、B 站和抖音各用自己的 projects。只读是默认值。建目录、新建文件和编辑文件可按入口单独批准。编辑要先核对原文件的完整摘要。
-文件和目录各有可恢复删除、原位恢复两项权限。希望 Agent 可以恢复时，请在删除前为同一入口同时勾选对应的两项。工作站接入不支持永久删除。
+文件和目录各有可恢复删除、原位恢复两项权限。希望 Agent 可以恢复时，请在删除前为同一入口同时勾选对应的两项。永久删除另行授权，默认关闭。
 回收目录要求项目和工作站私有副本在同一卷。默认只处理空目录。非空目录还需勾选「允许递归处理目录」并明确传递 `recursive=true`。
 请让 Agent 先调用 `server_delete_preview` 分页核对完整清单。删除和恢复目录均沿用预览的 `path`、`directory` 和 `expected_sha256`。
 删除前核对原文件完整 SHA-256。恢复需同一入口、同一次批准、原路径、原摘要和原删除任务号。已有同名文件时不会覆盖。
 更换批准后，主人可通过「旧授权下的写入任务」核对仍有来源记录和有效副本的删除任务，按页面提示复制取回。
+项目工具 0.1.20 接入工作站时支持「永久删除文件」「永久删除目录」和「允许递归永久删除」。勾选后需确认知晓无法恢复。只需回收时，请保持这三项关闭。
+请先让 Agent 用 `server_delete_preview` 和 `permanent=true` 预览。普通文件须 `file=true`、`recursive=false`，目录省略 `file`，非空目录需 `recursive=true` 和永久删除递归权限。逐页核对清单后才可提交。
+确认永久删除时，使用 `server_delete` 并沿用预览的 `path`、`expected_sha256`、`permanent=true`、`confirmation` 和目录目标的 `directory`。无恢复编号。中断后只查已确认移除的条目，部分完成时重新预览剩余项。
 工作站会自动进行写入前确认。点对应入口的「查看写入任务」后查询结果。请求取消后需再查结果，已完成的写入会保留。
 仅在原工具进程已退出、新建、编辑、删除或恢复的结果仍待核对时，勾选确认并点「核对中断」。程序可能恢复原件。遇到冲突请保留现场。
 重新批准或停用前先查清未完成的写入任务。更换授权后，主人可在「旧授权下的写入任务」核对历史回执。

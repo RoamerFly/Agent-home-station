@@ -84,15 +84,21 @@ func runTask(ctx context.Context, caller, input, state, session, expected string
 			return json.NewEncoder(out).Encode(access.QueryBinary(ctx, req, expected, hex.EncodeToString(hash.Sum(nil))))
 		}
 		if guarded {
+			var challenge projecttask.CommitChallenge
 			confirm := func() error {
-				challenge := projecttask.CommitChallenge{TaskID: req.TaskID, Nonce: rand.Text()}
+				challenge = projecttask.CommitChallenge{TaskID: req.TaskID, Nonce: rand.Text()}
 				var answer projecttask.CommitChallenge
 				if json.NewEncoder(out).Encode(challenge) != nil || stream.Decode(&answer) != nil || answer != challenge {
 					return tooltask.ErrDenied
 				}
 				return ctx.Err()
 			}
-			r, err := access.GuardedChangeTask(ctx, req, expected, hex.EncodeToString(hash.Sum(nil)), confirm)
+			release := func() {
+				challenge.Released = true
+				// A disconnected host cannot answer the next fresh challenge.
+				_ = json.NewEncoder(out).Encode(challenge)
+			}
+			r, err := access.GuardedChangeSteps(ctx, req, expected, hex.EncodeToString(hash.Sum(nil)), confirm, release)
 			if err != nil {
 				return err
 			}

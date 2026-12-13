@@ -136,7 +136,17 @@ func TestNativeProjectWriteCompatibility(t *testing.T) {
 	if c := projectCandidate(p, v); !c.permits("delete_directory") || !c.permits("restore_directory") || !c.permits("recursive") {
 		t.Fatal("missing tree grant")
 	}
+	if projectCandidate(p, v).permits("permanent_file") {
+		t.Fatal("old tool widened")
+	}
+	v.Version = "0.1.20"
+	if c := projectCandidate(p, v); !c.permits("permanent_file") || !c.permits("permanent_directory") || !c.permits("permanent_recursive") {
+		t.Fatal("missing purge rights")
+	}
 	v.Capabilities = v.Capabilities[:len(v.Capabilities)-2]
+	if projectCandidate(p, v).CanPurge {
+		t.Fatal("missing purge preview")
+	}
 	if c := projectCandidate(p, v); !c.permits("server_delete") || c.permits("server_restore") || c.permits("restore_directory") {
 		t.Fatal("restore missing from manifest")
 	}
@@ -185,7 +195,7 @@ func TestNativeComponentCatalog(t *testing.T) {
 		expected := []any{op}
 		version, _ := v["version"].(string)
 		previewPatch := func(minor int) int {
-			for i := 0; i <= 19; i++ {
+			for i := 0; i <= 20; i++ {
 				if version == fmt.Sprintf("0.%d.%d", minor, i) {
 					return i
 				}

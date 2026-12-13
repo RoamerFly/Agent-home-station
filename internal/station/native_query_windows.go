@@ -82,8 +82,15 @@ func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	return err
 }
 
-func (t *localToolSet) previewDirectory() bool {
-	return t.nativeWritable() && slices.Contains(t.native.approval.Writes[t.native.caller], "delete_directory")
+func (t *localToolSet) previewGrants() []string {
+	if !t.nativeWritable() {
+		return nil
+	}
+	rights := t.native.approval.Writes[t.native.caller]
+	if slices.Contains(rights, "delete_directory") || slices.Contains(rights, "permanent_file") || slices.Contains(rights, "permanent_directory") {
+		return rights
+	}
+	return nil
 }
 
 func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
@@ -96,12 +103,33 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	}
 	ops := projectQueries
 	fields, info := "", ""
-	if t.previewDirectory() {
+	if rights := t.previewGrants(); rights != nil {
 		ops = append(slices.Clone(ops), "server_delete_preview")
-		info = "server_delete_preview 仅预览同卷目录的可恢复删除。路径相对 projects，须明确 recursive。用 limit 分页，核对完整 manifest 后沿用 directory 和 expected_sha256，目录变化时从头核对。"
-		fields = `,"recursive":{"type":"boolean","enum":[false]}`
-		if slices.Contains(t.native.approval.Writes[t.native.caller], "recursive") {
-			fields = `,"recursive":{"type":"boolean"}`
+		info = "server_delete_preview 只读预览。路径相对 projects，须明确 recursive。用 limit 分页，核对完整 manifest 后沿用 expected_sha256 和返回的 directory，目标变化时从头核对。"
+		if slices.Contains(rights, "delete_directory") {
+			info += "同卷目录可恢复删除预览只传 path、recursive 和分页参数。"
+		}
+		if slices.Contains(rights, "permanent_file") || slices.Contains(rights, "permanent_directory") {
+			fields += `,"permanent":{"type":"boolean","enum":[true]}`
+			info += "永久删除不可恢复，预览传 permanent=true，记录 confirmation。"
+			if slices.Contains(rights, "permanent_file") {
+				fields += `,"file":{"type":"boolean"}`
+				info += "普通文件须 file=true、recursive=false。"
+			}
+			if slices.Contains(rights, "permanent_directory") {
+				info += "目录省略 file。"
+				if !slices.Contains(rights, "permanent_recursive") {
+					info += "永久删除仅允许空目录。"
+				}
+			}
+			if slices.Contains(rights, "delete_directory") && !slices.Contains(rights, "recursive") {
+				info += "回收只允许空目录。"
+			}
+		}
+		if slices.Contains(rights, "recursive") || slices.Contains(rights, "permanent_recursive") {
+			fields += `,"recursive":{"type":"boolean"}`
+		} else {
+			fields += `,"recursive":{"type":"boolean","enum":[false]}`
 		}
 	}
 	names, _ := json.Marshal(ops)
@@ -120,12 +148,22 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 	}
 	if args.Operation == "server_delete_preview" {
 		var p struct {
-			Path      string `json:"path"`
-			Recursive *bool  `json:"recursive"`
-			Limit     *int   `json:"limit,omitempty"`
-			Cursor    string `json:"cursor,omitempty"`
+			Path      string          `json:"path"`
+			Recursive *bool           `json:"recursive"`
+			Permanent json.RawMessage `json:"permanent"`
+			File      json.RawMessage `json:"file"`
+			Limit     *int            `json:"limit,omitempty"`
+			Cursor    string          `json:"cursor,omitempty"`
 		}
-		if !t.previewDirectory() || tooltask.Decode(args.Parameters, &p) != nil || p.Recursive == nil || *p.Recursive && !slices.Contains(t.native.approval.Writes[t.native.caller], "recursive") {
+		rights := t.previewGrants()
+		if rights == nil || tooltask.Decode(args.Parameters, &p) != nil || p.Recursive == nil {
+			return "", errDirectoryDenied
+		}
+		if p.Permanent != nil {
+			if string(p.Permanent) != "true" || p.File != nil && string(p.File) != "true" && string(p.File) != "false" || !permitsPurge(rights, string(p.File) == "true", *p.Recursive) {
+				return "", errDirectoryDenied
+			}
+		} else if p.File != nil || !slices.Contains(rights, "delete_directory") || *p.Recursive && !slices.Contains(rights, "recursive") {
 			return "", errDirectoryDenied
 		}
 	} else if !slices.Contains(projectQueries, args.Operation) {

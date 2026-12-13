@@ -38,9 +38,9 @@ func projectChangeOps(grants []string) []string {
 	var ops []string
 	for _, op := range grants {
 		switch op {
-		case "recursive":
+		case "recursive", "permanent_recursive":
 			continue
-		case "delete_directory":
+		case "delete_directory", "permanent_file", "permanent_directory":
 			op = "server_delete"
 		case "restore_directory":
 			op = "server_restore"
@@ -50,6 +50,13 @@ func projectChangeOps(grants []string) []string {
 		}
 	}
 	return ops
+}
+
+func permitsPurge(grants []string, file, recursive bool) bool {
+	if file {
+		return !recursive && slices.Contains(grants, "permanent_file")
+	}
+	return slices.Contains(grants, "permanent_directory") && (!recursive || slices.Contains(grants, "permanent_recursive"))
 }
 
 func permitsProjectChange(grants []string, op string, params json.RawMessage) bool {
@@ -64,12 +71,16 @@ func permitsProjectChange(grants []string, op string, params json.RawMessage) bo
 		return true
 	}
 	var p struct {
+		Permanent bool `json:"permanent"`
 		Directory *struct {
 			Recursive bool `json:"recursive"`
 		} `json:"directory"`
 	}
 	if json.Unmarshal(params, &p) != nil {
 		return false
+	}
+	if p.Permanent {
+		return op == "server_delete" && permitsPurge(grants, p.Directory == nil, p.Directory != nil && p.Directory.Recursive)
 	}
 	if p.Directory == nil {
 		return slices.Contains(grants, op)
@@ -122,8 +133,24 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	if slices.Contains(allowed, "delete_directory") {
 		info += "server_delete 删除目录时必须先用 server_delete_preview 分页核对清单，沿用 path、directory 和 expected_sha256。"
 	}
-	if slices.Contains(operations, "server_delete") {
-		info += "仅可恢复删除。保存成功回执的 task_id 和有效参数。"
+	if slices.Contains(allowed, "server_delete") || slices.Contains(allowed, "delete_directory") {
+		info += "可恢复删除时省略永久删除参数。保存成功回执的 task_id 和有效参数。"
+	}
+	purgeTree := slices.Contains(allowed, "permanent_directory")
+	purgeFile := slices.Contains(allowed, "permanent_file")
+	if purgeTree || purgeFile {
+		kind := "普通文件"
+		if purgeTree {
+			kind = "目录"
+			if purgeFile {
+				kind = "普通文件或目录"
+			}
+		}
+		info += "仅在用户明确要求永久删除时才可用 server_delete 永久删除" + kind + "。无法恢复。先用 server_delete_preview 逐页核对完整清单，沿用 path、expected_sha256、permanent=true、confirmation，目录还要沿用 directory。部分完成只按 manifest 报告已移除项，剩余项须重新预览并确认，禁止直接重试。"
+		if purgeTree && !slices.Contains(allowed, "permanent_recursive") {
+			info += "永久删除目录仅限空目录。"
+		}
+		fields += `,"permanent":{"type":"boolean","enum":[true]},"confirmation":{"type":"string","pattern":"^[0-9a-f]{64}$"}`
 	}
 	if slices.Contains(allowed, "server_restore") {
 		info += "server_restore 可原位恢复普通文件。"
@@ -135,9 +162,12 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 		info += "恢复必须在同一入口、同一次批准下进行。restore_id 填原删除任务的 task_id，path 与 expected_sha256 沿用原值。禁止覆盖同名文件。"
 		fields += `,"restore_id":{"type":"string","pattern":"^[0-9a-f]{64}$"}`
 	}
-	if slices.Contains(allowed, "delete_directory") || slices.Contains(allowed, "restore_directory") {
+	if purgeTree || slices.Contains(allowed, "delete_directory") || slices.Contains(allowed, "restore_directory") {
 		recursive := `{"type":"boolean","enum":[false]}`
-		if slices.Contains(allowed, "recursive") {
+		if slices.Contains(allowed, "recursive") || slices.Contains(allowed, "permanent_recursive") {
+			if !slices.Contains(allowed, "recursive") && (slices.Contains(allowed, "delete_directory") || slices.Contains(allowed, "restore_directory")) {
+				info += "可恢复删除和恢复仅限空目录。"
+			}
 			recursive = `{"type":"boolean"}`
 			info += "非空目录须显式选择 recursive=true。"
 		} else {
@@ -337,6 +367,7 @@ func (t *localToolSet) guardedProjectOutput(ctx context.Context, cmd *exec.Cmd, 
 	if _, err = in.Write(append(payload, '\n')); err != nil {
 		return nil, errDirectoryDenied
 	}
+	var nonce string
 	reader := bufio.NewReader(out)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -345,6 +376,16 @@ func (t *localToolSet) guardedProjectOutput(ctx context.Context, cmd *exec.Cmd, 
 		}
 		var challenge projecttask.CommitChallenge
 		if tooltask.Decode(line, &challenge) == nil && challenge.TaskID == req.TaskID && challenge.Nonce != "" {
+			if challenge.Released {
+				if unlock == nil || nonce != challenge.Nonce || !t.native.approval.Build.CanPurge {
+					return nil, errDirectoryDenied
+				}
+				unlock()
+				unlock = nil
+				nonce = ""
+				continue
+			}
+			nonce = challenge.Nonce
 			if unlock == nil {
 				unlock, err = hostfile.Lock(t.projectTools.approvalPath() + ".lock")
 				if err != nil {

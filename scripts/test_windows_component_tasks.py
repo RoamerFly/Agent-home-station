@@ -972,7 +972,7 @@ def verify(package=None, station_catalog=False, move_root=None):
         if station_catalog:
             native.parent.rename(tools / "project-development")
             test = subprocess.run(
-                ["go", "test", "./internal/station", "-count=1", "-run", "^TestNative(ComponentCatalog|ProjectApproval|ProjectChanges|ProjectControls|ProjectHistory|ProjectHistoryInterrupted|ProjectRecycle|ProjectRecycleInterrupted|ProjectRecycleModel|ProjectTree|ProjectTreeInterrupted|ProjectTreeModel)$", "-v"],
+                ["go", "test", "./internal/station", "-count=1", "-run", "^TestNative(ComponentCatalog|ProjectApproval|ProjectChanges|ProjectControls|ProjectHistory|ProjectHistoryInterrupted|ProjectRecycle|ProjectRecycleInterrupted|ProjectRecycleModel|ProjectTree|ProjectTreeInterrupted|ProjectTreeModel|ProjectPurge|ProjectPurgeModel|ProjectPurgeInterrupted|ProjectPurgeRevoke)$", "-v"],
                 cwd=SOURCE, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=180,
                 env=dict(os.environ, AHS_NATIVE_PREVIEW_ROOT=str(root), AGENT_STATION_URL="http://127.0.0.1:1"))
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout
@@ -986,9 +986,13 @@ def verify(package=None, station_catalog=False, move_root=None):
                     and b"--- PASS: TestNativeProjectRecycleInterrupted " in test.stdout
                     and b"--- PASS: TestNativeProjectTree " in test.stdout
                     and b"--- PASS: TestNativeProjectTreeInterrupted " in test.stdout
-                    and b"--- PASS: TestNativeProjectTreeModel " in test.stdout,
+                    and b"--- PASS: TestNativeProjectTreeModel " in test.stdout
+                    and b"--- PASS: TestNativeProjectPurge " in test.stdout
+                    and b"--- PASS: TestNativeProjectPurgeModel " in test.stdout
+                    and b"--- PASS: TestNativeProjectPurgeInterrupted " in test.stdout
+                    and b"--- PASS: TestNativeProjectPurgeRevoke " in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
-            print("Passed: TestNativeComponentCatalog, TestNativeProjectApproval, TestNativeProjectChanges, TestNativeProjectControls, TestNativeProjectHistory, interrupted recovery, file and directory recycle checks against temporary builds")
+            print("Passed: TestNativeComponentCatalog, TestNativeProjectApproval, TestNativeProjectChanges, TestNativeProjectControls, TestNativeProjectHistory, interrupted recovery, file and directory recycle, and permanent deletion checks against temporary builds")
         print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, resumable file and directory copy, rename and same-volume move, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 

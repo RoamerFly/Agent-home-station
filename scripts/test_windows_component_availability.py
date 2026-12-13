@@ -65,7 +65,7 @@ def verify_comment_download(browser, static):
 
 
 BILI_PREVIEWS = {f"0.2.{i}" for i in range(16)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(20)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(21)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -159,7 +159,32 @@ def verify_ui(origin, offline, capabilities, version):
                     expect(recursive).to_have_count(0)
                 expect(dialog.get_by_label("主聊天 · 编辑文件")).not_to_be_checked()
                 dialog.get_by_label("我信任此版本").check()
-                dialog.get_by_role("button", name="批准所选读写权限").click()
+                purge = dialog.get_by_label("主聊天 · 永久删除文件")
+                purge_tree = dialog.get_by_label("主聊天 · 永久删除目录")
+                purge_recursive = dialog.get_by_label("主聊天 · 允许递归永久删除")
+                warning = dialog.get_by_label("我了解永久删除无法恢复")
+                save = dialog.get_by_role("button", name="批准所选读写权限")
+                if PROJECT_PREVIEWS[version] >= 20:
+                    expect(purge).not_to_be_checked()
+                    expect(purge_tree).not_to_be_checked()
+                    expect(purge_recursive).to_be_disabled()
+                    expect(warning).to_be_hidden()
+                    purge_tree.check()
+                    purge_recursive.check()
+                    expect(save).to_be_disabled()
+                    warning.check()
+                    purge_tree.uncheck()
+                    expect(purge_recursive).not_to_be_checked()
+                    expect(purge_recursive).to_be_disabled()
+                    purge.check()
+                    expect(warning).not_to_be_checked()
+                    expect(save).to_be_disabled()
+                    purge_tree.check()
+                    purge_recursive.check()
+                    warning.check()
+                else:
+                    expect(purge).to_have_count(0)
+                save.click()
                 expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件")
                 expect(create).to_be_checked()
                 if PROJECT_PREVIEWS[version] >= 18:
@@ -171,6 +196,12 @@ def verify_ui(origin, offline, capabilities, version):
                     expect(undo_tree).to_be_checked()
                     expect(recursive).to_be_checked()
                     expect(dialog.get_by_label("B 站 · 允许递归处理目录")).to_be_disabled()
+                if PROJECT_PREVIEWS[version] >= 20:
+                    expect(purge).to_be_checked()
+                    expect(purge_tree).to_be_checked()
+                    expect(purge_recursive).to_be_checked()
+                    expect(warning).not_to_be_checked()
+                    expect(dialog.get_by_label("B 站 · 永久删除文件")).not_to_be_checked()
                 dialog.get_by_role("button", name="主聊天 · 查看写入任务").click()
                 expect(dialog).to_contain_text("当前授权下还没有写入任务")
                 if PROJECT_PREVIEWS.get(version, -1) >= 17:
@@ -217,6 +248,10 @@ def verify_ui(origin, offline, capabilities, version):
                 if PROJECT_PREVIEWS[version] >= 19:
                     expect(recursive).to_be_disabled()
                     expect(recursive).not_to_be_checked()
+                if PROJECT_PREVIEWS[version] >= 20:
+                    expect(purge).not_to_be_checked()
+                    expect(purge_tree).not_to_be_checked()
+                    expect(purge_recursive).not_to_be_checked()
             dialog.get_by_role("button", name="停用独立工具").click()
             expect(dialog).to_contain_text("未获调用授权")
             expect(dialog.get_by_label("主聊天 · projects")).not_to_be_checked()

@@ -31,7 +31,7 @@
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。尚无独立平台界面、账号登录或 AI |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.15`，抖音和微信为 `0.1.15`，项目开发工具为 `0.1.19`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.15`，抖音和微信为 `0.1.15`，项目开发工具为 `0.1.20`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -78,7 +78,7 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 1. 把包含 `Tool.exe`、`plugin.json`、`capabilities.json`、`README.md` 的整个文件夹放进工作站的 `publictools`。同一个工具 ID 只保留一个目录。保留旧版时，将它移到扫描目录外。不要把私人数据放进工具包。
 2. 主人登录工作站，在工具列表打开「项目开发」。核对当前版本及程序、清单的 SHA-256。请与可信构建记录比对。只批准你信任的本机程序，工作站以当前用户身份运行它。
 3. 在「独立工具 · 项目目录授权」中勾选入口。主聊天使用家目录下的 `projects`，B 站和抖音分别使用 `Workbenches/bilibili/projects`、`Workbenches/douyin/projects`。应用还要完成登记并启用。未准备好时，先检查家目录和文件授权。
-4. 默认只读。需要写入时，使用 `0.1.19` 工具，在相应入口分别勾选「建目录」「新建文件」「编辑文件」「可恢复删除文件」或「原位恢复文件」。处理目录需要另选目录权限，详见下文。例如只给 B 站勾选新建文件，B 站可在已有目录创建文件，不能通过这个工具覆盖原文件或建目录。确认信任后点击「批准只读接入」或「批准所选读写权限」。每次保存都会替换整份选择。换授权后可在「旧授权下的写入任务」核对原回执，无法继续写入或恢复原件。
+4. 默认只读。需要写入时，使用 `0.1.20` 工具，在相应入口分别勾选「建目录」「新建文件」「编辑文件」「可恢复删除文件」或「原位恢复文件」。处理目录需要另选目录权限，详见下文。例如只给 B 站勾选新建文件，B 站可在已有目录创建文件，不能通过这个工具覆盖原文件或建目录。确认信任后点击「批准只读接入」或「批准所选读写权限」。每次保存都会替换整份选择。换授权后可在「旧授权下的写入任务」核对原回执，无法继续写入或恢复原件。
 5. 在已选入口新发起一次请求，例如「用独立项目开发工具列出 projects 中的文件」。有新建权限时，也可以试「用独立项目开发工具在 projects 中新建 测试.txt，内容写入 你好，再读取并比对」。已存在同名文件时换个名字。编辑必须提供原文件完整 SHA-256，冲突时重新读取。原有家目录工具与 Python 适配器的授权单独管理。微信和后台续办不使用这份批准。
 6. 换包前先核对原任务及未完成上传，再点「停用独立工具」。缺件、同 ID 冲突、内容变更、目录被替换时会拒绝调用，仍可撤销旧批准。替换后刷新并重新核对版本。回退时也请先停用，移出新目录，放回完整的旧包后再重新核准。请勿用旧包打开新版私有任务目录。
 
@@ -86,7 +86,7 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 
 | 入口 | 用法 |
 | --- | --- |
-| `project_workspace_query` | 查授权、列目录、分段读取和搜索。编辑或删除前用 `server_read` 加 `include_sha256=true` 获取原文件完整摘要。获准删除目录时可用 `server_delete_preview` 核对目录清单。 |
+| `project_workspace_query` | 查授权、列目录、分段读取和搜索。编辑或删除前用 `server_read` 加 `include_sha256=true` 获取原文件完整摘要。用 `server_delete_preview` 核对目录回收清单或已获准的永久删除目标。 |
 | `project_workspace_change` | 只列出本入口获准的写操作。参数格式沿用下文的 `server_mkdir`、`server_write`、`server_edit` 和文件或目录 `server_delete`、`server_restore`，传 `operation` 和 `parameters`。路径从本入口项目根开始。新建和编辑可传 `upload` 分段提交，按 `continuation` 续写。工作站绑定调用方和任务号。 |
 | `project_workspace_task` | 用之前返回的 `task_id` 查看同一入口、同一批准版本下仍可见的任务回执。`action` 默认为 `status`。工具自 0.1.17 起还支持 `cancel` 和 `recover`。重启后仍可查询，恢复原请求不会重新写入。历史回执只说明原任务的结果，如需确认当前内容请重新读取。 |
 
@@ -96,7 +96,7 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 
 「可恢复删除文件」和「原位恢复文件」分别授权。0.1.17 及更早的项目工具不提供这两项工作站授权。若希望 Agent 能把文件恢复到原位，**请在删除前为同一入口同时勾选两项**。后续重新批准会换用新会话，旧任务号无法在新会话恢复。只授予新建或编辑不会获得删除权。
 
-1. 确认要删除的普通文件。用 `project_workspace_query` 的 `server_read` 查询完整 SHA-256。将相对路径 `path` 和摘要 `expected_sha256` 交给 `project_workspace_change` 的 `server_delete`。工具在项目外保存并回读副本，确认无误后移除原件。工作站接入暂不支持永久删除。
+1. 确认要删除的普通文件。用 `project_workspace_query` 的 `server_read` 查询完整 SHA-256。将相对路径 `path` 和摘要 `expected_sha256` 交给 `project_workspace_change` 的 `server_delete`。工具在项目外保存并回读副本，确认无误后移除原件。此操作不需要授予永久删除权。
 2. 保存删除成功的 `task_id`。也可在「查看写入任务 → 查询结果」查回原任务号、路径和摘要。恢复时用 `server_restore`，参数沿用原路径和摘要，`restore_id` 填原删除任务号。如果有人在原路径放入了同名文件，先核对并另行保存，恢复操作不会覆盖它。恢复成功后工具移除这份私有副本。
 3. 进程中断且结果不明时，先确认原进程已退出，再点「核对中断」。核对不会再次删除文件。若原件和副本有冲突，请保留现场。
 4. 停用或更换批准后，主人可按下方步骤核对旧删除记录。副本仍在且核验通过时，页面给出相对工作站数据目录的位置、大小和摘要。需要取回时，将该文件**复制**到空闲位置并核对摘要，保留私有副本。若将要清除来源会话，请先取回所需文件。
@@ -109,6 +109,15 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 2. 用 `project_workspace_query` 的 `server_delete_preview` 预览。例如空目录传 `{"path":"测试","recursive":false,"limit":20}`。处理整个目录树时明确传 `recursive=true`。用返回的 `continuation` 继续查到末页。清单包含目录本身。若文件有变动，请重新核对。
 3. 将预览的 `path`、`directory` 和 `expected_sha256` 原样交给 `project_workspace_change` 的 `server_delete`。操作成功后保存回执的 `task_id`。恢复时沿用三个参数，增加 `restore_id` 填原删除任务号，调用 `server_restore`。原位置已被占用时先核对，恢复不会覆盖已有内容。
 4. 中断后先确认进程已经退出，再用「核对中断」检查两处位置及完整清单。核对不会重做移动。若已更换批准，主人可从旧任务页查看核验通过的副本位置。需要取回时请将整个目录复制到空闲位置，再逐项核对内容。
+
+### 通过工作站预览和永久删除
+
+**永久删除后没有副本，无法用原任务恢复。** 日常清理请优先选可恢复删除。项目工具 0.1.20 起，主聊天、B 站和抖音可以分别授权。旧版、文件回收、目录回收和普通递归授权均不会启用永久删除。此处的权限会持续到停用或更换批准。
+
+1. 在「项目目录授权」找到需要的入口，按需勾选「永久删除文件」或「永久删除目录」。目录权限默认只允许永久删除空目录。需要处理非空目录时，再勾选「允许递归永久删除」。核对所选入口并勾选「我了解永久删除无法恢复」，确认信任工具后保存。
+2. 先让 Agent **只预览，列出路径、项目数和大小**。`project_workspace_query` 的 `server_delete_preview` 不修改目标。预览普通文件可用 `{"path":"测试.txt","permanent":true,"file":true,"recursive":false}`。预览整个目录可用 `{"path":"临时目录","permanent":true,"recursive":true,"limit":20}`。目录本身算一项，按 `continuation` 查到末页。
+3. 确定不需要恢复后，明确告诉 Agent 要永久删除的目标。`project_workspace_change` 的 `server_delete` 必须传 `permanent=true` 和同一入口预览的 `path`、`expected_sha256`、`confirmation`。目录还要原样传入 `directory`。预览确认值用来核验目标和清单。执行时工作站逐项自动复查授权，不会逐个弹窗询问。
+4. 在「查看写入任务」按原任务号查询结果。取消、撤权或中断不会还原已经移除的项目。只把回执 `manifest` 已确认的条目计为移除。部分完成时按提示重新预览余项，重新确认后再提交。状态不明时，等原进程退出后用「核对中断」，仍无法核实就保留现场。停用后可在旧任务中查询仍有来源记录的已确认清单。
 
 ### 查询写入任务和处理意外退出
 

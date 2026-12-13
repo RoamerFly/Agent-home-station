@@ -21,7 +21,9 @@ import (
 
 const nativeProjectRoute = "/api/local/project-tools/project-development/native"
 
-var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore", "delete_directory": "delete_directory", "restore_directory": "restore_directory", "recursive": "recursive"}
+var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore", "delete_directory": "delete_directory", "restore_directory": "restore_directory", "recursive": "recursive",
+	"permanent_file": "permanent_file", "permanent_directory": "permanent_directory", "permanent_recursive": "permanent_recursive",
+}
 
 // Rebuild old approvals with their original ordered registry operations.
 // Starting with 0.1.19 file grants never authorize an empty directory.
@@ -36,6 +38,7 @@ func stationRight(version, op string) string {
 var projectQueries = []string{"server_status", "server_list", "server_read", "server_search"}
 
 type projectBuild struct {
+	CanPurge       bool   `json:"can_purge,omitempty"`
 	CanDeleteTree  bool   `json:"can_delete_tree,omitempty"`
 	CanRestoreTree bool   `json:"can_restore_tree,omitempty"`
 	CanDelete      bool   `json:"can_delete,omitempty"`
@@ -113,6 +116,7 @@ func projectCandidate(p discoveredToolPackage, v *nativeComponentStatus) *projec
 	if pluginhost.DependencyCompatible(">=0.1.19 <0.2.0", v.Version) {
 		build.CanDeleteTree = build.CanDelete && slices.Contains(v.Capabilities, "server_delete_preview")
 		build.CanRestoreTree = build.CanRestore
+		build.CanPurge = build.CanDeleteTree && pluginhost.DependencyCompatible(">=0.1.20 <0.2.0", v.Version)
 	}
 	return build
 }
@@ -130,6 +134,8 @@ func (b projectBuild) permits(op string) bool {
 		return b.CanDeleteTree
 	case "restore_directory":
 		return b.CanRestoreTree
+	case "permanent_file", "permanent_directory", "permanent_recursive":
+		return b.CanPurge
 	case "recursive":
 		return b.CanDeleteTree || b.CanRestoreTree
 	default:
@@ -268,6 +274,9 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 		next.Owner, next.Build = key, *candidate
 		for caller, ops := range d.Writes {
 			if !candidate.CanWrite || !slices.Contains(d.Targets, caller) || len(ops) == 0 {
+				return errDirectoryDenied
+			}
+			if slices.Contains(ops, "permanent_recursive") && !slices.Contains(ops, "permanent_directory") {
 				return errDirectoryDenied
 			}
 			if slices.Contains(ops, "recursive") && !slices.Contains(ops, "delete_directory") && !slices.Contains(ops, "restore_directory") {
