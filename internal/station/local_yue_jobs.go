@@ -26,6 +26,14 @@ const (
 	localYuEBytesPerSample int64  = 2 // VerifyFLAC asks ffmpeg for pcm_s16le.
 )
 
+func (e localYuEInvocation) matches(job pluginhost.Job) bool {
+	g := e.grant
+	return job.Plugin == localYuEPackage && job.Tool == localYuECapability &&
+		job.Context.Account == g.FishID && job.Context.Requester == g.OwnerID && job.Context.Thread == g.OwnerID &&
+		g.matchesProjectJobAuthorization(job.Context.Authorization) && job.PackageDigest == e.installed.Digest &&
+		job.ConfigRevision == e.configRevision && e.authorize(job.Context) == nil
+}
+
 // jobAction is recovery-only.  In particular, status never starts the YuE
 // service: ComfyUI may have discarded its volatile queue after a stop, so a
 // query cannot honestly reconstruct the original generation.
@@ -39,20 +47,21 @@ func (e localYuEInvocation) jobAction(ctx context.Context, raw json.RawMessage) 
 	}
 	job, err := e.host.store.Job(ctx, in.ID)
 	g := e.grant
-	if err != nil || job.Plugin != localYuEPackage || job.Tool != localYuECapability ||
-		job.Context.Account != g.FishID || job.Context.Requester != g.OwnerID || job.Context.Thread != g.OwnerID ||
-		!g.matchesProjectJobAuthorization(job.Context.Authorization) || job.PackageDigest != e.installed.Digest ||
-		job.ConfigRevision != e.configRevision || e.authorize(job.Context) != nil {
+	if err != nil || !e.matches(job) {
 		return "", errors.New("YuE 任务不存在或原授权、版本已变化")
 	}
 	var args localYuEJobInput
-	if json.Unmarshal(job.Arguments, &args) != nil {
-		return "", errors.New("YuE 任务记录无效")
+	if json.Unmarshal(job.Arguments, &args) != nil || args.Origin == nil || !g.ownsProjectSource(args.Origin) {
+		return "", errors.New("YuE 任务不存在或原授权、版本已变化")
 	}
 	// A status response can reveal the effective recipe or an artifact.  Apply
 	// the original source/forget boundary even after completion; terminal jobs
 	// do not outlive a later revocation merely because their bytes are cached.
 	if in.Action == "status" {
+		if e.deployment.Binding != args.Binding {
+			return "", errAudioAccess
+		}
+		e.proof.yue = &args
 		if err := e.checkSource(ctx, args); err != nil {
 			return "", err
 		}
@@ -92,15 +101,7 @@ func (e localYuEInvocation) jobAction(ctx context.Context, raw json.RawMessage) 
 			view["state"], view["reason"] = "needs_review", "submission_receipt_invalid"
 			return localProcessJSON(view)
 		}
-		// Inspect deployment before considering the FFmpeg path in the result
-		// branch.  A cancel, by contrast, is a narrow control operation and can
-		// still use the original binding even when no result can be read.
-		deploy, err = e.tool.projectTools.yue.Info(ctx, g.FishID)
-		if err != nil || deploy.Binding != args.Binding {
-			view := yueJobView(job)
-			view["state"], view["reason"] = "needs_review", "deployment_changed_or_unavailable"
-			return localProcessJSON(view)
-		}
+		deploy = e.deployment
 	}
 	ref, err := comfyui.NewJobRef(job.ID, localYuESaveNode)
 	if err != nil || job.RemoteID != "" && job.RemoteID != ref.ID {
@@ -116,6 +117,9 @@ func (e localYuEInvocation) jobAction(ctx context.Context, raw json.RawMessage) 
 		remote, err := client.AudioStatus(ctx, ref)
 		if err != nil {
 			return err
+		}
+		if !e.tool.audioControlAllowed(ctx, g) {
+			return errAudioAccess
 		}
 		view, err = e.reconcile(ctx, client, job, args, submission, deploy, ref, remote)
 		if err == nil && yueTerminal(view) {
@@ -249,6 +253,9 @@ func (e localYuEInvocation) publishYuEFLAC(ctx context.Context, client localComf
 	}
 	flac, err := client.FetchFLAC(ctx, ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := e.checkSource(ctx, args); err != nil {
 		return nil, err
 	}
 	if flac.SHA256 == "" || len(flac.Data) < 4 || int64(len(flac.Data)) > localYuEMaxInputBytes {

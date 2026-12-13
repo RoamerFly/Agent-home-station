@@ -31,7 +31,7 @@ func (t *localToolSet) projectFollowupJob(ctx context.Context, resultTool, jobID
 		return empty, errProjectFollowupAuthority
 	}
 	grant, err := t.access.resolve()
-	if err != nil || t.run.CheckSource(ctx) != nil || (resultTool == localRVCJobTool && !t.audioAllowed(ctx, resultTool, grant)) {
+	if err != nil || t.run.CheckSource(ctx) != nil || ((resultTool == localRVCJobTool || resultTool == localYuEJobTool) && !t.audioAllowed(ctx, resultTool, grant)) {
 		return empty, errProjectFollowupAuthority
 	}
 	source, ok := t.artifactSource(grant)
@@ -80,6 +80,12 @@ func (t *localToolSet) projectFollowupJob(ctx context.Context, resultTool, jobID
 		return empty, errProjectFollowupAuthority
 	}
 	artifacts := t.access.home.artifacts
+	if pkg == localYuEPackage {
+		var recipe localYuEJobInput
+		if json.Unmarshal(job.Arguments, &recipe) != nil || (localYuEInvocation{tool: t, grant: grant}).checkSource(ctx, recipe) != nil {
+			return empty, errProjectFollowupAuthority
+		}
+	}
 	if pkg == localRVCPackage && args.Artifact == nil {
 		return empty, errProjectFollowupAuthority
 	}

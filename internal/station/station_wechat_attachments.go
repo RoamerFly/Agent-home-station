@@ -482,7 +482,7 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	}
 	switch name {
 	case localTTSStartTool, localTTSVoicesTool, localRVCVoicesTool, localRVCStartTool, localRVCJobTool,
-		localAudioCppModelsTool, localAudioCppSynthesizeTool, localAudioCppTranscribeTool, localAudioToolName:
+		localAudioCppModelsTool, localAudioCppSynthesizeTool, localAudioCppTranscribeTool, localAudioToolName, localYuEStartTool, localYuEJobTool:
 		return t.callWechatAudio(ctx, name, raw)
 	}
 	if name == localComfyListTool {
@@ -493,12 +493,6 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	}
 	if name == localComfyJobTool {
 		return t.callPublicComfyJob(ctx, raw)
-	}
-	if name == localYuEStartTool {
-		return t.callPublicYuEGenerate(ctx, raw)
-	}
-	if name == localYuEJobTool {
-		return t.callPublicYuEJob(ctx, raw)
 	}
 	if name == localExternalHTTPCall {
 		return t.callPublicExternalHTTP(ctx, raw)

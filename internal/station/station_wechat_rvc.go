@@ -99,27 +99,25 @@ func (t *stationAttachmentTools) rvcJobAllowed(in companion.Input, j stationWech
 	if !ok || *current != j.Source || !t.currentAudioReceipt(in, localRVCJobTool, j.Authorization) {
 		return false
 	}
-	return t.rvcInputCurrent(j)
+	return (j.Submission.InputHash == "" || j.Input.SHA256 == j.Submission.InputHash) && t.audioInputCurrent(j.Fish, j.Input)
 }
 
-func (t *stationAttachmentTools) rvcInputCurrent(j stationWechatRVCJob) bool {
-	// Receipts without an original input reference cannot prove continued
-	// access to that input or to any of its parents.
-	if !artifactID(j.Input.ID, "work-") || j.Submission.InputHash != "" && j.Input.SHA256 != j.Submission.InputHash {
+func (t *stationAttachmentTools) audioInputCurrent(fish string, input localArtifactLink) bool {
+	if !artifactID(input.ID, "work-") {
 		return false
 	}
 	record, err := t.projects.home.identity.Read()
-	if err != nil || record.FishID != j.Fish || record.LocalOwner == nil {
+	if err != nil || record.FishID != fish || record.LocalOwner == nil {
 		return false
 	}
-	access := &localWorkspaceAccess{home: t.projects.home, fishID: j.Fish, ownerID: record.LocalOwner.ID}
+	access := &localWorkspaceAccess{home: t.projects.home, fishID: fish, ownerID: record.LocalOwner.ID}
 	grant, err := access.resolve()
 	if err != nil {
 		return false
 	}
 	store := access.home.artifacts
-	a, err := store.readRecord(j.Input.ID)
-	return err == nil && a.Owner == grant.OwnerID && a.Fish == grant.FishID && a.SHA256 == j.Input.SHA256 &&
+	a, err := store.readRecord(input.ID)
+	return err == nil && a.Owner == grant.OwnerID && a.Fish == grant.FishID && a.SHA256 == input.SHA256 &&
 		store.checkScopedArtifactLineage(a, nil, false, &grant) && store.chat.memoryEvidenceTimeout(a) == nil
 }
 

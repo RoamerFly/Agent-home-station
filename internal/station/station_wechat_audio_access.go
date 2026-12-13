@@ -43,6 +43,13 @@ func (s *localProjectTools) publicAudioStamp(ctx context.Context, pkg string) (s
 		info, err = s.tts.Info(ctx, owner.FishID)
 	case pkg == localRVCPackage && s.rvc != nil:
 		info, err = s.rvc.Info(ctx, owner.FishID)
+	case pkg == localYuEPackage && s.yue != nil:
+		var deployment localYuEDeployment
+		deployment, err = s.yue.Info(ctx, owner.FishID)
+		if deployment.Binding == "" {
+			return "", errAudioAccess
+		}
+		info = deployment
 	case pkg == localAudioCppPackage && s.audio != nil:
 		info, err = s.audio.Info(ctx, owner.FishID)
 	default:
@@ -71,6 +78,8 @@ func (t *stationAttachmentTools) wechatAudioStamp(ctx context.Context, in compan
 	var pkg string
 	var read, reply bool
 	switch name {
+	case localYuEStartTool, localYuEJobTool:
+		pkg, read, reply = localYuEPackage, true, true
 	case localAudioToolName:
 		pkg, read, reply = localAudioPackage, true, true
 	case localTTSVoicesTool, localTTSStartTool:
@@ -142,6 +151,10 @@ func (t *stationAttachmentTools) callWechatAudio(ctx context.Context, name strin
 	var result string
 	var err error
 	switch name {
+	case localYuEStartTool:
+		result, err = t.callPublicYuEGenerate(ctx, raw, &p)
+	case localYuEJobTool:
+		result, err = t.callPublicYuEJob(ctx, raw, &p)
 	case localAudioToolName:
 		result, err = t.callPublicAudioPrepare(ctx, raw, &p)
 	case localTTSVoicesTool:

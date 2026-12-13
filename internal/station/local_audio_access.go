@@ -26,7 +26,7 @@ func (g localWorkspaceGrant) ownsProjectSource(source *companion.SourceRef) bool
 // Cancellation is a narrow control operation. A new turn may stop its own
 // work even when the owner has withdrawn permission to read or generate media.
 func audioCancellation(name string, raw json.RawMessage) bool {
-	if name != localTTSJobTool && name != localRVCJobTool {
+	if name != localTTSJobTool && name != localRVCJobTool && name != localYuEJobTool {
 		return false
 	}
 	var in struct {
@@ -58,6 +58,7 @@ type localAudioProof struct {
 	grant                              localWorkspaceGrant
 	name, pkg, installation, resources string
 	input                              *localProjectArtifactInput
+	yue                                *localYuEJobInput
 }
 
 func audioResources(info any) string {
@@ -66,6 +67,9 @@ func audioResources(info any) string {
 		return d
 	case localRVCDeployment:
 		return localCheckpointKey(d.Binding, d.Profiles)
+	case localYuEDeployment:
+		d.Busy, d.Running = false, false
+		return localCheckpointKey(d)
 	case localAudioCppDeployment:
 		d.Busy, d.Running = false, false
 		return localCheckpointKey(d)
@@ -107,6 +111,11 @@ func (p localAudioProof) current(ctx context.Context, t *localToolSet) bool {
 		info, err = s.tts.Info(ctx, p.grant.FishID)
 	case p.pkg == localRVCPackage && s.rvc != nil:
 		info, err = s.rvc.Info(ctx, p.grant.FishID)
+	case p.pkg == localYuEPackage && s.yue != nil:
+		if p.yue == nil || (localYuEInvocation{tool: t, grant: p.grant}).checkOriginal(ctx, *p.yue) != nil {
+			return false
+		}
+		info, err = s.yue.Info(ctx, p.grant.FishID)
 	case p.pkg == localAudioCppPackage && s.audio != nil:
 		info, err = s.audio.Info(ctx, p.grant.FishID)
 	default:

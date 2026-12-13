@@ -194,6 +194,12 @@ func (t *localToolSet) checkProjectRequestMemory(ctx context.Context, trace stri
 	if err := t.checkAppObservations(ctx); err != nil {
 		return err
 	}
+	return t.checkOriginalRequestMemory(ctx, trace, source)
+}
+
+// Generation proof validation is already inside ValidateGenerationSources.
+// Only re-read the original request here, without recursively checking the turn.
+func (t *localToolSet) checkOriginalRequestMemory(ctx context.Context, trace string, source *companion.SourceRef) error {
 	if t.publications == nil || t.store == nil || source == nil || trace == "" {
 		return errors.New("项目工具原请求的应用资料无法核对")
 	}

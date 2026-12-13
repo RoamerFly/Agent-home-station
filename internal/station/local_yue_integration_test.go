@@ -26,19 +26,21 @@ import (
 )
 
 type syntheticYuE struct {
-	deploy  localYuEDeployment
-	ref     comfyui.JobRef
-	state   comfyui.State
-	flac    comfyui.FLAC
-	wav     []byte
-	running bool
-	lost    bool
-	starts  int
-	submits int
-	uploads int
-	fetches int
-	cancels int
-	stops   int
+	deploy      localYuEDeployment
+	ref         comfyui.JobRef
+	state       comfyui.State
+	flac        comfyui.FLAC
+	wav         []byte
+	running     bool
+	lost        bool
+	starts      int
+	submits     int
+	uploads     int
+	fetches     int
+	cancels     int
+	stops       int
+	deferCancel bool
+	afterUpload func()
 }
 
 func (s *syntheticYuE) Info(context.Context, string) (localYuEDeployment, error) {
@@ -75,6 +77,9 @@ func (s *syntheticYuE) FetchPNG(context.Context, comfyui.JobRef, int) (comfyui.I
 }
 func (s *syntheticYuE) UploadWAV(_ context.Context, ref comfyui.JobRef, raw []byte) (string, error) {
 	s.uploads++
+	if s.afterUpload != nil {
+		s.afterUpload()
+	}
 	if !bytes.Equal(raw, s.wav) {
 		return "", errors.New("wrong reference WAV")
 	}
@@ -107,6 +112,9 @@ func (s *syntheticYuE) Cancel(_ context.Context, ref comfyui.JobRef) (bool, erro
 		return false, errors.New("cancelled wrong original job")
 	}
 	s.cancels++
+	if s.deferCancel {
+		return false, nil
+	}
 	// Simulate a completion arriving just as cancellation is dispatched.
 	s.state = comfyui.Completed
 	return true, nil
@@ -153,7 +161,8 @@ func yuEChatCall(t *testing.T, f *localHomeFixture, id, tool string, input map[s
 	return seen
 }
 
-func TestLocalYuEChatClaimRecoveryCancellationAndDownload(t *testing.T) {
+func syntheticYuEBackend(t *testing.T) *syntheticYuE {
+	t.Helper()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("local FFmpeg not installed")
@@ -179,8 +188,89 @@ func TestLocalYuEChatClaimRecoveryCancellationAndDownload(t *testing.T) {
 		}
 		pins[mode] = sha256Hex(raw)
 	}
-	backend := &syntheticYuE{deploy: localYuEDeployment{Binding: strings.Repeat("b", 64), WorkflowRoot: workflowDir, FFmpegPath: ffmpeg, Pins: pins},
+	return &syntheticYuE{deploy: localYuEDeployment{Binding: strings.Repeat("b", 64), WorkflowRoot: workflowDir, FFmpegPath: ffmpeg, Pins: pins},
 		flac: comfyui.FLAC{Data: flac, SHA256: sha256Hex(flac), Filename: "song_00001.flac"}, wav: syntheticMonoWAV(t, 8000, 8000), lost: true}
+}
+
+func TestLocalYuECreatorAuthority(t *testing.T) {
+	backend := syntheticYuEBackend(t)
+	backend.lost = false
+	f, speech := installSyntheticLocalTTS(t, registeredCreatorFixture(t, "bilibili", "douyin"))
+	speech.wav = backend.wav
+	f.handler.chat.projectTools.yue = backend
+	installAudioFixture(t, f, localYuEPackage)
+	bili := creatorDirectoryTools(t, f, "bilibili", "yue-bili")
+	dy := creatorDirectoryTools(t, f, "douyin", "yue-dy")
+	main := noticeToolSet(t, f, "yue-main", true)
+	wav := localWorkspaceToolCall(t, bili, localTTSStartTool, speechFixtureRequest())
+	var input struct {
+		ID string `json:"artifact_id"`
+	}
+	if json.Unmarshal([]byte(wav), &input) != nil || input.ID == "" {
+		t.Fatal(wav)
+	}
+	cover := map[string]any{"mode": "cover", "style": "folk", "lyrics": "test", "duration_seconds": 1, "reference_artifact_id": input.ID}
+	denyDirectoryCall(t, dy, localYuEStartTool, cover)
+	raw := localWorkspaceToolCall(t, bili, localYuEStartTool, cover)
+	var job struct {
+		ID string `json:"job_id"`
+	}
+	if json.Unmarshal([]byte(raw), &job) != nil || job.ID == "" || backend.submits != 1 || backend.uploads != 1 {
+		t.Fatal(raw)
+	}
+	op := bili.run.Operations[len(bili.run.Operations)-1]
+	status := map[string]any{"job_id": job.ID, "action": "status"}
+	cancel := map[string]any{"job_id": job.ID, "action": "cancel"}
+	for _, other := range []*localToolSet{main, dy} {
+		denyDirectoryCall(t, other, localYuEJobTool, status)
+		denyDirectoryCall(t, other, localYuEJobTool, cancel)
+		g, err := other.access.resolve()
+		if err != nil || other.checkpointView(op, g)["state"] != "needs_review" {
+			t.Fatal("cross-conversation checkpoint", err)
+		}
+	}
+	if backend.cancels != 0 || backend.fetches != 0 {
+		t.Fatal("foreign task reached backend")
+	}
+	if _, err := bili.projectFollowupJob(t.Context(), localYuEJobTool, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := creatorDirectoryTools(t, f, "bilibili", "yue-bili-next")
+	if got := localWorkspaceToolCall(t, next, localYuEJobTool, status); !strings.Contains(got, job.ID) {
+		t.Fatal(got)
+	}
+	backend.deploy.Running = true
+	if err := next.ValidateGenerationSources(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	original := backend.deploy.Binding
+	backend.deploy.Binding = strings.Repeat("a", 64)
+	if next.ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("deployment replacement not detected")
+	}
+	denyDirectoryCall(t, creatorDirectoryTools(t, f, "bilibili", "yue-changed"), localYuEJobTool, status)
+	backend.deploy.Binding = original
+	audioConsent(t, f, false)
+	if _, err := bili.projectFollowupJob(t.Context(), localYuEJobTool, job.ID); err == nil {
+		t.Fatal("followup after revocation")
+	}
+	fresh := creatorDirectoryTools(t, f, "bilibili", "yue-bili-control")
+	denyDirectoryCall(t, fresh, localYuEJobTool, status)
+	denyDirectoryCall(t, fresh, localYuEStartTool, cover)
+	got := localWorkspaceToolCall(t, fresh, localYuEJobTool, cancel)
+	var control map[string]any
+	if json.Unmarshal([]byte(got), &control) != nil || len(control) != 2 || control["state"] != "cancelled" || backend.fetches != 0 || backend.cancels != 1 {
+		t.Fatal(got)
+	}
+	audioConsent(t, f, true)
+	if next.ValidateGenerationSources(t.Context()) == nil || backend.submits != 1 {
+		t.Fatal("stale generation revived")
+	}
+}
+
+func TestLocalYuEChatClaimRecoveryCancellationAndDownload(t *testing.T) {
+	backend := syntheticYuEBackend(t)
+	flac := backend.flac.Data
 	f := localChatFixture(t)
 	catalog, _ := filepath.Abs(filepath.Join("..", "..", "plugins"))
 	f.handler.chat.projectTools.options.CatalogDirectory = catalog
@@ -280,24 +370,24 @@ func TestLocalYuEChatClaimRecoveryCancellationAndDownload(t *testing.T) {
 	// caller, rather than the backend, owns any message provenance and delivery.
 	publicID := strings.Repeat("a", 64)
 	publicRequest := stationyue.Request{Mode: stationyue.ModeOriginal, Style: "folk", Lyrics: "test", DurationSeconds: 1, Seed: 7}
-	publicDeploy, publicSubmission, err := f.handler.chat.projectTools.submitPublicYuE(t.Context(), fish, publicID, publicRequest, nil)
+	publicDeploy, publicSubmission, err := f.handler.chat.projectTools.submitPublicYuE(t.Context(), fish, publicID, publicRequest, nil, func() bool { return true })
 	wantPublicRef, _ := comfyui.NewJobRef(publicID, localYuESaveNode)
 	if err != nil || publicDeploy.Binding != backend.deploy.Binding || publicSubmission.Effective.Seed != 7 || backend.ref != wantPublicRef || backend.submits != beforeSubmits+1 {
 		t.Fatalf("pure YuE submission: deploy=%s submission=%+v err=%v ref=%+v submits=%d", publicDeploy.Binding, publicSubmission, err, backend.ref, backend.submits)
 	}
 	publicRequest.Mode = stationyue.ModeCover
 	publicID = strings.Repeat("c", 64)
-	_, publicSubmission, err = f.handler.chat.projectTools.submitPublicYuE(t.Context(), fish, publicID, publicRequest, backend.wav)
+	_, publicSubmission, err = f.handler.chat.projectTools.submitPublicYuE(t.Context(), fish, publicID, publicRequest, backend.wav, func() bool { return true })
 	if err != nil || publicSubmission.Effective.ReferenceSHA256 != sha256Hex(backend.wav) || backend.uploads != 2 || backend.submits != beforeSubmits+2 {
 		t.Fatalf("pure YuE cover submission: submission=%+v err=%v uploads=%d submits=%d", publicSubmission, err, backend.uploads, backend.submits)
 	}
 	backend.state = comfyui.Completed
-	status, publicProduct, err := f.handler.chat.projectTools.publicYuEStatus(t.Context(), fish, backend.deploy.Binding, publicID, publicSubmission)
+	status, publicProduct, err := f.handler.chat.projectTools.publicYuEStatus(t.Context(), fish, backend.deploy.Binding, publicID, publicSubmission, func() bool { return true })
 	if err != nil || status.State != comfyui.Completed || !bytes.Equal(publicProduct.FLAC.Data, flac) || publicProduct.Evidence.SHA256 != sha256Hex(flac) || !publicProduct.Duration.Accepted {
 		t.Fatalf("pure YuE verified result: status=%+v product=%+v err=%v", status, publicProduct.Evidence, err)
 	}
 	backend.flac.SHA256 = strings.Repeat("0", 64)
-	_, rejectedProduct, err := f.handler.chat.projectTools.publicYuEStatus(t.Context(), fish, backend.deploy.Binding, publicID, publicSubmission)
+	_, rejectedProduct, err := f.handler.chat.projectTools.publicYuEStatus(t.Context(), fish, backend.deploy.Binding, publicID, publicSubmission, func() bool { return true })
 	if err == nil || len(rejectedProduct.FLAC.Data) != 0 {
 		t.Fatalf("unverified FLAC escaped the workstation: product=%+v err=%v", rejectedProduct.Evidence, err)
 	}
@@ -348,7 +438,7 @@ func TestLocalYuEChatClaimRecoveryCancellationAndDownload(t *testing.T) {
 	if in.Source == nil {
 		t.Fatal("synthetic WeChat source not observed")
 	}
-	app := &stationAttachmentTools{native: native, store: memory, dir: t.TempDir(), replies: map[string]time.Time{in.Thread: now.Add(-time.Minute)},
+	app := &stationAttachmentTools{native: native, store: memory, dir: t.TempDir(), grants: map[string]time.Time{in.Thread: now.Add(-time.Minute)}, replies: map[string]time.Time{in.Thread: now.Add(-time.Minute)},
 		blocked: func() bool { return false }, projects: f.handler.chat.projectTools, yueMu: new(sync.Mutex),
 		projectOwnerAllowed: func(current companion.Input) bool { return current.Sender == in.Sender }}
 	app.SetTrace(in)
@@ -411,20 +501,68 @@ func TestLocalYuEChatClaimRecoveryCancellationAndDownload(t *testing.T) {
 		t.Fatal("cover job ID missing")
 	}
 	cancelArgs, _ := json.Marshal(map[string]string{"job_id": coverQueued.JobID, "action": "cancel"})
+	saved, err := app.readYuEJob(coverQueued.JobID)
+	if err != nil || saved.Reference == nil || saved.Reference.ID != referenceID {
+		t.Fatal("missing cover provenance", err)
+	}
+	unproven := saved
+	unproven.Reference = nil
+	if err := app.writeYuEJob(unproven, nil); err != nil {
+		t.Fatal(err)
+	}
+	app.SetTrace(in)
+	if out, err := app.Call(t.Context(), localYuEStartTool, coverRequest); err == nil || out != "" || backend.submits != beforeCover+1 {
+		t.Fatal("replayed unproven cover", out, err)
+	}
+	if err := app.writeYuEJob(saved, nil); err != nil {
+		t.Fatal(err)
+	}
+	backend.deferCancel = true
 	cancelResult, err := app.Call(t.Context(), localYuEJobTool, cancelArgs)
-	if err != nil || !strings.Contains(cancelResult, `"state":"cancelled"`) || backend.cancels != 2 {
+	if err != nil || !strings.Contains(cancelResult, `"state":"cancelling"`) {
+		t.Fatal("unconfirmed cancellation", cancelResult, err)
+	}
+	backend.state = comfyui.Completed
+	beforeFetch := backend.fetches
+	app.SetTrace(in)
+	coverStatus, _ := json.Marshal(map[string]string{"job_id": coverQueued.JobID, "action": "status"})
+	cancelResult, err = app.Call(t.Context(), localYuEJobTool, coverStatus)
+	if err != nil || !strings.Contains(cancelResult, `"state":"cancelled"`) || backend.cancels != 2 || backend.fetches != beforeFetch {
 		t.Fatalf("WeChat YuE cancellation: %s %v cancels=%d", cancelResult, err, backend.cancels)
 	}
 	if _, err := app.Call(t.Context(), localYuEJobTool, statusArgs); err != nil {
 		t.Fatalf("completed original job lost after cancelling cover: %v", err)
 	}
+	readGrant := app.grants[in.Thread]
+	app.grants[in.Thread] = readGrant.Add(time.Second)
+	if app.ValidateGenerationSources(t.Context()) == nil || app.canSubmitMedia(t.Context(), in, "file", completed.Media[0].AssetID) {
+		t.Fatal("old media after grant change")
+	}
+	app.SetTrace(in)
+	if out, err := app.Call(t.Context(), localYuEJobTool, statusArgs); err == nil || out != "" {
+		t.Fatal("old status after grant change", out, err)
+	}
+	app.grants[in.Thread] = readGrant
+	backend.afterUpload = func() { delete(app.grants, in.Thread) }
+	if out, err := app.Call(t.Context(), localYuEStartTool, bytes.ReplaceAll(coverRequest, []byte("folk"), []byte("pop"))); err == nil || out != "" || backend.submits != beforeCover+1 {
+		t.Fatal("dispatch after upload revocation", out, err)
+	}
+	app.grants[in.Thread] = readGrant
+	app.SetTrace(in)
+	if _, err := app.Call(t.Context(), localYuEJobTool, statusArgs); err != nil {
+		t.Fatal(err)
+	}
 	enabled := localProjectToolByID(t, f, localYuEPackage)
 	if code, out := f.request("PUT", route, map[string]any{"action": "disable", "revision": localProjectToolRevision(t, enabled)}, true); code != http.StatusOK || backend.stops != 1 {
 		t.Fatalf("disable YuE: %d %#v", code, out)
 	}
-	if _, _, err := f.handler.chat.projectTools.submitPublicYuE(t.Context(), fish, strings.Repeat("d", 64), publicRequest, backend.wav); err == nil || backend.submits != beforeSubmits+4 {
+	if _, _, err := f.handler.chat.projectTools.submitPublicYuE(t.Context(), fish, strings.Repeat("d", 64), publicRequest, backend.wav, func() bool { return true }); err == nil || backend.submits != beforeSubmits+4 {
 		t.Fatalf("disabled workstation YuE accepted a new public request: err=%v submits=%d", err, backend.submits)
 	}
+	if _, ok := app.Media(completed.Media[0].ID); ok || app.ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("disabled YuE retained delivery authority")
+	}
+	app.SetTrace(in)
 	listed, err = app.List(t.Context())
 	if err != nil {
 		t.Fatal(err)
