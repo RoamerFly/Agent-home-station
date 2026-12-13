@@ -615,6 +615,9 @@ p.publication-authorization-note,
    ① 这处 gap 从 --s-1 拉到 --s-2（8px，走留白通道，不要写 6px 这种不在刻度上的数）；
    ② 本行升 --fs-body 15px 而 span 留 12px muted。
    不要用「左侧 2px 竖线」——那是 .stage-note 的旁注语汇，套在标题上属语汇碰撞，且盒内会成双层框。 */
+.native-project-settings { overflow-wrap: anywhere; }
+.native-project-settings label { display: flex; align-items: center; gap: var(--s-2); padding-block: var(--s-1); font-size: var(--fs-caption); cursor: pointer; }
+.native-project-settings input { flex: none; }
 .project-tool-permissions strong { font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .project-tool-permissions span { color: var(--text-muted); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .project-tool-voice-list, .project-tool-workflow-list { display: flex; flex-wrap: wrap; gap: var(--s-1); max-height: 8rem; overflow: auto; }

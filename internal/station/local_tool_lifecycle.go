@@ -227,6 +227,14 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 		if scan.conflicts[p.ID] {
 			v.CatalogState = "duplicate"
 		}
+		// Owner settings cover multiple scopes. Model status reports only
+		// what this foreground turn can actually invoke.
+		if action == "status" && v.ID == "project-development" && v.Native != nil && v.Native.Verified && len(t.nativeProjectTools(ctx)) > 0 {
+			v.Native.StationAuthorized = true
+			if !v.Installed {
+				v.BusinessState = "native_read_only"
+			}
+		}
 		views = append(views, v)
 	}
 	if action == "status" {

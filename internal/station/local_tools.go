@@ -19,7 +19,10 @@ import (
 	"wechat-bot/internal/stationruntime"
 )
 
+const nativeQueryName = "project_workspace_query"
+
 type localToolSet struct {
+	native                      *nativeTurn
 	directMedia                 *deepseek.Client
 	memory                      companion.ToolAccess
 	files                       *localWorkspaceFileTools
@@ -188,6 +191,9 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 			return errDirectoryDenied
 		}
 	}
+	if err := t.validateNativeProject(ctx); err != nil {
+		return err
+	}
 	if t.fileEvidence != nil {
 		if err := t.checkDirectory(ctx, *t.fileEvidence); err != nil {
 			return err
@@ -303,6 +309,7 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 		if t.canCheckout(ctx, grant, localCheckoutName) {
 			all = append(all, localCheckoutTool())
 		}
+		all = append(all, t.nativeProjectTools(ctx)...)
 		accesses = append(accesses, t.files)
 	}
 	if t.processAvailable(ctx) {
@@ -348,6 +355,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		default:
 			return "", apphost.ErrObservationForbidden
 		}
+	}
+	if name == nativeQueryName {
+		return t.callNativeProject(ctx, raw)
 	}
 	if strings.HasPrefix(name, "station_tool_") {
 		return t.callStationLifecycle(ctx, name, raw)

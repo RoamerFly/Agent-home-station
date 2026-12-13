@@ -1,0 +1,158 @@
+package station
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"wechat-bot/internal/localinput"
+	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/projecttask"
+	"wechat-bot/internal/tooltask"
+)
+
+type nativeTurn struct {
+	live     func() bool
+	approval projectApproval
+	caller   string
+	used     bool
+}
+
+func (t *localToolSet) bindNativeProject(live func() bool) {
+	if t.projectTools == nil || t.access == nil || t.inspectOnly || t.publicUseOnly || live == nil || t.run == nil || !t.run.Tracked {
+		return
+	}
+	a, err := t.projectTools.readProjectApproval()
+	caller := projectCaller(t.creatorApp)
+	if err == nil && a.Targets[caller] != "" {
+		t.native = &nativeTurn{live: live, approval: a, caller: caller}
+	}
+}
+
+func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, string, error) {
+	var empty projecttask.Access
+	n := t.native
+	if n == nil || !n.live() || n.caller != projectCaller(t.creatorApp) || t.inspectOnly || t.run == nil || !t.run.Tracked {
+		return empty, "", errDirectoryDenied
+	}
+	grant, err := t.fileGrant(ctx)
+	if err != nil {
+		return empty, "", errDirectoryDenied
+	}
+	s := t.projectTools
+	a, err := s.readProjectApproval()
+	version := n.approval.Targets[n.caller]
+	if err != nil || version == "" || a.Revision != n.approval.Revision || a.Build != n.approval.Build || a.Owner != n.approval.Owner || a.Targets[n.caller] != version {
+		return empty, "", errDirectoryDenied
+	}
+	owner, key := s.projectOwner()
+	if owner == nil || key != a.Owner || !owner.matches(grant.FishID, grant.OwnerID) {
+		return empty, "", errDirectoryDenied
+	}
+	build, name := s.currentProjectBuild()
+	access := s.projectAccess(a, n.caller)
+	if build == nil || *build != a.Build || projectProbe(ctx, access, version) != version {
+		return empty, "", errDirectoryDenied
+	}
+	return access, name, nil
+}
+
+func (t *localToolSet) validateNativeProject(ctx context.Context) error {
+	if t.native == nil || !t.native.used {
+		return nil
+	}
+	_, _, err := t.nativeAccess(ctx)
+	return err
+}
+
+func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
+	if _, _, err := t.nativeAccess(ctx); err != nil {
+		return nil
+	}
+	return []mcptools.Tool{mcptools.NewTool(nativeQueryName,
+		"独立项目开发工具，只读当前会话的 projects，路径相对该目录，根为 .。server_status 查询授权。server_list 列目录。server_read 按字节 offset、length 和 page_bytes 读取，可选 include_sha256。server_search 按 mode=name 或 content 搜索 content，可用 exclude_dirs、max_files。编码 utf8 或 base64。分页把 continuation 作为下一次 parameters。禁止指定家目录、应用、会话或其他资源。",
+		`{"type":"object","additionalProperties":false,"required":["operation","parameters"],"properties":{"operation":{"type":"string","enum":["server_status","server_list","server_read","server_search"]},"parameters":{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":1},"include_sha256":{"type":"boolean"},"resource_version":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"mode":{"type":"string","enum":["name","content"]},"content":{"type":"string"},"exclude_dirs":{"type":"array","items":{"type":"string"}},"max_files":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}}}}}`)}
+}
+
+func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessage) (string, error) {
+	var args struct {
+		Operation  string          `json:"operation"`
+		Parameters json.RawMessage `json:"parameters"`
+	}
+	if tooltask.Decode(raw, &args) != nil || !slices.Contains(projectQueries, args.Operation) || !bytes.HasPrefix(bytes.TrimSpace(args.Parameters), []byte("{")) {
+		return "", tooltask.ErrInvalid
+	}
+	access, name, err := t.nativeAccess(ctx)
+	if err != nil {
+		return "", err
+	}
+	n := t.native
+	req := tooltask.Request{Protocol: tooltask.Protocol, Caller: access.Caller, Tool: projecttask.ID, Action: "query", TaskID: rand.Text(), Operation: args.Operation, Parameters: args.Parameters}
+	if req.Operation != "server_status" {
+		req.Resources = []string{"projects"}
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return "", tooltask.ErrInvalid
+	}
+	exe, err := filepath.Abs(name)
+	if err != nil {
+		return "", errDirectoryDenied
+	}
+	program, err := localinput.Open(exe)
+	if err != nil {
+		return "", errDirectoryDenied
+	}
+	defer program.Close()
+	h := sha256.New()
+	if _, err = io.Copy(h, program); err != nil || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), n.approval.Build.Binary) {
+		return "", errDirectoryDenied
+	}
+	version := n.approval.Targets[n.caller]
+	cmd := exec.CommandContext(ctx, exe, "--caller", n.caller, "--session", access.Session, "--state", access.State, "--authorization-version", version)
+	cmd.Dir = filepath.Dir(exe)
+	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH="}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Stdin = bytes.NewReader(payload)
+	// Scanning the package and hashing the binary may take time. Recheck
+	// the live login and approval immediately before starting the child.
+	current, err := t.projectTools.readProjectApproval()
+	if err != nil || current.Revision != n.approval.Revision || !n.live() || !t.currentDirectoryCaller(ctx) {
+		return "", errDirectoryDenied
+	}
+	data, err := cmd.Output()
+	if err != nil {
+		return "", errors.New("独立项目工具未正常返回")
+	}
+	verified, err := verifyProjectQuery(ctx, access, req, version, data)
+	if err != nil {
+		return "", err
+	}
+	n.used = true
+	if err = t.ValidateGenerationSources(ctx); err != nil {
+		return "", err
+	}
+	return verified, nil
+}
+
+// Only return bytes reconstructed by the host. Unverified stdout (including
+// extra fields and any output from a changed file) must not reach the model.
+func verifyProjectQuery(ctx context.Context, access projecttask.Access, req tooltask.Request, version string, data []byte) (string, error) {
+	actual := access.QueryAt(ctx, req, version)
+	expected, err := json.Marshal(actual)
+	if err != nil || !bytes.Equal(bytes.TrimSpace(data), expected) || ctx.Err() != nil {
+		return "", errors.New("项目查询回执与当前目录不符，请重新查询")
+	}
+	return string(expected), nil
+}

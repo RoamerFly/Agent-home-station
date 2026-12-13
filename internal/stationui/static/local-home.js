@@ -7683,6 +7683,7 @@
   }
   function projectToolStatus(tool) {
     if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
+    if (!tool?.installed && tool?.native_project?.approved) return [tool.native_project.active?.length ? "独立工具已授权" : "独立工具待复核", componentPreviewNote(tool) || "未找到已批准的独立包。"];
     if (!tool?.installed && tool?.native) return [tool.native.verified ? "独立预览" : "独立包异常", componentPreviewNote(tool) + "。工作站未获调用授权。"];
     if (tool?.business_state === "unavailable") return ["安装状态未知", tool.reason];
     if (tool?.business_state === "permission_missing") return ["授权未就绪", "请检查工作空间授权与已安装工具的权限。"];
@@ -9053,6 +9054,88 @@
     }
     return panel;
   }
+  async function saveNativeProject(tool, decision) {
+    const current = projectTools;
+    if (current.loading || current.applying) return;
+    current.applying = tool.id;
+    projectToolsFeedback("");
+    renderProjectTools();
+    try {
+      await request("/api/local/project-tools/project-development/native", {
+        method: "PUT", body: JSON.stringify({ revision: tool.native_project.revision, ...decision })
+      });
+      if (current !== projectTools) return;
+      projectToolsFeedback(decision.action === "disable" ? "已停用独立工具。" : "已保存只读授权，新请求按所选范围调用。");
+    } catch (error) {
+      if (current === projectTools) projectToolsFeedback(error.message, true);
+    } finally {
+      if (current === projectTools) {
+        await loadProjectTools();
+        current.applying = "";
+        renderProjectTools();
+      }
+    }
+  }
+  function nativeProjectSettings(tool, current) {
+    const { candidate, approved, targets, active, review } = tool.native_project;
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音" };
+    const busy = current.loading || Boolean(current.applying);
+    const line = (value) => box.append(appElement("span", value));
+    box.append(appElement("strong", "独立工具 · 只读接入"));
+    line("每个入口只可查询、列出、读取和搜索自己的 projects 目录。调用时还需主人登录、目录授权和对应应用可用。");
+    if (approved) {
+      line("上次批准 " + approved.version + " · " + targets.map((id) => labels[id]).join("、"));
+      if (active?.length) line("授权有效 · " + active.map((id) => labels[id]).join("、"));
+      if (active?.length !== targets.length) line("部分或全部授权已失效，请核对工具版本和目录后重新批准。");
+      if (!candidate || approved.exe_sha256 !== candidate.exe_sha256) line("上次批准的程序 SHA-256 · " + approved.exe_sha256);
+    }
+    const actions = appElement("div", "", "project-tool-actions");
+    if (candidate) {
+      line("当前版本 " + candidate.version + " · Tool.exe SHA-256 · " + candidate.exe_sha256);
+      line("清单 SHA-256 · " + candidate.manifest_sha256);
+      if (!review) line("请先恢复家目录和文件授权。");
+      else {
+        const choices = appElement("div", "", "project-tool-actions");
+        const inputs = [];
+        const approve = appElement("button", "批准只读接入", "button compact primary");
+        approve.type = "button";
+        const selected = () => inputs.filter((input) => input.checked).map((input) => input.value);
+        const update = () => { approve.disabled = busy || !trust.checked || !selected().length; };
+        const check = (parent, text, value, checked) => {
+          const label = appElement("label", "");
+          const input = appElement("input", "");
+          input.type = "checkbox";
+          input.value = value;
+          input.checked = checked;
+          input.disabled = busy;
+          input.addEventListener("change", update);
+          label.append(input, document.createTextNode(" " + text));
+          parent.append(label);
+          return input;
+        };
+        for (const [id, label] of Object.entries(labels)) {
+          inputs.push(check(choices, label + " · " + (id === "station" ? "projects" : "Workbenches/" + id + "/projects"), id, active?.includes(id) === true));
+        }
+        box.append(choices);
+        const trust = check(box, "我信任此版本的本机程序，允许工作站运行它", "trust", false);
+        update();
+        approve.addEventListener("click", () => {
+          if (!approve.disabled) void saveNativeProject(tool, { action: "approve", review, targets: selected() });
+        });
+        actions.append(approve);
+      }
+    } else line("未找到可接入的兼容版本，请检查独立工具目录。");
+    if (approved) {
+      const disable = appElement("button", "停用独立工具", "button compact secondary");
+      disable.type = "button";
+      disable.disabled = busy;
+      disable.addEventListener("click", () => { void saveNativeProject(tool, { action: "disable" }); });
+      actions.append(disable);
+    }
+    if (actions.childElementCount) box.append(actions);
+    return box;
+  }
   function projectToolDetails(tool, current) {
       const card = appElement("article", "", "project-tool-record");
       const [status, note] = projectToolStatus(tool);
@@ -9063,7 +9146,8 @@
       if (tool.installed && componentPreviewNote(tool)) summary.append(appElement("span", componentPreviewNote(tool) + "。已保留宿主安装副本。"));
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
-      if (!tool.installed && componentPreviewNote(tool)) {
+      if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
+      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved)) {
         card.append(detail);
         return card;
       }
@@ -9167,7 +9251,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.catalog_state === "duplicate")) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.approved || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
       }
@@ -9190,6 +9274,7 @@
       if (current !== projectTools) return;
       const updated = result && result.tool;
       if (updated && typeof updated.id === "string") current.tools = current.tools.map((item) => item.id === updated.id ? updated : item);
+      if (tool.native_project) await loadProjectTools();
       if (tool.id === "obs-preview") { current.obsPreview.enabled = updated?.enabled === true; if (action === "disable") clearOBSPreview(); }
       if (tool.id === "obs-preview" && (action === "install" || action === "upgrade")) await loadOBSPreview(current);
       const statuses = { install: "已安装", enable: "已启用", upgrade: "已更新", disable: "已停用", start: "已启动", stop: "已停止", restart: "已重启" };

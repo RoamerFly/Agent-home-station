@@ -1,0 +1,272 @@
+package station
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/projecttask"
+	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workspacefs"
+)
+
+const nativeProjectRoute = "/api/local/project-tools/project-development/native"
+
+var projectQueries = []string{"server_status", "server_list", "server_read", "server_search"}
+
+type projectBuild struct {
+	Version  string `json:"version"`
+	Manifest string `json:"manifest_sha256"`
+	Binary   string `json:"exe_sha256"`
+}
+
+type projectApproval struct {
+	Revision string            `json:"revision"`
+	Owner    string            `json:"owner"`
+	Build    projectBuild      `json:"build"`
+	Targets  map[string]string `json:"targets"` // caller -> exact directory registry version
+}
+
+type projectReview struct {
+	Revision  string        `json:"revision"`
+	Candidate *projectBuild `json:"candidate,omitempty"`
+	Approved  *projectBuild `json:"approved,omitempty"`
+	Targets   []string      `json:"targets"`
+	Active    []string      `json:"active"`
+	Review    string        `json:"review,omitempty"`
+}
+
+type projectDecision struct {
+	Revision string   `json:"revision"`
+	Action   string   `json:"action"`
+	Review   string   `json:"review,omitempty"`
+	Targets  []string `json:"targets,omitempty"`
+}
+
+func (s *localProjectTools) approvalPath() string {
+	return filepath.Join(stationAuthorityDir(s.home.dataDir), "native-project.json")
+}
+
+func (s *localProjectTools) readProjectApproval() (projectApproval, error) {
+	var a projectApproval
+	data, err := os.ReadFile(s.approvalPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return a, nil
+	}
+	if err != nil || tooltask.Decode(data, &a) != nil || len(a.Revision) != 64 {
+		return projectApproval{}, errDirectoryDenied
+	}
+	return a, nil
+}
+
+func projectCandidate(p discoveredToolPackage, v *nativeComponentStatus) *projectBuild {
+	// InspectNative already checked the file index, standalone CLI protocol and entry.
+	if v == nil || !v.Verified || !v.DependenciesReady || p.ID != projecttask.ID || p.Runtime.Transport != "native-cli" ||
+		p.Runtime.Entrypoint != "Tool.exe" || !pluginhost.DependencyCompatible("^0.1.0", v.Version) ||
+		!slices.Contains(p.Permissions, "workspace.read") {
+		return nil
+	}
+	for _, op := range projectQueries {
+		if !slices.Contains(v.Capabilities, op) {
+			return nil
+		}
+	}
+	return &projectBuild{v.Version, p.digest, p.Files["Tool.exe"]}
+}
+
+func (s *localProjectTools) currentProjectBuild() (*projectBuild, string) {
+	scan := scanToolDirectory(s.options.CatalogDirectory)
+	p, ok := scan.packages[projecttask.ID]
+	if !ok || scan.conflicts[projecttask.ID] {
+		return nil, ""
+	}
+	return projectCandidate(p, nativePreview(p, "plugin.json")), filepath.Join(p.directory, "Tool.exe")
+}
+
+func (s *localProjectTools) projectOwner() (*localWorkspaceAccess, string) {
+	r, err := s.home.identity.Read()
+	if err != nil || r.LocalOwner == nil || !r.LocalOwner.HomeAccess || !s.grants.View().Files {
+		return nil, ""
+	}
+	home, err := s.home.directory(r)
+	if err != nil {
+		return nil, ""
+	}
+	return &localWorkspaceAccess{home: s.home, fishID: r.FishID, ownerID: r.LocalOwner.ID}, localCheckpointKey(r.FishID, r.LocalOwner.ID, r.LocalOwner.Revision, home)
+}
+
+func projectCaller(app string) string {
+	if app == "" {
+		return "station"
+	}
+	return app
+}
+
+func (s *localProjectTools) projectAccess(a projectApproval, caller string) projecttask.Access {
+	session := localCheckpointKey("station-project-v1", a.Owner, a.Revision, caller)
+	return projecttask.Access{Caller: caller, Session: session, State: filepath.Join(stationAuthorityDir(s.home.dataDir), "native-project", session)}
+}
+
+func projectProbe(ctx context.Context, access projecttask.Access, expected string) string {
+	probe := tooltask.Request{Protocol: tooltask.Protocol, Caller: access.Caller, Tool: projecttask.ID, Action: "query", TaskID: "check", Operation: "server_status", Parameters: json.RawMessage("{}")}
+	reply := access.QueryAt(ctx, probe, expected)
+	page, ok := reply.Result.(agenthost.DirectoryPage)
+	if reply.State != "completed" || !ok || len(page.Directories) != 1 || page.Directories[0].ID != "projects" {
+		return ""
+	}
+	return reply.Authorization
+}
+
+func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjectToolView, p discoveredToolPackage) {
+	if view.ID != projecttask.ID {
+		return
+	}
+	a, err := s.readProjectApproval()
+	if err != nil {
+		view.Reason = "独立项目工具授权记录不可读，已拒绝接入并保留原文件。"
+		return
+	}
+	candidate := projectCandidate(p, view.Native)
+	if candidate == nil && len(a.Targets) == 0 {
+		return
+	}
+	v := &projectReview{Revision: a.Revision, Candidate: candidate}
+	view.NativeProject = v
+	_, key := s.projectOwner()
+	if key != "" && candidate != nil {
+		v.Review = localCheckpointKey(key, a.Revision, *candidate)
+	}
+	if len(a.Targets) == 0 {
+		return
+	}
+	v.Approved = &a.Build
+	for caller, version := range a.Targets {
+		v.Targets = append(v.Targets, caller)
+		if key != "" && key == a.Owner && candidate != nil && *candidate == a.Build && version != "" && projectProbe(ctx, s.projectAccess(a, caller), version) == version {
+			v.Active = append(v.Active, caller)
+		}
+	}
+	slices.Sort(v.Active)
+	slices.Sort(v.Targets)
+	if len(v.Active) > 0 {
+		view.Native.StationAuthorized = true
+		if !view.Installed {
+			view.BusinessState = "native_read_only"
+		}
+	}
+}
+
+// New delegations are unreachable until the private approval is replaced.
+// A fresh session for each decision also invalidates earlier in-flight turns.
+func (s *localProjectTools) retireProject(a projectApproval) {
+	for caller := range a.Targets {
+		access := s.projectAccess(a, caller)
+		access.Caller, access.Session = "local-owner", ""
+		_ = access.Change("projects", "", nil, true)
+	}
+}
+
+func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision, active func() bool) error {
+	root, err := workspacefs.EnsurePath(filepath.Dir(s.approvalPath()))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	unlock, err := hostfile.Lock(s.approvalPath() + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	old, err := s.readProjectApproval()
+	if err != nil || old.Revision != d.Revision || !active() {
+		return errDirectoryDenied
+	}
+	next := projectApproval{Revision: localCheckpointKey(rand.Text()), Targets: map[string]string{}}
+	committed := false
+	defer func() {
+		if !committed {
+			s.retireProject(next)
+		}
+	}()
+	switch d.Action {
+	case "approve":
+		access, key := s.projectOwner()
+		candidate, _ := s.currentProjectBuild()
+		if access == nil || candidate == nil || len(d.Targets) == 0 || d.Review != localCheckpointKey(key, old.Revision, *candidate) {
+			return errDirectoryDenied
+		}
+		next.Owner, next.Build = key, *candidate
+		rights := []string{"list", "read", "search"}
+		for _, caller := range d.Targets {
+			if next.Targets[caller] != "" || !slices.Contains([]string{"station", "bilibili", "douyin"}, caller) {
+				return errDirectoryDenied
+			}
+			access.appID = caller
+			if caller == "station" {
+				access.appID = ""
+			}
+			grant, err := access.resolve()
+			if err != nil {
+				return err
+			}
+			delegated := s.projectAccess(next, caller)
+			owner := projecttask.Access{Caller: "local-owner", State: delegated.State}
+			if err := owner.Change("projects", filepath.Join(grant.Directory, "projects"), rights, false); err != nil {
+				return err
+			}
+			next.Targets[caller] = ""
+			if err := delegated.Change("projects", "", rights, false); err != nil {
+				return err
+			}
+			version := projectProbe(ctx, delegated, "")
+			if version == "" {
+				return errDirectoryDenied
+			}
+			next.Targets[caller] = version
+		}
+		current, _ := s.currentProjectBuild()
+		if _, k := s.projectOwner(); k != key || current == nil || *current != next.Build {
+			return errDirectoryDenied
+		}
+	case "disable":
+		if len(d.Targets) != 0 || d.Review != "" || len(old.Targets) == 0 {
+			return errDirectoryDenied
+		}
+	default:
+		return errDirectoryDenied
+	}
+	raw, err := json.Marshal(next)
+	if err != nil || ctx.Err() != nil || !active() {
+		return errDirectoryDenied
+	}
+	if err = hostfile.WritePrivate(s.approvalPath(), raw); err != nil {
+		return err
+	}
+	committed = true
+	s.retireProject(old)
+	return nil
+}
+
+func (s *localProjectTools) projectApprovalRoutes(owner *websession.Store, mux *http.ServeMux) {
+	mux.HandleFunc("PUT "+nativeProjectRoute, owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		var d projectDecision
+		if !websession.Decode(w, r, &d) {
+			return
+		}
+		active := func() bool { _, _, ok := owner.Lookup(r); return ok && r.Context().Err() == nil }
+		if s.decideProject(r.Context(), d, active) != nil {
+			websession.Fail(w, 409, "未保存。请刷新后核对版本、登录、家目录和文件授权。")
+			return
+		}
+		websession.Respond(w, 200, map[string]bool{"saved": true})
+	}))
+}

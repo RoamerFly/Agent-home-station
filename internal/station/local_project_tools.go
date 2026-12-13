@@ -65,6 +65,7 @@ type localProjectToolHost struct {
 }
 
 type localProjectToolView struct {
+	NativeProject        *projectReview               `json:"native_project,omitempty"`
 	Native               *nativeComponentStatus       `json:"native,omitempty"`
 	InstalledDigest      string                       `json:"installed_digest,omitempty"`
 	InstalledVersion     string                       `json:"installed_version,omitempty"`
@@ -521,6 +522,7 @@ func (s *localProjectTools) packages(ctx context.Context, host *localProjectTool
 
 func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) {
 	s.toolFileRoutes(owner, mux)
+	s.projectApprovalRoutes(owner, mux)
 	mux.HandleFunc("POST /api/local/project-tools/{id}/balance", s.toolBalanceHandler(owner, (*deepseek.Client).Balance))
 	s.visionConfigurationRoutes(owner, mux)
 	for _, method := range []string{"GET", "POST"} {
@@ -572,6 +574,9 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 			if scan.conflicts[pkg.ID] {
 				view.CatalogState = "duplicate"
 				view.Reason = "有多个目录声明同一工具 ID，请保留一个版本后重新扫描。"
+			}
+			if !agent {
+				s.reviewProject(r.Context(), &view, sources[pkg.ID])
 			}
 			if note := notes[pkg.ID]; note != "" {
 				view.Reason = note
