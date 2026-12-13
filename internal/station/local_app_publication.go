@@ -47,7 +47,7 @@ func (h *localChatService) publicationHost() (*apphost.Publisher, pluginhost.Inv
 		return nil, actor, err
 	}
 	publisher := apphost.NewPublisher(h.applications, host.store, h.validatePublication, h.openPublicationArtifact).RequireOwnerReview()
-	return publisher.WithRecoveryGuard(func(ctx context.Context, job pluginhost.Job, draft apphost.PublicationDraft) error {
+	return coordinatePublication(publisher).WithRecoveryGuard(func(ctx context.Context, job pluginhost.Job, draft apphost.PublicationDraft) error {
 		return h.validatePublication(ctx, job, apphost.PublicationDraft{Origin: draft.Origin})
 	}), actor, nil
 }
@@ -208,6 +208,16 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 			if !websession.Decode(w, r, &in) {
 				return
 			}
+			if in.Action == "share-bilibili" && in.JobID == "" && h.applicationEnabled("bilibili") {
+				added, e := publisher.SharePublicationHistory(ctx, actor, "bilibili")
+				if e != nil {
+					status, message := localPublicationFailure(e)
+					websession.Fail(w, status, message)
+					return
+				}
+				websession.Respond(w, 200, map[string]int{"added": added})
+				return
+			}
 			if !artifactID("sha-"+in.JobID, "sha-") || (in.Action != "submit" && in.Action != "resume" && in.Action != "status" && in.Action != "cancel") {
 				websession.Fail(w, http.StatusBadRequest, "请提供原发布任务编号，并选择发布、查询或取消")
 				return
@@ -261,6 +271,8 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 
 func localPublicationFailure(err error) (int, string) {
 	switch {
+	case errors.Is(err, apphost.ErrPublicationHistory), errors.Is(err, apphost.ErrPublicationRepeat):
+		return http.StatusConflict, err.Error()
 	case errors.Is(err, apphost.ErrPublicationReviewRequired):
 		return http.StatusForbidden, "请在工作台打开发布审核，由主人确认后投稿"
 	case errors.Is(err, apphost.ErrPublicationReconciliationInput):

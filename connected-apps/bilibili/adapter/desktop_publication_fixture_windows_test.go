@@ -47,6 +47,21 @@ func (desktopPublicationFixture) Complete(context.Context, string) error {
 }
 func (desktopPublicationFixture) Post(_ context.Context, _ string, m ArchiveMetadata) (string, error) {
 	recordFixture("post " + m.Title)
+	if m.Title == "并发投稿" {
+		if err := os.WriteFile("posting", nil, 0600); err != nil {
+			return "", err
+		}
+		deadline := time.Now().Add(25 * time.Second)
+		for {
+			if _, err := os.Stat("finish"); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				return "", errors.New("peer timeout")
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
 	if m.Title == "回执丢失" {
 		return "", errors.New("synthetic lost response")
 	}
@@ -55,6 +70,16 @@ func (desktopPublicationFixture) Post(_ context.Context, _ string, m ArchiveMeta
 func (desktopPublicationFixture) View(context.Context, string) (ArchiveStatus, error) {
 	recordFixture("view")
 	return ArchiveStatus{Published: true}, nil
+}
+func (desktopPublicationFixture) ListArchives(_ context.Context, in ArchiveListRequest) (ArchiveList, error) {
+	if in.Status != "all" || in.PageSize != 10 {
+		return ArchiveList{}, errors.New("unexpected list parameters")
+	}
+	recordFixture(fmt.Sprintf("list %d", in.Page))
+	if in.Page == 1 {
+		return ArchiveList{Page: 1, PageSize: 10, NextPage: 2, Items: []ArchiveCandidate{{ResourceID: "BV1aB2cD3e4F", Title: "模拟候选稿件"}}}, nil
+	}
+	return ArchiveList{Page: in.Page, PageSize: 10}, nil
 }
 func configureDesktopFixture(p *PublicApp) {
 	p.publicationOAuth = desktopPublicationFixture{}

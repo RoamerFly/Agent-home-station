@@ -29,6 +29,95 @@
   const label = (title, control) => el("label", "pub-review-field", title, control);
   const splitTags = (value) => value.split(/[,，]/u).map((tag) => tag.trim()).filter(Boolean);
 
+  window.createPublicationReconciliation = function ({ request, appElement, isCurrent, update, reload, expired = () => false }) {
+    function validBilibiliBVID(value) { return typeof value === "string" && /^BV[0-9A-Za-z]{10}$/.test(value); }
+    function publicationReconciliation(work, task) {
+      const state = work.reconciliation.get(task.job_id) || { candidates: null, page: 1, nextPage: 0, hasMore: false, bvid: "", busy: false, error: "" };
+      work.reconciliation.set(task.job_id, state);
+      const panel = appElement("details", "", "publication-reconciliation");
+      panel.open = Boolean(state.bvid) || state.busy || Boolean(state.error) || Array.isArray(state.candidates);
+      panel.append(appElement("summary", "核对投稿结果"));
+      const body = appElement("div", "", "publication-reconciliation-body");
+      const saved = task.reconciliation;
+      if (validBilibiliBVID(saved?.bvid)) {
+        const checked = saved.checked_at && Number.isFinite(new Date(saved.checked_at).getTime()) ? `，核对于 ${new Date(saved.checked_at).toLocaleString()}` : "";
+        body.append(appElement("p", `已核对 BV 号 ${saved.bvid}${saved.published ? "，平台显示已公开" : "，平台尚未显示公开"}${checked}。这条观察不会改变原投稿任务状态。`, "publication-reference"));
+      } else {
+        body.append(appElement("p", "候选稿件仅供核对。选择候选或粘贴已知 BV 号后，任务仍保持待核对。", "publication-reference"));
+      }
+      const actions = appElement("div", "", "publication-actions");
+      const discover = appElement("button", state.busy ? "正在查找…" : "查找候选稿件", "button compact quiet");
+      discover.type = "button"; discover.disabled = state.busy;
+      discover.addEventListener("click", () => reconcilePublication(work, task, "candidates", 1));
+      const bvid = document.createElement("input");
+      bvid.type = "text"; bvid.autocomplete = "off"; bvid.placeholder = "粘贴 BV 号"; bvid.value = state.bvid; bvid.setAttribute("aria-label", `任务 ${task.job_id.slice(0, 10)} 的 BV 号`);
+      bvid.addEventListener("input", () => { state.bvid = bvid.value.trim(); });
+      const verify = appElement("button", "核对 BV 号", "button compact quiet");
+      verify.type = "button"; verify.disabled = state.busy;
+      verify.addEventListener("click", () => reconcilePublication(work, task, "verify", 0, bvid.value.trim()));
+      actions.append(discover, bvid, verify);
+      body.append(actions);
+      if (state.error) body.append(appElement("p", state.error, "publication-feedback is-warn"));
+      if (Array.isArray(state.candidates)) {
+        const candidates = appElement("ul", "", "publication-reconciliation-list");
+        for (const item of state.candidates) {
+          if (!validBilibiliBVID(item?.bvid)) continue;
+          const row = appElement("li", "", "publication-reconciliation-item");
+          const created = item.created_at && Number.isFinite(new Date(item.created_at).getTime()) ? `稿件创建时间 ${new Date(item.created_at).toLocaleString()}` : "";
+          const text = [item.bvid, typeof item.title === "string" && item.title.trim() ? item.title.trim() : "未提供标题", created].filter(Boolean).join(" · ");
+          row.append(appElement("span", text));
+          const check = appElement("button", "核对此稿件", "button compact quiet");
+          check.type = "button"; check.disabled = state.busy;
+          check.addEventListener("click", () => reconcilePublication(work, task, "verify", 0, item.bvid));
+          row.append(check);
+          candidates.append(row);
+        }
+        if (!candidates.childElementCount) candidates.append(appElement("li", "暂未找到可核对的候选稿件。", "publication-reference"));
+        body.append(candidates);
+        if (state.hasMore && Number.isSafeInteger(state.nextPage) && state.nextPage > state.page) {
+          const next = appElement("button", `继续查找第 ${state.nextPage} 页`, "button compact quiet");
+          next.type = "button"; next.disabled = state.busy;
+          next.addEventListener("click", () => reconcilePublication(work, task, "candidates", state.nextPage));
+          body.append(next);
+        }
+      }
+      panel.append(body);
+      return panel;
+    }
+    async function reconcilePublication(work, task, action, page = 1, bvid = "") {
+      if (!isCurrent(work)) return;
+      const state = work.reconciliation.get(task.job_id);
+      if (!state || state.busy) return;
+      if (action === "verify") state.bvid = bvid;
+      if (action === "verify" && !validBilibiliBVID(bvid)) {
+        state.error = "请输入完整的 BV 号后再核对。";
+        update(work);
+        return;
+      }
+      state.busy = true; state.error = "";
+      update(work);
+      try {
+        const body = action === "candidates" ? { job_id: task.job_id, action, page, page_size: 10 } : { job_id: task.job_id, action, bvid };
+        const result = await request("/api/local/publications/reconcile", { method: "POST", body: JSON.stringify(body) });
+        if (!isCurrent(work) || result.job_id !== task.job_id) return;
+        if (action === "candidates") {
+          if (!Array.isArray(result.items) || !Number.isSafeInteger(result.page) || !Number.isSafeInteger(result.page_size)) throw new Error("本机返回的候选稿件格式无效。");
+          state.candidates = result.items; state.page = result.page; state.nextPage = result.next_page; state.hasMore = result.has_more === true;
+        } else if (result.item?.bvid !== bvid || !validBilibiliBVID(result.item?.bvid) || typeof result.item.published !== "boolean") {
+          throw new Error("本机返回的稿件核对结果无效。");
+        } else {
+          work.notice = `已核对 ${result.item.bvid}。原投稿任务仍待核对。`;
+          await reload(work);
+        }
+      } catch (error) {
+        if (isCurrent(work) && !expired(error)) state.error = error.message;
+      } finally {
+        if (isCurrent(work)) { state.busy = false; update(work); }
+      }
+    }
+    return publicationReconciliation;
+  };
+
   window.createPublicationReview = function ({ request, onChange = () => {}, standalone = false }) {
     const dialog = el("dialog", "pub-review-dialog");
     dialog.setAttribute("aria-label", "作品发布审核");
@@ -135,6 +224,16 @@
           el("label", "pub-review-check", noReprint, "禁止转载"), label("封面地址", coverURL),
           el("small", "pub-review-muted", "当前 B 站投稿连接支持公开投稿。"));
       }
+      const prior = !douyin && review.prior_submission;
+      const repeat = el("input");
+      if (prior) {
+        repeat.type = "checkbox";
+        repeat.required = true;
+        form.append(el("p", "pub-review-muted", prior.accepted
+          ? "同一投稿账号已收到这份成片的受理回执。请先核对创作中心。"
+          : "这份成片上次投稿的结果还不确定。请先在创作中心核对原投稿。"),
+          el("label", "pub-review-check", repeat, "我已核对原投稿，仍要再次投稿"));
+      }
       const footer = el("footer", "pub-review-footer");
       const confirm = action("确认并发布", null, true);
       confirm.type = "submit";
@@ -150,13 +249,14 @@
       updateLabel();
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        if (busy || confirm.disabled) return;
+        if (busy || confirm.disabled || (prior && !repeat.checked)) return;
         const proposed = douyin ? { visibility: visibility.value, tags: splitTags(tags.value) }
           : { category_id: category.valueAsNumber, tags: splitTags(tags.value), copyright: Number(copyright.value),
               no_reprint: noReprint.checked, source: source.value.trim(), cover_url: coverURL.value.trim() };
         const payload = { app_id: app, job_id: task.job_id, revision: review.revision,
           manifest_sha256: task.manifest_sha256, connection_id: connection.value, title: inputTitle.value.trim(),
           body: body.value.trim(), platform_options: proposed };
+        if (prior) payload.repeat_version = prior.version;
         if (standalone) {
           payload.proof = review.proof;
           payload.visibility = visibility.value;

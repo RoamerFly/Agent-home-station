@@ -105,11 +105,12 @@
       case "/api/local/works":return publishing("materials");
       case "/api/local/publications/creator-draft":
         return publishing("draft",{...data,key:host.state.publicationKey ||= crypto.randomUUID()});
+      case "/api/local/publications/reconcile":return publishing("reconcile",data);
       case "/api/local/publications/review":
         return data?publishing("approve",data):publishing("review",{job_id:q.get("job_id"),app_id:q.get("app_id")});
       case "/api/local/publications":
         if(data){
-          if(!["resume","cancel","status"].includes(data.action))throw Error("请通过发布审核确认投稿。");
+          if(!["resume","cancel","status","share-bilibili"].includes(data.action))throw Error("请通过发布审核确认投稿。");
           return publishing(data.action,data);
         }
         return publishing("list",{app_id:q.get("app_id"),after:Number(q.get("after")),limit:Number(q.get("limit"))});

@@ -45,9 +45,9 @@
 
     node.append(element("h3", "", "本机生成视频"),
       element("label", "", "画面描述", prompt),
-      element("div", "cw-generation-options", element("label", "", "视频工作流", workflow), local ? element("label", "", "本机 ComfyUI 端口", port) : null, refresh),
-      local ? element("small", "muted", "使用自己启动的本机 ComfyUI 和 H3 模型。成片经 FFmpeg 验证后保存到本账号，不会自动投稿。") : null,
-      settings, status, progress, preview, element("div", "cw-tools", renderButton, check, cancel, local ? detach : null, use));
+      element("div", "cw-generation-options", element("label", "", "视频工作流", workflow), local ? element("label", "", "本机 ComfyUI 端口", port) : null, refresh));
+    if (local) node.append(element("small", "muted", "使用自己启动的本机 ComfyUI 和 H3 模型。成片经 FFmpeg 验证后保存到本账号，不会自动投稿。"));
+    node.append(settings, status, progress, preview, element("div", "cw-tools", renderButton, check, cancel, local ? detach : null, use));
     workflow.addEventListener("change", () => { pending = null; setupFields(); });
     prompt.addEventListener("input", () => { if (!busy) pending = null; });
 
@@ -127,7 +127,9 @@
           schedule();
         }
       } catch (error) {
-        reported = error.message;
+        reported = !local && error.message?.endsWith("comfy_direct_failed")
+          ? "未能读取工作流。请在项目工具中检查 ComfyUI，也可以直接选择已登记的成片。"
+          : error.message;
       } finally { loading = false; update(); }
     }
     function schedule() {

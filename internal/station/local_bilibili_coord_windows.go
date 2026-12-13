@@ -13,10 +13,16 @@ import (
 	"strings"
 	"time"
 
+	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/websession"
 	"wechat-bot/internal/workbench/bilicoord"
 	"wechat-bot/internal/workspacefs"
 )
+
+func coordinatePublication(p *apphost.Publisher) *apphost.Publisher {
+	base, _ := os.UserCacheDir()
+	return p.WithPublicationHistory("bilibili", bilicoord.PublicationLocker(base))
+}
 
 type stationVideoPermit struct {
 	*bilicoord.Lease

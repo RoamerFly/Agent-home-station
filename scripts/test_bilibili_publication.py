@@ -45,7 +45,22 @@ def exercise(browser, root, exe):
         form.get_by_label("标签").fill("合成,测试")
         form.get_by_label("发布分区编号").fill("17")
         form.get_by_label("可见范围").select_option("public")
+        repeat = form.get_by_label("我已核对原投稿，仍要再次投稿")
+        if title in ("回执丢失", "续传成片"):
+            expect(form).to_contain_text("已收到这份成片的受理回执" if title == "回执丢失" else "结果还不确定")
+            before = log.read_bytes()
+            click(form, "确认公开投稿")
+            assert log.read_bytes() == before
+            repeat.check()
+
+            def require_explicit_repeat(route):
+                for version in ("", "stale"):
+                    response = route.fetch(post_data={**route.request.post_data_json, "repeat_version": version})
+                    assert response.status == 409 and log.read_bytes() == before
+                route.continue_()
+            page.route("**/publishing/approve?*", require_explicit_repeat, times=1)
         if title == "已核对成片":
+            expect(repeat).to_have_count(0)
             def check_approval(route):
                 for invalid in ({"proof": ""}, {"visibility": ""}, {"manifest_sha256": "0" * 64}):
                     response = route.fetch(post_data={**route.request.post_data_json, **invalid})
@@ -97,6 +112,12 @@ def exercise(browser, root, exe):
         page.locator(".cw-draft").get_by_label("标题").fill("另一份草稿")
         click(page, "保存草稿")
         expect(queue).to_contain_text("另一份草稿")
+    # Simulate upgrading a private ledger that predates the shared markers.
+    history = root / "AgentHome" / "Workbenches" / "bilibili" / "PublicationHistory"
+    marker, = history.glob("*.bin")
+    assert marker.resolve().is_relative_to(root.resolve())
+    assert b"fixture" not in marker.read_bytes() and digest.encode() not in marker.read_bytes()
+    marker.rename(marker.with_suffix(".prior"))
     private = next(root.rglob("publication-settings.json")).read_bytes()
     for value in (b"fixture-app-secret", b"fixture-access", b"fixture-refresh"):
         assert value not in private
@@ -106,6 +127,11 @@ def exercise(browser, root, exe):
         click(page.locator(".pub-review-dialog"), "关闭")
         drafts()
         queue = page.locator(".cw-queue")
+        for added in (1, 0):
+            page.once("dialog", lambda d: d.accept())
+            click(queue, "核对旧投稿")
+            expect(queue).to_contain_text(f"已新增 {added} 份成片记录")
+        assert "view" not in log.read_text("utf8")
         click(queue, "查看状态")
         expect(queue).to_contain_text("已发布")
         click(queue, "取消")
@@ -120,6 +146,21 @@ def exercise(browser, root, exe):
         click(page.locator(".pub-review-dialog"), "关闭")
         expect(queue).to_contain_text("等待平台回执")
         expect(queue.get_by_text("继续发布")).to_have_count(0)
+        panel = queue.locator(".publication-reconciliation")
+        expect(panel).to_have_count(1)
+        panel.locator("summary").click()
+        panel.get_by_placeholder("粘贴 BV 号").fill("123")
+        click(panel, "核对 BV 号")
+        expect(panel).to_contain_text("请输入完整的 BV 号")
+        click(panel, "查找候选稿件")
+        expect(panel).to_contain_text("模拟候选稿件")
+        click(panel, "继续查找第 2 页")
+        expect(panel).to_contain_text("暂未找到可核对的候选稿件")
+        click(panel, "查找候选稿件")
+        click(panel, "核对此稿件")
+        expect(panel).to_contain_text("已核对 BV 号 BV1aB2cD3e4F，平台显示已公开")
+        expect(queue).to_contain_text("等待平台回执")
+        assert log.read_text("utf8").splitlines()[-4:] == ["list 1", "list 2", "list 1", "view"]
         assert log.read_text("utf8").count("post 回执丢失") == 1
         click(page, "新建作品")
         page.locator(".cw-draft select").select_option("work-" + digest)
@@ -133,6 +174,11 @@ def exercise(browser, root, exe):
     with launch(browser, exe, root) as page:
         drafts()
         queue = page.locator(".cw-queue")
+        panel = queue.locator(".publication-reconciliation")
+        expect(panel).to_have_count(1)
+        panel.locator("summary").click()
+        expect(panel).to_contain_text("已核对 BV 号 BV1aB2cD3e4F")
+        expect(panel).not_to_contain_text("模拟候选稿件")
         assert log.read_text("utf8").splitlines()[-1] == "part interrupted"
         click(queue, "继续发布")
         expect(queue).to_contain_text("平台已受理")
@@ -141,6 +187,16 @@ def exercise(browser, root, exe):
         account(page)
         click(page, "停用发布授权")
         expect(page.get_by_text("未授权", exact=True)).to_be_visible()
+        click(page, "返回设置")
+        drafts()
+        panel = queue.locator(".publication-reconciliation")
+        if not panel.get_by_placeholder("粘贴 BV 号").is_visible():
+            panel.locator("summary").click()
+        before = log.read_bytes()
+        click(panel, "查找候选稿件")
+        expect(panel).to_contain_text("发布授权不可用")
+        assert log.read_bytes() == before
+        account(page)
         connect(page, "second", "202")
         click(page, "返回设置")
         drafts()
@@ -159,4 +215,4 @@ if __name__ == "__main__":
             exercise(edge, folder, binary)
         finally:
             edge.close()
-    print("PASS: MP4 review, authorization, submission, replay, status, cancellation, lost response, restart and switch")
+    print("PASS: MP4 review, authorization, history, repeat approval, resume, candidates, BV check, revocation, restart and switch")

@@ -411,14 +411,6 @@ p.publication-authorization-note,
 .publication-oauth-form > label { color: var(--text-muted); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .publication-oauth-callback { display: grid; gap: var(--s-1); padding-top: var(--s-2); border-top: 1px dashed var(--border); }
 .publication-oauth-callback > .button { justify-self: start; }
-.publication-reconciliation { display: grid; gap: var(--s-1); margin-top: var(--s-2); border-left: 3px solid var(--border-strong); border-radius: var(--r-sm); background: transparent; }
-.publication-reconciliation > summary { padding: var(--s-1) var(--s-2); color: var(--accent-deep); font-size: var(--fs-caption); font-weight: var(--fw-regular); cursor: pointer; }
-.publication-reconciliation-body { display: grid; gap: var(--s-1); padding: 0 var(--s-2) var(--s-2); border-top: 1px solid var(--border); }
-.publication-reconciliation-body > p { margin: 0; }
-.publication-reconciliation-body input { box-sizing: border-box; min-width: 9rem; max-width: 14rem; }
-.publication-reconciliation-list { display: grid; gap: var(--s-1); margin: 0; padding: 0; list-style: none; }
-.publication-reconciliation-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-1) var(--s-2); min-width: 0; padding-top: var(--s-1); border-top: 1px dashed var(--border); color: var(--text-muted); font-size: var(--fs-caption); }
-.publication-reconciliation-item > span { min-width: 0; overflow-wrap: anywhere; }
 .app-accounts { display: grid; gap: var(--s-1); margin: var(--s-1) 0 0; padding: 0; list-style: none; }
 .app-accounts li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); min-width: 0; color: var(--text); font-size: var(--fs-body); overflow-wrap: anywhere; }
 .app-accounts small { color: var(--text-muted); }

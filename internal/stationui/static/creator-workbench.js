@@ -1364,8 +1364,33 @@
       if (job.available_actions?.includes("review")) return "待审核";
       return publicationStates[job.state] || job.diagnostic || job.state;
     }
+    let checks;
+    const reconciliation = window.createPublicationReconciliation({
+      request, appElement: (tag, text, cls) => element(tag, cls, text),
+      isCurrent: work => work === checks && (!standalone || work.login === state.account?.revision),
+      update: () => render(),
+      reload: () => loadPublications()
+    });
     function queue() {
+      if (!checks || checks.login !== state.account?.revision) {
+        checks = { login: state.account?.revision, reconciliation: new Map() };
+      }
       const list = element("div", "cw-queue", element("h3", "", "制作与发布"));
+      if (!douyin) {
+        const result = element("small", "cw-status");
+        result.setAttribute("role", "status");
+        const share = button("核对旧投稿", "quiet", async () => {
+          if (!confirm("将本程序的旧投稿记录用于本机防重复？按投稿授权和视频摘要加密标记已受理或待核对的成片，不共享草稿、视频或账号凭据。请在旧记录所在的程序中分别操作。")) return;
+          share.disabled = true;
+          result.textContent = "正在核对本机记录…";
+          try {
+            const value = await sendJSON(publicationsURL, { action: "share-bilibili" });
+            result.textContent = "已新增 " + value.added + " 份成片记录。未向平台投稿。";
+          } catch (err) { result.textContent = err.message; }
+          finally { share.disabled = false; }
+        });
+        list.append(element("div", "cw-tools", share, result));
+      }
       for (const job of state.publications) {
         const row = element("div", "cw-comment", element("strong", "", job.title || publicationLabel(job)),
           job.title ? pill(publicationLabel(job), "neutral") : null,
@@ -1388,7 +1413,9 @@
         if (standalone && (state.busy.has("draft") || state.busy.has("publication-list"))) {
           for (const control of actions.children) control.disabled = true;
         }
-        row.append(actions); list.append(row);
+        row.append(actions);
+        if (!douyin && job.available_actions?.includes("reconcile")) row.append(reconciliation(checks, job));
+        list.append(row);
       }
       if (!state.publications.length) list.append(blank("还没有发布任务。"));
       return list;

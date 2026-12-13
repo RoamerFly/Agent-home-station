@@ -12,6 +12,7 @@ import (
 // PublicationApproval is supplied only by the owner session after previewing
 // the immutable media. Title and options are persisted before submission.
 type PublicationApproval struct {
+	Repeat       string          `json:"repeat_version,omitempty"`
 	AppID        string          `json:"app_id"`
 	JobID        string          `json:"job_id"`
 	Revision     int             `json:"revision"`
@@ -72,7 +73,22 @@ func (p *Publisher) ApproveAndSubmit(ctx context.Context, actor pluginhost.Invoc
 		return PublicationView{}, ErrPublicationInvalidDraft
 	}
 	manifest := publicationManifest(draft)
-	record = publicationRecord{Draft: draft, Manifest: manifest, Approval: manifest}
+	lease, err := p.lockMedia(target, draft.Artifacts)
+	if err != nil {
+		return PublicationView{}, err
+	}
+	if lease != nil {
+		defer lease.Close()
+		if lease.Match().Version != review.Repeat {
+			return PublicationView{}, ErrPublicationRepeat
+		}
+		cp := *p
+		cp.held = lease
+		p = &cp
+	} else if review.Repeat != "" {
+		return PublicationView{}, ErrPublicationConflict
+	}
+	record = publicationRecord{Draft: draft, Manifest: manifest, Approval: manifest, Prior: review.Repeat}
 	job.Arguments, err = json.Marshal(record)
 	if err != nil {
 		return PublicationView{}, err

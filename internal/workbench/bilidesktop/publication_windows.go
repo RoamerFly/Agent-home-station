@@ -18,6 +18,7 @@ import (
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/workbench/bilicoord"
 	"wechat-bot/internal/workbenchlink"
 	"wechat-bot/internal/workspacefs"
 )
@@ -60,11 +61,15 @@ func (s *publicationService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		msg := errPublication.Error()
 		switch {
+		case errors.Is(err, apphost.ErrPublicationReconciliationInput):
+			msg = "请检查稿件编号、页码或页大小"
+		case errors.Is(err, apphost.ErrPublicationReconciliationRead):
+			msg = "B 站未返回可核对的稿件信息，原任务仍待核对"
 		case errors.Is(err, apphost.ErrPublicationInvalidDraft):
 			msg = "请核对成片、标题、分区、版权、标签和封面等投稿参数"
 		case errors.Is(err, apphost.ErrPublicationDenied), errors.Is(err, apphost.ErrPublicationUnavailable):
 			msg = "发布授权不可用，请在账号与授权中核对"
-		case errors.Is(err, errStorage), errors.Is(err, errMaterial), errors.Is(err, errChanged), errors.Is(err, errPublishing):
+		case errors.Is(err, apphost.ErrPublicationHistory), errors.Is(err, apphost.ErrPublicationRepeat), errors.Is(err, errStorage), errors.Is(err, errMaterial), errors.Is(err, errChanged), errors.Is(err, errPublishing):
 			msg = err.Error()
 		case errors.Is(err, adapter.ErrPublicationOAuthCallback), errors.Is(err, adapter.ErrPublicationOAuthRefresh),
 			errors.Is(err, adapter.ErrPublicationOAuthExchange), errors.Is(err, adapter.ErrPublicationOAuthScope), errors.Is(err, adapter.ErrPublicationAuthorizationIdentity):
@@ -86,7 +91,7 @@ func (s *publicationService) request(w http.ResponseWriter, r *http.Request) (an
 	kind := r.PathValue("kind")
 	// Keep credential transitions and login changes out of a submission.
 	// Status and cancellation remain available from a second window.
-	if kind == "approve" || kind == "resume" || kind == "oauth" || kind == "disable" {
+	if kind == "reconcile" || kind == "share-bilibili" || kind == "approve" || kind == "resume" || kind == "oauth" || kind == "disable" {
 		release, err := hostfile.TryLock(filepath.Join(l.dir, "publication.lock"))
 		if err != nil {
 			return nil, errPublishing
@@ -146,6 +151,9 @@ type publicationQuery struct {
 	Limit       int      `json:"limit"`
 	Action      string   `json:"action"`
 	Key         string   `json:"key"`
+	Page        int      `json:"page"`
+	PageSize    int      `json:"page_size"`
+	BVID        string   `json:"bvid"`
 }
 
 func (l *Library) publication(ctx context.Context, a account, registration apphost.Registration, kind string, q publicationQuery) (any, error) {
@@ -185,7 +193,23 @@ func (l *Library) publication(ctx context.Context, a account, registration appho
 		return l.openMaterial(ctx, a, m, true)
 	}
 	publisher := apphost.NewPublisher(registry, store, validate, open).RequireOwnerReview().WithApplicationScope(func(id string) bool { return id == "bilibili" }).WithRecoveryGuard(validate)
+	publisher = publisher.WithPublicationHistory("bilibili", bilicoord.PublicationLocker(l.base))
 	switch kind {
+	case "reconcile":
+		if !l.CurrentLogin(a.MID, a.Revision) {
+			return nil, errChanged
+		}
+		result, e := publisher.ReconcileForOwner(ctx, actor, q.JobID, apphost.PublicationReconciliationQuery{Action: q.Action, Page: q.Page, PageSize: q.PageSize, BVID: q.BVID})
+		if !l.CurrentLogin(a.MID, a.Revision) {
+			return nil, errChanged
+		}
+		return result, e
+	case "share-bilibili":
+		if q.Action != kind || q.JobID != "" || !l.CurrentLogin(a.MID, a.Revision) {
+			return nil, errChanged
+		}
+		added, e := publisher.SharePublicationHistory(ctx, actor, "bilibili")
+		return map[string]int{"added": added}, e
 	case "list":
 		if q.AppID != "local" && q.AppID != "bilibili" {
 			return nil, errPublication
@@ -204,7 +228,10 @@ func (l *Library) publication(ctx context.Context, a account, registration appho
 		return publisher.Draft(ctx, actor, apphost.PublicationDraft{CreatorApp: "bilibili", Title: strings.TrimSpace(q.Title), Body: strings.TrimSpace(q.Body), Artifacts: []apphost.PublicationArtifact{m}, Origin: json.RawMessage(`{"creator_draft":true}`)})
 	case "review", "approve":
 		review, e := publisher.ReviewForOwner(ctx, actor, "bilibili", q.JobID)
-		if e != nil || len(review.Artifacts) != 1 || q.AppID != "bilibili" {
+		if e != nil {
+			return nil, e
+		}
+		if len(review.Artifacts) != 1 || q.AppID != "bilibili" {
 			return nil, errPublication
 		}
 		m := review.Artifacts[0]
@@ -226,7 +253,7 @@ func (l *Library) publication(ctx context.Context, a account, registration appho
 			if e != nil || !grant.Allowed {
 				return nil, errPublication
 			}
-			binding, _ := json.Marshal([]any{q.JobID, review.Revision, review.Task.ManifestSHA256, targets[0], grant.Version})
+			binding, _ := json.Marshal([]any{q.JobID, review.Revision, review.Task.ManifestSHA256, targets[0], grant.Version, review.Prior})
 			proof = l.ticket(a, "approval/"+string(binding))
 		}
 		if kind == "review" {

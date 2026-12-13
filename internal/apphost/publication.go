@@ -67,6 +67,7 @@ type PublicationReference struct {
 }
 
 type PublicationRequest struct {
+	BeforePost     func() error                                                      `json:"-"`
 	Reference      PublicationReference                                              `json:"reference"`
 	Draft          PublicationDraft                                                  `json:"draft"`
 	OpenArtifact   func(context.Context, PublicationArtifact) (io.ReadCloser, error) `json:"-"`
@@ -135,6 +136,7 @@ type PublicationCheckpointProgressProvider interface {
 }
 
 type publicationRecord struct {
+	Prior    string           `json:"prior_submission,omitempty"`
 	Draft    PublicationDraft `json:"draft"`
 	Manifest string           `json:"manifest_sha256"`
 	Approval string           `json:"owner_approved_manifest,omitempty"`
@@ -166,6 +168,7 @@ type PublicationView struct {
 // PublicationView, which may be returned to an Agent in list/status calls.
 // Origin and arbitrary provider options are never serialized here.
 type PublicationReview struct {
+	Prior     *PublicationMatch     `json:"prior_submission,omitempty"`
 	Revision  int                   `json:"revision"`
 	Task      PublicationView       `json:"task"`
 	Title     string                `json:"title"`
@@ -182,6 +185,9 @@ type PublicationPage struct {
 }
 
 type Publisher struct {
+	historyApp    string
+	historyLock   PublicationLocker
+	held          PublicationLease
 	allowApp      func(string) bool
 	registry      Registry
 	store         *pluginhost.Store
@@ -383,7 +389,26 @@ func (p *Publisher) ReviewForOwner(ctx context.Context, actor pluginhost.Invocat
 	if !p.allowed(record.Draft) || record.Draft.Target.AppID != appID && record.Draft.CreatorApp != appID {
 		return PublicationReview{}, ErrNotFound
 	}
+	var prior *PublicationMatch
+	if job.State == "pending" && p.historyLock != nil && appID == p.historyApp {
+		for _, target := range p.Discover(ctx) {
+			if target.AppID != appID || !isLocal(record.Draft.Target) && record.Draft.Target != target {
+				continue
+			}
+			lease, e := p.lockMedia(target, record.Draft.Artifacts)
+			if e != nil {
+				return PublicationReview{}, e
+			}
+			match := lease.Match()
+			lease.Close()
+			if match.Version != "" {
+				prior = &match
+			}
+			break
+		}
+	}
 	return PublicationReview{
+		Prior:    prior,
 		Revision: job.Revision, Task: viewFor(job, record), Title: record.Draft.Title, Body: record.Draft.Body,
 		Artifacts: append([]PublicationArtifact{}, record.Draft.Artifacts...),
 		Options:   append(json.RawMessage(nil), record.Draft.Options...),
@@ -557,6 +582,28 @@ func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.J
 	active.Store(true)
 	defer active.Store(false)
 	request := PublicationRequest{Reference: referenceFor(claimed, record), Draft: providerDraft, GrantVersion: claimed.ConfigRevision, OpenArtifact: p.openAllowed(ctx, &active, claimed.ID, record)}
+	// Owner approval holds the lease across the claim. A later resume must
+	// acquire it again and check the exact version the owner saw.
+	lease := p.held
+	if lease == nil && p.historyLock != nil && record.Draft.Target.AppID == p.historyApp {
+		var e error
+		lease, e = p.lockMedia(record.Draft.Target, record.Draft.Artifacts)
+		if e != nil {
+			return viewFor(claimed, record), e
+		}
+		defer lease.Close()
+		if lease.Match().Version != record.Prior {
+			return viewFor(claimed, record), ErrPublicationRepeat
+		}
+	}
+	if lease != nil {
+		request.BeforePost = func() error {
+			if !active.Load() || ctx.Err() != nil || lease.Match().Version != record.Prior {
+				return ErrPublicationRepeat
+			}
+			return lease.Record(false)
+		}
+	}
 	var receipt PublicationReceipt
 	var err error
 	if workflow, ok := provider.(CheckpointedPublicationProvider); ok {
@@ -580,6 +627,10 @@ func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.J
 	settled, err := p.settle(settleCtx, claimed, record, receipt)
 	if err != nil {
 		return viewFor(claimed, record), ErrPublicationReceipt
+	}
+	if lease != nil && settled.RemoteID != "" && receipt.State == "accepted" && lease.Match().Version != record.Prior {
+		// Failed promotion leaves a durable unknown marker. Never suppress a valid receipt.
+		_ = lease.Record(true)
 	}
 	return viewWithProgress(settled, record, receipt), nil
 }

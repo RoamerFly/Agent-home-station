@@ -294,6 +294,11 @@ func runPublicationUpload(ctx context.Context, client publicationTransport, req 
 	if err := claim(next); err != nil {
 		return state.receipt(ref), nil
 	}
+	if req.BeforePost != nil {
+		if req.BeforePost() != nil || req.CheckActive(ctx) != nil {
+			return state.receipt(ref), nil
+		}
+	}
 	remoteID, err := client.Post(ctx, state.Token, metadata)
 	if err != nil || !safeArchiveResourceID(remoteID) {
 		return state.receipt(ref), nil

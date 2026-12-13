@@ -144,6 +144,20 @@ func publicationRefMatches(ref apphost.ConnectionRef, settings publicationSettin
 	return ref.AppID == ID && ref.InstallationID == installationID && ref.ConnectionID == publicationConnectionID && ref.AccountID == publicationAccountID(settings.AccountID)
 }
 
+// PublicationIdentity follows the verified Open API account across token
+// rotation and legacy account upgrades. It is unrelated to the browsing UID.
+func (p *PublicApp) PublicationIdentity(ref apphost.ConnectionRef) (string, error) {
+	loaded, err := p.loadPublicationSettings()
+	if err != nil || !publicationRefMatches(ref, loaded.publicationSettings) {
+		return "", apphost.ErrPublicationDenied
+	}
+	if identity := publicationReadIdentity(loaded.publicationSettings); identity != "" {
+		return identity, nil
+	}
+	sum := sha256.Sum256([]byte("legacy/" + ref.AccountID))
+	return hex.EncodeToString(sum[:]), nil
+}
+
 func publicationAccountID(identity string) string {
 	digest := sha256.Sum256([]byte("bilibili-publication-account-v1\x00" + identity))
 	return "authorized-" + hex.EncodeToString(digest[:16])
