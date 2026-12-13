@@ -251,7 +251,10 @@ func (p *Policy) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.C
 		if p.deps.RecordUsage == nil || p.deps.RecordUsage(endpoint, headers, reply, p.model) != nil {
 			return nil, errors.New("media_usage_record_failed")
 		}
-		if err != nil {
+		if err = pluginruntime.CheckModelReply(headers, reply, err); err != nil {
+			return nil, err
+		}
+		if err := p.Check(ctx, j, cap); err != nil {
 			return nil, err
 		}
 		p.providerReply = append(json.RawMessage(nil), reply...)

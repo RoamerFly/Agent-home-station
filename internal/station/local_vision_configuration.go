@@ -53,9 +53,9 @@ func defaultLocalVisionConfiguration() localVisionConfiguration {
 
 func (s *localProjectTools) visionConfigurationRoutes(owner *websession.Store, mux *http.ServeMux) {
 	s.aliyunBillingRoutes(owner, mux)
-	mux.HandleFunc("POST "+localVisionConfigurationRoute+"/observe", owner.Protect(s.sharedVisionObserve))
+	mux.HandleFunc("POST "+localVisionConfigurationRoute+"/observe", owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.sharedVisionObserve(owner, w, r) }))
 	for _, method := range []string{"GET", "PUT"} {
-		mux.HandleFunc(method+" "+localVisionConfigurationRoute, owner.Protect(s.visionConfiguration))
+		mux.HandleFunc(method+" "+localVisionConfigurationRoute, owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.visionConfiguration(owner, w, r) }))
 	}
 }
 
@@ -140,8 +140,13 @@ func (s *localProjectTools) localVisionView(ctx context.Context, host *localProj
 	return view, nil
 }
 
-func (s *localProjectTools) visionConfiguration(w http.ResponseWriter, r *http.Request) {
+func (s *localProjectTools) visionConfiguration(owner *websession.Store, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	session, _, valid := owner.Lookup(r)
+	authorized := func() bool {
+		current, _, ok := owner.Lookup(r)
+		return valid && ok && current == session && r.Context().Err() == nil
+	}
 	var input localVisionInput
 	if r.Method == http.MethodPut {
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
@@ -152,7 +157,7 @@ func (s *localProjectTools) visionConfiguration(w http.ResponseWriter, r *http.R
 			websession.Fail(w, 400, "请填写完整视觉配置并确认允许该接口处理获准的画面")
 			return
 		}
-		if !localVisionText(input.APIKey, 8192) || input.ClearKey && input.APIKey != "" {
+		if strings.TrimSpace(input.APIKey) != input.APIKey || !localVisionText(input.APIKey, 8192) || input.ClearKey && input.APIKey != "" {
 			websession.Fail(w, 400, "密钥格式无效，或同时选择了填写和清除密钥")
 			return
 		}
@@ -173,6 +178,10 @@ func (s *localProjectTools) visionConfiguration(w http.ResponseWriter, r *http.R
 		websession.Fail(w, 503, "本机媒体工具配置暂不可读取")
 		return
 	}
+	if !authorized() {
+		websession.Fail(w, 401, "本机登录已失效")
+		return
+	}
 	s.importLegacyPublicToolConfig(r.Context(), host, localasr.PluginID)
 	view, err := s.localVisionView(r.Context(), host)
 	if err != nil {
@@ -180,6 +189,21 @@ func (s *localProjectTools) visionConfiguration(w http.ResponseWriter, r *http.R
 		return
 	}
 	if r.Method == http.MethodGet {
+		if !authorized() {
+			websession.Fail(w, 401, "本机登录已失效")
+			return
+		}
+		if r.URL.Query().Get("view") == "application" {
+			var binding string
+			if view.Ready {
+				b, err := s.home.localStationVisionBinding(r.Context())
+				if err == nil && b.fish == identity.FishID && b.owner == identity.LocalOwner.ID && b.configuration.Revision == view.Revision {
+					binding = b.version
+				}
+			}
+			websession.Respond(w, 200, map[string]any{"ready": binding != "", "binding": binding})
+			return
+		}
 		websession.Respond(w, 200, view)
 		return
 	}
@@ -189,6 +213,10 @@ func (s *localProjectTools) visionConfiguration(w http.ResponseWriter, r *http.R
 	}
 	if view.Revision != input.Revision {
 		websession.Fail(w, 409, "视觉或语音识别配置已更新。当前草稿保留，请点击顶部刷新后核对再保存。")
+		return
+	}
+	if view.KeyConfigured && input.Configuration.Endpoint != view.Configuration.Endpoint && input.APIKey == "" && !input.ClearKey {
+		websession.Fail(w, 409, "视觉接口地址已更改，请重新填写密钥或选择清除已保存密钥。")
 		return
 	}
 	pending, err := host.store.HasUnfinishedJobs(r.Context(), localasr.PluginID)
@@ -212,6 +240,10 @@ func (s *localProjectTools) visionConfiguration(w http.ResponseWriter, r *http.R
 	update := pluginhost.ConfigUpdate{Revision: input.Revision, Values: values, Secrets: map[string]string{"vision_key": input.APIKey}}
 	if input.ClearKey {
 		update.ClearSecrets = []string{"vision_key"}
+	}
+	if !authorized() {
+		websession.Fail(w, 401, "本机登录已失效")
+		return
 	}
 	if _, err = host.controller.ConfigureIdle(r.Context(), localasr.PluginID, update); err != nil {
 		websession.Fail(w, 409, "视觉设置未保存，请核对版本、运行中的媒体任务和接口配置；原设置保留。")

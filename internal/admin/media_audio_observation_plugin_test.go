@@ -147,8 +147,13 @@ func TestMediaAudioObservationBindsProviderMessageFinishAndSources(t *testing.T)
 			p.post = func(context.Context, string, map[string]string, json.RawMessage, int64, time.Duration) (json.RawMessage, error) {
 				return json.RawMessage(tc.provider), nil
 			}
-			if _, err := p.Service(t.Context(), job, cap, "wechat/model_request", audioObservationRequest(p)); err != nil {
-				t.Fatal(err)
+			reply, serviceErr := p.Service(t.Context(), job, cap, "wechat/model_request", audioObservationRequest(p))
+			if tc.name == "duplicate_choices" {
+				if serviceErr == nil || serviceErr.Error() != "model_route_response_invalid" || len(reply) != 0 || len(p.providerReply) != 0 {
+					t.Fatal("duplicate provider fields reached verification", serviceErr)
+				}
+			} else if serviceErr != nil {
+				t.Fatal(serviceErr)
 			}
 			_, err := p.Validate(t.Context(), job, cap, audioObservationResult(p, tc.status, tc.text))
 			if (err == nil) != tc.want {
@@ -207,7 +212,7 @@ func TestMediaAudioObservationAuthorityConfigPackageAndCancellationRechecked(t *
 					t.Fatal(err)
 				}
 				if change == "config" {
-					_, err := p.store.SaveConfiguration(ctx, job.Plugin, pluginhost.ConfigUpdate{Revision: p.configRevision, Values: map[string]json.RawMessage{"audio_review_endpoint": json.RawMessage(`"https://other-provider.example/chat/completions"`), "audio_review_model": json.RawMessage(`"other-model"`)}})
+					_, err := p.store.SaveConfiguration(ctx, job.Plugin, pluginhost.ConfigUpdate{Revision: p.configRevision, Values: map[string]json.RawMessage{"audio_review_endpoint": json.RawMessage(`"https://other-provider.example/chat/completions"`), "audio_review_model": json.RawMessage(`"other-model"`)}, Secrets: map[string]string{"audio_review_key": "synthetic-new-review-key"}})
 					if err != nil {
 						t.Fatal(err)
 					}

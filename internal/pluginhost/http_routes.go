@@ -114,6 +114,21 @@ func containsString(items []string, value string) bool {
 	return false
 }
 
+func sameCredentialRoute(before HTTPRoute, old map[string]json.RawMessage, after HTTPRoute, current map[string]json.RawMessage) bool {
+	if before.Credential != after.Credential || before.CredentialHeader != after.CredentialHeader || before.CredentialPrefix != after.CredentialPrefix || before.EndpointConfig != after.EndpointConfig || before.Endpoint != after.Endpoint {
+		return false
+	}
+	key := after.EndpointConfig
+	if key == "" {
+		return true
+	}
+	if old[key] == nil && current[key] == nil {
+		return true
+	}
+	var from, to string
+	return json.Unmarshal(old[key], &from) == nil && json.Unmarshal(current[key], &to) == nil && from == to
+}
+
 func validateConfiguredRoutes(p Package, values map[string]json.RawMessage) error {
 	for _, r := range p.HTTPRoutes {
 		if r.EndpointConfig == "" {

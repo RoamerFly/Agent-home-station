@@ -523,8 +523,9 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 	s.toolFileRoutes(owner, mux)
 	mux.HandleFunc("POST /api/local/project-tools/{id}/balance", s.toolBalanceHandler(owner, (*deepseek.Client).Balance))
 	s.visionConfigurationRoutes(owner, mux)
-	mux.HandleFunc("GET "+sharedASRRoute, owner.Protect(s.sharedASR))
-	mux.HandleFunc("POST "+sharedASRRoute, owner.Protect(s.sharedASR))
+	for _, method := range []string{"GET", "POST"} {
+		mux.HandleFunc(method+" "+sharedASRRoute, owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.sharedASR(owner, w, r) }))
+	}
 	mux.HandleFunc("GET "+sharedSpeechRoute, owner.Protect(s.sharedSpeech))
 	mux.HandleFunc("POST "+sharedSpeechRoute, owner.Protect(s.sharedSpeech))
 	s.comfyDeploymentRoutes(owner, mux)

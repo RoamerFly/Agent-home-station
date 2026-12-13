@@ -322,6 +322,7 @@ func (p *Visual) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.C
 			case <-timer.C:
 			}
 		}
+		err = pluginruntime.CheckModelReply(headers, reply, err)
 		p.providerError = err
 		if err != nil {
 			return nil, err

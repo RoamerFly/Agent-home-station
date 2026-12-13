@@ -209,7 +209,7 @@ func (p *permittedTools) stationToolBaseURL() string {
 		base = "http://127.0.0.1:8082"
 	}
 	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return ""
 	}
 	return strings.TrimRight(base, "/")
@@ -224,12 +224,17 @@ func (p *permittedTools) stationToolPasswordPath() string {
 	return filepath.Clean(filepath.Join(p.manager.dir, "..", "..", "..", "main_setting", "authority", "admin-password"))
 }
 
+// A loopback station session and its media payload must stay on that station.
+func stationToolClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
 func (p *permittedTools) stationToolLogin(ctx context.Context) (stationToolSession, error) {
 	base := p.stationToolBaseURL()
 	if base == "" {
 		return stationToolSession{}, errors.New("station_tool_endpoint_invalid")
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := stationToolClient(15 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/session", nil)
 	if err != nil {
 		return stationToolSession{}, err
@@ -293,7 +298,7 @@ func (p *permittedTools) stationToolRequest(ctx context.Context, session station
 	if (path == "/api/local/chat" || path == "/api/local/project-tools/comfyui/action") && method == http.MethodPost {
 		timeout = 3 * time.Minute
 	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := stationToolClient(timeout).Do(req)
 	if err != nil {
 		if comfyRequest {
 			failure := &stationComfyFailure{Code: "station_comfy_connection_unavailable", Action: comfyAction, RequestID: comfyRequestID,

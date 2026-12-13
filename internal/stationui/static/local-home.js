@@ -7932,7 +7932,7 @@
     }
     const keyLabel = appElement("label", "API Key");
     const key = document.createElement("input"); key.type = "password"; key.autocomplete = "new-password"; key.id = "local-vision-key";
-    key.value = vision.apiKey; key.placeholder = vision.server.key_configured ? "已配置，留空保留" : "填写此服务的密钥"; key.disabled = busy || vision.clearKey;
+    key.value = vision.apiKey; key.placeholder = vision.server.key_configured ? "原地址可留空，换地址请重填或清除" : "填写此服务的密钥"; key.disabled = busy || vision.clearKey;
     key.addEventListener("input", () => { vision.apiKey = key.value; }); keyLabel.append(key); form.append(keyLabel);
     const switches = appElement("div", "", "local-vision-switches");
     for (const [label, checked, onChange] of [

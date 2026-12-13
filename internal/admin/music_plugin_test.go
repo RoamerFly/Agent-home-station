@@ -229,8 +229,13 @@ func TestMusicPluginRejectsFabricatedProviderResult(t *testing.T) {
 				p.post = func(context.Context, string, map[string]string, json.RawMessage, int64, time.Duration) (json.RawMessage, error) {
 					return json.RawMessage(test.provider), nil
 				}
-				if _, err := p.Service(t.Context(), j, cap, "wechat/model_request", musicPluginRequest(p)); err != nil {
-					t.Fatal(err)
+				reply, serviceErr := p.Service(t.Context(), j, cap, "wechat/model_request", musicPluginRequest(p))
+				if test.name == "duplicate_provider" {
+					if serviceErr == nil || serviceErr.Error() != "model_route_response_invalid" || len(reply) != 0 || len(p.providerReply) != 0 {
+						t.Fatal("duplicate provider fields reached verification", serviceErr)
+					}
+				} else if serviceErr != nil {
+					t.Fatal(serviceErr)
 				}
 			}
 			if _, err := p.Validate(t.Context(), j, cap, json.RawMessage(test.output)); err == nil {

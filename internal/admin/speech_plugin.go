@@ -309,7 +309,7 @@ func (p *speechPluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap 
 		if p.hostManager().billing == nil || p.hostManager().billing.Record(model, usage) != nil {
 			return nil, errors.New("speech_usage_record_failed")
 		}
-		if err != nil {
+		if err = pluginruntime.CheckModelReply(headers, reply, err); err != nil {
 			return nil, err
 		}
 		if err := p.Check(ctx, j, cap); err != nil {

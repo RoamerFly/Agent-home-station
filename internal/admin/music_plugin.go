@@ -318,7 +318,7 @@ func (p *musicPluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap p
 		if p.p.manager.billing == nil || p.p.manager.billing.Record(model, usage) != nil {
 			return nil, errors.New("music_usage_record_failed")
 		}
-		if err != nil {
+		if err = pluginruntime.CheckModelReply(headers, reply, err); err != nil {
 			return nil, err
 		}
 		if err := p.Check(ctx, j, cap); err != nil {

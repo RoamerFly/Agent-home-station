@@ -252,7 +252,7 @@ func (p *mediaAudioObservationPolicy) Service(ctx context.Context, j pluginhost.
 		if p.manager.billing == nil || p.manager.billing.Record(model, usage) != nil {
 			return nil, errors.New("media_audio_observation_usage_record_failed")
 		}
-		if err != nil {
+		if err = pluginruntime.CheckModelReply(headers, reply, err); err != nil {
 			return nil, err
 		}
 		if err = p.Check(ctx, j, cap); err != nil {
