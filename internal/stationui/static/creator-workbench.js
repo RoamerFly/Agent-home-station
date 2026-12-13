@@ -370,7 +370,7 @@
       return douyin ? state.account?.state === "saved" && state.account.available === true && !state.account.paused : state.account?.logged_in === true;
     }
     function roundAccess() {
-      if (standalone && connected()) return "独立版支持读取本人作品和评论，自动互动暂未接入。";
+      if (standalone && connected()) return "在「作品与发布」审核并确认发送。自动互动暂未接入。";
       if (!connected()) return "请先连接当前应用的账号。";
       if (douyin && !state.account.notice_agent_enabled) return "授权后可读取本人公开作品、视频页文字、评论和互动通知。抖音可能将通知标为已读。";
       return "";
@@ -944,7 +944,7 @@
     function roundState(group) {
       if (!group.manual && group.state === "pending" && !group.reason && timestamp(group.end) > Date.now() &&
         !group.comments.some((row) => row.like === "queued" || row.reply === "queued")) return "collecting";
-      return statusText[group.state] ? group.state : "pending";
+      return (standalone?.statuses || statusText)[group.state] ? group.state : "pending";
     }
 
     async function manageRound(group, hide) {
@@ -959,6 +959,7 @@
         if (await decision !== "cancel-round") return;
       }
       await run(name, async () => {
+        if (standalone) return standalone.cancelRound(group.id);
         await sendJSON(appURL + "/creator-rounds", {
           action: hide ? "round-hide" : "round-cancel",
           round_id: group.id, ...reviewAccount()
@@ -997,7 +998,7 @@
         node.disabled = blocked || replies && (!state.workFilter || douyin && !state.account?.replies_enabled);
         return node;
       });
-      content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), ...buttons));
+      content.append(element("div", "cw-round-tools", element("h3", "", standalone ? "手动回复" : "按作品聚合 · 30 分钟"), ...buttons));
       const day = element("input");
       day.type = "date"; day.value = state.day;
       day.addEventListener("change", () => {
@@ -1026,10 +1027,11 @@
         const expanded = state.expanded === group.id;
         const status = roundState(group);
         const name = work?.title || (group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
-        const time = group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
+        const time = standalone ? prettyTime(group.start, displayClock) : group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
-          element("span", "", time), pill(statusText[status], status === "completed" ? "green" : ""),
-          element("span", "", (group.comments.some((item) => item.danmaku) ? "互动 " : "评论 ") + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
+          element("span", "", time), pill((standalone?.statuses || statusText)[status], status === "completed" ? "green" : ""),
+          element("span", "", standalone ? "回复 " + group.comments.length + " · 已受理 " + group.comments.filter(item => item.reply === "accepted").length :
+            (group.comments.some((item) => item.danmaku) ? "互动 " : "评论 ") + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
             " · 已回复 " + group.comments.filter((item) => item.reply === "accepted").length));
         row.type = "button";
         row.setAttribute("aria-expanded", String(expanded));
@@ -1060,7 +1062,7 @@
         status.setAttribute("role", "status");
         content.append(status);
       } else if (state.roundFeedback) content.append(element("small", "cw-status", state.roundFeedback));
-      if (!access) content.append(rows);
+      if (!access || standalone && groups.length) content.append(rows);
       if (standalone) content.append(standalone.history());
       return content;
     }
@@ -1071,8 +1073,8 @@
       const unavailable = group.comments.filter((row) => row.like === "unavailable" || row.reply === "unavailable").length;
       const context = element("section", "cw-timeline", element("h3", "", "回合执行"),
         element("ol", "", element("li", "", "作品内容 · " + (work?.cached ? "已缓存" : work ? "已匹配" : "待识别")),
-          element("li", "", "已点赞 " + likes + " 条"), element("li", "", "已回复 " + replies + " 条")));
-      if (unavailable) context.append(element("p", "muted", "已跳过 " + unavailable + " 条平台已无法读取的目标。"));
+          standalone ? null : element("li", "", "已点赞 " + likes + " 条"), element("li", "", (standalone ? "平台已受理 " : "已回复 ") + replies + " 条")));
+      if (unavailable) context.append(element("p", "muted", "已跳过 " + unavailable + (standalone ? " 条不再适合回复的目标。" : " 条平台已无法读取的目标。")));
       if (group.reason) context.append(element("p", "muted", group.reason));
       else if (roundState(group) === "collecting") {
         context.append(element("p", "muted", "当前互动已处理，继续收录窗口内的新互动。"));
@@ -1081,13 +1083,18 @@
       const actionKey = "round-manage-" + group.id;
       const manage = button(state.busy.has(actionKey) ? "正在处理…" : hide ? "移出列表" : "取消回合", "quiet", () => void manageRound(group, hide));
       manage.disabled = state.busy.has(actionKey);
-      context.append(manage, message(actionKey));
+      if (!standalone || group.state === "running" && !group.stopping) context.append(manage, message(actionKey));
       const comments = element("section", "cw-comments", element("h3", "", douyin ? "主评论与对自己的回复" : group.comments.some((row) => row.danmaku) ? "本回合互动" : "本回合评论"));
       for (const row of group.comments) {
         const details = element("article", "cw-comment", element("div", "", element("b", "", row.danmaku ? "弹幕" : row.author || "互动通知"),
           element("time", "", prettyTime(row.time, displayClock))),
           element("p", "", row.text || (row.danmaku ? "弹幕正文不可用" : "通知已收取，评论正文待读取")));
         if (row.draft) details.append(element("p", "cw-message-body", (row.reply === "accepted" ? "我 · " : "回复草稿 · ") + row.draft));
+        if (standalone) {
+          details.append(blank(row.reply_id ? "平台已受理 · 回复编号 " + row.reply_id : row.reason || "等待提交"));
+          comments.append(details);
+          continue;
+        }
         if (row.reply === "accepted" && !row.draft) details.append(blank("已核对到本账号的回复。"));
         if (row.like === "manual_unliked") details.append(blank("已手动取消点赞。"));
         if (row.like === "comments_closed" || row.reply === "comments_closed") details.append(blank("B 站评论区已关闭，已跳过互动。"));
@@ -1678,6 +1685,27 @@
       if (!workReviewBusy(work)) void revealReviewThreads(work, state.fullReviewLists.has(key));
     }
 
+    async function sendSavedReview(work, rows) {
+      if (workReviewBusy(work) || !rows.length) return;
+      const key = reviewKey(work);
+      work.reviewAction = "review-confirm";
+      const task = run("review-" + key, async () => {
+        const round = await standalone.sendReview(work, rows);
+        if (!round || !state.works.includes(work)) return;
+        state.reviews.delete(key);
+        standalone.leaveDraft();
+        state.day = dateKey.format(new Date(round.started));
+        state.expanded = round.id;
+        state.workFilter = work.id;
+        state.statusFilter = "";
+        showPage("rounds");
+      }, false);
+      updateCommentColumn(work);
+      await task;
+      work.reviewAction = "";
+      updateCommentColumn(work);
+    }
+
     async function saveReviewEdits(work, rows) {
       const key = reviewKey(work);
       if (workReviewBusy(work)) return;
@@ -1788,6 +1816,8 @@
       input.placeholder = generating ? "正在生成草稿…" : "尚未生成草稿，可点 AI 回复或手动填写";
       input.setAttribute("aria-label", "回复 " + (row.author || "评论者") + " 的草稿");
       input.dataset.focusKey = name;
+      const publish = standalone && button("发送", "quiet", () => void sendSavedReview(work, [row]));
+      if (publish) publish.disabled = busy || !row.draft.trim() || row.editor !== row.draft;
       const send = button(standalone ? "保存修改" : sending ? "发送中…" : "发送", "primary");
       send.type = "submit";
       send.disabled = busy || generating || sending || (standalone ? row.editor === row.draft : !row.editor.trim());
@@ -1797,11 +1827,12 @@
         row.editor = input.value;
         state.reviewSelection.set(reviewKey(work), row.id);
         send.disabled = standalone ? row.editor === row.draft : !ready;
+        if (publish) publish.disabled = !ready || row.editor !== row.draft;
         updateConfirm();
         restoreCommentViewport(viewport, panel);
       });
       const form = element("form", "cw-comment-form cw-inline-review", input,
-        element("div", "cw-inline-review-actions", send),
+        element("div", "cw-inline-review-actions", send, publish || null),
         message(name), message(operation));
       form.dataset.reviewDraftId = row.id;
       form.addEventListener("submit", (event) => {
@@ -2202,13 +2233,19 @@
         const waiting = workReviewBusy(work);
         const ready = () => drafts.filter((row) => row.editor.trim() && !row.requestID);
         if (drafts.length) {
+          const publish = standalone && button("确认发送", "quiet", () => void sendSavedReview(work, ready()));
           const send = standalone ? button("保存全部修改", "primary", () => void saveReviewEdits(work, drafts))
             : button("确认发送", "primary", () => void changeWorkReview(work, "review-confirm",
             ready().map((row) => ({ id: row.id, text: row.editor }))));
           send.dataset.focusKey = "review-send-" + key;
           const updateConfirm = () => {
             if (standalone) {
-              send.disabled = waiting || !drafts.some(row => row.editor !== row.draft);
+              const dirty = drafts.some(row => row.editor !== row.draft);
+              send.disabled = waiting || !dirty;
+              publish.disabled = waiting || dirty || !ready().length;
+              publish.textContent = "确认发送（" + ready().length + "）";
+              publish.title = dirty ? "请先保存全部修改" : "核对账号、作品和回复内容";
+
               updateNavigation();
               return;
             }
@@ -2219,6 +2256,7 @@
             updateNavigation();
           };
           updateConfirm();
+          if (publish) tools.prepend(publish);
           tools.prepend(send);
           const byID = new Map(drafts.map((row) => [row.id, { row, busy: waiting, updateConfirm }]));
           reviewFor = (id) => byID.get(id);
@@ -2782,7 +2820,7 @@
     });
     if (standalone) {
       standalone.mount({state, showPage, render, openWork, openAccount, usageBoard, loadSelectedWork, loadWorkComments,
-        currentWork, commentListKey, navButtons, panel, error, loadWorkUsage, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
+        currentWork, commentListKey, navButtons, panel, error, loadWorkUsage, sendSavedReview, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
       render();
       void standalone.enter(state.page);
       return { refresh: refreshPage };

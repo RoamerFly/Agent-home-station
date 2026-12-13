@@ -78,6 +78,9 @@ type reviewer struct {
 
 func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib ReviewLibrary) {
 	svc := &reviewer{s, lib, ctx}
+	if delivery, ok := lib.(deliveryLibrary); ok {
+		svc.registerDelivery(mux, delivery)
+	}
 	mux.HandleFunc("POST /api/review", func(w http.ResponseWriter, r *http.Request) {
 		var q reviewRequest
 		if !readRequest(r, &q) || !q.target("1").valid() || q.Login == "" {
@@ -142,8 +145,16 @@ func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string) (
 	for _, id := range ids {
 		included[id] = true
 	}
+	b, err := s.book(q)
+	if err != nil {
+		return nil, err
+	}
+	blocked := b.blocked(q.Work)
 	var rows []reviewRow
 	for _, item := range set.Items {
+		if blocked[item.ID] {
+			continue
+		}
 		if ids != nil && !included[item.ID] {
 			continue
 		}

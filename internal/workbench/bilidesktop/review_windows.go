@@ -41,6 +41,7 @@ func (l *Library) Review(ctx context.Context, mid, revision, id string) (bilibil
 		}
 		var note ownerNote
 		set.CatalogAt = catalogAt
+		set.AID = w.AID
 		set.NoteAt, err = l.cache(ctx, db, mid, "note", id, &note, false)
 		if err != nil {
 			return empty, err

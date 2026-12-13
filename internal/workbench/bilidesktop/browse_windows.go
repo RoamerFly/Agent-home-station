@@ -64,20 +64,7 @@ func (l *Library) reader(cookie string) biliplatform.Get {
 		}
 		defer res.Body.Close()
 		if res.StatusCode == 412 || res.StatusCode == 429 {
-			now := time.Now()
-			until := now.Add(2 * time.Minute)
-			hint := res.Header.Get("Retry-After")
-			if seconds, e := strconv.ParseUint(hint, 10, 32); e == nil {
-				if t := now.Add(time.Duration(seconds) * time.Second); t.After(until) {
-					until = t
-				}
-			} else if t, e := http.ParseTime(hint); e == nil && t.After(until) {
-				until = t
-			}
-			if hostfile.WritePrivate(pause, []byte(until.Format(time.RFC3339))) != nil {
-				return nil, errStorage
-			}
-			return nil, fmt.Errorf("B 站 HTTP %d，请在 %s 后重试", res.StatusCode, until.Format("01-02 15:04:05"))
+			return nil, l.throttle(res)
 		}
 		if res.StatusCode != 200 {
 			return nil, fmt.Errorf("B 站 HTTP %d", res.StatusCode)
@@ -99,12 +86,32 @@ func (l *Library) reader(cookie string) biliplatform.Get {
 			return env.Data, nil
 		case 12002, 12061:
 			return nil, errClosed
+		case 12006, 12022:
+			return nil, fmt.Errorf("B 站返回 %d，%w", *env.Code, biliplatform.ErrMissing)
 		case -101:
 			return nil, errors.New("B 站登录已过期，请重新连接")
 		default:
 			return nil, fmt.Errorf("B 站返回 %d", *env.Code)
 		}
 	}
+}
+
+func (l *Library) throttle(res *http.Response) error {
+	pause := filepath.Join(l.dir, "retry-at")
+	now := time.Now()
+	until := now.Add(2 * time.Minute)
+	hint := res.Header.Get("Retry-After")
+	if seconds, e := strconv.ParseUint(hint, 10, 32); e == nil {
+		if t := now.Add(time.Duration(seconds) * time.Second); t.After(until) {
+			until = t
+		}
+	} else if t, e := http.ParseTime(hint); e == nil && t.After(until) {
+		until = t
+	}
+	if hostfile.WritePrivate(pause, []byte(until.Format(time.RFC3339))) != nil {
+		return errStorage
+	}
+	return fmt.Errorf("B 站 HTTP %d，请在 %s 后重试", res.StatusCode, until.Format("01-02 15:04:05"))
 }
 
 func (l *Library) profile(ctx context.Context, cookie string) (account, map[string]any, error) {

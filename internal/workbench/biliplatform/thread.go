@@ -26,7 +26,17 @@ func validRoot(root map[string]any, oid, kind, id string) bool {
 }
 
 func Thread(ctx context.Context, get Get, oid, kind, rootID string) (map[string]any, []map[string]any, error) {
+	return thread(ctx, get, oid, kind, rootID, false)
+}
+
+// VerifiedThread checks every page before declaring an owner reply absent.
+func VerifiedThread(ctx context.Context, get Get, oid, rootID string) (map[string]any, []map[string]any, error) {
+	return thread(ctx, get, oid, "1", rootID, true)
+}
+
+func thread(ctx context.Context, get Get, oid, kind, rootID string, strict bool) (map[string]any, []map[string]any, error) {
 	var root map[string]any
+	total := -1
 	rows := []map[string]any{}
 	seen := map[string]bool{}
 	for page := 1; ; page++ {
@@ -44,12 +54,25 @@ func Thread(ctx context.Context, get Get, oid, kind, rootID string) (map[string]
 		if !validRoot(root, oid, kind, rootID) {
 			return nil, nil, errors.New("主评论与该视频不匹配")
 		}
+		if strict {
+			n, err := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
+			if err != nil || n < 0 || total >= 0 && total != n || data["replies"] != nil && pageRows == nil {
+				return nil, nil, errors.New("楼层数据已变化，请刷新评论")
+			}
+			if count := biliString(root["rcount"]); count != "" && count != strconv.Itoa(n) {
+				return nil, nil, errors.New("楼层回复数量不符")
+			}
+			total = n
+		}
 		before := len(rows)
 		for _, value := range pageRows {
 			item := biliMap(value)
 			id := biliCommentID(item, "rpid")
 			if !biliInteger.MatchString(id) || seen[id] || biliCommentID(item, "root") != rootID ||
 				biliString(item["oid"]) != oid || biliString(item["type"]) != kind {
+				if strict {
+					return nil, nil, errors.New("楼层回复不匹配")
+				}
 				continue
 			}
 			seen[id] = true
@@ -57,6 +80,9 @@ func Thread(ctx context.Context, get Get, oid, kind, rootID string) (map[string]
 		}
 		count, countErr := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
 		if countErr == nil && page*PageSize >= count || countErr != nil && len(pageRows) < PageSize {
+			if strict && len(rows) != total {
+				return nil, nil, errors.New("楼层回复读取不完整")
+			}
 			return root, rows, nil
 		}
 		if before == len(rows) {

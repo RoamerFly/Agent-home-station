@@ -1,0 +1,325 @@
+package assistant
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbench/bilibili"
+)
+
+type deliveryLibrary interface {
+	CurrentLogin(mid, login string) bool
+	Submit(context.Context, bilibili.Submission, func() error) bilibili.Outcome
+}
+
+type selection struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+type deliveryRequest struct {
+	reviewRequest
+	Drafts []selection `json:"drafts"`
+}
+type deliveryItem struct {
+	reviewRow
+	bilibili.Outcome
+}
+type deliveryRound struct {
+	ID       string         `json:"id"`
+	Work     string         `json:"work"`
+	Started  time.Time      `json:"started"`
+	State    string         `json:"state"`
+	Reason   string         `json:"reason,omitempty"`
+	Stopping bool           `json:"stopping,omitempty"`
+	Items    []deliveryItem `json:"items"`
+}
+type deliveryBook struct {
+	Rounds []deliveryRound `json:"rounds"`
+	Next   time.Time       `json:"next"`
+}
+type deliveryResult struct {
+	Proof  string          `json:"proof,omitempty"`
+	Round  *deliveryRound  `json:"round,omitempty"`
+	Rounds []deliveryRound `json:"rounds,omitempty"`
+}
+
+var errDispatch = errors.New("已有发送任务，请在「执行回合」查看")
+var errApproval = errors.New("确认内容、账号或评论已变化，请重新核对后发送")
+
+func (q reviewRequest) journal() string {
+	q.Work = ""
+	return "deliveries-" + q.target("").digest() + ".bin"
+}
+func (b deliveryBook) latest() string {
+	if len(b.Rounds) == 0 {
+		return ""
+	}
+	return b.Rounds[0].ID
+}
+func (b deliveryBook) blocked(work string) map[string]bool {
+	ids := map[string]bool{}
+	for _, r := range b.Rounds {
+		if r.Work == work {
+			for _, item := range r.Items {
+				switch item.State {
+				case "accepted", "uncertain", "queued":
+					ids[item.ID] = true
+				}
+			}
+		}
+	}
+	return ids
+}
+func (s *reviewer) dispatchLock() (func(), error) {
+	release, err := hostfile.TryLock(filepath.Join(s.dir, "dispatch.lock"))
+	if hostfile.IsLockBusy(err) {
+		return nil, errDispatch
+	}
+	if err != nil {
+		return nil, errStorage
+	}
+	return release, nil
+}
+func (s *reviewer) updateRound(q reviewRequest, id string, fn func(*deliveryRound, *deliveryBook) error) error {
+	var b deliveryBook
+	return s.record(q.journal(), &b, func() error {
+		if id == "" || b.latest() != id || b.Rounds[0].State != "running" {
+			return errConflict
+		}
+		return fn(&b.Rounds[0], &b)
+	})
+}
+func (r *deliveryRound) finish(state, reason string) {
+	r.State, r.Reason = state, reason
+	for i, it := range r.Items {
+		switch it.State {
+		case "queued":
+			r.Items[i].Outcome = bilibili.Outcome{State: "cancelled", Reason: "未提交"}
+		case "uncertain":
+			r.State, r.Reason = "uncertain", it.Reason
+		}
+	}
+}
+func (s *reviewer) book(q reviewRequest) (deliveryBook, error) {
+	var b deliveryBook
+	err := s.record(q.journal(), &b, nil)
+	if err != nil || len(b.Rounds) == 0 || b.Rounds[0].State != "running" {
+		return b, err
+	}
+	release, err := s.dispatchLock()
+	if errors.Is(err, errDispatch) {
+		return b, nil
+	}
+	if err != nil {
+		return b, err
+	}
+	defer release()
+	err = s.updateRound(q, b.latest(), func(r *deliveryRound, _ *deliveryBook) error {
+		r.finish("interrupted", "上次执行中断，未提交的项目已停止。")
+		return nil
+	})
+	if err != nil && !errors.Is(err, errConflict) {
+		return b, err
+	}
+	var fresh deliveryBook
+	err = s.record(q.journal(), &fresh, nil)
+	return fresh, err
+}
+
+func (s *reviewer) registerDelivery(mux *http.ServeMux, lib deliveryLibrary) {
+	mux.HandleFunc("POST /api/delivery", func(w http.ResponseWriter, r *http.Request) {
+		var q deliveryRequest
+		if !readRequest(r, &q) || !commentID.MatchString(q.Account) || q.Login == "" || !lib.CurrentLogin(q.Account, q.Login) {
+			respond(w, nil, errApproval)
+			return
+		}
+		out, err := s.delivery(r.Context(), lib, q)
+		if !lib.CurrentLogin(q.Account, q.Login) {
+			err = errApproval
+		}
+		respond(w, out, err)
+	})
+}
+
+func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliveryRequest) (deliveryResult, error) {
+	var out deliveryResult
+	q := in.reviewRequest
+	b, err := s.book(q)
+	if err != nil {
+		return out, err
+	}
+	switch q.Action {
+	case "list":
+		return deliveryResult{Rounds: b.Rounds}, nil
+	case "cancel":
+		return out, s.updateRound(q, q.Previous, func(r *deliveryRound, _ *deliveryBook) error {
+			r.Stopping = true
+			r.Reason = "正在停止，已提交的请求无法撤回。"
+			return nil
+		})
+	case "preview", "confirm":
+		if !q.target("1").valid() || len(in.Drafts) == 0 {
+			return out, errApproval
+		}
+		if len(b.Rounds) > 0 && b.Rounds[0].State == "running" {
+			return out, errDispatch
+		}
+	default:
+		return out, errors.New("未知的发送操作")
+	}
+	set, err := s.lib.Review(ctx, q.Account, q.Login, q.Work)
+	if err != nil {
+		return out, err
+	}
+	cfg, err := s.read()
+	if err != nil {
+		return out, err
+	}
+	rows := map[string]bilibili.ReviewTarget{}
+	for _, t := range set.Items {
+		rows[t.ID] = t
+	}
+	skip := b.blocked(q.Work)
+	r := deliveryRound{Work: q.Work, State: "running"}
+	for _, sel := range in.Drafts {
+		t, ok := rows[sel.ID]
+		if skip[sel.ID] {
+			return out, errors.New("该评论已在队列、已有回执或结果待核对，请查看「执行回合」")
+		}
+		if !ok {
+			return out, errors.New("仅支持未回复的文字主评论和直接回复号主的文字楼层，请刷新评论核对")
+		}
+		if t.Identity == "" || !q.target(t.ID).valid() {
+			return out, errApproval
+		}
+		delete(rows, sel.ID)
+		d, err := s.draft(q.target(sel.ID), nil)
+		if err != nil {
+			return out, err
+		}
+		if d.Revision != sel.Version || strings.TrimSpace(d.Text) == "" || len(d.Text) > 12000 {
+			return out, errApproval
+		}
+		r.Items = append(r.Items, deliveryItem{reviewRow{t, d.Text, d.Revision}, bilibili.Outcome{State: "queued"}})
+	}
+	raw, _ := json.Marshal([]any{q.Account, q.Login, set.AID, set.Checked, set.CatalogAt, set.NoteAt, cfg.Revision, b.latest(), r})
+	proof := fmt.Sprintf("%x", sha256.Sum256(raw))
+	if q.Action == "preview" {
+		return deliveryResult{Proof: proof, Round: &r}, nil
+	}
+	if in.Confirm != proof || ctx.Err() != nil {
+		return out, errApproval
+	}
+	release, err := s.dispatchLock()
+	if err != nil {
+		return out, err
+	}
+	unlock, err := s.lease(q)
+	if err != nil {
+		release()
+		return out, errReviewBusy
+	}
+	done := func() { unlock(); release() }
+	r.Started, r.ID = time.Now(), rand.Text()
+	var disk deliveryBook
+	err = s.record(q.journal(), &disk, func() error {
+		if disk.latest() != b.latest() {
+			return errConflict
+		}
+		disk.Rounds = append([]deliveryRound{r}, disk.Rounds...)
+		return nil
+	})
+	if err != nil {
+		done()
+		return out, err
+	}
+	go s.dispatch(lib, q, r, set, cfg.Revision, done)
+	return deliveryResult{Round: &r}, nil
+}
+
+// Save an ambiguous outcome BEFORE crossing the network boundary. A crash
+// after this point must never turn the same comment back into a retry.
+func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRound, set bilibili.ReviewSet, revision string, done func()) {
+	defer done()
+	ctx := s.lifetime
+	finish := func(state, reason string) {
+		_ = s.updateRound(q, r.ID, func(current *deliveryRound, _ *deliveryBook) error {
+			current.finish(state, reason)
+			return nil
+		})
+	}
+	for i, it := range r.Items {
+		for {
+			var b deliveryBook
+			if s.record(q.journal(), &b, nil) != nil || b.latest() != r.ID {
+				return
+			}
+			if b.Rounds[0].Stopping || ctx.Err() != nil {
+				finish("cancelled", "已停止发送")
+				return
+			}
+			delay := time.Until(b.Next)
+			if delay <= 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(min(delay, 500*time.Millisecond)):
+			}
+		}
+		check := func() error {
+			cfg, err := s.read()
+			if err != nil || cfg.Revision != revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
+				return errApproval
+			}
+			d, err := s.draft(q.target(it.ID), nil)
+			if err != nil || d.Revision != it.Version || d.Text != it.Draft {
+				return errApproval
+			}
+			return nil
+		}
+		if err := check(); err != nil {
+			finish("failed", err.Error())
+			return
+		}
+		input := bilibili.Submission{MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
+		result := lib.Submit(ctx, input, func() error {
+			if err := check(); err != nil {
+				return err
+			}
+			return s.updateRound(q, r.ID, func(cur *deliveryRound, b *deliveryBook) error {
+				if ctx.Err() != nil || cur.Stopping || cur.Items[i].State != "queued" {
+					return errApproval
+				}
+				cur.Items[i].Outcome = bilibili.Outcome{State: "uncertain", Reason: "尚无明确回执，请先到 B 站核对，不会自动重发。"}
+				b.Next = time.Now().Add(6 * time.Second)
+				return nil
+			})
+		})
+		stop := false
+		if s.updateRound(q, r.ID, func(cur *deliveryRound, _ *deliveryBook) error {
+			cur.Items[i].Outcome = result
+			switch {
+			case cur.Stopping:
+				cur.finish("cancelled", "已停止发送")
+			case result.State == "uncertain" || result.State == "not_submitted":
+				cur.finish("failed", result.Reason)
+			case i == len(r.Items)-1:
+				cur.finish("completed", "")
+			}
+			stop = cur.State != "running"
+			return nil
+		}) != nil || stop {
+			return
+		}
+	}
+}

@@ -19,7 +19,7 @@ type fixtureTransport struct {
 	Fail   func() bool
 }
 
-var reviewFixture bool
+var reviewFixture, deliveryFixture bool
 var fixtureMP4 = []byte("test-only-video")
 
 func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -44,6 +44,17 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			_ = png.Encode(rr, img)
 		}
 		return rr.Result(), nil
+	}
+	if deliveryFixture && r.Method == "POST" && r.URL.String() == "https://api.bilibili.com/x/v2/reply/add" {
+		if r.ParseForm() != nil || r.PostForm.Get("csrf") != "fixture-csrf" || r.PostForm.Get("oid") != "777" || !strings.Contains(r.Header.Get("Cookie"), "fixture-first") {
+			return nil, fmt.Errorf("invalid synthetic credentials")
+		}
+		parent := r.PostForm.Get("parent")
+		f.Record("POST " + r.PostForm.Get("root") + " " + parent + " " + r.PostForm.Get("message"))
+		if parent == "106" {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"rpid":987654321012345678,"reply":{"root":101,"parent":101,"oid":777,"mid":101}}}`))}, nil
 	}
 	if r.Method != "GET" || (r.URL.Host != "api.bilibili.com" && r.URL.Host != "passport.bilibili.com") {
 		return nil, fmt.Errorf("unexpected platform request")
@@ -104,11 +115,20 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "/x/v2/reply/reply":
 		if reviewFixture {
 			root := q.Get("root")
+			if deliveryFixture {
+				switch root {
+				case "101":
+					raw = `{"code":0,"data":{"root":{"rpid":101,"mid":302,"oid":777,"type":1,"root":0,"content":{"message":"第一条"}},"page":{"count":0},"replies":[]}}`
+					return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(raw))}, nil
+				case "103":
+					return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(`{"code":12006}`))}, nil
+				}
+			}
 			mid, id := "304", "106"
 			if root == "105" {
 				mid, id = "101", "107"
 			}
-			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
+			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0,"mid":101,"content":{"message":"作者根评论"}},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
 			break
 		}
 		if q.Get("root") != "101" {

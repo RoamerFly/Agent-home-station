@@ -119,6 +119,10 @@
       state.errors.clear();
       state.reviews.clear();
       state.reviewJobs.clear();
+      state.groups=[];
+      state.expanded="";
+      clearTimeout(roundTimer);
+      ++roundRequest;
       state.reviewSelection.clear();
       state.fullReviewLists.clear();
       state.workFilter="";
@@ -190,6 +194,62 @@
       row.version=saved.revision;
     }
   }
+  let roundTimer,roundRequest=0;
+  function delivery(action,extra={}){
+    const {account}=host.state;
+    return api("delivery",{account:account.mid,login:account.revision,action,...extra});
+  }
+  async function sendReview(work,rows){
+    const {state}=host;
+    const ticket=accountEpoch;
+    if(!state.works.includes(work)||work.account!==state.account.mid||rows.some(row=>row.draft!==row.editor))throw Error("请核对账号和已保存的修改。");
+    if(hasEdits()||assistant.hasDraftChanges())throw Error("请先保存全部修改。");
+    const args={work:work.id,drafts:rows.map(({id,version})=>({id,version}))};
+    const {proof,round}=await delivery("preview",args);
+    if(ticket!==accountEpoch||!state.works.includes(work))return;
+    const {element,button}=ui;
+    const dialog=element("dialog","cw-cleanup cw-cleanup-confirm");
+    dialog.setAttribute("aria-label","核对发送内容");
+    const back=button("返回修改","",()=>dialog.close());
+    back.autofocus=true;
+    const items=element("div","cw-cleanup-results");
+    for(const row of round.items){
+      items.append(element("article","cw-comment",element("b","",row.author+" · 评论 "+row.id),
+        element("p","",row.text),element("p","cw-message-body","回复 · "+row.draft)));
+    }
+    dialog.append(element("h3","","向 B 站发送 "+round.items.length+" 条公开回复？"),
+      element("p","","UID "+work.account+" · "+work.title+" · "+work.id),items,
+      element("p","muted","发送前会复核原评论。取消回合只能停止尚未提交的回复。"),
+      element("div","cw-tools",back,button("确认发送到 B 站","primary",()=>dialog.close("approve"))));
+    root.append(dialog);
+    const decision=new Promise(resolve=>dialog.addEventListener("close",()=>resolve(dialog.returnValue),{once:true}));
+    dialog.showModal();
+    const result=await decision;
+    dialog.remove();
+    if(result!=="approve"||ticket!==accountEpoch||!state.works.includes(work))return;
+    const reply=await delivery("confirm",{...args,confirm:proof});
+    if(ticket===accountEpoch)return reply.round;
+  }
+  async function loadRounds(){
+    const {state}=host;
+    const ticket=accountEpoch,request=++roundRequest;
+    clearTimeout(roundTimer);
+    try{
+      const [items,book]=await Promise.all([historyRows(),state.account.logged_in?delivery("list"):{}]);
+      if(ticket!==accountEpoch||request!==roundRequest)return;
+      tasks=items;
+      state.groups=(book.rounds||[]).filter(r=>ui.dateKey.format(new Date(r.started))===state.day)
+        .map(r=>({...r,manual:true,workID:r.work,start:r.started,comments:r.items.map(item=>({...item,time:r.started}))}));
+      if(state.page==="rounds"&&state.groups.some(g=>g.state==="running")){
+        roundTimer=setTimeout(()=>{if(state.page==="rounds")void loadRounds();},1000);
+      }
+      host.error("rounds","");
+    }catch(error){
+      if(ticket!==accountEpoch||request!==roundRequest)return;
+      host.error("rounds",error);
+    }
+    if(state.page==="rounds")host.render();
+  }
   function hasEdits(){
     return host&&[...host.state.reviews.values()].some(rows=>rows.some(row=>row.draft!==row.editor));
   }
@@ -200,7 +260,8 @@
   });
 
   const local={
-    account,review,beginReview,saveReview,
+    account,review,beginReview,saveReview,sendReview,
+    cancelRound:id=>delivery("cancel",{previous:id}),
     canOpenAccount(){
       if(!hasEdits()){report();return true;}
       report("请在「作品与发布」保存审核修改，再切换账号。");
@@ -213,7 +274,7 @@
       work.noteRevision=result.version;
       return result;
     },
-    statuses:{started:"未收到结束记录",generated:"已生成",offline:"连接中断",changed:"设置已变更",cancelled:"已取消",timeout:"已超时",failed:"生成失败"},
+    statuses:{started:"未收到结束记录",generated:"已生成",offline:"连接中断",changed:"设置已变更",cancelled:"已取消",timeout:"已超时",failed:"失败",running:"执行中",completed:"已完成",uncertain:"待核对",interrupted:"已中断"},
     pageSize:20,
     mount(context) {
       host=context;
@@ -234,17 +295,8 @@
         await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false)]);
         if(host.state.page===page)host.render();
       } else if(page==="settings") await assistant.loadSettings();
-      else if(page==="rounds"){
-        const ticket=accountEpoch;
-        try{
-          const items=await historyRows();
-          if(ticket!==accountEpoch)return false;
-          tasks=items;
-          host.error("rounds","");
-        }
-        catch(error){host.error("rounds",error);}
-        if(host.state.page===page)host.render();
-      } else if(page==="works"){
+      else if(page==="rounds")await loadRounds();
+      else if(page==="works"){
         if(host.state.account.logged_in)await loadLibrary(false);
         if(refresh&&host.currentWork())await host.loadWorkComments(host.currentWork(),{refresh:true});
         else await host.loadSelectedWork();

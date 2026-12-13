@@ -1,7 +1,9 @@
 package bilibili
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -9,7 +11,7 @@ import (
 // older browser snapshots cannot establish that a target is eligible.
 type ReviewSet struct {
 	Checked, CatalogAt, NoteAt int64
-	Note, NoteVersion          string
+	Note, NoteVersion, AID     string
 	Items                      []ReviewTarget
 	Unknown                    int
 }
@@ -20,6 +22,7 @@ type ReviewTarget struct {
 	Author   string `json:"author"`
 	Text     string `json:"text"`
 	RootText string `json:"-"`
+	Identity string `json:"identity"`
 }
 
 func (s Snapshot) Review(mid string) (ReviewSet, error) {
@@ -71,7 +74,10 @@ func (s Snapshot) Review(mid string) (ReviewSet, error) {
 			if mine[rid] || replied[rid] || text == "" {
 				return
 			}
-			set.Items = append(set.Items, ReviewTarget{ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText})
+			// Bind a reviewed reply to the original author's identity, parent, text
+			// and thread without exposing additional member IDs to the model.
+			digest := sha256.Sum256([]byte(strings.Join([]string{root, id(row, "mid"), rootText, rid, id(r, "mid"), id(r, "parent"), text}, "\x00")))
+			set.Items = append(set.Items, ReviewTarget{ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText, Identity: fmt.Sprintf("%x", digest)})
 		}
 		add(row, "")
 		for _, child := range children {

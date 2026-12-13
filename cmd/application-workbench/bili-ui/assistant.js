@@ -18,7 +18,7 @@ const editor=bind("editor",element("div","cw-comment-form cw-inline-review",
   bind("proposal",element("div","readonly",tools(element("b","","AI 建议"),action("dismiss","丢弃建议"),action("accept","采用到草稿")),
     bind("suggestion",element("p","cw-message-body"))),{hidden:true}),
   bind("draft",element("textarea"),{rows:3,placeholder:"写下回复，保存到本机。不会发送到平台。"}),
-  element("div","cw-comment-compose-tools",action("cancelEdit","取消"),tools(action("generate","生成建议"),action("saveDraft","保存草稿","primary"))),
+  element("div","cw-comment-compose-tools",action("cancelEdit","取消"),tools(action("generate","生成建议"),action("saveDraft","保存草稿","primary"),action("sendDraft","发送"))),
   bind("draftStatus",element("p","cw-status"))),{hidden:true});
 $("draft").setAttribute("aria-label","回复草稿");
 $("draftStatus").setAttribute("role","status");
@@ -226,6 +226,8 @@ async function editComment(work,item,root,ai){
   const parent=host.state.workComments.get(host.commentListKey(work))?.rows.find(row=>row.id===root);
   const entry={target,item,parent,work};
   editing=entry;
+  $("sendDraft").hidden=!work.account;
+  $("sendDraft").disabled=true;
   host.render();
   $("editor").hidden=false;
   $("editor").scrollIntoView({block:"nearest"});
@@ -238,27 +240,49 @@ async function editComment(work,item,root,ai){
     entry.saved=saved;
     updateConfig(v);
     $("draft").value=saved.text;
+    updateSend();
     $("draft").disabled=$("saveDraft").disabled=$("generate").disabled=false;
     $("draft").focus();
     if(ai)$("generate").click();
     else statusText(saved.text?"已读取本机草稿":"仅保存到本机");
   } catch(e){if(editing===entry)statusText(e.message);}
 }
-$("draft").oninput=()=>statusText(dirty()?"尚未保存":"仅保存到本机");
+function updateSend(){
+  $("sendDraft").disabled=!editing?.saved?.text.trim()||editing.saving||dirty();
+}
+$("draft").oninput=()=>{
+  updateSend();
+  statusText(dirty()?"尚未保存":"仅保存到本机");
+};
+$("sendDraft").onclick=async()=>{
+  const entry=editing;
+  if(!entry?.work.account||dirty()||entry.saving)return;
+  const {text,revision}=entry.saved;
+  const fields=editor.querySelectorAll("button,textarea");
+  fields.forEach(field=>field.disabled=true);
+  try{
+    await host.sendSavedReview(entry.work,[{id:entry.item.id,draft:text,editor:text,version:revision}]);
+  }finally{
+    fields.forEach(field=>field.disabled=false);
+    updateSend();
+  }
+};
 $("saveDraft").onclick=async()=>{
   const entry=editing;
   entry.saving=true;
+  updateSend();
   $("saveDraft").disabled=true;
   try {
     entry.saved=await request("draft",{target:entry.target,save:{text:$("draft").value,revision:entry.saved.revision}});
     statusText(dirty()?"仍有未保存的修改":"已保存到本机");
   } catch(e){statusText(e.message);}
-  finally {entry.saving=false;$("saveDraft").disabled=false;}
+  finally {entry.saving=false;$("saveDraft").disabled=false;updateSend();}
 };
 $("dismiss").onclick=()=>{cancelProposal();statusText(dirty()?"尚未保存":"已丢弃建议");};
 $("accept").onclick=()=>{
   if($("draft").value&&!confirm("用这条建议替换编辑框里的内容？保存后才会更新本机草稿。"))return;
   $("draft").value=$("suggestion").textContent;
+  updateSend();
   cancelProposal();
   statusText("已采用，尚未保存");
   $("draft").focus();
@@ -308,7 +332,7 @@ $("generate").onclick=async()=>{
 };
 
 return {
-  settings, loadSettings, leaving, leaveDraft, showAccount,
+  settings, loadSettings, leaving, leaveDraft, showAccount, hasDraftChanges:dirty,
   resetAccount(){
     if(!editing?.work.account)return;
     cancelProposal();
