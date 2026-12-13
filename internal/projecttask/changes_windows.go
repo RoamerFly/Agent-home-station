@@ -51,6 +51,8 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 	}
 	var data []byte
 	switch req.Operation {
+	case ProcessRun:
+		return normalizeProcess(req)
 	case "server_copy", "server_move", "server_rename":
 		var f struct {
 			ResumeFrom      json.RawMessage `json:"resume_from"`
@@ -258,6 +260,9 @@ func (a Access) lockChanges() (func(), error) {
 func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, binary string, store *pluginhost.Store, observe func(string)) (tooltask.Plan, error) {
 	var p changeSpec
 	var plan tooltask.Plan
+	if req.Operation == ProcessRun {
+		return a.resolveProcess(w, req, data, binary, store)
+	}
 	if !validChangeRoots(req) || tooltask.Decode(req.Parameters, &p) != nil {
 		return plan, tooltask.ErrInvalid
 	}
@@ -529,11 +534,17 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 			return empty, tooltask.ErrChanged
 		}
 		var want, got changeSpec
-		if tooltask.Decode(normalized.Parameters, &want) != nil || tooltask.Decode(bound.Parameters, &got) != nil || sumJSON(want) != sumJSON(got) {
+		if req.Operation == ProcessRun {
+			// SQLite can canonicalize the argument object's key order.
+			var requested, saved processSpec
+			if tooltask.Decode(normalized.Parameters, &requested) != nil || tooltask.Decode(bound.Parameters, &saved) != nil || requested != saved {
+				return empty, tooltask.ErrChanged
+			}
+		} else if tooltask.Decode(normalized.Parameters, &want) != nil || tooltask.Decode(bound.Parameters, &got) != nil || sumJSON(want) != sumJSON(got) {
 			return empty, tooltask.ErrChanged
 		}
 		verified.Reused = child.Reused
-		if verified.State == "completed" && !verified.Reused {
+		if req.Operation != ProcessRun && verified.State == "completed" && !verified.Reused {
 			g := w.roots[req.Resources[len(req.Resources)-1]]
 			if want.Permanent {
 				if e := verifyPurge(w, req, g, want, verified); e != nil {

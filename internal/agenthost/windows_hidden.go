@@ -24,6 +24,7 @@ type WindowsConfig struct {
 	// Host-only path to the account's owner-approved music registration. It is
 	// never accepted from Agent/configuration JSON and adds no general mount.
 	MusicRegistration string `json:"-"`
+	EphemeralProject  bool   `json:"-"`
 }
 
 func (c WindowsConfig) Validate() error {
@@ -155,6 +156,9 @@ func runWindowsPolicyRequest(ctx context.Context, cfg Config, id, path, command 
 		return fmt.Errorf("Windows父进程身份不可核验：%w", e)
 	}
 	requestDocument := map[string]any{"cwd": winDir, "command": command, "argv": argv, "shell": shell, "sandbox": true, "roots": mounts, "read_only": readonly, "music_policy": policy, "environment": environment, "music_registration": registration, "gpu_authorized": cfg.Isolation.GPU}
+	if w.EphemeralProject {
+		requestDocument["ephemeral_project"] = true
+	}
 	// WSL can prepare a Windows request document but is not the native parent
 	// process of the eventual pythonw.exe.  Omit the pair there for deployed
 	// legacy generic helpers; an offline speech policy is rejected before this
@@ -179,6 +183,9 @@ func runWindowsPolicyRequest(ctx context.Context, cfg Config, id, path, command 
 		return e
 	}
 	cmd := exec.CommandContext(context.Background(), w.Pythonw, helperWin, requestWin)
+	if w.EphemeralProject {
+		cmd.Dir = filepath.Dir(w.Helper)
+	}
 	configureProcess(cmd)
 	if e = cmd.Start(); e != nil {
 		return fmt.Errorf("Windows隐藏执行器启动失败，请核对受管pythonw.exe和本机执行环境：%w", e)
@@ -221,6 +228,17 @@ func runWindowsPolicyRequest(ctx context.Context, cfg Config, id, path, command 
 	for {
 		readOutput()
 		if b, e := os.ReadFile(resultFile); e == nil {
+			// A temporary interpreter cannot be removed while the broker
+			// still holds its executable or DLLs open.
+			if w.EphemeralProject && done != nil {
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					_ = cmd.Process.Kill()
+					<-done
+					return errors.New("project_broker_exit_timeout")
+				}
+			}
 			// The child can flush its last bytes between the first read and
 			// publication of result.json. Do not lose a structured response tail.
 			readOutput()
@@ -245,6 +263,9 @@ func runWindowsPolicyRequest(ctx context.Context, cfg Config, id, path, command 
 		}
 		if !cancelAt.IsZero() && time.Since(cancelAt) > 5*time.Second {
 			_ = cmd.Process.Kill()
+			if w.EphemeralProject && done != nil {
+				<-done
+			}
 			return ctx.Err()
 		}
 		if !exitedAt.IsZero() && time.Since(exitedAt) > 2*time.Second {

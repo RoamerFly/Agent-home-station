@@ -22,7 +22,7 @@ def build(root, target, key):
                             timeout=180)
     require(result.returncode == 0, result.stderr.decode("utf8", "replace"))
     built = json.loads(result.stdout)
-    require(not built["station"] and not built["managed_python"], "station dependency leaked")
+    require(not built["station"] and built["managed_python"] == (target == "Tool"), "station dependency leaked")
     report = check_component(folder)
     require(report["ok"], str(report["errors"]))
     row, = report["public_tools"] + report["applications"]
@@ -703,6 +703,160 @@ def verify_volume_moves(native, root, apps, pin, second):
         print("Passed: file and directory moves both ways", local.drive, remote.drive, "direct + 3 workbenches")
 
 
+def verify_processes(native, root, apps, pin):
+    import time
+    project = root / "隔离项目"
+    source = project / "副本"
+    source.mkdir(parents=True)
+    secret = root / "outside.txt"
+    secret.write_text("outside", encoding="utf8")
+    code = source / "验证.py"
+    (source / "helper.py").write_text("marker = '隔离成功'", encoding="utf8")
+    code.write_text("""import pathlib,sys,time
+from helper import marker
+p = pathlib.Path
+for name in sys.argv[2:]:
+    try:
+        p(name).read_bytes()
+    except PermissionError:
+        continue
+    raise SystemExit(61)
+p('created.txt').write_text('scratch')
+p('input.txt').write_text('scratch')
+print(marker, end='', flush=True)
+print("diagnostic",file=sys.stderr, end='')
+if sys.argv[1]=='wait':
+    time.sleep(30)
+if sys.argv[1]=='exit':
+    sys.exit(7)
+if sys.argv[1]=='large':
+    sys.stdout.buffer.write(bytes(range(256))*300)
+""", encoding="utf8")
+    original = source / "input.txt"
+    original.write_text("original", encoding="utf8")
+    folder = root / "ledger/component-tasks/project-development/process"
+    rights = "read,list,recursive,execute"
+    read = "read,list,recursive"
+    for key in ("local-owner", *apps):
+        owner = key == "local-owner"
+        exe = native if owner else root / "applications" / key / apps[key].name
+        options = () if owner else ("--project-task", "--approved-sha256", pin, "--session", "demo")
+        scope = () if owner else ("--caller", key, "--session", "demo")
+        registration = ("--directory", project) if owner else scope
+        base = dict(protocol=1, caller=key, tool="project-development", task_id="lpac")
+        query = dict(base, action="query", resources=["sandbox"])
+        preview = dict(query, operation="server_copy_preview", parameters=dict(path=source.name, recursive=True))
+        control = dict(base, action="status")
+        output = dict(query, operation="server_process_read", parameters=dict(process_task="lpac", stream="stdout"))
+
+        def call(req):
+            return invoke(exe, root, req, *options, workspace=True)
+
+        def submission(mode):
+            info = call(preview)["result"]
+            params = {k: info[k] for k in ("source", "directory", "resource_version", "expected_sha256")}
+            params.update(program=code.name, args=[mode, str(secret), str(original), str(root / "ledger/project-grants.json")],
+                          timeout_seconds=450)
+            return dict(query, action="submit", operation="server_windows_process", parameters=params)
+
+        grant(native, root, "--grant", "sandbox", "--directory", project, "--allow", rights if not owner else read)
+        if not owner:
+            grant(native, root, "--grant", "sandbox", *scope, "--allow", read)
+            grant(native, root, "--grant", "sandbox", "--caller", key, "--session", "other", "--allow", rights)
+        require(call(submission("run"))["error_code"] == "access_denied", "read access allowed execution")
+        grant(native, root, "--grant", "sandbox", *registration, "--allow", rights)
+        task = submission("run")
+        reply = call(task)
+        require(reply["state"] == "completed" and reply["process"]["exit_code"] == 0 and
+                reply["effective_parameters"]["timeout_seconds"] == 450, "isolated execution failed: " + str(reply))
+        require("args" not in reply["effective_parameters"], "arguments leaked")
+        require(original.read_text() == "original" and not (source / "created.txt").exists(), "original modified")
+        require(call(control) == call(task) == dict(reply, reused=True), "replay or restart changed process")
+        require(call(dict(task, parameters=dict(task["parameters"], args=["other"])))["state"] == "rejected",
+                "changed arguments accepted")
+        if not owner:
+            for attempt in (control, dict(control, action="cancel"), output):
+                denied = invoke(exe, root, attempt, *options[:-1], "other", workspace=True)
+                require(denied["state"] == "rejected", "another session accessed process")
+        first = call(dict(output, parameters=dict(output["parameters"], page_bytes=6)))
+        require(first["state"] == "partial" and first["result"]["content"] == "隔离", "stdout first page")
+        second = call(dict(output, parameters=first["continuation"]))
+        require(second["state"] == "completed" and second["result"]["content"] == "成功", "stdout next page")
+        require(call(dict(output, parameters=dict(process_task="lpac", stream="stderr")))["result"]["content"]
+                == "diagnostic", "stderr mismatch")
+        for path in ("../验证.py", "C:/test.exe", "not.cmd"):
+            bad = dict(task, task_id="invalid", parameters=dict(task["parameters"], program=path))
+            require(call(bad)["state"] == "rejected", "invalid program accepted")
+        if owner:
+            failure = call(dict(submission("exit"), task_id="nonzero"))
+            require(failure["state"] == "failed" and failure["process"]["exit_code"] == 7, "exit lost")
+            require(call(dict(output, parameters=dict(process_task="nonzero", stream="stderr")))["result"]["content"]
+                    == "diagnostic", "exit diagnostic lost")
+            large = call(dict(submission("large"), task_id="large"))
+            raw = "隔离成功".encode() + bytes(range(256))*300
+            require(large["artifacts"][0]["bytes"] == len(raw), "output clipped")
+            page = call(dict(output, parameters=dict(process_task="large", stream="stdout", offset=5,
+                                                      page_bytes=70000, encoding="base64")))
+            require(base64.b64decode(page["result"]["content"]) == raw[5:70005], "custom byte range lost")
+            log, = [f for f in folder.glob("*/output.log") if f.stat().st_size == len(raw)]
+            log.write_bytes(b"x"*len(raw))
+            require(call(dict(output, parameters=page["continuation"]))["error_code"] == "resource_changed",
+                    "modified process log accepted")
+            timed = submission("wait")
+            timed["parameters"]["timeout_seconds"] = 1
+            require(call(dict(timed, task_id="timeout"))["error_code"] == "process_timeout", "timeout ignored")
+            original.write_text("changed", encoding="utf8")
+            require(call(dict(task, task_id="changed"))["error_code"] == "resource_changed", "stale input ran")
+            original.write_text("original", encoding="utf8")
+            blocked = source / ".env"
+            blocked.write_text("synthetic")
+            require(call(preview)["state"] == "rejected", "private project admitted")
+            blocked.unlink()
+        for action in ("cancel", "revoke"):
+            if not owner and key != "bilibili":
+                break
+            job = dict(submission("wait"), task_id=action)
+            before = set(folder.glob("*/running.json"))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(call, job)
+                end = time.monotonic() + 15
+                while time.monotonic() < end and not future.done():
+                    new = set(folder.glob("*/running.json")) - before
+                    if new and next(iter(new)).with_name("output.log").stat().st_size:
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError("no running child")
+                check = dict(control, task_id=action)
+                require(call(check)["state"] == "in_progress_or_unknown", "live status failed")
+                if not owner:
+                    denied = invoke(exe, root, dict(check, action="cancel"), *options[:-1], "other", workspace=True)
+                    require(denied["state"] == "rejected", "another session cancelled live task")
+                if action == "cancel":
+                    require(call(dict(check, action="cancel"))["cancel_requested"], "cancel not recorded")
+                else:
+                    grant(native, root, "--revoke", "sandbox", *scope)
+                try:
+                    ended = future.result(timeout=12)
+                except RuntimeError as error:
+                    # The app cannot verify the child after its authority changes.
+                    if owner or action != "revoke" or "resource_changed" not in str(error):
+                        raise
+                    ended = None
+                if action == "cancel":
+                    require(ended["state"] == "cancelled", "cancel not confirmed")
+                else:
+                    require(not ended or ended["state"] == "rejected", "revoked output released")
+                    require(call(output)["state"] == "rejected", "revoked history visible")
+                evidence = json.loads(next(iter(new)).with_name("result.json").read_bytes())
+                require(evidence.get("cancelled") is True, "child was not stopped")
+        require(not list(folder.glob("work-*")), "temporary copy retained")
+        require(not list(folder.glob("*/request.json")), "private arguments retained")
+        for path in folder.glob("*/result.json"):
+            require(not json.loads(path.read_bytes()).get("profile_cleanup_failed"), "profile not removed")
+    print("Passed: LPAC project copy, 4 callers, output pages, live controls, withdrawal, timeout and restart")
+
+
 def verify(package=None, station_catalog=False, move_root=None):
     if package is not None:
         # Older verification commands pass a station sample. Never use it
@@ -782,7 +936,7 @@ def verify(package=None, station_catalog=False, move_root=None):
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
                     ["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_copy_preview",
-                     "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move"], "wrong native catalog")
+                     "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move", "server_windows_process", "server_process_read"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
             invoke(app, root, app_request, *flags, "0" * 64, fail=True)
@@ -803,6 +957,7 @@ def verify(package=None, station_catalog=False, move_root=None):
         verify_copies(native, root, apps, pin)
         verify_copy_trees(native, root, apps, pin)
         verify_relocations(native, root, apps, pin)
+        verify_processes(native, root, apps, pin)
         if move_root is not None:
             verify_volume_moves(native, root, apps, pin, move_root.resolve(strict=True))
         # Reject a tool outside the declared range even when the EXE is still pinned.

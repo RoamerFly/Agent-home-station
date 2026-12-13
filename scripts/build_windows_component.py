@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import zipfile
+
+from prepare_windows_python import prepare
 
 from check_portable_release import check_component, digest, is_link
 from windows_component_catalog import PLATFORM
@@ -17,7 +20,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.14"
+VERSION = "0.1.15"
 CHANNEL = "development-preview"
 
 
@@ -28,7 +31,7 @@ def plan(kind, key):
     return {"target": kind, "id": key, "entrypoint": entries[key][1],
             "applications": [key] if kind == "application" else [],
             "public_tools": [key] if kind == "tool" else [],
-            "station": False, "managed_python": False, "wechat_runtime": False,
+            "station": False, "managed_python": kind == "tool", "wechat_runtime": False,
             "release_channel": CHANNEL}
 
 
@@ -148,6 +151,22 @@ def directory_capabilities():
                                 "required": required}, "output_schema": {"type": "object"}}
 
 
+    for op, label, fields, required in [
+        ("server_windows_process", "submit 在临时项目副本内隔离执行 .py 或 .exe。需 list、read、recursive、execute。使用 server_copy_preview 的 source、directory、resource_version、expected_sha256。program 为副本内相对路径。只返回退出状态及输出摘要，按任务号用 server_process_read 读取。",
+         dict(source=text, directory=directory, resource_version=sha, expected_sha256=sha, program=text,
+              args={"type": "array", "items": text}, timeout_seconds=positive),
+         ["source", "directory", "resource_version", "expected_sha256", "program"]),
+        ("server_process_read", "query 分段读取已退出隔离进程的标准输出或错误，需要原执行授权。续读使用 continuation",
+         dict(process_task=text, stream={"type": "string", "enum": ["stdout", "stderr"]}, offset=nonnegative,
+              length=nonnegative, page_bytes=positive, encoding={"type": "string", "enum": ["utf8", "base64"]}),
+         ["process_task", "stream"]),
+    ]:
+        yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
+               "permissions": ["workspace.read", "process.execute"],
+               "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
+                                "required": required}, "output_schema": {"type": "object"}}
+
+
 def instructions(name, exe, key, app, version):
     text = f"""# {name} · Windows x64 命令行开发预览 {version}
 
@@ -193,6 +212,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 项目开发 0.1.11 和配套工作台支持给 server_copy 传 transfer 分段复制普通文件，可在进程重启后核对并继续。
 项目开发 0.1.12 和配套工作台可用 batch 按清单分批复制目录。每批换任务号并用完整 continuation 继续。
 项目开发 0.1.13 和配套工作台可用 server_rename 同目录改名，或用 server_move 同卷跨目录移动。须分别授权 rename 或 move。
+项目开发 0.1.15 起可以在授权项目的隔离副本执行程序。须同时更新工具并另授 execute。
 项目开发 0.1.14 和配套工作台支持跨卷 server_move。目标核验后才逐项移除原件，收到 partial 请核对 move 和 continuation。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
@@ -344,6 +364,15 @@ progress.processed 只统计已确认移走的来源项。取消或中断后若�
 不要手填 resume_from。更换工具、会话、授权或修改两端内容后无法继续原任务。
 中断后用原任务号 recover。completed 表示已核对新位置，not_moved 表示已核对原位。结果不明时请保留两侧记录，不要重发。
 
+## 在项目副本执行程序
+
+本包内含受管 Python 和 Windows 隔离运行器。需要执行时才给指定根及会话授 list,read,recursive,execute。
+先用 server_copy_preview 核对项目子目录，recursive=true。用 submit 提交 server_windows_process，传同一根和预览的 source、directory、resource_version、expected_sha256。
+program 填项目子目录内的相对路径，例如 tests/check.py 或 check.exe。args 是字符串数组，timeout_seconds 默认 60，按需传正整数。
+工具会等到程序退出。可另开终端用原任务号 status 或 cancel。进程只修改临时副本，结束后不写回原项目。
+用 query 调用 server_process_read，仍用原根，process_task 填原任务号，stream 填 stdout 或 stderr，支持按字节分页和 continuation。
+授权变更后不能再读取旧输出。脚本、程序和参数需自行核实，切勿传入账号、密钥或私有凭据。
+
 ## 永久删除须单独授权
 
 仅在确定不需要恢复时授予 permanent。永久删除会直接移除原件，工具不保留副本。不要以此绕过可恢复删除的同卷要求。
@@ -372,6 +401,22 @@ progress.processed 只统计已确认移走的来源项。取消或中断后若�
 """
 
 
+def runner_overlay(temp):
+    # Both the LPAC broker and the hash-checked interpreter become part of
+    # the exact Tool.exe the owner approves. Never copy a live installation.
+    python = temp / "windows-python-cli"
+    prepare(python, SOURCE / "temp/windows-runtime-downloads")
+    payload = temp / "runner.zip"
+    with zipfile.ZipFile(payload, "w") as archive:
+        for path in sorted(python.iterdir()):
+            archive.writestr(zipfile.ZipInfo("python/" + path.name), path.read_bytes())
+        for name in ("windows_agent_host.pyw", "windows_lpac.py"):
+            archive.writestr(zipfile.ZipInfo(name), (SOURCE / "scripts" / name).read_bytes())
+    overlay = temp / "overlay.json"
+    write_json(overlay, {"Replace": {str(SOURCE / "internal/projecttask/runner.payload"): str(payload)}})
+    return overlay
+
+
 def build(kind, key, output):
     selected = plan(kind, key)
     if os.name != "nt":
@@ -394,14 +439,14 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.14"
+            version = "0.2.15"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
         if app:
             command.extend(["-ldflags", "-X main.applicationID=" + key, "./cmd/application-workbench"])
         else:
-            command.append("./cmd/project-tool")
+            command.extend(["-overlay", str(runner_overlay(Path(temp))), "./cmd/project-tool"])
         subprocess.run(command, cwd=SOURCE, check=True, env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
         if source_state() != (revision, modified):
             raise ValueError("Source revision changed while compiling")
@@ -411,7 +456,7 @@ def build(kind, key, output):
             "schema_version": 1, "id": key, "name": name, "version": version,
             "release_channel": CHANNEL, "source_revision": revision, "source_modified": modified,
             "host_protocol": 1, "platforms": [PLATFORM], "status": "ready",
-            "permissions": ["workspace.read", "workspace.write"], "dependencies": [], "optional_dependencies": [],
+            "permissions": ["workspace.read", "workspace.write", "process.execute"], "dependencies": [], "optional_dependencies": [],
             "runtime": {"transport": "native-cli", "entrypoint": exe},
             "standalone": {"mode": "cli", "protocol": 1, "entrypoint": exe},
             "files": {n: digest(root / n) for n in (exe, "README.md", "capabilities.json")},

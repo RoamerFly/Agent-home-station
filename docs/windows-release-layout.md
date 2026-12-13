@@ -28,10 +28,10 @@
 | 目标 | 入口 | 可实测范围 |
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
-| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename` 和 `server_move`。尚不提供独立执行 |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。尚无独立平台界面、账号登录或 AI |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.14`，其余三包为 `0.1.14`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.15`，其余三包为 `0.1.15`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -195,7 +195,7 @@ $demo
 
 ### 跨目录复制普通文件
 
-项目开发工具 0.1.14 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
+项目开发工具 0.1.15 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
 
 | 复制范围 | `resources` 填法 | 示例 |
 | --- | --- | --- |
@@ -435,7 +435,7 @@ $dst = Join-Path $env:AHS_TEST_MOVE_ROOT ([guid]::NewGuid().ToString())
 
 ### 跨进程分段写入
 
-用项目开发工具 0.1.14 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.15 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -536,7 +536,7 @@ $demo
 
 ### 可恢复删除一个目录
 
-项目开发工具 0.1.14 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
+项目开发工具 0.1.15 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
 
 - 空目录的预览和删除要求 `list`、`read`、`delete`，恢复要求 `list`、`read`、`restore`。默认只允许空目录，遇到非空目录返回 `directory_not_empty`。
 - 删除非空目录，还要在主人目录和所用会话分别授权 `recursive`，预览时明确传 `recursive=true`。恢复也检查递归权限。
@@ -652,9 +652,55 @@ $preview
 
 成功时 `removed` 为真。工具会拒绝过期的确认值、正在传输或等待最终改名核对的暂存。旧版暂存缺少首次任务记录时也会拒绝清理。
 
+### 在临时项目副本执行程序
+
+项目开发工具 0.1.15 的 `server_windows_process` 适合跑测试、查看程序输出。工作站无需启动。**只对自己核对过的项目授予 `execute`。** 执行还需要 `list,read,recursive`。工作台要在同一根上另授对应应用和会话这四项权限。其余目录的文件权限保持不变。
+
+工具按 `server_copy_preview` 返回的项目子目录版本和完整清单创建副本。Windows 隔离进程只挂载这份可写副本和只读运行时。项目原件、其他授权目录、任务账本均不挂载。副本改动不会写回原项目。需要把结果保存到项目时，先读取输出，再按目标目录的写入权限保存。
+
+在项目工具目录打开 PowerShell，下面的示例会创建一个临时项目并运行程序。程序会在副本里创建一个文件。最后一行会显示临时项目和账本所在的位置。
+
+~~~powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$src = Join-Path $demo "项目"
+$code = Join-Path $src "测试"
+New-Item -ItemType Directory -Path $code -ErrorAction Stop | Out-Null
+[IO.File]::WriteAllText((Join-Path $code "check.py"), 'from pathlib import Path; Path("copy.txt").touch(); print("测试通过")')
+.\Tool.exe --state $state --grant demo --directory $src --allow list,read,recursive,execute
+$q = @{protocol=1; caller="local-owner"; tool="project-development"; task_id="preview"; resources=@("demo"); action="query"; operation="server_copy_preview"; parameters=@{path="测试"; recursive=$true}}
+$preview = $q | ConvertTo-Json -Depth 8 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($preview.state -ne "completed") { throw "请核对目录和清单" }
+$i = $preview.result
+$q.task_id = "check1"
+$q.action = "submit"
+$q.operation = "server_windows_process"
+$q.parameters = @{source=$i.source; directory=$i.directory; resource_version=$i.resource_version; expected_sha256=$i.expected_sha256; program="check.py"; args=@(); timeout_seconds=60}
+$done = $q | ConvertTo-Json -Depth 8 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($done.state -ne "completed" -or $done.process.exit_code -ne 0) { throw "请核对 check1 的回执和退出码" }
+if (Test-Path -LiteralPath (Join-Path $code "copy.txt")) { throw "项目原件发生变化" }
+$q.task_id = "read1"
+$q.action = "query"
+$q.operation = "server_process_read"
+$q.parameters = @{process_task="check1"; stream="stdout"; encoding="utf8"}
+$page = $q | ConvertTo-Json -Depth 8 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+if ($page.state -ne "completed" -or $page.result.content.Trim() -ne "测试通过") { throw "未核实程序输出" }
+$page.result.content
+$demo
+~~~
+
+- `program` 填项目子目录内的相对路径，支持 `.py`、`.exe`。子目录用正斜杠分隔。`args` 是独立字符串数组，不接受 Shell 命令或宿主可执行文件路径作为入口。Python 可导入副本内的模块。依赖外部安装、网络、图形界面或特定系统权限的程序需单独验证。
+- `timeout_seconds` 为正整数，默认 60 秒，从调用隔离运行器开始计时。提交终端等待进程结束。另开终端使用相同 `--state`，提交 `{"protocol":1,"caller":"local-owner","tool":"project-development","task_id":"check1","action":"status"}` 可查原任务，换成 `cancel` 可请求停止。仅收到取消请求不代表已经停止。`progress.processed` 依次表示副本核验、运行环境就绪和退出结果核验三个步骤。
+- 同号提交相同内容不重复执行。`in_progress_or_unknown` 表示运行中或上次退出前未保存可靠结果，须核对后再决定是否新建任务。`process_timeout` 表示超时，`process_exit` 表示已确认非零退出码，可看 `process.exit_code` 和错误输出。
+- 任务回执只带标准输出和错误输出的大小与摘要。`server_process_read` 使用同一根和原任务号，可选 `stdout` 或 `stderr`，支持 `offset`、`length`、`page_bytes`、`encoding`。默认每页 65536 字节，收到 `partial` 就用 `continuation` 作为下一次的 `parameters`。工具会核对完整日志摘要。更换程序、会话或变更授权后不能用旧回执读取正文。
+- 运行时需容纳项目副本、运行环境及输出。正常结束清理临时副本和运行环境。私有目录 `component-tasks/project-development/process` 会保留输出日志和执行记录。`cleanup_pending` 为真或进程意外退出时可能有暂存残留。不要把密钥或账号材料放入参数、程序输出或待执行项目，不要共享私有目录。
+- 开发构建通过 [prepare_windows_python.py](../scripts/prepare_windows_python.py) 核对固定版本的 Windows 嵌入式 Python，缓存缺失时需要联网下载。构建时把运行时、许可文件和隔离脚本嵌入 `Tool.exe`。直接运行 `go build` 生成的源码调试版没有该运行时，执行会返回 `runner_unavailable`。
+
 ## 主聊天的进程历史与暂停授权
 
-本节适用于工作站主聊天的 `server_windows_process`。独立项目工具的命令行预览尚未开放进程执行。B 站和抖音工作台不能借用主聊天进程。
+本节适用于工作站主聊天的 `server_windows_process`。独立工具使用上节的[项目副本](#在临时项目副本执行程序)，两种入口不共享进程或历史。B 站和抖音工作台不能借用主聊天进程。
 
 - 启动和读取输出需要家目录、文件和进程授权。`list` 和 `cancel` 仅返回状态。`status` 的 `output_included` 表示是否附带输出，`read` 在没有原授权时拒绝读取。
 - 暂停家目录后，读过原文件或进程输出的回合失效。只要主人的进程权限仍然开启，可以在新回合查看状态或请求停止，随后按进程 ID 核对最终状态。

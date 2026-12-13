@@ -78,7 +78,12 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 	if o.input == "" {
 		query := req.Action == "query"
 		ops := []string{"server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_copy_preview"}
-		if !query {
+		if req.Operation == projecttask.ProcessRun || req.Operation == projecttask.ProcessRead {
+			if !slices.Contains(tool.Permissions, "process.execute") || !(query && req.Operation == projecttask.ProcessRead || req.Action == "submit" && req.Operation == projecttask.ProcessRun) {
+				return tooltask.ErrDenied
+			}
+			ops = []string{req.Operation}
+		} else if !query {
 			if !slices.Contains(tool.Permissions, "workspace.write") || !slices.Contains([]string{"submit", "status", "cancel", "recover"}, req.Action) {
 				return tooltask.ErrDenied
 			}
@@ -125,7 +130,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 			}
 			return json.NewEncoder(out).Encode(verified)
 		}
-		verified := access.QueryAt(ctx, req, expected.Authorization)
+		verified := access.QueryBinary(ctx, req, expected.Authorization, strings.ToLower(o.approved))
 		encoded, err := json.Marshal(verified)
 		if err != nil || !bytes.Equal(bytes.TrimSpace(data), encoded) {
 			return tooltask.ErrChanged

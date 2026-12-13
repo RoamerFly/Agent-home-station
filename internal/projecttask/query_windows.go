@@ -83,6 +83,11 @@ func (a Access) Query(ctx context.Context, req tooltask.Request) QueryReply {
 // A caller can pin a narrower invocation to the version it just inspected.
 // A version alone never conveys rights or restores a previous grant.
 func (a Access) QueryAt(ctx context.Context, req tooltask.Request, expected string) QueryReply {
+	return a.QueryBinary(ctx, req, expected, "")
+}
+
+// Process output belongs to an exact tool build, even across invocations.
+func (a Access) QueryBinary(ctx context.Context, req tooltask.Request, expected, binary string) QueryReply {
 	r := QueryReply{Protocol: tooltask.Protocol, Caller: a.Caller, Tool: ID, State: "rejected", ErrorCode: "invalid_request"}
 	if req.Protocol != r.Protocol || req.Caller != a.Caller || req.Tool != ID || req.Action != "query" || !idPattern.MatchString(req.TaskID) || !idPattern.MatchString(req.Operation) || !bytes.HasPrefix(bytes.TrimSpace(req.Parameters), []byte("{")) {
 		return r
@@ -99,7 +104,11 @@ func (a Access) QueryAt(ctx context.Context, req tooltask.Request, expected stri
 		var value, more any
 		var version string
 		check := func() error { return a.checkRevision(ctx, w.revision) }
-		version, value, more, err = w.query(ctx, req, check)
+		if req.Operation == ProcessRead {
+			version, value, more, err = a.readProcess(ctx, w, req, binary, check)
+		} else {
+			version, value, more, err = w.query(ctx, req, check)
+		}
 		if err == nil {
 			fresh, e := a.snapshot()
 			if e != nil || fresh.scope != w.scope || sumJSON(fresh.directories) != sumJSON(w.directories) {

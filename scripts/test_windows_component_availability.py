@@ -64,8 +64,8 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-BILI_PREVIEWS = {f"0.2.{i}" for i in range(15)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(15)}
+BILI_PREVIEWS = {f"0.2.{i}" for i in range(16)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(16)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -95,6 +95,9 @@ def verify_ui(origin, offline, capabilities, version):
             expect(dialog).to_contain_text("预览并复制目录")
         expect(dialog.get_by_text("重命名、同卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) == 13))
         expect(dialog.get_by_text("重命名、同卷与跨卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 14))
+        if "server_windows_process" in capabilities:
+            expect(dialog).to_contain_text("隔离执行程序")
+            expect(dialog).to_contain_text("读取进程输出")
         if "server_copy" in capabilities:
             expect(dialog).to_contain_text("复制文件")
         if "server_delete" in capabilities:
@@ -249,6 +252,8 @@ def check_preview(row, valid, operation):
             expected.append("server_copy")
         if patch >= 13:
             expected.extend(["server_rename", "server_move"])
+        if patch >= 15:
+            expected.extend(["server_windows_process", "server_process_read"])
     if native["station_authorized"] or native.get("capabilities", []) != expected:
         raise RuntimeError("incorrect capability or authorization for " + row["id"])
 

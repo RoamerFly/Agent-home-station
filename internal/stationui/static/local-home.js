@@ -259,10 +259,10 @@
     if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
     const label = "独立命令行预览 " + preview.version;
     if (!preview.dependencies_ready) return label + " · 待核对依赖";
-    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": preview.version === "0.1.14" ? "同卷与跨卷移动" : "同卷移动", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
-    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
-    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
-    if (["0.1.12", "0.1.13", "0.1.14"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
+    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
+    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
+    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
     return label + " · " + (names.join("、") || "暂无可用命令");
   }
   function appSourceRow(record, listing) {

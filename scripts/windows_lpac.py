@@ -109,7 +109,7 @@ def process_working_directory(kernel, directory):
     raise ValueError("windows_working_directory_too_long（当前目录过长且没有可核验的短路径。请使用更短的工作目录。）")
 
 
-def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_runtime=False, speech_runtime=False, environment=None, input_stream=None):
+def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_runtime=False, speech_runtime=False, environment=None, input_stream=None, temporary_profiles=None):
     """Return a process handle, pid and cleanup. Child inherits only stdio.
 
     LPAC additionally opts out of implicit ALL APPLICATION PACKAGES grants.
@@ -166,8 +166,19 @@ def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_ru
         name = "WechatAgent.Speech." + hashlib.sha256(repr((sorted(paths), speech_runtime)).encode()).hexdigest()[:32]
     else:
         name = "WechatAgent." + hashlib.sha256(repr((sorted(paths), music_runtime)).encode()).hexdigest()[:32]
-    hr = u.CreateAppContainerProfile(name, name, "Managed WeChat workspace", None, 0, c.byref(sid))
-    if hr != 0 and u.DeriveAppContainerSidFromAppContainerName(name, c.byref(sid)) != 0:
+    if temporary_profiles is not None:
+        # Only delete a fresh profile created by this specific broker.
+        if music_runtime or speech_runtime:
+            raise RuntimeError("invalid_project_policy")
+        name = "AgentHome.Project." + os.urandom(16).hex()
+        hr = u.CreateAppContainerProfile(name, name, "Isolated project", None, 0, c.byref(sid))
+        if hr == 0:
+            temporary_profiles.append(name)
+    else:
+        hr = u.CreateAppContainerProfile(name, name, "Managed WeChat workspace", None, 0, c.byref(sid))
+        if hr != 0:
+            hr = u.DeriveAppContainerSidFromAppContainerName(name, c.byref(sid))
+    if hr != 0:
         raise RuntimeError("lpac_profile_unavailable")
     sid_text = w.LPWSTR()
     if not adv.ConvertSidToStringSidW(sid, c.byref(sid_text)):

@@ -64,13 +64,19 @@ type MoveStatus struct {
 	Proof          string `json:"source_proof,omitempty"`
 }
 
+type ProcessResult struct {
+	ExitCode int `json:"exit_code"`
+}
+
 type Outcome struct {
-	Move         *MoveStatus     `json:"move,omitempty"`
-	Manifest     []ManifestEntry `json:"manifest,omitempty"`
-	Progress     Progress        `json:"progress"`
-	Artifacts    []Artifact      `json:"artifacts,omitempty"`
-	Continuation json.RawMessage `json:"continuation,omitempty"`
-	ErrorCode    string          `json:"error_code,omitempty"`
+	CleanupPending bool            `json:"cleanup_pending,omitempty"`
+	Process        *ProcessResult  `json:"process,omitempty"`
+	Move           *MoveStatus     `json:"move,omitempty"`
+	Manifest       []ManifestEntry `json:"manifest,omitempty"`
+	Progress       Progress        `json:"progress"`
+	Artifacts      []Artifact      `json:"artifacts,omitempty"`
+	Continuation   json.RawMessage `json:"continuation,omitempty"`
+	ErrorCode      string          `json:"error_code,omitempty"`
 }
 
 type Receipt struct {

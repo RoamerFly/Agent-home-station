@@ -24,22 +24,31 @@ class SingleComponentTests(unittest.TestCase):
             self.assertEqual(command[:2], ["go", "build"])
             Path(command[command.index("-o") + 1]).write_bytes(pe())
 
-        with patch.object(builder, "source_state", return_value=("a" * 40, False)), \
+        with patch.object(builder, "runner_overlay", return_value="overlay.json"), patch.object(builder, "source_state", return_value=("a" * 40, False)), \
                 patch.object(builder.subprocess, "run", side_effect=compile_go):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.14")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.15")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
-        self.assertEqual(plan["version"], "0.1.14")
+        self.assertEqual(plan["version"], "0.1.15")
         catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
         for item in catalog:
             fields = item["input_schema"]["properties"]
+            if item["id"] in {"server_windows_process", "server_process_read"}:
+                self.assertEqual(item["permissions"], ["workspace.read", "process.execute"])
+                self.assertFalse(item["input_schema"]["additionalProperties"])
+                if item["id"] == "server_windows_process":
+                    self.assertEqual(set(fields), {"source", "directory", "resource_version", "expected_sha256",
+                                                   "program", "args", "timeout_seconds"})
+                    self.assertEqual(fields["timeout_seconds"], {"type": "integer", "minimum": 1})
+                else:
+                    self.assertEqual(fields["stream"]["enum"], ["stdout", "stderr"])
             if item["id"] in {"server_move", "server_rename"}:
                 self.assertEqual(item["permissions"], ["workspace.read", "workspace.write"])
                 self.assertEqual(item["input_schema"]["required"], ["source", "path", "expected_sha256", "resource_version"])
@@ -93,8 +102,8 @@ class SingleComponentTests(unittest.TestCase):
         report = check_component(self.out)
         self.assertTrue(report["ok"], report["errors"])
         row, = report["public_tools"]
-        self.assertEqual(set(row["capabilities"]), {"project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_copy_preview", "server_rename", "server_move"})
-        self.assertEqual(row["permissions"], ["workspace.read", "workspace.write"])
+        self.assertEqual(set(row["capabilities"]), {"project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_copy_preview", "server_rename", "server_move", "server_windows_process", "server_process_read"})
+        self.assertEqual(row["permissions"], ["workspace.read", "workspace.write", "process.execute"])
         self.assertEqual(row["standalone"]["sha256"], digest(self.out / "Tool.exe"))
         self.assertNotIn(self.out.parent.name, (self.out / "plugin.json").read_text("utf8"))
         (self.out / "Tool.exe").write_bytes(b"damaged")
@@ -130,7 +139,7 @@ class SingleComponentTests(unittest.TestCase):
         row, = report["applications"]
         self.assertEqual(row["release_channel"], "development-preview")
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
-        self.assertEqual(row["delegated_operations"], dict.fromkeys(["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_copy_preview", "server_rename", "server_move"], "project-development"))
+        self.assertEqual(row["delegated_operations"], dict.fromkeys(["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_copy_preview", "server_rename", "server_move", "server_windows_process", "server_process_read"], "project-development"))
         self.assertTrue(report["warnings"][0]["optional"])
         path = self.out / "app.json"
         path.write_text(json.dumps(dict(json.loads(path.read_bytes()), optional_dependencies=[])), encoding="utf8")
@@ -155,7 +164,7 @@ class SingleComponentTests(unittest.TestCase):
                 if ok:
                     plan = json.loads(result.stdout)
                     self.assertEqual(plan["station"], args[1] == "BaseStation")
-                    self.assertFalse(plan["managed_python"])
+                    self.assertEqual(plan["managed_python"], args[1] == "Tool")
                 self.assertFalse(self.out.exists())
 
 

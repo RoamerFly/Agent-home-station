@@ -37,7 +37,7 @@ func run(ctx context.Context, caller, input, state, session, expected string, in
 	if err != nil || tooltask.Decode(data, &req) != nil || req.Caller != caller || req.Tool != projecttask.ID {
 		return tooltask.ErrInvalid
 	}
-	if req.Action == "query" {
+	if req.Action == "query" && req.Operation != projecttask.ProcessRead {
 		if input != "" {
 			return tooltask.ErrInvalid
 		}
@@ -62,6 +62,9 @@ func run(ctx context.Context, caller, input, state, session, expected string, in
 	}
 	if input == "" {
 		access := projecttask.Access{State: state, Caller: caller, Session: session}
+		if req.Action == "query" {
+			return json.NewEncoder(out).Encode(access.QueryBinary(ctx, req, expected, hex.EncodeToString(hash.Sum(nil))))
+		}
 		r, err := access.ChangeTask(ctx, req, expected, hex.EncodeToString(hash.Sum(nil)))
 		if err != nil {
 			return err
@@ -119,7 +122,7 @@ func main() {
 	grant := flag.String("grant", "", "登记目录 ID，或授权工作台会话使用此目录")
 	revoke := flag.String("revoke", "", "撤销指定目录或对应会话的授权")
 	directory := flag.String("directory", "", "主人选定的项目目录，仅用于登记")
-	allow := flag.String("allow", "", "授权操作，用逗号分隔 list、read、search、mkdir、create、edit、delete、restore、recursive、permanent、rename、move")
+	allow := flag.String("allow", "", "授权操作，用逗号分隔 list、read、search、mkdir、create、edit、delete、restore、recursive、permanent、rename、move、execute")
 	audit := flag.String("inspect-permanent", "", "本机主人核对永久删除任务的已确认进度，传原任务编号")
 	inspect := flag.String("inspect-trash", "", "本机主人核对删除任务的私有副本，传原恢复编号")
 	cleanup := flag.String("cleanup-upload", "", "本机主人预览指定传输的暂存清理，调用方与会话选择原记录")
