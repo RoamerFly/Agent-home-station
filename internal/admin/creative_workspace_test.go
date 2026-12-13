@@ -28,13 +28,16 @@ func TestGroupCreationUsesFishWorkspaceWithoutOwnerIdentity(t *testing.T) {
 			t.Fatal("creative tool unavailable in group", name)
 		}
 	}
-	result, err := p.mediateWorkspaceDirectory(t.Context(), json.RawMessage(`{"name":"group-art","shared":true}`))
+	if _, err := p.mediateWorkspaceDirectory(t.Context(), json.RawMessage(`{"name":"group-art","shared":true}`)); err == nil {
+		t.Fatal("member created a shared project")
+	}
+	result, err := p.mediateWorkspaceDirectory(t.Context(), json.RawMessage(`{"name":"group-art","shared":false}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := result.(map[string]any)["path"].(string)
-	if path != filepath.Join(p.executionContext().Public, "projects", "group-art") {
-		t.Fatal("shared project escaped fish workspace", path)
+	if path != filepath.Join(p.executionContext().Conversation, "projects", "group-art") {
+		t.Fatal("group project escaped conversation workspace", path)
 	}
 	config, err := p.hostConfig()
 	if err != nil {
@@ -42,7 +45,10 @@ func TestGroupCreationUsesFishWorkspaceWithoutOwnerIdentity(t *testing.T) {
 	}
 	found := false
 	for _, root := range config.Roots {
-		found = found || root == filepath.Join(p.executionContext().Public, "projects")
+		if root == filepath.Join(p.executionContext().Public, "projects") {
+			t.Fatal("member received writable shared projects")
+		}
+		found = found || root == p.executionContext().Conversation
 	}
 	if !found {
 		t.Fatal("group project cannot be edited in the fish workspace")

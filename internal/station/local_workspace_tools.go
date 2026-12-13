@@ -168,6 +168,16 @@ func localWorkspaceFileSpecs() []mcptools.Tool {
 
 func (t *localWorkspaceFileTools) List(context.Context) ([]mcptools.Tool, error) {
 	tools := localWorkspaceFileSpecs()
+	if t.turn != nil && len(t.turn.sourceGrants()) > 0 {
+		for i := range tools {
+			switch tools[i].Name {
+			case "server_status":
+				tools[i].Description += " installed_tool 是已授权的只读安装目录，tool_checkout 是当前工作区中的开发副本。"
+			case "server_read", "server_list", "server_search":
+				tools[i].Description += " 读取已授权安装包时使用 server_status 返回的绝对路径。"
+			}
+		}
+	}
 	if t.turn != nil && t.turn.inspectOnly {
 		for i := range tools {
 			if tools[i].Name == "server_write" || tools[i].Name == "server_edit" {
@@ -243,6 +253,11 @@ func (t *localWorkspaceFileTools) callGranted(ctx context.Context, name string, 
 	var in localWorkspaceFileInput
 	if err := strictLocalMemoryDecode(raw, &in); err != nil {
 		return "", errors.New("本机家目录文件参数无效")
+	}
+	if t.turn != nil && filepath.IsAbs(in.Path) && (name == "server_read" || name == "server_list" || name == "server_search") {
+		if _, err := localWorkspacePath(grant, in.Path); err != nil {
+			return t.turn.readToolSource(ctx, grant, name, in)
+		}
 	}
 	return t.call(ctx, name, in, grant)
 }

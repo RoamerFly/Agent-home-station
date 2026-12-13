@@ -8918,6 +8918,58 @@
     $("#tool-dialog-refresh").disabled = current.loading || Boolean(current.applying);
     $("#tool-dialog-refresh").textContent = current.loading ? "刷新中…" : "刷新";
   }
+  function toolSourceSettings(tool, current) {
+    const panel = appElement("div", "", "project-tool-permissions");
+    panel.append(appElement("strong", "Agent 源码权限"));
+    const grants = state.toolGrants;
+    if (!grants) {
+      panel.append(appElement("span", "授权记录暂时不可读，请刷新。"));
+      return panel;
+    }
+    panel.append(appElement("span", "仅限当前已启用的安装版本，需同时开启家目录文件。停用或更新后需重新授权。"),
+      appElement("span", "副本保存在相应工作区的 projects/tool-sources 中。收回权限后已复制的文件仍归工作区管理。"));
+    const previous = grants.sources || [];
+    const controls = [];
+    for (const [scope, label] of [["main", "主聊天"], ["bilibili", "B 站工作台"], ["douyin", "抖音工作台"]]) {
+      const match = (item) => item.scope === scope && item.plugin_id === tool.id;
+      const old = previous.find(match);
+      const active = old && tool.enabled && old.package_digest === tool.installed_digest && old.revision === tool.revision;
+      const row = appElement("label", "", "switch-row");
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", label + "源码权限");
+      select.add(new Option("关闭", "off"));
+      if (old && !active) select.add(new Option("旧授权已失效", "stale", false, true));
+      if (tool.enabled) {
+        select.add(new Option("只读安装包", "read"));
+        select.add(new Option("读取并创建开发副本", "checkout"));
+      }
+      if (active) select.value = old.checkout ? "checkout" : "read";
+      select.disabled = current.loading || Boolean(current.applying) || (!tool.enabled && !old);
+      controls.push(select);
+      select.addEventListener("change", async () => {
+        if (select.value === "stale") return;
+        const sources = previous.filter((item) => !match(item));
+        if (select.value !== "off") sources.push({ scope, plugin_id: tool.id, package_digest: tool.installed_digest,
+          revision: tool.revision, checkout: select.value === "checkout" });
+        controls.forEach((control) => { control.disabled = true; });
+        try {
+          const saved = await request("/api/local/tool-grants", { method: "PUT", body: JSON.stringify({ ...grants, sources }) });
+          if (current !== projectTools) return;
+          state.toolGrants = saved;
+          renderToolGrants();
+          renderProjectTools();
+          projectToolsFeedback(label + "源码权限已保存。新的授权从下一条消息生效。");
+        } catch (error) {
+          if (current !== projectTools) return;
+          await loadProjectTools();
+          projectToolsFeedback(error.message || "源码权限未能保存。", true);
+        }
+      });
+      row.append(appElement("span", label), select);
+      panel.append(row);
+    }
+    return panel;
+  }
   function projectToolDetails(tool, current) {
       const card = appElement("article", "", "project-tool-record");
       const [status, note] = projectToolStatus(tool);
@@ -8932,6 +8984,7 @@
         card.append(detail);
         return card;
       }
+      if (tool.installed && tool.installed_digest) detail.append(toolSourceSettings(tool, current));
       if (tool.backends?.length) detail.append(toolBackendDetails(tool));
       if (tool.id === "media-understanding" && tool.installed) detail.append(renderLocalVision(tool));
       if (tool.id === "audio-workshop") {
@@ -9026,8 +9079,9 @@
     if (current.loading || !state.home?.initialized) return;
     current.loading = true; renderProjectTools();
     try {
-      const payload = await request("/api/local/project-tools");
+      const [payload, grants] = await Promise.all([request("/api/local/project-tools"), request("/api/local/tool-grants").catch(() => null)]);
       if (current !== projectTools) return;
+      state.toolGrants = grants;
       current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });

@@ -128,31 +128,32 @@ func TestLocalDirectoryRevocationAndRestart(t *testing.T) {
 	}
 }
 
+func creatorDirectoryTools(t *testing.T, f *localHomeFixture, app, trace string) *localToolSet {
+	store, in, err := f.handler.chat.conversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Thread = companion.LocalCreatorThread(in.Sender, app)
+	in.TraceID, in.Text = trace, "合成文件测试"
+	in.OriginalText = &in.Text
+	in.Source = &companion.SourceRef{MessageID: in.TraceID}
+	in.MessageTime = time.Now().UTC().Format(time.RFC3339Nano)
+	if err = store.Observe(in, localConversationConfig(""), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tools := f.handler.chat.tools(store, in)
+	tools.run, err = store.OpenLocalToolRun(t.Context(), in, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tools
+}
+
 func TestLocalDirectoryCreatorBoundaries(t *testing.T) {
 	f := registeredCreatorFixture(t, "bilibili", "douyin")
 	main := noticeToolSet(t, f, "main-file", true)
 	home := directoryStatus(t, main, map[string]any{"limit": 1})
-	creator := func(app string) *localToolSet {
-		store, in, err := f.handler.chat.conversation()
-		if err != nil {
-			t.Fatal(err)
-		}
-		in.Thread = companion.LocalCreatorThread(in.Sender, app)
-		in.TraceID, in.Text = "files-"+app, "合成文件测试"
-		in.OriginalText = &in.Text
-		in.Source = &companion.SourceRef{MessageID: in.TraceID}
-		in.MessageTime = time.Now().UTC().Format(time.RFC3339Nano)
-		if err = store.Observe(in, localConversationConfig(""), time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		tools := f.handler.chat.tools(store, in)
-		tools.run, err = store.OpenLocalToolRun(t.Context(), in, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tools
-	}
-	bili, dy := creator("bilibili"), creator("douyin")
+	bili, dy := creatorDirectoryTools(t, f, "bilibili", "files-bilibili"), creatorDirectoryTools(t, f, "douyin", "files-douyin")
 	a := directoryStatus(t, bili, map[string]any{"limit": 1})
 	b := directoryStatus(t, dy, map[string]any{})
 	if a.Version == b.Version || a.Directories[0].Path == b.Directories[0].Path || a.Directories[0].Source != "application_workspace" || a.Directories[0].Path != filepath.Join(home.Directories[0].Path, "Workbenches", "bilibili") {

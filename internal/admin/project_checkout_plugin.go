@@ -7,15 +7,12 @@ package admin
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
-	"strings"
 
 	"wechat-bot/internal/packagecheckout"
 	"wechat-bot/internal/pluginhost"
@@ -45,17 +42,7 @@ func (p *permittedTools) projectCheckoutPluginAllowed(ctx context.Context) bool 
 }
 
 func checkoutPluginDirectory(id, digest string) (string, error) {
-	if id == "" || len(digest) != 64 || strings.ToLower(digest) != digest {
-		return "", errors.New("plugin_checkout_invalid_identity")
-	}
-	if _, err := hex.DecodeString(digest); err != nil {
-		return "", errors.New("plugin_checkout_invalid_identity")
-	}
-	name := id + "-" + digest
-	if filepath.Base(name) != name || strings.ContainsAny(name, `\\/:`+"\x00") {
-		return "", errors.New("plugin_checkout_invalid_identity")
-	}
-	return name, nil
+	return packagecheckout.PluginDirectory(id, digest)
 }
 
 func (p *permittedTools) checkoutPluginSource(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -127,22 +114,11 @@ func (p *permittedTools) checkoutPluginSource(ctx context.Context, raw json.RawM
 		}
 	}()
 	defer stage.Close()
-	total, files := int64(0), 0
-	if err = packagecheckout.CopyCheckedFile(ctx, source, stage, "plugin.json", installed.Digest, &total); err != nil {
+	total, err := packagecheckout.CopyPlugin(ctx, source, stage, installed)
+	if err != nil {
 		return "", err
 	}
-	files++
-	names := make([]string, 0, len(installed.Package.Files))
-	for name := range installed.Package.Files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err = packagecheckout.CopyCheckedFile(ctx, source, stage, name, installed.Package.Files[name], &total); err != nil {
-			return "", err
-		}
-		files++
-	}
+	files := len(installed.Package.Files) + 1
 	// Rename is the only publish step.  If another authorized turn won the
 	// race, preserve its working copy verbatim rather than repairing/clobbering
 	// files that may already contain edits.

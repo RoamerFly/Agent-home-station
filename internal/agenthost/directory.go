@@ -18,6 +18,9 @@ type Directory struct {
 	Path       string   `json:"path"`
 	Source     string   `json:"source"`
 	Operations []string `json:"operations"`
+	PluginID   string   `json:"plugin_id,omitempty"`
+	Version    string   `json:"version,omitempty"`
+	Digest     string   `json:"package_digest,omitempty"`
 }
 
 type DirectoryQuery struct {

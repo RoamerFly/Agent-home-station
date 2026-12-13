@@ -1,0 +1,78 @@
+"""Exercise owner source grants on an isolated Windows station in Edge."""
+import argparse
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import tempfile
+
+from playwright.sync_api import expect, sync_playwright
+from test_windows_base_station import serve
+
+
+def verify(runtime_root):
+    repo = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(prefix="ahs-source-grants-") as temporary:
+        package = Path(temporary) / "临时 工作站"
+        binary = package / "data/main_setting/runtime/agent-home-station-server.exe"
+        binary.parent.mkdir(parents=True)
+        subprocess.run(["go", "build", "-trimpath", "-o", str(binary), "./cmd/agent-home-station"],
+                       cwd=repo, check=True)
+        for name in ("windows-python-cli", "windows-agent-host"):
+            shutil.copytree(runtime_root / name, package / "env" / name)
+        shutil.copytree(repo / "templates/plugins/python-stdio", package / "publictools/example-echo")
+        data = Path(temporary) / "synthetic-data"
+        with serve(package, data, secrets.token_hex(20), with_origin=True) as (request, origin):
+            request("/api/local/home", {"action": "initialize"})
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(channel="msedge", headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.set_default_timeout(8000)
+                page.route("**/*", lambda r: r.continue_() if r.request.url.startswith(origin + "/") else r.abort())
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(origin)
+                page.locator("#project-tools-tab").click()
+                page.locator('[data-tool="example-echo"]').click()
+                dialog = page.locator("#tool-dialog")
+                dialog.get_by_role("button", name="授权并安装", exact=True).click()
+                dialog.get_by_role("button", name="启用", exact=True).click()
+                main = dialog.get_by_label("主聊天源码权限", exact=True)
+                bili = dialog.get_by_label("B 站工作台源码权限", exact=True)
+                douyin = dialog.get_by_label("抖音工作台源码权限", exact=True)
+                expect(main).to_be_enabled()
+                expect(main).to_have_value("off")
+                expect(bili).to_have_value("off")
+                expect(douyin).to_have_value("off")
+                for field, value in [(main, "checkout"), (bili, "read")]:
+                    field.select_option(value)
+                    expect(field).to_be_enabled()
+                    expect(field).to_have_value(value)
+                page.locator("#tool-dialog-refresh").click()
+                expect(main).to_be_enabled()
+                expect(main).to_have_value("checkout")
+                expect(bili).to_have_value("read")
+                expect(douyin).to_have_value("off")
+                sources = request("/api/local/tool-grants")["sources"]
+                if {(x["scope"], x["plugin_id"], x["checkout"]) for x in sources} != {
+                    ("main", "example-echo", True), ("bilibili", "example-echo", False)
+                }:
+                    raise RuntimeError("unexpected scope")
+                main.select_option("off")
+                expect(main).to_be_enabled()
+                expect(main).to_have_value("off")
+                dialog.get_by_role("button", name="停用", exact=True).click()
+                expect(bili).to_have_value("stale")
+                bili.select_option("off")
+                expect(bili).to_have_value("off")
+                expect(dialog.get_by_text("B 站工作台源码权限已保存。", exact=False)).to_be_visible()
+                if request("/api/local/tool-grants").get("sources") or errors:
+                    raise RuntimeError("owner grant was not withdrawn cleanly", errors)
+                browser.close()
+    print("Windows Edge source grants OK")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runtime-root", type=Path, required=True)
+    verify(parser.parse_args().runtime_root.resolve(strict=True))

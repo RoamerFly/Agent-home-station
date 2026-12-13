@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 
 	"wechat-bot/internal/hostfile"
@@ -14,12 +15,15 @@ import (
 
 // localToolGrants records the owner's general-purpose capability groups.
 type localToolGrants struct {
-	Revision  uint64 `json:"revision"`
-	Files     bool   `json:"files"`
-	Process   bool   `json:"process"`
-	Documents bool   `json:"documents"`
-	Media     bool   `json:"media"`
+	Revision  uint64             `json:"revision"`
+	Files     bool               `json:"files"`
+	Process   bool               `json:"process"`
+	Documents bool               `json:"documents"`
+	Media     bool               `json:"media"`
+	Sources   []localSourceGrant `json:"sources,omitempty"`
 }
+
+func (g localToolGrants) equal(other localToolGrants) bool { return reflect.DeepEqual(g, other) }
 
 // defaultLocalToolGrants keeps the capabilities an existing home already had:
 // turning them off by default would silently remove work the owner relies on.
@@ -59,7 +63,7 @@ func (s *localToolGrantsStore) readLocked() (localToolGrants, error) {
 		return defaultLocalToolGrants(), nil
 	}
 	var value localToolGrants
-	if err != nil || json.Unmarshal(raw, &value) != nil || value.Revision == 0 {
+	if err != nil || json.Unmarshal(raw, &value) != nil || value.Revision == 0 || !validSourceGrants(value.Sources) {
 		return localToolGrants{}, errors.New("能力授权记录不可读，已保留原文件")
 	}
 	return value, nil
@@ -77,7 +81,13 @@ func (s *localToolGrantsStore) Save(input localToolGrants) (localToolGrants, err
 	if input.Revision != current.Revision {
 		return current, errLocalToolGrantsRevision
 	}
+	if !validSourceGrants(input.Sources) {
+		return current, errSourceGrant
+	}
 	next := input
+	if len(next.Sources) == 0 {
+		next.Sources = nil
+	}
 	next.Revision = current.Revision + 1
 	raw, err := json.Marshal(next)
 	if err != nil {
@@ -100,6 +110,10 @@ func (h *localChatService) toolGrantsRoutes(owner *websession.Store, mux *http.S
 		case http.MethodPut:
 			var in localToolGrants
 			if !websession.Decode(w, r, &in) {
+				return
+			}
+			if err := h.validateNewSources(r.Context(), in); err != nil {
+				websession.Fail(w, http.StatusConflict, err.Error())
 				return
 			}
 			next, err := h.grants.Save(in)

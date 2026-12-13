@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"wechat-bot/internal/pluginhost"
@@ -160,4 +161,40 @@ func (r contextReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return r.r.Read(p)
+}
+
+// PluginDirectory names a versioned working copy, never the mutable installation.
+func PluginDirectory(id, digest string) (string, error) {
+	if id == "" || len(digest) != 64 || strings.ToLower(digest) != digest {
+		return "", errors.New("plugin_checkout_invalid_identity")
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return "", errors.New("plugin_checkout_invalid_identity")
+	}
+	name := id + "-" + digest
+	if filepath.Base(name) != name || strings.ContainsAny(name, `\\/:`+"\x00") {
+		return "", errors.New("plugin_checkout_invalid_identity")
+	}
+	return name, nil
+}
+
+// CopyPlugin writes only the manifest and its declared files. The caller
+// must recheck authorization and publish the closed stage separately.
+func CopyPlugin(ctx context.Context, source, stage *os.Root, installed pluginhost.InstalledPackage) (int64, error) {
+	var total int64
+	if err := CopyCheckedFile(ctx, source, stage, "plugin.json", installed.Digest, &total); err != nil {
+		return 0, err
+	}
+
+	names := make([]string, 0, len(installed.Package.Files))
+	for name := range installed.Package.Files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := CopyCheckedFile(ctx, source, stage, name, installed.Package.Files[name], &total); err != nil {
+			return 0, err
+		}
+	}
+	return total, nil
 }

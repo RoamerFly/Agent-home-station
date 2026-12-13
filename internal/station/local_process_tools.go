@@ -170,7 +170,7 @@ func (t *localProcessTools) startPrepared(ctx context.Context, in localProcessIn
 		return "", err
 	}
 	value, err := t.jobs.StartWindowsArgv(cfg, localProcessScope(grant.FishID, grant.OwnerID), in.Key, in.Path, in.Argv, in.Seconds, func() bool {
-		return (t.authority == nil || t.authority.View() == t.permissions && t.permissions.Files && t.permissions.Process) && t.access.current(grant)
+		return (t.authority == nil || t.authority.View().equal(t.permissions) && t.permissions.Files && t.permissions.Process) && t.access.current(grant)
 	})
 	if err != nil {
 		return "", err

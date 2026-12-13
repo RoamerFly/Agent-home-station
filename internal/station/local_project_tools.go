@@ -64,6 +64,7 @@ type localProjectToolHost struct {
 
 type localProjectToolView struct {
 	Native               *nativeComponentStatus       `json:"native,omitempty"`
+	InstalledDigest      string                       `json:"installed_digest,omitempty"`
 	InstalledVersion     string                       `json:"installed_version,omitempty"`
 	Transport            string                       `json:"installed_transport,omitempty"`
 	Authorized           bool                         `json:"authorized"`
@@ -415,6 +416,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		return view, err
 	}
 	view.Installed, view.Enabled, view.Revision = true, item.Enabled, item.Revision
+	view.InstalledDigest = item.Digest
 	mediaMissing := false
 	if id == localasr.PluginID && item.Enabled {
 		if _, err := s.home.localStationASRVersion(ctx); err != nil {

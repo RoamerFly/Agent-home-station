@@ -11,6 +11,7 @@ import (
 
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/workspacefs"
 )
 
 const localProcessTool = "server_windows_process"
@@ -259,6 +260,30 @@ func (t *localToolSet) dispatchCheckpointed(ctx context.Context, op companion.Lo
 
 func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant localWorkspaceGrant) map[string]any {
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
+	if op.Tool == localCheckoutName {
+		for _, g := range t.sourceGrants() {
+			if g.PluginID != op.Target || !g.Checkout || op.Grant != localCheckpointKey(grant, g, t.grants.Revision) {
+				continue
+			}
+			if t.checkDirectory(context.Background(), grant) != nil {
+				break
+			}
+			source, err := t.projectTools.verifiedSource(context.Background(), grant.FishID, g)
+			if err != nil {
+				break
+			}
+			t.rememberSource(g)
+			if op.Result != "" {
+				if root, e := workspacefs.OpenPath(source.checkoutPath(grant)); e == nil {
+					root.Close()
+					view["state"], view["previous_result"] = "recorded", json.RawMessage(op.Result)
+				}
+			}
+			return view
+		}
+		view["state"] = "grant_changed"
+		return view
+	}
 	if op.Tool == localInboxToolName {
 		view["body_retained"], view["repeated"] = false, false
 		if op.Result != "" {

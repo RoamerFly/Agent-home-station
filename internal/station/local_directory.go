@@ -17,7 +17,7 @@ var errDirectoryDenied = errors.New("当前会话的目录授权已变化或未�
 // A turn never acquires a later grant, including after a pause and resume.
 func (t *localToolSet) currentDirectoryCaller(ctx context.Context) bool {
 	if ctx.Err() != nil || t.publicUseOnly || t.publications == nil || t.access == nil ||
-		t.creatorApp != t.access.appID || t.grants != t.publications.grants.View() {
+		t.creatorApp != t.access.appID || !t.grants.equal(t.publications.grants.View()) {
 		return false
 	}
 	expected := t.access.ownerID
@@ -111,6 +111,13 @@ func (t *localWorkspaceFileTools) status(ctx context.Context, grant localWorkspa
 	} {
 		dirs = append(dirs, agenthost.Directory{ID: id + "." + child.kind, Parent: id, Path: filepath.Join(grant.Directory, child.name), Source: child.kind, Operations: ops})
 	}
+	if t.turn != nil {
+		sources, err := t.turn.sourceDirectories(ctx, grant, id, ops)
+		if err != nil {
+			return "", err
+		}
+		dirs = append(dirs, sources...)
+	}
 	page, err := agenthost.PageDirectories(localCheckpointKey(localFileCheckpointGrant(grant), toolsRevision), dirs, query)
 	if err != nil {
 		return "", err
@@ -140,7 +147,7 @@ func (t *localWorkspaceFileTools) withFileGrant(ctx context.Context, grant local
 		if store != nil {
 			store.mu.Lock()
 			defer store.mu.Unlock()
-			if now, err := store.readLocked(); err != nil || now != t.turn.grants {
+			if now, err := store.readLocked(); err != nil || !now.equal(t.turn.grants) {
 				return errDirectoryDenied
 			}
 		}
