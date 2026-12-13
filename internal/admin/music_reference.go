@@ -40,19 +40,25 @@ type songSpec struct {
 }
 
 func (p *permittedTools) referenceAsset(id string) (mediaAsset, []byte, error) {
-	return p.musicReference(id, true)
+	return p.musicReferenceIn(context.Background(), id, true, nil)
 }
 
-func (p *permittedTools) musicReference(id string, verify bool) (mediaAsset, []byte, error) {
+func (p *permittedTools) musicReferenceIn(ctx context.Context, id string, verify bool, catalog *songCatalog) (mediaAsset, []byte, error) {
 	m := p.manager
-	m.assetMu.Lock()
-	defer m.assetMu.Unlock()
-	items, err := m.loadAssets()
-	if err != nil {
-		return mediaAsset{}, nil, err
+	if catalog == nil {
+		m.assetMu.Lock()
+		items, err := m.loadAssets()
+		m.assetMu.Unlock()
+		if err != nil {
+			return mediaAsset{}, nil, err
+		}
+		catalog = &songCatalog{items: items}
 	}
-	for _, a := range items {
+	for _, a := range catalog.items {
 		if a.ID != id || a.Account != p.trace.Account || a.Scope != assetScope(p.trace) && !librarySong(a, p.trace.Account) {
+			continue
+		}
+		if a.generatedSong() && !p.checkSongOrigin(ctx, a, catalog, verify) {
 			continue
 		}
 		if !strings.HasPrefix(a.MIME, "audio/") || a.Hash == "" {

@@ -153,7 +153,7 @@ func (p *permittedTools) artifactAsset(id, sourceID string) (mediaAsset, error) 
 		return mediaAsset{}, err
 	}
 	for _, a := range items {
-		if a.ID != id || a.Account != p.trace.Account || a.Scope != assetScope(p.trace) {
+		if a.ID != id || a.Account != p.trace.Account || a.Scope != assetScope(p.trace) || !p.songAccessible(context.Background(), a, items, true) {
 			continue
 		}
 		if a.Hash == "" || !artifactHasSource(a, sourceID) {

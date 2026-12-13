@@ -422,9 +422,9 @@ func (p *permittedTools) generatePluginMusic(ctx context.Context, raw json.RawMe
 	if err = policy.Check(ctx, policy.completedJob, pluginhost.Capability{}); err != nil {
 		return "", err
 	}
-	staged, err := p.stageSongOutput(withOutputAuthority(ctx, func(ctx context.Context) error {
+	staged, err := p.stageSongOutputSpec(withOutputAuthority(ctx, func(ctx context.Context) error {
 		return policy.Check(ctx, policy.completedJob, pluginhost.Capability{})
-	}), data, mime, policy.title, policy.kind)
+	}), data, mime, policy.title, policy.kind, nil, cloudSongOrigin(policy.completedJob))
 	if err != nil {
 		return "", err
 	}

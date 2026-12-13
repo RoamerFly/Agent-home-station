@@ -119,6 +119,9 @@ func legacyMusicPackageFixture(t *testing.T) string {
 	if err != nil || json.Unmarshal(data, &manifest) != nil {
 		t.Fatal("synthetic music package", err)
 	}
+	// The compatibility adapter accepts only 0.5.4. Keep this synthetic
+	// contract independent of the version of the local-only release package.
+	manifest["version"] = "0.5.4"
 	sum := sha256.Sum256(raw)
 	manifest["files"].(map[string]any)["capabilities.json"] = hex.EncodeToString(sum[:])
 	sum = sha256.Sum256(schemaRaw)

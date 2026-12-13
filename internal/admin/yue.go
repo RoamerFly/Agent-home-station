@@ -582,7 +582,7 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 			return listeningAuthority(current)
 		})
 	}
-	result, e := p.stageSongOutputSpec(ctx, audio, typ, title, in.Kind, spec)
+	result, e := p.stageSongOutputSpec(ctx, audio, typ, title, in.Kind, spec, localSongOrigin(*task))
 	if e == nil {
 		var staged map[string]any
 		if json.Unmarshal([]byte(result), &staged) == nil {

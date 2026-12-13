@@ -11,11 +11,13 @@ func (m *Manager) indexMemoryAssets(items []mediaAsset) error {
 	}
 	docs := []companion.IndexedDocument{}
 	for _, asset := range items {
-		if asset.Account != m.native.Account() {
+		// The conversation-wide index cannot express per-task access. Generated
+		// songs are discoverable through the live, scoped media catalogue.
+		if asset.Account != m.native.Account() || asset.generatedSong() {
 			continue
 		}
 		at, basis, request := assetOriginTime(asset)
-		data := map[string]any{"kind": "asset", "time_basis": basis, "cached_updated_at": asset.Updated, "asset_id": asset.ID, "filename": asset.Filename, "title": asset.Title, "bytes": asset.Bytes, "hash": asset.Hash, "mime": asset.MIME, "parent_asset_id": asset.ParentAssetID, "source_url": asset.URL, "voice_id": asset.VoiceID, "voice_engine": asset.VoiceEngine, "voice_profile_id": asset.VoiceProfile, "music_generation": asset.Music, "first_request": asset.FirstRequest, "requests": recentAssetRequests(asset), "request_count": len(asset.Requests)}
+		data := map[string]any{"kind": "asset", "time_basis": basis, "cached_updated_at": asset.Updated, "asset_id": asset.ID, "filename": asset.Filename, "title": asset.Title, "bytes": asset.Bytes, "hash": asset.Hash, "mime": asset.MIME, "parent_asset_id": asset.ParentAssetID, "source_url": asset.URL, "voice_id": asset.VoiceID, "voice_engine": asset.VoiceEngine, "voice_profile_id": asset.VoiceProfile, "first_request": asset.FirstRequest, "requests": recentAssetRequests(asset), "request_count": len(asset.Requests)}
 		if request != nil {
 			data["message_id"] = request.TraceID
 			data["sender"] = request.RequesterID

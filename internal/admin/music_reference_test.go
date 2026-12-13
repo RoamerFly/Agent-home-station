@@ -145,24 +145,58 @@ func TestYuEStableUnspecifiedSeedSurvivesFormattingAndNewRequestRerolls(t *testi
 	}
 }
 func TestMusicReferenceRecipeReadAndGeneratedCoverName(t *testing.T) {
-	f := setup(t)
+	f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
 	f.manager.native = &fakeTools{fakeNative: f.native}
 	f.manager.config.Companion.Permissions.Remember = true
 	f.manager.config.Companion.Permissions.SendFile = true
 	p, _, _ := f.manager.toolAccess()
-	p.SetTrace(companion.Input{Channel: "wechat", Account: "test", Thread: "filehelper", TraceID: "result"})
-	spec := &songSpec{Mode: "cover", Style: "female folk", Lyrics: "supplied lyrics", Seed: 123, Reference: "asset-original", ReferenceMode: "melody", Duration: 60}
-	if _, err := p.stageSongOutputSpec(context.Background(), []byte("fLaC synthetic output"), "audio/flac", "原曲女声版", "file", spec); err != nil {
+	p.SetTrace(access.trace)
+	source, err := f.manager.rememberAssetFormats(p.trace, assetOriginal{Data: []byte("source"), MIME: "audio/flac", Filename: "source.flac"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := &songSpec{Mode: "cover", Style: "female folk", Lyrics: "supplied lyrics", Seed: 123, Reference: source.ID, ReferenceHash: source.Hash, ReferenceMode: "melody", Duration: 60}
+	binding, err := p.musicResourceDigest(t.Context(), spec, p.trace.Sender, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := agentTask{ID: "song-result", MusicJob: "song-job", Sender: p.trace.Sender, Thread: p.trace.Thread, Account: p.trace.Account, State: "completed", MusicResources: binding, MusicSpec: spec}
+	if err := f.manager.agent.task(task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.stageSongOutputSpec(context.Background(), []byte("fLaC synthetic output"), "audio/flac", "原曲女声版", "file", spec, localSongOrigin(task)); err != nil {
 		t.Fatal(err)
 	}
 	assets, err := f.manager.loadAssets()
-	if err != nil || len(assets) != 1 || assets[0].Music == nil || assets[0].Filename != "大肥鱼翻唱-原曲女声版.flac" {
+	if err != nil || len(assets) != 2 {
 		t.Fatal(assets, err)
 	}
-	raw, _ := json.Marshal(map[string]string{"asset_id": assets[0].ID})
+	cover := assets[0]
+	if cover.ID == source.ID {
+		cover = assets[1]
+	}
+	if cover.Music == nil || cover.Filename != "大肥鱼翻唱-原曲女声版.flac" {
+		t.Fatal(cover)
+	}
+	raw, _ := json.Marshal(map[string]string{"asset_id": cover.ID})
 	result, err := p.inspectMusicReference(context.Background(), raw)
 	if err != nil || !strings.Contains(result, "supplied lyrics") || !strings.Contains(result, `"seed":123`) {
 		t.Fatal(result, err)
+	}
+	if _, err = p.reuseAsset(t.Context(), cover.ID, "file"); err != nil {
+		t.Fatal("authorized replay failed", err)
+	}
+	if err = f.manager.saveAssets([]mediaAsset{cover}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.reuseAsset(t.Context(), cover.ID, "file"); err == nil {
+		t.Fatal("replayed after reference removal")
+	}
+	if _, err = p.inspectMusicReference(t.Context(), raw); err == nil {
+		t.Fatal("read after reference removal")
+	}
+	if err = f.manager.saveAssets(assets); err != nil {
+		t.Fatal(err)
 	}
 	p.trace.Thread = "other-room"
 	if _, err = p.inspectMusicReference(context.Background(), raw); err == nil {

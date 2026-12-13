@@ -16,6 +16,10 @@ var errMusicInputs = errors.New("音乐任务原件、声线登记或工具授�
 // The task keeps a digest, never a second copy of the recording, host paths
 // or registration data. Read the original again at each transfer boundary.
 func (p *permittedTools) musicResourceDigest(ctx context.Context, spec *songSpec, requester string, verify bool) (string, error) {
+	return p.musicResourceDigestIn(ctx, spec, requester, verify, nil)
+}
+
+func (p *permittedTools) musicResourceDigestIn(ctx context.Context, spec *songSpec, requester string, verify bool, catalog *songCatalog) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -43,7 +47,7 @@ func (p *permittedTools) musicResourceDigest(ctx context.Context, spec *songSpec
 			}
 			fields = append(fields, "draft", draft)
 		} else {
-			asset, _, err := p.musicReference(spec.Reference, verify)
+			asset, _, err := p.musicReferenceIn(ctx, spec.Reference, verify, catalog)
 			if err != nil || spec.ReferenceHash == "" || asset.Hash != spec.ReferenceHash {
 				return "", errMusicInputs
 			}

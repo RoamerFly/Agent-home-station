@@ -34,6 +34,7 @@ type assetOriginal struct {
 	SynthesisTextKnown  bool
 	FormatKey           string
 	VoiceComplete       bool
+	Song                *songOrigin
 	Music               *songSpec
 	Data                []byte
 	MIME, URL, Filename string
@@ -68,6 +69,7 @@ type mediaAsset struct {
 	// False means the bytes have no unambiguous, verified speech input. Do
 	// not guess it from titles, requests, captions, or old model prose.
 	SynthesisTextKnown bool                   `json:"synthesis_text_known,omitempty"`
+	Song               *songOrigin            `json:"song_origin,omitempty"`
 	Music              *songSpec              `json:"music_generation,omitempty"`
 	FirstRequest       *assetRequest          `json:"first_request,omitempty"`
 	ParentAssetID      string                 `json:"parent_asset_id,omitempty"`
@@ -277,14 +279,16 @@ func (m *Manager) rememberAssetFormats(in companion.Input, original assetOrigina
 	hash := sha256.Sum256(original.Data)
 	digest := hex.EncodeToString(hash[:])
 	scope := assetScope(in)
-	identity := sha256.Sum256([]byte(scope + "|" + digest))
-	id := "asset-" + hex.EncodeToString(identity[:16])
+	id := recordingID(scope, digest, original.Song, original.Music)
 	if parentID == id {
 		parentID = ""
 	}
 	index := -1
 	for i, a := range items {
 		if a.ID == id {
+			if a.generatedSong() && (a.Song == nil || original.Song == nil || *a.Song != *original.Song) {
+				return zero, errors.New("cached_song_origin_conflict")
+			}
 			if original.VoiceID != "" && a.VoiceID != "" && (original.VoiceID != a.VoiceID || original.VoiceEngine != a.VoiceEngine) {
 				return zero, errors.New("cached_voice_identity_conflict")
 			}
@@ -305,7 +309,7 @@ func (m *Manager) rememberAssetFormats(in companion.Input, original assetOrigina
 	if e = m.writeManagedAsset(digest, original.Data); e != nil {
 		return zero, e
 	}
-	a := mediaAsset{ID: id, Scope: scope, Account: in.Account, Title: assetName(original), Filename: assetName(original), MIME: original.MIME, Hash: digest, Bytes: int64(len(original.Data)), Sources: map[string]string{}, Updated: time.Now().UTC(), VoiceID: original.VoiceID, VoiceEngine: original.VoiceEngine, VoiceProfile: original.VoiceProfile, SynthesisText: boundedAssetSynthesisText(original.SynthesisText), SynthesisTextKnown: original.SynthesisTextKnown && strings.TrimSpace(original.SynthesisText) != ""}
+	a := mediaAsset{Song: original.Song, ID: id, Scope: scope, Account: in.Account, Title: assetName(original), Filename: assetName(original), MIME: original.MIME, Hash: digest, Bytes: int64(len(original.Data)), Sources: map[string]string{}, Updated: time.Now().UTC(), VoiceID: original.VoiceID, VoiceEngine: original.VoiceEngine, VoiceProfile: original.VoiceProfile, SynthesisText: boundedAssetSynthesisText(original.SynthesisText), SynthesisTextKnown: original.SynthesisTextKnown && strings.TrimSpace(original.SynthesisText) != ""}
 	if key := webMediaURLHash(original.RequestURL); key != "" {
 		a.RequestURLHashes = append(a.RequestURLHashes, key)
 	}
@@ -455,6 +459,9 @@ func (m *Manager) findAssetPage(in companion.Input, assetID, requester, query st
 		if query != "" && !strings.Contains(strings.ToLower(a.Title+" "+a.Filename), strings.ToLower(query)) {
 			continue
 		}
+		if a.generatedSong() && !(&permittedTools{manager: m, trace: in}).songAccessible(context.Background(), a, items, false) {
+			continue
+		}
 		if requester != "" {
 			match := a.FirstRequest != nil && a.FirstRequest.RequesterID == requester
 			for _, r := range a.Requests {
@@ -530,7 +537,7 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 	}
 	index := -1
 	for i, a := range items {
-		if a.ID == id && a.Account == p.trace.Account && (a.Scope == assetScope(p.trace) || librarySong(a, p.trace.Account) || a.Music != nil && p.privileged()) {
+		if a.ID == id && a.Account == p.trace.Account && (a.Scope == assetScope(p.trace) || librarySong(a, p.trace.Account) && p.localMusicAuthorization() != "" && p.servicePluginsAllowed()) && p.songAccessible(ctx, a, items, true) {
 			index = i
 			break
 		}
@@ -581,7 +588,7 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		if conversion != nil {
 			variant = formatKey
 		}
-		result, err := p.stageOutputWithAsset(ctx, output, &assetOriginal{FormatKey: variant, VoiceComplete: conversion == nil, Data: data, MIME: a.MIME, Filename: a.Filename, URL: a.URL, VoiceID: a.VoiceID, VoiceEngine: a.VoiceEngine, VoiceProfile: a.VoiceProfile, SynthesisText: synthesisText, SynthesisTextKnown: synthesisKnown})
+		result, err := p.stageOutputWithAsset(ctx, output, &assetOriginal{Song: a.Song, Music: a.Music, FormatKey: variant, VoiceComplete: conversion == nil, Data: data, MIME: a.MIME, Filename: a.Filename, URL: a.URL, VoiceID: a.VoiceID, VoiceEngine: a.VoiceEngine, VoiceProfile: a.VoiceProfile, SynthesisText: synthesisText, SynthesisTextKnown: synthesisKnown})
 		if err != nil {
 			return "", err
 		}
@@ -662,10 +669,14 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		itemsOut = append(itemsOut, media)
 	}
 	p.mediaMu.Unlock()
-	a.noteRequest(p.trace)
-	items[index] = a
-	if err := m.saveAssets(items); err != nil {
-		return "", err
+	// A public recording may be replayed in another authorized conversation.
+	// Do not append that conversation's request to the source's history.
+	if a.Scope == assetScope(p.trace) {
+		a.noteRequest(p.trace)
+		items[index] = a
+		if err := m.saveAssets(items); err != nil {
+			return "", err
+		}
 	}
 	required := []string{}
 	if kind == "voice" && len(itemsOut) > 1 {

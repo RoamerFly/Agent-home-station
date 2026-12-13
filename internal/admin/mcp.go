@@ -735,7 +735,6 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 
 func (p *permittedTools) Media(id string) (companion.GeneratedMedia, bool) {
 	p.mediaMu.Lock()
-	defer p.mediaMu.Unlock()
 	out, ok := p.media[id]
 	if !ok {
 		// Accept an unambiguous asset alias only among attachments prepared in
@@ -748,6 +747,12 @@ func (p *permittedTools) Media(id string) (companion.GeneratedMedia, bool) {
 			}
 		}
 		ok = matches == 1
+	}
+	p.mediaMu.Unlock()
+	// Asset reuse locks the catalogue before registering an alias. Do not
+	// reverse that lock order while resolving a later reply.
+	if ok && !p.stagedSongAllowed(context.Background(), out, false) {
+		return companion.GeneratedMedia{}, false
 	}
 	return out, ok
 }
