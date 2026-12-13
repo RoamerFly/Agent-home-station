@@ -1,0 +1,159 @@
+"""Build one native Windows preview from source. Never package a live installation."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from check_portable_release import check_component, digest, is_link
+from windows_component_catalog import PLATFORM
+
+SOURCE = Path(__file__).resolve().parents[1]
+APPLICATIONS = {
+    "bilibili": ("哔哩哔哩工作台", "Bilibili.exe"),
+    "douyin": ("抖音工作台", "Douyin.exe"),
+    "wechat": ("微信工作台", "WeChat.exe"),
+}
+TOOLS = {"project-development": ("项目开发", "Tool.exe")}
+# Native preview versions are independent of the legacy adapter versions.
+VERSION = "0.1.0"
+CHANNEL = "development-preview"
+
+
+def plan(kind, key):
+    entries = {"application": APPLICATIONS, "tool": TOOLS}.get(kind, {})
+    if key not in entries:
+        raise ValueError("This component has no independent Windows build target")
+    return {"target": kind, "id": key, "entrypoint": entries[key][1],
+            "applications": [key] if kind == "application" else [],
+            "public_tools": [key] if kind == "tool" else [],
+            "station": False, "managed_python": False, "wechat_runtime": False,
+            "release_channel": CHANNEL}
+
+
+def source_state():
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=SOURCE).strip()
+    return git("rev-parse", "HEAD").decode("ascii"), bool(git("status", "--porcelain"))
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf8", newline="\n")
+
+
+def capability(kind):
+    app = kind == "application"
+    schema = {"type": "object", "additionalProperties": False, "properties": {}}
+    if not app:
+        schema["properties"] = {
+            "offset": {"type": "integer", "minimum": 0},
+            "length": {"type": "integer", "minimum": 0},
+            "page_bytes": {"type": "integer", "minimum": 1},
+            "timeout_ms": {"type": "integer", "minimum": 1},
+            "resource_version": {"type": "string"},
+        }
+    return {
+        "id": "tools.list" if app else "project.digest",
+        "implementation": "ready", "discoverable": True,
+        "description": "在本机发现并校验公共工具" if app else "计算主人指定文件的分段 SHA-256",
+        "permissions": ["workspace.read"], "input_schema": schema, "output_schema": {"type": "object"},
+    }
+
+
+def instructions(name, exe, key, app):
+    text = f"""# {name} · Windows x64 命令行开发预览 {VERSION}
+
+请在本目录打开 PowerShell。移动时保留整个文件夹。无需运行工作站或安装 Python。
+"""
+    if app:
+        return text + f"""
+运行 `.\\{exe} --list-tools` 可查看可用的本机组件及问题。没有安装工具时列表为空。
+也可运行 `.\\{exe} --list-tools --tool-root "D:\\工具\\publictools"` 选择工具目录。
+组合放置时，将本文件夹放到 `applications\\{key}`，把工具文件夹放到与 applications 同级的 publictools。
+
+只有发现兼容的项目开发工具并单独核准其程序摘要后，才能用 `--project-task` 调用文件摘要。
+该操作还需要 `--approved-sha256`、`--input`、`--state`，标准输入的 caller 填 `{key}`。
+应用平台登录、平台业务、图形界面和 AI 设置尚未接入此预览。
+"""
+    return text + """
+本版可读取指定的单个文件并计算 SHA-256。以下路径请换成自己的样例文件和私有任务目录。
+
+~~~powershell
+$request = '{"protocol":1,"task_id":"example-1","caller":"local-owner","tool":"project-development","action":"submit","operation":"project.digest","resources":["input"],"parameters":{}}'
+$request | .\\Tool.exe --input "D:\\示例\\文件.bin" --state "D:\\工具数据"
+~~~
+
+新任务请更换 task_id。相同请求重试时读取原回执。任务数据请放在组件目录外并妥善保留。
+可用 offset 和 length 指定字节范围，用 page_bytes 分页。每页摘要仅覆盖该页实际处理的字节。
+若状态为 partial，使用新任务 ID 并把 continuation 作为下一次 parameters。
+完整文件管理和旧 MCP 适配器暂未随本预览交付。
+"""
+
+
+def build(kind, key, output):
+    selected = plan(kind, key)
+    if os.name != "nt":
+        raise ValueError("This build requires Windows")
+    output = Path(os.path.abspath(output))
+    if output.exists() or any(is_link(p) for p in (output, *output.parents)):
+        raise ValueError("Select a new, non-linked output directory")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    app = kind == "application"
+    name, exe = (APPLICATIONS if app else TOOLS)[key]
+    revision, modified = source_state()
+    # Assemble in a private sibling. Windows rename fails if another builder
+    # created the destination in the meantime, preserving the previous output.
+    with tempfile.TemporaryDirectory(prefix=".native-build-", dir=output.parent) as temp:
+        root = Path(temp) / "package"
+        root.mkdir()
+        command = ["go", "build", "-trimpath", "-buildvcs=true", "-o", str(root / exe)]
+        if app:
+            command.extend(["-ldflags", "-X main.applicationID=" + key, "./cmd/application-workbench"])
+        else:
+            command.append("./cmd/project-tool")
+        subprocess.run(command, cwd=SOURCE, check=True, env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
+        if source_state() != (revision, modified):
+            raise ValueError("Source revision changed while compiling")
+        (root / "README.md").write_text(instructions(name, exe, key, app), encoding="utf8", newline="\n")
+        write_json(root / "capabilities.json", {"version": 1, "capabilities": [capability(kind)]})
+        descriptor = {
+            "schema_version": 1, "id": key, "name": name, "version": VERSION,
+            "release_channel": CHANNEL, "source_revision": revision, "source_modified": modified,
+            "host_protocol": 1, "platforms": [PLATFORM], "status": "ready",
+            "permissions": ["workspace.read"], "dependencies": [], "optional_dependencies": [],
+            "runtime": {"transport": "native-cli", "entrypoint": exe},
+            "standalone": {"mode": "cli", "protocol": 1, "entrypoint": exe},
+            "files": {n: digest(root / n) for n in (exe, "README.md", "capabilities.json")},
+        }
+        if app:
+            descriptor.update(application_protocol=1, capability_ids=["tools.list"],
+                              optional_dependencies=[{"id": "project-development", "version": "^0.1.0"}],
+                              delegated_operations={"project.digest": "project-development"})
+        write_json(root / ("app.json" if app else "plugin.json"), descriptor)
+        report = check_component(root)
+        if not report["ok"]:
+            raise ValueError("Component check failed: " + str(report["errors"]))
+        root.rename(output)
+    return dict(selected, version=VERSION, source_revision=revision, source_modified=modified,
+                executable_sha256=descriptor["files"][exe])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="构建 Windows 独立命令行开发预览")
+    parser.add_argument("--kind", required=True, choices=("application", "tool"))
+    parser.add_argument("--id", required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--plan", action="store_true")
+    args = parser.parse_args()
+    if not args.plan and not args.output:
+        parser.error("Specify a new --output directory")
+    try:
+        result = plan(args.kind, args.id) if args.plan else build(args.kind, args.id, args.output)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

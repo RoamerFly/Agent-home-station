@@ -143,12 +143,12 @@ def metadata(manifest, kind, capabilities):
         raise ValueError("invalid_permissions")
     runtime = manifest["runtime"]
     transport = runtime.get("transport")
-    if transport not in ("http-adapter", "mcp-stdio", "mcp-http", "unbound"):
+    if transport not in ("http-adapter", "mcp-stdio", "mcp-http", "unbound", "native-cli"):
         raise ValueError("invalid_transport")
     status = manifest.get("status")
     if status not in ("template", "migration-pending", "ready") or (status == "ready" and transport == "unbound"):
         raise ValueError("invalid_status")
-    if transport in ("mcp-stdio", "http-adapter") and not runtime.get("entrypoint"):
+    if transport in ("mcp-stdio", "http-adapter", "native-cli") and not runtime.get("entrypoint"):
         raise ValueError("missing_entrypoint")
     seen = {key} if kind == "tool" else set()
     data = "applications" if kind == "application" else "publictools"

@@ -221,7 +221,7 @@ func VerifyDescriptor(dir, descriptor string) (Package, error) {
 	if err != nil {
 		return p, err
 	}
-	p, err = parseDescriptor(raw, descriptor)
+	p, err = parseDescriptor(raw, descriptor, false)
 	if err != nil {
 		return p, err
 	}
@@ -309,7 +309,7 @@ func allowedPermission(p string) bool {
 
 // parseDescriptor validates declarations only. Both the strict installer and the
 // read-only catalog must additionally verify the bytes referenced by the index.
-func parseDescriptor(raw []byte, descriptor string) (Package, error) {
+func parseDescriptor(raw []byte, descriptor string, nativeDiscovery bool) (Package, error) {
 	var p Package
 	if len(raw) > 1<<20 {
 		return p, errors.New("manifest exceeds 1 MiB")
@@ -330,6 +330,12 @@ func parseDescriptor(raw []byte, descriptor string) (Package, error) {
 	}
 	switch p.Runtime.Transport {
 	case "mcp-stdio", "mcp-http", "http-adapter", "unbound":
+	case "native-cli":
+		// A native CLI is never a host plugin. The read-only workbench
+		// catalog validates its standalone protocol and indexed EXE below.
+		if !nativeDiscovery || p.Runtime.Entrypoint == "" || len(p.HTTPRoutes) != 0 {
+			return p, errors.New("native entry requires separate approval")
+		}
 	default:
 		return p, errors.New("invalid transport")
 	}
@@ -367,7 +373,11 @@ func parseDescriptor(raw []byte, descriptor string) (Package, error) {
 			return p, errors.New("invalid digest")
 		}
 	}
-	for _, name := range []string{"config.schema.json", "ui.schema.json", "capabilities.json", "README.md", "PERMISSIONS.md", "MIGRATION.md", "CHANGELOG.md"} {
+	required := []string{"capabilities.json", "README.md"}
+	if p.Runtime.Transport != "native-cli" {
+		required = append(required, "config.schema.json", "ui.schema.json", "PERMISSIONS.md", "MIGRATION.md", "CHANGELOG.md")
+	}
+	for _, name := range required {
 		if _, ok := p.Files[name]; !ok {
 			return p, fmt.Errorf("required file missing: %s", name)
 		}

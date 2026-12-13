@@ -13,6 +13,34 @@
 
 默认构建基础工作站，应用目录和公共工具目录可以为空。`-WithWeChatApp` 仅包含微信应用源码，`-WithWeChatRuntime` 追加原生运行时并自动选择微信适配器，实际构建仍需指定经过核验的运行时目录。抖音需显式指定 `-WithDouyinApp`。需要原有微信组合包时一并指定 `-WithShareReader -WithMediaUnderstanding -WithMusicBridge -WithLegacySpeech -WithWebSearch`。完整更新和旧开发包脚本已显式保留原组合。源码或兼容包入选不代表已经可以独立运行。
 
+## 单独构建一个组件
+
+以下命令在开发树根目录运行。每次使用新的输出目录。加 `-ShowComponentPlan` 可预览选择结果，不编译或写入目录。单组件命令与旧的 `-With...` 组合参数分开使用。
+
+~~~powershell
+.\scripts\Build-Desktop.ps1 -Target BaseStation -OutputDirectory .\temp\preview\station
+.\scripts\Build-Desktop.ps1 -Target Application -ComponentId bilibili -OutputDirectory .\temp\preview\applications\bilibili
+.\scripts\Build-Desktop.ps1 -Target Application -ComponentId douyin -OutputDirectory .\temp\preview\applications\douyin
+.\scripts\Build-Desktop.ps1 -Target Application -ComponentId wechat -OutputDirectory .\temp\preview\applications\wechat
+.\scripts\Build-Desktop.ps1 -Target Tool -ComponentId project-development -OutputDirectory .\temp\preview\publictools\project-development
+~~~
+
+| 目标 | 入口 | 可实测范围 |
+| --- | --- | --- |
+| 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。另装并核准项目开发工具后可调用文件摘要。尚无独立平台界面、账号登录或 AI |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，不含旧版依赖宿主的文件操作 |
+
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，当前为 `0.1.0`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+
+~~~powershell
+python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
+python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\publictools\project-development
+.\temp\preview\applications\bilibili\Bilibili.exe --list-tools
+~~~
+
+单工作台检查时，缺少可选的项目开发工具会显示警告。组合检查用 `python -B -X utf8 scripts/test_windows_component_tasks.py`，会在临时目录从源码构建四个预览，分别测试独立运行和移动后的组合调用。正式分发及平台业务另行验收。
+
 ## 组件清单和离线检查
 
 新构建的 `manifest.json` 记录工作站启动器和服务端的 SHA-256。接入接口版本从 `0.1.0` 起，与宿主协议编号 1 分开维护。更新后必须核对两个程序都与候选一致。旧版缺失接入版本或程序摘要已变化时，依赖该版本的应用显示 `host_check: unknown`。该版本只描述接入接口，不代表发行版本。

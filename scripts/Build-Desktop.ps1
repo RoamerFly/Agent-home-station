@@ -1,4 +1,4 @@
-﻿param([string]$OutputDirectory, [switch]$Test, [switch]$Portable, [switch]$LocalStation, [switch]$WithWeChatApp, [switch]$WithWeChatRuntime, [switch]$WithShareReader, [switch]$WithMediaUnderstanding, [switch]$WithDocumentWorkshop, [switch]$WithAudioWorkshop, [switch]$WithRVCBackend, [switch]$WithComfyUI, [switch]$WithYuE, [switch]$WithStationSpeech, [switch]$WithAudioCpp, [switch]$WithOBSPreview, [string]$WeChatRuntimeDirectory, [string]$NativeSourceDirectory, [string]$MediaDirectory, [string]$GoSourcePatch, [string]$DocumentPythonPackagesDirectory, [string]$DocumentTesseractDirectory, [string]$DocumentFontsDirectory, [string]$DocumentPDFiumWheel, [string]$ToolPackagesDirectory, [string]$ApplicationPackagesDirectory, [string]$QuarantineDirectory, [switch]$WithBilibiliApp, [switch]$WithDouyinApp, [switch]$LegacyWechatDesktop, [switch]$WithExternalTools, [switch]$WithProjectDevelopment, [switch]$WithWebSearch, [switch]$WithMusicBridge, [switch]$WithLegacySpeech, [switch]$ShowComponentPlan)
+﻿param([string]$OutputDirectory, [switch]$Test, [switch]$Portable, [switch]$LocalStation, [switch]$WithWeChatApp, [switch]$WithWeChatRuntime, [switch]$WithShareReader, [switch]$WithMediaUnderstanding, [switch]$WithDocumentWorkshop, [switch]$WithAudioWorkshop, [switch]$WithRVCBackend, [switch]$WithComfyUI, [switch]$WithYuE, [switch]$WithStationSpeech, [switch]$WithAudioCpp, [switch]$WithOBSPreview, [string]$WeChatRuntimeDirectory, [string]$NativeSourceDirectory, [string]$MediaDirectory, [string]$GoSourcePatch, [string]$DocumentPythonPackagesDirectory, [string]$DocumentTesseractDirectory, [string]$DocumentFontsDirectory, [string]$DocumentPDFiumWheel, [string]$ToolPackagesDirectory, [string]$ApplicationPackagesDirectory, [string]$QuarantineDirectory, [switch]$WithBilibiliApp, [switch]$WithDouyinApp, [switch]$LegacyWechatDesktop, [switch]$WithExternalTools, [switch]$WithProjectDevelopment, [switch]$WithWebSearch, [switch]$WithMusicBridge, [switch]$WithLegacySpeech, [switch]$ShowComponentPlan, [Alias('Target')][ValidateSet('BaseStation','Application','Tool')][string]$BuildTarget, [string]$ComponentId)
 $ErrorActionPreference='Stop'
 $workspace=Split-Path $PSScriptRoot -Parent
 
@@ -295,6 +295,27 @@ function Stage-LocalStationSpeechRunner([string]$PackageDirectory){
  Write-Output ('Staged trusted station speech runner: '+$staged+' (SHA-256 '+$hash+'). Backend registration must use this explicit absolute path and digest.')
 }
 
+# Standalone targets never enter desktop staging or read the station runtime.
+if($BuildTarget){
+ $extra=@($PSBoundParameters.Keys | Where-Object {$_ -notin @('BuildTarget','ComponentId','OutputDirectory','ShowComponentPlan')})
+ if($extra.Count){throw ('Do not combine -Target with station options: '+($extra -join ', '))}
+ if($BuildTarget -eq 'BaseStation'){
+  if($ComponentId){throw 'BaseStation does not take -ComponentId.'}
+ }else{
+  if(-not $ComponentId){throw 'Choose one -ComponentId for this target.'}
+  $arguments=@('-B','-X','utf8',(Join-Path $PSScriptRoot 'build_windows_component.py'),'--kind',$BuildTarget.ToLowerInvariant(),'--id',$ComponentId)
+  if($ShowComponentPlan){
+   $arguments+='--plan'
+  }else{
+   if(-not $OutputDirectory){throw 'Specify a new -OutputDirectory.'}
+   $arguments+=@('--output',$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory))
+  }
+  & python @arguments
+  if($LASTEXITCODE -ne 0){throw 'Standalone component build failed.'}
+  return
+ }
+}elseif($ComponentId){throw '-ComponentId requires -Target Application or -Target Tool.'}
+
 # The standalone station is the product entry point. Keep the original
 # -LocalStation switch for existing build commands.
 if($LocalStation -and $LegacyWechatDesktop){throw 'LocalStation and LegacyWechatDesktop cannot be combined.'}
@@ -368,6 +389,7 @@ if($ShowComponentPlan){
  $bundledApps=$appIDs
  if($ApplicationPackagesDirectory){$bundledApps=@()}
  [ordered]@{
+  station=[bool]$LocalStation
   applications=$bundledApps
   public_tools=$toolIDs
   wechat_runtime=[bool]$WithWeChatRuntime
@@ -376,6 +398,12 @@ if($ShowComponentPlan){
   managed_python=[bool]($Portable -or ($LocalStation -and $needsPython))
  } | ConvertTo-Json -Compress
  return
+}
+if($BuildTarget -eq 'BaseStation'){
+ if(-not $OutputDirectory){throw 'Specify a new -OutputDirectory.'}
+ $OutputDirectory=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+ Assert-NoReparsePointAncestor $OutputDirectory
+ if(Test-Path -LiteralPath $OutputDirectory){throw 'BaseStation requires a new output directory.'}
 }
 if(-not $OutputDirectory){$OutputDirectory=Join-Path $workspace ($(if($LocalStation){'dist\local-station-preview'}else{'dist\windows-desktop'}))}
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)

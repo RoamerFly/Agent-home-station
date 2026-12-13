@@ -1,0 +1,105 @@
+"""Synthetic fixtures for single-component Windows builds and inventories."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import build_windows_component as builder
+from check_portable_release import check_component, digest
+from test_check_portable_release import pe
+
+
+@unittest.skipUnless(os.name == "nt", "Windows components")
+class SingleComponentTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.out = Path(temp.name) / "单组件"
+
+    def preview(self, kind="tool", key="project-development"):
+        def compile_go(command, **kwargs):
+            self.assertEqual(command[:2], ["go", "build"])
+            Path(command[command.index("-o") + 1]).write_bytes(pe())
+
+        with patch.object(builder, "source_state", return_value=("a" * 40, False)), \
+                patch.object(builder.subprocess, "run", side_effect=compile_go):
+            return builder.build(kind, key, self.out)
+
+    def test_tool_files_and_integrity(self):
+        plan = self.preview()
+        self.assertFalse(plan["station"])
+        self.assertEqual({p.name for p in self.out.iterdir()}, {"README.md", "plugin.json", "capabilities.json", "Tool.exe"})
+        report = check_component(self.out)
+        self.assertTrue(report["ok"], report["errors"])
+        row, = report["public_tools"]
+        self.assertEqual(set(row["capabilities"]), {"project.digest"})
+        self.assertEqual(row["permissions"], ["workspace.read"])
+        self.assertEqual(row["standalone"]["sha256"], digest(self.out / "Tool.exe"))
+        self.assertNotIn(self.out.parent.name, (self.out / "plugin.json").read_text("utf8"))
+        (self.out / "Tool.exe").write_bytes(b"damaged")
+        self.assertEqual(check_component(self.out)["errors"][0]["code"], "manifest_digest_mismatch")
+
+    def test_extra_files_and_overwrite_fail_closed(self):
+        self.preview()
+        for name in ("AgentHomeStation.exe", "unlisted.txt", "cookies.db", "app.json"):
+            path = self.out / name
+            path.write_bytes(b"synthetic")
+            self.assertFalse(check_component(self.out)["ok"])
+            with self.assertRaises(ValueError):
+                self.preview()
+            self.assertEqual(path.read_bytes(), b"synthetic")
+            path.unlink()
+
+    def test_missing_and_incompatible_contract(self):
+        self.preview()
+        path = self.out / "plugin.json"
+        doc = json.loads(path.read_bytes())
+        for change in (dict(standalone=None), dict(standalone=dict(doc["standalone"], protocol=2)),
+                       dict(source_revision="unknown"), dict(dependencies=["absent"]), dict(permissions=[])):
+            path.write_text(json.dumps(dict(doc, **change)), encoding="utf8")
+            self.assertFalse(check_component(self.out)["ok"], change)
+        path.write_text(json.dumps(doc), encoding="utf8")
+        (self.out / "README.md").unlink()
+        self.assertFalse(check_component(self.out)["ok"])
+
+    def test_application_discovery_is_independent_of_delegated_operations(self):
+        self.preview("application", "wechat")
+        report = check_component(self.out)
+        self.assertTrue(report["ok"], report["errors"])
+        row, = report["applications"]
+        self.assertEqual(row["release_channel"], "development-preview")
+        self.assertEqual(set(row["capabilities"]), {"tools.list"})
+        self.assertEqual(row["delegated_operations"], {"project.digest": "project-development"})
+        self.assertTrue(report["warnings"][0]["optional"])
+        path = self.out / "app.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_bytes()), optional_dependencies=[])), encoding="utf8")
+        self.assertEqual(check_component(self.out)["errors"][0]["code"], "undeclared_tool_dependency")
+
+    def test_invalid_targets_and_plans_do_not_write(self):
+        for args, ok in (
+            (["-Target", "BaseStation"], True), (["-Target", "Application", "-ComponentId", "douyin"], True),
+            (["-Target", "Tool", "-ComponentId", "project-development"], True),
+            (["-Target", "Application", "-ComponentId", "wechat", "-WithWeChatRuntime"], False),
+            (["-Target", "BaseStation", "-WithProjectDevelopment"], False),
+            (["-Target", "Tool", "-ComponentId", "speech"], False),
+            (["-Target", "Tool", "-ComponentId", "bilibili"], False),
+            (["-ComponentId", "wechat"], False),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+                                         builder.SOURCE / "scripts/Build-Desktop.ps1", "-ShowComponentPlan",
+                                         "-OutputDirectory", self.out, *args], capture_output=True,
+                                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
+                self.assertEqual(result.returncode == 0, ok)
+                if ok:
+                    plan = json.loads(result.stdout)
+                    self.assertEqual(plan["station"], args[1] == "BaseStation")
+                    self.assertFalse(plan["managed_python"])
+                self.assertFalse(self.out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,6 +35,7 @@ type CatalogTool struct {
 }
 
 type StandaloneEntry struct {
+	Protocol   int    `json:"protocol,omitempty"`
 	Mode       string `json:"mode"`
 	Entrypoint string `json:"entrypoint"`
 }
@@ -262,7 +263,7 @@ func inspectTool(parent *os.Root, name string) (CatalogTool, string) {
 	if err != nil {
 		return row, "tool_manifest_missing"
 	}
-	pkg, err := parseDescriptor(raw, "plugin.json")
+	pkg, err := parseDescriptor(raw, "plugin.json", true)
 	if identifier.MatchString(pkg.ID) {
 		row.ID = pkg.ID
 	}
@@ -317,6 +318,12 @@ func inspectTool(parent *os.Root, name string) (CatalogTool, string) {
 			return row, issue
 		}
 		row.PythonVersion = version
+	}
+	if pkg.Runtime.Transport == "native-cli" {
+		s := extra.Standalone
+		if s == nil || s.Mode != "cli" || s.Protocol != 1 || s.Entrypoint != entry || len(declarations) == 0 {
+			return row, "invalid_native_contract"
+		}
 	}
 	if s := extra.Standalone; s != nil {
 		if (s.Mode != "desktop" && s.Mode != "cli" && s.Mode != "stdio") || pkg.Files[s.Entrypoint] == "" || !catalogExecutable(root, s.Entrypoint) {

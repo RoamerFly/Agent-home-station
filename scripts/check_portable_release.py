@@ -145,7 +145,76 @@ def validate_package(root, descriptor, ids, duplicates, errors):
             raise ValueError("invalid_standalone_executable")
         row["delivery"] = "standalone"
         row["standalone"] = {"entrypoint": exe, "mode": spec["mode"], "sha256": files[exe]}
+    if runtime.get("transport") == "native-cli":
+        spec = manifest.get("standalone")
+        if (not spec or spec["mode"] != "cli" or spec["entrypoint"] != entry
+                or type(spec.get("protocol")) is not int or spec["protocol"] != 1):
+            raise ValueError("invalid_native_contract")
+        if "README.md" not in files or manifest.get("http_routes"):
+            raise ValueError("invalid_native_index")
+        if not row["capabilities"]:
+            raise ValueError("native_operations_missing")
+        for item in caps["capabilities"]:
+            if (item.get("implementation") != "ready" or item.get("discoverable") is not True
+                    or not isinstance(item.get("permissions"), list)
+                    or not all(p in row["permissions"] for p in item["permissions"])):
+                raise ValueError("invalid_native_capability")
+        if manifest.get("release_channel") == "development-preview":
+            if (not re.fullmatch("[0-9a-f]{40}", str(manifest.get("source_revision", "")))
+                    or type(manifest.get("source_modified")) is not bool or not semantic(row["version"])):
+                raise ValueError("invalid_preview_identity")
+            row.update(release_channel=manifest["release_channel"], source_revision=manifest["source_revision"],
+                       source_modified=manifest["source_modified"])
+        if kind == "application":
+            delegated = manifest.get("delegated_operations", {})
+            dependencies = {dep["id"] for dep in row["dependencies"] + row["optional_dependencies"]}
+            if (not isinstance(delegated, dict) or any(not isinstance(value, str) or value not in dependencies
+                                                      for value in delegated.values())):
+                raise ValueError("undeclared_tool_dependency")
+            row["delegated_operations"] = delegated
+        row["standalone"]["protocol"] = spec["protocol"]
     return row
+
+
+def check_component(root: Path):
+    """Check one unpacked native preview, without requiring station files."""
+    errors, warnings = [], []
+    report = {"schema_version": 1, "ok": False, "errors": errors, "warnings": warnings,
+              "summary": {"applications": 0, "public_tools": 0, "application_files": 0, "public_tool_files": 0},
+              "applications": [], "public_tools": []}
+    try:
+        if any(is_link(part) for part in (root, *root.parents)) or not root.is_dir():
+            raise ValueError("missing_or_linked_directory")
+        entries = list(root.iterdir())
+        if any(is_link(p) or not p.is_file() or SENSITIVE_NAME.search(p.name) for p in entries):
+            raise ValueError("unexpected_component_member")
+        names = {p.name for p in entries}
+        descriptors = names & {"app.json", "plugin.json"}
+        if len(descriptors) != 1:
+            raise ValueError("expected_single_descriptor")
+        descriptor = descriptors.pop()
+        row = validate_package(root, descriptor, set(), set(), errors)
+        if row is None:
+            return report
+        if row["runtime"]["transport"] != "native-cli" or row.get("release_channel") != "development-preview":
+            raise ValueError("expected_native_component")
+        # Preview directories intentionally contain no bundled adapters,
+        # interpreters, station binaries, user configuration or nested packages.
+        exe = row["standalone"]["entrypoint"]
+        if names != {descriptor, "capabilities.json", "README.md", exe} or exe.lower() in (LAUNCHER.lower(), Path(SERVER).name.lower()):
+            raise ValueError("unexpected_component_member")
+        is_app = descriptor == "app.json"
+        field = "applications" if is_app else "public_tools"
+        report[field].append(row)
+        report["summary"][field] = 1
+        report["summary"]["application_files" if is_app else "public_tool_files"] = len(entries)
+        check_dependencies(report["public_tools"], report["applications"], errors, warnings)
+        report["ok"] = not errors
+    except ValueError as exc:
+        errors.append({"path": str(root), "code": str(exc)})
+    except OSError:
+        errors.append({"path": str(root), "code": "unreadable_component"})
+    return report
 
 
 def inspect_catalog(root, descriptor, errors, warnings):
@@ -319,14 +388,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="检查 Agent-home-station Windows 发行包")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--release-root", type=Path)
+    source.add_argument("--component-root", type=Path, help="只校验一个独立组件目录")
     source.add_argument("--tool-root", type=Path, help="只读发现公共工具，无需安装工作站")
     parser.add_argument("--host-api-version", help="构建时声明的工作站接入接口版本")
     parser.add_argument("--json", dest="json_path", type=Path)
     parser.add_argument("--write-manifest", action="store_true", help="校验通过后写入 release/manifest.json")
     args = parser.parse_args()
-    if args.tool_root:
-        if args.write_manifest or args.host_api_version:
-            parser.error("--write-manifest and --host-api-version require --release-root")
+    if not args.release_root and (args.write_manifest or args.host_api_version):
+        parser.error("--write-manifest and --host-api-version require --release-root")
+    if args.component_root:
+        report = check_component(args.component_root.absolute())
+    elif args.tool_root:
         report = check_components(args.tool_root.absolute())
     else:
         report = check_release(args.release_root.resolve(), host_api_version=args.host_api_version)

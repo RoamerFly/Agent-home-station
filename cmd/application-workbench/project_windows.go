@@ -37,7 +37,12 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 			break
 		}
 	}
-	if tool.Status != "ready" || tool.Standalone == nil || tool.Standalone.Mode != "cli" || !slices.Contains(tool.Permissions, "workspace.read") {
+	digestDeclared := slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
+		return c.ID == "project.digest" && c.Discoverable && c.Implementation == "ready"
+	})
+	if tool.Status != "ready" || tool.Standalone == nil || tool.Standalone.Mode != "cli" ||
+		tool.Standalone.Protocol != tooltask.Protocol || !pluginhost.DependencyCompatible("^0.1.0", tool.Version) ||
+		!digestDeclared || !slices.Contains(tool.Permissions, "workspace.read") {
 		return errors.New("未发现兼容的独立项目开发工具")
 	}
 	raw, err := io.ReadAll(in)

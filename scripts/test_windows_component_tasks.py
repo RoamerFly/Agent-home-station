@@ -5,16 +5,29 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
-from check_portable_release import digest
-from test_windows_workbench_discovery import SOURCE, require, stage_project
+from check_portable_release import check_component, check_components, digest
+from test_windows_workbench_discovery import SOURCE, discover, require
 
 
-def build(target, command, *extra):
-    subprocess.run(["go", "build", "-trimpath", *extra, "-o", target, "./cmd/" + command], cwd=SOURCE, check=True)
+def build(root, target, key):
+    folder = root / key
+    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+               SOURCE / "scripts/Build-Desktop.ps1", "-Target", target, "-ComponentId", key,
+               "-OutputDirectory", folder]
+    result = subprocess.run(command, cwd=SOURCE, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW,
+                            timeout=180)
+    require(result.returncode == 0, result.stderr.decode("utf8", "replace"))
+    built = json.loads(result.stdout)
+    require(not built["station"] and not built["managed_python"], "station dependency leaked")
+    report = check_component(folder)
+    require(report["ok"], str(report["errors"]))
+    row, = report["public_tools"] + report["applications"]
+    require(row["id"] == key and row["release_channel"] == "development-preview", "wrong package")
+    require(row["standalone"]["sha256"] == built["executable_sha256"], "wrong binary")
+    return folder / built["entrypoint"]
 
 
 def invoke(exe, root, request, *extra, fail=False):
@@ -31,11 +44,16 @@ def invoke(exe, root, request, *extra, fail=False):
     return json.loads(process.stdout)
 
 
-def verify(package):
+def verify(package=None):
+    if package is not None:
+        # Older verification commands pass a station sample. Never use it
+        # to populate a standalone package or supply its runtime.
+        legacy = check_components(package / "publictools", require_runtimes=True)
+        require(legacy["ok"] and any(t["id"] == "project-development" and t["delivery"] == "host_adapter"
+                                     for t in legacy["public_tools"]), "legacy adapter missing")
     with tempfile.TemporaryDirectory(prefix="component-test-") as tmp:
         root = Path(tmp)
-        native = root / "Tool.exe"
-        build(native, "project-tool")
+        native = build(root, "Tool", "project-development")
         raw = bytes(range(256)) * 16385
         sample = root / "输入 样例.bin"
         sample.write_bytes(raw)
@@ -67,36 +85,50 @@ def verify(package):
         require(invoke(native, root, control) == repeated, "status lost")
         denied = invoke(native, root, dict(request, task_id="bad", parameters={"path": "not-an-input"}))
         require(denied["error_code"] == "invalid_request", "ambient path accepted")
-        # A synthetic combined descriptor keeps the legacy adapter intact.
-        # The native operation itself needs only Tool.exe (already exercised above).
-        folder = root / "publictools" / "项目开发"
-        stage_project(package, folder)
-        tool = folder / "Tool.exe"
-        shutil.copyfile(native, tool)
-        pin = digest(tool)
-        desc = folder / "plugin.json"
-        doc = json.loads(desc.read_bytes())
-        doc["standalone"] = {"mode": "cli", "entrypoint": tool.name}
-        doc["files"][tool.name] = pin
-        desc.write_text(json.dumps(doc), encoding="utf8")
-        app = root / "Bilibili.exe"
-        build(app, "application-workbench", "-ldflags", "-X main.applicationID=bilibili")
-        flags = ("--project-task", "--approved-sha256")
-        app_request = dict(request, caller="bilibili")
-        invoke(app, root, app_request, *flags, "0" * 64, fail=True)
-        invoke(app, root, request, *flags, pin, fail=True)
-        other = invoke(app, root, dict(control, caller="bilibili"), *flags, pin)
-        require(other["error_code"] == "task_not_found", "cross-caller state exposed")
-        connected = invoke(app, root, app_request, *flags, pin)
-        require(connected == dict(direct, caller="bilibili"), "workbench result differs from direct call")
-        require(invoke(app, root, app_request, *flags, pin)["reused"], "workbench replay failed")
+        pin = digest(native)
+        apps = {}
+        for key in ("bilibili", "douyin", "wechat"):
+            exe = build(root, "Application", key)
+            empty = discover(exe, key, root)
+            require(empty["tools"] == [] and empty["issues"] == [], "standalone catalog is not empty")
+            apps[key] = exe
+        tools = root / "publictools"
+        tools.mkdir()
+        native.parent.rename(tools / "项目开发")
+        (root / "applications").mkdir()
+        for key, exe in apps.items():
+            folder = root / "applications" / key
+            exe.parent.rename(folder)
+            app = folder / exe.name
+            catalog = discover(app, key, root)
+            row, = catalog["tools"]
+            require(not catalog["issues"] and row["delivery"] == "standalone" and
+                    [cap["id"] for cap in row["capabilities"]] == ["project.digest"], "wrong native catalog")
+            flags = ("--project-task", "--approved-sha256")
+            app_request = dict(request, caller=key)
+            invoke(app, root, app_request, *flags, "0" * 64, fail=True)
+            invoke(app, root, request, *flags, pin, fail=True)
+            other = invoke(app, root, dict(control, caller=key), *flags, pin)
+            require(other["error_code"] == "task_not_found", "cross-caller state exposed")
+            connected = invoke(app, root, app_request, *flags, pin)
+            require(connected == dict(direct, caller=key), "workbench result differs from direct call")
+            require(invoke(app, root, app_request, *flags, pin)["reused"], "workbench replay failed")
+        combined = check_components(tools, root / "applications", require_runtimes=True)
+        require(combined["ok"] and not combined["warnings"], "native component dependency mismatch")
+        native = tools / "项目开发" / native.name
+        # Reject a tool outside the declared range even when the EXE is still pinned.
+        manifest = native.parent / "plugin.json"
+        original = manifest.read_bytes()
+        manifest.write_text(json.dumps(dict(json.loads(original), version="0.2.0")), encoding="utf8")
+        invoke(app, root, app_request, *flags, pin, fail=True)
+        manifest.write_bytes(original)
         sample.write_bytes(raw + b"changed")
         stale = invoke(native, root, dict(resume, task_id="stale"))
         require(stale["error_code"] == "resource_changed", "stale continuation accepted")
-        print("Passed: direct and Bilibili workbench, independent receipts, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, independent receipts, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--package", required=True, type=Path)
-    verify(parser.parse_args().package.resolve())
+    parser.add_argument("--package", type=Path, help="optional legacy adapter regression sample")
+    verify(parser.parse_args().package)

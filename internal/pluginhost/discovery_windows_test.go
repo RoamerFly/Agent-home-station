@@ -53,7 +53,7 @@ func TestDiscoverToolsMixedCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	catalogFixture(t, root, "bad-platform", "bad-platform", map[string]any{"platforms": []string{"linux-amd64"}})
-	catalogFixture(t, root, "bad-entry", "bad-entry", map[string]any{"standalone": StandaloneEntry{"cli", "../../untrusted.exe"}})
+	catalogFixture(t, root, "bad-entry", "bad-entry", map[string]any{"standalone": StandaloneEntry{Mode: "cli", Entrypoint: "../../untrusted.exe"}})
 	catalogFixture(t, root, "bad-dep", "bad-dep", map[string]any{"optional_dependencies": []string{"bad-dep"}})
 	catalogFixture(t, root, "missing-python", "missing-python", map[string]any{"runtime": Runtime{"mcp-stdio", "runtime/main.py"}})
 	catalogFixture(t, root, "pending", "pending", map[string]any{"runtime": Runtime{Transport: "unbound"}, "status": "migration-pending"})
