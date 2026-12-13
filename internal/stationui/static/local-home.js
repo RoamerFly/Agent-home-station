@@ -9763,10 +9763,27 @@
     } catch (error) { showMessage(error.message || "模型列表暂时不可读取，可直接输入模型名称。", "warn"); }
     finally { button.disabled = false; }
   }
+  async function workbenchAI(action) {
+    const grant = $("#bili-ai-grant"), revoke = $("#bili-ai-revoke"), status = $("#bili-ai-status");
+    if (!grant || !revoke || !status || grant.disabled) return;
+    grant.disabled = revoke.disabled = true;
+    try {
+      const options = action ? {method: "POST", body: JSON.stringify({action})} : {};
+      const {active} = await request("/api/local/workbench-ai", options);
+      grant.hidden = active;
+      revoke.hidden = !active;
+      status.textContent = active ? "已允许。请在 B 站工作台的「角色及设置」中选择连接工作站并保存。" : "未开放连接。请先保存模型配置。";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally { grant.disabled = revoke.disabled = false; }
+  }
+  $("#bili-ai-grant")?.addEventListener("click", () => workbenchAI("grant"));
+  $("#bili-ai-revoke")?.addEventListener("click", () => workbenchAI("revoke"));
+
   async function loadModel(syncForm = false) {
     try {
       state.model = await request("/api/local/model");
-      if (syncForm) setModelForm(state.model);
+      if (syncForm) { setModelForm(state.model); void workbenchAI(); }
       syncChatComposerModel(state.model);
       $("#model-setup-note").hidden = chatConfigured(); $("#open-settings-button").hidden = chatConfigured();
     } catch (error) {

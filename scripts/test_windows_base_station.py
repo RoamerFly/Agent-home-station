@@ -37,12 +37,12 @@ def serve(package, data, password, *, with_origin=False):
                 urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
             csrf = ""
 
-            def request(path, body=None):
+            def request(path, body=None, *, method=None):
                 headers = {"Origin": origin, "Content-Type": "application/json"}
                 if csrf:
                     headers["X-CSRF-Token"] = csrf
                 payload = json.dumps(body).encode() if body is not None else None
-                req = urllib.request.Request(origin + path, data=payload, headers=headers)
+                req = urllib.request.Request(origin + path, data=payload, headers=headers, method=method)
                 with client.open(req, timeout=15) as response:
                     return json.load(response)
 

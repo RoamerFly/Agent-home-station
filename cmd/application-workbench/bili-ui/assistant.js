@@ -9,7 +9,12 @@ async function request(path, data, signal) {
 const statusText = text => { $("draftStatus").textContent=text; };
 const settingsText = text => { $("settingsStatus").textContent=text; };
 function updateConfig(next) {
+  if(config && config.revision!==next.revision) cancelProposal();
   config=next;
+  if(next.source==="station"){
+    $("providerLabel").textContent=next.ready?"工作站 AI · "+next.station_model:"工作站已断开";
+    return;
+  }
   $("providerLabel").textContent=next.ready?"独立 AI · "+next.model:"配置独立 AI";
 }
 function showProvider() {
@@ -18,8 +23,25 @@ function showProvider() {
   $("endpoint").readOnly=native;
   if (native) $("endpoint").value="https://api.deepseek.com";
 }
+function showSource() {
+  const connected=$("source").value==="station";
+  $("independentFields").hidden=$("independentFields").disabled=connected;
+  $("stationFields").hidden=!connected;
+  $("inherit").disabled=!connected;
+  if (!connected) $("inherit").checked=false;
+  $("probeNote").textContent=connected?"仅检查工作站授权":"仅读取模型列表";
+  $("forget").hidden=!config.has_key || config.source==="station";
+}
+$("source").onchange=()=>{
+  $("inherit").checked=$("source").value==="station" && config.previous_inheritance;
+  $("credential").value="";
+  showSource();
+  settingsText("");
+};
 function fillSettings(v) {
   updateConfig(v);
+  $("source").value=v.source||"independent";
+  $("inherit").checked=v.inherit;
   $("provider").value=v.provider;
   $("endpoint").value=v.base_url;
   $("model").value=v.model;
@@ -27,7 +49,7 @@ function fillSettings(v) {
   $("role").value=v.role;
   $("credential").value="";
   $("credential").placeholder=v.has_key?"已保存，留空可保留当前密钥":"本机免密服务可留空";
-  $("forget").hidden=!v.has_key;
+  showSource();
   showProvider();
 }
 $("endpoint").oninput=()=>{
@@ -42,7 +64,7 @@ async function openSettings(){
   try {
     const v=await request("settings");
     fillSettings(v);
-    settingsText(v.ready?"当前模型为 "+v.model:"");
+    settingsText(v.notice || (v.ready?"当前模型为 "+(v.station_model||v.model):""));
     $("settings").showModal();
     $("settings").scrollTop=0;
   } catch(e){report(e.message);}
@@ -64,28 +86,30 @@ async function configure(action) {
   if (configTask) return;
   const controller=new AbortController();
   configTask=controller;
-  const v=action==="forget"?{revision:config.revision}:{
+  const v=action==="forget"?{revision:config.revision}:$("source").value==="station"?{
+    revision:config.revision,source:"station",inherit:$("inherit").checked,role:$("role").value
+  }:{
     revision:config.revision,source:"independent",inherit:false,role:$("role").value,
     base_url:$("endpoint").value,provider:$("provider").value,model:$("model").value,
     thinking:$("provider").value==="deepseek"?$("thinking").value:"off",key:$("credential").value
   };
-  settingsText(action==="probe"?"正在读取模型列表…":"正在保存…");
+  settingsText(action==="probe"?"正在检查连接…":"正在保存…");
   const inputs=$("aiForm").querySelectorAll("input,select,textarea,button:not(#closeSettings)");
   inputs.forEach(e=>e.disabled=true);
   try {
     const result=await request("settings/"+action,v,controller.signal);
     if(controller.signal.aborted) return;
     if (action==="probe") {
-      settingsText(result.listed?"连接成功，列表中有该模型。":"连接成功，但列表中没有该模型。");
+      settingsText(result.station_model?"已获授权，工作站模型为 "+result.station_model:result.listed?"连接成功，列表中有该模型。":"连接成功，但列表中没有该模型。");
     } else {
       cancelProposal();
       fillSettings(result);
-      statusText(action==="forget"?"已清除密钥":"独立 AI 设置已保存");
+      statusText(action==="forget"?"已清除密钥":result.source==="station"?"已连接工作站":"独立 AI 设置已保存");
       if(action==="save") $("settings").close();
       else settingsText("已清除本机保存的密钥。");
     }
   } catch(e){if(!controller.signal.aborted) settingsText(e.message);}
-  finally {configTask=null;inputs.forEach(e=>e.disabled=false);}
+  finally {configTask=null;inputs.forEach(e=>e.disabled=false);showSource();}
 }
 $("aiForm").onsubmit=e=>{e.preventDefault();configure("save");};
 $("forget").onclick=()=>{if(confirm("清除独立 AI 的已保存密钥？本地草稿会保留。")) configure("forget");};
@@ -155,11 +179,22 @@ $("generate").onclick=async()=>{
   try {
     const result=await request("generate",{target,comment,revision:config.revision},controller.signal);
     if(pending!==controller || result.revision!==config.revision) return;
+    if (result.source==="station") updateConfig({...config,station_model:result.model});
     $("suggestion").textContent=result.text;
     $("proposal").scrollTop=0;
     $("proposal").hidden=false;
     $("editor").scrollTop=0;
-    statusText("请核对建议后采用");
-  }catch(e){if(pending===controller)statusText(e.message);}
+    statusText((result.source==="station"?(result.inherit?"工作站 · 已继承人格":"工作站 · 未继承人格"):"独立 AI")+" · 请核对后采用");
+  }catch(e){
+    if(pending===controller){
+      statusText(e.message);
+      if(config.source==="station"){
+        try {
+          const current=await request("settings",undefined,controller.signal);
+          if(pending===controller) updateConfig(current);
+        } catch { /* Keep the generation error visible. */ }
+      }
+    }
+  }
   finally{if(pending===controller){pending=null;$("generate").textContent="生成建议";}}
 };

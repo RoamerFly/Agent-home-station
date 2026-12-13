@@ -10,44 +10,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"unsafe"
 
-	"golang.org/x/sys/windows"
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbenchlink"
 	"wechat-bot/internal/workspacefs"
 )
 
-type Store struct{ dir string }
+type Store struct{ dir, base, app string }
 
 func New(base, app string) *Store {
-	return &Store{dir: filepath.Join(base, "AgentHome", "Workbenches", app, "Private")}
+	return &Store{base: base, app: app, dir: filepath.Join(base, "AgentHome", "Workbenches", app, "Private")}
 }
 
 var errStorage = errors.New("无法读取或保存工作台私有数据，请检查当前 Windows 用户和数据目录")
 var errConflict = errors.New("内容已在其他窗口更新，请重新打开后核对")
 var errChanged = errors.New("AI 配置已经变化，请重新打开设置核对后再生成")
-
-// Bind each encrypted record to the current Windows user, app and record ID.
-func protect(path string, in []byte, seal bool) ([]byte, error) {
-	if len(in) == 0 || uint64(len(in)) > 1<<32-1 {
-		return nil, errStorage
-	}
-	entropy := sha256.Sum256([]byte(path))
-	input := windows.DataBlob{Size: uint32(len(in)), Data: &in[0]}
-	extra := windows.DataBlob{Size: uint32(len(entropy)), Data: &entropy[0]}
-	var out windows.DataBlob
-	var err error
-	if seal {
-		err = windows.CryptProtectData(&input, nil, &extra, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out)
-	} else {
-		err = windows.CryptUnprotectData(&input, nil, &extra, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out)
-	}
-	if err != nil || out.Data == nil {
-		return nil, errStorage
-	}
-	defer windows.LocalFree(windows.Handle(uintptr(unsafe.Pointer(out.Data))))
-	return append([]byte(nil), unsafe.Slice(out.Data, int(out.Size))...), nil
-}
 
 // Always read the last durable revision while holding the cross-process lock.
 // Keep network I/O outside the lock, including model catalogue probes.
@@ -71,7 +48,7 @@ func (s *Store) record(name string, out any, update func() error) error {
 		if e != nil {
 			return errStorage
 		}
-		raw, e := protect(path, enc, false)
+		raw, e := workbenchlink.Protect(path, enc, false)
 		if e != nil || json.Unmarshal(raw, out) != nil {
 			return errStorage
 		}
@@ -81,6 +58,13 @@ func (s *Store) record(name string, out any, update func() error) error {
 	if update == nil {
 		return nil
 	}
+	stationRevision := func() string {
+		if v, ok := out.(*settings); ok && v.Source == "station" {
+			return v.Revision
+		}
+		return ""
+	}
+	previous := stationRevision()
 	if e := update(); e != nil {
 		return e
 	}
@@ -88,8 +72,19 @@ func (s *Store) record(name string, out any, update func() error) error {
 	if e != nil {
 		return errStorage
 	}
-	enc, e := protect(path, raw, true)
-	if e != nil || hostfile.WritePrivate(path, enc) != nil {
+	enc, e := workbenchlink.Protect(path, raw, true)
+	if e != nil {
+		return errStorage
+	}
+	// Retire the old permission before publishing a new configuration.
+	next := stationRevision()
+	if next != previous && (s.app != "bilibili" || workbenchlink.Bind(s.base, next) != nil) {
+		return errStorage
+	}
+	if hostfile.WritePrivate(path, enc) != nil {
+		if next != previous {
+			_ = workbenchlink.Bind(s.base, previous)
+		}
 		return errStorage
 	}
 	return nil

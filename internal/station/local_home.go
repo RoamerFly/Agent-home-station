@@ -186,6 +186,7 @@ func NewLocalHomeHandlerWithPackageDirectories(dir, workspaceRoot, password, ori
 	chat.startLiveRecovery()
 	chat.observations = apphost.NewObserver(registry, stationObservationsDir(dir))
 	chat.routes(auth, mux)
+	chat.workbenchAIRoutes(auth, mux)
 	chat.startLocalTaskFollowups()
 	chat.startSurfActionContinuations()
 	return &LocalHomeHandler{Handler: stationhost.New(mux, auth, registry, dir, chat, apps...), chat: chat, home: home}, nil

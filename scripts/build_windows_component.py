@@ -177,13 +177,16 @@ def instructions(name, exe, key, app, version):
         text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
 
 保留整个文件夹，双击 Bilibili.exe。桌面窗口使用本机 Microsoft Edge。可先点「查看示例」了解操作，再点「打开评论文件」选择 JSON。左侧按最新或最热选择评论，右侧查看回复链。关闭窗口后程序自动退出。
-本版可离线浏览、手写草稿和用独立 AI 生成回复建议，不登录账号、同步平台或发送评论。打开文件无需 Python 或常驻工作站。
+本版可离线浏览、手写草稿和用独立 AI 或工作站 AI 生成回复建议，不登录账号、同步平台或发送评论。打开文件无需 Python 或常驻工作站。
 
 ## 起草一条回复
 
 点主评论或楼中楼的「写回复」，输入正文并点「保存草稿」。再次打开同一作品中的同一评论即可读回。示例作品和导入文件分别保存。离线文件不含平台账号，草稿按本机 Windows 用户、作品和评论区分。
-要使用 AI，请打开「角色及设置」，选择 DeepSeek 或 OpenAI 兼容接口，填写基础地址、模型、密钥及工作台角色。「测试连接」只查询模型列表。远程接口须使用 HTTPS。本机免密接口用 http://127.0.0.1:端口/v1。
-点击「生成建议」会将当前评论的昵称、正文、所属主评论正文和工作台角色交给你配置的模型，可能产生费用。核对后点「采用到草稿」并保存。不会读取工作站人格或使用工作站密钥。
+要独立配置 AI，请打开「角色及设置」，选择 DeepSeek 或 OpenAI 兼容接口，填写基础地址、模型、密钥及工作台角色。「测试连接」只查询模型列表。远程接口须使用 HTTPS。本机免密接口用 http://127.0.0.1:端口/v1。
+点击「生成建议」会将当前评论的昵称、正文、所属主评论正文和工作台角色交给你配置的模型，可能产生费用。核对后点「采用到草稿」并保存。独立配置时不读取工作站人格或使用工作站密钥。
+
+**连接工作站**　使用支持「独立工作台连接」的 Windows 工作站，在「设置 → 角色与模型」保存模型和密钥，点击「允许 B 站连接」。同一 Windows 用户打开工作台，在「角色及设置 → AI 来源」选择「连接工作站」，按需勾选「继承工作站人格」并保存。工作台角色优先。测试只查询授权和模型名。主人撤销连接、会话失效或工作站退出后，重新授权并保存连接即可恢复。断开后可手写草稿。工作台不自动换用其他服务。此授权信任同一 Windows 账号下能读取连接凭据的本机程序，请只在可信环境开启。
+
 设置和草稿由 Windows 当前用户加密保存在 `%LOCALAPPDATA%\\AgentHome\\Workbenches\\bilibili\\Private`。密钥可单独清除。切换服务地址请重新输入密钥。移动程序目录无需复制私有文件。
 
 ## 如何取得评论文件
@@ -470,7 +473,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
         if key == "bilibili":
-            version = "0.2.17"
+            version = "0.2.18"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

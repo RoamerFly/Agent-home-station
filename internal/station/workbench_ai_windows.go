@@ -1,0 +1,198 @@
+package station
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"wechat-bot/internal/deepseek"
+	"wechat-bot/internal/stationservices"
+	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbenchlink"
+)
+
+type workbenchLease struct {
+	grant  workbenchlink.Grant
+	login  *http.Request
+	owner  stationservices.Owner
+	ctx    context.Context
+	cancel context.CancelFunc
+	seen   map[string]int64
+}
+
+type workbenchAI struct {
+	chat   *localChatService
+	auth   *websession.Store
+	base   string
+	mu     sync.Mutex
+	active *workbenchLease
+}
+
+func (h *localChatService) workbenchAIRoutes(auth *websession.Store, mux *http.ServeMux) {
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return
+	}
+	a := &workbenchAI{chat: h, auth: auth, base: base}
+	mux.HandleFunc("GET /api/local/workbench-ai", auth.Protect(a.settings))
+	mux.HandleFunc("POST /api/local/workbench-ai", auth.Protect(a.settings))
+	mux.HandleFunc("POST "+workbenchlink.Path, a.process)
+}
+
+func (a *workbenchAI) valid(l *workbenchLease) bool {
+	if l == nil || l.ctx.Err() != nil {
+		return false
+	}
+	_, _, ok := a.auth.Lookup(l.login)
+	owner, err := a.chat.home.applicationOwner()
+	return ok && err == nil && owner == l.owner
+}
+
+func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.Method == http.MethodPost {
+		var in struct {
+			Action string `json:"action"`
+		}
+		if !websession.Decode(w, r, &in) {
+			return
+		}
+		switch in.Action {
+		case "grant":
+			addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+			if !ok || !addr.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+				websession.Fail(w, 403, "请使用本机 Windows 工作站")
+				return
+			}
+			owner, err := a.chat.home.applicationOwner()
+			login, _, signed := a.auth.Lookup(r)
+			if err != nil || !signed {
+				websession.Fail(w, 409, "请先准备本机主人身份")
+				return
+			}
+			model, err := a.chat.models.View()
+			if err != nil || !model.KeyConfigured {
+				websession.Fail(w, 409, "请先保存工作站模型和密钥")
+				return
+			}
+			grant, err := workbenchlink.Publish(a.base, addr.Port)
+			if err != nil {
+				websession.Fail(w, 409, "无法保存本机连接，请检查当前用户目录")
+				return
+			}
+			if a.active != nil {
+				a.active.cancel()
+			}
+			session := &http.Request{Header: make(http.Header)}
+			session.AddCookie(&http.Cookie{Name: localOwnerCookie, Value: login})
+			ctx, cancel := context.WithCancel(a.chat.ctx)
+			a.active = &workbenchLease{grant: grant, login: session, owner: owner, ctx: ctx, cancel: cancel, seen: map[string]int64{}}
+		case "revoke":
+			if a.active != nil {
+				a.active.cancel()
+				a.active = nil
+			}
+		default:
+			websession.Fail(w, 400, "请选择允许或撤销")
+			return
+		}
+	}
+	websession.Respond(w, 200, map[string]bool{"active": a.valid(a.active)})
+}
+
+func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
+	remote, _, _ := net.SplitHostPort(r.RemoteAddr)
+	a.mu.Lock()
+	l := a.active
+	a.mu.Unlock()
+	if l == nil || !net.ParseIP(remote).IsLoopback() || r.Header.Get("Origin") != "" || r.Header.Get("Content-Type") != "application/octet-stream" {
+		w.WriteHeader(403)
+		return
+	}
+	req, err := l.grant.Read(http.MaxBytesReader(w, r.Body, 2<<20))
+	if err != nil || !a.accept(l, req) {
+		w.WriteHeader(403)
+		return
+	}
+	var reply workbenchlink.Reply
+	switch req.Operation {
+	case "status":
+		model, err := a.chat.models.View()
+		if err != nil || !model.KeyConfigured {
+			reply.Error = "请先在工作站保存 AI 配置"
+		} else {
+			reply.Model = model.Model
+		}
+	case "draft":
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		stop := context.AfterFunc(l.ctx, cancel)
+		defer stop()
+		reply = a.draft(ctx, l, req)
+	default:
+		w.WriteHeader(400)
+		return
+	}
+	if !a.valid(l) {
+		w.WriteHeader(403)
+		return
+	}
+	l.grant.Write(w, req, reply)
+}
+
+func (a *workbenchAI) accept(l *workbenchLease, req workbenchlink.Request) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now().Unix()
+	if a.active != l || !a.valid(l) || req.ID == "" || req.At < now-60 || req.At > now+60 {
+		return false
+	}
+	for id, expiry := range l.seen {
+		if expiry < now {
+			delete(l.seen, id)
+		}
+	}
+	if _, used := l.seen[req.ID]; used {
+		return false
+	}
+	l.seen[req.ID] = req.At + 60
+	return true
+}
+
+func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenchlink.Request) workbenchlink.Reply {
+	changed := workbenchlink.Reply{Error: "授权、模型或角色已变化，请核对当前设置后重新生成"}
+	if strings.TrimSpace(req.Comment.Message) == "" || !workbenchlink.Current(a.base, req.Revision) {
+		return changed
+	}
+	model, settings, err := a.chat.models.clientSnapshotForRole(localChatModelSelection{}, req.Inherit)
+	if err != nil {
+		return workbenchlink.Reply{Error: "请检查工作站模型和角色文档"}
+	}
+	if client, ok := model.(*deepseek.Client); ok {
+		defer client.CloseIdleConnections()
+	}
+	sameModel := a.chat.models.modelGuard(settings, req.Inherit)
+	guard := func(ctx context.Context) error {
+		if !a.valid(l) || !workbenchlink.Current(a.base, req.Revision) {
+			return errModelScopeChanged
+		}
+		return sameModel(ctx)
+	}
+	system := workbenchlink.Instruction + applicationPersonaPolicy(settings.Persona, localAppPersona{IncludeWorkstation: req.Inherit, Persona: req.Role})
+	message, _ := json.Marshal(req.Comment)
+	answer, err := model.Chat(deepseek.WithRequestGuard(ctx, guard), system, []map[string]string{{"role": "user", "content": string(message)}})
+	if guard(ctx) != nil {
+		return changed
+	}
+	if err != nil || strings.TrimSpace(answer) == "" {
+		return workbenchlink.Reply{Error: "工作站模型未返回可用回复，原草稿已保留"}
+	}
+	return workbenchlink.Reply{Text: answer, Model: settings.Model}
+}

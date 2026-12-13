@@ -61,7 +61,13 @@
 <dialog id="settings" aria-labelledby="settingsTitle">
  <form id="aiForm" autocomplete="off">
   <div class="editline"><h2 id="settingsTitle">角色及设置</h2><button type="button" id="closeSettings">关闭</button></div>
-  <h3>独立配置 AI</h3>
+  <label>AI 来源<select id="source"><option value="independent">独立配置 AI</option><option value="station">连接工作站</option></select></label>
+  <div id="stationFields" hidden>
+   <p>在同一台电脑的工作站中打开「角色与模型」，保存 AI 配置并允许 B 站连接。工作站只代为生成回复，不会交出密钥。重启工作站后需再次授权并保存连接。</p>
+   <label><input id="inherit" type="checkbox">继承工作站人格</label>
+   <p>优先使用下方的工作台角色。请确认继承选择，保存后停止当前生成并保留本机草稿。断开时不会自动换用其他模型。</p>
+  </div>
+  <fieldset id="independentFields">
   <p>仅使用本工作台角色，不继承工作站人格。保存后将停止当前生成，保留本地草稿。</p>
   <label>服务商<select id="provider"><option value="compatible">OpenAI 兼容接口</option><option value="deepseek">DeepSeek</option></select></label>
   <label>服务基础地址<input type="url" id="endpoint" placeholder="https://example.com/v1" required></label>
@@ -70,9 +76,10 @@
   <label id="thinkingField">思考强度<select id="thinking"><option value="off">关闭</option><option value="low">低</option><option value="high">高</option><option value="max">最高</option></select></label>
   <label>API 密钥<input id="credential" type="password" autocomplete="new-password" placeholder="本机免密服务可留空"></label>
   <button type="button" id="forget" hidden>清除已保存密钥</button>
+  </fieldset>
   <label>工作台角色<textarea rows="3" id="role" placeholder="如：我是摄影博主，回复时分享拍摄经验。"></textarea></label>
   <p id="settingsStatus" role="status"></p>
-  <div class="editline"><button type="button" id="probe">测试连接</button><small>仅读取模型列表</small><button class="primary" id="saveSettings">保存设置</button></div>
+  <div class="editline"><button type="button" id="probe">测试连接</button><small id="probeNote">仅读取模型列表</small><button class="primary" id="saveSettings">保存设置</button></div>
  </form>
 </dialog>
 </body>

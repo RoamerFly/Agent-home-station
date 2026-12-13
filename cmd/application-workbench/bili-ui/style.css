@@ -75,6 +75,8 @@ dialog label>*{font-weight:400}
 #settingsStatus{margin:10px 0;color:#8d3e14;min-height:18px}
 #providerLabel{max-width:52%;text-overflow:ellipsis;overflow:hidden}
 #proposal{max-height:135px;overflow:auto}
+#independentFields{border:0;padding:0;margin:0;min-width:0}
+#inherit{display:inline-block;width:auto;vertical-align:middle;margin-right:7px;accent-color:var(--blue)}
 #settingsTitle{font-size:18px}
 #aiForm>.editline:first-child{position:sticky;top:-23px;background:white;padding:8px 0;z-index:1}
 @media(max-height:680px){

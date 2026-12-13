@@ -28,14 +28,16 @@
 | 目标 | 入口 | 可实测范围 |
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
-| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站可双击打开离线评论窗口，也可用 `--comments`。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。B 站支持独立 AI 和本机草稿，平台登录和工作站 AI 代调待接入 |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站可双击打开离线评论窗口，也可用 `--comments`。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。B 站支持独立 AI、工作站 AI 和本机草稿，平台登录待接入 |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.17`，抖音和微信为 `0.1.15`，项目开发工具为 `0.1.20`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.18`，抖音和微信为 `0.1.15`，项目开发工具为 `0.1.20`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 **单独使用 B 站离线窗口**　解压本地预览 ZIP，保留整个 `bilibili` 文件夹。打开文件夹并双击 `Bilibili.exe`，会使用本机 Microsoft Edge 打开应用窗口。无需配置工作站或安装 Python。先点「查看示例」试用，或将新版工作站导出的离线评论 JSON 拖入窗口。左边选择主评论、切换最新或最热，右边查看该楼回复，两边能分别翻页。文件由本机读取，关闭后重新选择。可选中主评论或楼中楼撰写草稿，点「保存草稿」后再次打开同一评论可读回。离线快照无账号信息，当前按 Windows 用户、示例或离线文件、作品和评论 ID 保存。没有同步账号和发送功能。
 
-**独立 AI**　打开「角色及设置」，选择 DeepSeek 或 OpenAI 兼容接口，填写服务基础地址、模型名称、密钥和本工作台角色。远端须用 HTTPS，本机免密服务可用 `http://127.0.0.1:端口/v1`。「测试连接」只访问模型列表。点「生成建议」才将当前评论的昵称、内容、所属主评论正文和应用角色发给独立模型，可能产生费用。核对后点「采用到草稿」，修改并保存。草稿和密钥在当前用户的 `%LOCALAPPDATA%\AgentHome\Workbenches\bilibili\Private` 目录加密保存。切换地址不能自动沿用已有密钥。此版本尚未接入工作站 AI。
+**独立 AI**　打开「角色及设置」，选择 DeepSeek 或 OpenAI 兼容接口，填写服务基础地址、模型名称、密钥和本工作台角色。远端须用 HTTPS，本机免密服务可用 `http://127.0.0.1:端口/v1`。「测试连接」只访问模型列表。点「生成建议」才将当前评论的昵称、内容、所属主评论正文和应用角色发给独立模型，可能产生费用。核对后点「采用到草稿」，修改并保存。草稿和密钥在当前用户的 `%LOCALAPPDATA%\AgentHome\Workbenches\bilibili\Private` 目录加密保存。切换地址不能自动沿用已有密钥。
+
+**连接工作站**　使用支持「独立工作台连接」的 Windows 工作站，在「设置 → 角色与模型」保存模型和密钥，点击「允许 B 站连接」。同一 Windows 用户打开工作台，在「角色及设置 → AI 来源」选择「连接工作站」，按需勾选「继承工作站人格」并保存。工作台角色优先。测试只查询授权和模型名。主人撤销连接、会话失效或工作站退出后，重新授权并保存连接即可恢复。断开后可手写草稿。工作台不自动换用其他服务。此授权信任同一 Windows 账号下能读取连接凭据的本机程序，请只在可信环境开启。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
