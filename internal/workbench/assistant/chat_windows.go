@@ -98,6 +98,9 @@ func (s *Store) chatIdentity(ctx context.Context, cfg settings) (chatPin, error)
 	if cfg.Source == "station" {
 		reply, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "review-context", Revision: cfg.Revision, Inherit: cfg.Inherit})
 		if e != nil || reply.Meter.StationRevision == "" {
+			if s.app == "douyin" {
+				return chatPin{}, errors.New("请先核对工作站连接和授权。若评论草稿可用但无法聊天，请更新到支持抖音聊天的工作站，重新授权并保存连接")
+			}
 			return chatPin{}, errors.New("请先核对工作站连接和授权")
 		}
 		if !reply.ChatAvailable {
