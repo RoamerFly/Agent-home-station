@@ -9187,8 +9187,8 @@
   // General capabilities are the owner's to hand over. The list is explicit so
   // a withdrawal is one click, not a hidden setting.
   const TOOL_GRANT_ITEMS = [
-    { key: "files", label: "家目录文件", note: "在专属目录里读取、保存并整理自己的文件。" },
-    { key: "process", label: "启动本机程序", note: "运行隔离进程；每次启动仍按你当时的请求绑定。" },
+    { key: "files", label: "家目录文件", note: "主聊天使用家目录，B 站和抖音工作台各用自己的子目录。" },
+    { key: "process", label: "启动本机程序", note: "仅主聊天可启动隔离进程，还需开启家目录文件权限并配置运行器。" },
     { key: "documents", label: "文档工具", note: "生成与导出文档，需要本机已备好文档运行时。" },
     { key: "media", label: "音频与生成", note: "音频、RVC、Comfy、YuE、TTS 等本机生成能力。" },
   ];
@@ -9223,7 +9223,7 @@
     try {
       state.toolGrants = await request("/api/local/tool-grants", { method: "PUT", body: JSON.stringify({ ...state.toolGrants, [key]: value }) });
       renderToolGrants();
-      feedback.textContent = value ? "已授权，从下一句话开始生效。" : "已收回，下一句话起不再提供这项能力。";
+      feedback.textContent = value ? "已授权，从下一句话开始生效。" : (key === "files" || key === "process") ? "已收回，后续调用将重新检查授权。" : "已收回，下一句话起不再提供这项能力。";
       showMessage(feedback.textContent, "success");
     } catch (error) {
       input.checked = !value; input.disabled = false;

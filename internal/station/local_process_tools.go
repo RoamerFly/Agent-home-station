@@ -21,10 +21,12 @@ import (
 // is required only to start new work.  This lets a paused owner inspect and
 // stop an already-created process without granting the home back.
 type localProcessTools struct {
-	access     *localWorkspaceAccess
-	jobs       *agenthost.Jobs
-	cfg        *agenthost.WindowsConfig
-	privateDir string
+	access      *localWorkspaceAccess
+	jobs        *agenthost.Jobs
+	cfg         *agenthost.WindowsConfig
+	privateDir  string
+	authority   *localToolGrantsStore
+	permissions localToolGrants
 }
 
 type localProcessInput struct {
@@ -168,7 +170,7 @@ func (t *localProcessTools) startPrepared(ctx context.Context, in localProcessIn
 		return "", err
 	}
 	value, err := t.jobs.StartWindowsArgv(cfg, localProcessScope(grant.FishID, grant.OwnerID), in.Key, in.Path, in.Argv, in.Seconds, func() bool {
-		return t.access.current(grant)
+		return (t.authority == nil || t.authority.View() == t.permissions && t.permissions.Files && t.permissions.Process) && t.access.current(grant)
 	})
 	if err != nil {
 		return "", err

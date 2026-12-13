@@ -25,6 +25,9 @@ func localCheckpointKey(values ...any) string {
 }
 
 func localFileCheckpointGrant(grant localWorkspaceGrant) string {
+	if grant.AppID != "" {
+		return localCheckpointKey("local-app-file-grant-v1", grant.FishID, grant.OwnerID, grant.Revision, grant.AppID)
+	}
 	return localCheckpointKey("local-home-file-grant-v1", grant.FishID, grant.OwnerID, grant.Revision)
 }
 
@@ -38,15 +41,12 @@ func (t *localToolSet) matchLegacyHomeCheckpoint(op companion.LocalToolCheckpoin
 	return op
 }
 
-func (t *localToolSet) writeCheckpointed(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+func (t *localToolSet) writeCheckpointed(ctx context.Context, name string, raw json.RawMessage, grant localWorkspaceGrant) (string, error) {
 	var in localWorkspaceFileInput
 	if err := strictLocalMemoryDecode(raw, &in); err != nil {
 		return "", errors.New("本机家目录文件参数无效")
 	}
-	grant, err := t.access.resolve()
-	if err != nil {
-		return "", err
-	}
+	var err error
 	in.Path, err = localWorkspacePath(grant, in.Path)
 	if err != nil {
 		return "", err
@@ -70,11 +70,7 @@ func (t *localToolSet) writeCheckpointed(ctx context.Context, name string, raw j
 	})
 }
 
-func (t *localToolSet) startCheckpointed(ctx context.Context, in localProcessInput) (string, error) {
-	grant, err := t.access.resolve()
-	if err != nil {
-		return "", err
-	}
+func (t *localToolSet) startCheckpointed(ctx context.Context, in localProcessInput, grant localWorkspaceGrant) (string, error) {
 	scope := localProcessScope(grant.FishID, grant.OwnerID)
 	op := companion.LocalToolCheckpoint{
 		Key:  localCheckpointKey(localProcessTool, scope, t.traceID, in.Path, in.Argv, in.Seconds),

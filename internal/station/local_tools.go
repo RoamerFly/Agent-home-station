@@ -62,7 +62,9 @@ type localToolSet struct {
 	catalog map[string]any
 	// grants are the owner's general-capability consents for this turn. Groups
 	// the owner withdrew never reach the tool surface.
-	grants localToolGrants
+	grants       localToolGrants
+	homeRevision uint64
+	fileEvidence *localWorkspaceGrant
 	// Application turns can call workstation tools, but never manage their lifecycle.
 	publicUseOnly bool
 }
@@ -105,6 +107,24 @@ func (h *localChatService) tools(store *companion.Store, in companion.Input) *lo
 		// group tools are not attached at all. The catalog still lists it as
 		// off so the companion remembers that the home has it.
 		tools.creatorApp = creatorScope(in)
+		tools.files.turn = tools
+		scoped := *access
+		scoped.appID = tools.creatorApp
+		tools.access, tools.files.access = &scoped, &scoped
+		if record, readErr := h.home.identity.Read(); readErr == nil && record.LocalOwner != nil && record.LocalOwner.HomeAccess {
+			tools.homeRevision = record.LocalOwner.Revision
+		}
+		// The legacy process registry is keyed by owner only. Never expose its
+		// jobs, output or writable home mount to a narrower application turn.
+		if tools.creatorApp != "" {
+			tools.process, tools.python, tools.processError = nil, "", nil
+		} else if process != nil {
+			perTurn := *process
+			perTurn.access = &scoped
+			perTurn.authority = h.grants
+			perTurn.permissions = tools.grants
+			tools.process = &perTurn
+		}
 		if tools.creatorApp == "" && h.wechat != nil && !h.wechat.appPower().off() {
 			tools.wechat = h.wechat
 		}
@@ -133,6 +153,11 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 		current, err := (localAppPersonaStore{dir: t.publications.home.dataDir}).View(id)
 		if err != nil || current != original {
 			return apphost.ErrObservationForbidden
+		}
+	}
+	if t.fileEvidence != nil {
+		if err := t.checkDirectory(ctx, *t.fileEvidence); err != nil {
+			return err
 		}
 	}
 	if err := t.checkMemoryLink(ctx); err != nil {
@@ -235,10 +260,10 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	}
 	var failures error
 	accesses := []companion.ToolAccess{t.memory}
-	if t.grants.Files {
+	if _, err := t.fileGrant(ctx); err == nil {
 		accesses = append(accesses, t.files)
 	}
-	if t.grants.Process && t.process != nil {
+	if t.processAvailable(ctx) {
 		accesses = append(accesses, t.process)
 	}
 	for _, access := range accesses {
@@ -389,51 +414,69 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	if strings.HasPrefix(name, "memory_") {
 		return t.callLocalMemory(ctx, name, raw)
 	}
-	if name == "server_windows_process" {
-		if t.process == nil {
-			return "", errors.New("本机进程记录不可用，程序未启动；请保留记录并检查私有目录")
+	if name == localProcessTool {
+		if !t.processAvailable(ctx) {
+			return "", errDirectoryDenied
 		}
-		if t.run != nil {
-			var in localProcessInput
-			if err := strictLocalMemoryDecode(raw, &in); err != nil {
-				return "", errors.New("本机程序参数无效")
+		var in localProcessInput
+		if err := strictLocalMemoryDecode(raw, &in); err != nil {
+			return "", errors.New("本机程序参数无效")
+		}
+		if in.Action == "start" {
+			grant, err := t.fileGrant(ctx)
+			if err != nil {
+				return "", err
 			}
-			if in.Action == "start" {
-				return t.startCheckpointed(ctx, in)
+			if t.run != nil {
+				return t.startCheckpointed(ctx, in, grant)
 			}
+			if t.inspectOnly {
+				return "", errDirectoryDenied
+			}
+			return t.process.start(ctx, in, grant)
 		}
 		return t.process.Call(ctx, name, raw)
 	}
-	if t.run != nil && (name == "server_write" || name == "server_edit") {
-		return t.writeCheckpointed(ctx, name, raw)
+	grant, err := t.fileGrant(ctx)
+	if err != nil {
+		return "", err
 	}
-	result, err := t.files.Call(ctx, name, raw)
-	if err == nil && name == "server_status" {
-		var state map[string]any
-		if json.Unmarshal([]byte(result), &state) == nil {
-			state["windows_hidden_executor"] = t.python != "" && t.processError == nil
-			state["execution_tool"] = "server_windows_process"
-			data, _ := json.Marshal(state)
-			result = string(data)
+	var result string
+	if (name == "server_write" || name == "server_edit") && t.run != nil {
+		result, err = t.writeCheckpointed(ctx, name, raw, grant)
+	} else {
+		if t.inspectOnly && (name == "server_write" || name == "server_edit") {
+			return "", errDirectoryDenied
 		}
+		result, err = t.files.callGranted(ctx, name, raw, grant)
 	}
-	return result, err
+	if err != nil {
+		return "", err
+	}
+	if err = t.checkDirectory(ctx, grant); err != nil {
+		return "", err
+	}
+	t.fileEvidence = &grant
+	return result, nil
 }
 
 func (t *localToolSet) AgentContext(ctx context.Context) string {
 	if ctx.Err() != nil {
 		return ""
 	}
-	grant, err := t.access.resolve()
+	grant, err := t.fileGrant(ctx)
 	var data map[string]any
 	if err != nil {
 		data = map[string]any{"kind": "local_workspace", "authorized": false, "note": "家目录操作已暂停或尚未授权；文字聊天和本机对话读取仍可用。"}
 	} else {
-		data = map[string]any{"kind": "local_workspace", "authorized": true, "home": grant.Directory, "python_executable": t.python, "tool_directory": "Project Tools", "note": "家目录内可保存、修改、读取自己的项目与工具。先按需发现准确工具schema；只有实际进程结果能证明程序已运行成功。指定Python仅在运行器已配置时可用；无应用接入，不代表具有平台外发能力。"}
+		data = map[string]any{"kind": "local_workspace", "authorized": true, "home": grant.Directory, "tool_directory": "Project Tools", "note": "只在当前工作目录内操作，先用 server_status 确认授权和目录。先按需发现准确工具schema；只有实际进程结果能证明程序已运行成功。指定Python仅在运行器已配置时可用；无应用接入，不代表具有平台外发能力。"}
 		// Publish only host-selected, present command dependencies. Without this
 		// small index the model has to guess executable locations, which produces
 		// avoidable denied launches before it can write its own processing tool.
-		if t.process != nil {
+		if t.canStart(ctx, grant) {
+			if info, err := os.Lstat(t.python); err == nil && info.Mode().IsRegular() {
+				data["python_executable"] = t.python
+			}
 			programs := map[string]string{}
 			for _, root := range stationruntime.PackagedCommandRuntimeRoots(t.process.cfg) {
 				for _, name := range []string{"ffmpeg", "ffprobe"} {
@@ -456,7 +499,7 @@ func (t *localToolSet) AgentContext(ctx context.Context) string {
 		// on-demand app_memory lookup inside its own authorized scope.
 		data["home_apps"] = t.catalog
 	}
-	if t.run != nil && t.inspectOnly && t.run.CheckSource(ctx) == nil {
+	if err == nil && t.run != nil && t.inspectOnly && t.run.CheckSource(ctx) == nil {
 		const preview = 8
 		ops := t.run.Operations
 		items := make([]map[string]any, 0, min(preview, len(ops)))

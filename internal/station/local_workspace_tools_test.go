@@ -77,7 +77,7 @@ func TestLocalWorkspaceFileToolsCreateRestartReadAndEdit(t *testing.T) {
 	}
 
 	status := localWorkspaceToolCall(t, restartedTools, "server_status", map[string]any{})
-	if !strings.Contains(status, `"execution_tool":"server_windows_process"`) || !strings.Contains(status, `"mode":"files"`) || strings.Contains(status, "gpu_devices_available") {
+	if strings.Contains(status, `"execution_tool"`) || !strings.Contains(status, `"authorization_version"`) || !strings.Contains(status, `"mode":"files"`) || strings.Contains(status, "gpu_devices_available") {
 		t.Fatalf("file-only status is inaccurate: %s", status)
 	}
 	if record.LocalOwner == nil {

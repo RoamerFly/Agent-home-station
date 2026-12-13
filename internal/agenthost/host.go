@@ -84,7 +84,7 @@ func (h Host) rooted(path string) (*os.Root, string, error) {
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
 			continue
 		}
-		root, err := os.OpenRoot(base)
+		root, err := workspacefs.OpenPath(base)
 		if err != nil {
 			return nil, "", errors.New("已授权工作目录不可用")
 		}
