@@ -1,0 +1,83 @@
+package douyindesktop
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	sb "wechat-bot/internal/stationbrowser"
+)
+
+// Test-only browser boundary. All data and failures are synthetic.
+type testWindow struct{ owner string }
+
+func (w testWindow) Active() bool                { return true }
+func (w testWindow) Close(context.Context) error { return nil }
+func (w testWindow) VerifyCreatorWorks(context.Context) (sb.DouyinCreatorWorksPage, error) {
+	return fixturePage(w.owner, 0), nil
+}
+
+func fixturePage(owner string, page int) sb.DouyinCreatorWorksPage {
+	x := sb.DouyinCreatorWork{ID: "7181234567890123456", Title: "海边日记 · " + owner, Caption: "傍晚的海边", Video: true, CreatedAt: "2026-12-01T08:00:00Z", Visibility: "公开", ReviewStatus: "not_reviewing", CoverURLs: []string{"synthetic-private-url"}}
+	y := x
+	y.Visibility = "私密"
+	y.Title = "不可见"
+	y.ID = "7191234567890123456"
+	if page == 0 {
+		return sb.DouyinCreatorWorksPage{Account: owner, PageKey: "first", PageIDs: []string{x.ID, y.ID}, Works: []sb.DouyinCreatorWork{x, y}, HasMore: true, CoverageKnown: true}
+	}
+	x.Video = false
+	x.Images = []string{"synthetic-private-image"}
+	x.Title = "山间图文"
+	x.ID = "7201234567890123456"
+	return sb.DouyinCreatorWorksPage{Account: owner, PageKey: "second", PageIDs: []string{x.ID}, Works: []sb.DouyinCreatorWork{x}, CoverageKnown: true}
+}
+func fixtureBrowser() browser {
+	note := func(path string) string {
+		folder := filepath.Dir(filepath.Dir(path))
+		f, e := os.OpenFile(filepath.Join(folder, "browser.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if e != nil {
+			panic(e)
+		}
+		defer f.Close()
+		_, _ = f.WriteString(filepath.Base(path) + "\n")
+		mode, _ := os.ReadFile(filepath.Join(folder, "scenario"))
+		return string(mode)
+	}
+	owner := func(path string) string {
+		if note(path) == "second" {
+			return "合成乙"
+		}
+		return "合成甲"
+	}
+	return browser{
+		open: func(_ context.Context, path string, _ bool) (window, error) { return testWindow{owner(path)}, nil },
+		works: func(ctx context.Context, path string, q sb.DouyinCreatorWorksRequest, guard func() error) (sb.DouyinCreatorWorksPage, error) {
+			who := owner(path)
+			if note(path) == "offline" || guard() != nil {
+				return sb.DouyinCreatorWorksPage{}, errors.New("offline")
+			}
+			if q.Page > 0 && (q.PreviousAccount != who || q.PreviousPageKey != "first" || q.Page != 1) {
+				return sb.DouyinCreatorWorksPage{}, sb.ErrCreatorWorksChanged
+			}
+			return fixturePage(who, q.Page), nil
+		},
+		comments: func(ctx context.Context, path string, q sb.DouyinCommentsRequest, guard func() error) (sb.DouyinCommentPage, error) {
+			if note(path) == "verify" {
+				return sb.DouyinCommentPage{}, sb.ErrDouyinWebLoginRequired
+			}
+			r := sb.DouyinComment{ID: "8000012345678901234", Author: "夏天", Text: "这里是哪里？", HasReplies: true, CreatedAt: "2026-12-02T11:00:00Z"}
+			switch {
+			case q.RootCommentID == r.ID:
+				r.ID, r.RootCommentID, r.Text, r.Author, r.HasReplies = "8111111111111111111", r.ID, "这是楼中楼内容", "旅人", false
+			case q.Cursor == r.ID:
+				r.ID, r.Text, r.HasReplies = "8222222222222222222", "第二页主评论", false
+			case q.Note:
+				r.Text = "图文评论"
+			default:
+				return sb.DouyinCommentPage{Comments: []sb.DouyinComment{r}, NextCursor: r.ID}, guard()
+			}
+			return sb.DouyinCommentPage{Comments: []sb.DouyinComment{r}, Complete: true}, guard()
+		},
+	}
+}

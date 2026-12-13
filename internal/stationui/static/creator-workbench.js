@@ -233,7 +233,7 @@
     return { node: board, refresh: load, refreshBalance: loadBalance };
   }
 
-  window.mountCreatorWorkbench = function (root, { app, request, close, standalone }) {
+  window.mountCreatorWorkbench = function (root, { app, request, close, standalone, localDouyin }) {
     const douyin = app === "douyin";
     const title = douyin ? "抖音" : "哔哩哔哩";
     const appURL = "/api/local/apps/" + app;
@@ -261,8 +261,9 @@
     panel.setAttribute("aria-label", "工作台内容");
     const main = element("main", "cw-main", header, panel);
     const accountPage = window.createCreatorWorkbenchAccount({
-      douyin, standalone, request, send: sendJSON, getAccount: () => state.account,
+      douyin, standalone, localDouyin, request, send: sendJSON, getAccount: () => state.account,
       updateAccount(value, refresh = false) {
+        if (localDouyin) { applyDesktopAccount(value); return; }
         if (standalone) { standalone.account(value); return; }
         const wasConnected = connected();
         state.account = value;
@@ -317,6 +318,7 @@
       const node = element("button", "cw-nav", icon(glyph), element("span", "", label));
       node.type = "button";
       node.setAttribute("aria-label", label);
+      if (localDouyin && page === "rounds") { node.disabled = true; node.title = "此预览仅开放作品与评论浏览"; }
       node.addEventListener("click", () => showPage(page));
       navButtons.set(page, node);
       nav.append(node);
@@ -376,6 +378,15 @@
         state.busy.delete(name);
         if (refresh) render();
       }
+    }
+    function applyDesktopAccount(value) {
+      const changed = state.account?.revision !== value.revision || state.account?.attempt_id !== value.attempt_id;
+      state.account = value;
+      if (!changed) return;
+      state.works = []; state.workID = ""; state.query = "";
+      state.workLoaded = state.workComplete = state.moreWorks = false;
+      state.workComments.clear(); state.commentStatus.clear(); state.errors.clear();
+      if (connected() && !value.attempt_id) void loadCatalog();
     }
     function connected() {
       return douyin ? state.account?.state === "saved" && state.account.available === true && !state.account.paused : state.account?.logged_in === true;
@@ -441,7 +452,7 @@
       const activityScroll = panel.querySelector(".cw-activity-list")?.scrollTop || 0;
       const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
-      if (state.page === "overview") titleBlock.append(element("p", "muted", standalone ? "与大肥鱼讨论创作、查询本机作品和分析评论。" : "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
+      if (state.page === "overview") titleBlock.append(element("p", "muted", localDouyin ? "浏览本人公开作品、主评论和楼中楼回复。" : standalone ? "与大肥鱼讨论创作、查询本机作品和分析评论。" : "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
       header.classList.toggle("intro", state.page === "overview");
       const refreshingRounds = !state.accountPage && state.page === "rounds" &&
         (state.busy.has("round-action") || state.busy.has("round-refresh"));
@@ -493,6 +504,13 @@
       state.page = page;
       panel.scrollTop = 0;
       render();
+      if (localDouyin) {
+        if (page === "works") {
+          if (state.workLoaded) void loadSelectedWork();
+          else if (connected() && !state.account.attempt_id) void loadCatalog();
+        }
+        return;
+      }
       if (standalone) { void standalone.enter(page); return; }
       if (page === "overview") {
         void loadChat();
@@ -539,6 +557,11 @@
       if (standalone && state.accountPage) return accountPage.enter();
       if (standalone) return standalone.enter(state.page, true);
       if (state.accountPage) return accountPage.enter();
+      if (localDouyin) {
+        await loadAccount();
+        if (connected() && !state.account.attempt_id) await loadCatalog();
+        return !state.errors.get("account") && !state.errors.get("works");
+      }
       const page = state.page;
       let calls = [];
       if (page === "overview") {
@@ -587,6 +610,7 @@
     async function loadAccount(sync = false) {
       const previous = state.account?.mid;
       await run("account", async () => {
+        if (localDouyin) { applyDesktopAccount(await request(loginURL)); return; }
         state.account = await (douyin ? request(loginURL) : bili("status", { cache_mode: sync ? "sync" : "local" }));
         if (state.account?.sync_warning) error("account", state.account.sync_warning);
       });
@@ -717,10 +741,19 @@
         summary: item.visual_summary || item.image_summary || "", cached: item.visual_complete || item.image_complete
       };
     }
-    async function loadCatalog(sync = false) {
+    async function loadCatalog(sync = false, next = false) {
       await run("works", async () => {
         let items;
-        if (douyin) {
+        if (localDouyin) {
+          if (!connected() || state.account.attempt_id) return;
+          const revision = state.account.revision;
+          const result = await localDouyin.catalog(revision, next ? "next" : sync ? "sync" : "catalog");
+          if (revision !== state.account?.revision || state.account.attempt_id) return;
+          items = result.works || [];
+          state.moreWorks = result.more;
+          state.workComplete = result.complete;
+          if (sync) state.workComments.clear();
+        } else if (douyin) {
           if (sync) {
             const seen = new Set();
             let refresh = true;
@@ -820,7 +853,7 @@
     function overview() {
       const strip = element("div", "cw-panel cw-strip",
         element("div", "", element("strong", "", standalone ? "角色 · 大肥鱼" : "应用内角色：大肥鱼"), element("small", "", standalone ? "创作协作 · 评论互动" : "创作协作 · 评论互动 · 发布协助")),
-        element("div", "", element("strong", "", standalone?.source() || "工作站与应用设定"), element("small", "", title + " · 应用内角色优先")),
+        element("div", "", element("strong", "", localDouyin ? "独立工作台" : standalone?.source() || "工作站与应用设定"), element("small", "", localDouyin ? "抖音 · 作品与评论" : title + " · 应用内角色优先")),
         usageBoard.node);
       const stats = element("div", "cw-activity-stats");
       const openRounds = state.groups.filter((group) => group.state === "pending").length;
@@ -885,6 +918,14 @@
           button("发布审核" + (draftCount ? " " + draftCount : ""), "quiet", () => void reviewer.list(app))),
         log, message("chat-history"), message("chat-send"), composer);
       if (standalone) standalone.overview(conversation, log, input, action);
+      if (localDouyin) {
+        input.disabled = true;
+        input.placeholder = "独立抖音版尚未接入 AI";
+        conversation.querySelector(".cw-chat-head button").replaceWith(button("账号与授权", "quiet", () => openAccount()));
+        log.replaceChildren(blank(connected() ? "可以在「作品与发布」查看本人作品和评论。" : "连接创作者账号后，可在「作品与发布」查看本人公开作品和评论。"),
+          button(connected() ? "查看公开作品" : "管理账号与授权", "primary", () => connected() ? showPage("works") : openAccount()));
+        for (const control of usageBoard.node.querySelectorAll("button,input")) control.disabled = true;
+      }
       const activityList = element("div", "cw-activity-list");
       activityList.tabIndex = 0;
       activityList.setAttribute("aria-label", "近期公开作品");
@@ -1460,13 +1501,13 @@
         if (!state.reviews.has(reviewKey(work)) || state.errors.get("review-progress-" + reviewKey(work))) void loadWorkReview(work);
         void loadWorkUsage(work);
       }
-      if (!standalone && currentWork() === work && state.workTab === "public" && state.page === "works") {
+      if (!standalone && !localDouyin && currentWork() === work && state.workTab === "public" && state.page === "works") {
         void loadWorkUnderstanding(work);
         if ((!douyin || work.video) && work.ownerNote === undefined) void loadWorkNote(work);
         if (connected() && (!douyin || work.video) && !roundAccess() && !state.reviews.has(reviewKey(work))) void loadWorkReview(work);
         void loadWorkUsage(work);
       }
-      if (work.galleryURL && !work.gallery) await (work.galleryLoad || loadWorkGallery(work));
+      if (!localDouyin && work.galleryURL && !work.gallery) await (work.galleryLoad || loadWorkGallery(work));
       if (currentWork()?.id !== work.id) return;
       const comments = state.workComments.get(commentListKey(work));
       if (!comments || comments.notSynced) await loadWorkComments(work, { refresh: true });
@@ -1554,7 +1595,7 @@
         let result;
         try {
           result = douyin ? await sendJSON(appURL + "/workbench/comments", {
-            action: "read", work_id: work.id, root_id: root, cursor, cache_mode
+            action: "read", work_id: work.id, root_id: root, cursor, cache_mode, ...(localDouyin ? { revision: state.account.revision } : {})
           }) : await bili(root ? "thread" : "comments", {
             kind: "video", bvid: work.id, root, page, page_size: size, sort, cache_mode, ...reviewAccount()
           });
@@ -1564,12 +1605,12 @@
           }
           throw reason;
         }
-        if (reviewKey(work) !== scope || (standalone && !state.works.includes(work))) return;
+        if (reviewKey(work) !== scope || ((standalone || localDouyin) && !state.works.includes(work))) return;
         if (result.sync_warning) {
           error("comments-" + key, result.sync_warning);
           if (previous?.page && refresh && !result.picture_warning) return;
         }
-        if (standalone && sync && !root && (!result.sync_warning || result.picture_warning)) {
+        if ((standalone || localDouyin) && sync && !root && (!result.sync_warning || result.picture_warning)) {
           for (const cached of state.commentStatus.keys()) {
             if (cached.startsWith(commentKey(work))) state.commentStatus.delete(cached);
           }
@@ -2263,7 +2304,7 @@
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
       if (row.localReceipt) actions.append(element("small", "", "发送已受理 · 等待平台列表同步"));
       const interactive = !standalone || work.account && work.account === state.account?.mid;
-      if (!row.localReceipt && !row.placeholder && interactive && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
+      if (!localDouyin && !row.localReceipt && !row.placeholder && interactive && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
         const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes || 0), "quiet", () => void mutateComment(work, root, row), "like");
         like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
         like.setAttribute("aria-pressed", String(row.liked));
@@ -2541,7 +2582,7 @@
           if (expanded) {
             const names = new Map(children.map((reply) => [reply.id, reply.author]));
             const empty = !threadBusy && !children.length && !state.errors.get("comments-" + threadKey);
-            const reload = !threadBusy && !thread?.closed && (thread?.notSynced || thread?.localReplies?.size || thread?.threadWarning || empty);
+            const reload = !threadBusy && !thread?.closed && (thread?.notSynced || thread?.localReplies?.size || thread?.threadWarning || empty || localDouyin);
             const replies = element("div", "cw-public-replies",
               ...children.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author, reviewFor(reply.id))),
               moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : empty ?
@@ -2621,9 +2662,10 @@
       for (const [id, label] of [["public", "公开作品"], ["drafts", "制作与发布"]]) {
         const tab = element("button", "cw-tab", label);
         tab.type = "button"; tab.setAttribute("aria-pressed", String(state.workTab === id));
+        if (localDouyin && id === "drafts") { tab.disabled = true; tab.title = "独立版暂未开放投稿"; }
         if (standalone && id === "drafts") tab.title = "本机草稿与投稿审核";
         tab.addEventListener("click", () => {
-          if (standalone) { state.workTab = id; showPage("works"); return; }
+          if (standalone || localDouyin) { state.workTab = id; showPage("works"); return; }
           state.workTab = id;
           render();
           if (id === "public") {
@@ -2650,7 +2692,7 @@
       if (standalone) newWork.disabled = !state.account.logged_in || state.busy.has("draft") || state.busy.has("materials");
       bar.append(tabs, element("div", "cw-work-actions",
         state.workTab === "public" ? commentControls() : null,
-        element("div", "cw-tools", state.workTab === "public" ? search : null, standalone && state.workTab === "public" ? standalone.fileControls() : newWork)));
+        element("div", "cw-tools", state.workTab === "public" ? search : null, localDouyin ? button("账号与授权", "quiet", () => openAccount()) : standalone && state.workTab === "public" ? standalone.fileControls() : newWork)));
       content.append(bar);
       if (state.workTab === "drafts") {
         if (standalone && !state.account.logged_in) {
@@ -2682,13 +2724,30 @@
       }
       if (!filtered.length) list.append(blank(state.busy.has("works") ? "正在读取公开作品…" : !state.workComplete && !state.works.length ?
         (standalone ? "可刷新本人作品或打开离线评论文件。" : "本机尚未同步公开作品。") : "没有匹配的公开作品。"));
+      if (localDouyin) {
+        const sync = side.querySelector("button");
+        sync.disabled = !connected() || !!state.account?.attempt_id || state.busy.has("works");
+        if (!connected() || state.account.attempt_id) {
+          side.append(button("管理账号与授权", "primary", () => openAccount()));
+        } else if (state.moreWorks) {
+          const next = button("继续同步作品", "quiet", () => void loadCatalog(true, true));
+          next.disabled = state.busy.has("works");
+          list.append(next);
+        }
+      }
       side.append(message("works"), list);
       const middle = element("section", "cw-public-detail");
       const work = currentWork();
       if (work) {
         middle.append(element("div", "cw-public-work-heading" + (work.video ? " has-usage" : ""),
           element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", (standalone && !work.account ? "快照时间 " : "") + prettyTime(work.published))),
-          work.video ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.account ? "本人作品" : work.demo ? "示例" : "离线评论") : collectionLink(work)));
+          work.video && !localDouyin ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.account ? "本人作品" : work.demo ? "示例" : "离线评论") : collectionLink(work)));
+        if (localDouyin) {
+          if (work.desc?.trim() && work.desc !== work.title) middle.append(element("p", "cw-public-work-description", work.desc));
+          middle.append(renderWorkComments(work));
+          content.append(element("div", "cw-works cw-public-works", side, middle));
+          return content;
+        }
         if (standalone && !work.account) {
           middle.append(renderWorkComments(work));
           content.append(element("div", "cw-works cw-public-works", side, middle));
@@ -2984,6 +3043,13 @@
     function settings() {
       const intro = element("div", "cw-page-heading", element("h2", "", "角色及设置"),
         element("p", "muted", "管理账号在应用内的创作角色与互动规则。"));
+      if (localDouyin) {
+        return element("div", "cw-page", intro, element("div", "cw-settings",
+          element("section", "cw-settings-form", element("h3", "", "角色设定"),
+            field("AI 来源", element("div", "readonly", "当前独立预览仅开放本人作品与评论浏览。"))),
+          element("aside", "cw-panel cw-persona-preview", element("div", "cw-side-heading", "账号与授权"), connection(),
+            element("div", "cw-account-tools", button("管理账号与授权", "", () => openAccount())))));
+      }
       const form = element("form", "cw-settings-form");
       const appRole = element("textarea");
       appRole.rows = 12; appRole.dataset.focusKey = "app-role";
@@ -3067,6 +3133,11 @@
     document.addEventListener("visibilitychange", () => {
       if (state.page === "rounds" && !document.hidden) void loadRounds();
     });
+    if (localDouyin) {
+      render();
+      void loadAccount();
+      return { refresh: refreshPage };
+    }
     if (standalone) {
       standalone.mount({state, readInterests, loadPublications, queryMaterials, showPage, render, openWork, openAccount, usageBoard, loadSelectedWork, loadWorkComments,
         clearPictureWarning(work) {

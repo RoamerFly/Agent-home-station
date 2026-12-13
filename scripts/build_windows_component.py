@@ -173,6 +173,20 @@ def instructions(name, exe, key, app, version):
 
 请在本目录打开 PowerShell。移动时保留整个文件夹。无需运行工作站或安装 Python。
 """
+    if key == "douyin":
+        text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
+
+保留整个 `douyin` 文件夹，双击 Douyin.exe。使用本机 Microsoft Edge，无需安装工作站、B 站工作台或 Python。
+
+1. 进入「角色及设置 → 管理账号与授权 → 打开抖音登录」。在专属窗口完成创作者中心登录，保持窗口打开，回到工作台点击「确认登录并读取公开作品」。
+2. 按需打开「读取作品评论」。进入「作品与发布」，点击「同步作品」从首页更新，点击「继续同步作品」读取下一页。
+3. 选择作品，点「刷新评论」。点「查看回复」先看本机记录，点「刷新回复」读取对应楼层。「加载更多」先查本机，出现「同步更多」后再点它联网读取。
+4. 如需验证，前往「账号与授权 → 打开网页验证」。在专属窗口操作后回到工作台点「验证完成」，再按需重试读取。
+
+账号状态、作品和评论由当前 Windows 用户加密保存。私有目录为 `%LOCALAPPDATA%/AgentHome/Workbenches/douyin`，专属浏览器资料由 Edge 管理。断开只解除本机绑定，保留原目录和本机记录。切换账号时使用新目录，需重新授权评论读取。
+
+此预览可浏览作品标题、简介、主评论和楼中楼。播放、图片预览、AI、互动写入及发布尚未接入。
+"""
     if key == "bilibili":
         text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
 
@@ -293,6 +307,7 @@ def instructions(name, exe, key, app, version):
 """
     if app:
         scope = ("平台账号操作仅限桌面窗口，命令行评论工具只读取指定的离线文件。" if key == "bilibili" else
+                 "平台读取功能仅限桌面窗口。命令行可发现独立工具。" if key == "douyin" else
                  "应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。")
         return text + f"""
 运行 `.\\{exe} --list-tools` 可查看可用的本机组件及问题。没有安装工具时列表为空。
@@ -563,6 +578,9 @@ def build(kind, key, output):
         if not app:
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
+        if key == "douyin":
+            version = "0.2.0"
+            command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
             version = "0.2.38"
             command.extend(["-tags", "workbench_bilibili"])

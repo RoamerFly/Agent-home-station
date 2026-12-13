@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchAccount = function ({ douyin, standalone, request, send, getAccount, updateAccount, isActive, openWorks, back, ui }) {
+  window.createCreatorWorkbenchAccount = function ({ douyin, standalone, localDouyin, request, send, getAccount, updateAccount, isActive, openWorks, back, ui }) {
     const { element, button, pill } = ui;
     const loginURL = "/api/local/apps/douyin/web-login";
     const noticeURL = "/api/local/apps/douyin/web-notice";
@@ -18,7 +18,7 @@
     const page = element("section", "cw-page cw-account-page", heading,
       element("div", "cw-account-grid",
         element("section", "cw-panel", element("h3", "cw-side-heading", "账号登录"), login),
-        element("section", "cw-panel", element("h3", "cw-side-heading", "作品发布授权"), publishing)), status);
+        element("section", "cw-panel", element("h3", "cw-side-heading", localDouyin ? "作品与评论授权" : "作品发布授权"), publishing)), status);
 
     let grant = null, qr = null, poll = 0, busy = false, generation = 0;
     let loginNotice = "", authorizeLink = "";
@@ -81,7 +81,7 @@
     function schedulePoll() {
       clearTimeout(poll);
       const account = getAccount();
-      if (isActive() && !busy && (qr || (douyin && account?.attempt_id))) {
+      if (!localDouyin && isActive() && !busy && (qr || (douyin && account?.attempt_id))) {
         const ticket = generation;
         poll = setTimeout(() => void pollLogin(ticket), 2500);
       }
@@ -167,6 +167,24 @@
       }
       const connected = account.state === "saved" && account.available && !account.paused;
       const active = Boolean(account.attempt_id);
+      if (localDouyin) {
+        login.append(pill(connected ? "已连接" : "未连接", connected ? "green" : "neutral"),
+          element("p", "muted", active ? "在专属 Edge 窗口完成登录或验证，保持窗口打开，再回到这里确认。" :
+            "使用本工作台专属的浏览器目录。确认登录时会读取本人公开作品。"),
+          element("div", "cw-tools",
+            active ? action(account.verifying ? "验证完成" : "确认登录并读取公开作品",
+              () => douyinAction("confirm", { attempt_id: account.attempt_id }), "primary") :
+              action(connected ? "切换账号" : "打开抖音登录", () => douyinAction("begin", { approve_profile: true }), "primary"),
+            active ? action("取消登录", () => douyinAction("cancel", { attempt_id: account.attempt_id }), "quiet") : null,
+            !active && connected ? action("打开网页验证", () => douyinAction("verify", { approve_profile: true })) : null,
+            !active && connected ? action("断开账号", () => douyinAction("disconnect"), "quiet") : null,
+            action("刷新账号状态", refreshState, "quiet")));
+        publishing.append(element("p", "muted", "只读访问本人公开作品的评论与楼中楼。同步时重新核对账号和作品。"),
+          connected && !active ? grantSwitch("读取作品评论", account.comments_enabled,
+            value => douyinAction("authorize", { allow_comments: value })) : null,
+          element("p", "muted", "断开后仍保留本机记录和原浏览器目录。切换账号时使用新目录。"));
+        return;
+      }
       login.append(pill(connected ? "已连接" : account.paused ? "应用已暂停" : "未连接", connected ? "green" : "neutral"),
         element("p", "muted", active ? (account.signed_in ? "已检测到登录，请保存账号。" : "请在抖音窗口完成登录或网页验证，再回到这里保存。") : "连接抖音账号后，可以开启本人作品读取、评论互动和发布。"),
         element("div", "cw-tools",
@@ -356,7 +374,7 @@
       publishing.replaceChildren();
       if (douyin) douyinPanels(account);
       else biliPanels(account);
-      if (!standalone) publishing.append(element("div", "cw-account-review", element("h4", "", "发布验收"),
+      if (!standalone && !localDouyin) publishing.append(element("div", "cw-account-review", element("h4", "", "发布验收"),
         element("p", "muted", "从作品大全选择成片，保存草稿并查看提交状态。"),
         button("打开作品与发布", "quiet", openWorks)));
       schedulePoll();

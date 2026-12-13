@@ -1,0 +1,36 @@
+// Same document and creator UI as the station. Only local, authenticated
+// requests are available to this independent process.
+(() => {
+  "use strict";
+  const token=location.hash.slice(1)||sessionStorage.getItem("session");
+  if(token)sessionStorage.setItem("session",token);
+  history.replaceState(null,"","/");
+  const post=(path,body)=>fetch(path,{method:"POST",credentials:"omit",headers:{"X-Workbench":token},body});
+  const root=document.querySelector("#creator-workbench");
+  const ready=document.querySelector("#creator-startup-status");
+  post("/session").then(r=>r.text()).catch(()=>{}).finally(()=>{
+    const notice=document.createElement("p");
+    notice.className="cw-status error";
+    notice.textContent="本机连接已断开，请重新打开工作台。";
+    root.before(notice);
+  });
+  async function call(data){
+    const response=await post("/api/douyin",JSON.stringify(data));
+    const value=await response.json();
+    if(!response.ok)throw Object.assign(Error(value.error||"本机请求未完成"),{status:response.status,body:value});
+    return value;
+  }
+  const base="/api/local/apps/douyin";
+  function request(url,options={}){
+    if(url===base+"/web-login")return call(options.body?JSON.parse(options.body):{action:"status"});
+    if(url===base+"/workbench/comments")return call(JSON.parse(options.body));
+    throw Error("当前独立版尚未接入该操作。");
+  }
+  const localDouyin={catalog:(revision,action)=>call({revision,action})};
+  try{
+    window.mountCreatorWorkbench(root,{app:"douyin",request,localDouyin,close:()=>window.close()});
+  }catch(e){
+    ready.textContent="本机工作台打开失败，请重新启动。";
+    console.error(e);
+  }
+})();

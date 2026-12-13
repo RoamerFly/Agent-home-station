@@ -48,6 +48,7 @@ func (creatorDesktop) Open(name string) (fs.File, error) {
 }
 
 func init() {
+	desktopApp = "bilibili"
 	openDesktop = func(id string, stdio bool, out io.Writer) error {
 		assets := creatorDesktop{}
 		base, e := os.UserCacheDir()

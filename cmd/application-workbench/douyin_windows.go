@@ -1,0 +1,58 @@
+//go:build workbench_douyin
+
+package main
+
+import (
+	"embed"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"strings"
+
+	creatorassets "wechat-bot/internal/stationui/static"
+	"wechat-bot/internal/workbench/desktop"
+	"wechat-bot/internal/workbench/douyindesktop"
+)
+
+//go:embed douyin-ui
+var douyinAssets embed.FS
+
+type douyinDesktop struct{}
+
+func (douyinDesktop) Open(name string) (fs.File, error) {
+	switch name {
+	case "index.html":
+		return creatorassets.Files.Open("creator-workbench.html")
+	case "assets/creator-workbench-entry.js":
+		return douyinAssets.Open("douyin-ui/app.js")
+	case ".":
+		return creatorassets.Files.Open(".")
+	}
+	if asset, ok := strings.CutPrefix(name, "assets/"); ok && fs.ValidPath(asset) && asset != "." {
+		return creatorassets.Files.Open(asset)
+	}
+	return nil, fs.ErrNotExist
+}
+
+func init() {
+	desktopApp = "douyin"
+	openDesktop = func(id string, stdio bool, out io.Writer) error {
+		base, err := os.UserCacheDir()
+		if err != nil {
+			return err
+		}
+		lib, err := douyindesktop.New(base)
+		if err != nil {
+			return err
+		}
+		defer lib.Close()
+		api := http.NewServeMux()
+		api.Handle("POST /api/douyin", lib)
+		var in io.Reader
+		if stdio {
+			in = os.Stdin
+		}
+		return desktop.Run(id, douyinDesktop{}, api, in, out)
+	}
+}
