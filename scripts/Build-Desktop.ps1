@@ -12,7 +12,7 @@ function Write-PortableReleaseManifest([string]$Root) {
  }
  $checker=Join-Path $PSScriptRoot 'check_portable_release.py'
  if(-not(Test-Path -LiteralPath $checker -PathType Leaf)){throw 'Portable release contract checker is missing.'}
- & python -X utf8 $checker --release-root $Root --write-manifest
+ & python -X utf8 $checker --release-root $Root --host-api-version 0.1.0 --write-manifest
  if($LASTEXITCODE -ne 0){throw 'Portable release contract check failed.'}
  $migrationBuilder=Join-Path $PSScriptRoot 'build_migration_manifest.py'
  $migrationChecker=Join-Path $PSScriptRoot 'validate_migration_manifest.py'

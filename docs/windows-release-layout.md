@@ -13,6 +13,25 @@
 
 默认构建基础工作站，应用目录和公共工具目录可以为空。`-WithWeChatApp` 仅包含微信应用源码，`-WithWeChatRuntime` 追加原生运行时并自动选择微信适配器，实际构建仍需指定经过核验的运行时目录。抖音需显式指定 `-WithDouyinApp`。需要原有微信组合包时一并指定 `-WithShareReader -WithMediaUnderstanding -WithMusicBridge -WithLegacySpeech -WithWebSearch`。完整更新和旧开发包脚本已显式保留原组合。源码或兼容包入选不代表已经可以独立运行。
 
+## 组件清单和离线检查
+
+新构建的 `manifest.json` 记录工作站启动器和服务端的 SHA-256。接入接口版本从 `0.1.0` 起，与宿主协议编号 1 分开维护。更新后必须核对两个程序都与候选一致。旧版缺失接入版本或程序摘要已变化时，依赖该版本的应用显示 `host_check: unknown`。该版本只描述接入接口，不代表发行版本。
+
+应用和工具沿用包内的 `app.json` 或 `plugin.json`。根清单用相对路径和描述文件摘要引用完整文件索引。每项记录权限、所属数据分区、升级策略及从 `capabilities.json` 读取的各项实现和发现声明。升级按索引替换程序，保留私有数据。Python 工具另核对 `runtime/python/runtime-manifest.json` 及其索引文件。模型和用户配置不属于这个索引。
+
+- `source_only` 表示工作台源码或未绑定入口。即使应用内已有适配器，也不能据此独立启动工作台。
+- `host_adapter` 表示当前需要宿主提供接口。包内有 Python 也可能需要宿主授权或服务。
+- `standalone` 需要描述文件显式声明，例如 `"standalone": {"mode": "cli", "entrypoint": "bin/tool.exe"}`。支持 `desktop`、`cli`、`stdio`，入口须列入文件索引并通过 Windows x64 程序头检查。此标记只说明交付形式。仍需验证权限、运行环境和真实业务。
+
+`dependencies` 和 `optional_dependencies` 都按公共工具 ID 引用。每组可用旧式字符串数组或对象数组，例如 `[{"id":"project-development","version":">=0.2.5 <1.0.0"}]`。同一组不能混用两种格式。必需项缺件、版本不符或循环会阻止写入发行清单。可选项缺失或不兼容会报告警告。同类组件 ID 冲突时两份都不选。
+
+在开发环境运行以下命令。第二条仅读取指定工具目录，不需要工作站进程或数据目录。报告含本地诊断路径，请保存在发行目录外。
+
+~~~powershell
+python -B -X utf8 scripts/check_portable_release.py --release-root <工作站目录>
+python -B -X utf8 scripts/check_portable_release.py --tool-root <公共工具目录> --json <报告路径>
+~~~
+
 ## 程序与数据
 
 根目录只保留 AgentHomeStation.exe、manifest.json、许可证，以及 applications、publictools、env、data 四个目录。

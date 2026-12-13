@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 from build_migration_manifest import build as migration_manifest
-from check_portable_release import check_release, digest, safe_relative
+from check_portable_release import PYTHON_MARKER, check_release, digest, release_manifest, requires_python, safe_relative
 from sync_installed_wechat_tools import sync as sync_installed_wechat_tools
 from validate_migration_manifest import validate
 
@@ -121,6 +121,15 @@ def payload(candidate, release):
                 if relative is None:
                     raise ValueError(f"Invalid package member in {identity}")
                 files[(target / relative).relative_to(release)] = package / relative
+            if area == "publictools" and requires_python(row):
+                marker = physical(package / PYTHON_MARKER)
+                runtime = json.loads(marker.read_text(encoding="utf-8-sig"))
+                for name in ["runtime-manifest.json", *runtime["files"]]:
+                    relative = safe_relative(name)
+                    if relative is None:
+                        raise ValueError(f"Invalid Python runtime member in {identity}")
+                    dest = target / Path(PYTHON_MARKER).parent / relative
+                    files[dest.relative_to(release)] = marker.parent / relative
             if identity == "wechat":
                 for source in (package / "runtime/windows-x64").glob("*"):
                     if source.is_file():
@@ -136,8 +145,8 @@ def payload(candidate, release):
     return files
 
 
-def check(root, report):
-    value = check_release(root)
+def check(root, report, candidate_station=None):
+    value = check_release(root, candidate_station=candidate_station)
     write_json(report, value)
     if not value["ok"]:
         raise ValueError(f"Release integrity check failed: {report}")
@@ -516,7 +525,7 @@ def update(args, release, work):
         if args.test:
             command.append("-Test")
         subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
-    check(candidate, work / "candidate-check.json")
+    candidate_report = check(candidate, work / "candidate-check.json")
     candidate_migration = validate(candidate, candidate / MIGRATION)
     write_json(work / "candidate-migration.json", candidate_migration)
     if not candidate_migration["ok"]:
@@ -553,7 +562,7 @@ def update(args, release, work):
     try:
         for relative, source in files.items():
             transaction.install(relative, source)
-        report = check(release, work / "release-check.json")
+        report = check(release, work / "release-check.json", candidate_report.get("station"))
         metadata = migration_manifest(release)
         write_json(work / "migration-manifest.json", metadata)
         transaction.install(MIGRATION, work / "migration-manifest.json")
@@ -562,11 +571,7 @@ def update(args, release, work):
         if not migration["ok"]:
             raise ValueError("Updated release migration manifest is invalid")
         old_manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8-sig"))
-        for field in ("applications", "public_tools"):
-            old_manifest[field] = report[field]
-            for row in old_manifest[field]:
-                row["path"] = Path(row["path"]).relative_to(release).as_posix()
-        write_json(work / "manifest.json", old_manifest)
+        write_json(work / "manifest.json", release_manifest(release, report, old_manifest))
         transaction.install(Path("manifest.json"), work / "manifest.json")
         if args.keep_stopped:
             if listeners():

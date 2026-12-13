@@ -131,7 +131,7 @@ class UpdateTests(unittest.TestCase):
 
             with (
                 patch("update_windows_release.payload", return_value={Path(EXE): candidate / EXE}),
-                patch("update_windows_release.check", return_value={"applications": [], "public_tools": []}),
+                patch("update_windows_release.check", return_value={"ok": True, "station": {}, "applications": [], "public_tools": []}),
                 patch("update_windows_release.validate", return_value={"ok": True}),
                 patch("update_windows_release.migration_manifest", return_value={"schema_version": 1}),
                 patch("update_windows_release.stop_release_for_update", side_effect=stop_with_snapshot),
@@ -259,7 +259,7 @@ class UpdateTests(unittest.TestCase):
             paths = {Path(EXE): candidate / EXE}
             with (
                 patch("update_windows_release.payload", return_value=paths),
-                patch("update_windows_release.check", return_value={"applications": [], "public_tools": []}),
+                patch("update_windows_release.check", return_value={"ok": True, "station": {}, "applications": [], "public_tools": []}),
                 patch("update_windows_release.validate", return_value={"ok": True}),
                 patch("update_windows_release.migration_manifest", return_value={"schema_version": 1}),
                 patch("update_windows_release.listeners", return_value=False),
@@ -283,7 +283,7 @@ class UpdateTests(unittest.TestCase):
             (release / "manifest.json").write_text("{}", encoding="utf-8")
             with (
                 patch("update_windows_release.payload", return_value={Path(EXE): candidate / EXE}),
-                patch("update_windows_release.check", return_value={"applications": [], "public_tools": []}),
+                patch("update_windows_release.check", return_value={"ok": True, "station": {}, "applications": [], "public_tools": []}),
                 patch("update_windows_release.validate", return_value={"ok": True}),
                 patch("update_windows_release.migration_manifest", return_value={"schema_version": 1}),
                 patch("update_windows_release.stop_release_for_update"),

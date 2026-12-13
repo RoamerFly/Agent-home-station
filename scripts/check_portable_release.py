@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate a Windows Agent-home-station release package.
 
-The checker is intentionally read-only. It validates the immutable package
-areas and never scans or prints private data under ``data``.
+Only the fixed service executable is read beneath data. Discovery never
+executes package code. Writing a release manifest requires explicit opt-in.
 """
 
 from __future__ import annotations
@@ -10,14 +10,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PureWindowsPath
+
+from windows_component_catalog import (
+    IDENTIFIER, PLATFORM, check_dependencies, compatible, is_amd64_executable, metadata, semantic,
+)
 
 
-TOOL_ID = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
-APP_ID = TOOL_ID
-REQUIRED_ROOTS = ("applications", "publictools", "env", "data")
+LAUNCHER = "AgentHomeStation.exe"
+SERVER = "data/main_setting/runtime/agent-home-station-server.exe"
 SENSITIVE_NAME = re.compile(
     r"^(?:\.env(?:\..*)?|(?:api[-_]?key|access[-_]?token|secret|cookie)"
     r"\.(?:txt|json|yaml|yml|env)|.*\.session(?:\.json)?|"
@@ -38,8 +43,8 @@ def safe_relative(value: object) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
     candidate = value.replace("\\", "/")
-    path = PurePosixPath(candidate)
-    if path.is_absolute() or ":" in candidate or ".." in path.parts:
+    if any(not part or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved()
+           or re.search(r'[<>:"|?*\x00-\x1f]', part) for part in candidate.split("/")):
         return None
     return candidate
 
@@ -56,124 +61,275 @@ def load_json(path: Path, errors: list[dict[str, str]]) -> dict | None:
     return value
 
 
-def validate_files(root: Path, manifest: dict, errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> None:
+def is_link(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def member(root, name):
+    safe = safe_relative(name)
+    if safe is None:
+        return None
+    path = root
+    for part in safe.split("/"):
+        path = path / part
+        if is_link(path):
+            return None
+    return path if path.is_file() else None
+
+
+def validate_files(root, manifest, errors):
     files = manifest.get("files")
-    if files is None:
-        warnings.append({"path": str(root), "code": "manifest_has_no_file_index"})
-        return
     if not isinstance(files, dict):
         errors.append({"path": str(root), "code": "file_index_not_object"})
         return
+    seen = set()
     for relative, expected in files.items():
         safe = safe_relative(relative)
-        if safe is None:
+        if not safe or safe.casefold() in seen:
             errors.append({"path": str(root), "code": "unsafe_manifest_member"})
             continue
-        target = root / Path(*safe.split("/"))
-        if not target.is_file():
-            errors.append({"path": str(target), "code": "missing_manifest_member"})
-            continue
-        if not isinstance(expected, str) or digest(target) != expected.lower():
+        seen.add(safe.casefold())
+        target = member(root, relative)
+        if target is None:
+            errors.append({"path": str(root / safe), "code": "missing_manifest_member"})
+        elif not isinstance(expected, str) or digest(target) != expected.lower():
             errors.append({"path": str(target), "code": "manifest_digest_mismatch"})
 
 
-def validate_package(root: Path, manifest_name: str, ids: set[str], errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> dict[str, object]:
-    manifest_path = root / manifest_name
-    manifest = load_json(manifest_path, errors)
+def validate_package(root, descriptor, ids, duplicates, errors):
+    path = root / descriptor
+    manifest = load_json(path, errors)
     if manifest is None:
-        return {"path": str(root), "status": "invalid"}
-    package_id = manifest.get("id")
-    if not isinstance(package_id, str) or not TOOL_ID.fullmatch(package_id):
-        errors.append({"path": str(manifest_path), "code": "invalid_id"})
-    elif package_id in ids:
-        errors.append({"path": str(manifest_path), "code": "duplicate_id"})
-    else:
-        ids.add(package_id)
-    entrypoint = ((manifest.get("runtime") or {}).get("entrypoint"))
-    if entrypoint is not None:
-        safe = safe_relative(entrypoint)
-        if safe is None or not (root / Path(*safe.split("/"))).is_file():
-            errors.append({"path": str(manifest_path), "code": "missing_or_absolute_entrypoint"})
-    validate_files(root, manifest, errors, warnings)
-    return {"id": package_id, "path": str(root), "version": manifest.get("version"), "status": manifest.get("status")}
+        return None
+    key = manifest.get("id")
+    if not isinstance(key, str) or not IDENTIFIER.fullmatch(key):
+        raise ValueError("invalid_id")
+    if key in ids:
+        duplicates.add(key)
+        raise ValueError("duplicate_id")
+    ids.add(key)
+    runtime = manifest.get("runtime")
+    if not isinstance(runtime, dict):
+        raise ValueError("invalid_runtime")
+    start = len(errors)
+    validate_files(root, manifest, errors)
+    if len(errors) != start:
+        return None
+    files = manifest["files"]
+    entry = runtime.get("entrypoint")
+    if entry is not None and (not safe_relative(entry) or entry not in files):
+        raise ValueError("missing_or_absolute_entrypoint")
+    if "capabilities.json" not in files:
+        raise ValueError("capabilities_not_indexed")
+    caps = load_json(root / "capabilities.json", errors)
+    if caps is None:
+        return None
+    kind = "application" if descriptor == "app.json" else "tool"
+    row = metadata(manifest, kind, caps)
+    row.update(path=str(root), descriptor=descriptor, descriptor_sha256=digest(path))
+    if entry:
+        row["runtime"]["sha256"] = files[entry]
+    if "standalone" in manifest:
+        spec = manifest["standalone"]
+        if not isinstance(spec, dict) or spec.get("mode") not in ("desktop", "cli", "stdio"):
+            raise ValueError("invalid_standalone")
+        exe = spec.get("entrypoint")
+        if (not safe_relative(exe) or not exe.lower().endswith(".exe") or exe not in files
+                or not is_amd64_executable(root / exe)):
+            raise ValueError("invalid_standalone_executable")
+        row["delivery"] = "standalone"
+        row["standalone"] = {"entrypoint": exe, "mode": spec["mode"], "sha256": files[exe]}
+    return row
 
 
-def inspect_package_tree(root: Path, errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> int:
-    count = 0
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        try:
-            relative = path.relative_to(root)
-        except ValueError:
-            continue
-        if any(SENSITIVE_NAME.search(part) for part in relative.parts):
-            errors.append({"path": str(path), "code": "sensitive_file_in_package"})
-        count += 1
-    return count
+def inspect_catalog(root, descriptor, errors, warnings):
+    packages, ids, duplicates, count = [], set(), set(), 0
+    if is_link(root) or not root.is_dir():
+        errors.append({"path": str(root), "code": "missing_or_linked_directory"})
+        return packages, count
 
+    def walk_error(exc):
+        errors.append({"path": str(exc.filename), "code": "unreadable_directory"})
 
-def check_release(release: Path) -> dict[str, object]:
-    errors: list[dict[str, str]] = []
-    warnings: list[dict[str, str]] = []
-    for name in REQUIRED_ROOTS:
-        if not (release / name).is_dir():
-            errors.append({"path": str(release / name), "code": "missing_required_directory"})
-    if not (release / "AgentHomeStation.exe").is_file():
-        errors.append({"path": str(release / "AgentHomeStation.exe"), "code": "missing_launcher"})
-
-    tools: list[dict[str, object]] = []
-    tool_ids: set[str] = set()
-    public_root = release / "publictools"
-    if public_root.is_dir():
-        for package in sorted((item for item in public_root.iterdir() if item.is_dir()), key=lambda item: item.name.lower()):
-            manifest = package / "plugin.json"
-            if not manifest.is_file():
-                warnings.append({"path": str(package), "code": "tool_manifest_missing"})
+    for directory, dirs, files in os.walk(root, onerror=walk_error):
+        base = Path(directory)
+        for name in dirs[:] + files:
+            path = base / name
+            if is_link(path):
+                errors.append({"path": str(path), "code": "linked_package_member"})
+                if name in dirs:
+                    dirs.remove(name)
                 continue
-            tools.append(validate_package(package, "plugin.json", tool_ids, errors, warnings))
-        package_files = inspect_package_tree(public_root, errors, warnings)
-    else:
-        package_files = 0
-
-    applications: list[dict[str, object]] = []
-    app_ids: set[str] = set()
-    app_root = release / "applications"
-    if app_root.is_dir():
-        for package in sorted((item for item in app_root.iterdir() if item.is_dir()), key=lambda item: item.name.lower()):
-            manifest = package / "app.json"
-            if not manifest.is_file():
-                warnings.append({"path": str(package), "code": "application_manifest_missing"})
+            if SENSITIVE_NAME.search(name):
+                errors.append({"path": str(path), "code": "sensitive_file_in_package"})
+        count += len(files)
+        if base != root:
+            continue
+        for name in sorted(dirs, key=str.casefold):
+            package = root / name
+            if is_link(package / descriptor):
                 continue
-            applications.append(validate_package(package, "app.json", app_ids, errors, warnings))
-        application_files = inspect_package_tree(app_root, errors, warnings)
-    else:
-        application_files = 0
+            if not (package / descriptor).is_file():
+                code = "tool_manifest_missing" if descriptor == "plugin.json" else "application_manifest_missing"
+                warnings.append({"path": str(package), "code": code})
+                continue
+            try:
+                row = validate_package(package, descriptor, ids, duplicates, errors)
+                if row:
+                    packages.append(row)
+            except ValueError as exc:
+                errors.append({"path": str(package / descriptor), "code": str(exc)})
+            except OSError:
+                errors.append({"path": str(package), "code": "unreadable_member"})
+    return [row for row in packages if row["id"] not in duplicates], count
 
+
+PYTHON_MARKER = "runtime/python/runtime-manifest.json"
+
+
+def requires_python(manifest):
+    runtime = manifest.get("runtime", {})
+    return runtime.get("transport") == "mcp-stdio" and runtime.get("entrypoint") == "runtime/main.py"
+
+
+def inspect_python(row, errors, warnings, required):
+    root = Path(row["path"])
+    marker = member(root, PYTHON_MARKER)
+    if marker is None:
+        target = errors if required else warnings
+        target.append({"path": str(root), "code": "package_python_missing"})
+        row["python"] = {"status": "missing"}
+        return
+    doc = load_json(marker, errors)
+    if doc is None:
+        return
+    version = semantic(doc.get("version"))
+    files = doc.get("files")
+    if not version or version[0] != 3 or doc.get("platform") != "windows-x64" or not isinstance(files, dict):
+        errors.append({"path": str(marker), "code": "invalid_python_manifest"})
+        return
+    prefix = f"python{version[0]}{version[1]}"
+    expected = {"python.exe", prefix + ".dll", prefix + ".zip", prefix + "._pth"}
+    start = len(errors)
+    validate_files(marker.parent, doc, errors)
+    if len(errors) != start:
+        return
+    if not expected.issubset(files) or not is_amd64_executable(marker.parent / "python.exe"):
+        errors.append({"path": str(marker), "code": "incomplete_python_runtime"})
+        return
+    row["python"] = {"version": doc["version"], "status": "indexed", "manifest": PYTHON_MARKER,
+                     "sha256": digest(marker)}
+
+
+def check_components(tool_root, app_root=None, *, require_runtimes=False):
+    errors, warnings = [], []
+    tools, package_files = inspect_catalog(tool_root, "plugin.json", errors, warnings)
+    applications, application_files = [], 0
+    if app_root is not None:
+        applications, application_files = inspect_catalog(app_root, "app.json", errors, warnings)
+    for row in tools:
+        if requires_python(row):
+            inspect_python(row, errors, warnings, required=require_runtimes)
+    check_dependencies(tools, applications, errors, warnings)
     return {
-        "schema_version": 1,
-        "release_root": str(release),
-        "ok": not errors,
-        "errors": errors,
-        "warnings": warnings,
+        "schema_version": 1, "ok": not errors, "errors": errors, "warnings": warnings,
         "summary": {
-            "applications": len(applications),
-            "public_tools": len(tools),
-            "application_files": application_files,
-            "public_tool_files": package_files,
+            "applications": len(applications), "public_tools": len(tools),
+            "application_files": application_files, "public_tool_files": package_files,
         },
-        "applications": applications,
-        "public_tools": tools,
+        "applications": applications, "public_tools": tools,
     }
+
+
+def check_release(release: Path, *, host_api_version=None, candidate_station=None) -> dict[str, object]:
+    report = check_components(release / "publictools", release / "applications", require_runtimes=True)
+    errors = report["errors"]
+    for name in ("env", "data"):
+        if is_link(release / name) or not (release / name).is_dir():
+            errors.append({"path": str(release / name), "code": "missing_required_directory"})
+    hashes = {}
+    for name, code in ((LAUNCHER, "missing_launcher"), (SERVER, "missing_server")):
+        binary = member(release, name)
+        if binary is None:
+            errors.append({"path": str(release / name), "code": code})
+        elif not is_amd64_executable(binary):
+            errors.append({"path": str(binary), "code": "invalid_station_executable"})
+        else:
+            hashes[name] = digest(binary)
+    # Never reuse a version from an old manifest after either program changed.
+    if candidate_station is not None:
+        if candidate_station.get("files") != hashes:
+            errors.append({"path": str(release), "code": "station_update_mismatch"})
+        host_api_version = candidate_station.get("api_version")
+    elif host_api_version is None:
+        previous = member(release, "manifest.json")
+        if previous:
+            old = (load_json(previous, errors) or {}).get("station")
+            if isinstance(old, dict) and old.get("files") == hashes:
+                host_api_version = old.get("api_version")
+    if host_api_version is not None and not semantic(host_api_version):
+        errors.append({"path": str(release), "code": "invalid_host_api_version"})
+        host_api_version = None
+    for row in report["applications"] + report["public_tools"]:
+        requirement = row["host_compatibility"]
+        if not requirement:
+            continue
+        if not host_api_version:
+            row["host_check"] = "unknown"
+            report["warnings"].append({"path": row["path"], "code": "host_api_version_unknown"})
+        elif not compatible(requirement, host_api_version):
+            row["host_check"] = "incompatible"
+            errors.append({"path": row["path"], "code": "host_api_incompatible",
+                           "required": requirement, "installed": host_api_version})
+        else:
+            row["host_check"] = "compatible"
+    report.update(ok=not errors, release_root=str(release), station={
+        "api_version": host_api_version,
+        "id": "agent-home-station", "platform": PLATFORM, "host_protocol": 1,
+        "delivery": "standalone", "entrypoint": LAUNCHER, "files": hashes,
+        "data_root": "data/main_setting", "upgrade": "replace_indexed_files_preserve_data",
+    })
+    return report
+
+
+def release_manifest(release, report, previous=None):
+    """Use the same relative paths and inventory for fresh builds and updates."""
+    if not report["ok"]:
+        raise ValueError("invalid_release")
+    value = dict(previous or {})
+    value.update(schema_version=1, package="agent-home-station", platform=PLATFORM,
+                 layout={"applications": "applications", "public_tools": "publictools",
+                         "runtimes": "env", "data": "data"})
+    value["station"] = report["station"]
+    for field in ("applications", "public_tools"):
+        value[field] = [
+            dict(row, path=Path(row["path"]).relative_to(release).as_posix())
+            for row in report[field]
+        ]
+    return value
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查 Agent-home-station Windows 发行包")
-    parser.add_argument("--release-root", required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--release-root", type=Path)
+    source.add_argument("--tool-root", type=Path, help="只读发现公共工具，无需安装工作站")
+    parser.add_argument("--host-api-version", help="构建时声明的工作站接入接口版本")
     parser.add_argument("--json", dest="json_path", type=Path)
     parser.add_argument("--write-manifest", action="store_true", help="校验通过后写入 release/manifest.json")
     args = parser.parse_args()
-    report = check_release(args.release_root.resolve())
+    if args.tool_root:
+        if args.write_manifest or args.host_api_version:
+            parser.error("--write-manifest and --host-api-version require --release-root")
+        report = check_components(args.tool_root.absolute())
+    else:
+        report = check_release(args.release_root.resolve(), host_api_version=args.host_api_version)
     payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.json_path:
         args.json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,30 +347,19 @@ def main() -> int:
         )
     )
     for item in report["errors"][:20]:
-        print("错误：{}：{}".format(item.get("code", "unknown"), item.get("path", "")))
+        detail = item.get("detail", "")
+        if "dependency" in item:
+            detail = "{} 需要 {}，实际 {}".format(item["dependency"], item["required"] or "任意版本",
+                                                item["installed"] or "缺失")
+        print("错误：{}：{} {}".format(item["code"], item.get("path", ""), detail))
     if len(report["errors"]) > 20:
         print("错误：其余 {} 项已写入 JSON 报告".format(len(report["errors"]) - 20))
     if args.write_manifest and report["ok"]:
         release = args.release_root.resolve()
+        if is_link(release / "manifest.json"):
+            parser.error("refusing to write a linked manifest")
 
-        def relative(item: dict[str, object]) -> dict[str, object]:
-            value = dict(item)
-            value["path"] = Path(str(value["path"])).resolve().relative_to(release).as_posix()
-            return value
-
-        manifest = {
-            "schema_version": 1,
-            "package": "agent-home-station",
-            "platform": "windows-amd64",
-            "layout": {
-                "applications": "applications",
-                "public_tools": "publictools",
-                "runtimes": "env",
-                "data": "data",
-            },
-            "applications": [relative(item) for item in report["applications"]],
-            "public_tools": [relative(item) for item in report["public_tools"]],
-        }
+        manifest = release_manifest(release, report)
         (release / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
