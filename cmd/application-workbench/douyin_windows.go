@@ -57,6 +57,7 @@ func init() {
 		drafts := assistant.New(base, id)
 		drafts.ActiveAccount = lib.Active
 		lib.BeforeChange = drafts.ChangeAccount
+		lib.SavedDraft = drafts.DouyinSavedDraft
 		life, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		drafts.RegisterDouyin(life, api, lib)

@@ -44,6 +44,7 @@
   const localDouyin={
     statuses:{matched:"已匹配作品",unknown:"作品待核对"},
     noticeRounds,
+    interact:call,
     notices:(revision,sync,cursor,limit)=>call(sync?
       {revision,action:"notice-sync",allow_mark_read:true,cursor,limit}:
       {revision,action:"notice-list"}),

@@ -51,7 +51,7 @@ func TestChatOnlyLocalAccount(t *testing.T) {
 		t.Fatal(s)
 	}
 	pages := thread{map[string]commentPage{
-		"":   {Items: []comment{{ID: "11", Text: "第一页", HasReplies: true}}, Next: "11"},
+		"":   {Items: []comment{{ID: "11", Proof: "synthetic-private-proof", Text: "第一页", HasReplies: true}}, Next: "11"},
 		"11": {Items: []comment{{ID: "12", Text: "第二页"}}, Complete: true},
 		"13": {Items: []comment{{ID: "14", Text: "不可见"}}, Complete: true},
 	}}

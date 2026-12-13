@@ -2361,6 +2361,41 @@
       return form;
     }
 
+    async function interactDouyin(work, row, root, action, saved) {
+      const key = commentKey(work, row.id), task = "like-" + key;
+      const revision = state.account.revision;
+      const label = {like:"点赞", unlike:"取消点赞", reply:"发送回复"}[action];
+      if (label && !window.confirm("确认" + label + "？\n" + work.title + " · " + (row.author || "评论者") + "（" + row.id + "）\n" +
+        row.text + (saved ? "\n\n回复内容\n" + saved.text : "") + "\n\n这会直接操作抖音账号。")) return;
+      const job = run(task, async () => {
+        const result = await localDouyin.interact({action, revision, confirm:!!label, work_id:work.id,
+          comment_id:row.id, root_id:root, proof:row.proof, version:row.interaction?.version || "", draft_revision:saved?.revision});
+        if (state.account?.revision === revision && state.works.includes(work)) row.interaction = result;
+      }, false);
+      updateCommentColumn(work);
+      await job;
+      if (state.works.includes(work)) updateCommentColumn(work);
+    }
+
+    function douyinControls(actions, work, row, root, key) {
+      const like = row.interaction?.like;
+      if (state.account.likes_enabled && row.proof) {
+        const liked = like === "liked";
+        const control = (label, action, glyph) => {
+          const node = button(label, "quiet", () => void interactDouyin(work, row, root, action), glyph);
+          node.disabled = state.busy.has("like-" + key);
+          if (glyph) node.setAttribute("aria-pressed", String(liked));
+          return node;
+        };
+        if (like !== "uncertain") actions.append(control(liked ? "取消点赞" : "点赞", liked ? "unlike" : "like", "like"));
+        actions.append(control("核对点赞", "check-like"));
+      }
+      if (!row.proof && (state.account.likes_enabled || state.account.replies_enabled)) actions.append(element("small", "", "刷新评论后可互动"));
+      if (like === "uncertain") actions.append(element("small", "", "点赞状态待核对"));
+      if (like === "unliked") actions.append(element("small", "", "未点赞"));
+      if (state.busy.has("like-" + key)) actions.append(element("small", "", "正在核对互动…"));
+    }
+
     function commentBody(work, row, root, parentName = "", review = null) {
       const key = commentKey(work, row.id);
       const author = row.author || (row.placeholder ? "主评论" : "评论者");
@@ -2382,6 +2417,7 @@
       }
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
       if (row.localReceipt) actions.append(element("small", "", "发送已受理 · 等待平台列表同步"));
+      if (localDouyin && !row.placeholder) douyinControls(actions, work, row, root, key);
       const interactive = !standalone || work.account && work.account === state.account?.mid;
       if (!localDouyin && !row.localReceipt && !row.placeholder && interactive && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
         const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes || 0), "quiet", () => void mutateComment(work, root, row), "like");
@@ -2425,6 +2461,8 @@
       if (!review) (standalone || dyAssistant)?.replyButtons(actions, work, row, root);
       const status = state.commentStatus.get(key);
       content.append(actions, message("like-" + key));
+      if (localDouyin && row.interaction?.reply) content.append(element("small", "cw-status",
+        row.interaction.reply === "accepted" ? "已收到回复编号 " + row.interaction.reply_id : "回复待核对，请查看抖音原页面，勿重复发送"));
       if (!douyin) content.append(message("delete-" + key));
       if (status) content.append(element("small", "", status));
       if (!review) (standalone || dyAssistant)?.attachEditor(content, work, row);
@@ -3208,7 +3246,7 @@
       if (state.page === "rounds" && !document.hidden) void loadRounds();
     });
     const dyHost = localDouyin && {
-      app, state, openAccount, showPage, render, commentListKey, loadWorkUsage, usageBoard, panel, error,
+      app, state, openAccount, showPage, render, commentListKey, loadWorkUsage, usageBoard, panel, error, interactDouyin,
       ui: {element, button, field, select, pill, prettyTime, blank}
     };
     const dyChat = localDouyin && window.createWorkbenchChat(dyHost, localDouyin.ai, () =>

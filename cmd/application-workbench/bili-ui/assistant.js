@@ -36,7 +36,7 @@ const editor=bind("editor",element("div","cw-comment-form cw-inline-review",
   element("div","cw-titleline",bind("to",element("strong")),action("providerLabel","角色及设置")),
   bind("proposal",element("div","readonly",tools(element("b","","AI 建议"),action("dismiss","丢弃建议"),action("accept","采用到草稿")),
     bind("suggestion",element("p","cw-message-body"))),{hidden:true}),
-  bind("draft",element("textarea"),{rows:3,placeholder:"写下回复，保存到本机。不会发送到平台。"}),
+  bind("draft",element("textarea"),{rows:3,placeholder:dy?"写下回复并保存草稿。发送前需要确认。":"写下回复，保存到本机。不会发送到平台。"}),
   element("div","cw-comment-compose-tools",action("cancelEdit","取消"),tools(action("generate","生成建议"),action("saveDraft","保存草稿","primary"),action("sendDraft","发送"))),
   bind("draftStatus",element("p","cw-status"))),{hidden:true});
 $("draft").setAttribute("aria-label","回复草稿");
@@ -257,7 +257,7 @@ async function editComment(work,item,root,ai){
   const parent=host.state.workComments.get(host.commentListKey(work))?.rows.find(row=>row.id===root);
   const entry={target,item,parent,work};
   editing=entry;
-  $("sendDraft").hidden=!work.account;
+  $("sendDraft").hidden=dy ? !(host.state.account.replies_enabled && item.proof) : !work.account;
   $("sendDraft").disabled=true;
   host.render();
   $("editor").hidden=false;
@@ -279,7 +279,7 @@ async function editComment(work,item,root,ai){
   } catch(e){if(editing===entry)statusText(e.message);}
 }
 function updateSend(){
-  $("sendDraft").disabled=!editing?.saved?.text.trim()||editing.saving||dirty();
+  $("sendDraft").disabled=!editing?.saved?.text.trim()||editing.saving||dirty()||dy && editing.item.interaction?.reply==="uncertain";
 }
 $("draft").oninput=()=>{
   updateSend();
@@ -287,11 +287,17 @@ $("draft").oninput=()=>{
 };
 $("sendDraft").onclick=async()=>{
   const entry=editing;
-  if(!entry?.work.account||dirty()||entry.saving)return;
+  if(!entry || !dy&&!entry.work.account || dirty() || entry.saving)return;
   const {text,revision}=entry.saved;
   const fields=editor.querySelectorAll("button,textarea");
   fields.forEach(field=>field.disabled=true);
   try{
+    if(dy){
+      entry.saving=true;
+      try{await host.interactDouyin(entry.work,entry.item,entry.target.root,"reply",entry.saved);}
+      finally{entry.saving=false;}
+      return;
+    }
     await host.sendSavedReview(entry.work,[{id:entry.item.id,draft:text,editor:text,version:revision}]);
   }finally{
     fields.forEach(field=>field.disabled=false);

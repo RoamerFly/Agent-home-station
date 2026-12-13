@@ -214,8 +214,14 @@ func (g guardedMedia) Read(b []byte) (int, error) {
 
 // Recheck the creator, publication, kind and exact page before a live read.
 func (l *Library) source(ctx context.Context, p *previewSession, row mediaRow) (string, sb.DouyinCreatorWork, error) {
-	c, owner, profile := p.catalog, p.owner, p.profile
-	if ctx.Err() != nil || p.ctx.Err() != nil || row.Page < 0 || row.Page >= len(c.Keys) {
+	if p.ctx.Err() != nil {
+		return "", sb.DouyinCreatorWork{}, errPage
+	}
+	return l.verifyWork(ctx, p.catalog, p.owner, p.profile, row.work)
+}
+
+func (l *Library) verifyWork(ctx context.Context, c catalog, owner, profile string, row work) (string, sb.DouyinCreatorWork, error) {
+	if ctx.Err() != nil || row.Page < 0 || row.Page >= len(c.Keys) {
 		return "", sb.DouyinCreatorWork{}, errPage
 	}
 	page, e := l.web.works(ctx, profile, c.request(owner, row.Page), ctx.Err)

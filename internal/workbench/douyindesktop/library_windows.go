@@ -39,6 +39,8 @@ type window interface {
 }
 
 type browser struct {
+	like     func(context.Context, string, sb.DouyinCommentLikeRequest, func() error) (sb.DouyinCommentLikeResult, error)
+	reply    func(context.Context, string, sb.DouyinInteractionRequest, func() error) (sb.DouyinInteractionResult, error)
 	identity func(context.Context, string, func() error) (string, string, error)
 	notices  func(context.Context, string, sb.DouyinNoticeRequest, func() error) (sb.DouyinNoticePage, error)
 	mediaBrowser
@@ -48,7 +50,7 @@ type browser struct {
 }
 
 func nativeBrowser() browser {
-	return browser{sb.DouyinNoticeIdentity, sb.ReadDouyinNotice, mediaBrowser{sb.ReadDouyinCreatorImages, sb.ReadDouyinWebMedia, sb.ReadDouyinNoteLivePhotos, sb.ReadDouyinLivePhoto}, func(ctx context.Context, path string, verify bool) (window, error) {
+	return browser{sb.RunDouyinCommentLike, sb.RunDouyinInteraction, sb.DouyinNoticeIdentity, sb.ReadDouyinNotice, mediaBrowser{sb.ReadDouyinCreatorImages, sb.ReadDouyinWebMedia, sb.ReadDouyinNoteLivePhotos, sb.ReadDouyinLivePhoto}, func(ctx context.Context, path string, verify bool) (window, error) {
 		if verify {
 			return sb.OpenDouyinLogin(ctx, path)
 		}
@@ -57,10 +59,13 @@ func nativeBrowser() browser {
 }
 
 type session struct {
+	Likes, Replies                            bool
 	Profile, Account, Revision, NoticeAccount string
 	Comments                                  bool
 }
 type status struct {
+	Likes     bool   `json:"likes_enabled"`
+	Replies   bool   `json:"replies_enabled"`
 	Notices   bool   `json:"notices_enabled"`
 	State     string `json:"state"`
 	Revision  string `json:"revision"`
@@ -71,33 +76,42 @@ type status struct {
 	Verifying bool   `json:"verifying"`
 }
 type request struct {
-	MarkRead bool   `json:"allow_mark_read"`
-	Action   string `json:"action"`
-	Revision string `json:"revision"`
-	Attempt  string `json:"attempt_id"`
-	Approve  bool   `json:"approve_profile"`
-	Comments bool   `json:"allow_comments"`
-	Work     string `json:"work_id"`
-	Root     string `json:"root_id"`
-	Cursor   string `json:"cursor"`
-	Mode     string `json:"cache_mode"`
-	Limit    int    `json:"limit"`
+	AllowLikes   bool   `json:"allow_likes"`
+	AllowReplies bool   `json:"allow_replies"`
+	Confirm      bool   `json:"confirm"`
+	Comment      string `json:"comment_id"`
+	Proof        string `json:"proof"`
+	Version      string `json:"version"`
+	Draft        string `json:"draft_revision"`
+	MarkRead     bool   `json:"allow_mark_read"`
+	Action       string `json:"action"`
+	Revision     string `json:"revision"`
+	Attempt      string `json:"attempt_id"`
+	Approve      bool   `json:"approve_profile"`
+	Comments     bool   `json:"allow_comments"`
+	Work         string `json:"work_id"`
+	Root         string `json:"root_id"`
+	Cursor       string `json:"cursor"`
+	Mode         string `json:"cache_mode"`
+	Limit        int    `json:"limit"`
 }
 type Library struct {
-	preview          *previewSession
-	profileUse       sync.Mutex
-	BeforeChange     func() error
-	mu               sync.Mutex
-	root             *os.Root
-	dir              string
-	release          func()
-	life             context.Context
-	stop             context.CancelFunc
-	web              browser
-	session          session
-	win              window
-	attempt, profile string
-	verifying        bool
+	SavedDraft        func(account, work, id, revision string) (string, error)
+	cancelInteraction context.CancelFunc
+	preview           *previewSession
+	profileUse        sync.Mutex
+	BeforeChange      func() error
+	mu                sync.Mutex
+	root              *os.Root
+	dir               string
+	release           func()
+	life              context.Context
+	stop              context.CancelFunc
+	web               browser
+	session           session
+	win               window
+	attempt, profile  string
+	verifying         bool
 }
 
 func New(base string) (*Library, error) {
@@ -121,10 +135,10 @@ func New(base string) (*Library, error) {
 }
 func (l *Library) Close() {
 	l.stop()
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.profileUse.Lock()
 	defer l.profileUse.Unlock()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	_ = l.closeWindow()
 	l.release()
 	l.root.Close()
@@ -177,6 +191,9 @@ func (l *Library) setSession(s session) error {
 		return e
 	}
 	l.retirePreview()
+	if l.cancelInteraction != nil {
+		l.cancelInteraction()
+	}
 	l.session = s
 	return nil
 }
@@ -200,6 +217,8 @@ func (l *Library) status() status {
 		s.State = "saved"
 		s.Works = true
 		s.Comments = l.session.Comments
+		s.Likes = s.Comments && l.session.Likes
+		s.Replies = s.Comments && l.session.Replies
 		s.Notices = l.session.NoticeAccount != ""
 	}
 	return s
@@ -248,7 +267,7 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 	}
 	// Only one native browser operation may own the profile. Disconnect
 	// and permission changes remain available during media reads.
-	if q.Action == "notice-enable" || q.Action == "notice-sync" || q.Action == "sync" || q.Action == "next" || q.Action == "read" && q.Mode == "sync" {
+	if q.Action == "begin" || q.Action == "verify" || q.Action == "notice-enable" || q.Action == "notice-sync" || q.Action == "sync" || q.Action == "next" || q.Action == "read" && q.Mode == "sync" {
 		if !l.profileUse.TryLock() {
 			return nil, errPreviewBusy
 		}
@@ -273,8 +292,6 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			}
 		}
 		l.retirePreview()
-		l.profileUse.Lock()
-		defer l.profileUse.Unlock()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -301,12 +318,24 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			return nil, errSession
 		}
 		return l.noticeAction(ctx, q)
+	case "interactions":
+		if _, err := l.active(); err != nil {
+			return nil, err
+		}
+		s := l.session
+		s.Likes, s.Replies = q.AllowLikes, q.AllowReplies
+		return l.statusAfter(l.setSession(s))
+	case "reply", "like", "unlike", "check-like":
+		return l.interactLocked(ctx, q)
 	case "authorize":
 		if l.session.Account == "" || l.win != nil {
 			return nil, errSession
 		}
 		s := l.session
 		s.Comments = q.Comments
+		if !s.Comments {
+			s.Likes, s.Replies = false, false
+		}
 		return l.statusAfter(l.setSession(s))
 	case "catalog", "sync", "next", "read":
 		if l.session.Account == "" || l.win != nil {

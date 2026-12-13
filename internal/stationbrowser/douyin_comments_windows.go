@@ -326,7 +326,7 @@ func appendDistinctDouyinComments(existing, incoming []DouyinComment) []DouyinCo
 
 func errorsIsCursorExpired(err error) bool { return err == ErrDouyinCommentsCursorExpired }
 
-func openDouyinNoteCommentPanel(ctx context.Context, session *cdpSession, sessionID string) (bool, error) {
+func openDouyinNoteCommentPanel(ctx context.Context, session readerSession, sessionID string) (bool, error) {
 	const script = `(() => {
  const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
  if([...document.querySelectorAll('#merge-all-comment-container,[data-e2e="comment-list"]')].some(visible)) return false;

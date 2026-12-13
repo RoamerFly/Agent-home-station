@@ -2,6 +2,7 @@ package douyindesktop
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"time"
 
@@ -25,17 +26,21 @@ type catalog struct {
 	More, Complete bool
 }
 type comment struct {
-	ID         string `json:"id"`
-	Author     string `json:"author"`
-	Text       string `json:"text"`
-	Time       string `json:"time"`
-	HasReplies bool   `json:"has_replies"`
+	Proof      string              `json:"proof,omitempty"`
+	Receipt    *interactionReceipt `json:"interaction,omitempty"`
+	ID         string              `json:"id"`
+	Author     string              `json:"author"`
+	Text       string              `json:"text"`
+	Time       string              `json:"time"`
+	HasReplies bool                `json:"has_replies"`
 }
 type commentPage struct {
-	Items    []comment `json:"items"`
-	Next     string    `json:"next_cursor"`
-	Complete bool      `json:"complete"`
-	Synced   string    `json:"synced_at"`
+	// Internal only. Removed before returning the page to the desktop.
+	Authors  map[string]string `json:"authors,omitempty"`
+	Items    []comment         `json:"items"`
+	Next     string            `json:"next_cursor"`
+	Complete bool              `json:"complete"`
+	Synced   string            `json:"synced_at"`
 }
 type thread struct{ Pages map[string]commentPage }
 
@@ -199,7 +204,7 @@ func (l *Library) readComments(ctx context.Context, q request, c *catalog, w wor
 	}
 	if q.Mode == "local" {
 		if p, ok := t.Pages[q.Cursor]; ok {
-			return p, nil
+			return l.withReceipts(w.ID, p)
 		}
 		return map[string]bool{"not_synced": true}, nil
 	}
@@ -237,13 +242,18 @@ func (l *Library) readComments(ctx context.Context, q request, c *catalog, w wor
 		}
 		return nil, errors.New("评论读取失败，本机记录已保留。请检查登录或稍后重试")
 	}
-	page := commentPage{Synced: time.Now().UTC().Format(time.RFC3339), Complete: raw.Complete}
+	page := commentPage{Authors: map[string]string{}, Synced: time.Now().UTC().Format(time.RFC3339), Complete: raw.Complete}
 	for _, row := range raw.Comments {
 		if !numeric.MatchString(row.ID) || seen[row.ID] || row.ID == q.Root || row.RootCommentID != q.Root {
 			return nil, errPage
 		}
 		seen[row.ID] = true
-		page.Items = append(page.Items, comment{row.ID, row.Author, row.Text, row.CreatedAt, row.HasReplies})
+		item := comment{ID: row.ID, Author: row.Author, Text: row.Text, Time: row.CreatedAt, HasReplies: row.HasReplies}
+		if row.AuthorID != "" {
+			page.Authors[row.ID] = row.AuthorID
+			item.Proof = rand.Text()
+		}
+		page.Items = append(page.Items, item)
 	}
 	if !page.Complete {
 		if len(page.Items) == 0 || raw.NextCursor != page.Items[len(page.Items)-1].ID {
@@ -258,5 +268,5 @@ func (l *Library) readComments(ctx context.Context, q request, c *catalog, w wor
 	if e = l.save(name, thread{pages}); e != nil {
 		return nil, e
 	}
-	return page, nil
+	return l.withReceipts(w.ID, page)
 }

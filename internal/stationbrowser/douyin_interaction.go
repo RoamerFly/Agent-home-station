@@ -11,13 +11,17 @@ import (
 // with one fixed Douyin video.  It is deliberately not a general browser
 // command interface.
 type DouyinInteractionRequest struct {
-	VideoID   string
-	Kind      string // like or reply_comment
-	CommentID string
-	Text      string
-	Desired   bool
-	Submitted bool
-	RemoteID  string
+	// Independent desktop submissions also bind the signed-in creator,
+	// rendered author and exact thread. Empty fields retain legacy behavior.
+	CreatorAccount, ExpectedAuthorID, RootCommentID string
+	Note                                            bool
+	VideoID                                         string
+	Kind                                            string // like or reply_comment
+	CommentID                                       string
+	Text                                            string
+	Desired                                         bool
+	Submitted                                       bool
+	RemoteID                                        string
 	// ExpectedCommentSHA256 is signed in by the host after reading the exact
 	// parent comment. It is not model-provided text and prevents a delayed
 	// reply from being sent to edited/replaced comment content.
@@ -55,6 +59,12 @@ var (
 )
 
 func validDouyinInteraction(in DouyinInteractionRequest) bool {
+	if in.CreatorAccount != "" || in.ExpectedAuthorID != "" || in.RootCommentID != "" || in.Note {
+		if in.Kind != DouyinInteractionReplyComment || in.CreatorAccount == "" || !douyinAuthorID.MatchString(in.ExpectedAuthorID) ||
+			(in.RootCommentID != "" && (!douyinCommentID.MatchString(in.RootCommentID) || in.CommentID == in.RootCommentID)) {
+			return false
+		}
+	}
 	if !douyinInteractionVideoID.MatchString(in.VideoID) || (in.Kind != DouyinInteractionLike && in.Kind != DouyinInteractionReplyComment) {
 		return false
 	}

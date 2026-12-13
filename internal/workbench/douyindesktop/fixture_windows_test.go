@@ -55,6 +55,38 @@ func fixtureBrowser() browser {
 		return sb.DouyinWebMedia{Data: data, ContentType: typ}, e
 	}
 	return browser{
+		like: func(ctx context.Context, path string, q sb.DouyinCommentLikeRequest, guard func() error) (sb.DouyinCommentLikeResult, error) {
+			var result sb.DouyinCommentLikeResult
+			if q.CreatorAccount != owner(path) || q.ExpectedAuthorID != "author_1" || guard() != nil || q.ExpectedText == "" {
+				return result, errTarget
+			}
+			if q.Submitted {
+				result.Code = "receipt_not_found"
+				return result, sb.ErrDouyinInteractionUnknown
+			}
+			if err := q.BeforeSubmit(ctx); err != nil {
+				return result, err
+			}
+			if note(path) == "lost" {
+				return result, sb.ErrDouyinInteractionUnknown
+			}
+			result.State, result.Code, result.Submitted = sb.DouyinInteractionApplied, "applied", true
+			return result, nil
+		},
+		reply: func(ctx context.Context, path string, q sb.DouyinInteractionRequest, guard func() error) (sb.DouyinInteractionResult, error) {
+			var result sb.DouyinInteractionResult
+			if q.CreatorAccount != owner(path) || q.ExpectedAuthorID != "author_1" || guard() != nil || q.ExpectedCommentSHA256 == "" || q.Text == "" {
+				return result, errTarget
+			}
+			if err := q.BeforeSubmit(ctx); err != nil {
+				return result, err
+			}
+			if note(path) == "lost" {
+				return result, sb.ErrDouyinInteractionUnknown
+			}
+			result.State, result.Code, result.RemoteID, result.Submitted = sb.DouyinInteractionApplied, "applied", "877000001", true
+			return result, nil
+		},
 		identity: func(_ context.Context, path string, guard func() error) (string, string, error) {
 			who := owner(path)
 			return "notice-" + who, who, guard()
@@ -130,7 +162,7 @@ func fixtureBrowser() browser {
 			if note(path) == "verify" {
 				return sb.DouyinCommentPage{}, sb.ErrDouyinWebLoginRequired
 			}
-			r := sb.DouyinComment{ID: "8000012345678901234", Author: "夏天", Text: "这里是哪里？", HasReplies: true, CreatedAt: "2026-12-02T11:00:00Z"}
+			r := sb.DouyinComment{ID: "8000012345678901234", Author: "夏天", AuthorID: "author_1", Text: "这里是哪里？", HasReplies: true, CreatedAt: "2026-12-02T11:00:00Z"}
 			switch {
 			case q.RootCommentID == r.ID:
 				r.ID, r.RootCommentID, r.Text, r.Author, r.HasReplies = "8111111111111111111", r.ID, "这是楼中楼内容", "旅人", false

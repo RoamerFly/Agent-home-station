@@ -107,6 +107,7 @@ func (l *Library) ChatRead(ctx context.Context, owner, login, name string, raw j
 				if !parent.HasReplies {
 					return "", errTool
 				}
+				parent.Proof, parent.Receipt = "", nil
 				out["root"] = parent
 			}
 			var t thread
@@ -131,7 +132,10 @@ func (l *Library) ChatRead(ctx context.Context, owner, login, name string, raw j
 				if n == 0 {
 					out["synced_at"] = p.Synced
 				}
-				rows = append(rows, p.Items...)
+				for _, row := range p.Items {
+					row.Proof, row.Receipt = "", nil
+					rows = append(rows, row)
+				}
 				if p.Complete {
 					out["complete"] = true
 					break

@@ -15,6 +15,24 @@ type douyinLibrary interface {
 	ChatOwner(login string) (string, error)
 	ResolveDraft(revision, work, root, id string) (string, workbenchlink.Comment, error)
 }
+
+// DouyinSavedDraft is called under the library's account guard. Avoid
+// reentering ActiveAccount while checking the saved revision at submit time.
+func (s *Store) DouyinSavedDraft(account, work, id, revision string) (string, error) {
+	t := Target{Scope: "account", Account: account, Work: work, ID: id}
+	var d Draft
+	if s.app != "douyin" || account == "" || revision == "" {
+		return "", errConflict
+	}
+	if err := s.record("draft-"+t.digest()+".bin", &d, nil); err != nil {
+		return "", err
+	}
+	if d.Revision != revision || strings.TrimSpace(d.Text) == "" {
+		return "", errConflict
+	}
+	return d.Text, nil
+}
+
 type douyinComment struct{ Login, Work, Root, ID string }
 
 func (q douyinComment) resolve(lib douyinLibrary) (Target, prompt, error) {
