@@ -1,8 +1,15 @@
-﻿param([string]$OutputDirectory, [switch]$Test, [switch]$Portable, [switch]$LocalStation, [switch]$WithWeChatApp, [switch]$WithWeChatRuntime, [switch]$WithShareReader, [switch]$WithMediaUnderstanding, [switch]$WithDocumentWorkshop, [switch]$WithAudioWorkshop, [switch]$WithRVCBackend, [switch]$WithComfyUI, [switch]$WithYuE, [switch]$WithStationSpeech, [switch]$WithAudioCpp, [switch]$WithOBSPreview, [string]$WeChatRuntimeDirectory, [string]$NativeSourceDirectory, [string]$MediaDirectory, [string]$GoSourcePatch, [string]$DocumentPythonPackagesDirectory, [string]$DocumentTesseractDirectory, [string]$DocumentFontsDirectory, [string]$DocumentPDFiumWheel, [string]$ToolPackagesDirectory, [string]$ApplicationPackagesDirectory, [string]$QuarantineDirectory, [switch]$WithBilibiliApp, [switch]$WithDouyinApp, [switch]$LegacyWechatDesktop, [switch]$WithExternalTools, [switch]$WithProjectDevelopment)
+﻿param([string]$OutputDirectory, [switch]$Test, [switch]$Portable, [switch]$LocalStation, [switch]$WithWeChatApp, [switch]$WithWeChatRuntime, [switch]$WithShareReader, [switch]$WithMediaUnderstanding, [switch]$WithDocumentWorkshop, [switch]$WithAudioWorkshop, [switch]$WithRVCBackend, [switch]$WithComfyUI, [switch]$WithYuE, [switch]$WithStationSpeech, [switch]$WithAudioCpp, [switch]$WithOBSPreview, [string]$WeChatRuntimeDirectory, [string]$NativeSourceDirectory, [string]$MediaDirectory, [string]$GoSourcePatch, [string]$DocumentPythonPackagesDirectory, [string]$DocumentTesseractDirectory, [string]$DocumentFontsDirectory, [string]$DocumentPDFiumWheel, [string]$ToolPackagesDirectory, [string]$ApplicationPackagesDirectory, [string]$QuarantineDirectory, [switch]$WithBilibiliApp, [switch]$WithDouyinApp, [switch]$LegacyWechatDesktop, [switch]$WithExternalTools, [switch]$WithProjectDevelopment, [switch]$WithWebSearch, [switch]$WithMusicBridge, [switch]$WithLegacySpeech, [switch]$ShowComponentPlan)
 $ErrorActionPreference='Stop'
 $workspace=Split-Path $PSScriptRoot -Parent
 
 function Write-PortableReleaseManifest([string]$Root) {
+ # Empty catalogs are valid in a base station. Create them after staging so
+ # their presence never triggers provisioning or a full-catalog fallback.
+ foreach($name in @('applications','publictools')){
+  $directory=Join-Path $Root $name
+  Assert-NoReparsePointAncestor $directory
+  New-Item -ItemType Directory -Force -Path $directory | Out-Null
+ }
  $checker=Join-Path $PSScriptRoot 'check_portable_release.py'
  if(-not(Test-Path -LiteralPath $checker -PathType Leaf)){throw 'Portable release contract checker is missing.'}
  & python -X utf8 $checker --release-root $Root --write-manifest
@@ -312,11 +319,42 @@ foreach($externalDirectory in @(@{Name='ToolPackagesDirectory';Value=$ToolPackag
 }
 if(-not $LocalStation -and ($ToolPackagesDirectory -or $ApplicationPackagesDirectory)){throw 'External tool/application package directories require a LocalStation build.'}
 if($WithWeChatRuntime){$WithWeChatApp=$true}
-# The standard station package exposes the installed Douyin application
-# alongside WeChat. Its autonomous abilities remain separately authorized in
-# the application settings; omitting the package here only makes the card
-# disappear from the catalog.
-if($LocalStation -and $WithWeChatApp){$WithDouyinApp=$true}
+# Resolve the component set once for both the preview and real builds.
+# A native runtime needs its own adapter. Other applications and tools are opt-in.
+$appIDs=@()
+if((-not $LocalStation) -or $WithWeChatApp){$appIDs+='wechat'}
+if($WithBilibiliApp){$appIDs+='bilibili'}
+if($WithDouyinApp){$appIDs+='douyin'}
+$pluginSource=Join-Path $workspace 'plugins'
+$toolSwitches=[ordered]@{
+ 'share-reader'=$WithShareReader
+ 'media-understanding'=$WithMediaUnderstanding
+ 'document-workshop'=$WithDocumentWorkshop
+ 'audio-workshop'=$WithAudioWorkshop
+ 'rvc'=$WithRVCBackend
+ 'comfyui'=$WithComfyUI
+ 'yue'=$WithYuE
+ 'station-speech'=$WithStationSpeech
+ 'audio-cpp'=$WithAudioCpp
+ 'obs-preview'=$WithOBSPreview
+ 'external-tools'=$WithExternalTools
+ 'project-development'=$WithProjectDevelopment
+ 'music'=$WithMusicBridge
+ 'speech'=$WithLegacySpeech
+ 'web-search'=$WithWebSearch
+}
+$toolIDs=@($toolSwitches.Keys | Where-Object {$toolSwitches[$_]})
+if(-not $LocalStation){
+ $toolIDs=@(Get-ChildItem -LiteralPath $pluginSource -Directory | Where-Object Name -ne 'mobile-control' | Select-Object -ExpandProperty Name)
+ if(-not $toolIDs.Count){throw 'No supported tools found for the Windows desktop catalog.'}
+}
+if($ToolPackagesDirectory){$toolIDs=@()}
+$needsPython=$WithWeChatRuntime -or $WithRVCBackend -or $WithStationSpeech -or $WithAudioCpp -or $WithDocumentWorkshop
+foreach($id in $toolIDs){
+ $descriptor=Join-Path $pluginSource ($id+'\plugin.json')
+ $metadata=Get-Content -Raw -Encoding UTF8 -LiteralPath $descriptor | ConvertFrom-Json
+ if($metadata.runtime.transport -eq 'mcp-stdio'){$needsPython=$true}
+}
 # A document converter is intentionally opt-in.  The three existing source
 # directory arguments are the opt-in contract: when absent, a LocalStation
 # document workshop remains able to create DOCX files but carries no PDF/OCR
@@ -326,6 +364,19 @@ if($LocalStation -and $WithWeChatApp){$WithDouyinApp=$true}
 $hasDocumentRuntimeInput=[bool]($DocumentPythonPackagesDirectory -or $DocumentFontsDirectory -or $DocumentTesseractDirectory -or $DocumentPDFiumWheel)
 if($LocalStation -and $hasDocumentRuntimeInput -and -not $WithDocumentWorkshop){throw 'Native document runtime sources require -WithDocumentWorkshop for a LocalStation package.'}
 if($hasDocumentRuntimeInput -and (-not $DocumentPythonPackagesDirectory -or -not $DocumentFontsDirectory)){throw 'Native document runtime requires both DocumentPythonPackagesDirectory and DocumentFontsDirectory.'}
+if($ShowComponentPlan){
+ $bundledApps=$appIDs
+ if($ApplicationPackagesDirectory){$bundledApps=@()}
+ [ordered]@{
+  applications=$bundledApps
+  public_tools=$toolIDs
+  wechat_runtime=[bool]$WithWeChatRuntime
+  external_applications=[bool]$ApplicationPackagesDirectory
+  external_tools=[bool]$ToolPackagesDirectory
+  managed_python=[bool]($Portable -or ($LocalStation -and $needsPython))
+ } | ConvertTo-Json -Compress
+ return
+}
 if(-not $OutputDirectory){$OutputDirectory=Join-Path $workspace ($(if($LocalStation){'dist\local-station-preview'}else{'dist\windows-desktop'}))}
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)
 # Rebuilding is not a migration or a request to delete previous output.
@@ -370,34 +421,9 @@ $expectedHash='5EA526BBD728ADDA0DA4D31219267E96460494A427E4894C4E09D9F320F4B9AA'
 $cache=Join-Path $workspace ('temp\desktop-deps\webview2-'+$version)
 $archive=$cache+'.zip'
 New-Item -ItemType Directory -Force -Path (Split-Path $cache -Parent),$OutputDirectory | Out-Null
-# The zero-application preview deliberately has no optional tool catalog.  The
-# regular desktop package retains the catalog validation/staging contract.
-if(((-not $LocalStation) -or $WithWeChatApp -or $WithShareReader -or $WithMediaUnderstanding -or $WithDocumentWorkshop -or $WithAudioWorkshop -or $WithRVCBackend -or $WithComfyUI -or $WithYuE -or $WithStationSpeech -or $WithAudioCpp -or $WithOBSPreview -or $WithExternalTools -or $WithProjectDevelopment) -and -not ($LocalStation -and $ToolPackagesDirectory)){
- $pluginSource=Join-Path $workspace 'plugins'
+if($toolIDs.Count){
  $catalogArgs=@('--source',$pluginSource,'--output',(Join-Path $OutputDirectory 'plugins'))
- if(-not $LocalStation){
-  $supported=@(Get-ChildItem -LiteralPath $pluginSource -Directory | Where-Object Name -ne 'mobile-control')
-  if(-not $supported.Count){throw 'No supported tools found for the Windows desktop catalog.'}
-  foreach($package in $supported){$catalogArgs+=@('--package',$package.Name)}
- }
- # A WeChat application needs the read-only share and media capability
- # declarations in the package itself.  Previously LocalStation only staged
- # web-search, so the legacy console could list these packages from the
- # compiled catalog but could never install or invoke them.
- if($LocalStation -and $WithWeChatApp){$catalogArgs+=@('--package','share-reader','--package','media-understanding','--package','music','--package','speech')}
- if($LocalStation -and $WithShareReader -and -not $WithWeChatApp){$catalogArgs+=@('--package','share-reader')}
- if($LocalStation -and $WithMediaUnderstanding -and -not $WithWeChatApp){$catalogArgs+=@('--package','media-understanding')}
- if($LocalStation -and $WithDocumentWorkshop){$catalogArgs+=@('--package','document-workshop')}
- if($LocalStation -and $WithAudioWorkshop){$catalogArgs+=@('--package','audio-workshop')}
- if($LocalStation -and $WithRVCBackend){$catalogArgs+=@('--package','rvc')}
- if($LocalStation -and $WithComfyUI){$catalogArgs+=@('--package','comfyui')}
- if($LocalStation -and $WithYuE){$catalogArgs+=@('--package','yue')}
- if($LocalStation -and $WithStationSpeech){$catalogArgs+=@('--package','station-speech')}
- if($LocalStation -and $WithAudioCpp){$catalogArgs+=@('--package','audio-cpp')}
- if($LocalStation -and $WithOBSPreview){$catalogArgs+=@('--package','obs-preview')}
- if($LocalStation -and $WithExternalTools){$catalogArgs+=@('--package','external-tools')}
- if($LocalStation -and $WithProjectDevelopment){$catalogArgs+=@('--package','project-development')}
- if($LocalStation -and $WithWeChatApp){$catalogArgs+=@('--package','web-search')}
+ foreach($id in $toolIDs){$catalogArgs+=@('--package',$id)}
  & python -B (Join-Path $PSScriptRoot 'stage_plugin_catalog.py') @catalogArgs
  if($LASTEXITCODE -ne 0){throw 'Official plugin catalog staging failed; use a fresh output directory.'}
  if($LocalStation){
@@ -429,10 +455,6 @@ if(((-not $LocalStation) -or $WithWeChatApp -or $WithShareReader -or $WithMediaU
 
 }
 # Adding application source does not connect an account or enable its runtime.
-$appIDs=@()
-if((-not $LocalStation) -or $WithWeChatApp){$appIDs+='wechat'}
-if($WithBilibiliApp){$appIDs+='bilibili'}
-if($WithDouyinApp){$appIDs+='douyin'}
 if($appIDs.Count -and -not ($LocalStation -and $ApplicationPackagesDirectory)){
  $appPackages=@(foreach($appID in $appIDs){'--package';$appID})
  $applicationCatalog = Join-Path $OutputDirectory $(if($LocalStation){'applications'}else{'connected-apps'})
@@ -604,7 +626,7 @@ if($WithRVCBackend){
 # reviewed package and font source directories explicitly stages the bounded
 # native PDF runtime beside that CLI.  Portable bundles use the shared resource
 # preparer below, so avoid repeating either integrity-checked operation here.
-if($LocalStation -and ($WithWeChatApp -or $WithDocumentWorkshop -or $WithAudioWorkshop -or $WithRVCBackend -or $WithStationSpeech -or $WithAudioCpp -or $WithMediaUnderstanding -or $WithExternalTools) -and -not $Portable){
+if($LocalStation -and $needsPython -and -not $Portable){
  $runtimeRoot=Join-Path $OutputDirectory 'env'
  & python -X utf8 (Join-Path $PSScriptRoot 'prepare_windows_python.py') --target (Join-Path $runtimeRoot 'windows-python-cli') --cache (Join-Path $workspace 'temp\\windows-runtime-downloads')
  if($LASTEXITCODE -ne 0){throw 'Managed Windows Python preparation failed for the selected project tools.'}

@@ -1,5 +1,20 @@
 # Windows 开发包目录
 
+## 选择构建内容
+
+在源码根目录运行下列命令。加 `-ShowComponentPlan` 只打印本次将随包构建的应用、工具与环境，不创建输出目录。去掉该参数，指定全新的 `-OutputDirectory` 后才开始构建。
+
+~~~powershell
+.\scripts\Build-Desktop.ps1 -ShowComponentPlan
+.\scripts\Build-Desktop.ps1 -ShowComponentPlan -WithWeChatApp
+.\scripts\Build-Desktop.ps1 -ShowComponentPlan -WithProjectDevelopment
+.\scripts\Build-Desktop.ps1 -ShowComponentPlan -WithBilibiliApp -WithWebSearch
+~~~
+
+默认构建基础工作站，应用目录和公共工具目录可以为空。`-WithWeChatApp` 仅包含微信应用源码，`-WithWeChatRuntime` 追加原生运行时并自动选择微信适配器，实际构建仍需指定经过核验的运行时目录。抖音需显式指定 `-WithDouyinApp`。需要原有微信组合包时一并指定 `-WithShareReader -WithMediaUnderstanding -WithMusicBridge -WithLegacySpeech -WithWebSearch`。完整更新和旧开发包脚本已显式保留原组合。源码或兼容包入选不代表已经可以独立运行。
+
+## 程序与数据
+
 根目录只保留 AgentHomeStation.exe、manifest.json、许可证，以及 applications、publictools、env、data 四个目录。
 
 - applications：应用包代码、清单、专用工具；应用包不附带空的 `config/`、`workspace/` 占位目录。微信、抖音等应用私有数据放 data/applications。
