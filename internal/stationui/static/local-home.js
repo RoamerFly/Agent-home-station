@@ -9768,9 +9768,13 @@
     if (!grant || !revoke || !status || grant.disabled) return;
     grant.disabled = revoke.disabled = true;
     try {
-      const vision = $("#bili-ai-vision");
-      const options = action ? {method: "POST", body: JSON.stringify({action,vision:action==="grant" && !!vision?.checked})} : {};
-      const {active, vision:enabled} = await request("/api/local/workbench-ai", options);
+      const vision = $("#bili-ai-vision"), video = $("#bili-ai-work-video");
+      const options = action ? {method: "POST", body: JSON.stringify({action,vision:action==="grant" && !!vision?.checked,work_video:action==="grant" && !!video?.checked})} : {};
+      const {active, vision:enabled, work_video:allowVideo} = await request("/api/local/workbench-ai", options);
+      if (video) {
+        video.checked = active && !!allowVideo;
+        video.disabled = active;
+      }
       if (vision) {
         vision.checked = active && !!enabled;
         vision.disabled = active;

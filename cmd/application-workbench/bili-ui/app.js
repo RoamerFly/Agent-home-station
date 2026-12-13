@@ -134,8 +134,8 @@
       const work=url.searchParams.get("work_id");
       const rows=all.filter(row=>(!work || (row.target.account && row.target.work===work)) &&
         (day==="all" || ui.dateKey.format(new Date(row.started))===day));
-      const category=row=>row.kind==="vision"?"图片识别":row.target.scope==="chat"?"应用内聊天":"评论回复";
-      const items=["station","independent"].flatMap(source=>["应用内聊天","评论回复","图片识别"].map(name=>
+      const category=row=>row.kind==="interests"?"创作兴趣":row.kind==="work-vision"?"画面识别":row.kind==="work-understanding"?"作品解读":row.kind==="vision"?"图片识别":row.target.scope==="chat"?"应用内聊天":"评论回复";
+      const items=["station","independent"].flatMap(source=>["应用内聊天","评论回复","图片识别","画面识别","作品解读","创作兴趣"].map(name=>
         aggregate(rows.filter(row=>row.source===source&&category(row)===name),sourceName({source})+" · "+name)));
       return {total:aggregate(rows),items:items.filter(item=>item.requests)};
     }
@@ -150,6 +150,7 @@
     const changed=state.account.revision!==next.revision;
     if(changed){
       ++accountEpoch;
+      local.video.reset();
       state.publications=[];
       state.publicationTotalKnown=false;
       state.materials=[];
@@ -197,6 +198,7 @@
     try{
       const result=await library({action:"works",kind:"video",cache_mode:sync?"sync":"local",account_mid:state.account.mid});
       if(request!==libraryRequest||ticket!==accountEpoch||result.account_mid!==state.account.mid)return;
+      if(sync && !result.catalog_error)local.video.reset();
       const prior=new Map(state.works.map(work=>[work.id,work]));
       const works=(result.items||[]).map(item=>Object.assign(prior.get(item.id)||{},{
         id:item.id,bvid:item.id,title:item.title||item.id,desc:item.text,published:item.published,
@@ -436,6 +438,18 @@
   }
   const local={
     importVideo:file=>publishing("import",{},file),
+    async interests(analyze,limit){
+      const {mid,revision}=host.state.account;
+      const input={account:mid,login:revision,limit:analyze?limit:5};
+      if(!analyze){
+        try{return await api("interests",{...input,action:"cached"});}
+        catch{return {};}
+      }
+      const plan=await api("interests",{...input,action:"preview"});
+      if(plan.analysis)return plan;
+      if(!confirm("用"+plan.model+"分析 UID "+mid+" 最近的 "+plan.work_ids.length+" 件作品？\n将发送作品编号、标题、简介和 "+plan.recognized+" 件作品的画面观察。不会发送视频或号主备注。使用中性表达，可能产生费用。"))return;
+      return api("interests",{...input,action:"analyze",confirm:plan.proof});
+    },
     cleanup, syncing:()=>syncing, refreshCatalog:()=>loadLibrary(true),
     danmaku,
     loadInteraction,saveInteraction,
@@ -451,6 +465,7 @@
       if(!host.state.works.includes(work)||work.account!==host.state.account.mid)throw Error("请重新选择作品。");
       const note=text===undefined?undefined:{text,version:work.noteRevision||""};
       const result=await library({action:"note",kind:"video",account_mid:work.account,bvid:work.id,cache_mode:"local",note});
+      if(note)local.video.clear(work);
       work.noteRevision=result.version;
       return result;
     },
@@ -458,6 +473,8 @@
     pageSize:20,
     mount(context) {
       host=context;
+      local.video=window.createWorkbenchUnderstanding(host,api);
+      host.video=local.video;
       host.loadInteraction=loadInteraction;
       ui=context.ui;
       host.panel.before(notice,picker);
@@ -479,7 +496,10 @@
         await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false),host.loadPublications()]);
         if(host.state.page===page)await local.loadChat();
         if(host.state.page===page)host.render();
-      } else if(page==="settings") await Promise.all([assistant.loadSettings(),host.loadDanmaku()]);
+      } else if(page==="settings") {
+        await Promise.all([assistant.loadSettings(),host.loadDanmaku()]);
+        if(host.state.page==="settings" && host.state.account.logged_in)await host.readInterests();
+      }
       else if(page==="rounds")await Promise.all([loadLibrary(false),loadRounds()]);
       else if(page==="works"){
         if(host.state.workTab==="drafts"){
@@ -545,8 +565,8 @@
         const version=task.inherit?"已继承人格":task.source==="station"&&!meter.station_revision&&task.state!=="generated"?"继承状态未确认":"未继承人格";
         const count=meter.reported?"输入 "+meter.input+" · 输出 "+meter.output+" Token"+(meter.attempts>meter.reported?"（部分用量未知）":""):"用量未知";
         area.append(element("details","cw-panel",
-          element("summary","cw-titleline",element("strong","",(task.kind==="vision"?"图片识别 · ":"")+sourceName(task)+" · "+(task.model||"模型未确认")),pill(names[task.state]||"状态未知",task.state==="generated"?"green":""),element("small","",prettyTime(task.started)+" · "+count)),
-          element("p","",target.scope==="chat"?"应用内聊天"+(target.account?" · UID "+target.account:""):(target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件")+" · "+target.work+" · 评论 "+target.id," · "+version),
+          element("summary","cw-titleline",element("strong","",(task.kind==="interests"?"创作兴趣 · ":task.kind==="vision"?"图片识别 · ":task.kind==="work-vision"?"画面识别 · ":task.kind==="work-understanding"?"作品解读 · ":"")+sourceName(task)+" · "+(task.model||"模型未确认")),pill(names[task.state]||"状态未知",task.state==="generated"?"green":""),element("small","",prettyTime(task.started)+" · "+count)),
+          element("p","",target.scope==="chat"?"应用内聊天"+(target.account?" · UID "+target.account:""):(target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件")+(target.work?" · "+target.work:"")+(target.id?" · 评论 "+target.id:"")," · "+version),
           element("p","muted","任务 "+task.id+" · 应用 "+task.application),
           element("p","muted","应用设置与角色版本 "+task.revision),
           meter.station_revision?element("p","muted","工作站模型版本 "+meter.station_revision+(meter.persona_version?" · 会话内人格版本 "+meter.persona_version:"")):null,
@@ -558,6 +578,7 @@
   };
 
   try {
+    await import("/assets/understanding.js");
     await import("/assets/chat.js");
     await import("/assets/assistant.js");
     try{initialAccount=await api("library",{action:"status",cache_mode:"local"});}

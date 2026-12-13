@@ -32,6 +32,8 @@ func (creatorDesktop) Open(name string) (fs.File, error) {
 		return creatorassets.Files.Open("creator-workbench.html")
 	case "assets/creator-workbench-entry.js":
 		return biliAssets.Open("bili-ui/app.js")
+	case "assets/understanding.js":
+		return biliAssets.Open("bili-ui/understanding.js")
 	case "assets/chat.js":
 		return biliAssets.Open("bili-ui/chat.js")
 	case "assets/assistant.js":

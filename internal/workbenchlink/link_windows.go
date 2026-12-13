@@ -42,6 +42,9 @@ type Comment struct {
 }
 
 type Request struct {
+	Interests                        []InterestWork `json:",omitempty"`
+	Overview                         VideoOverview
+	Material                         WorkMaterial
 	Frames                           []deepseek.Image `json:",omitempty"`
 	Chat                             *ChatInput
 	ID                               string
@@ -55,13 +58,15 @@ type Request struct {
 }
 
 type Reply struct {
-	VisionAvailable bool
-	ChatAvailable   bool
-	Next            string
-	Meter           Meter
-	Model           string
-	Text            string
-	Error           string
+	InterestsAvailable bool
+	WorkVideoAvailable bool
+	VisionAvailable    bool
+	ChatAvailable      bool
+	Next               string
+	Meter              Meter
+	Model              string
+	Text               string
+	Error              string
 }
 
 func exchange(base, name string, v any, save bool) error {

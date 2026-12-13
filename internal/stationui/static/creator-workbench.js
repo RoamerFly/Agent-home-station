@@ -625,7 +625,7 @@
       const label = element("label", "", "号主备注");
       label.htmlFor = noteID;
       const hint = element("p", "muted", standalone
-        ? "仅保存到本机。点「AI 回复」或「生成建议」时会把已保存的备注和评论一同发送给所选模型。"
+        ? "备注保存在本机。生成作品解读或评论回复时，会将已保存的备注一同交给所选模型。"
         : "可补充创作意图、人物关系或梗。AI 优先参考这份备注。");
       hint.id = noteID + "-hint";
       const note = element("textarea");
@@ -1400,6 +1400,7 @@
       if (!work) return;
       if (standalone && work.account && state.page === "works" && !state.accountPage) {
         if (work.ownerNote === undefined) void loadWorkNote(work);
+        void standalone.video.cached(work);
         if (!state.reviews.has(reviewKey(work)) || state.errors.get("review-progress-" + reviewKey(work))) void loadWorkReview(work);
         void loadWorkUsage(work);
       }
@@ -2649,17 +2650,25 @@
           frame = state.publicPlayer.node;
         } else frame = work.galleryURL ? renderWorkGallery(work) : element("div", "cw-preview", cover(work));
         const recognizing = state.busy.has("recognition-" + work.id);
-        const analyze = button(recognizing ? "处理中…" : "生成作品解读", "quiet", () => void analyzeWork(work));
+        const analyzing = standalone && standalone.video.busy(work);
+        const analyze = button(analyzing ? "停止解读" : recognizing ? "处理中…" : standalone && work.understanding ? "更新解读" : "生成作品解读", "quiet",
+          () => standalone ? void standalone.video.analyze(work) : void analyzeWork(work));
         analyze.disabled = recognizing;
         const recognition = element("div", "cw-recognition", element("div", "cw-titleline",
-          element("h3", "", "作品解读"), work.understanding ? pill("已保存", "green") : analyze));
+          element("h3", "", "作品解读"), work.understanding ? pill("已保存", "green") : null,
+          standalone || !work.understanding ? analyze : null));
         if (work.understanding) recognition.append(element("p", "cw-interest-report", work.understanding));
         if (work.summary) recognition.append(element("details", "", element("summary", "", "查看画面观察"), element("p", "", work.summary)));
         if (work.audio) recognition.append(element("details", "", element("summary", "", "查看音轨转写"), element("p", "", work.audio)));
         middle.append(frame);
         if (work.desc?.trim()) middle.append(element("p", "cw-public-work-description", work.desc));
         if (!douyin || work.video) middle.append(renderWorkNote(work));
-        if (!standalone) middle.append(recognition, message("recognition-" + work.id));
+        if (standalone && work.account) {
+          if (work.videoInfo) recognition.append(element("small", "muted", work.videoInfo));
+          if (work.videoError) recognition.append(element("p", "cw-status error", work.videoError));
+          if (analyzing) recognition.append(element("small", "muted", "正在核对视频和生成解读…"));
+          middle.append(recognition);
+        } else if (!standalone) middle.append(recognition, message("recognition-" + work.id));
         middle.append(renderWorkComments(work));
       } else middle.append(element("h3", "", "作品预览"), blank("选择一个公开作品查看。"));
       content.append(element("div", "cw-works cw-public-works", side, middle));
@@ -2873,6 +2882,12 @@
       const identity = () => douyin ? state.account?.revision : state.account?.mid;
       const account = identity();
       await run("creative-interests", async () => {
+        if (standalone) {
+          const login = state.account.revision;
+          const report = await standalone.interests(analyze, state.interestLimit);
+          if (report && state.account.revision === login) state.interestReport = report;
+          return;
+        }
         const url = appURL + "/workbench/creative-interests";
         const report = await (analyze ? sendJSON(url, { limit: state.interestLimit }) : request(url));
         if (connected() && identity() === account) state.interestReport = report;
@@ -2893,7 +2908,7 @@
       count.required = true;
       return element("section", "cw-interest-panel",
         element("h3", "cw-side-heading", "创作兴趣"),
-        element("p", "muted", "使用本人公开作品的标题、简介和已有的画面识别。"),
+        element("p", "muted", standalone ? "使用本机已同步作品的标题、简介和当前配置下的画面观察。按发布时间选择，不自动联网刷新。" : "使用本人公开作品的标题、简介和已有的画面识别。"),
         element("div", "cw-tools", element("label", "", "最近作品数", count), analyze),
         report?.analysis ? element("small", "", report.work_ids.length + " 件作品 · " + report.recognized + " 件有画面识别 · " + prettyTime(report.updated_at)) : null,
         report?.analysis ? element("div", "cw-interest-report", report.analysis) : null, message("creative-interests"));
@@ -2943,7 +2958,7 @@
           field("自动回复范围", element("div", "readonly", "未回复的主评论及直接回复号主的楼层。跳过未识图和已有人工草稿的评论。")),
           danmakuSettings(interactionReady)
         ];
-        return standalone.settings({intro, form, appRole, count, controls, cleanup: cleanup?.section});
+        return standalone.settings({intro, form, appRole, count, controls, cleanup: cleanup?.section, interests: creativeInterests()});
       }
       const save = button("保存角色设定", "primary");
       save.type = "submit";
@@ -2993,7 +3008,7 @@
       if (state.page === "rounds" && !document.hidden) void loadRounds();
     });
     if (standalone) {
-      standalone.mount({state, loadPublications, queryMaterials, showPage, render, openWork, openAccount, usageBoard, loadSelectedWork, loadWorkComments,
+      standalone.mount({state, readInterests, loadPublications, queryMaterials, showPage, render, openWork, openAccount, usageBoard, loadSelectedWork, loadWorkComments,
         clearPictureWarning(work) {
           const key = "review-" + reviewKey(work);
           if (state.errors.get(key)?.includes("缺图或尚未识别")) state.errors.delete(key);

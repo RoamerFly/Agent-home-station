@@ -173,14 +173,14 @@ func (l *Library) play(w http.ResponseWriter, r *http.Request, a account, item w
 	}()
 	var urls []*url.URL
 	err := l.refresh(ctx, a, func(get biliplatform.Get, _ map[string]any) error {
-		view, err := get(ctx, "/x/web-interface/view", url.Values{"bvid": {item.ID}})
+		cid, err := ownedVideoCID(ctx, get, a.MID, item.ID, item.AID)
 		if err != nil {
 			return err
 		}
-		if str(view["bvid"]) != item.ID || str(view["aid"]) != item.AID || str(object(view["owner"])["mid"]) != a.MID {
+		if pinned := r.URL.Query().Get("cid"); pinned != "" && pinned != cid {
 			return errChanged
 		}
-		urls, err = biliplatform.VideoSources(ctx, get, item.ID, str(view["cid"]))
+		urls, err = biliplatform.VideoSources(ctx, get, item.ID, cid)
 		return err
 	})
 	if err != nil {

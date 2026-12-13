@@ -80,6 +80,12 @@ type reviewer struct {
 
 func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib ReviewLibrary) {
 	svc := &reviewer{s, lib, ctx}
+	if source, ok := lib.(interestLibrary); ok {
+		svc.registerInterests(mux, source)
+	}
+	if source, ok := lib.(videoLibrary); ok {
+		svc.registerUnderstanding(mux, source)
+	}
 	if pictures, ok := lib.(pictureLibrary); ok {
 		svc.registerPictures(mux, pictures)
 	}

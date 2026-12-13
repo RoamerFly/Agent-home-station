@@ -24,9 +24,10 @@ $("draft").setAttribute("aria-label","回复草稿");
 $("draftStatus").setAttribute("role","status");
 $("cancelEdit").onclick=leaveDraft;
 let page, previous="overview", reads=0;
-function settings({intro,form,appRole,count,controls,cleanup}) {
+function settings({intro,form,appRole,count,controls,cleanup,interests}) {
   if(page) {
     $("interactionFields").replaceChildren(...controls);
+    page.querySelector(".cw-interest-panel").replaceWith(interests);
     return page;
   }
   bind("aiForm",form,{autocomplete:"off"});
@@ -63,7 +64,7 @@ function settings({intro,form,appRole,count,controls,cleanup}) {
       if(!leaveDraft())return;
       leaving("settings","account");
       host.openAccount();
-    })));
+    })),interests);
   page=element("div","cw-page",intro,cleanup,element("div","cw-settings",form,preview));
   wireSettings();
   showAccount();
@@ -78,7 +79,7 @@ let config, editing, pending, configTask, savingConfig;
 const statusText = text => { $("draftStatus").textContent=text; };
 const settingsText = text => { $("settingsStatus").textContent=text; };
 function updateConfig(next) {
-  if(config && config.revision!==next.revision){cancelProposal();clearPictures();}
+  if(config && config.revision!==next.revision){cancelProposal();clearPictures();host.video.reset();}
   host.configureChat(next);
   config=next;
   if(next.source==="station"){
