@@ -8,7 +8,7 @@
 
 ## 当前进度与下次起点
 
-**2026-12-14 · 当前优先交付 B 站独立工作台。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `1a975b18` 接续，上批已验双包源码为 `b79e847a`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
+**2026-12-14 · 当前优先交付 B 站独立工作台。** 开发分支 `codex/creator-workbench-b-20261130`，原界面及双包基线为 `93bb6dcb`，本轮从 `1a975b18` 接续，当前已验双包源码为 `c348f067`，远端 main 为 `09f5cbce`。**用户明确要求各工作台沿用现有 UI。** B 站和抖音使用现有创作者工作台，微信沿用现有微信工作台。独立包共用对应页面、样式和交互，功能随迁移逐项接通。不得另做一套独立版界面。
 
 **当前 P3 · B 站独立桌面 0.2.35 已在原「制作与发布」接通本机生成、预览和手动选入投稿草稿。** 下一项核对旧投稿记录和配套程序重复投稿风险。从[独立投稿队列](../../internal/workbench/bilidesktop/publication_windows.go)、[同账号协调](../../internal/workbench/bilicoord)和[工作站投稿入口](../../internal/station/local_bilibili.go)追到实际写入点，分清旧草稿、已送达和未拿到回执的任务，验证同账号并发、重启与人工核对，避免重复外发。另有历史会话浏览和回合历史待验。真实平台写入、正式部署、付费模型和发布仍待授权。
 
@@ -434,6 +434,11 @@
 
 - 2026-12-14，P3 · 0.2.35 复用[原生成面板](../../internal/stationui/static/creator-workbench-generation.js)和[工作流清单](../../internal/station/comfy_starters/video.go)。[独立版](../../internal/workbench/bilidesktop/generate_windows.go)使用用户另行启动的本机 ComfyUI。工作台负责登录、生成记录、素材和草稿。两种 AI 来源均不借用工作站生成队列或凭据。提交前核对端口和进程，记录任务后才请求服务。重开原账号可查进度，服务换进程时须人工核对。取消和停止跟踪分开。只取原任务保存节点的唯一 MP4，沿用 64 MiB 回读限制，FFprobe 检查视频信息，FFmpeg 解码首帧，核对摘要后可手动选入草稿。
   - [生成测试](../../scripts/test_bilibili_generation.py)在临时目录用 Edge、合成账号、本机模拟 ComfyUI 和 16 秒测试视频验证确认与撤回、参数、重复请求、重启、错误归属拒收、预览、保存草稿、回执遗失、取消和换号。[原投稿测试](../../scripts/test_bilibili_publication.py)复验合成平台审核、授权、提交、查询、重启和换号。工作台、工作站相关用例、监听进程与参数校验、构建单测、JS 语法、带应用标签的 vet 和全仓 go vet 通过。未重跑全仓 Go 测试。未连接真实平台或实际 H3 模型，未验证 GPU 成片质量。
+
+- 2026-12-14，P3 · 已用干净源码 `c348f067` 在开发树 `dist/previews` 构建 Windows x64 双包。两个 ZIP 独立解压后，B 站四文件、CLI、Edge、零组件工作站两次启动、身份和草稿通过。双程序搭配模拟模型通过授权、继承、撤权、重启、切换及密钥隔离。另在临时目录预置合成登录，换用 ZIP 原版 `Bilibili.exe`，从原面板走通模拟生成、重启后刷新、校验和选入本地草稿。截图见 `dist/previews/cw-035/package.png`，彩条为合成测试片。未覆盖人工双击、真实 H3 推理、真实平台、正式部署或发布。
+  - `App-bilibili-0.2.35-Windows-x64-c348f067.zip`，SHA-256 为 `0389656d075f7978037190591af4c0b6224a1b91712be124c4905f78bcb9c0fb`。
+  - `BaseStation-Windows-x64-c348f067.zip`，SHA-256 为 `5b74b11481b848e6e4b3cb95838d528755c7c338fc008b6419ac41a542f767ab`。
+  - 下一项已定位到[实际投稿调用](../../connected-apps/bilibili/adapter/publication_workflow.go)。现有进程内互斥按私有目录和任务编号，发稿前已保存 `posting`，不同程序各自建立任务时仍可能重复。核实[投稿授权标识](../../connected-apps/bilibili/adapter/publication_enrollment.go)与成片 SHA-256，注意官方 OpenID 按应用区分，不能直接把 Cookie 登录 UID 当作投稿身份。验证同一授权、不同授权、重启和结果未知的处理，保留主人审核。
 
 ## 一、十项缺口与验收目标
 
