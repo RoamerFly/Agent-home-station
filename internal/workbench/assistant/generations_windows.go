@@ -15,6 +15,8 @@ import (
 // This is a receipt for a generation, not conversation history. Keep only
 // references and measured counts. Never add comment, role or answer text.
 type generation struct {
+	ChatSession string              `json:"chat_session,omitempty"`
+	ChatCache   bool                `json:"chat_cache,omitempty"`
 	Kind        string              `json:"kind,omitempty"`
 	ID          string              `json:"id"`
 	Application string              `json:"application"`
@@ -76,6 +78,7 @@ func (s *Store) history(w http.ResponseWriter, r *http.Request) {
 	visible := items[:0]
 	for _, item := range items {
 		if item.Target.Account == filter.Account || item.Target.Account == "" && item.Target.Scope != "chat" {
+			item.ChatSession, item.ChatCache = "", false
 			visible = append(visible, item)
 		}
 	}

@@ -93,6 +93,9 @@ func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib Revi
 	if pictures, ok := lib.(pictureLibrary); ok {
 		svc.registerPictures(mux, pictures)
 	}
+	if drafts, ok := lib.(draftLibrary); ok {
+		svc.registerSavedDrafts(mux, drafts)
+	}
 	if chat, ok := lib.(chatLibrary); ok {
 		svc.registerChat(mux, chat)
 	}

@@ -19,6 +19,19 @@ type Snapshot struct {
 	Deleted, Liked, Unliked map[string]bool
 }
 
+// VisitCommentIDs includes historical IDs even when no longer eligible
+// for interaction. It confers no reply or like permission.
+func (s Snapshot) VisitCommentIDs(add func(string)) {
+	for _, row := range s.Roots {
+		add(id(row, "rpid"))
+	}
+	for _, thread := range s.Threads {
+		for _, row := range thread {
+			add(id(row, "rpid"))
+		}
+	}
+}
+
 type Query struct {
 	Root, Sort     string
 	Page, PageSize int

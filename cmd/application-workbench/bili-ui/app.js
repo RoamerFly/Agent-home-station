@@ -165,6 +165,9 @@
       state.commentSettingsSaved="";
       assistant.resetAccount();
       tasks=[];
+      shelf=null;
+      state.allDays=false;
+      resetHistory();
       state.works=state.works.filter(item=>item.file);
       if(!host.currentWork())state.workID=state.works[0]?.id||"";
       state.workComments.clear();
@@ -306,6 +309,29 @@
       await new Promise(resolve=>setTimeout(resolve,650));
     }
   }
+  let shelf=null,roundCount=20,taskCount=20;
+  function resetHistory(){
+    roundCount=taskCount=20;
+  }
+  async function showSaved(more=false){
+    const {account}=host.state, epoch=accountEpoch;
+    if(!more)shelf={items:[]};
+    const page=shelf;
+    if(!page||page.busy)return;
+    page.busy=true;
+    page.error="";
+    host.render();
+    try{
+      const result=await api("saved-replies",{account:account.mid||"",login:account.revision||"",after:page.next||""});
+      if(shelf!==page||epoch!==accountEpoch)return;
+      page.items.push(...(result.items||[]));
+      page.next=result.next;
+    }catch(e){page.error=e.message;}
+    finally{
+      page.busy=false;
+      if(page===shelf&&epoch===accountEpoch&&host.state.page==="rounds")host.render();
+    }
+  }
   async function loadRounds(){
     const {state}=host;
     const ticket=accountEpoch,request=++roundRequest;
@@ -315,7 +341,7 @@
       if(ticket!==accountEpoch||request!==roundRequest)return;
       tasks=items;
       host.reflectReactions(book.rounds||[]);
-      state.groups=(book.rounds||[]).filter(r=>ui.dateKey.format(new Date(r.started))===state.day)
+      state.groups=(book.rounds||[])
         .map(r=>({...r,manual:!r.automatic,workID:r.work,start:r.started,comments:r.items.map(item=>({...item,danmaku:!!r.danmaku,time:r.danmaku?new Date(item.created*1000).toISOString():r.started}))}));
       if(book.rounds?.some(g=>g.state==="running"&&(g.operation||state.page==="rounds"))){
         roundTimer=setTimeout(()=>void loadRounds(),1000);
@@ -497,6 +523,10 @@
       host.configureChat=local.configureChat;
       assistant=window.createStandaloneAssistant(context,api);
       Object.assign(local,assistant);
+      local.leaving=(from,to)=>{
+        if(assistant.leaving(from,to)===false)return false;
+        if(from==="rounds"||to==="rounds")shelf=null;
+      };
     },
     async enter(page,refresh=false){
       if(refresh){
@@ -565,15 +595,54 @@
       };
       return ui.element("label","cw-tools","每页",input);
     },
+    resetHistory,
+    showSaved,
+    savedReplies(content){
+      if(!shelf)return false;
+      const {element,button,prettyTime,blank}=ui;
+      const refresh=button("重新读取","quiet",()=>void showSaved());
+      refresh.disabled=shelf.busy;
+      content.append(element("div","cw-round-tools",element("h3","","已保存草稿"),
+        button("返回执行回合","quiet",()=>{shelf=null;host.render();}),refresh),
+        element("p","muted","每条评论保留最近保存的内容，已发送的也可能在这里。修改或发送请回到原评论核对。"));
+      const rows=element("div","cw-round-list");
+      for(const {target,text,updated} of shelf.items){
+        const title=host.state.works.find(w=>w.id===target.work)?.title;
+        const owner=target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件";
+        rows.append(element("article","cw-comment",
+          element("strong","",title?title+" · "+target.work:target.work),
+          element("time","",prettyTime(updated)),
+          element("div","muted",owner+" · 评论 "+target.id),
+          element("p","cw-message-body",text)));
+      }
+      if(shelf.error||shelf.busy||!shelf.items.length)rows.append(blank(shelf.error||(shelf.busy?"正在读取草稿…":"当前账号没有可读取的回复草稿。")));
+      if(shelf.next&&!shelf.busy)rows.append(button("更多草稿","quiet",()=>void showSaved(true)));
+      content.append(rows);
+      return true;
+    },
+    filterDay(group){
+      return host.state.allDays||ui.dateKey.format(new Date(group.start))===host.state.day;
+    },
+    moreRounds(groups,rows){
+      if(groups.length>roundCount)rows.append(ui.button("更多回合","quiet",()=>{roundCount+=20;host.render();}));
+    },
+    visibleRounds(groups){
+      return groups.slice(0,roundCount);
+    },
     history(){
       const {element,prettyTime,pill,dateKey}=ui;
       const {day,workFilter,statusFilter}=host.state;
       const names=local.statuses;
       const area=element("div","cw-round-list",element("h3","","本机生成记录"));
+      let countShown=0;
       for(const task of tasks){
         const {meter,target}=task;
-        if(dateKey.format(new Date(task.started))!==day || (workFilter && target.work!==workFilter))continue;
+        if((!host.state.allDays&&dateKey.format(new Date(task.started))!==day) || (workFilter && target.work!==workFilter))continue;
         if(statusFilter&&statusFilter!==task.state)continue;
+        if(++countShown>taskCount){
+          area.append(ui.button("更多生成记录","quiet",()=>{taskCount+=20;host.render();}));
+          break;
+        }
         const version=task.inherit?"已继承人格":task.source==="station"&&!meter.station_revision&&task.state!=="generated"?"继承状态未确认":"未继承人格";
         const count=meter.reported?"输入 "+meter.input+" · 输出 "+meter.output+" Token"+(meter.attempts>meter.reported?"（部分用量未知）":""):"用量未知";
         area.append(element("details","cw-panel",

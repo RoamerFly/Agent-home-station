@@ -124,6 +124,9 @@ func (s *Store) draft(target Target, input *Draft) (Draft, error) {
 	}
 	var update func() error
 	if input != nil {
+		if err := s.rememberDraft(target); err != nil {
+			return Draft{}, err
+		}
 		update = func() error {
 			if input.Revision != d.Revision {
 				return errConflict

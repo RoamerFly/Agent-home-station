@@ -70,12 +70,12 @@ func TestPrivateSettingsAndDrafts(t *testing.T) {
 		t.Fatal("cross app")
 	}
 	paths, _ := filepath.Glob(filepath.Join(s.dir, "*.bin"))
-	if len(paths) != 2 {
+	if len(paths) != 3 { // settings, draft and its encrypted target index
 		t.Fatal("missing encrypted records")
 	}
 	for _, p := range paths {
 		raw, e := os.ReadFile(p)
-		if e != nil || bytes.Contains(raw, []byte("synthetic-offline-value")) || bytes.Contains(raw, []byte(saved.Text)) || bytes.Contains(raw, []byte("测试角色")) {
+		if e != nil || bytes.Contains(raw, []byte("synthetic-offline-value")) || bytes.Contains(raw, []byte(saved.Text)) || bytes.Contains(raw, []byte(target.Work)) || bytes.Contains(raw, []byte("测试角色")) {
 			t.Fatal("unprotected record")
 		}
 	}

@@ -77,3 +77,47 @@ func (l *Library) ReviewCurrent(ctx context.Context, mid, revision, id string, s
 	}
 	return checked("works", "", set.CatalogAt) && checked("comments", id, set.Checked) && checked("note", id, set.NoteAt)
 }
+
+// CachedCommentIDs recovers pre-index draft references without requesting a
+// platform refresh or confusing a saved draft with a currently valid target.
+func (l *Library) CachedCommentIDs(ctx context.Context, mid, login string, add func(string, string)) error {
+	if mid == "" || !l.CurrentLogin(mid, login) {
+		return errChanged
+	}
+	db, e := l.open(ctx)
+	if e != nil {
+		return e
+	}
+	defer db.Close()
+	rows, e := db.QueryContext(ctx, "SELECT work FROM creator_browse WHERE scope=? AND kind='comments' AND page=''", mid)
+	if e != nil {
+		return errStorage
+	}
+	var works []string
+	for rows.Next() {
+		var work string
+		if rows.Scan(&work) != nil {
+			rows.Close()
+			return errStorage
+		}
+		works = append(works, work)
+	}
+	rows.Close()
+	if rows.Err() != nil {
+		return errStorage
+	}
+	for _, work := range works {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var snap bilibili.Snapshot
+		if _, e = l.cache(ctx, db, mid, "comments", work, &snap, false); e != nil {
+			return e
+		}
+		snap.VisitCommentIDs(func(id string) { add(work, id) })
+	}
+	if !l.CurrentLogin(mid, login) {
+		return errChanged
+	}
+	return nil
+}

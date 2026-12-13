@@ -6,6 +6,7 @@ window.createWorkbenchChat = function(host,api,files) {
   const {state,ui}=host;
   let revision="",scope="",readCache=false,sequence=0,active;
   function reset(){
+    archive=null;
     ++sequence;
     active?.abort();
     active=null;
@@ -67,7 +68,7 @@ window.createWorkbenchChat = function(host,api,files) {
   }
   async function sendChat(text){
     text=text.trim();
-    if(!text||!scope||active||state.busy.has("chat-history"))return;
+    if(!text||!scope||active||archive||state.busy.has("chat-history"))return;
     const controller=new AbortController();
     const ticket=++sequence;
     active=controller;
@@ -100,7 +101,78 @@ window.createWorkbenchChat = function(host,api,files) {
       }
     }
   }
+  // The archive has separate state and never changes the active chat scope,
+  // model history, tool permission or unsent draft.
+  let archive;
+  async function readArchive(session="",older=false){
+    if(active||archive?.busy)return;
+    const page=archive??={sessions:[],lines:[]};
+    page.busy=true;
+    page.error="";
+    const query={account:state.account.mid||"",login:state.account.revision||"",session,
+      after:!session&&older?page.next:"",cursor:session&&older?page.cursor:0};
+    redraw();
+    try{
+      const data=await api("chat-archive",query);
+      if(archive!==page)return;
+      if(session){
+        if(data.session?.id!==session)throw Error("会话已变化，请重新打开。");
+        page.selected=data.session;
+        page.lines=[...(data.items||[]),...(older?page.lines:[])];
+        page.cursor=data.next_cursor;
+      }else{
+        page.sessions=[...(older?page.sessions:[]),...(data.sessions||[])];
+        page.next=data.next;
+      }
+    }catch(e){
+      if(archive!==page)return;
+      page.error=e.message;
+    }finally{
+      if(archive===page){page.busy=false;redraw();}
+    }
+  }
+  function showArchive(conversation,log){
+    const page=archive;
+    const {element,button,prettyTime}=ui;
+    const label=item=>[item.source==="station"?"工作站 AI":"独立 AI",item.model,
+      item.inherit?"已继承人格":"",item.read_cache?"可读取本机作品":"仅对话"].filter(Boolean).join(" · ");
+    const actions=element("div","cw-tools");
+    if(page.selected)actions.append(button("会话列表","quiet",()=>{
+      if(page.busy)return;
+      page.selected=null;page.lines=[];page.error="";redraw();
+    }));
+    actions.append(button("返回当前对话","quiet",()=>{archive=null;redraw();}));
+    const title=page.selected?label(page.selected):"历史会话";
+    const header=element("div","cw-chat-head",element("div","",element("h2","",title),
+      element("p","muted","只读 · 不会带入当前对话")),actions);
+    log.replaceChildren();
+    log.dataset.archive=page.selected?.id||"index";
+    log.setAttribute("aria-label",page.selected?"历史会话内容":"历史会话列表");
+    if(page.selected){
+      if(page.cursor)log.append(button("查看更早的聊天","quiet",()=>void readArchive(page.selected.id,true)));
+      for(const line of page.lines){
+        log.append(element("article","cw-message "+line.role,
+          element("small","",line.role==="user"?"你":"大肥鱼"),
+          element("p","cw-message-body",line.text),
+          line.reads?.length?element("small","muted","已查询本机快照 · "+line.reads.join("、")):null,
+          element("time","",prettyTime(line.time))));
+      }
+    }else{
+      for(const item of page.sessions){
+        const row=button(label(item),"cw-titleline",()=>void readArchive(item.id));
+        row.append(element("time","muted",prettyTime(item.updated)));
+        log.append(row);
+      }
+      if(page.next)log.append(button("更多会话","quiet",()=>void readArchive("",true)));
+      if(!page.sessions.length&&!page.busy&&!page.error)log.append(ui.blank("本机没有可核实的会话记录。"));
+    }
+    if(page.busy)for(const control of log.querySelectorAll("button"))control.disabled=true;
+    const feedback=element("p","cw-status"+(page.error?" error":""),page.busy?"正在读取本机记录…":page.error);
+    feedback.setAttribute("role","status");
+    conversation.replaceChildren(header,log,feedback);
+  }
   function overview(conversation,log,input,send){
+    if(archive)return showArchive(conversation,log);
     const header=conversation.querySelector(".cw-chat-head");
     header.querySelector("button").disabled=!state.account.logged_in;
     header.querySelector("p").textContent=readCache?"按需查询本机作品和评论":"创作协作 · 仅对话";
@@ -116,6 +188,9 @@ window.createWorkbenchChat = function(host,api,files) {
     access.setAttribute("aria-pressed",String(readCache));
     access.disabled=!state.account.logged_in||!revision||!!active;
     access.title=state.account.logged_in?"切换本机视频和评论的只读权限":"请先登录 B 站账号";
+    const history=ui.button("历史会话","quiet",()=>void readArchive());
+    history.disabled=!!active;
+    header.insertBefore(history,header.lastElementChild);
     header.insertBefore(access,header.lastElementChild);
     if(!state.chat.length){
       const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":readCache?

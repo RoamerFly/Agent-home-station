@@ -3,10 +3,8 @@ package assistant
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -50,6 +48,7 @@ type chatPage struct {
 }
 
 func (s *reviewer) registerChat(mux *http.ServeMux, lib chatLibrary) {
+	s.registerArchive(mux, lib)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		var q chatRequest
 		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -104,8 +103,7 @@ func (s *reviewer) chat(ctx context.Context, lib chatLibrary, q chatRequest) (ch
 	if err != nil {
 		return out, err
 	}
-	scopeBytes, _ := json.Marshal([]any{s.app, q.Account, q.Login, cfg.Source, cfg.Revision, pin.Station, pin.Persona, q.ReadCache})
-	scope := fmt.Sprintf("%x", sha256.Sum256(scopeBytes))
+	scope := chatScope(s.app, q.Account, q.Login, cfg.Source, cfg.Revision, pin, q.ReadCache)
 	if (q.Action == "send" || q.Cursor != 0) && scope != q.Scope {
 		return out, errChatChanged
 	}
@@ -149,7 +147,7 @@ func (s *reviewer) chat(ctx context.Context, lib chatLibrary, q chatRequest) (ch
 		}
 		if !seen {
 			start := time.Now().UTC()
-			task := generation{ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
+			task := generation{ChatSession: scope, ChatCache: q.ReadCache, ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
 			if cfg.Source == "station" {
 				task.Model = ""
 			}

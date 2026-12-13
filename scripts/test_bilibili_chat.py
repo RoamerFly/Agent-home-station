@@ -165,9 +165,33 @@ def exercise(browser, root, exe, package, model):
             send(page, "撤销后不能发送")
             expect(page.locator(".cw-chat")).to_contain_text("请先核对工作站连接和授权")
             assert len(model.calls) == start
+            click(page, "历史会话")
+            history = page.get_by_label("历史会话列表")
+            expect(history.get_by_role("button")).to_have_count(3)
+            history.get_by_role("button", name="工作站 AI").click()
+            transcript = page.get_by_label("历史会话内容")
+            expect(transcript).to_contain_text("快照中有楼中楼101")
+            expect(page.get_by_label("输入消息")).to_have_count(0)
+            expect(page.get_by_role("button", name="发送", exact=True)).to_have_count(0)
+            click(page, "会话列表")
+            history.get_by_role("button", name="独立 AI").filter(has_text="仅对话").click()
+            expect(transcript).to_contain_text("独立历史")
+            expect(transcript).not_to_contain_text("快照中有楼中楼101")
+            click(page, "返回当前对话")
+            expect(page.get_by_label("输入消息")).to_have_value("撤销后不能发送")
+            assert len(model.calls) == start
             click(page, "角色及设置")
             page.locator("#source").select_option("independent")
             click(page, "保存设置")
+            page.get_by_label("输入消息").fill("未发送的输入")
+            click(page, "历史会话")
+            with page.expect_request("**/chat-archive") as stored:
+                history.get_by_role("button", name="工作站 AI").click()
+            req = stored.value
+            expect(transcript).to_contain_text("快照中有楼中楼101")
+            click(page, "返回当前对话")
+            expect(page.get_by_label("输入消息")).to_have_value("未发送的输入")
+            assert len(model.calls) == start
             send(page, "恢复独立对话", "普通对话完成")
             key, data = model.calls[-1]
             assert key == "Bearer synthetic-independent-value"
@@ -178,6 +202,16 @@ def exercise(browser, root, exe, package, model):
             send(page, "第二个账号", "普通对话完成")
             assert len(model.calls[-1][1]["messages"]) == 2
             expect(page.locator(".cw-chat-log")).not_to_contain_text("恢复独立对话")
+            with page.expect_request("**/chat-archive") as fresh:
+                click(page, "历史会话")
+            expect(history.get_by_role("button")).to_have_count(1)
+            for body in (req.post_data_json, {**fresh.value.post_data_json, "session": req.post_data_json["session"]}):
+                reply = page.request.post(req.url, data=body, headers={"Origin": req.all_headers()["origin"],
+                    "X-Workbench": req.headers["x-workbench"]})
+                assert reply.status in (400, 409) and "楼中楼101" not in reply.text()
+            history.get_by_role("button").click()
+            expect(transcript).to_contain_text("第二个账号")
+            expect(transcript).not_to_contain_text("楼中楼101")
 
 
 if __name__ == "__main__":

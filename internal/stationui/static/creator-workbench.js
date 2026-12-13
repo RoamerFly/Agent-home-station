@@ -473,7 +473,11 @@
       const activityList = panel.querySelector(".cw-activity-list");
       if (activityList) activityList.scrollTop = activityScroll;
       const nextLog = panel.querySelector(".cw-chat-log");
-      if (nextLog) nextLog.scrollTop = atBottom ? nextLog.scrollHeight : chatScroll;
+      if (nextLog) {
+        const changed = chatLog?.dataset.archive !== nextLog.dataset.archive;
+        if (nextLog.dataset.archive === "index") nextLog.scrollTop = changed ? 0 : chatScroll;
+        else nextLog.scrollTop = changed || atBottom ? nextLog.scrollHeight : chatScroll;
+      }
       if (focusKey) {
         const target = [...root.querySelectorAll("[data-focus-key]")].find((node) => node.dataset.focusKey === focusKey);
         target?.focus({ preventScroll: true });
@@ -982,6 +986,7 @@
     }
 
     function openDelivery(work, round) {
+      if (standalone) { state.allDays = false; standalone.resetHistory(); }
       state.day = dateKey.format(new Date(round.started));
       state.expanded = round.id;
       state.workFilter = work.id;
@@ -1067,6 +1072,7 @@
 
     function rounds() {
       const content = element("div", "cw-page");
+      if (standalone?.savedReplies(content)) return content;
       const paused = roundsPaused();
       const access = roundAccess();
       const blocked = !!access || paused || state.busy.has("round-action");
@@ -1085,36 +1091,45 @@
           !state.works.some(work => work.id === state.workFilter && work.account && work.account === state.account.mid) : blocked || replies && (!state.workFilter || douyin && !state.account?.replies_enabled);
         return node;
       });
-      content.append(element("div", "cw-round-tools", element("h3", "", "按作品聚合 · 30 分钟"), ...buttons));
+      if (standalone) buttons.push(button("已保存草稿", "quiet", () => void standalone.showSaved()));
+      content.append(element("div", "cw-round-tools", element("h3", "", standalone ? "执行回合" : "按作品聚合 · 30 分钟"), ...buttons));
       const day = element("input");
       day.type = "date"; day.value = state.day;
+      if (standalone) day.disabled = !!state.allDays;
       day.addEventListener("change", () => {
         if (!day.value) return;
         state.day = day.value;
+        standalone?.resetHistory();
         state.groups = [];
         state.expanded = "";
         void loadRounds();
       });
       const byWork = select([["", "全部作品"], ...state.works.map((work) => [work.id, work.title])], state.workFilter, (value) => {
         state.workFilter = value;
+        standalone?.resetHistory();
         render();
       });
-      const byState = select([["", "全部状态"], ...Object.entries(standalone?.statuses || statusText)], state.statusFilter, (value) => { state.statusFilter = value; render(); });
+      const byState = select([["", "全部状态"], ...Object.entries(standalone?.statuses || statusText)], state.statusFilter, (value) => { state.statusFilter = value; standalone?.resetHistory(); render(); });
       const scan = button(state.busy.has("round-action") ? "同步中…" : "同步评论", "quiet", () => void submitCommentRound("scan", false, false));
       scan.disabled = blocked;
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
-        element("label", "", "状态", byState), element("label", "", "日期", day), scan,
+        element("label", "", "状态", byState), element("label", "", "日期", day),
+        standalone ? button(state.allDays ? "按日查看" : "全部日期", "quiet", () => {
+          state.allDays = !state.allDays;
+          standalone.resetHistory();
+          render();
+        }) : null, scan,
         douyin ? button("评论工作台授权", "quiet", () => openAccount("douyin-comment-workbench")) : null));
       const rows = element("div", "cw-round-list", element("div", "cw-round-head",
         ...["作品", "回合时间", "状态", "互动统计"].map((value) => element("span", "", value))));
-      const groups = state.groups.filter((group) => (!state.workFilter || group.workID === state.workFilter ||
+      const groups = state.groups.filter((group) => (!standalone || standalone.filterDay(group)) && (!state.workFilter || group.workID === state.workFilter ||
         group.manual && group.comments.some((row) => row.workID === state.workFilter)) && (!state.statusFilter || roundState(group) === state.statusFilter));
-      for (const group of groups) {
+      for (const group of standalone ? standalone.visibleRounds(groups) : groups) {
         const work = state.works.find((item) => item.id === group.workID);
         const expanded = state.expanded === group.id;
         const status = roundState(group);
-        const name = work?.title || (group.danmaku ? "作品 " + group.workID : group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
-        const time = standalone ? prettyTime(group.start, displayClock) : group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
+        const name = work?.title || (group.danmaku || standalone && group.workID ? "作品 " + group.workID : group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
+        const time = standalone ? prettyTime(group.start, state.allDays ? displayDate : displayClock) : group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
         const verb = group.danmaku ? "弹幕点赞" : group.operation === "like" ? "点赞" : group.operation === "unlike" ? "取消点赞" : "回复";
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
           element("span", "", time), pill((standalone?.statuses || statusText)[status], status === "completed" ? "green" : ""),
@@ -1127,6 +1142,7 @@
         rows.append(row);
         if (expanded) rows.append(roundDetail(group, work));
       }
+      standalone?.moreRounds(groups, rows);
       if (!groups.length && !access && !state.errors.get("rounds")) {
         rows.append(blank(state.busy.has("rounds") ? "正在读取评论记录…" : "当前范围内没有执行回合。"));
       }
