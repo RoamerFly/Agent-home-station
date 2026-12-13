@@ -22,6 +22,18 @@
 
     let grant = null, qr = null, poll = 0, busy = false, generation = 0;
     let loginNotice = "", authorizeLink = "";
+    let grantLogin;
+    async function accountAndGrant(value, refresh = false) {
+      updateAccount(value, refresh);
+      if (!standalone) return;
+      if (grantLogin !== value.revision) {
+        grantLogin = value.revision;
+        grant = null;
+        authorizeLink = "";
+        keepOpen.delete("bili-grant");
+      }
+      if (value.logged_in) grant = await request(grantURL);
+    }
     const keepOpen = new Set();
     const error = (message = "") => {
       status.textContent = message;
@@ -95,7 +107,7 @@
         } else if (value.state === "logged_in" || value.state === "expired") {
           qr = null;
           loginNotice = value.state === "logged_in" ? "已完成扫码登录。" : "二维码已过期，请重新生成。";
-          if (value.state === "logged_in") updateAccount(value, true);
+          if (value.state === "logged_in") await accountAndGrant(value, true);
           render();
         } else {
           const next = value.state === "awaiting_confirmation" ? "请在哔哩哔哩 App 确认登录。" : "请用哔哩哔哩 App 扫码。";
@@ -113,7 +125,7 @@
     async function refreshState(check = false) {
       if (standalone) {
         const current = await bili("status", {cache_mode: check ? "sync" : "local"});
-        updateAccount(current);
+        await accountAndGrant(current);
         if (!qr) loginNotice = check && current.logged_in ? "账号已验证，可前往「作品与发布」刷新作品。" : "";
         return;
       }
@@ -259,7 +271,7 @@
         linked ? action("断开账号", async () => {
           stopPoll();
           qr = null;
-          updateAccount(await bili("logout"), true);
+          await accountAndGrant(await bili("logout"), true);
           loginNotice = "已断开账号。";
         }, "quiet") : null));
       if (linked && account.mid) {
@@ -288,17 +300,17 @@
           stopPoll();
           if (qr) await bili("login_cancel", { login_id: qr.login_id });
           qr = null;
-          updateAccount(await bili("login", { cookie: value }), true);
+          await accountAndGrant(await bili("login", { cookie: value }), true);
           loginNotice = "已连接账号。";
           keepOpen.delete("bili-cookie");
         })));
 
-      if (standalone) {
-        publishing.append(element("p", "muted", "当前仅连接本人作品与评论。独立版暂未接入发布授权。"));
+      if (standalone && !linked) {
+        publishing.append(element("p", "muted", "先连接 B 站账号即可在本机保存草稿。公开投稿还需单独授权。"));
         return;
       }
       publishing.append(pill(grant?.enabled ? "已授权" : "未授权", grant?.enabled ? "green" : "neutral"),
-        element("p", "muted", "使用 B 站开放平台的授权账号提交稿件。私密验收可保存在本机。"));
+        element("p", "muted", standalone ? "发布使用开放平台授权的账号，可能与扫码账号不同。请核对授权账号。未授权也能保存本机草稿。" : "使用 B 站开放平台的授权账号提交稿件。私密验收可保存在本机。"));
       const [idField, clientID] = input("Client ID");
       const [secretField, secret] = input("App Secret", "password");
       const [uriField, redirect] = input("回调地址", "url");

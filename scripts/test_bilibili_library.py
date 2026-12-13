@@ -19,7 +19,7 @@ from test_bilibili_station_ai import Provider, setup, serve
 from test_windows_component_tasks import SOURCE
 
 
-def fixture_build(root, review=False, delivery=False, automation=False, pictures=False, danmaku=False, cleanup=False):
+def fixture_build(root, review=False, delivery=False, automation=False, pictures=False, danmaku=False, cleanup=False, publishing=False):
     # Keep the production EXE free of fixture options. Overlay only the
     # transport and optional polling clock. Never contact an external service.
     package = SOURCE / "internal/workbench/bilidesktop"
@@ -58,6 +58,16 @@ func init(){
         with video.open("a", encoding="utf8") as out:
             out.write("func init(){deliveryFixture=true}\n")
     extra = {}
+    if publishing:
+        adapter = SOURCE / "connected-apps/bilibili/adapter"
+        grant = adapter / "publication_grant.go"
+        protected = root / "protected.go"
+        marker = "app.publicationProtector = protect"
+        text = grant.read_text("utf8")
+        assert text.count(marker) == 1
+        protected.write_text(text.replace(marker, marker + "\n configureDesktopFixture(app)"), "utf8")
+        extra[str(grant)] = str(protected)
+        extra[str(adapter / "desktop_synthetic_windows.go")] = str(adapter / "desktop_publication_fixture_windows_test.go")
     if cleanup:
         extra[str(package / "cleanup_synthetic_windows.go")] = str(package / "cleanup_fixture_windows_test.go")
         transport = transport.replace("Transport:fixtureTransport{", "Transport:&cleanupTransport{fixtureTransport:fixtureTransport{")[:-1] + "},"
@@ -125,7 +135,7 @@ def account(page):
 
 def connect(page, value, mid):
     page.get_by_text("导入 Cookie", exact=True).click()
-    page.locator(".cw-account-page input[type=password]").fill("SESSDATA=fixture-" + value + "; bili_jct=fixture-csrf")
+    page.get_by_label("B 站 Cookie", exact=True).fill("SESSDATA=fixture-" + value + "; bili_jct=fixture-csrf")
     click(page, "校验并连接")
     expect(page.locator(".cw-account-page")).to_contain_text("合成作者" + mid)
 

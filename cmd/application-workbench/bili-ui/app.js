@@ -53,6 +53,7 @@
       state.query="";
       state.workComments.clear();
       state.errors.clear();
+      state.workTab="public";
       host.openWork(work.id);
     } catch(error) { if(seq===selection)report(error.message); }
   }
@@ -79,6 +80,42 @@
     }
     return total;
   }
+
+  async function publishing(kind,data={},file) {
+    const {mid,revision}=host.state.account;
+    if(!mid)throw Error("请先在「账号与授权」连接 B 站账号。");
+    const params=new URLSearchParams({mid,login:revision});
+    if(file)params.set("name",file.name);
+    const path="publishing/"+kind+"?"+params;
+    const result=await (async()=>{
+      if(!file)return api(path,data);
+      const response=await post("/api/"+path,file);
+      if(!response.ok)throw Error((await response.text()).trim()||"导入成片失败。");
+      return response.json();
+    })();
+    if(host.state.account.revision!==revision)throw Error("账号已变化，请重新读取。");
+    return result;
+  }
+  async function publicationRequest(url,options){
+    const data=options.body?JSON.parse(options.body):null;
+    const q=url.searchParams;
+    switch(url.pathname){
+      case "/api/local/apps/bilibili/publication-authorization":return publishing(data?"disable":"grant",data);
+      case "/api/local/apps/bilibili/publication-oauth":return publishing("oauth",data);
+      case "/api/local/works":return publishing("materials");
+      case "/api/local/publications/creator-draft":
+        return publishing("draft",{...data,key:host.state.publicationKey ||= crypto.randomUUID()});
+      case "/api/local/publications/review":
+        return data?publishing("approve",data):publishing("review",{job_id:q.get("job_id"),app_id:q.get("app_id")});
+      case "/api/local/publications":
+        if(data){
+          if(!["resume","cancel","status"].includes(data.action))throw Error("请通过发布审核确认投稿。");
+          return publishing(data.action,data);
+        }
+        return publishing("list",{app_id:q.get("app_id"),after:Number(q.get("after")),limit:Number(q.get("limit"))});
+      default:throw Error("此功能尚未接入独立工作台。");
+    }
+  }
   async function request(path,options={}) {
     const url=new URL(path,location.origin);
     if(url.pathname==="/api/local/apps/bilibili/workbench" && options.body) {
@@ -102,7 +139,7 @@
         aggregate(rows.filter(row=>row.source===source&&category(row)===name),sourceName({source})+" · "+name)));
       return {total:aggregate(rows),items:items.filter(item=>item.requests)};
     }
-    throw Error("此功能尚未接入独立工作台。");
+    return publicationRequest(url,options);
   }
   function historyRows(){return api("generations",{account:host.state.account.mid||""});}
   function library(data){
@@ -113,6 +150,12 @@
     const changed=state.account.revision!==next.revision;
     if(changed){
       ++accountEpoch;
+      state.publications=[];
+      state.publicationTotalKnown=false;
+      state.materials=[];
+      state.draftTitle=state.draftBody=state.material=state.publicationKey="";
+      state.draftJob=null;
+      state.workTab="public";
       local.resetChat();
       ++interactionRead;
       state.automation=null;
@@ -141,7 +184,7 @@
     assistant.showAccount();
     if(changed){
       host.render();
-      if(next.logged_in){void loadLibrary(false);void loadInteraction();}
+      if(next.logged_in){void loadLibrary(false);void loadInteraction();void host.loadPublications();}
     }
   }
   async function loadLibrary(sync){
@@ -392,6 +435,7 @@
     return result;
   }
   const local={
+    importVideo:file=>publishing("import",{},file),
     cleanup, syncing:()=>syncing, refreshCatalog:()=>loadLibrary(true),
     danmaku,
     loadInteraction,saveInteraction,
@@ -432,12 +476,16 @@
       }
       if(page!=="rounds")void loadInteraction();
       if(page==="overview") {
-        await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false)]);
+        await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false),host.loadPublications()]);
         if(host.state.page===page)await local.loadChat();
         if(host.state.page===page)host.render();
       } else if(page==="settings") await Promise.all([assistant.loadSettings(),host.loadDanmaku()]);
       else if(page==="rounds")await Promise.all([loadLibrary(false),loadRounds()]);
       else if(page==="works"){
+        if(host.state.workTab==="drafts"){
+          if(host.state.account.logged_in)await Promise.all([host.loadPublications(),host.queryMaterials()]);
+          return true;
+        }
         if(host.state.account.logged_in)await loadLibrary(false);
         if(refresh&&host.currentWork())await host.loadWorkComments(host.currentWork(),{refresh:true});
         else await host.loadSelectedWork();

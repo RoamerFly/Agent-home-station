@@ -29,7 +29,7 @@
   const label = (title, control) => el("label", "pub-review-field", title, control);
   const splitTags = (value) => value.split(/[,，]/u).map((tag) => tag.trim()).filter(Boolean);
 
-  window.createPublicationReview = function ({ request, onChange = () => {} }) {
+  window.createPublicationReview = function ({ request, onChange = () => {}, standalone = false }) {
     const dialog = el("dialog", "pub-review-dialog");
     dialog.setAttribute("aria-label", "作品发布审核");
     const heading = el("h2", "", "作品发布审核");
@@ -122,7 +122,7 @@
       for (const asset of review.artifacts || []) {
         if (!/^work-[a-f0-9]{64}$/u.test(asset.id) || !/\.(mp4|webm)$/iu.test(asset.name)) continue;
         const video = el("video");
-        video.src = "/api/local/works/artifact-" + asset.id + "/preview";
+        video.src = standalone ? review.preview_url : "/api/local/works/artifact-" + asset.id + "/preview";
         video.controls = true; video.preload = "metadata";
         video.setAttribute("aria-label", "送审视频");
         media.append(video, el("small", "pub-review-muted", asset.name));
@@ -157,6 +157,10 @@
         const payload = { app_id: app, job_id: task.job_id, revision: review.revision,
           manifest_sha256: task.manifest_sha256, connection_id: connection.value, title: inputTitle.value.trim(),
           body: body.value.trim(), platform_options: proposed };
+        if (standalone) {
+          payload.proof = review.proof;
+          payload.visibility = visibility.value;
+        }
         busy = confirm.disabled = close.disabled = later.disabled = true;
         notice.textContent = "正在提交，等待平台回执…";
         try {
@@ -167,7 +171,10 @@
           try { await onChange(result); } catch { /* 回执已显示。 */ }
         } catch (error) {
           notice.textContent = error.message;
-          confirm.disabled = false;
+          if (standalone) {
+            try { await onChange(); } catch { /* Refresh the ledger before trying again. */ }
+            notice.textContent += " 请关闭后核对原任务。";
+          } else confirm.disabled = false;
         } finally { busy = close.disabled = later.disabled = false; }
       });
     }

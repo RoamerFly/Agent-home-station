@@ -102,7 +102,7 @@ window.createWorkbenchChat = function(host,api,files) {
   }
   function overview(conversation,log,input,send){
     const header=conversation.querySelector(".cw-chat-head");
-    header.querySelector("button").disabled=true;
+    header.querySelector("button").disabled=!state.account.logged_in;
     header.querySelector("p").textContent=readCache?"按需查询本机作品和评论":"创作协作 · 仅对话";
     const access=ui.button("读取本机作品","cw-auto-control",async()=>{
       if(!readCache&&!confirm("允许当前会话查询 UID "+state.account.mid+" 的本机作品和评论？\n相关标题、简介、昵称和评论正文会交给当前模型。仅查询本机快照，不会访问平台或执行写入。切换后使用单独的聊天记录。"))return;

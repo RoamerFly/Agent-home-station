@@ -117,6 +117,11 @@ func (a account) public() map[string]any {
 }
 
 func (l *Library) replace(a account) (any, error) {
+	release, err := hostfile.TryLock(filepath.Join(l.dir, "publication.lock"))
+	if err != nil {
+		return nil, errors.New("正在处理投稿或发布授权，请稍后再切换账号")
+	}
+	defer release()
 	a.Revision = rand.Text()
 	raw, _ := json.Marshal(a)
 	path := filepath.Join(l.dir, "account.bin")

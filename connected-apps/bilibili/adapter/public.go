@@ -85,6 +85,7 @@ type PublicApp struct {
 	publicationClient        func(OpenCredentials) (publicationTransport, error)
 	verifyPublicationAccount func(context.Context, OpenCredentials) (string, error)
 	publicationUIKey         [32]byte
+	publicationProtector     func([]byte, bool) ([]byte, error)
 	publicationOAuth         publicationOAuthTransport
 	publicationOAuthAttempt  *publicationOAuthAttempt
 	mu                       sync.Mutex
@@ -693,6 +694,9 @@ func (p *PublicApp) savePrivateJSON(name string, value any) error {
 	}
 	defer root.Close()
 	encoded, err := json.Marshal(value)
+	if err == nil && name == publicationSettingsName && p.publicationProtector != nil {
+		encoded, err = p.publicationProtector(encoded, true)
+	}
 	if err != nil {
 		return apphost.ErrUnavailable
 	}

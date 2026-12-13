@@ -92,6 +92,14 @@ func (l *Library) Media(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, kind := r.PathValue("id"), r.PathValue("kind")
 	a, err := l.session()
+	if kind == "publication" {
+		if err != nil || a.MID == "" || r.Method != http.MethodGet || r.Header.Get("Sec-Fetch-Site") != "same-origin" || !hmac.Equal([]byte(l.ticket(a, "publication/"+id)), []byte(r.PathValue("key"))) {
+			http.Error(w, "素材访问已失效", http.StatusForbidden)
+			return
+		}
+		l.previewPublication(w, r, a, id)
+		return
+	}
 	if err == nil && a.MID != "" && r.Method == http.MethodGet && r.Header.Get("Sec-Fetch-Site") == "same-origin" && strings.HasPrefix(kind, "picture-") {
 		l.servePicture(w, r, a, id, kind)
 		return

@@ -22,3 +22,11 @@
 .pub-review-muted, .pub-review-notice { color: #505b67; }
 .pub-review-notice { margin: 0; padding: 0 22px 12px; }
 .pub-review-notice:empty { display: none; }
+@media (max-height: 970px) {
+  .pub-review-form { gap: 7px; }
+  .pub-review-field :is(input, textarea, select) { padding: 6px 8px; }
+  .pub-review-header { padding-block: 12px; }
+  .pub-review-content { padding-block: 14px; }
+}
+.pub-review-dialog { overflow-y: auto; }
+.pub-review-footer { position: sticky; bottom: 0; padding-block: 6px; background: #fcfaf6; }

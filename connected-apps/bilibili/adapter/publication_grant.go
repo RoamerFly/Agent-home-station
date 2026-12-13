@@ -149,6 +149,18 @@ func publicationAccountID(identity string) string {
 	return "authorized-" + hex.EncodeToString(digest[:16])
 }
 
+// NewProtectedPublisher keeps the standalone workbench's Open API credentials
+// sealed with the current OS user and installation scope. The station retains
+// its existing storage format in its separate private directory.
+func NewProtectedPublisher(directory string, protect func([]byte, bool) ([]byte, error)) *PublicApp {
+	if protect == nil {
+		panic("publication credential protector required")
+	}
+	app := New(directory)
+	app.publicationProtector = protect
+	return app
+}
+
 func (p *PublicApp) loadPublicationSettings() (loadedPublicationSettings, error) {
 	if p == nil || strings.TrimSpace(p.privateDirectory) == "" {
 		return loadedPublicationSettings{}, errPublicationUnconfigured
@@ -175,7 +187,17 @@ func (p *PublicApp) loadPublicationSettingsLocked() (loadedPublicationSettings, 
 		return loadedPublicationSettings{}, ErrInvalid
 	}
 	defer file.Close()
-	raw, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
+	limit := int64(64 * 1024)
+	if p.publicationProtector != nil {
+		limit *= 2
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && p.publicationProtector != nil {
+		if int64(len(raw)) > limit {
+			return loadedPublicationSettings{}, ErrInvalid
+		}
+		raw, err = p.publicationProtector(raw, false)
+	}
 	if err != nil || len(raw) > 64*1024 || !validPublicationSettingsShape(raw) {
 		return loadedPublicationSettings{}, ErrInvalid
 	}
