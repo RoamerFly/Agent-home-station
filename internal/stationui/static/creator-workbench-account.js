@@ -262,6 +262,23 @@
           updateAccount(await bili("logout"), true);
           loginNotice = "已断开账号。";
         }, "quiet") : null));
+      if (linked && account.mid) {
+        const explain = standalone
+          ? "与配套工作站按 UID 核对本机点赞和回复状态。旧记录请先在工作站的同一账号下同步。"
+          : "将旧回合和操作回执中的作品、评论编号和处理状态同步到本机。不会复制登录信息、正文或草稿，也不会启动旧任务。";
+        const control = standalone ? action("核对互动记录", async () => {
+          const value = await standalone.interactionSummary();
+          if (getAccount()?.revision === account.revision) {
+            loginNotice = "本机已登记 " + value.targets + " 条评论，其中 " + value.pending + " 条操作结果待核对。";
+          }
+        }) : action("同步历史互动记录", async () => {
+          if (!window.confirm("将 UID " + account.mid + " 的历史互动状态同步到本机独立工作台？已有记录会保留。")) return;
+          const value = await send(biliURL + "/workbench/share-receipts", {account_mid: String(account.mid)});
+          if (String(value.account_mid) !== String(account.mid)) throw Error("账号已变化，请重新核对。");
+          loginNotice = "已同步，新增或补齐 " + value.added + " 条评论的处理状态。";
+        });
+        login.append(disclosure("bili-interactions", "本机互动记录", element("p", "muted", explain), control));
+      }
       const [cookieField, cookie] = input("B 站 Cookie", "password");
       login.append(disclosure("bili-cookie", "导入 Cookie",
         cookieField, action("校验并连接", async () => {

@@ -86,6 +86,7 @@ func TestBiliWorkbenchOwnerRoute(t *testing.T) {
 }
 
 func TestBiliWorkbenchDefaultVideoReplySharesReviewState(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	f := localChatFixture(t)
 	ctx := t.Context()
 	home := f.handler.home

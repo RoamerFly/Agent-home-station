@@ -901,6 +901,28 @@ func creatorActionQueued(ctx context.Context, db *sql.DB, scope, round string, e
 
 var errCreatorRoundActionWithdrawn = errors.New("回合操作已撤回")
 
+// An independent workbench may have settled this target while the station
+// was waiting. Never attribute its reply to an unsent station draft.
+func settleSharedOutcome(ctx context.Context, db *sql.DB, scope, round string, event creatorComment, field, state string) error {
+	if state != "accepted" && state != "uncertain" && state != "manual_unliked" {
+		return errors.New("本机互动结果无效")
+	}
+	var query string
+	switch field {
+	case "like_state":
+		query = "UPDATE event SET like_state=? WHERE scope=? AND round=? AND work=? AND id=? AND like_state='queued'"
+	case "reply_state":
+		if state == "manual_unliked" {
+			return errors.New("本机回复结果无效")
+		}
+		query = "UPDATE event SET reply_state=?,draft='' WHERE scope=? AND round=? AND work=? AND id=? AND reply_state='queued'"
+	default:
+		return errors.New("未知的互动操作")
+	}
+	_, err := db.ExecContext(ctx, query, state, scope, round, event.Work, event.ID)
+	return err
+}
+
 func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, field string) error {
 	queued, err := creatorActionQueued(ctx, db, a.Scope, round.ID, event, field)
 	if err != nil || !queued {
@@ -965,6 +987,9 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 		return err
 	}
 	receipt := biliMap(out)
+	if existing := biliString(receipt["existing_outcome"]); existing != "" {
+		return settleSharedOutcome(ctx, db, a.Scope, round.ID, event, field, existing)
+	}
 	if receipt["target_unavailable"] == true {
 		return markBiliRoundTargetUnavailable(ctx, db, a.Scope, event)
 	}

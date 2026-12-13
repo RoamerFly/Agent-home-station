@@ -1,0 +1,147 @@
+package station
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"wechat-bot/internal/workbench/bilicoord"
+)
+
+func TestBiliShareLegacyInteractions(t *testing.T) {
+	dir, base := t.TempDir(), t.TempDir()
+	b := &biliWorkbench{dir: t.TempDir()}
+	ctx := t.Context()
+	const mid, work, scope = "104", "BV1DEMO00001", "account-A"
+	db, err := openCreatorLedger(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, row := range [][]string{
+		{scope, "101", "accepted", "accepted"},
+		{scope, "102", "queued", "review"},
+		{scope, "103", "pending", "uncertain"},
+		{"account-B", "104", "accepted", "accepted"},
+	} {
+		if _, err = db.ExecContext(ctx, `INSERT INTO event(scope,work,id,root,text,author,time,seen,round,like_state,reply_state,draft,can_like,can_reply) VALUES(?,?,?,'101','private-comment','private-author',1,1,'old',?,?,'private-draft',1,1)`, row[0], work, row[1], row[2], row[3]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = db.ExecContext(ctx, `INSERT INTO bili_human_action VALUES(?,?,'101','101','like','manual_unliked','private-human')`, scope, work); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Join(b.dir, "operations"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, val string) {
+		t.Helper()
+		if e := os.WriteFile(b.operationReceiptPath(id), []byte(val), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	write("one", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"reply","target":"105","root":"101","state":"unknown","message":"private-draft"}`)
+	write("two", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"999","action":"reply","target":"106","state":"accepted"}`)
+	write("three", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"like","root":"107","state":"accepted"}`)
+	write("four", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"reply","root":"108","state":"accepted"}`)
+	write("bad", "{")
+	if n, e := b.shareReceipts(ctx, base, dir, scope, mid); e == nil || n != 0 {
+		t.Fatal(n, e)
+	}
+	h, err := bilicoord.Read(base, mid)
+	if err != nil || len(h.Works) != 0 {
+		t.Fatal("partial migration", h, err)
+	}
+	write("bad", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"reply","root":"109","state":"not_submitted"}`)
+	if n, e := b.shareReceipts(ctx, base, dir, scope, mid); e != nil || n != 5 {
+		t.Fatal(n, e)
+	}
+	h, err = bilicoord.Read(base, mid)
+	if err != nil || len(h.Works[work]) != 5 || h.Get(work, "101").Reply != "accepted" || h.Get(work, "101").Like != "manual_unliked" || h.Get(work, "103").Reply != "uncertain" || h.Get(work, "105").Reply != "uncertain" || h.Get(work, "107").Like != "uncertain" || h.Get(work, "108").Reply != "accepted" {
+		t.Fatal(h, err)
+	}
+	raw, _ := json.Marshal(h)
+	if strings.Contains(string(raw), "private-") {
+		t.Fatal("private text copied")
+	}
+	if n, e := b.shareReceipts(ctx, base, dir, scope, mid); e != nil || n != 0 {
+		t.Fatal("not idempotent", n, e)
+	}
+	var draft string
+	if db.QueryRow("SELECT draft FROM event WHERE id='102'").Scan(&draft) != nil || draft != "private-draft" {
+		t.Fatal("modified draft")
+	}
+	if _, err = db.Exec("UPDATE event SET reply_state='queued' WHERE id='102'"); err != nil {
+		t.Fatal(err)
+	}
+	event := creatorComment{Work: work, ID: "102"}
+	if err = settleSharedOutcome(ctx, db, scope, "old", event, "reply_state", "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	if err = settleSharedOutcome(ctx, db, scope, "old", event, "like_state", "manual_unliked"); err != nil {
+		t.Fatal(err)
+	}
+	var like, reply string
+	if db.QueryRow("SELECT draft,like_state,reply_state FROM event WHERE id='102'").Scan(&draft, &like, &reply) != nil || draft != "" || like != "manual_unliked" || reply != "accepted" {
+		t.Fatal("did not settle prior outcome", like, reply, draft)
+	}
+}
+
+func TestBiliCoordinateVideoWrite(t *testing.T) {
+	base := t.TempDir()
+	const mid, work = "123", "BV1DEMO00001"
+	posts := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":101,"oid":42,"type":1,"root":0,"mid":201}}}`
+		case "/x/v2/reply/add":
+			posts++
+			if lease, err := bilicoord.Acquire(base, mid); !errors.Is(err, bilicoord.ErrBusy) {
+				if lease != nil {
+					lease.Close()
+				}
+				t.Fatal("parallel app allowed", err)
+			}
+			h, e := bilicoord.Read(base, mid)
+			if e != nil || h.Get(work, "101").Reply != "uncertain" {
+				t.Fatal("no reservation", e)
+			}
+			return `{"code":0,"data":{"rpid":888}}`
+		}
+		t.Fatal(r.URL.Path)
+		return ""
+	})
+	b.coordinate = videoCoordinator(base)
+	in := biliWorkbenchInput{Kind: "video", BVID: work, Root: "101", Action: "reply", AccountMID: mid, Message: "synthetic", RequestID: "one"}
+	other, e := bilicoord.Acquire(base, mid)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = b.execute(t.Context(), in); !errors.Is(e, bilicoord.ErrBusy) {
+		t.Fatal("parallel station allowed", e)
+	}
+	other.Close()
+	if out, e := b.execute(t.Context(), in); e != nil || biliMap(out)["state"] != "accepted" {
+		t.Fatal(out, e)
+	}
+	in.RequestID = "second"
+	if out, e := b.execute(t.Context(), in); e != nil || biliMap(out)["state"] != "not_submitted" || posts != 1 {
+		t.Fatal("duplicate", out, e, posts)
+	}
+	in.RequestID = "auto"
+	in.expectedMID = mid
+	if out, err := b.execute(t.Context(), in); err != nil || biliMap(out)["existing_outcome"] != "accepted" || posts != 1 {
+		t.Fatal("auto replay", out, err)
+	}
+	h, e := bilicoord.Read(base, mid)
+	if e != nil || h.Get(work, "101").Reply != "accepted" {
+		t.Fatal(h, e)
+	}
+}

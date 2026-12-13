@@ -35,7 +35,24 @@ func TestCreatorLocalDraftIsPersistedWithoutPublishAction(t *testing.T) {
 	if !ok {
 		t.Fatal("creator request source missing")
 	}
-	artifact, err := f.handler.home.artifacts.publish(t.Context(), localArtifactInput{Path: "works/test.mp4", Key: in.TraceID}, origin)
+	// A creator thread may register only its own workbench files.
+	input := localArtifactInput{Path: "works/test.mp4", Key: in.TraceID, homeFile: true}
+	if _, err := f.handler.home.artifacts.publish(t.Context(), input, origin); err == nil {
+		t.Fatal("creator source accepted a file from the main workspace")
+	}
+	access := &localWorkspaceAccess{home: f.handler.home, appID: "bilibili"}
+	grant, err := access.resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := localWorkspacePath(grant, input.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("synthetic creator video"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	artifact, err := f.handler.home.artifacts.publishFile(t.Context(), input, origin, access, grant, path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

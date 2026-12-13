@@ -284,6 +284,7 @@
 
   const local={
     account,review,beginReview,saveReview,sendReview,react,
+    interactionSummary:()=>delivery("summary"),
     cancelRound:id=>delivery("cancel",{previous:id}),
     canOpenAccount(){
       if(!hasEdits()){report();return true;}

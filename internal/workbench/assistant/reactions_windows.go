@@ -86,6 +86,21 @@ func (b deliveryBook) planReactions(in deliveryRequest, set bilibili.ReviewSet) 
 			continue
 		}
 		h, ok := history[t.ID]
+		shared := b.shared.Get(in.Work, t.ID)
+		if shared.Like != "" {
+			if shared.Like == "uncertain" && set.Checked <= shared.LikeAt {
+				if !batch {
+					return nil, errors.New("上次操作的结果待核对，请先刷新评论")
+				}
+				continue
+			}
+			if batch && (shared.Like == "manual_unliked" || shared.Like == "accepted") {
+				continue
+			}
+			if shared.Like != "uncertain" {
+				ok = false
+			}
+		}
 		if ok && h.uncertain && h.checked == set.Checked {
 			if !batch {
 				return nil, errors.New("上次操作的结果待核对，请先刷新评论")

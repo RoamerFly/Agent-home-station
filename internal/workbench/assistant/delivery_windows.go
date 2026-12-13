@@ -14,6 +14,7 @@ import (
 
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workbench/bilibili"
+	"wechat-bot/internal/workbench/bilicoord"
 )
 
 type deliveryLibrary interface {
@@ -37,6 +38,7 @@ type deliveryItem struct {
 	bilibili.Outcome
 }
 type deliveryRound struct {
+	Batch     bool           `json:"batch,omitempty"`
 	Operation string         `json:"operation,omitempty"`
 	Checked   int64          `json:"checked,omitempty"`
 	ID        string         `json:"id"`
@@ -48,13 +50,16 @@ type deliveryRound struct {
 	Items     []deliveryItem `json:"items"`
 }
 type deliveryBook struct {
+	shared bilicoord.History
 	Rounds []deliveryRound `json:"rounds"`
 	Next   time.Time       `json:"next"`
 }
 type deliveryResult struct {
-	Proof  string          `json:"proof,omitempty"`
-	Round  *deliveryRound  `json:"round,omitempty"`
-	Rounds []deliveryRound `json:"rounds,omitempty"`
+	Targets int             `json:"targets"`
+	Pending int             `json:"pending"`
+	Proof   string          `json:"proof,omitempty"`
+	Round   *deliveryRound  `json:"round,omitempty"`
+	Rounds  []deliveryRound `json:"rounds,omitempty"`
 }
 
 var errDispatch = errors.New("已有发送任务，请在「执行回合」查看")
@@ -72,6 +77,11 @@ func (b deliveryBook) latest() string {
 }
 func (b deliveryBook) blocked(work string) map[string]bool {
 	ids := map[string]bool{}
+	for id, v := range b.shared.Works[work] {
+		if v.Reply != "" {
+			ids[id] = true
+		}
+	}
 	for _, r := range b.Rounds {
 		if r.Work == work && r.Operation == "" {
 			for _, item := range r.Items {
@@ -114,7 +124,7 @@ func (r *deliveryRound) finish(state, reason string) {
 		}
 	}
 }
-func (s *reviewer) book(q reviewRequest) (deliveryBook, error) {
+func (s *reviewer) localBook(q reviewRequest) (deliveryBook, error) {
 	var b deliveryBook
 	err := s.record(q.journal(), &b, nil)
 	if err != nil || len(b.Rounds) == 0 || b.Rounds[0].State != "running" {
@@ -163,6 +173,16 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		return out, err
 	}
 	switch q.Action {
+	case "summary":
+		for _, items := range b.shared.Works {
+			for _, v := range items {
+				out.Targets++
+				if v.Like == "uncertain" || v.Reply == "uncertain" {
+					out.Pending++
+				}
+			}
+		}
+		return out, nil
 	case "list":
 		return deliveryResult{Rounds: b.Rounds}, nil
 	case "cancel":
@@ -189,7 +209,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 	if err != nil {
 		return out, err
 	}
-	r := deliveryRound{Work: q.Work, Operation: in.Operation, State: "running", Checked: set.Checked}
+	r := deliveryRound{Work: q.Work, Batch: in.Operation != "" && in.Comment == "", Operation: in.Operation, State: "running", Checked: set.Checked}
 	if in.Operation != "" {
 		r.Items, err = b.planReactions(in, set)
 		if err != nil {
@@ -224,7 +244,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 			r.Items = append(r.Items, deliveryItem{reviewRow: reviewRow{t, d.Text, d.Revision}, Outcome: bilibili.Outcome{State: "queued"}})
 		}
 	}
-	raw, _ := json.Marshal([]any{q.Account, q.Login, in.Comment, set.AID, set.Checked, set.CatalogAt, set.NoteAt, cfg.Revision, b.latest(), r})
+	raw, _ := json.Marshal([]any{q.Account, q.Login, in.Comment, set.AID, set.Checked, set.CatalogAt, set.NoteAt, cfg.Revision, b.shared.Revision, b.latest(), r})
 	proof := fmt.Sprintf("%x", sha256.Sum256(raw))
 	if q.Action == "preview" {
 		return deliveryResult{Proof: proof, Round: &r}, nil
@@ -241,7 +261,17 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		release()
 		return out, errReviewBusy
 	}
-	done := func() { unlock(); release() }
+	account, err := bilicoord.Acquire(s.base, q.Account)
+	if err != nil {
+		unlock()
+		release()
+		return out, err
+	}
+	done := func() { account.Close(); unlock(); release() }
+	if account.Revision != b.shared.Revision {
+		done()
+		return out, errApproval
+	}
 	r.Started, r.ID = time.Now(), rand.Text()
 	var disk deliveryBook
 	err = s.record(q.journal(), &disk, func() error {
@@ -255,13 +285,13 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		done()
 		return out, err
 	}
-	go s.dispatch(lib, q, r, set, cfg.Revision, done)
+	go s.dispatch(lib, q, r, set, cfg.Revision, account, done)
 	return deliveryResult{Round: &r}, nil
 }
 
 // Save an ambiguous outcome BEFORE crossing the network boundary. A crash
 // after this point must never turn the same comment back into a retry.
-func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRound, set bilibili.ReviewSet, revision string, done func()) {
+func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRound, set bilibili.ReviewSet, revision string, account *bilicoord.Lease, done func()) {
 	defer done()
 	ctx := s.lifetime
 	finish := func(state, reason string) {
@@ -308,11 +338,12 @@ func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRoun
 			return
 		}
 		input := bilibili.Submission{Operation: r.Operation, MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
+		var claim *bilicoord.Reservation
 		result := lib.Submit(ctx, input, func() error {
 			if err := check(); err != nil {
 				return err
 			}
-			return s.updateRound(q, r.ID, func(cur *deliveryRound, b *deliveryBook) error {
+			err := s.updateRound(q, r.ID, func(cur *deliveryRound, b *deliveryBook) error {
 				if ctx.Err() != nil || cur.Stopping || cur.Items[i].status() != "queued" {
 					return errApproval
 				}
@@ -320,11 +351,23 @@ func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRoun
 				b.Next = time.Now().Add(6 * time.Second)
 				return nil
 			})
+			if err != nil {
+				return err
+			}
+			kind := r.Operation
+			if kind == "" {
+				kind = "reply"
+			}
+			claim, err = account.Reserve(q.Work, it.ID, kind, r.Batch, set.Checked)
+			return err
 		})
+		persistFailed := claim != nil && claim.Finish(result.State) != nil
 		stop := false
 		if s.updateRound(q, r.ID, func(cur *deliveryRound, _ *deliveryBook) error {
 			cur.Items[i].result(result)
 			switch {
+			case persistFailed:
+				cur.finish("failed", "未能同步本机回执，请先核对平台结果。")
 			case cur.Stopping:
 				cur.finish("cancelled", "已停止发送")
 			case result.State == "uncertain" || result.State == "not_submitted":

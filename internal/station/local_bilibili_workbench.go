@@ -24,7 +24,15 @@ import (
 
 // Cookie login is independent of the official publication OAuth grant.
 // Only the authenticated workstation owner can access this local controller.
+type videoPermit interface {
+	Prior() string
+	Reserve() error
+	Finish(string) error
+	Close()
+}
+
 type biliWorkbench struct {
+	coordinate         func(mid, work string, in biliWorkbenchInput) (videoPermit, error)
 	mu                 sync.Mutex
 	browseSync         sync.Mutex
 	app                *biliapp.PublicApp
@@ -52,6 +60,7 @@ var biliRequestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *http.ServeMux, app *biliapp.PublicApp) {
 	b := &biliWorkbench{app: app, dir: filepath.Join(h.dataDir, "applications", "bilibili", "workbench"), client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.biliWorkbench = b
+	b.interactionRoutes(s, mux, h)
 	b.onLatestWork = func(cookie, mid, id string) { b.scheduleLatestRecognition(h, cookie, mid, id) }
 	b.powerRoutes(s, mux, h)
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench", s.Protect(func(w http.ResponseWriter, r *http.Request) {
@@ -471,11 +480,32 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			return nil, err
 		}
 		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "target": in.Target, "account_mid": mid, "action": in.Action}
+		var permit videoPermit
+		if in.Kind == "video" && b.coordinate != nil {
+			permit, err = b.coordinate(mid, bvid, in)
+			if err != nil {
+				return nil, err
+			}
+			defer permit.Close()
+			if in.expectedMID != "" {
+				if prior := permit.Prior(); prior != "" {
+					return map[string]any{"state": "not_submitted", "existing_outcome": prior}, nil
+				}
+			}
+		}
+		if in.Action == "like" {
+			pending["liked"] = in.Liked
+		}
 		check := in.beforeWrite
 		started := false
 		in.beforeWrite = func() error {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if permit != nil {
+				if err := permit.Reserve(); err != nil {
+					return err
+				}
 			}
 			if check != nil {
 				if err := check(); err != nil {
@@ -490,6 +520,19 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			return nil
 		}
 		data, err := b.write(ctx, in, content, cookie, mid)
+		if permit != nil {
+			state := "accepted"
+			if err != nil {
+				state = "uncertain"
+				var pause biliBackoff
+				if !started || biliCommentsClosed(err) || biliCommentTargetUnavailable(err) || errors.As(err, &pause) || errors.Is(err, errBiliAppPaused) {
+					state = "not_submitted"
+				}
+			}
+			if e := permit.Finish(state); e != nil {
+				return nil, errors.New("本机互动记录写入失败，请先核对平台结果")
+			}
+		}
 		if err != nil {
 			pending["error"] = err.Error()
 			if errors.Is(err, errBiliCleanupChanged) || errors.Is(err, errBiliCleanupThread) {
