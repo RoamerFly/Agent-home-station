@@ -111,7 +111,7 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 	base := observationKey(q.Account, q.Login, q.Work, source.AID, source.Title, source.Description, cfg.Revision, station)
 	summary := "frames-" + base + ".bin"
 	resultName := func(obs videoObservation) string {
-		return "understanding-" + videoHash(base, obs.CID, obs.Captured, source.NoteRevision, source.Note, persona) + ".bin"
+		return interpretationName(base, obs, source.NoteRevision, source.Note, persona)
 	}
 	check := func(ctx context.Context) error {
 		if ctx.Err() != nil {
@@ -254,6 +254,7 @@ func (s *reviewer) videoAction(ctx context.Context, lib videoLibrary, in videoIn
 		}
 	}
 	out.Understanding = text
+	out.Proof = videoHash(name, false)
 	return out, confirm(ctx)
 }
 

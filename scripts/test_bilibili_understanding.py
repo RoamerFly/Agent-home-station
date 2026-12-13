@@ -19,7 +19,9 @@ from test_bilibili_station_ai import serve, setup
 class Observer(Model):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.calls.append((self.headers["Authorization"], body))
+        draft = "work_understanding" in body["messages"][0]["content"]
+        log = self.server.drafts if draft else self.server.calls
+        log.append((self.headers["Authorization"], body))
         vision = isinstance(body["messages"][-1]["content"], list)
         if self.server.hold and vision:
             self.server.entered.set()
@@ -27,6 +29,8 @@ class Observer(Model):
         answer = "画面中有移动的彩色图案" if vision else "合成作品解读 · 时间与色彩"
         if "常用表现手法" in body["messages"][0]["content"]:
             answer = "合成兴趣报告 · 色彩与运动"
+        if draft:
+            answer = "合成文字建议"
         try:
             self.reply(dict(choices=[dict(message=dict(content=answer), finish_reason="stop")],
                             usage=dict(prompt_tokens=20, completion_tokens=8)))
@@ -84,6 +88,26 @@ def exercise(browser, root, exe, package, model):
         click(page, "作品与发布")
         saved()
 
+    def reply(source, use, *, refresh=False):
+        if refresh:
+            click(page, "刷新评论")
+        expect(page.locator(".cw-comment")).to_have_count(4)
+        before = log.read_bytes()
+        count = len(model.drafts)
+        click(page.locator(".cw-comment").filter(has_text="访客甲"), "AI 回复")
+        expect(page.locator("#suggestion")).to_have_text("合成文字建议")
+        expect(page.locator("#draftStatus")).to_contain_text("已参考作品解读" if use else "请核对后采用")
+        assert len(model.drafts) == count + 1 and before == log.read_bytes()
+        key, data = model.drafts[-1]
+        assert key == f"Bearer synthetic-{source}-value"
+        assert ("工作站合成角色" in str(data)) == (source == "station")
+        comment = json.loads(data["messages"][-1]["content"])
+        assert comment["message"] == "第一条"
+        assert comment.get("work_understanding") == ("合成作品解读 · 时间与色彩" if use else None)
+        assert "画面中有移动" not in str(data) and "data:image" not in str(data)
+        page.locator("#dismiss").click()
+        page.locator("#cancelEdit").click()
+
     def saved():
         expect(page.get_by_text("合成作品解读 · 时间与色彩", exact=True)).to_be_visible(timeout=15000)
         expect(page.get_by_text("12 帧", exact=False)).to_be_visible()
@@ -129,8 +153,12 @@ def exercise(browser, root, exe, package, model):
         click(page, "作品与发布")
         saved()
         assert len(model.calls) == 2 and log.read_bytes() == before
+        reply("independent", True, refresh=True)
+        before = log.read_bytes()
         page.get_by_label("号主备注").fill("测试号主说明")
         click(page, "保存备注")
+        expect(page.get_by_text("生成作品解读", exact=True)).to_be_visible()
+        reply("independent", False)
         assert "复用" in prompt()
         saved()
         assert len(model.calls) == 3 and "测试号主说明" in str(model.calls[-1])
@@ -164,6 +192,7 @@ def exercise(browser, root, exe, package, model):
             saved()
             assert len(model.calls) == 6
             check_pair(model, "station", True)
+            reply("station", True)
             interests("station")
             assert not request("/api/local/workbench-ai", dict(action="revoke"))["active"]
             click(page, "作品与发布")
@@ -194,6 +223,19 @@ def exercise(browser, root, exe, package, model):
         expect(page.get_by_role("button", name="更新解读", exact=True)).to_be_visible(timeout=15000)
         assert len(model.calls) == 12
         check_pair(model, "independent", False)
+        reply("independent", True)
+        notices = []
+        before = log.read_bytes()
+        page.once("dialog", lambda d: (notices.append(d.message), d.accept()))
+        click(page, "一键回复")
+        expect(page.locator(".cw-review-progress")).to_contain_text("已保存 3 条草稿")
+        assert len(notices) == 1 and "作品解读文字" in notices[0]
+        assert len(model.drafts) == 7 and log.read_bytes() == before
+        for auth, req in model.drafts[-3:]:
+            comment = json.loads(req["messages"][-1]["content"])
+            assert comment["work_understanding"] == "合成作品解读 · 时间与色彩"
+            assert auth == "Bearer synthetic-independent-value" and "工作站合成角色" not in str(req)
+        assert comment["root"] == "作者根评论"
         account(page)
         connect(page, "second", "202")
         click(page, "返回设置")
@@ -214,10 +256,10 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ahs-video-") as base, sync_playwright() as pw:
         folder = Path(base)
         station = args.package.resolve(strict=True) if args.package else build_station(folder)
-        binary = fixture_build(folder)
+        binary = fixture_build(folder, review=True)
         edge = pw.chromium.launch(channel="msedge", headless=True)
         with ThreadingHTTPServer(("127.0.0.1", 0), Observer) as server:
-            server.calls, server.hold = [], False
+            server.calls, server.drafts, server.hold = [], [], False
             server.entered, server.release = threading.Event(), threading.Event()
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -228,4 +270,4 @@ if __name__ == "__main__":
                 server.shutdown()
                 worker.join(5)
                 edge.close()
-    print("PASS: work video frames, consent, note reuse, cache, isolation, station grants, cancellation and account switch")
+    print("PASS: work video frames, consent, note reuse, cache, direct and batch drafts, isolation, station grants, cancellation and account switch")

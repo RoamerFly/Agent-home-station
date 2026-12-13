@@ -64,7 +64,7 @@ window.createWorkbenchUnderstanding=function(host,api){
     reads.delete(work);
     active.get(work)?.abort();
     active.delete(work);
-    work.understanding=work.summary=work.videoInfo=work.videoError="";
+    work.readingProof=work.understanding=work.summary=work.videoInfo=work.videoError="";
   }
   function reset(){
     state.interestReport=null;
@@ -78,6 +78,7 @@ window.createWorkbenchUnderstanding=function(host,api){
   }
   function apply(work,result){
     work.understanding=result.understanding||"";
+    work.readingProof=work.understanding?result.proof:"";
     work.summary=result.summary||"";
     work.videoInfo=result.summary?result.model+" · "+host.ui.prettyTime(result.captured)+" · "+result.overview.times.length+" 帧 · "+result.overview.duration.toFixed(1)+" 秒 · 未分析音轨":"";
   }
@@ -113,7 +114,7 @@ window.createWorkbenchUnderstanding=function(host,api){
       const intro=plan.summary?"复用已保存的画面观察。":"将联网读取本人视频，按时间取 12 帧给模型观察，不发送音轨。";
       const role=plan.inherit?"解读将继承工作站人格。":"";
       if(!confirm("用"+plan.model+"解读《"+work.title+"》？\n"+intro+
-          "标题、简介、已保存的号主备注和画面观察将用于生成解读。"+role+"可能产生费用，结果保存在本机。"))return;
+          "标题、简介、已保存的号主备注和画面观察将用于生成解读。"+role+"可能产生费用。解读保存在本机，同一配置下生成评论回复时会参考解读文字。"))return;
       const input={confirm:plan.proof,refresh};
       let result=await query(work,"prepare",input,signal);
       if(!result.understanding){

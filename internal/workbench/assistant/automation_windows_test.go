@@ -50,7 +50,7 @@ func (l *simulatedAuto) Submit(ctx context.Context, in bilibili.Submission, rese
 }
 
 func TestAutoReplyBoundaries(t *testing.T) {
-	for _, mode := range []string{"complete", "stop", "model", "persona", "source"} {
+	for _, mode := range []string{"complete", "stop", "model", "persona", "source", "reading", "withoutGrant", "olderStation"} {
 		t.Run(mode, func(t *testing.T) {
 			base := t.TempDir()
 			lib := &simulatedAuto{}
@@ -72,6 +72,8 @@ func TestAutoReplyBoundaries(t *testing.T) {
 				switch req.Operation {
 				case "status":
 				case "review-context":
+					reply.WorkVideoAvailable = mode != "withoutGrant"
+					reply.ReadingAvailable = mode != "olderStation"
 					if changed.Load() {
 						if mode == "persona" {
 							reply.Meter.PersonaVersion = "p2"
@@ -80,6 +82,13 @@ func TestAutoReplyBoundaries(t *testing.T) {
 						}
 					}
 				case "draft":
+					want := "synthetic interpretation"
+					if mode == "withoutGrant" || mode == "olderStation" {
+						want = ""
+					}
+					if req.Comment.Understanding != want {
+						t.Error("incorrect work interpretation")
+					}
 					if req.ExpectedStation != "m1" || req.ExpectedPersona != "p1" || !req.Inherit {
 						t.Error("unpinned request")
 					}
@@ -118,7 +127,31 @@ func TestAutoReplyBoundaries(t *testing.T) {
 				t.Fatal("stale model confirmation accepted", err)
 			}
 			changed.Store(false)
-			v := interaction{interactionView: interactionView{Revision: "run", Replies: true, Keywords: "%_"}, Config: cfg.Revision, Station: "m1", Persona: "p1", Login: q.Login, ReplySince: 100, Through: 105}
+			v := interaction{interactionView: interactionView{Revision: "run", Replies: true, Keywords: "%_"}, Config: cfg.Revision, UseReading: mode != "withoutGrant" && mode != "olderStation", Station: "m1", Persona: "p1", Login: q.Login, ReplySince: 100, Through: 105}
+			baseKey := observationKey(q.Account, q.Login, q.Work, "123", "", "", cfg.Revision, "m1")
+			var frames videoObservation
+			publish := func(cid string) {
+				t.Helper()
+				if err := s.record("frames-"+baseKey+".bin", &frames, func() error {
+					frames = videoObservation{CID: cid, Summary: "raw observation", Captured: time.Now().UTC()}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish("100")
+			var text string
+			if err := s.record(interpretationName(baseKey, frames, "", "", "p1"), &text, func() error { text = "synthetic interpretation"; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			var pinned interaction
+			current, e := s.read()
+			if e != nil {
+				t.Fatal(e)
+			}
+			if _, err := s.pinModel(t.Context(), current, &pinned); err != nil || pinned.UseReading != v.UseReading {
+				t.Fatal("reading capability or consent mismatch", err)
+			}
 			var disk interaction
 			if err = s.record(q.controls(), &disk, func() error { disk = v; return nil }); err != nil {
 				t.Fatal(err)
@@ -136,6 +169,8 @@ func TestAutoReplyBoundaries(t *testing.T) {
 				t.Fatal("no model request")
 			}
 			switch mode {
+			case "reading":
+				publish("101")
 			case "stop":
 				var other interaction
 				if err = s.record(q.controls(), &other, func() error { other.stop(""); return nil }); err != nil {
@@ -162,7 +197,7 @@ func TestAutoReplyBoundaries(t *testing.T) {
 			if calls.Load() != 1 {
 				t.Fatal("unexpected generation", calls.Load())
 			}
-			if mode == "complete" {
+			if mode == "complete" || mode == "withoutGrant" || mode == "olderStation" {
 				if err != nil || lib.posted.Load() != 1 {
 					t.Fatal("expected automatic submission", err)
 				}

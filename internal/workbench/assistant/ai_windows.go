@@ -239,6 +239,7 @@ type generateRequest struct {
 	Revision                         string `json:"revision"`
 	Comment                          prompt `json:"comment"`
 	expectedStation, expectedPersona string
+	guard                            func(context.Context) error
 }
 
 type suggestion struct {
@@ -260,7 +261,15 @@ func (s *Store) compose(ctx context.Context, input generateRequest, cfg settings
 		if e != nil || cfg != current || !s.allowed(input.Target) {
 			return errChanged
 		}
+		if input.guard != nil {
+			return input.guard(ctx)
+		}
 		return nil
+	}
+	if input.guard != nil {
+		if err := check(ctx); err != nil {
+			return empty, err
+		}
 	}
 	if cfg.Source == "station" {
 		reply, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "draft", Revision: cfg.Revision, Comment: input.Comment, Role: cfg.Role, Inherit: cfg.Inherit,
@@ -393,7 +402,7 @@ func (s *Store) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/generations", s.history)
 	mux.HandleFunc("POST /api/generate", func(w http.ResponseWriter, r *http.Request) {
 		var in generateRequest
-		if !readRequest(r, &in) || !in.Target.valid() || in.Comment.Observation != "" || strings.TrimSpace(in.Comment.Message) == "" {
+		if !readRequest(r, &in) || !in.Target.valid() || in.Comment.Understanding != "" || in.Comment.Observation != "" || strings.TrimSpace(in.Comment.Message) == "" {
 			http.Error(w, "请选择有文字内容的评论", 400)
 			return
 		}

@@ -51,7 +51,7 @@ function settings({intro,form,appRole,count,controls,cleanup,interests}) {
   save.type="submit";
   form.append(element("h3","","角色设定"),field("AI 来源",source),station,independent,
     field("应用内角色设定",element("div","",appRole,count)),
-    element("small","muted","保存将停止生成和自动互动，保留草稿。生成建议会将所选评论和角色信息交给模型，可能产生费用。"),
+    element("small","muted","保存将停止生成和自动互动，保留草稿。生成建议会将所选评论、备注、可用的作品解读和角色信息交给模型，可能产生费用。"),
     bind("interactionFields",element("div","",...controls)),
     element("hr"),tools(save,action("probe","测试连接"),bind("probeNote",element("small")),action("closeSettings","返回")),
     bind("settingsStatus",element("p","cw-status")));
@@ -300,7 +300,7 @@ $("accept").onclick=()=>{
 $("generate").onclick=async()=>{
   if(pending){cancelProposal();statusText("已停止等待，原草稿保留");return;}
   if(!config?.ready){openSettings();return;}
-  const {item,target}=editing;
+  const {item,target,work}=editing;
   const comment={author:item.author,message:item.text};
   if(editing.work.account){
     if(editing.work.ownerNote===undefined){statusText("请先读取号主备注。");return;}
@@ -311,18 +311,26 @@ $("generate").onclick=async()=>{
   const controller=new AbortController();
   pending=controller;
   $("generate").textContent="取消生成";
-  statusText("正在生成，不影响编辑…");
+  const reading=work.account&&work.readingProof;
+  statusText(reading?"正在参考作品解读生成建议…":"正在生成，不影响编辑…");
   try {
-    const result=editing.work.account&&hasPictures(item)
-      ? await picture(editing.work,item,"draft",controller.signal,{revision:config.revision})
-      : await request("generate",{target,comment,revision:config.revision},controller.signal);
+    let result;
+    if(reading){
+      result=await request("work-draft",{account:work.account,login:host.state.account.revision,work:work.id,
+        comment:item.id,checked:item.pictureChecked,revision:config.revision,confirm:reading},controller.signal);
+      if(pending===controller&&reading!==work.readingProof)throw Error("作品解读已变化，请核对后重新生成。");
+    }else if(work.account&&hasPictures(item)){
+      result=await picture(work,item,"draft",controller.signal,{revision:config.revision});
+    }else{
+      result=await request("generate",{target,comment,revision:config.revision},controller.signal);
+    }
     if(pending!==controller || result.revision!==config.revision) return;
     if (result.source==="station") updateConfig({...config,station_model:result.model});
     $("suggestion").textContent=result.text;
     $("proposal").scrollTop=0;
     $("proposal").hidden=false;
     $("editor").scrollTop=0;
-    statusText(result.notice || (result.source==="station"?(result.inherit?"工作站 · 已继承人格":"工作站 · 未继承人格"):"独立 AI")+" · 请核对后采用");
+    statusText(result.notice || (result.source==="station"?(result.inherit?"工作站 · 已继承人格":"工作站 · 未继承人格"):"独立 AI")+(reading?" · 已参考作品解读":"")+" · 请核对后采用");
   }catch(e){
     if(pending===controller){
       statusText(e.message);

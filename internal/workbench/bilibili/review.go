@@ -14,6 +14,7 @@ type ReviewSet struct {
 	Targets                    map[string]ReviewTarget
 	Checked, CatalogAt, NoteAt int64
 	Note, NoteVersion, AID     string
+	Title, Description         string
 	Items                      []ReviewTarget
 	Reactions                  []ReactionTarget
 	Unknown                    int

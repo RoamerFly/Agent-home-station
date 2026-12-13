@@ -232,7 +232,7 @@
     if(job.total){
       const source=job.source==="station"?"工作站 AI":"独立 AI";
       if(!confirm("将按本机快照逐条生成 "+job.total+" 条待审草稿，保留已保存的草稿。\n"+
-        source+" · "+job.model+" 将收到目标评论、主评论和已保存的号主备注，可能产生费用。\n"+
+        source+" · "+job.model+" 将收到目标评论、主评论和已保存的号主备注"+(job.reading?"和作品解读文字":"")+"，可能产生费用。\n"+
         (job.unseen?"跳过 "+job.unseen+" 条缺图或尚未识别的评论。\n":"")+(unknown?"跳过 "+unknown+" 个作者不明的楼层。\n":"")+"只保存到本机，不发送到平台。继续吗？"))return;
     }
     if(!assistant.leaveDraft())return;
@@ -362,7 +362,7 @@
       const preview=await api("interaction",{...input,action:"preview",key});
       if(ticket!==accountEpoch)return false;
       const action=key==="likes"?"自动点赞主评论和楼中楼。":
-        "使用 "+preview.model+" 处理评论、作品备注和角色信息，可能产生费用。生成后直接公开回复，无需逐条审核。";
+        "使用 "+preview.model+" 处理评论、作品备注、同一配置下可用的作品解读和角色信息，可能产生费用。生成后直接公开回复，无需逐条审核。";
       if(!confirm("为 UID "+a.mid+" 开启"+(key==="likes"?"自动点赞":"自动回复")+"？\n"+
         "每 30 分钟联网同步本人视频和评论，处理开启后的新评论。"+action+"\n"+
         "关闭开关会停止后续操作，已提交的请求无法撤回。退出执行进程后需要重新开启。"))return false;

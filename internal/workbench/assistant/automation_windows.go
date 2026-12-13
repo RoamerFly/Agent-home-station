@@ -36,6 +36,7 @@ type interactionView struct {
 type interaction struct {
 	interactionView
 	Login, Config, Station, Persona         string
+	UseReading, AllowPictures               bool
 	DMSince, LikeSince, ReplySince, Through int64
 }
 
@@ -94,11 +95,14 @@ func (s *reviewer) pinModel(ctx context.Context, cfg settings, v *interaction) (
 			return "", errors.New("请先核对工作站连接和授权")
 		}
 		v.Station, v.Persona = info.Meter.StationRevision, info.Meter.PersonaVersion
+		v.UseReading, v.AllowPictures = info.WorkVideoAvailable && info.ReadingAvailable, info.VisionAvailable
 		return "工作站 AI · " + info.Model, nil
 	}
 	if !cfg.public().Ready {
 		return "", errors.New("请先核对独立 AI 设置")
 	}
+	v.Station, v.Persona = "", ""
+	v.UseReading, v.AllowPictures = cfg.Provider == "compatible", cfg.Provider == "compatible"
 	return "独立 AI · " + cfg.Model, nil
 }
 
@@ -177,7 +181,7 @@ func (s *reviewer) control(ctx context.Context, lib autoLibrary, in interactionR
 					return nil, err
 				}
 			}
-			data, _ := json.Marshal([]any{q.Account, q.Login, in.Key, v.Revision, v.Config, v.Station, v.Persona, model})
+			data, _ := json.Marshal([]any{q.Account, q.Login, in.Key, v.Revision, v.Config, v.Station, v.Persona, v.UseReading, model})
 			proof := fmt.Sprintf("%x", sha256.Sum256(data))
 			if in.Action == "preview" {
 				return map[string]string{"proof": proof, "model": model}, nil
@@ -250,7 +254,7 @@ func (s *reviewer) currentInteraction(ctx context.Context, lib autoLibrary, q re
 	}
 	if checkStation && v.Replies && cfg.Source == "station" {
 		pin := v
-		if _, err = s.pinModel(ctx, cfg, &pin); err != nil || pin.Station != v.Station || pin.Persona != v.Persona {
+		if _, err = s.pinModel(ctx, cfg, &pin); err != nil || pin.Station != v.Station || pin.Persona != v.Persona || v.UseReading && !pin.UseReading {
 			return errChanged
 		}
 		// A remote check can outlive a local stop or source switch.
@@ -384,6 +388,7 @@ func (s *reviewer) interact(ctx context.Context, lib autoLibrary, q reviewReques
 		if err != nil {
 			return err
 		}
+		var reading replyReading
 		r := deliveryRound{Automatic: true, Batch: true, Operation: op, Work: q.Work, State: "running", Checked: set.Checked}
 		if op != "" {
 			var candidates []bilibili.ReactionTarget
@@ -400,7 +405,11 @@ func (s *reviewer) interact(ctx context.Context, lib autoLibrary, q reviewReques
 				return err
 			}
 		} else {
-			r.Items, err = s.autoReplies(ctx, lib, q, v, set, b, func(t bilibili.ReviewTarget) bool { return eligible(t, v.ReplySince) })
+			reading, err = s.reading(q, set, v)
+			if err != nil {
+				return err
+			}
+			r.Items, err = s.autoReplies(ctx, lib, q, v, set, b, reading, func(t bilibili.ReviewTarget) bool { return eligible(t, v.ReplySince) })
 			if err != nil {
 				return err
 			}
@@ -408,7 +417,12 @@ func (s *reviewer) interact(ctx context.Context, lib autoLibrary, q reviewReques
 		if len(r.Items) == 0 {
 			continue
 		}
-		check := func() error { return s.currentInteraction(ctx, lib, q, v, op == "") }
+		check := func() error {
+			if err := s.currentInteraction(ctx, lib, q, v, op == ""); err != nil {
+				return err
+			}
+			return s.checkReading(q, set, v, reading)
+		}
 		if err = check(); err != nil {
 			return err
 		}
@@ -419,7 +433,7 @@ func (s *reviewer) interact(ctx context.Context, lib autoLibrary, q reviewReques
 	return nil
 }
 
-func (s *reviewer) autoReplies(ctx context.Context, lib autoLibrary, q reviewRequest, v interaction, set bilibili.ReviewSet, b deliveryBook, eligible func(bilibili.ReviewTarget) bool) ([]deliveryItem, error) {
+func (s *reviewer) autoReplies(ctx context.Context, lib autoLibrary, q reviewRequest, v interaction, set bilibili.ReviewSet, b deliveryBook, reading replyReading, eligible func(bilibili.ReviewTarget) bool) ([]deliveryItem, error) {
 	release, err := s.lease(q)
 	if err != nil {
 		return nil, errReviewBusy
@@ -447,8 +461,7 @@ func (s *reviewer) autoReplies(ctx context.Context, lib autoLibrary, q reviewReq
 			return nil, errReviewStale
 		}
 		call, stop := context.WithTimeout(ctx, 5*time.Minute)
-		answer, e := s.generate(call, generateRequest{Target: target, Revision: v.Config, expectedStation: v.Station, expectedPersona: v.Persona,
-			Comment: prompt{Observation: t.Observation, Author: t.Author, Message: t.Text, Root: t.RootText, OwnerNote: set.Note}})
+		answer, e := s.replyDraft(call, q, set, t, v, reading)
 		stop()
 		if e != nil {
 			return nil, e

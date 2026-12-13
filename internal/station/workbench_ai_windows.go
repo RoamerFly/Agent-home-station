@@ -218,9 +218,13 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		digest := sha256.Sum256([]byte(l.roleSalt + settings.Persona))
 		reply.Meter.PersonaVersion = fmt.Sprintf("%x", digest[:12])
 	}
+	if req.Comment.Understanding != "" && (req.Operation != "draft" || req.ExpectedStation == "" || !l.workVideo || l.visionRevision != settings.Revision || settings.Provider != "openai-compatible") {
+		return changed
+	}
 	if req.Operation == "review-context" {
 		reply.ChatAvailable = true
 		reply.InterestsAvailable = true
+		reply.ReadingAvailable = true
 		reply.WorkVideoAvailable = l.workVideo && l.visionRevision == settings.Revision && settings.Provider == "openai-compatible"
 		reply.VisionAvailable = l.vision && l.visionRevision == settings.Revision && settings.Provider == "openai-compatible"
 		return reply

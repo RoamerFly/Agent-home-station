@@ -39,6 +39,7 @@ func (q reviewRequest) target(id string) Target {
 func (q reviewRequest) name() string { return "review-" + q.target("").digest() }
 
 type reviewStatus struct {
+	Reading   bool   `json:"reading,omitempty"`
 	Unseen    int    `json:"unseen,omitempty"`
 	ID        string `json:"id"`
 	State     string `json:"state"`
@@ -51,11 +52,13 @@ type reviewStatus struct {
 	Model     string `json:"model"`
 }
 type reviewScope struct {
+	ReadingProof                            string
 	Keywords                                string
 	Revision, Station, Persona, Login, Note string
 	Checked                                 int64
 }
 type reviewJob struct {
+	reading replyReading
 	reviewStatus
 	Scope reviewScope
 	IDs   []string
@@ -85,6 +88,7 @@ func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib Revi
 	}
 	if source, ok := lib.(videoLibrary); ok {
 		svc.registerUnderstanding(mux, source)
+		svc.registerWorkDraft(mux)
 	}
 	if pictures, ok := lib.(pictureLibrary); ok {
 		svc.registerPictures(mux, pictures)
@@ -115,7 +119,7 @@ func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib Revi
 	})
 }
 
-var errReviewStale = errors.New("账号、模型、评论或备注已变化，请核对后重新点「一键回复」。已保存草稿会保留")
+var errReviewStale = errors.New("账号、模型、评论、备注或作品解读已变化，请核对后重新点「一键回复」。已保存草稿会保留")
 var errReviewBusy = errors.New("这件作品已有生成任务，请刷新查看进度")
 
 func (s *reviewer) lease(q reviewRequest) (func(), error) {
@@ -209,6 +213,7 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 	if q.Resume && (old.Scope.Revision != cfg.Revision || old.Scope.Login != q.Login || old.Scope.Checked != set.Checked || old.Scope.Note != set.NoteVersion) {
 		return j, nil, "", errReviewStale
 	}
+	pin := interaction{Config: cfg.Revision, UseReading: cfg.Provider == "compatible"}
 	j.Source, j.Model = cfg.Source, cfg.Model
 	if cfg.Source == "station" {
 		info, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "review-context", Revision: cfg.Revision, Inherit: cfg.Inherit})
@@ -216,9 +221,15 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 			return j, nil, "", errors.New("请使用配套工作站并核对 B 站连接授权和模型")
 		}
 		j.Model, j.Scope.Station, j.Scope.Persona = info.Model, info.Meter.StationRevision, info.Meter.PersonaVersion
+		pin.Station, pin.Persona, pin.UseReading = j.Scope.Station, j.Scope.Persona, info.WorkVideoAvailable && info.ReadingAvailable
 	} else if !cfg.public().Ready {
 		return j, nil, "", errors.New("请先核对独立 AI 设置")
 	}
+	j.reading, err = s.reading(q, set, pin)
+	if err != nil {
+		return j, nil, "", err
+	}
+	j.Scope.ReadingProof, j.Reading = j.reading.proof, j.reading.text != ""
 	var available []bilibili.ReviewTarget
 	for _, t := range set.Items {
 		if !s.includePicture(q, &t, cfg.Revision, j.Scope.Station) {
@@ -407,9 +418,8 @@ func (s *reviewer) work(q reviewRequest, j reviewJob, set bilibili.ReviewSet, ro
 				return errConflict
 			}
 			call, stop := context.WithTimeout(ctx, 5*time.Minute)
-			answer, err := s.generate(call, generateRequest{Target: target, Revision: j.Scope.Revision,
-				expectedStation: j.Scope.Station, expectedPersona: j.Scope.Persona,
-				Comment: prompt{Observation: row.Observation, Author: row.Author, Message: row.Text, Root: row.RootText, OwnerNote: set.Note}})
+			pin := interaction{Config: j.Scope.Revision, Station: j.Scope.Station, Persona: j.Scope.Persona, UseReading: j.Reading}
+			answer, err := s.replyDraft(call, q, set, row.ReviewTarget, pin, j.reading)
 			stop()
 			if err != nil {
 				return err
