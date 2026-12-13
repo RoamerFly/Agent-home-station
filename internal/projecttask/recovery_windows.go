@@ -304,6 +304,11 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 		return status()
 	}
 	defer unlock()
+	// Hashing and lock acquisition can outlive the host login. Confirm
+	// after preflight and before touching the original or its backup.
+	if w.confirmPublication != nil && w.confirmPublication() != nil {
+		return status()
+	}
 	// Even on a conflict, return only the latest durable receipt.
 	_ = a.withRegistry(false, func(_ string, current registry) error {
 		if ctx.Err() != nil || sumJSON(current) != w.revision {

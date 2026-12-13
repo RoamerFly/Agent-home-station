@@ -200,6 +200,43 @@ func TestNativeProjectChanges(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(projects, "数据.bin")); err != nil || !bytes.Equal(got, data) {
 		t.Fatal("resume mismatch", err)
 	}
+	// Exercise both branches of staged editing against an existing file.
+	for _, abort := range []bool{true, false} {
+		payload := "insert"
+		uploadID := "edit-final"
+		if abort {
+			uploadID = "edit-abort"
+		}
+		chunk := request("server_edit", args{"path": "文档/示例.txt", "content": payload[:2], "expected_sha256": sha([]byte("abc中文")), "offset": 3, "length": 0, "upload": args{"id": uploadID, "total_bytes": len(payload), "offset": 0, "sha256": sha([]byte(payload))}})
+		initial := call(main(uploadID), nativeChangeName, chunk, "partial")
+		var rest args
+		if err = json.Unmarshal(initial.Continuation, &rest); err != nil {
+			t.Fatal(err)
+		}
+		if b, e := os.ReadFile(file); e != nil || string(b) != "abc中文" {
+			t.Fatal("early edit", e)
+		}
+		next := main(uploadID + "-next")
+		rest["content"] = payload[2:]
+		if abort {
+			rest["upload"].(args)["abort"] = true
+			rest["content"] = ""
+			call(next, nativeChangeName, request("server_edit", rest), "cancelled")
+			if b, e := os.ReadFile(file); e != nil || string(b) != "abc中文" {
+				t.Fatal("abort changed target", e)
+			}
+			delete(rest["upload"].(args), "abort")
+			rest["content"] = payload[2:]
+			if got := localWorkspaceToolCall(t, next, nativeChangeName, request("server_edit", rest)); !strings.Contains(got, "upload_closed") {
+				t.Fatal(got)
+			}
+		} else {
+			change(next, request("server_edit", rest))
+			if b, e := os.ReadFile(file); e != nil || string(b) != "abcinsert中文" {
+				t.Fatal("split edit mismatch", e)
+			}
+		}
+	}
 	calls := 0
 	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
 		return &syntheticObservationModel{call: func(ctx context.Context, _ string, turns []map[string]string, tools []mcptools.Tool) (string, error) {

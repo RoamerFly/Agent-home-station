@@ -41,13 +41,14 @@ type projectApproval struct {
 }
 
 type projectReview struct {
-	Writes    map[string][]string `json:"writes,omitempty"`
-	Revision  string              `json:"revision"`
-	Candidate *projectBuild       `json:"candidate,omitempty"`
-	Approved  *projectBuild       `json:"approved,omitempty"`
-	Targets   []string            `json:"targets"`
-	Active    []string            `json:"active"`
-	Review    string              `json:"review,omitempty"`
+	TaskControls bool                `json:"task_controls,omitempty"`
+	Writes       map[string][]string `json:"writes,omitempty"`
+	Revision     string              `json:"revision"`
+	Candidate    *projectBuild       `json:"candidate,omitempty"`
+	Approved     *projectBuild       `json:"approved,omitempty"`
+	Targets      []string            `json:"targets"`
+	Active       []string            `json:"active"`
+	Review       string              `json:"review,omitempty"`
 }
 
 type projectDecision struct {
@@ -160,6 +161,7 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 		return
 	}
 	v.Approved = &a.Build
+	v.TaskControls = a.Build.supportsTaskControl()
 	v.Writes = a.Writes
 	for caller, version := range a.Targets {
 		v.Targets = append(v.Targets, caller)

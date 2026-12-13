@@ -259,10 +259,10 @@
     if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
     const label = "独立命令行预览 " + preview.version;
     if (!preview.dependencies_ready) return label + " · 待核对依赖";
-    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
-    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
-    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
-    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
+    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
+    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
+    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
     return label + " · " + (names.join("、") || "暂无可用命令");
   }
   function appSourceRow(record, listing) {
@@ -9076,6 +9076,75 @@
       }
     }
   }
+  function nativeProjectTasks(project, caller, label) {
+    const container = appElement("div", "", "native-project-tasks");
+    const rows = appElement("div", "");
+    const notice = appElement("span", "");
+    notice.setAttribute("role", "status");
+    const call = (action, extra) => request("/api/local/project-tools/project-development/tasks", {
+      method: "POST", body: JSON.stringify({ caller, revision: project.revision, action, ...extra })
+    });
+    const button = (title, run) => {
+      const el = appElement("button", title, "button compact secondary");
+      el.type = "button";
+      el.addEventListener("click", async () => {
+        if (container.getAttribute("aria-busy") === "true") return;
+        container.setAttribute("aria-busy", "true");
+        el.disabled = true;
+        notice.textContent = "";
+        try { await run(); }
+        catch (error) { notice.textContent = error.message; }
+        finally { el.disabled = false; container.setAttribute("aria-busy", "false"); }
+      });
+      return el;
+    };
+    const supportsControl = project.task_controls === true;
+    const task = (item) => {
+      const row = appElement("div", "", "native-project-task");
+      const header = appElement("span", new Date(item.at).toLocaleString() + " · " + item.task_id);
+      const status = appElement("span", item.recorded ? "已有回执，请查询结果。" : "请求已登记，尚未收到回执。");
+      const controls = appElement("div", "", "native-project-rights");
+      const inspect = async (action) => {
+        const r = await call(action, { task_id: item.task_id });
+        const states = { pending: "等待执行", in_progress_or_unknown: "执行中或结果待核对", needs_review: "需核对", completed: "已完成", partial: "已分段保存", cancelled: "已取消", failed: "未完成", rejected: "无法确认" };
+        const op = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件" }[r.operation];
+        const path = r.effective_parameters?.path;
+        const pending = ["pending", "in_progress_or_unknown", "needs_review"].includes(r.state);
+        const detail = r.error_code === "not_published" ? "新内容未提交，原件已核对" : r.error_code;
+        const progress = r.progress?.total > 0 ? r.progress.processed + "/" + r.progress.total + (r.progress.unit === "bytes" ? " 字节" : " 项") : "";
+        status.textContent = [op, path, states[r.state] || "未知", progress, detail,
+          pending && r.cancel_requested ? "已请求取消，请继续查询" : ""].filter(Boolean).join(" · ");
+        controls.replaceChildren(refresh);
+        if (!pending || !supportsControl) return;
+        if (!r.cancel_requested) controls.append(button("请求取消", () => inspect("cancel")));
+        if (r.state !== "pending" && r.operation !== "server_mkdir") {
+          const confirm = appElement("label", "");
+          const check = appElement("input", "");
+          check.type = "checkbox";
+          confirm.append(check, document.createTextNode("原工具进程已退出，允许核对结果并在必要时恢复原件"));
+          const recover = button("核对中断", () => check.checked && inspect("recover"));
+          recover.disabled = true;
+          check.addEventListener("change", () => { recover.disabled = !check.checked; });
+          controls.append(confirm, recover);
+        }
+      };
+      const refresh = button("查询结果", () => inspect("status"));
+      controls.append(refresh);
+      row.append(header, status, controls);
+      return row;
+    };
+    const load = async (cursor) => {
+      const page = await call("list", { cursor });
+      if (!cursor) rows.replaceChildren();
+      rows.append(...page.items.map(task));
+      if (!rows.childElementCount) notice.textContent = "当前授权下还没有写入任务。";
+      more.replaceChildren();
+      if (page.next_cursor) more.append(button("更早的任务", () => load(page.next_cursor)));
+    };
+    const more = appElement("div", "");
+    container.append(button(label + " · 查看写入任务", () => load("")), notice, rows, more);
+    return container;
+  }
   function nativeProjectSettings(tool, current) {
     const { candidate, approved, targets, active, review, writes } = tool.native_project;
     const operations = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件" };
@@ -9170,6 +9239,9 @@
       actions.append(disable);
     }
     if (actions.childElementCount) box.append(actions);
+    for (const id of active || []) {
+      if (writes?.[id]?.length && !busy) box.append(nativeProjectTasks(tool.native_project, id, labels[id]));
+    }
     return box;
   }
   function projectToolDetails(tool, current) {

@@ -285,6 +285,7 @@ func (h *localChatService) protectChat(s *websession.Store, next func(http.Respo
 }
 
 func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
+	h.projectTaskRoutes(s, mux)
 	mux.HandleFunc("GET /api/local/chat", h.protectChat(s, h.history))
 	mux.HandleFunc("POST /api/local/chat/clear", h.protectChat(s, h.clearHistory))
 	mux.HandleFunc("POST /api/local/chat/compress", h.protectChat(s, h.compressHistory))

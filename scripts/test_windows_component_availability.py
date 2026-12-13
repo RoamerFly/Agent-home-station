@@ -65,7 +65,7 @@ def verify_comment_download(browser, static):
 
 
 BILI_PREVIEWS = {f"0.2.{i}" for i in range(16)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(17)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(18)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -131,6 +131,43 @@ def verify_ui(origin, offline, capabilities, version):
                 dialog.get_by_role("button", name="批准所选读写权限").click()
                 expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件")
                 expect(create).to_be_checked()
+                dialog.get_by_role("button", name="主聊天 · 查看写入任务").click()
+                expect(dialog).to_contain_text("当前授权下还没有写入任务")
+                if PROJECT_PREVIEWS.get(version, -1) >= 17:
+                    # The actual empty owner endpoint above is separate from these
+                    # synthetic in-flight, cancellation and recovery UI states.
+                    endpoint = "**/api/local/project-tools/project-development/tasks"
+                    actions = []
+
+                    def task_response(route):
+                        body = route.request.post_data_json
+                        action = body["action"]
+                        if body["caller"] != "station" or not body["revision"]:
+                            return route.fulfill(status=409)
+                        actions.append(action)
+                        if action == "list":
+                            return route.fulfill(json=dict(items=[dict(task_id="c"*64, recorded=False, at="2026-12-13T10:00:00Z")]))
+                        if body["task_id"] != "c"*64:
+                            return route.fulfill(status=409)
+                        return route.fulfill(json=dict(operation="server_edit", effective_parameters=dict(path="报告.txt"),
+                                                       state="failed" if action == "recover" else "in_progress_or_unknown",
+                                                       cancel_requested=action == "cancel",
+                                                       error_code="not_published" if action == "recover" else ""))
+
+                    page.route(endpoint, task_response)
+                    dialog.get_by_role("button", name="主聊天 · 查看写入任务").click()
+                    dialog.get_by_role("button", name="查询结果", exact=True).click()
+                    expect(dialog).to_contain_text("报告.txt")
+                    dialog.get_by_role("button", name="请求取消").click()
+                    expect(dialog).to_contain_text("已请求取消，请继续查询")
+                    recover = dialog.get_by_role("button", name="核对中断")
+                    expect(recover).to_be_disabled()
+                    dialog.get_by_label("原工具进程已退出").check()
+                    recover.click()
+                    expect(dialog).to_contain_text("新内容未提交，原件已核对")
+                    if actions != ["list", "status", "cancel", "recover"]:
+                        raise RuntimeError("unexpected project controls")
+                    page.unroute(endpoint, task_response)
                 dialog.get_by_label("主聊天 · projects").uncheck()
                 expect(create).to_be_disabled()
                 expect(create).not_to_be_checked()

@@ -21,7 +21,7 @@ APPLICATIONS = {
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
-PROJECT_VERSION = "0.1.16"
+PROJECT_VERSION = "0.1.17"
 CHANNEL = "development-preview"
 
 
@@ -233,7 +233,9 @@ $request | .\\Tool.exe --input "D:\\示例\\文件.bin" --state "D:\\工具数�
 ## 可选的工作站接入
 
 将完整工具目录放在工作站的 `publictools` 下。请在工作站打开「项目开发」，核对版本和程序摘要，再在「项目目录授权」选择入口。主聊天、B 站和抖音各用自己的 projects。只读是默认值。建目录、新建文件和编辑文件可按入口单独批准。编辑要先核对原文件的完整摘要。
-工作站会自动进行写入前确认。重新批准或停用前先查清未完成的写入任务。下面的命令只供独立使用，请单独指定私有数据目录。
+工作站会自动进行写入前确认。点对应入口的「查看写入任务」后查询结果。请求取消后需再查结果，已完成的写入会保留。
+仅在原工具进程已退出、新建或编辑的结果仍待核对时，勾选确认并点「核对中断」。程序可能恢复原件。遇到冲突请保留现场。
+重新批准或停用前先查清未完成的写入任务。下面的命令只供独立使用，请单独指定私有数据目录。
 
 ## 选择目录和权限
 

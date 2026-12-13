@@ -23,6 +23,7 @@ import (
 )
 
 type nativeTurn struct {
+	taskIDs  map[string]bool
 	live     func() bool
 	approval projectApproval
 	caller   string
@@ -71,6 +72,11 @@ func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, st
 func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	if t.native == nil || !t.native.used {
 		return nil
+	}
+	for id := range t.native.taskIDs {
+		if !t.projectTaskVisible(ctx, id) {
+			return errDirectoryDenied
+		}
 	}
 	_, _, err := t.nativeAccess(ctx)
 	return err
@@ -151,7 +157,7 @@ func (t *localToolSet) invokeProject(ctx context.Context, access projecttask.Acc
 	if err != nil || current.Revision != n.approval.Revision || !n.live() || !t.currentDirectoryCaller(ctx) {
 		return nil, errDirectoryDenied
 	}
-	if req.Action == "submit" {
+	if req.Action == "submit" || req.Action == "cancel" || req.Action == "recover" {
 		cmd.Args = append(cmd.Args, "--station-commit")
 		return t.guardedProjectOutput(ctx, cmd, req, payload)
 	}

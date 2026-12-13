@@ -504,7 +504,8 @@ func (a Access) GuardedChangeTask(ctx context.Context, req tooltask.Request, exp
 	if confirm == nil || expected == "" || a.Session == "" || req.Caller != a.Caller || !idPattern.MatchString(req.TaskID) {
 		return tooltask.Receipt{}, tooltask.ErrDenied
 	}
-	if !stationFileChange(req) {
+	control := (req.Action == "cancel" || req.Action == "recover") && req.Operation == "" && req.Parameters == nil && req.Resources == nil
+	if req.Protocol != tooltask.Protocol || req.Tool != ID || (!control && !stationFileChange(req)) {
 		return tooltask.Receipt{}, tooltask.ErrInvalid
 	}
 	return a.changeTask(ctx, req, expected, binary, confirm)
@@ -525,6 +526,15 @@ func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, 
 		return tooltask.Receipt{}, err
 	}
 	defer service.Store.Close()
+	// A connected control cannot select a different, unguarded operation.
+	// Inspect the persisted submit binding, never arguments from the control.
+	if confirm != nil && req.Action != "submit" {
+		job, e := service.Store.ComponentJob(ctx, ID, a.Caller, req.TaskID)
+		var original tooltask.Request
+		if e != nil || tooltask.Decode(job.Arguments, &original) != nil || !stationFileChange(original) || original.TaskID != req.TaskID || original.Caller != a.Caller || original.Tool != ID {
+			return tooltask.Receipt{}, tooltask.ErrDenied
+		}
+	}
 	if req.Action == "recover" {
 		return a.purgeProgress(ctx, w, service, a.recoverPublication(ctx, w, req, service)), nil
 	}
@@ -547,6 +557,9 @@ func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, 
 			return tooltask.Receipt{}, e
 		}
 		defer unlock()
+		if confirm != nil && confirm() != nil {
+			return tooltask.Receipt{}, tooltask.ErrDenied
+		}
 	}
 	return a.purgeProgress(ctx, w, service, service.Run(ctx, req)), nil
 }

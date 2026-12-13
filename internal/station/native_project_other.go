@@ -12,6 +12,8 @@ import (
 	"wechat-bot/internal/websession"
 )
 
+func (h *localChatService) projectTaskRoutes(*websession.Store, *http.ServeMux) {}
+
 type projectReview struct{}
 
 type nativeTurn struct{}

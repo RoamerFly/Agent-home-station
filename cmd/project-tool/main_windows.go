@@ -52,7 +52,7 @@ func runTask(ctx context.Context, caller, input, state, session, expected string
 	if err != nil || tooltask.Decode(data, &req) != nil || req.Caller != caller || req.Tool != projecttask.ID {
 		return tooltask.ErrInvalid
 	}
-	if guarded && (input != "" || req.Action != "submit" || session == "" || expected == "") {
+	if guarded && (input != "" || (req.Action != "submit" && req.Action != "cancel" && req.Action != "recover") || session == "" || expected == "") {
 		return tooltask.ErrInvalid
 	}
 	if req.Action == "query" && req.Operation != projecttask.ProcessRead {

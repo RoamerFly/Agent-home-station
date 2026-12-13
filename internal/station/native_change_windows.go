@@ -28,7 +28,18 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	if !t.nativeWritable() {
 		return nil
 	}
-	tools := []mcptools.Tool{mcptools.NewTool(nativeTaskName, "用工作站返回的 task_id 查询同一入口和授权下的项目写入回执。历史回执不代表文件现在的内容，按需重新读取。", `{"type":"object","additionalProperties":false,"required":["task_id"],"properties":{"task_id":{"type":"string"}}}`)}
+	actions := []string{"status"}
+	description := "按 task_id 查询当前入口和批准版本下的原写入任务。默认 status 只返回历史回执，当前文件请另行读取。"
+	if t.canControlProject() {
+		actions = append(actions, "cancel")
+		description += " cancel 请求取消在途任务，须继续查询直至确认，已完成的操作不会撤回。"
+		if !t.inspectOnly {
+			actions = append(actions, "recover")
+			description += " 仅在原工具进程已退出且状态仍不明时，用 recover 核对最终改名。可能恢复原件或确认成品。无法核实时保留现场，禁止重复提交。"
+		}
+	}
+	enum, _ := json.Marshal(actions)
+	tools := []mcptools.Tool{mcptools.NewTool(nativeTaskName, description, `{"type":"object","additionalProperties":false,"required":["task_id"],"properties":{"task_id":{"type":"string"},"action":{"type":"string","enum":`+string(enum)+`}}}`)}
 	if t.inspectOnly {
 		return tools
 	}
@@ -72,16 +83,37 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 	req := tooltask.Request{Protocol: tooltask.Protocol, Tool: projecttask.ID, Caller: n.caller}
 	switch name {
 	case nativeTaskName:
-		var status struct {
-			ID string `json:"task_id"`
-		}
+		var status projectTaskCommand
 		if tooltask.Decode(raw, &status) != nil || len(status.ID) != 64 {
 			return "", tooltask.ErrInvalid
 		}
 		if _, err = hex.DecodeString(status.ID); err != nil {
 			return "", tooltask.ErrInvalid
 		}
-		req.Action, req.TaskID = "status", status.ID
+		if status.Action == "" {
+			status.Action = "status"
+		}
+		switch status.Action {
+		case "status":
+		case "cancel", "recover":
+			if !t.canControlProject() || t.inspectOnly && status.Action == "recover" {
+				return "", errDirectoryDenied
+			}
+		default:
+			return "", tooltask.ErrInvalid
+		}
+		if !t.projectTaskVisible(ctx, status.ID) {
+			if status.Action != "status" {
+				return "", errDirectoryDenied
+			}
+			return localProcessJSON(map[string]any{"protocol": tooltask.Protocol, "tool": projecttask.ID, "caller": n.caller, "task_id": status.ID, "state": "rejected", "error_code": "access_denied"})
+		}
+		if n.taskIDs == nil {
+			n.taskIDs = map[string]bool{}
+		}
+		n.taskIDs[status.ID] = true
+		n.used = true
+		req.Action, req.TaskID = status.Action, status.ID
 		return t.projectReceipt(ctx, access, exe, req)
 	case nativeChangeName:
 		var args struct {
