@@ -139,7 +139,7 @@ func (s *localProjectTools) syncDirectoryTools(ctx context.Context, host *localP
 				continue
 			}
 		}
-		view, err := s.projectView(ctx, host, id, item.Package.Name, sources)
+		view, err := s.projectViewFor(ctx, host, id, item.Package.Name, false, sources)
 		if err != nil || !view.RuntimeReady {
 			continue
 		}

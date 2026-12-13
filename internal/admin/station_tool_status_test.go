@@ -10,7 +10,10 @@ import (
 func TestCompactStationToolStatusFitsFeedback(t *testing.T) {
 	views := make([]stationToolView, 15)
 	for i := range views {
-		views[i] = stationToolView{ID: fmt.Sprintf("tool-%02d", i), Name: "工具", Installed: true, Enabled: true, State: "running", RuntimeReady: true, VoiceProfiles: strings.Repeat("x", 10000)}
+		raw, _ := json.Marshal(map[string]any{"id": fmt.Sprintf("tool-%02d", i), "name": "工具", "installed": true, "enabled": true, "state": "running", "runtime_ready": true, "voice_profiles": strings.Repeat("x", 10000)})
+		if err := json.Unmarshal(raw, &views[i]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	encoded, err := json.Marshal(map[string]any{"tools": compactStationToolStatus(views)})
 	if err != nil || len(encoded) >= 5500 || strings.Contains(string(encoded), "voice_profiles") || !strings.Contains(string(encoded), `"runtime_ready":true`) {

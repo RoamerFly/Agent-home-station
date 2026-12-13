@@ -26,25 +26,10 @@ import (
 	"wechat-bot/internal/strictjson"
 )
 
-// stationToolView is deliberately a projection of the Station public tool
-// view. It keeps paths, tokens and implementation details out of the Agent
-// conversation while allowing future tools to appear without a Go enum.
-type stationToolView struct {
-	ExecutionHost    string                       `json:"execution_host,omitempty"`
-	DirectoryPackage bool                         `json:"directory_package"`
-	Backends         []pluginhost.ToolBackendView `json:"backends,omitempty"`
-	ExternalPackage  bool                         `json:"external_package,omitempty"`
-	ID               string                       `json:"id"`
-	Name             string                       `json:"name"`
-	Installed        bool                         `json:"installed"`
-	Enabled          bool                         `json:"enabled"`
-	Busy             bool                         `json:"busy"`
-	Revision         int                          `json:"revision"`
-	State            string                       `json:"state"`
-	RuntimeReady     bool                         `json:"runtime_ready"`
-	Reason           string                       `json:"reason,omitempty"`
-	VoiceProfiles    any                          `json:"voice_profiles,omitempty"`
-}
+// The shared wire type also discards private fields returned by older hosts.
+type stationToolView = pluginhost.AgentToolStatus
+
+const stationAgentCatalog = "/api/local/project-tools?view=agent"
 
 func compactStationToolStatus(views []stationToolView) []map[string]any {
 	tools := make([]map[string]any, 0, len(views))
@@ -52,7 +37,7 @@ func compactStationToolStatus(views []stationToolView) []map[string]any {
 		tools = append(tools, map[string]any{
 			"execution_host": "station", "id": tool.ID, "name": tool.Name, "installed": tool.Installed,
 			"enabled": tool.Enabled, "state": tool.State, "busy": tool.Busy,
-			"runtime_ready": tool.RuntimeReady, "reason": tool.Reason,
+			"runtime_ready": tool.RuntimeReady,
 		})
 	}
 	return tools
@@ -326,6 +311,9 @@ func (p *permittedTools) stationToolRequest(ctx context.Context, session station
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if comfyRequest {
 			return nil, stationComfyHTTPFailure(resp.StatusCode, data, comfyAction, comfyRequestID)
+		}
+		if strings.HasPrefix(path, "/api/local/project-tools") && strings.HasSuffix(path, "?view=agent") {
+			return nil, fmt.Errorf("station_tool_request_failed_%d", resp.StatusCode)
 		}
 		var failure struct {
 			Error string `json:"error"`
@@ -1010,7 +998,7 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 			session, err := p.stationToolLogin(ctx)
 			if err == nil {
 				var data []byte
-				data, err = p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/project-tools", nil)
+				data, err = p.stationToolRequest(ctx, session, http.MethodGet, stationAgentCatalog, nil)
 				if err == nil {
 					var view struct {
 						Tools []stationToolView `json:"tools"`
@@ -1051,7 +1039,7 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 		return "", err
 	}
 	if action == "status" {
-		data, err := p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/project-tools", nil)
+		data, err := p.stationToolRequest(ctx, session, http.MethodGet, stationAgentCatalog, nil)
 		if err != nil {
 			return "", err
 		}
@@ -1071,7 +1059,7 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 		return "", errors.New("station_tool_not_found")
 	}
 	id, _ := stationToolIDs(in.ToolID)
-	data, err := p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/project-tools", nil)
+	data, err := p.stationToolRequest(ctx, session, http.MethodGet, stationAgentCatalog, nil)
 	if err != nil {
 		return "", err
 	}
@@ -1099,10 +1087,10 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 			return "", errors.New("station_tool_disabled")
 		}
 	}
-	path := "/api/local/project-tools/" + url.PathEscape(id)
+	path := "/api/local/project-tools/" + url.PathEscape(id) + "?view=agent"
 	response, err := p.stationToolRequest(ctx, session, http.MethodPut, path, map[string]any{"action": action, "revision": current.Revision, "idle_only": action == "repair" || !p.privileged()})
 	if err != nil {
 		return "", err
 	}
-	return string(response), nil
+	return pluginhost.AgentToolChange(response, id)
 }

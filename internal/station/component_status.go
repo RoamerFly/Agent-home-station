@@ -10,14 +10,7 @@ import (
 
 // Native previews are independent of both the editable checkout and host
 // installation. Integrity describes the indexed files, never trust or login.
-type nativeComponentStatus struct {
-	Version           string   `json:"version,omitempty"`
-	Verified          bool     `json:"verified"`
-	Issue             string   `json:"issue,omitempty"`
-	Capabilities      []string `json:"capabilities,omitempty"`
-	DependenciesReady bool     `json:"dependencies_ready"`
-	StationAuthorized bool     `json:"station_authorized"`
-}
+type nativeComponentStatus pluginhost.AgentNativeTool
 
 func (v *nativeComponentStatus) catalogState() string {
 	if !v.Verified {

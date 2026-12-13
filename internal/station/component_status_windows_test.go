@@ -166,6 +166,21 @@ func TestNativeComponentCatalog(t *testing.T) {
 	checkApps("")
 	view := localProjectToolByID(t, f, tool)
 	check(view, "project.digest")
+	code, agentView := f.request("GET", "/api/local/project-tools?view=agent", nil, false)
+	if code != 200 {
+		t.Fatal(code)
+	}
+	found := false
+	for _, item := range agentView["tools"].([]any) {
+		row := item.(map[string]any)
+		if row["id"] == tool {
+			check(row, "project.digest")
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("standalone capability absent from agent status")
+	}
 	if view["installed"] != false || view["catalog_available"] != false || view["runtime_ready"] != false || view["business_state"] != "standalone_only" {
 		t.Fatal(view)
 	}

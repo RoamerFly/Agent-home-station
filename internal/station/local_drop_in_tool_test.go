@@ -112,6 +112,8 @@ func TestExtractedToolPackageLifecycle(t *testing.T) {
 	for _, step := range []struct{ action, state string }{{"enable", "idle"}, {"start", "running"}, {"stop", "idle"}} {
 		if result, err := agent.callStationLifecycle(t.Context(), "station_tool_"+step.action, json.RawMessage(`{"tool_id":"drop-in-echo"}`)); err != nil {
 			t.Fatal(step.action, result, err)
+		} else if strings.Contains(result, "synthetic-owner-secret") || strings.Contains(result, "owner configuration") || strings.Contains(result, "api_key") || !strings.Contains(result, `"state":"`+step.state+`"`) {
+			t.Fatal("incorrect agent response", step.action)
 		}
 		if current := localProjectToolByID(t, f, id); current["state"] != step.state {
 			t.Fatal(step.action, current)

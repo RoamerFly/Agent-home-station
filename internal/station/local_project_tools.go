@@ -250,6 +250,12 @@ func (s *localProjectTools) isActive(id string) bool {
 }
 
 func (s *localProjectTools) projectView(ctx context.Context, host *localProjectToolHost, id, name string, discovered ...map[string]discoveredToolPackage) (view localProjectToolView, err error) {
+	return s.projectViewFor(ctx, host, id, name, true, discovered...)
+}
+
+// Agent status is observational. In particular it must not create, migrate,
+// load or validate another caller's personal workflow directory.
+func (s *localProjectTools) projectViewFor(ctx context.Context, host *localProjectToolHost, id, name string, personal bool, discovered ...map[string]discoveredToolPackage) (view localProjectToolView, err error) {
 	view = localProjectToolView{ID: id, Name: name, RuntimeReady: s.runtimeReady(), State: "not_installed", CatalogState: "missing", BusinessState: "not_installed"}
 	var sources map[string]discoveredToolPackage
 	if len(discovered) > 0 {
@@ -320,7 +326,11 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		view.RuntimeReady = false
 		view.Reason = "comfyui_backend_not_configured"
 		if host != nil && s.comfy != nil {
-			info, workflows, err := s.comfySetup(ctx, host.store.Account())
+			catalog := s.comfyShared
+			if personal {
+				catalog = s.comfySetup
+			}
+			info, workflows, err := catalog(ctx, host.store.Account())
 			view.RuntimeReady = err == nil
 			backendRunning = err == nil && info.Running
 			backendBusy = err == nil && info.Busy
@@ -544,9 +554,13 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 		views := make([]localProjectToolView, 0, len(localProjectPackages))
 		scan := scanToolDirectory(s.options.CatalogDirectory)
 		sources := scan.packages
-		notes := s.refreshDirectoryTools(r.Context(), host, sources)
+		agent := r.URL.Query().Get("view") == "agent"
+		var notes map[string]string
+		if !agent {
+			notes = s.refreshDirectoryTools(r.Context(), host, sources)
+		}
 		for _, pkg := range s.packages(r.Context(), host, sources) {
-			view, err := s.projectView(r.Context(), host, pkg.ID, pkg.Name, sources)
+			view, err := s.projectViewFor(r.Context(), host, pkg.ID, pkg.Name, !agent, sources)
 			if err != nil {
 				view.State, view.BusinessState = "unavailable", "unavailable"
 				view.Reason = "此工具安装记录不可读。"
@@ -562,6 +576,10 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 			views = append(views, view)
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if agent {
+			websession.Respond(w, 200, map[string]any{"tools": agentProjectTools(views), "duplicate_ids": scan.duplicateIDs()})
+			return
+		}
 		websession.Respond(w, 200, map[string]any{"tools": views, "duplicate_ids": scan.duplicateIDs()})
 	}))
 	mux.HandleFunc("PUT /api/local/project-tools/{id}", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
@@ -593,6 +611,20 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 }
 
 func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Request, id, name string) {
+	agent := r.URL.Query().Get("view") == "agent"
+	respond := func(result map[string]any) {
+		if agent {
+			raw, _ := json.Marshal(result)
+			filtered, err := pluginhost.AgentToolChange(raw, id)
+			if err != nil {
+				websession.Fail(w, 503, "工具回执不可读")
+				return
+			}
+			websession.Respond(w, 200, json.RawMessage(filtered))
+			return
+		}
+		websession.Respond(w, 200, result)
+	}
 	var in struct {
 		Action           string `json:"action"`
 		Revision         int    `json:"revision"`
@@ -703,21 +735,21 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if in.Action == "ensure_ready" || in.Action == "repair" {
-			view, viewErr := s.projectView(ctx, host, id, name)
+			view, viewErr := s.projectViewFor(ctx, host, id, name, !agent)
 			if viewErr != nil {
 				websession.Fail(w, 503, "项目工具状态暂不可读")
 				return
 			}
 			state, recoverErr := s.ensureProjectToolReady(ctx, host, view, in.Action == "repair")
 			if recoverErr == nil && (state == "ready" || state == "restarted") {
-				view, viewErr = s.projectView(ctx, host, id, name)
+				view, viewErr = s.projectViewFor(ctx, host, id, name, !agent)
 				if viewErr != nil {
 					websession.Fail(w, 503, "项目工具恢复后状态暂不可读")
 					return
 				}
 			}
 			w.Header().Set("Cache-Control", "no-store")
-			websession.Respond(w, 200, projectToolRepairResult(view, state, recoverErr))
+			respond(projectToolRepairResult(view, state, recoverErr))
 			return
 		}
 		if (in.Action == "start" || in.Action == "stop" || in.Action == "restart") && !current.Enabled {
@@ -835,7 +867,11 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 			}
 		} else if id == localComfyPackage {
 			if in.Action == "enable" {
-				if _, _, checkErr := s.comfySetup(ctx, record.FishID); checkErr != nil {
+				catalog := s.comfySetup
+				if agent {
+					catalog = s.comfyShared
+				}
+				if _, _, checkErr := catalog(ctx, record.FishID); checkErr != nil {
 					websession.Fail(w, 409, checkErr.Error())
 					return
 				}
@@ -917,11 +953,11 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 		websession.Fail(w, 409, "项目工具设置未保存，请核对版本、依赖和运行中的任务")
 		return
 	}
-	view, err := s.projectView(ctx, host, id, name)
+	view, err := s.projectViewFor(ctx, host, id, name, !agent)
 	if err != nil {
 		websession.Fail(w, 503, "项目工具状态暂不可读")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	websession.Respond(w, 200, map[string]any{"tool": view})
+	respond(map[string]any{"tool": view})
 }

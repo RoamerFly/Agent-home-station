@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/pluginhost"
 )
 
 // The same lifecycle implementation serves desktop controls and Agent calls.
@@ -95,7 +97,7 @@ func (s *localProjectTools) changeLifecycle(ctx context.Context, host *localProj
 		if s.comfy == nil {
 			return errors.New("ComfyUI 后端未登记")
 		}
-		info, _, err := s.comfySetup(ctx, fish)
+		info, _, err := s.comfyShared(ctx, fish)
 		if err != nil {
 			return err
 		}
@@ -152,7 +154,22 @@ func (s *localProjectTools) changeLifecycle(ctx context.Context, host *localProj
 }
 
 func stationLifecycleTools() []mcptools.Tool {
-	return []mcptools.Tool{mcptools.NewTool("station_tool_manage", "管理公共工具：status 查询；ensure_ready 启动已启用工具；repair 在空闲时修复或重启，不重复原业务调用；其他动作为显式生命周期操作。", `{"type":"object","properties":{"action":{"type":"string","enum":["status","ensure_ready","repair","enable","start","stop","restart"]},"tool_id":{"type":"string"}},"required":["action"],"additionalProperties":false}`)}
+	return []mcptools.Tool{mcptools.NewTool("station_tool_manage", "管理公共工具。status 查询状态，指定 tool_id 可查看授权、依赖和后端配置状态。ensure_ready 启动已启用工具；repair 在空闲时修复或重启，不重复原业务调用；其他动作为显式生命周期操作。", `{"type":"object","properties":{"action":{"type":"string","enum":["status","ensure_ready","repair","enable","start","stop","restart"]},"tool_id":{"type":"string"}},"required":["action"],"additionalProperties":false}`)}
+}
+
+func agentProjectTools(views []localProjectToolView) []pluginhost.AgentToolStatus {
+	items := make([]pluginhost.AgentToolStatus, 0, len(views))
+	for _, v := range views {
+		items = append(items, pluginhost.AgentToolStatus{
+			Native: (*pluginhost.AgentNativeTool)(v.Native), PackageVersion: v.PackageVersion, PackageDigest: v.PackageDigest, CatalogAvailable: v.CatalogAvailable,
+			ExecutionHost: "station", ID: v.ID, Name: v.Name, Installed: v.Installed, Enabled: v.Enabled, Busy: v.Busy, Revision: v.Revision, State: v.State,
+			RuntimeReady: v.RuntimeReady, DirectoryPackage: v.DirectoryPackage, ExternalPackage: v.ExternalPackage, Authorized: v.Authorized,
+			DependenciesReady: v.DependenciesReady, BusinessState: v.BusinessState, CatalogState: v.CatalogState, InstalledDigest: v.InstalledDigest,
+			InstalledVersion: v.InstalledVersion, UpdateAvailable: v.UpdateAvailable, Backends: pluginhost.AgentBackends(v.Backends),
+			DeclaredCapabilities: v.DeclaredCapabilities, PendingCapabilities: v.PendingCapabilities, Transport: v.Transport,
+		})
+	}
+	return items
 }
 
 func compactProjectToolStatus(views []localProjectToolView) []map[string]any {
@@ -161,7 +178,7 @@ func compactProjectToolStatus(views []localProjectToolView) []map[string]any {
 		summaries = append(summaries, map[string]any{
 			"id": view.ID, "name": view.Name, "installed": view.Installed,
 			"enabled": view.Enabled, "state": view.State, "catalog_state": view.CatalogState,
-			"runtime_ready": view.RuntimeReady, "busy": view.Busy, "reason": view.Reason,
+			"runtime_ready": view.RuntimeReady, "busy": view.Busy,
 			"authorized": view.Authorized, "dependencies_ready": view.DependenciesReady,
 			"business_state": view.BusinessState, "native": view.Native,
 		})
@@ -199,14 +216,11 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 	views := []localProjectToolView{}
 	scan := scanToolDirectory(s.options.CatalogDirectory)
 	sources := scan.packages
-	if action == "status" {
-		s.refreshDirectoryTools(ctx, host, sources)
-	}
 	for _, p := range s.packages(ctx, host, sources) {
 		if in.ToolID != "" && in.ToolID != p.ID {
 			continue
 		}
-		v, err := s.projectView(ctx, host, p.ID, p.Name, sources)
+		v, err := s.projectViewFor(ctx, host, p.ID, p.Name, false, sources)
 		if err != nil {
 			return "", err
 		}
@@ -220,7 +234,7 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 			out, _ := json.Marshal(map[string]any{"tools": compactProjectToolStatus(views), "duplicate_ids": scan.duplicateIDs(), "detail": "station_tool_manage action=status tool_id=<id>"})
 			return string(out), nil
 		}
-		out, _ := json.Marshal(map[string]any{"tools": views})
+		out, _ := json.Marshal(map[string]any{"tools": agentProjectTools(views)})
 		return string(out), nil
 	}
 	if action != "enable" && action != "start" && action != "stop" && action != "restart" && action != "ensure_ready" && action != "repair" {
@@ -233,12 +247,12 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 		return "", errors.New("请由主人在项目工具中安装并授权该工具")
 	}
 	payload, _ := json.Marshal(map[string]any{"action": action, "revision": views[0].Revision})
-	request := httptest.NewRequest(http.MethodPut, "/", bytes.NewReader(payload)).WithContext(ctx)
+	request := httptest.NewRequest(http.MethodPut, "/?view=agent", bytes.NewReader(payload)).WithContext(ctx)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	s.changeProjectTool(response, request, views[0].ID, views[0].Name)
 	if response.Code != 200 {
-		return "", errors.New(strings.TrimSpace(response.Body.String()))
+		return "", errors.New("工作站工具操作未完成，请查询当前版本、授权、依赖及运行状态")
 	}
 	return response.Body.String(), nil
 }

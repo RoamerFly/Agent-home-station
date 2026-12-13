@@ -48,7 +48,7 @@ func (p *permittedTools) ToolOverview(ctx context.Context) (map[string]any, erro
 		overview["station_catalog"] = "unavailable"
 		return overview, nil
 	}
-	data, err := p.stationToolRequest(probeCtx, session, http.MethodGet, "/api/local/project-tools", nil)
+	data, err := p.stationToolRequest(probeCtx, session, http.MethodGet, stationAgentCatalog, nil)
 	if err != nil {
 		overview["station_catalog"] = "unavailable"
 		return overview, nil
