@@ -3197,8 +3197,9 @@
     const ordered = [...records.values()].sort((left, right) => (appPriority.get(left.id) ?? 2) - (appPriority.get(right.id) ?? 2));
     for (const record of ordered) {
       const label = record.name || record.id;
-      const previewOnly = componentPreviewNote(record) && record.install_state !== "installed" && !apps.registered?.some((item) => item.id === record.id);
-      const evidence = previewOnly ? { state: "not_connected", service: "未登记", account: "未接入", grant: "未授权" } : appEvidence(record.id);
+      const missing = record.catalog_state === "missing" && record.install_state === "not_installed" && !record.detached;
+      const inactive = (componentPreviewNote(record) || missing) && record.install_state !== "installed" && !apps.registered?.some((item) => item.id === record.id);
+      const evidence = inactive ? { state: "not_connected", service: "未登记", account: "未接入", grant: "未授权" } : appEvidence(record.id);
       if (!(label + " " + record.id).toLowerCase().includes(search)) continue;
       if (filter && (filter === "connected") !== (evidence.state !== "not_connected")) continue;
       const card = appElement("article", "", "app-record");
@@ -3211,10 +3212,10 @@
       const connectionLabel = { on: "已开启", off: "已暂停", not_connected: "未接入" }[evidence.state];
       card.dataset.connection = evidence.state;
       head.append(appMark(record.id, label), appElement("h4", label), appElement("span", connectionLabel, "app-card-status"));
-      if (previewOnly) {
+      if (inactive) {
         const previewBody = appElement("div", "", "app-card-entry");
         previewBody.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"),
-          appElement("span", source.native?.verified ? "请按包内说明独立运行" : "请整理目录后刷新", "app-card-footer"));
+          appElement("span", missing ? "将应用包解压到 applications 目录后刷新" : source.native?.verified ? "请按包内说明独立运行" : "请整理目录后刷新", "app-card-footer"));
         card.append(previewBody);
         cards.push(card);
         continue;
@@ -8826,7 +8827,7 @@
       return;
     }
     if (!current.tools.length) {
-      list.replaceChildren(appElement("p", "公共工具目录中没有可显示的工具包。", "project-tools-empty"));
+      list.replaceChildren(appElement("p", "尚未发现公共工具。将工具包解压到 publictools 目录后，点击扫描。", "project-tools-empty"));
       return;
     }
     list.replaceChildren(...current.tools.map((tool) => {

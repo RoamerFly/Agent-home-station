@@ -264,7 +264,7 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	if len(t.douyinMemoryProofs) > 0 && name != localWechatMemoryTool {
 		switch name {
 		case "memory_search", "memory_read":
-			return t.memory.Call(ctx, name, raw)
+			return t.callLocalMemory(ctx, name, raw)
 		default:
 			return "", apphost.ErrObservationForbidden
 		}
@@ -371,7 +371,7 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		return t.callDouyinVideoCheck(ctx, raw)
 	}
 	if strings.HasPrefix(name, "memory_") {
-		return t.memory.Call(ctx, name, raw)
+		return t.callLocalMemory(ctx, name, raw)
 	}
 	if name == "server_windows_process" {
 		if t.process == nil {
