@@ -1,8 +1,27 @@
 "use strict";
 
+window.standaloneUsage = function(rows) {
+  function aggregate(rows,category) {
+    const total={category,requests:0,reported_requests:0,input_tokens:0,output_tokens:0,priced_cny_requests:0,priced_usd_requests:0};
+    for(const {meter} of rows) {
+      total.requests+=meter.attempts;
+      total.reported_requests+=meter.reported;
+      total.input_tokens+=meter.input;
+      total.output_tokens+=meter.output;
+    }
+    return total;
+  }
+
+  const category=row=>row.kind==="interests"?"创作兴趣":row.kind==="work-vision"?"画面识别":row.kind==="work-understanding"?"作品解读":row.kind==="vision"?"图片识别":row.target?.scope==="chat"?"应用内聊天":"评论回复";
+  const items=["station","independent"].flatMap(source=>["应用内聊天","评论回复","图片识别","画面识别","作品解读","创作兴趣"].map(name=>
+    aggregate(rows.filter(row=>row.source===source&&category(row)===name),(source==="station"?"工作站 AI":"独立 AI")+" · "+name)));
+  return {total:aggregate(rows),items:items.filter(item=>item.requests)};
+};
+
 // The shared creator workbench owns navigation, layout and comment threads.
 // Keep the same editor node when the work list or the comment column redraws.
 window.createStandaloneAssistant = function (host, request) {
+const dy=host.app==="douyin";
 const {button, element, field, select, pill} = host.ui;
 const controls = new Map();
 const $ = id => controls.get(id);
@@ -27,7 +46,7 @@ let page, previous="overview", reads=0;
 function settings({intro,form,appRole,count,controls,cleanup,interests}) {
   if(page) {
     $("interactionFields").replaceChildren(...controls);
-    page.querySelector(".cw-interest-panel").replaceWith(interests);
+    page.querySelector(".cw-interest-panel")?.replaceWith(interests);
     return page;
   }
   bind("aiForm",form,{autocomplete:"off"});
@@ -37,21 +56,21 @@ function settings({intro,form,appRole,count,controls,cleanup,interests}) {
   const station = bind("stationFields",element("div","",
     field("工作站角色设定",element("div","cw-shared-role",
       element("label","",input("inherit","checkbox",""),"继承工作站人格"),
-      element("small","muted","请在工作站「角色与模型」允许 B 站连接。重启工作站后需重新授权并保存连接。断开时保留本机草稿。")))),{hidden:true});
+      element("small","muted","请在工作站「角色与模型」允许"+(dy?"抖音":" B 站")+"连接。重启工作站后需重新授权并保存连接。断开时保留本机草稿。")))),{hidden:true});
   const independent=bind("independentFields",element("div","",
     field("服务商",bind("provider",select([["compatible","OpenAI 兼容接口"],["deepseek","DeepSeek"]],"compatible"))),
-    field("服务基础地址",element("div","",input("endpoint","url","https://example.com/v1",true),
+    field("服务基础地址",element("div","cw-shared-role",input("endpoint","url","https://example.com/v1",true),
       element("small","muted","不填 /chat/completions。本机免密接口可用 http://127.0.0.1:端口/v1。"))),
     field("模型名称",input("model","text","服务商提供的模型 ID",true)),
     bind("thinkingField",field("思考强度",bind("thinking",select([["off","关闭"],["low","低"],["high","高"],["max","最高"]],"off")))),
-    field("API 密钥",element("div","",input("credential","password","本机免密服务可留空"),action("forget","清除已保存密钥"))),
+    field("API 密钥",element("div","cw-shared-role",input("credential","password","本机免密服务可留空"),action("forget","清除已保存密钥"))),
     field("工作站角色设定",element("div","readonly","独立 AI 仅使用本工作台角色，不能继承工作站人格。"))));
   $("credential").autocomplete="new-password";
   const save=action("saveSettings","保存设置","primary");
   save.type="submit";
   form.append(element("h3","","角色设定"),field("AI 来源",source),station,independent,
     field("应用内角色设定",element("div","",appRole,count)),
-    element("small","muted","保存将停止生成和自动互动，保留草稿。生成建议会将所选评论、备注、可用的作品解读和角色信息交给模型，可能产生费用。"),
+    element("small","muted",dy?"生成建议时，模型会收到评论昵称、正文、相关主评论和角色信息，可能产生费用。草稿仅保存在本机。":"保存将停止生成和自动互动，保留草稿。生成建议会将所选评论、备注、可用的作品解读和角色信息交给模型，可能产生费用。"),
     bind("interactionFields",element("div","",...controls)),
     element("hr"),tools(save,action("probe","测试连接"),bind("probeNote",element("small")),action("closeSettings","返回")),
     bind("settingsStatus",element("p","cw-status")));
@@ -62,7 +81,7 @@ function settings({intro,form,appRole,count,controls,cleanup,interests}) {
     element("div","cw-side-heading","账号与授权"),bind("linked",element("div")),
     element("div","cw-account-tools",button("管理账号与授权","",()=>{
       if(!leaveDraft())return;
-      leaving("settings","account");
+      if(leaving("settings","account")===false)return;
       host.openAccount();
     })),interests);
   page=element("div","cw-page",intro,cleanup,element("div","cw-settings",form,preview));
@@ -72,15 +91,16 @@ function settings({intro,form,appRole,count,controls,cleanup,interests}) {
 }
 function showAccount(){
   const a=host.state.account;
-  if(page) $("linked").replaceChildren(pill(a?.logged_in?"已连接":"未连接",a?.logged_in?"green":"neutral"),
-    element("p","muted",a?.logged_in?(a.name+" · UID "+a.mid):"登录后可刷新本人作品和评论。"));
+  const linked=dy?a?.state==="saved":a?.logged_in;
+  if(page) $("linked").replaceChildren(pill(linked?"已连接":"未连接",linked?"green":"neutral"),
+    element("p","muted",linked?(dy?"抖音创作者账号":a.name+" · UID "+a.mid):"登录后可刷新本人作品和评论。"));
 }
 let config, editing, pending, configTask, savingConfig;
 const statusText = text => { $("draftStatus").textContent=text; };
 const settingsText = text => { $("settingsStatus").textContent=text; };
 function updateConfig(next) {
-  if(config && config.revision!==next.revision){cancelProposal();clearPictures();host.video.reset();}
-  host.configureChat(next);
+  if(config && config.revision!==next.revision){cancelProposal();clearPictures();host.video?.reset();}
+  host.configureChat?.(next);
   config=next;
   if(next.source==="station"){
     $("providerLabel").textContent=next.ready?"工作站 AI · "+next.station_model:"工作站已断开";
@@ -146,22 +166,23 @@ function openSettings(){host.showPage("settings");}
 $("providerLabel").onclick=openSettings;
 async function loadSettings(){
   const seq=++reads;
+  const visible=()=>page && host.state.page==="settings" && !host.state.accountPage;
   const inputs=page?.querySelectorAll("input,select,textarea,button");
-  if(host.state.page==="settings"){
+  if(visible()){
     inputs.forEach(e=>e.disabled=true);
     settingsText("正在读取设置…");
   }
   try {
     const v=await request("settings");
     if(seq!==reads) return;
-    if(host.state.page==="settings"){
+    if(visible()){
       inputs.forEach(e=>e.disabled=false);
       host.render();
       fillSettings(v);
       settingsText(v.notice || (v.ready?"当前模型为 "+(v.station_model||v.model):""));
     }else updateConfig(v);
   } catch(e){
-    if(seq===reads && host.state.page==="settings"){
+    if(seq===reads && visible()){
       $("closeSettings").disabled=false;
       settingsText(e.message);
     }
@@ -169,7 +190,7 @@ async function loadSettings(){
 }
 function leaving(from,to){
   if(to==="settings"&&from!=="settings")previous=from;
-  if(from==="settings"&&to!=="settings"){
+  if(page&&from==="settings"&&to!=="settings"){
     if(savingConfig){settingsText("正在保存，请稍候。");return false;}
     ++reads;
     $("credential").value="";
@@ -209,7 +230,7 @@ async function configure(action) {
       statusText(action==="forget"?"已清除密钥":result.source==="station"?"已连接工作站":"独立 AI 设置已保存");
       savingConfig=false;
       if(action==="save") host.showPage(previous);
-      else { settingsText("已清除本机保存的密钥。"); await host.loadInteraction(); }
+      else { settingsText("已清除本机保存的密钥。"); await host.loadInteraction?.(); }
     }
   } catch(e){if(!controller.signal.aborted) settingsText(e.message);}
   finally {savingConfig=false;configTask=null;inputs.forEach(e=>e.disabled=false);showSource();host.render();}
@@ -232,7 +253,7 @@ async function editComment(work,item,root,ai){
     return;
   }
   if(!leaveDraft())return;
-  const target={scope:work.account?"account":work.demo?"demo":"offline",account:work.account,work:work.bvid||work.id,id:item.id};
+  const target=dy?{login:host.state.account.revision,work:work.id,root,id:item.id}:{scope:work.account?"account":work.demo?"demo":"offline",account:work.account,work:work.bvid||work.id,id:item.id};
   const parent=host.state.workComments.get(host.commentListKey(work))?.rows.find(row=>row.id===root);
   const entry={target,item,parent,work};
   editing=entry;
@@ -346,7 +367,7 @@ $("generate").onclick=async()=>{
     if(pending===controller){
       pending=null;
       $("generate").textContent="生成建议";
-      if(editing?.work.account)void host.loadWorkUsage(editing.work);
+      if(editing && (dy||editing.work.account))void host.loadWorkUsage(editing.work);
     }
   }
 };
@@ -401,7 +422,7 @@ return {
   pictureControl,settings, loadSettings, leaving, leaveDraft, showAccount, hasDraftChanges:dirty,
   resetAccount(){
     clearPictures();
-    if(!editing?.work.account)return;
+    if(!editing||(!dy&&!editing.work.account))return;
     cancelProposal();
     editing=null;
     $("draft").value="";

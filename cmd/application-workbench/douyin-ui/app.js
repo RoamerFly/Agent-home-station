@@ -1,11 +1,11 @@
 // Same document and creator UI as the station. Only local, authenticated
 // requests are available to this independent process.
-(() => {
+(async () => {
   "use strict";
   const token=location.hash.slice(1)||sessionStorage.getItem("session");
   if(token)sessionStorage.setItem("session",token);
   history.replaceState(null,"","/");
-  const post=(path,body)=>fetch(path,{method:"POST",credentials:"omit",headers:{"X-Workbench":token},body});
+  const post=(path,body,signal)=>fetch(path,{signal,method:"POST",credentials:"omit",headers:{"X-Workbench":token},body});
   const root=document.querySelector("#creator-workbench");
   const ready=document.querySelector("#creator-startup-status");
   post("/session").then(r=>r.text()).catch(()=>{}).finally(()=>{
@@ -26,8 +26,16 @@
     if(url===base+"/workbench/comments")return call(JSON.parse(options.body));
     throw Error("当前独立版尚未接入该操作。");
   }
-  const localDouyin={catalog:(revision,action)=>call({revision,action})};
+  const localDouyin={
+    catalog:(revision,action)=>call({revision,action}),
+    async ai(path,data,signal){
+      const res=await post("/api/"+path,JSON.stringify(data),signal);
+      if(!res.ok)throw Object.assign(Error((await res.text()).trim()),{status:res.status});
+      return res.json();
+    }
+  };
   try{
+    await import("/assets/assistant.js");
     window.mountCreatorWorkbench(root,{app:"douyin",request,localDouyin,close:()=>window.close()});
   }catch(e){
     ready.textContent="本机工作台打开失败，请重新启动。";

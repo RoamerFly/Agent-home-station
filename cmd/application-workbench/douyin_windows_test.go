@@ -34,6 +34,11 @@ func TestDouyinDesktopRoutes(t *testing.T) {
 			t.Fatal("wrong app launched")
 		}
 	}
+	js, e := fs.ReadFile(douyinDesktop{}, "assets/assistant.js")
+	shared, err := fs.ReadFile(douyinAssets, "bili-ui/assistant.js")
+	if e != nil || err != nil || len(js) == 0 || !bytes.Equal(js, shared) {
+		t.Fatal("missing shared editor")
+	}
 	for _, name := range []string{"creator-workbench.html", "creator-workbench.js", "creator-workbench-account.js", "creator-workbench.css"} {
 		asset := "assets/" + name
 		if name == "creator-workbench.html" {

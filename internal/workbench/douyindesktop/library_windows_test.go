@@ -66,6 +66,21 @@ func TestDesktopProofAndGrants(t *testing.T) {
 	if page.Next == "" || len(page.Items) != 1 {
 		t.Fatal(page)
 	}
+	rootID := page.Items[0].ID
+	thread := q
+	thread.Root = rootID
+	child := run(thread).(commentPage).Items[0]
+	if owner, p, e := l.ResolveDraft(q.Revision, q.Work, rootID, child.ID); e != nil || owner != l.session.Account || p.Root != page.Items[0].Text || p.Message != child.Text || p.Author != child.Author {
+		t.Fatal("wrong context")
+	}
+	if _, p, e := l.ResolveDraft(q.Revision, q.Work, rootID, rootID); e != nil || p.Root != "" || p.Message != page.Items[0].Text {
+		t.Fatal("wrong parent")
+	}
+	for _, target := range [][4]string{{saved.Revision, q.Work, rootID, child.ID}, {q.Revision, "1", rootID, child.ID}, {q.Revision, q.Work, child.ID, child.ID}, {q.Revision, q.Work, rootID, "999"}} {
+		if _, _, e := l.ResolveDraft(target[0], target[1], target[2], target[3]); e == nil {
+			t.Fatal("invalid target", target)
+		}
+	}
 	// A different live account and an invalid continuation cannot overwrite the last page.
 	native := l.web
 	l.web.works = func(context.Context, string, sb.DouyinCreatorWorksRequest, func() error) (sb.DouyinCreatorWorksPage, error) {
@@ -97,7 +112,19 @@ func TestDesktopProofAndGrants(t *testing.T) {
 			t.Fatal("invalid cache or leaked media URL")
 		}
 	}
+	l.BeforeChange = func() error { return errStorage }
+	reject(request{Action: "authorize", Revision: q.Revision})
+	if !l.session.Comments {
+		t.Fatal("partial permission change")
+	}
+	l.BeforeChange = nil
 	q.Revision = run(request{Action: "authorize", Revision: q.Revision}).(status).Revision
+	if _, _, e := l.ResolveDraft(q.Revision, q.Work, rootID, child.ID); e == nil {
+		t.Fatal("revoked access")
+	}
+	if _, e := l.DraftAccount(q.Revision); e == nil {
+		t.Fatal("usage after revocation")
+	}
 	reject(q)
 	reject(request{Action: "confirm", Revision: q.Revision, Attempt: started.Attempt})
 	rec := httptest.NewRecorder()

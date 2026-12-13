@@ -36,6 +36,7 @@ type workbenchLease struct {
 }
 
 type workbenchAI struct {
+	app    string
 	chat   *localChatService
 	auth   *websession.Store
 	base   string
@@ -48,10 +49,14 @@ func (h *localChatService) workbenchAIRoutes(auth *websession.Store, mux *http.S
 	if err != nil {
 		return
 	}
-	a := &workbenchAI{chat: h, auth: auth, base: base}
-	mux.HandleFunc("GET /api/local/workbench-ai", auth.Protect(a.settings))
-	mux.HandleFunc("POST /api/local/workbench-ai", auth.Protect(a.settings))
-	mux.HandleFunc("POST "+workbenchlink.Path, a.process)
+	register := func(app, settings, path string) {
+		a := &workbenchAI{chat: h, auth: auth, base: base, app: app}
+		mux.HandleFunc("GET "+settings, auth.Protect(a.settings))
+		mux.HandleFunc("POST "+settings, auth.Protect(a.settings))
+		mux.HandleFunc("POST "+path, a.process)
+	}
+	register("bilibili", "/api/local/workbench-ai", workbenchlink.Path)
+	register("douyin", "/api/local/workbench-ai/douyin", workbenchlink.DouyinPath)
 }
 
 func (a *workbenchAI) valid(l *workbenchLease) bool {
@@ -79,6 +84,10 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 		}
 		switch in.Action {
 		case "grant":
+			if a.app == "douyin" && (in.Vision || in.WorkAudio || in.WorkVideo) {
+				websession.Fail(w, 400, "当前抖音工作台仅开放文字回复草稿")
+				return
+			}
 			addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
 			if !ok || !addr.IP.Equal(net.IPv4(127, 0, 0, 1)) {
 				websession.Fail(w, 403, "请使用本机 Windows 工作站")
@@ -103,7 +112,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 				websession.Fail(w, 409, "图片和视频解读需要支持视觉的 OpenAI 兼容模型")
 				return
 			}
-			grant, err := workbenchlink.Publish(a.base, addr.Port)
+			grant, err := workbenchlink.PublishFor(a.base, a.app, addr.Port)
 			if err != nil {
 				websession.Fail(w, 409, "无法保存本机连接，请检查当前用户目录")
 				return
@@ -140,6 +149,11 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 	req, err := l.grant.Read(http.MaxBytesReader(w, r.Body, 2<<20))
 	if err != nil || !a.accept(l, req) {
 		w.WriteHeader(403)
+		return
+	}
+	// Do not turn the text-only Douyin grant into access to other app operations.
+	if a.app == "douyin" && (req.Operation != "status" && req.Operation != "draft" || req.Comment.Observation != "" || req.Comment.Understanding != "" || req.Comment.OwnerNote != "" || req.Chat != nil || len(req.Audio) != 0 || len(req.Frames) != 0 || len(req.Interests) != 0) {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	var reply workbenchlink.Reply
@@ -198,7 +212,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		return workbenchlink.Reply{Error: "未授权本人视频解读"}
 	}
 	changed := workbenchlink.Reply{Error: "授权、模型或角色已变化，请核对当前设置后重新生成"}
-	if (req.Operation == "draft" && strings.TrimSpace(req.Comment.Message) == "" && req.Comment.Observation == "") || !workbenchlink.Current(a.base, req.Revision) {
+	if (req.Operation == "draft" && strings.TrimSpace(req.Comment.Message) == "" && req.Comment.Observation == "") || !workbenchlink.CurrentFor(a.base, a.app, req.Revision) {
 		return changed
 	}
 	model, settings, err := a.chat.models.clientSnapshotForRole(localChatModelSelection{}, req.Inherit)
@@ -210,7 +224,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	}
 	sameModel := a.chat.models.modelGuard(settings, req.Inherit)
 	guard := func(ctx context.Context) error {
-		if !a.valid(l) || !workbenchlink.Current(a.base, req.Revision) {
+		if !a.valid(l) || !workbenchlink.CurrentFor(a.base, a.app, req.Revision) {
 			return errModelScopeChanged
 		}
 		return sameModel(ctx)
@@ -290,7 +304,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		answer, err = l.chatStep(ctx, client, req, role, &reply, guard)
 	} else {
 		ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
-		answer, err = model.Chat(deepseek.WithRequestGuard(ctx, guard), workbenchlink.Instruction+role, []map[string]string{{"role": "user", "content": string(message)}})
+		answer, err = model.Chat(deepseek.WithRequestGuard(ctx, guard), workbenchlink.DraftInstruction(a.app)+role, []map[string]string{{"role": "user", "content": string(message)}})
 	}
 	if guard(ctx) != nil {
 		reply.Error = changed.Error

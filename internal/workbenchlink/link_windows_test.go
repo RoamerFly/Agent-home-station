@@ -8,6 +8,45 @@ import (
 	"wechat-bot/internal/deepseek"
 )
 
+func TestApplicationIsolation(t *testing.T) {
+	base := t.TempDir()
+	b, e := Publish(base, 1234)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := LoadFor(base, "douyin"); e == nil {
+		t.Fatal("shared approval")
+	}
+	d, e := PublishFor(base, "douyin", 1235)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if loaded, e := Load(base); e != nil || loaded != b || b.Key == d.Key {
+		t.Fatal("overwritten grant")
+	}
+	if loaded, e := LoadFor(base, "douyin"); e != nil || loaded != d {
+		t.Fatal("wrong grant")
+	}
+	if Bind(base, "first") != nil || BindFor(base, "douyin", "second") != nil || !Current(base, "first") || CurrentFor(base, "douyin", "first") {
+		t.Fatal("revision crossed apps")
+	}
+	if BindFor(base, "douyin", "") != nil || CurrentFor(base, "douyin", "second") || !Current(base, "first") {
+		t.Fatal("wrong scope revoked")
+	}
+	if _, e := PublishFor(base, "unknown", 1235); e == nil {
+		t.Fatal("unexpected app")
+	}
+	// Check authenticated labels even with an identical key.
+	packet, e := b.seal("bilibili:request", Request{ID: "fixture"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	d.Key = b.Key
+	if _, e := d.Read(bytes.NewReader(packet)); e == nil {
+		t.Fatal("accepted another app's message")
+	}
+}
+
 func TestSessionAndMessageIsolation(t *testing.T) {
 	base := t.TempDir()
 	if _, e := Load(base); e == nil {

@@ -79,6 +79,7 @@ type request struct {
 	Limit    int    `json:"limit"`
 }
 type Library struct {
+	BeforeChange     func() error
 	mu               sync.Mutex
 	root             *os.Root
 	dir              string
@@ -157,6 +158,11 @@ func cacheName(account string) string {
 	return fmt.Sprintf("catalog-%x.bin", sha256.Sum256([]byte(account)))
 }
 func (l *Library) setSession(s session) error {
+	if l.BeforeChange != nil {
+		if err := l.BeforeChange(); err != nil {
+			return err
+		}
+	}
 	s.Revision = rand.Text()
 	if e := l.save("session.bin", s); e != nil {
 		return e
@@ -241,6 +247,11 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 				return nil, errSession
 			}
 			key = l.session.Profile
+		}
+		if l.BeforeChange != nil && l.session.Account != "" {
+			if e := l.BeforeChange(); e != nil {
+				return nil, e
+			}
 		}
 		w, e := l.web.open(l.life, l.profilePath(key), verify)
 		if e != nil {

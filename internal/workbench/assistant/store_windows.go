@@ -100,12 +100,12 @@ func (s *Store) record(name string, out any, update func() error) error {
 	}
 	// Retire the old permission before publishing a new configuration.
 	next := stationRevision()
-	if next != previous && (s.app != "bilibili" || workbenchlink.Bind(s.base, next) != nil) {
+	if next != previous && workbenchlink.BindFor(s.base, s.app, next) != nil {
 		return errStorage
 	}
 	if hostfile.WritePrivate(path, enc) != nil {
 		if next != previous {
-			_ = workbenchlink.Bind(s.base, previous)
+			_ = workbenchlink.BindFor(s.base, s.app, previous)
 		}
 		return errStorage
 	}

@@ -183,9 +183,13 @@ def instructions(name, exe, key, app, version):
 3. 选择作品，点「刷新评论」。点「查看回复」先看本机记录，点「刷新回复」读取对应楼层。「加载更多」先查本机，出现「同步更多」后再点它联网读取。
 4. 如需验证，前往「账号与授权 → 打开网页验证」。在专属窗口操作后回到工作台点「验证完成」，再按需重试读取。
 
-账号状态、作品和评论由当前 Windows 用户加密保存。私有目录为 `%LOCALAPPDATA%/AgentHome/Workbenches/douyin`，专属浏览器资料由 Edge 管理。断开只解除本机绑定，保留原目录和本机记录。切换账号时使用新目录，需重新授权评论读取。
+在「角色及设置」选择 AI 来源。连接工作站时，请先在工作站「角色与模型」保存模型并点击「允许抖音连接」。抖音端可选继承工作站人格，点「保存设置」后使用。工作站重启后需重新授权并保存连接。选择「独立配置 AI」时在抖音端填写服务与模型，只使用应用内角色，不会回退到工作站。
 
-此预览可浏览作品标题、简介、主评论和楼中楼。播放、图片预览、AI、互动写入及发布尚未接入。
+点评论下的「回复」写草稿，或用「AI 回复」起草。生成会把评论昵称、正文、相关主评论和角色信息交给所选模型，可能产生费用。核对后点「采用到草稿」，修改并「保存草稿」。草稿仅保存到本机，不发送到抖音。可在「总览与聊天」按日期查看消耗，未计价的用量不代表免费。
+
+账号状态、作品、评论、AI 设置和草稿由当前 Windows 用户加密保存。私有目录为 `%LOCALAPPDATA%/AgentHome/Workbenches/douyin`，专属浏览器资料由 Edge 管理。断开只解除本机绑定，保留原目录和本机记录。切换账号时使用新目录，需重新授权评论读取。
+
+此预览可浏览作品标题、简介、主评论和楼中楼。播放、图片预览、应用内聊天、互动写入及发布尚未接入。
 """
     if key == "bilibili":
         text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
@@ -579,7 +583,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
         if key == "douyin":
-            version = "0.2.0"
+            version = "0.2.1"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
             version = "0.2.38"

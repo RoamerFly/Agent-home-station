@@ -70,17 +70,6 @@
   }
 
   function sourceName(task) {return task.source==="station"?"工作站 AI":"独立 AI";}
-  function aggregate(rows,category) {
-    const total={category,requests:0,reported_requests:0,input_tokens:0,output_tokens:0,priced_cny_requests:0,priced_usd_requests:0};
-    for(const {meter} of rows) {
-      total.requests+=meter.attempts;
-      total.reported_requests+=meter.reported;
-      total.input_tokens+=meter.input;
-      total.output_tokens+=meter.output;
-    }
-    return total;
-  }
-
   async function publishing(kind,data={},file) {
     const {mid,revision}=host.state.account;
     if(!mid)throw Error("请先在「账号与授权」连接 B 站账号。");
@@ -135,10 +124,7 @@
       const work=url.searchParams.get("work_id");
       const rows=all.filter(row=>(!work || (row.target.account && row.target.work===work)) &&
         (day==="all" || ui.dateKey.format(new Date(row.started))===day));
-      const category=row=>row.kind==="interests"?"创作兴趣":row.kind==="work-vision"?"画面识别":row.kind==="work-understanding"?"作品解读":row.kind==="vision"?"图片识别":row.target.scope==="chat"?"应用内聊天":"评论回复";
-      const items=["station","independent"].flatMap(source=>["应用内聊天","评论回复","图片识别","画面识别","作品解读","创作兴趣"].map(name=>
-        aggregate(rows.filter(row=>row.source===source&&category(row)===name),sourceName({source})+" · "+name)));
-      return {total:aggregate(rows),items:items.filter(item=>item.requests)};
+      return window.standaloneUsage(rows);
     }
     return publicationRequest(url,options);
   }

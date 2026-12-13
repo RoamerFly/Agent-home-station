@@ -318,12 +318,23 @@
       const node = element("button", "cw-nav", icon(glyph), element("span", "", label));
       node.type = "button";
       node.setAttribute("aria-label", label);
-      if (localDouyin && page === "rounds") { node.disabled = true; node.title = "此预览仅开放作品与评论浏览"; }
+      if (localDouyin && page === "rounds") { node.disabled = true; node.title = "此预览暂未开放自动回合"; }
       node.addEventListener("click", () => showPage(page));
       navButtons.set(page, node);
       nav.append(node);
     }
-    const usageBoard = creatorUsageBoard(appURL, request, standalone);
+    async function usageRequest(url) {
+      if (!localDouyin) return request(url);
+      const account = state.account;
+      if (!account?.comments_enabled || account.attempt_id) return window.standaloneUsage([]);
+      const rows = await localDouyin.ai("usage", {login: account.revision});
+      if (state.account?.revision !== account.revision || state.account.attempt_id) throw Error("请重新读取用量");
+      const query = new URL(url, location.href).searchParams;
+      const date = query.get("date"), work = query.get("work_id");
+      return window.standaloneUsage(rows.filter(row => (!work || row.work === work) &&
+        (date === "all" || dateKey.format(new Date(row.started)) === date)));
+    }
+    const usageBoard = creatorUsageBoard(appURL, usageRequest, standalone || localDouyin);
     const cleanupURL = appURL + "/creator-rounds";
     const cleanupJobURL = appURL + "/space-cleanup";
     const cleanup = douyin ? undefined : window.createCreatorWorkbenchCleanup({
@@ -383,6 +394,9 @@
       const changed = state.account?.revision !== value.revision || state.account?.attempt_id !== value.attempt_id;
       state.account = value;
       if (!changed) return;
+      dyAssistant.resetAccount();
+      dyAssistant.showAccount();
+      void usageBoard.refresh();
       state.works = []; state.workID = ""; state.query = "";
       state.workLoaded = state.workComplete = state.moreWorks = false;
       state.workComments.clear(); state.commentStatus.clear(); state.errors.clear();
@@ -415,6 +429,7 @@
       return node;
     }
     function openWork(id) {
+      if (dyAssistant && state.workID !== id && !dyAssistant.leaveDraft()) return;
       if (state.workID !== id) currentWork()?.gallery?.pause();
       state.workID = id;
       state.workTab = "public";
@@ -496,7 +511,7 @@
       }
     }
     function showPage(page) {
-      if (standalone && standalone.leaving(state.page, page) === false) return;
+      if ((standalone || dyAssistant)?.leaving(state.page, page) === false) return;
       if (state.accountPage) {
         state.accountPage = false;
         accountPage.leave();
@@ -505,6 +520,8 @@
       panel.scrollTop = 0;
       render();
       if (localDouyin) {
+        if (page === "settings") void dyAssistant.loadSettings();
+        if (page === "overview") void usageBoard.refresh();
         if (page === "works") {
           if (state.workLoaded) void loadSelectedWork();
           else if (connected() && !state.account.attempt_id) void loadCatalog();
@@ -529,6 +546,7 @@
       }
     }
     function openAccount(section) {
+      if (dyAssistant && (!dyAssistant.leaveDraft() || dyAssistant.leaving(state.page, "account") === false)) return;
       if (standalone && !standalone.canOpenAccount()) return;
       state.page = "settings";
       state.accountPage = true;
@@ -558,6 +576,8 @@
       if (standalone) return standalone.enter(state.page, true);
       if (state.accountPage) return accountPage.enter();
       if (localDouyin) {
+        if (state.page === "settings") await dyAssistant.loadSettings();
+        if (state.page === "overview") await usageBoard.refresh();
         await loadAccount();
         if (connected() && !state.account.attempt_id) await loadCatalog();
         return !state.errors.get("account") && !state.errors.get("works");
@@ -713,13 +733,13 @@
     }
 
     async function loadWorkUsage(work) {
-      if (!work?.video) return;
+      if (!work?.video && !localDouyin) return;
       const name = "usage-" + work.id;
       await run(name, async () => {
         const query = new URLSearchParams({ date: "all", work_id: work.id });
-        const data = await request(appURL + "/workbench/usage?" + query);
+        const data = await usageRequest(appURL + "/workbench/usage?" + query);
         const updated = state.works.find((item) => item.id === work.id);
-        if (updated && (!standalone || updated === work)) updated.usage = data.total;
+        if (updated && (!(standalone || localDouyin) || updated === work)) updated.usage = data.total;
       }, false);
       if (state.page === "works" && state.workTab === "public" && currentWork()?.id === work.id) {
         const target = panel.querySelector(".cw-work-usage");
@@ -742,6 +762,7 @@
       };
     }
     async function loadCatalog(sync = false, next = false) {
+      if (dyAssistant && sync && !dyAssistant.leaveDraft()) return;
       await run("works", async () => {
         let items;
         if (localDouyin) {
@@ -920,11 +941,10 @@
       if (standalone) standalone.overview(conversation, log, input, action);
       if (localDouyin) {
         input.disabled = true;
-        input.placeholder = "独立抖音版尚未接入 AI";
+        input.placeholder = "请在「作品与发布」选择评论，生成回复草稿";
         conversation.querySelector(".cw-chat-head button").replaceWith(button("账号与授权", "quiet", () => openAccount()));
         log.replaceChildren(blank(connected() ? "可以在「作品与发布」查看本人作品和评论。" : "连接创作者账号后，可在「作品与发布」查看本人公开作品和评论。"),
           button(connected() ? "查看公开作品" : "管理账号与授权", "primary", () => connected() ? showPage("works") : openAccount()));
-        for (const control of usageBoard.node.querySelectorAll("button,input")) control.disabled = true;
       }
       const activityList = element("div", "cw-activity-list");
       activityList.tabIndex = 0;
@@ -1501,6 +1521,7 @@
         if (!state.reviews.has(reviewKey(work)) || state.errors.get("review-progress-" + reviewKey(work))) void loadWorkReview(work);
         void loadWorkUsage(work);
       }
+      if (localDouyin && state.account?.comments_enabled) void loadWorkUsage(work);
       if (!standalone && !localDouyin && currentWork() === work && state.workTab === "public" && state.page === "works") {
         void loadWorkUnderstanding(work);
         if ((!douyin || work.video) && work.ownerNote === undefined) void loadWorkNote(work);
@@ -1578,6 +1599,7 @@
 
     async function loadWorkComments(work, { refresh = false, root = "", paint = true, sync = false } = {}) {
       if (douyin && !douyinCommentsAllowed(work)) return;
+      if (dyAssistant && sync && !dyAssistant.leaveDraft()) return;
       const sort = !douyin && !root ? state.commentSort : undefined;
       const key = commentListKey(work, root);
       const previous = state.workComments.get(key);
@@ -2343,12 +2365,12 @@
       if (standalone && work.account && (row.images?.length || row.missingImage || row.rootImage)) {
         standalone.pictureControl(actions, content, work, row);
       }
-      if (standalone && !review) standalone.replyButtons(actions, work, row, root);
+      if (!review) (standalone || dyAssistant)?.replyButtons(actions, work, row, root);
       const status = state.commentStatus.get(key);
       content.append(actions, message("like-" + key));
       if (!douyin) content.append(message("delete-" + key));
       if (status) content.append(element("small", "", status));
-      if (standalone && !review) standalone.attachEditor(content, work, row);
+      if (!review) (standalone || dyAssistant)?.attachEditor(content, work, row);
       if (review) content.append(reviewDraftForm(work, root, row, review.row, review.busy, review.updateConfirm));
       else if (state.editor?.key === key) content.append(commentForm(work, root, row, state.editor, key));
       return element("div", "cw-comment-entry", avatar(author, row.avatar), content);
@@ -2739,9 +2761,9 @@
       const middle = element("section", "cw-public-detail");
       const work = currentWork();
       if (work) {
-        middle.append(element("div", "cw-public-work-heading" + (work.video ? " has-usage" : ""),
+        middle.append(element("div", "cw-public-work-heading" + ((localDouyin ? state.account?.comments_enabled : work.video) ? " has-usage" : ""),
           element("div", "", element("h2", "cw-public-work-title", work.title), element("time", "", (standalone && !work.account ? "快照时间 " : "") + prettyTime(work.published))),
-          work.video && !localDouyin ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.account ? "本人作品" : work.demo ? "示例" : "离线评论") : collectionLink(work)));
+          (localDouyin ? state.account?.comments_enabled : work.video) ? element("span", "cw-work-usage", workUsageText(work)) : null, standalone ? pill(work.account ? "本人作品" : work.demo ? "示例" : "离线评论") : collectionLink(work)));
         if (localDouyin) {
           if (work.desc?.trim() && work.desc !== work.title) middle.append(element("p", "cw-public-work-description", work.desc));
           middle.append(renderWorkComments(work));
@@ -3043,13 +3065,6 @@
     function settings() {
       const intro = element("div", "cw-page-heading", element("h2", "", "角色及设置"),
         element("p", "muted", "管理账号在应用内的创作角色与互动规则。"));
-      if (localDouyin) {
-        return element("div", "cw-page", intro, element("div", "cw-settings",
-          element("section", "cw-settings-form", element("h3", "", "角色设定"),
-            field("AI 来源", element("div", "readonly", "当前独立预览仅开放本人作品与评论浏览。"))),
-          element("aside", "cw-panel cw-persona-preview", element("div", "cw-side-heading", "账号与授权"), connection(),
-            element("div", "cw-account-tools", button("管理账号与授权", "", () => openAccount())))));
-      }
       const form = element("form", "cw-settings-form");
       const appRole = element("textarea");
       appRole.rows = 12; appRole.dataset.focusKey = "app-role";
@@ -3064,6 +3079,7 @@
         state.settingsSaved = false;
         count.textContent = countText();
       });
+      if (localDouyin) return dyAssistant.settings({intro, form, appRole, count, controls: []});
       const interactionReady = connected() && !!state.automation && !state.busy.has("comment-settings");
       const [likes, likeControl] = toggle(!!state.automation?.likes,
         !interactionReady, douyin ? "开关即时保存。处理开启后收到的评论。" : "点赞开启后收到的主评论和楼中楼新回复。", "评论自动点赞");
@@ -3133,6 +3149,9 @@
     document.addEventListener("visibilitychange", () => {
       if (state.page === "rounds" && !document.hidden) void loadRounds();
     });
+    const dyAssistant = localDouyin ? window.createStandaloneAssistant({
+      app, state, openAccount, showPage, render, commentListKey, loadWorkUsage, ui: {element, button, field, select, pill}
+    }, localDouyin.ai) : null;
     if (localDouyin) {
       render();
       void loadAccount();

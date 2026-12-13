@@ -11,11 +11,12 @@ import (
 	"strings"
 
 	creatorassets "wechat-bot/internal/stationui/static"
+	"wechat-bot/internal/workbench/assistant"
 	"wechat-bot/internal/workbench/desktop"
 	"wechat-bot/internal/workbench/douyindesktop"
 )
 
-//go:embed douyin-ui
+//go:embed douyin-ui bili-ui/assistant.js
 var douyinAssets embed.FS
 
 type douyinDesktop struct{}
@@ -26,6 +27,8 @@ func (douyinDesktop) Open(name string) (fs.File, error) {
 		return creatorassets.Files.Open("creator-workbench.html")
 	case "assets/creator-workbench-entry.js":
 		return douyinAssets.Open("douyin-ui/app.js")
+	case "assets/assistant.js":
+		return douyinAssets.Open("bili-ui/assistant.js")
 	case ".":
 		return creatorassets.Files.Open(".")
 	}
@@ -48,6 +51,10 @@ func init() {
 		}
 		defer lib.Close()
 		api := http.NewServeMux()
+		drafts := assistant.New(base, id)
+		drafts.ActiveAccount = lib.Active
+		lib.BeforeChange = drafts.ChangeAccount
+		drafts.RegisterDouyin(api, lib)
 		api.Handle("POST /api/douyin", lib)
 		var in io.Reader
 		if stdio {

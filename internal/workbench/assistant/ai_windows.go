@@ -108,11 +108,8 @@ func (v settings) public() view {
 }
 
 func (s *Store) station(ctx context.Context, v settings, req workbenchlink.Request) (workbenchlink.Reply, error) {
-	if s.app != "bilibili" {
-		return workbenchlink.Reply{}, workbenchlink.ErrOffline
-	}
-	grant, err := workbenchlink.Load(s.base)
-	if err != nil || grant.ID != v.LinkID || !workbenchlink.Current(s.base, v.Revision) {
+	grant, err := workbenchlink.LoadFor(s.base, s.app)
+	if err != nil || grant.ID != v.LinkID || !workbenchlink.CurrentFor(s.base, s.app, v.Revision) {
 		return workbenchlink.Reply{}, workbenchlink.ErrOffline
 	}
 	return grant.Call(ctx, req)
@@ -133,13 +130,10 @@ func (s *Store) inspect(ctx context.Context, v settings) view {
 }
 
 func (s *Store) connect(ctx context.Context, in settings, probe bool) (view, error) {
-	if s.app != "bilibili" {
-		return view{}, workbenchlink.ErrOffline
-	}
 	if in.Key != "" || in.Provider != "" || in.Base != "" || in.Model != "" || in.Thinking != "" || in.LinkID != "" {
 		return view{}, errors.New("连接工作站时无需填写独立服务参数")
 	}
-	grant, err := workbenchlink.Load(s.base)
+	grant, err := workbenchlink.LoadFor(s.base, s.app)
 	if err != nil {
 		return view{}, err
 	}
@@ -290,7 +284,7 @@ func (s *Store) compose(ctx context.Context, input generateRequest, cfg settings
 	}
 	defer c.CloseIdleConnections()
 	// No remembered conversation, previous draft or station prompt is included.
-	system := workbenchlink.Instruction
+	system := workbenchlink.DraftInstruction(s.app)
 	if strings.TrimSpace(cfg.Role) != "" {
 		system += "\n本工作台的角色与表达偏好\n" + cfg.Role
 	}
@@ -328,7 +322,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func (s *Store) Register(mux *http.ServeMux) {
+func (s *Store) registerSettings(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.read()
 		respond(w, s.inspect(r.Context(), v), err)
@@ -387,6 +381,10 @@ func (s *Store) Register(mux *http.ServeMux) {
 		})
 		respond(w, cfg.public(), err)
 	})
+}
+
+func (s *Store) Register(mux *http.ServeMux) {
+	s.registerSettings(mux)
 	mux.HandleFunc("POST /api/draft", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Target Target `json:"target"`

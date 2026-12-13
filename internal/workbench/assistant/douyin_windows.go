@@ -1,0 +1,115 @@
+package assistant
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"wechat-bot/internal/workbenchlink"
+)
+
+type douyinLibrary interface {
+	DraftAccount(revision string) (string, error)
+	ResolveDraft(revision, work, root, id string) (string, workbenchlink.Comment, error)
+}
+type douyinComment struct{ Login, Work, Root, ID string }
+
+func (q douyinComment) resolve(lib douyinLibrary) (Target, prompt, error) {
+	account, p, err := lib.ResolveDraft(q.Login, q.Work, q.Root, q.ID)
+	if err != nil || account == "" {
+		return Target{}, prompt{}, errChanged
+	}
+	return Target{Scope: "account", Account: account, Work: q.Work, ID: q.ID}, p, nil
+}
+
+func (s *Store) RegisterDouyin(mux *http.ServeMux, lib douyinLibrary) {
+	if s.app != "douyin" {
+		panic("wrong assistant for douyin")
+	}
+	s.registerSettings(mux)
+	mux.HandleFunc("POST /api/usage", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Login string }
+		if !readRequest(r, &q) {
+			http.Error(w, "请核对账号", 400)
+			return
+		}
+		owner, e := lib.DraftAccount(q.Login)
+		if e != nil || owner == "" {
+			respond(w, nil, errChanged)
+			return
+		}
+		rows, e := s.generations(nil)
+		if e != nil {
+			respond(w, nil, e)
+			return
+		}
+		// Return only usage fields. Account, role and link identifiers stay private.
+		type usage struct {
+			Source  string              `json:"source"`
+			Started time.Time           `json:"started"`
+			Work    string              `json:"work"`
+			Meter   workbenchlink.Meter `json:"meter"`
+		}
+		visible := []usage{}
+		for _, row := range rows {
+			if row.Application == s.app && row.Target.Account == owner {
+				m := row.Meter
+				m.PersonaVersion, m.StationRevision = "", ""
+				visible = append(visible, usage{row.Source, row.Started, row.Target.Work, m})
+			}
+		}
+		if account, err := lib.DraftAccount(q.Login); err != nil || account != owner {
+			respond(w, nil, errChanged)
+			return
+		}
+		respond(w, visible, nil)
+	})
+	mux.HandleFunc("POST /api/draft", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Target douyinComment
+			Save   *Draft
+		}
+		if !readRequest(r, &in) {
+			http.Error(w, "请重新选择评论", 400)
+			return
+		}
+		t, p, e := in.Target.resolve(lib)
+		if e != nil {
+			respond(w, nil, e)
+			return
+		}
+		d, e := s.draft(t, in.Save)
+		if v, current, err := in.Target.resolve(lib); err != nil || v != t || current != p {
+			respond(w, nil, errChanged)
+			return
+		}
+		respond(w, d, e)
+	})
+	mux.HandleFunc("POST /api/generate", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Target   douyinComment
+			Revision string
+			Comment  prompt
+		}
+		if !readRequest(r, &in) || strings.TrimSpace(in.Comment.Message) == "" {
+			http.Error(w, "请选择有文字内容的评论", 400)
+			return
+		}
+		t, p, e := in.Target.resolve(lib)
+		if e != nil || p != in.Comment {
+			respond(w, nil, errChanged)
+			return
+		}
+		guard := func(ctx context.Context) error {
+			if v, current, err := in.Target.resolve(lib); err != nil || v != t || current != p {
+				return errChanged
+			}
+			return ctx.Err()
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+		defer cancel()
+		result, e := s.generate(ctx, generateRequest{Target: t, Revision: in.Revision, Comment: p, guard: guard})
+		respond(w, result, e)
+	})
+}

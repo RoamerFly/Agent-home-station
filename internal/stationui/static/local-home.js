@@ -9683,14 +9683,15 @@
     } catch (error) { showMessage(error.message || "模型列表暂时不可读取，可直接输入模型名称。", "warn"); }
     finally { button.disabled = false; }
   }
-  async function workbenchAI(action) {
-    const grant = $("#bili-ai-grant"), revoke = $("#bili-ai-revoke"), status = $("#bili-ai-status");
+  async function workbenchAI(action, app = "bili") {
+    const bili = app === "bili";
+    const grant = $("#" + app + "-ai-grant"), revoke = $("#" + app + "-ai-revoke"), status = $("#" + app + "-ai-status");
     if (!grant || !revoke || !status || grant.disabled) return;
     grant.disabled = revoke.disabled = true;
     try {
-      const vision = $("#bili-ai-vision"), video = $("#bili-ai-work-video"), audio = $("#bili-ai-work-audio");
+      const vision = bili && $("#bili-ai-vision"), video = bili && $("#bili-ai-work-video"), audio = bili && $("#bili-ai-work-audio");
       const options = action ? {method: "POST", body: JSON.stringify({action,vision:action==="grant" && !!vision?.checked,work_audio:action==="grant" && !!audio?.checked,work_video:action==="grant" && !!video?.checked})} : {};
-      const {active, vision:enabled, work_audio:allowAudio,work_video:allowVideo} = await request("/api/local/workbench-ai", options);
+      const {active, vision:enabled, work_audio:allowAudio,work_video:allowVideo} = await request(bili ? "/api/local/workbench-ai" : "/api/local/workbench-ai/douyin", options);
       if (video) {
         if (audio) {
           audio.checked = active && !!allowAudio;
@@ -9705,18 +9706,20 @@
       }
       grant.hidden = active;
       revoke.hidden = !active;
-      status.textContent = active ? "已允许。请在 B 站工作台的「角色及设置」中选择连接工作站并保存。" : "未开放连接。请先保存模型配置。";
+      status.textContent = active ? "已允许。请在" + (bili ? " B 站" : "抖音") + "工作台的「角色及设置」中选择连接工作站并保存。" : "未开放连接。请先保存模型配置。";
     } catch (error) {
       status.textContent = error.message;
     } finally { grant.disabled = revoke.disabled = false; }
   }
+  $("#douyin-ai-grant")?.addEventListener("click", () => workbenchAI("grant", "douyin"));
+  $("#douyin-ai-revoke")?.addEventListener("click", () => workbenchAI("revoke", "douyin"));
   $("#bili-ai-grant")?.addEventListener("click", () => workbenchAI("grant"));
   $("#bili-ai-revoke")?.addEventListener("click", () => workbenchAI("revoke"));
 
   async function loadModel(syncForm = false) {
     try {
       state.model = await request("/api/local/model");
-      if (syncForm) { setModelForm(state.model); void workbenchAI(); }
+      if (syncForm) { setModelForm(state.model); void workbenchAI(); void workbenchAI(undefined, "douyin"); }
       syncChatComposerModel(state.model);
       $("#model-setup-note").hidden = chatConfigured(); $("#open-settings-button").hidden = chatConfigured();
     } catch (error) {
