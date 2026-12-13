@@ -37,6 +37,7 @@ type fixtureTransport struct {
 
 var reviewFixture, deliveryFixture, pictureFixture bool
 var rootLike atomic.Int32
+var missedReceipt atomic.Bool
 var fixtureMP4 = []byte("test-only-video")
 
 func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -115,6 +116,7 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		parent := r.PostForm.Get("parent")
 		f.Record("POST " + r.PostForm.Get("root") + " " + parent + " " + r.PostForm.Get("message"))
 		if parent == "106" {
+			missedReceipt.Store(true)
 			return nil, io.ErrUnexpectedEOF
 		}
 		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"rpid":987654321012345678,"reply":{"root":101,"parent":101,"oid":777,"mid":101}}}`))}, nil
@@ -243,6 +245,10 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				mid, id = "101", "107"
 			}
 			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0,"mid":101,"content":{"message":"作者根评论"}},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"action":0,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
+			if root == "104" && deliveryFixture && missedReceipt.Load() {
+				raw = strings.Replace(raw, `"count":1`, `"count":2`, 1)
+				raw = strings.Replace(raw, `"replies":[`, `"replies":[{"oid":777,"type":1,"rpid":987654321012345679,"mid":101,"root":104,"parent":106,"content":{"message":"模拟草稿"}},`, 1)
+			}
 			if pictureFixture && root == "104" {
 				raw = strings.ReplaceAll(raw, `"message":"子回复"`, `"message":"子回复[动图]","emote":{"[动图]":{"gif_url":"//cover.hdslb.com/bfs/animation.gif"}}`)
 			}

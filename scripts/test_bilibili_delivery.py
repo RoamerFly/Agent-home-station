@@ -64,12 +64,28 @@ def exercise(browser, root, exe, model):
         expect(detail).to_contain_text("不会自动重发")
         assert [x for x in log.read_text("utf8").splitlines() if x.startswith("POST ")] == [
             "POST 101 101 人工批准文字", "POST 104 106 模拟草稿"]
+        check = page.get_by_label("互动核对 · 评论 106")
+        before = log.read_bytes()
+        check.get_by_label("核对备注").fill("请保留核对记录")
+        click(page, "保存备注")
+        expect(check).to_contain_text("请保留核对记录")
+        assert log.read_bytes() == before
+        click(page, "查询 B 站现状")
+        expect(check).to_contain_text("候选编号 987654321012345679")
+        expect(detail).not_to_contain_text("回复编号 987654321012345679")
+        expect(page.locator(".cw-round-row")).to_contain_text("已受理 1")
+        expect(page.locator(".cw-round-row")).to_contain_text("待核对")
         after = log.read_bytes()
+        assert after.startswith(before) and b"/x/v2/reply/reply" in after[len(before):]
+        assert b"POST " not in after[len(before):] and b"REACT " not in after[len(before):]
     with launch(browser, exe, root) as page:
         click(page, "执行回合")
         expect(page.locator(".cw-round-row")).to_contain_text("待核对")
         page.locator(".cw-round-row").click()
         expect(page.locator(".cw-round-details")).to_contain_text("回复编号 987654321012345678")
+        detail = page.locator(".cw-round-details")
+        expect(detail).to_contain_text("请保留核对记录")
+        expect(detail).to_contain_text("候选编号 987654321012345679")
         click(page, "已保存草稿")
         expect(page.locator(".cw-round-list .cw-comment")).to_have_count(3)
         expect(page.locator(".cw-round-list")).to_contain_text("人工批准文字")
@@ -97,6 +113,7 @@ def exercise(browser, root, exe, model):
         click(page, "已保存草稿")
         expect(page.locator(".cw-round-list")).to_contain_text("没有可读取的回复草稿")
         expect(page.locator("body")).not_to_contain_text("人工批准文字")
+        expect(page.locator("body")).not_to_contain_text("请保留核对记录")
 
 
 if __name__ == "__main__":
@@ -114,4 +131,4 @@ if __name__ == "__main__":
                 provider.shutdown()
                 worker.join()
                 edge.close()
-    print("Delivery OK: exact review, manual approval, accepted, unavailable, unknown, restart, saved drafts, date filters, account change")
+    print("Delivery OK: exact review, manual approval, accepted, unavailable, unknown, observations, owner notes, restart, saved drafts, date filters, account change")

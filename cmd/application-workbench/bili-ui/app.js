@@ -165,6 +165,7 @@
       state.commentSettingsSaved="";
       assistant.resetAccount();
       tasks=[];
+      checkForms.clear();
       shelf=null;
       state.allDays=false;
       resetHistory();
@@ -309,6 +310,63 @@
       await new Promise(resolve=>setTimeout(resolve,650));
     }
   }
+  const checkForms=new Map();
+  function interactionChecks(group,row){
+    const {element,button,prettyTime}=ui;
+    const {state}=host,epoch=accountEpoch,key=group.id+"/"+row.id;
+    const form=checkForms.get(key)||{note:"",busy:false,error:""};
+    checkForms.set(key,form);
+    const records=row.checks||[];
+    const section=element("section","cw-comment-controls");
+    const target=(group.danmaku?"弹幕 ":"评论 ")+row.id;
+    section.setAttribute("aria-label","互动核对 · "+target);
+    const entry=c=>element("p","",element("strong","",c.source==="platform"?"平台现状":"人工备注"),
+      element("time","",prettyTime(c.time))," · "+c.text);
+    if(records.length>2){
+      const older=element("details","",element("summary","","更早的核对记录（"+(records.length-2)+"）"));
+      for(const record of records.slice(0,-2))older.append(entry(record));
+      section.append(older);
+    }
+    for(const record of records.slice(-2))section.append(entry(record));
+    const note=element("textarea");
+    note.rows=1;
+    note.placeholder="填写核对备注，仅保存在本机";
+    note.value=form.note;
+    note.setAttribute("aria-label","核对备注");
+    note.dataset.focusKey="interaction-note-"+key;
+    const query=button("查询 B 站现状","quiet",()=>void submit("observe"));
+    const save=button("保存备注","quiet",()=>void submit("note"));
+    note.disabled=query.disabled=form.busy;
+    save.disabled=form.busy||!form.note.trim();
+    note.oninput=()=>{form.note=note.value;save.disabled=!form.note.trim();};
+    const status=element("p","cw-status"+(form.error?" error":""),form.busy?"正在核对…":form.error);
+    status.setAttribute("role","status");
+    section.append(element("small","muted",target+" · 核对不会重发。查询结果和备注不改变原回执。"),
+      element("div","cw-tools",query,note,save),status);
+    async function submit(action){
+      if(form.busy||epoch!==accountEpoch||!state.groups.includes(group))return;
+      form.error="";
+      form.busy=true;
+      const payload={action,account:state.account.mid,login:state.account.revision,round:group.id,
+        work:group.workID,id:row.id,count:records.length,note:action==="note"?form.note:""};
+      host.render();
+      try{
+        await api("interaction-check",payload);
+        if(epoch!==accountEpoch)return;
+        if(action==="note")form.note="";
+        await loadRounds();
+      }catch(e){
+        if(epoch!==accountEpoch)return;
+        form.error=e.message;
+        if(e.status===409)await loadRounds();
+      }finally{
+        form.busy=false;
+        if(epoch===accountEpoch&&state.page==="rounds")host.render();
+      }
+    }
+    return section;
+  }
+
   let shelf=null,roundCount=20,taskCount=20;
   function resetHistory(){
     roundCount=taskCount=20;
@@ -596,6 +654,7 @@
       return ui.element("label","cw-tools","每页",input);
     },
     resetHistory,
+    interactionChecks,
     showSaved,
     savedReplies(content){
       if(!shelf)return false;

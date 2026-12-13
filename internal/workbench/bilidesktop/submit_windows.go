@@ -24,6 +24,14 @@ func (l *Library) CurrentLogin(mid, login string) bool {
 	return err == nil && mid != "" && a.MID == mid && a.Revision == login
 }
 
+func interactionSnapshot(rootID string, root map[string]any, children []map[string]any) bilibili.Snapshot {
+	live := bilibili.Snapshot{Checked: 1, Roots: []map[string]any{comment(root)}, Threads: map[string][]map[string]any{}}
+	for _, child := range children {
+		live.Threads[rootID] = append(live.Threads[rootID], comment(child))
+	}
+	return live
+}
+
 // Submit rechecks ownership and the whole live thread under the same lock
 // used by login and refresh. The caller must durably reserve before POST.
 func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve func() error) bilibili.Outcome {
@@ -66,10 +74,7 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	if err != nil {
 		return unsent(err.Error())
 	}
-	live := bilibili.Snapshot{Checked: 1, Roots: []map[string]any{comment(root)}, Threads: map[string][]map[string]any{}}
-	for _, child := range children {
-		live.Threads[in.Root] = append(live.Threads[in.Root], comment(child))
-	}
+	live := interactionSnapshot(in.Root, root, children)
 	targets, err := live.Review(a.MID)
 	if err != nil || targets.Unknown != 0 {
 		return unsent("无法确认楼层作者或回复关系")

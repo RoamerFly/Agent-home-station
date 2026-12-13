@@ -34,7 +34,8 @@ type deliveryRequest struct {
 	Drafts []selection `json:"drafts"`
 }
 type deliveryItem struct {
-	Like string `json:"like,omitempty"`
+	Checks []interactionCheck `json:"checks,omitempty"`
+	Like   string             `json:"like,omitempty"`
 	reviewRow
 	bilibili.Outcome
 }
@@ -155,6 +156,9 @@ func (s *reviewer) localBook(q reviewRequest) (deliveryBook, error) {
 }
 
 func (s *reviewer) registerDelivery(mux *http.ServeMux, lib deliveryLibrary) {
+	if reader, ok := lib.(interactionReader); ok {
+		s.registerInteractionChecks(mux, reader)
+	}
 	mux.HandleFunc("POST /api/delivery", func(w http.ResponseWriter, r *http.Request) {
 		var q deliveryRequest
 		if !readRequest(r, &q) || !commentID.MatchString(q.Account) || q.Login == "" || !lib.CurrentLogin(q.Account, q.Login) {

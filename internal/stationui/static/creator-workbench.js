@@ -1202,6 +1202,9 @@
         if (standalone) {
           const action = group.operation === "like" ? "点赞 · " : group.operation === "unlike" ? "取消点赞 · " : "";
           details.append(blank(action + (row.reply_id ? "平台已受理 · 回复编号 " + row.reply_id : row.reason || "等待提交")));
+          if (group.state !== "running" && (row.like === "uncertain" || row.reply === "uncertain")) {
+            details.append(standalone.interactionChecks(group, row));
+          }
           comments.append(details);
           continue;
         }

@@ -91,6 +91,13 @@ def exercise(browser, exe, root):
         run("02")
         done("待核对")
         assert likes()[-1] == "903"
+        click(page, "执行回合")
+        page.locator(".cw-round-row").filter(has_text="待核对").first.click()
+        click(page, "查询 B 站现状")
+        expect(page.locator(".cw-round-details")).to_contain_text("当前账号未点赞这条弹幕")
+        expect(page.locator(".cw-round-row").first).to_contain_text("待核对")
+        assert likes().count("903") == 1
+        click(page, "角色及设置")
         run("02")
         done("结果待核对")
         assert likes().count("903") == 1

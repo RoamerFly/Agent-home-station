@@ -198,6 +198,8 @@ def instructions(name, exe, key, app, version):
 
 普通对话和允许查询的对话各有记录。聊天按账号登录、权限和 AI 配置版本加密保存在本机 Private 目录。对话只带入当前范围的近期完整问答，原始工具结果仅用于当轮，回答中可能包含查询到的内容。保存新配置、重新登录或变更工作站模型和继承人格后会打开新会话。在「历史会话」里可以只读查看本机可识别的旧对话，返回后继续当前会话。旧版会话缺少登录或配置对应记录时可能无法列出。
 
+在「执行回合」展开待核对的回复、评论点赞或弹幕点赞，点击「查询 B 站现状」会联网读取该账号当前可见的楼层或点赞状态。「保存备注」只写入本机。候选回复和当前点赞状态都无法证明上一次请求已受理。核对不会重发、解除防重复限制或改变原回执。
+
 在「执行回合」选择「全部日期」可跨日查看本机回合及生成记录。点击「已保存草稿」可核对每条评论最后保存的文字，可能包括已发送的内容。修改或发送请在「作品与发布」找到原评论核对。登录后查看当前账号的草稿，退出后可查看示例和离线草稿。旧版草稿需能从本机评论、生成或回合记录匹配到原评论。
 
 **查看评论图片和动图**　升级后先点「刷新评论」。主评论和楼中楼的图片随评论同步到本机，日常浏览不再联网。附件同步不完整时会标出对应评论，刷新后再核对。离线导出不含图片和识别结果。
@@ -562,7 +564,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
         if key == "bilibili":
-            version = "0.2.37"
+            version = "0.2.38"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
