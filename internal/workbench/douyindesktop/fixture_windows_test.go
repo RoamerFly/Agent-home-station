@@ -165,11 +165,14 @@ func fixtureBrowser() browser {
 			if note(path) == "verify" {
 				return sb.DouyinCommentPage{}, sb.ErrDouyinWebLoginRequired
 			}
-			r := sb.DouyinComment{ID: "8000012345678901234", Author: "夏天", AuthorID: "author_1", Text: "这里是哪里？", HasReplies: true, CreatedAt: "2026-12-02T11:00:00Z"}
+			r := sb.DouyinComment{Ownership: "other", ID: "8000012345678901234", Author: "夏天", AuthorID: "author_1", Text: "这里是哪里？", HasReplies: true, CreatedAt: "2026-12-02T11:00:00Z"}
 			switch {
 			case q.RootCommentID == r.ID:
 				r.ID, r.RootCommentID, r.Text, r.Author, r.HasReplies = "8111111111111111111", r.ID, "这是楼中楼内容", "旅人", false
 			case q.Cursor == r.ID:
+				if note(path) == "self" {
+					r.Ownership = "self"
+				}
 				r.ID, r.Text, r.HasReplies = "8222222222222222222", "第二页主评论", false
 			case q.Note:
 				r.Text = "图文评论"

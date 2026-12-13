@@ -19,7 +19,10 @@ type interactionReceipt struct {
 }
 type interactionRecord struct {
 	Current interactionReceipt
-	Sent    map[string]string // text digest -> observed reply ID
+	// An older unliked receipt has no provenance. Keep it excluded.
+	CheckedOnly  bool
+	ManualUnlike bool
+	Sent         map[string]string // text digest -> observed reply ID
 }
 type interactionBook map[string]interactionRecord
 
@@ -30,7 +33,7 @@ func (l *Library) interactions(work string) (string, interactionBook, error) {
 	return name, book, err
 }
 func (l *Library) withReceipts(work string, p commentPage) (commentPage, error) {
-	p.Authors = nil
+	p.Authors, p.Ownership, p.Liked = nil, nil, nil
 	_, book, err := l.interactions(work)
 	if err != nil {
 		return commentPage{}, err
@@ -43,6 +46,7 @@ func (l *Library) withReceipts(work string, p commentPage) (commentPage, error) 
 	return p, nil
 }
 
+var errSkipped = errors.New("评论或互动状态已变化")
 var errTarget = errors.New("作品、账号或评论已变化，请刷新后重新核对")
 var errDraft = errors.New("草稿已变化，请重新打开并确认保存的内容")
 var errPending = errors.New("上一次提交结果待核对，请先查看抖音原页面，工作台不会自动重发")
@@ -117,6 +121,9 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 	record := book[q.Comment]
 	receipt := record.Current
 	if receipt.Version != q.Version {
+		if q.Action == "like" && q.beforeReview != nil {
+			return nil, errSkipped
+		}
 		return nil, errors.New("互动记录已变化，请刷新评论核对结果")
 	}
 	var text, digest string
@@ -150,6 +157,8 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 		return l.save(name, book)
 	}
 	reserved := false
+	manual := record.ManualUnlike || receipt.Like == "unliked" && !record.CheckedOnly
+	record.ManualUnlike = manual
 	before := func(call context.Context) error {
 		if q.beforeReview != nil {
 			if e := q.beforeReview(call); e != nil {
@@ -170,6 +179,9 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 			pending.Reply, pending.ReplyID = "uncertain", ""
 		} else {
 			pending.Like = "uncertain"
+			if q.Action == "unlike" {
+				record.ManualUnlike = true
+			}
 		}
 		if err := persist(pending); err != nil {
 			return err
@@ -216,16 +228,22 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 		record.Sent[digest] = remote
 	case !reply && err == nil && state == sb.DouyinInteractionApplied && (code == "already_applied" || reserved && code == "applied"):
 		receipt.Like = "liked"
+		if !check {
+			record.ManualUnlike = q.Action == "unlike"
+			record.CheckedOnly = false
+		}
 		if q.Action == "unlike" {
 			receipt.Like = "unliked"
 		}
 	case check && code == "receipt_not_found" && errors.Is(err, sb.ErrDouyinInteractionUnknown):
+		record.CheckedOnly = !record.ManualUnlike
 		receipt.Like = "unliked"
 	case reserved && state != sb.DouyinInteractionCancelled && !(state == sb.DouyinInteractionFailed && code == "platform_rejected"):
 		receipt = record.Current
 	default:
 		if reserved {
 			// A proven cancellation or rejection left the visible state unchanged.
+			record.ManualUnlike = manual
 			record.Current = receipt
 			book[row.ID] = record
 			if e := l.save(name, book); e != nil {
@@ -241,6 +259,9 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 		if code == "platform_rejected" || code == "platform_rate_limited" {
 			return nil, errors.New("抖音拒绝或限制了本次互动，请稍后检查原页面")
 		}
+		if !reserved && q.Action == "like" && q.beforeReview != nil && (code == "comment_unavailable" || code == "comment_changed" || code == "comment_author_changed" || code == "comment_identity_ambiguous") {
+			return nil, errSkipped
+		}
 		if code == "comment_unavailable" || code == "comment_changed" || code == "creator_changed" || err != nil && code == "" {
 			return nil, errTarget
 		}
@@ -253,6 +274,9 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 	}
 	if l.session.Revision != q.Revision {
 		return nil, errSession
+	}
+	if q.Action == "like" && q.beforeReview != nil && code == "already_applied" {
+		return nil, errAlreadyLiked
 	}
 	return record.Current, nil
 }

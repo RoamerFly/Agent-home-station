@@ -19,6 +19,8 @@ type DouyinCommentRelation struct {
 	Text           string
 	AuthorName     string
 	Mentions       []DouyinCommentMention
+	secUID         string
+	liked          bool
 }
 
 type DouyinCommentMention struct {
@@ -120,10 +122,12 @@ func parseDouyinCommentRelationRow(raw []byte, workID, rootID string, seen map[s
 	if json.Unmarshal(row["text"], &body) != nil || len(body) > 8192 || strings.TrimSpace(body) == "" {
 		return DouyinCommentRelation{}, nil, ErrDouyinCommentsUnavailable
 	}
-	var name string
+	var name, sec string
+	_ = json.Unmarshal(user["sec_uid"], &sec)
+	digg := string(bytes.TrimSpace(row["user_digged"]))
 	_ = json.Unmarshal(user["nickname"], &name)
 	return DouyinCommentRelation{CID: cid, WorkID: workID, ReplyID: replyID,
-		ReplyToReplyID: directID, AuthorUID: uid, AuthorName: name, Text: body,
+		ReplyToReplyID: directID, AuthorUID: uid, AuthorName: name, secUID: sec, liked: digg == "1" || digg == "true", Text: body,
 		Mentions: parseDouyinCommentMentions(body, row["text_extra"])}, row, nil
 }
 

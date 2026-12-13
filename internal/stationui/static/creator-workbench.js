@@ -1254,7 +1254,7 @@
         const verb = group.danmaku ? "弹幕点赞" : group.operation === "like" ? "点赞" : group.operation === "unlike" ? "取消点赞" : "回复";
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
           element("span", "", time), pill(roundStatuses[status], status === "completed" ? "green" : ""),
-          element("span", "", group.delivery ? "收到回复编号 " + group.items.filter(item => item.state === "accepted").length + " / " + group.items.length : localDouyin ? "通知 " + group.comments.length + " 条" : standalone ? (group.automatic ? "自动" : "") + verb + " " + group.comments.length + " · 已受理 " + group.comments.filter(item => (group.operation ? item.like : item.reply) === "accepted").length :
+          element("span", "", group.delivery ? localDouyin.deliverySummary(group) : localDouyin ? "通知 " + group.comments.length + " 条" : standalone ? (group.automatic ? "自动" : "") + verb + " " + group.comments.length + " · 已受理 " + group.comments.filter(item => (group.operation ? item.like : item.reply) === "accepted").length :
             (group.comments.some((item) => item.danmaku) ? "互动 " : "评论 ") + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
             " · 已回复 " + group.comments.filter((item) => item.reply === "accepted").length));
         row.type = "button";
@@ -2029,14 +2029,14 @@
       if (!workReviewBusy(work)) void revealReviewThreads(work, state.fullReviewLists.has(key));
     }
 
-    async function sendSavedReview(work, rows, batch = false) {
-      if (workReviewBusy(work) || !rows.length) return;
+    async function sendSavedReview(work, rows, batch = false, likes = false) {
+      if (workReviewBusy(work) || !likes && !rows.length) return;
       const key = reviewKey(work);
-      work.reviewAction = "review-confirm";
+      work.reviewAction = likes ? "review-likes" : "review-confirm";
       const task = run("review-" + key, async () => {
-        const round = await batchReview.sendReview(work, rows, batch);
+        const round = likes ? await localDouyin.batchLikes(work) : await batchReview.sendReview(work, rows, batch);
         if (!round || !state.works.includes(work)) return;
-        state.reviews.delete(key);
+        if (!likes) state.reviews.delete(key);
         if (localDouyin) {
           state.workComments.clear();
           state.expanded = round.id; state.workFilter = work.id; state.statusFilter = ""; state.allDays = true;
@@ -2671,7 +2671,7 @@
             if (draft.id !== draft.root) reviewRoots.get(draft.root).push(draft);
           }
         }
-        const progressText = work.reviewAction === "review-confirm" ? "正在加入执行回合…" : "正在生成回复草稿…";
+        const progressText = work.reviewAction === "review-likes" ? "正在核对点赞范围…" : work.reviewAction === "review-confirm" ? "正在加入执行回合…" : "正在生成回复草稿…";
         const job = state.reviewJobs.get(key);
         const saving = batchReview && state.busy.has("review-save-" + key);
         const feedback = element("p", "cw-status", saving ? "正在保存…" : waiting && (douyin && !localDouyin || job?.state !== "running") ? progressText : work.reviewFeedback || "");
@@ -2804,12 +2804,13 @@
         const control = button(generating ? "正在生成…" : label, "", () => {
           state.roundFeedback = "";
           if (replies) void generateWorkReview(work);
+          else if (localDouyin) void sendSavedReview(work, [], true, true);
           else void submitCommentRound("batch", likes, replies, work.id);
         });
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
         if (generating) control.setAttribute("aria-busy", "true");
-        control.title = localDouyin && replies ? "按已同步的主评论和楼中楼生成待审草稿" : work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
-        control.disabled = localDouyin && replies ? !work || !douyinCommentsAllowed(work) || workReviewBusy(work) :
+        control.title = localDouyin ? (replies ? "按已同步的主评论和楼中楼生成待审草稿" : state.account?.likes_enabled ? "核对已同步的主评论和楼中楼后点赞" : "请在账号与授权中开启点赞权限") : work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
+        control.disabled = localDouyin ? !work || !douyinCommentsAllowed(work) || workReviewBusy(work) || likes && !state.account?.likes_enabled :
           !(standalone ? work?.account : ready) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }

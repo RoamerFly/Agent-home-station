@@ -37,19 +37,35 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     const key = reviewKey(work);
     if ((state.reviews.get(key)||[]).some(row=>row.draft!==row.editor)||assistant.hasDraftChanges()) throw Error("请先保存全部修改。");
     const args = {work:work.id,job:state.reviewJobs.get(key)?.id,drafts:rows.map(({id,version})=>({id,version}))};
+    return confirmRound(work,key,args);
+  };
+  local.batchLikes = async work => {
+    check(work);
+    const key=reviewKey(work);
+    if ((state.reviews.get(key)||[]).some(row=>row.draft!==row.editor)||assistant.hasDraftChanges()) throw Error("请先保存全部修改。");
+    return confirmRound(work,key,{work:work.id,operation:"like"});
+  };
+  function exclusions(round) {
+    const names={self:"本人",unknown:"归属或信息不明",manual:"手动取消过",liked:"已点赞",pending:"待核对"};
+    const counts=Object.entries(names).filter(([k])=>round.skipped?.[k]).map(([k,v])=>v+" "+round.skipped[k]+" 条");
+    return counts.length?"跳过"+counts.join("、")+"。":"";
+  }
+  async function confirmRound(work,key,args) {
     const {round,proof} = await call("delivery",{action:"preview",...args});
+    const likes=round.operation==="like";
+    if (likes && !round.items?.length) throw Error("没有可点赞的评论。"+exclusions(round)+(round.skipped?.unknown?"请刷新评论或回复后再核对。":""));
     if (currentWork()!==work || state.page!=="works") return;
     const dialog=element("dialog","cw-cleanup cw-cleanup-confirm");
-    dialog.setAttribute("aria-label","核对发送内容");
-    const back=button("返回修改","",()=>dialog.close());
+    dialog.setAttribute("aria-label",likes?"核对点赞范围":"核对发送内容");
+    const back=button(likes?"返回":"返回修改","",()=>dialog.close());
     back.autofocus=true;
     const items=element("div","cw-cleanup-results");
     for (const row of round.items) items.append(element("article","cw-comment",
-      element("b","",row.author+" · 评论 "+row.id),element("p","",row.text),element("p","cw-message-body","回复 · "+row.draft)));
-    dialog.append(element("h3","","向抖音发送 "+round.items.length+" 条公开回复？"),
+      element("b","",row.author+" · 评论 "+row.id),element("p","",row.text),likes?null:element("p","cw-message-body","回复 · "+row.draft)));
+    dialog.append(element("h3","",likes?"为这 "+round.items.length+" 条评论点赞？":"向抖音发送 "+round.items.length+" 条公开回复？"),
       element("p","",round.title+" · "+work.id),items,
-      element("p","muted","请逐条核对评论和回复。遇到异常会停止后续提交。可在执行回合取消剩余任务。"),
-      element("div","cw-tools",back,button("确认发送到抖音","primary",()=>dialog.close("approve"))));
+      element("p","muted",likes?"仅处理已同步的主评论和楼中楼。"+exclusions(round)+"提交时会再次核对，已点赞和失效项会跳过。可在执行回合取消剩余任务。":"请逐条核对评论和回复。遇到异常会停止后续提交。可在执行回合取消剩余任务。"),
+      element("div","cw-tools",back,button(likes?"确认点赞":"确认发送到抖音","primary",()=>dialog.close("approve"))));
     root.append(dialog);
     const decision=new Promise(resolve=>dialog.addEventListener("close",()=>resolve(dialog.returnValue),{once:true}));
     dialog.showModal();
@@ -57,14 +73,21 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     dialog.remove();
     if (approved!=="approve"||currentWork()!==work||key!==reviewKey(work)) return;
     return call("delivery",{action:"start",...args,confirm:proof});
-  };
+  }
   local.deliveryRounds = async () => {
     const data=await call("delivery",{action:"list"});
     return (data.rounds||[]).map(d=>({...d,workID:d.work_id,delivery:true,comments:d.items}));
   };
+  local.deliverySummary = group => {
+    const count=(...states)=>group.items.filter(row=>states.includes(row.state)).length;
+    const skipped=count("already","skipped");
+    return group.operation==="like"?"新增点赞 "+count("liked")+" / "+group.items.length+(skipped?" · 执行时跳过 "+skipped:""):
+      "收到回复编号 "+count("accepted")+" / "+group.items.length;
+  };
   local.deliveryDetail = (group,work) => {
-    const details=element("section","cw-timeline",element("h3","","评论回复"),
-      element("p","muted","已提交的回复无法通过取消回合撤回。结果待核对时请查看抖音原页面。"),
+    const likes=group.operation==="like";
+    const details=element("section","cw-timeline",element("h3","",likes?"评论点赞":"评论回复"),
+      element("p","muted",likes?exclusions(group)+"取消回合只停止后续操作。待核对项可在作品评论中核对点赞。":"已提交的回复无法通过取消回合撤回。结果待核对时请查看抖音原页面。"),
       work?button("查看作品评论","quiet",()=>openWork(work.id)):null);
     if(group.state==="running") {
       const stop=button(group.stopping?"取消中…":"取消回合","quiet",async()=>{
@@ -76,10 +99,10 @@ window.attachDouyinReview = function(local, host, assistant, root) {
       stop.disabled=!!group.stopping;
       details.append(stop);
     }
-    const names={queued:"等待提交",submitting:"正在提交",accepted:"回复编号",failed:"未确认",uncertain:"待核对",cancelled:"未提交"};
+    const names={liked:"已点赞",already:"原已点赞，已跳过",skipped:"评论或状态已变化，已跳过",queued:"等待提交",submitting:"正在提交",accepted:"回复编号",failed:"未确认",uncertain:"待核对",cancelled:"未提交"};
     const list=element("section","cw-comments",element("h3","",group.title));
     for(const item of group.items) list.append(element("article","cw-comment",element("b","",item.author+" · "+item.id),
-      element("p","",item.text),element("p","cw-message-body","回复 · "+item.draft),
+      element("p","",item.text),likes?null:element("p","cw-message-body","回复 · "+item.draft),
       element("small","",names[item.state]+" "+(item.reply_id||item.reason||""))));
     return element("div","cw-panel cw-round-details",details,list);
   };

@@ -10,6 +10,8 @@ import (
 // opaque value copied from the web site.
 type DouyinCommentsRequest struct {
 	VideoID string
+	// CreatorAccount enables passive ownership checks for the standalone app.
+	CreatorAccount string
 	// Note selects the public image post route for this work ID.
 	Note bool
 	// RootCommentID selects the replies of one verified main comment. An empty
@@ -29,6 +31,9 @@ type DouyinComment struct {
 	Text          string
 	CreatedAt     string // RFC3339 only; relative page labels are deliberately omitted.
 	HasReplies    bool
+	// In-memory verdict only. Never infer ownership from names or missing data.
+	Ownership    string `json:"-"`
+	AlreadyLiked bool   `json:"-"`
 }
 
 // DouyinCommentPage is deliberately explicit about incomplete reads.  When

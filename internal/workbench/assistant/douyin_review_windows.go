@@ -18,8 +18,8 @@ import (
 )
 
 type dyDeliveryRequest struct {
-	Action, Login, Work, Job, Confirm string
-	Drafts                            []selection
+	Action, Login, Work, Job, Confirm, Operation string
+	Drafts                                       []selection
 }
 type dyDeliveryRow struct {
 	ID     string `json:"id"`
@@ -31,13 +31,15 @@ type dyDeliveryRow struct {
 	Reason string `json:"reason,omitempty"`
 }
 type dyDelivery struct {
-	ID       string          `json:"id"`
-	Work     string          `json:"work_id"`
-	Title    string          `json:"title"`
-	Start    time.Time       `json:"start"`
-	State    string          `json:"state"`
-	Items    []dyDeliveryRow `json:"items"`
-	Stopping bool            `json:"stopping"`
+	Operation string          `json:"operation,omitempty"`
+	Skipped   map[string]int  `json:"skipped,omitempty"`
+	ID        string          `json:"id"`
+	Work      string          `json:"work_id"`
+	Title     string          `json:"title"`
+	Start     time.Time       `json:"start"`
+	State     string          `json:"state"`
+	Items     []dyDeliveryRow `json:"items"`
+	Stopping  bool            `json:"stopping"`
 }
 type dyLedger struct {
 	Rounds []dyDelivery `json:"rounds"`
@@ -173,36 +175,54 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 	default:
 		return nil, errConflict
 	}
-	if !commentID.MatchString(q.Work) || len(in.Drafts) == 0 {
+	likes := in.Operation == "like"
+	if !commentID.MatchString(q.Work) || (likes && (len(in.Drafts) != 0 || in.Job != "")) || (!likes && (in.Operation != "" || len(in.Drafts) == 0)) {
 		return nil, errConflict
 	}
 	if len(b.Rounds) > 0 && b.Rounds[0].State == "running" {
-		return nil, errors.New("已有发送任务，请在执行回合查看进度")
+		return nil, errors.New("已有互动任务，请在执行回合查看进度")
 	}
-	j, e := s.status(q)
-	if e != nil || j.ID == "" || j.ID != in.Job || j.State == "running" || s.scope(ctx, q, j) != nil {
-		return nil, errReviewStale
-	}
-	set, e := s.desktop.Review(ctx, q.Account, q.Login, q.Work)
-	if e != nil || set.Snapshot != j.Scope.Snapshot {
-		return nil, errReviewStale
-	}
-	allowed := map[string]bool{}
-	for _, id := range j.IDs {
-		allowed[id] = true
-	}
-	round := dyDelivery{Work: q.Work, Title: set.Title, State: "running"}
-	for _, sel := range in.Drafts {
-		t, ok := set.Targets[sel.ID]
-		if !ok || !allowed[sel.ID] || sel.Version == "" {
+	var j reviewJob
+	var set reviewdata.ReviewSet
+	var round dyDelivery
+	if likes {
+		var skipped map[string]int
+		set, skipped, e = s.desktop.LikeReview(ctx, q.Account, q.Login, q.Work)
+		if e != nil {
+			return nil, e
+		}
+		round = dyDelivery{Operation: "like", Work: q.Work, Title: set.Title, State: "running", Skipped: skipped}
+		for _, t := range set.Items {
+			round.Items = append(round.Items, dyDeliveryRow{ID: t.ID, Author: t.Author, Text: t.Text, State: "queued"})
+			in.Drafts = append(in.Drafts, selection{ID: t.ID, Version: t.Keys})
+		}
+		j.Scope.Snapshot = set.Snapshot
+	} else {
+		j, e = s.status(q)
+		if e != nil || j.ID == "" || j.ID != in.Job || j.State == "running" || s.scope(ctx, q, j) != nil {
 			return nil, errReviewStale
 		}
-		delete(allowed, sel.ID)
-		d, e := s.draft(q.target(sel.ID), nil)
-		if e != nil || d.Revision != sel.Version || strings.TrimSpace(d.Text) == "" {
-			return nil, errConflict
+		set, e = s.desktop.Review(ctx, q.Account, q.Login, q.Work)
+		if e != nil || set.Snapshot != j.Scope.Snapshot {
+			return nil, errReviewStale
 		}
-		round.Items = append(round.Items, dyDeliveryRow{ID: t.ID, Author: t.Author, Text: t.Text, Draft: d.Text, State: "queued"})
+		allowed := map[string]bool{}
+		for _, id := range j.IDs {
+			allowed[id] = true
+		}
+		round = dyDelivery{Work: q.Work, Title: set.Title, State: "running"}
+		for _, sel := range in.Drafts {
+			t, ok := set.Targets[sel.ID]
+			if !ok || !allowed[sel.ID] || sel.Version == "" {
+				return nil, errReviewStale
+			}
+			delete(allowed, sel.ID)
+			d, e := s.draft(q.target(sel.ID), nil)
+			if e != nil || d.Revision != sel.Version || strings.TrimSpace(d.Text) == "" {
+				return nil, errConflict
+			}
+			round.Items = append(round.Items, dyDeliveryRow{ID: t.ID, Author: t.Author, Text: t.Text, Draft: d.Text, State: "queued"})
+		}
 	}
 	head := ""
 	if len(b.Rounds) > 0 {
@@ -213,7 +233,7 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 	if in.Action == "preview" {
 		return map[string]any{"proof": proof, "round": round}, nil
 	}
-	if in.Confirm != proof {
+	if in.Confirm != proof || len(round.Items) == 0 {
 		return nil, errConflict
 	}
 	release, e := s.deliveryLease(q)
@@ -226,7 +246,12 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 		return nil, errReviewBusy
 	}
 	both := func() { unlock(); release() }
-	if now, err := s.status(q); err != nil || now.ID != j.ID {
+	if likes {
+		if !s.desktop.CanLike(q.Account, q.Login) {
+			both()
+			return nil, errReviewStale
+		}
+	} else if now, err := s.status(q); err != nil || now.ID != j.ID {
 		both()
 		return nil, errReviewStale
 	}
@@ -242,15 +267,27 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 		both()
 		return nil, e
 	}
-	go s.send(q, j, round.ID, in.Drafts, set, both)
+	go s.send(q, j, likes, round.ID, in.Drafts, set, both)
 	return round, nil
 }
 
-func (s dyService) send(q reviewRequest, j reviewJob, id string, rows []selection, set reviewdata.ReviewSet, release func()) {
+func (s dyService) send(q reviewRequest, j reviewJob, likes bool, id string, rows []selection, set reviewdata.ReviewSet, release func()) {
 	defer release()
 	final := "completed"
+	check := func(ctx context.Context) error {
+		if !likes {
+			return s.scope(ctx, q, j)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !s.desktop.CanLike(q.Account, q.Login) {
+			return errReviewStale
+		}
+		return nil
+	}
 	for i, sel := range rows {
-		if s.scope(s.lifetime, q, j) != nil {
+		if check(s.lifetime) != nil {
 			final = "changed"
 			break
 		}
@@ -266,7 +303,7 @@ func (s dyService) send(q reviewRequest, j reviewJob, id string, rows []selectio
 		}
 		var guardErr error
 		before := func(call context.Context) error {
-			if guardErr = s.scope(call, q, j); guardErr != nil {
+			if guardErr = check(call); guardErr != nil {
 				return guardErr
 			}
 			b, e := s.ledger(q, nil)
@@ -275,7 +312,13 @@ func (s dyService) send(q reviewRequest, j reviewJob, id string, rows []selectio
 			}
 			return guardErr
 		}
-		state, remote, err := s.desktop.SubmitReviewed(s.lifetime, q.Account, q.Login, q.Work, set.Targets[sel.ID], sel.Version, before)
+		var state, remote string
+		var err error
+		if likes {
+			state, err = s.desktop.SubmitReviewedLike(s.lifetime, q.Account, q.Login, q.Work, set.Targets[sel.ID], before)
+		} else {
+			state, remote, err = s.desktop.SubmitReviewed(s.lifetime, q.Account, q.Login, q.Work, set.Targets[sel.ID], sel.Version, before)
+		}
 		reason := ""
 		if err != nil {
 			state, reason = "failed", err.Error()
@@ -294,6 +337,9 @@ func (s dyService) send(q reviewRequest, j reviewJob, id string, rows []selectio
 			return nil
 		}); e != nil {
 			return
+		}
+		if likes && (state == "liked" || state == "already" || state == "skipped") {
+			continue
 		}
 		if state != "accepted" {
 			if final == "completed" {

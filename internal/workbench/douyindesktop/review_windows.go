@@ -14,11 +14,21 @@ import (
 // Include only locally reachable comments. The desktop never submits an
 // identity supplied by a model, nor opens a browser during drafting.
 func (l *Library) Review(ctx context.Context, owner, revision, id string) (reviewdata.ReviewSet, error) {
+	return l.collectReview(ctx, owner, revision, id, nil)
+}
+
+func (l *Library) LikeReview(ctx context.Context, owner, revision, id string) (reviewdata.ReviewSet, map[string]int, error) {
+	skipped := map[string]int{}
+	set, err := l.collectReview(ctx, owner, revision, id, skipped)
+	return set, skipped, err
+}
+
+func (l *Library) collectReview(ctx context.Context, owner, revision, id string, skipped map[string]int) (reviewdata.ReviewSet, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var set reviewdata.ReviewSet
 	active, err := l.active()
-	if err != nil || active != owner || l.session.Revision != revision || !numeric.MatchString(id) {
+	if err != nil || active != owner || l.session.Revision != revision || skipped != nil && !l.session.Likes || !numeric.MatchString(id) {
 		return set, errSession
 	}
 	var c catalog
@@ -66,11 +76,35 @@ func (l *Library) Review(ctx context.Context, owner, revision, id string) (revie
 				if parent == "" {
 					parent = row.ID
 				}
-				receipt := book[row.ID].Current
+				record := book[row.ID]
+				receipt := record.Current
+				reason := ""
+				if skipped != nil {
+					switch {
+					case page.Ownership[row.ID] == "self":
+						reason = "self"
+					case page.Ownership[row.ID] != "other":
+						reason = "unknown"
+					case receipt.Like == "uncertain":
+						reason = "pending"
+					case record.ManualUnlike || receipt.Like == "unliked" && !record.CheckedOnly:
+						reason = "manual"
+					case receipt.Like == "liked" || page.Liked[row.ID]:
+						reason = "liked"
+					}
+				}
 				if row.Proof == "" || page.Authors[row.ID] == "" || strings.TrimSpace(row.Text) == "" {
 					set.Unknown++
-				} else if receipt.Reply == "" {
+					if skipped != nil {
+						skipped["unknown"]++
+					}
+				} else if reason != "" {
+					skipped[reason]++
+				} else if skipped != nil || receipt.Reply == "" {
 					target := reviewdata.ReviewTarget{ID: row.ID, Root: parent, Author: row.Author, Text: row.Text, RootText: rootText, Identity: row.Proof, Keys: receipt.Version}
+					if skipped != nil {
+						target.Observation = receipt.Version
+					}
 					set.Items = append(set.Items, target)
 					set.Targets[row.ID] = target
 				}
@@ -118,4 +152,32 @@ func (l *Library) CanReply(owner, login string) bool {
 	defer l.mu.Unlock()
 	active, e := l.active()
 	return e == nil && owner == active && l.session.Revision == login && l.session.Replies
+}
+
+var errAlreadyLiked = errors.New("页面已点赞")
+
+func (l *Library) CanLike(owner, login string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	active, e := l.active()
+	return e == nil && owner == active && l.session.Revision == login && l.session.Likes
+}
+
+func (l *Library) SubmitReviewedLike(ctx context.Context, owner, login, work string, t reviewdata.ReviewTarget, before func(context.Context) error) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.session.Account != owner || before == nil {
+		return "", errSession
+	}
+	result, err := l.handle(ctx, request{Action: "like", Revision: login, Work: work, Comment: t.ID, Root: t.Root, Proof: t.Identity, Version: t.Keys, Confirm: true, beforeReview: before})
+	switch err {
+	case errAlreadyLiked:
+		return "already", nil
+	case errSkipped:
+		return "skipped", nil
+	case nil:
+		return result.(interactionReceipt).Like, nil
+	default:
+		return "", err
+	}
 }

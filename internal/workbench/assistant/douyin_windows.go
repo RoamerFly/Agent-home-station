@@ -13,6 +13,9 @@ import (
 type douyinLibrary interface {
 	ReviewLibrary
 	CanReply(owner, login string) bool
+	CanLike(owner, login string) bool
+	LikeReview(context.Context, string, string, string) (reviewdata.ReviewSet, map[string]int, error)
+	SubmitReviewedLike(context.Context, string, string, string, reviewdata.ReviewTarget, func(context.Context) error) (string, error)
 	SubmitReviewed(context.Context, string, string, string, reviewdata.ReviewTarget, string, func(context.Context) error) (string, string, error)
 	chatLibrary
 	Active() (string, error)

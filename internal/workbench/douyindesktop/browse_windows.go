@@ -36,11 +36,13 @@ type comment struct {
 }
 type commentPage struct {
 	// Internal only. Removed before returning the page to the desktop.
-	Authors  map[string]string `json:"authors,omitempty"`
-	Items    []comment         `json:"items"`
-	Next     string            `json:"next_cursor"`
-	Complete bool              `json:"complete"`
-	Synced   string            `json:"synced_at"`
+	Ownership map[string]string `json:"ownership,omitempty"`
+	Liked     map[string]bool   `json:"liked,omitempty"`
+	Authors   map[string]string `json:"authors,omitempty"`
+	Items     []comment         `json:"items"`
+	Next      string            `json:"next_cursor"`
+	Complete  bool              `json:"complete"`
+	Synced    string            `json:"synced_at"`
 }
 type thread struct{ Pages map[string]commentPage }
 
@@ -231,7 +233,7 @@ func (l *Library) readComments(ctx context.Context, q request, c *catalog, w wor
 		return nil, errPage
 	}
 	raw, e := l.web.comments(ctx, l.profilePath(l.session.Profile), sb.DouyinCommentsRequest{
-		VideoID: w.ID, Note: w.Kind == "images", RootCommentID: q.Root, Cursor: q.Cursor, Limit: q.Limit,
+		CreatorAccount: l.session.Account, VideoID: w.ID, Note: w.Kind == "images", RootCommentID: q.Root, Cursor: q.Cursor, Limit: q.Limit,
 	}, ctx.Err)
 	if e != nil {
 		if errors.Is(e, sb.ErrDouyinWebLoginRequired) {
@@ -242,7 +244,7 @@ func (l *Library) readComments(ctx context.Context, q request, c *catalog, w wor
 		}
 		return nil, errors.New("评论读取失败，本机记录已保留。请检查登录或稍后重试")
 	}
-	page := commentPage{Authors: map[string]string{}, Synced: time.Now().UTC().Format(time.RFC3339), Complete: raw.Complete}
+	page := commentPage{Ownership: map[string]string{}, Liked: map[string]bool{}, Authors: map[string]string{}, Synced: time.Now().UTC().Format(time.RFC3339), Complete: raw.Complete}
 	for _, row := range raw.Comments {
 		if !numeric.MatchString(row.ID) || seen[row.ID] || row.ID == q.Root || row.RootCommentID != q.Root {
 			return nil, errPage
@@ -251,6 +253,12 @@ func (l *Library) readComments(ctx context.Context, q request, c *catalog, w wor
 		item := comment{ID: row.ID, Author: row.Author, Text: row.Text, Time: row.CreatedAt, HasReplies: row.HasReplies}
 		if row.AuthorID != "" {
 			page.Authors[row.ID] = row.AuthorID
+			if row.Ownership == "other" || row.Ownership == "self" {
+				page.Ownership[row.ID] = row.Ownership
+			}
+			if row.AlreadyLiked {
+				page.Liked[row.ID] = true
+			}
 			item.Proof = rand.Text()
 		}
 		page.Items = append(page.Items, item)

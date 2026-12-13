@@ -70,14 +70,15 @@ func readDouyinComments(ctx context.Context, profile, target string, req DouyinC
 		return DouyinCommentPage{}, fmt.Errorf("%w: %v", ErrDouyinCommentsUnavailable, err)
 	}
 	defer closeDouyinHomeSession(session)
-	page, readErr := readDouyinCommentsSession(readCtx, session, target, req.RootCommentID, req.Cursor, limit, authorize, localFixture)
+	page, readErr := readDouyinCommentsSession(readCtx, session, target, req, limit, authorize, localFixture)
 	if ctxErr := readCtx.Err(); ctxErr != nil {
 		return DouyinCommentPage{}, ctxErr
 	}
 	return page, readErr
 }
 
-func readDouyinCommentsSession(ctx context.Context, session *cdpSession, target, rootID, cursor string, limit int, authorize func() error, localFixture bool) (DouyinCommentPage, error) {
+func readDouyinCommentsSession(ctx context.Context, session *cdpSession, target string, req DouyinCommentsRequest, limit int, authorize func() error, localFixture bool) (result DouyinCommentPage, readErr error) {
+	rootID, cursor := req.RootCommentID, req.Cursor
 	var created struct {
 		TargetID string `json:"targetId"`
 	}
@@ -105,14 +106,23 @@ func readDouyinCommentsSession(ctx context.Context, session *cdpSession, target,
 	if err := authorize(); err != nil {
 		return DouyinCommentPage{}, err
 	}
+	track := req.CreatorAccount != "" && !localFixture
+	if track {
+		track = session.Call(ctx, attached.SessionID, "Network.enable", map[string]any{}, nil) == nil
+	}
 	var nav struct {
-		ErrorText  string `json:"errorText"`
-		IsDownload bool   `json:"isDownload"`
+		FrameID, LoaderID string
+		ErrorText         string `json:"errorText"`
+		IsDownload        bool   `json:"isDownload"`
 	}
 	if err := session.Call(ctx, attached.SessionID, "Page.navigate", map[string]any{"url": target}, &nav); err != nil || nav.ErrorText != "" || nav.IsDownload {
 		return DouyinCommentPage{}, ErrDouyinCommentsUnavailable
 	}
 
+	if track {
+		finish := observeDouyinAuthors(ctx, session, attached.SessionID, nav.FrameID, nav.LoaderID, req, authorize)
+		defer func() { finish(result.Comments) }()
+	}
 	// A rendered item alone is insufficient to claim that the whole comment
 	// section has been read. We retain the explicit end marker as the only
 	// completeness proof and otherwise return a resumable partial page.
