@@ -2,7 +2,6 @@ package projecttask
 
 import (
 	"context"
-	"encoding/json"
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/tooltask"
@@ -52,7 +51,7 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 		job.Context.Account != svc.Store.Account() || job.Context.Requester != a.Caller || job.Context.Thread != a.Caller ||
 		job.Context.RequestKey != src.TaskID || job.Context.Purpose != job.Tool ||
 		tooltask.Decode(job.Arguments, &req) != nil || req.Protocol != tooltask.Protocol || req.Caller != a.Caller || req.Tool != ID || req.TaskID != src.TaskID ||
-		!stationFileChange(req) || req.Operation != job.Tool || req.Resources[0] != "projects" ||
+		!stationSavedChange(req) || req.Operation != job.Tool || req.Resources[0] != "projects" ||
 		tooltask.Decode(req.Parameters, &p) != nil || !validChangePath(p.Path) {
 		return empty, tooltask.ErrDenied
 	}
@@ -62,11 +61,7 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 	if err != nil || page.Version != src.DirectoryVersion {
 		return empty, tooltask.ErrDenied
 	}
-	canonical, err := json.Marshal(p)
-	if err != nil {
-		return empty, err
-	}
-	key := sumJSON([]any{req.Operation, req.Resources, json.RawMessage(canonical)})
+	key := stationChangeKey(req, p)
 	if !check(req.Operation, key, false) {
 		return empty, tooltask.ErrDenied
 	}

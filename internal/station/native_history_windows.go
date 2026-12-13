@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -204,6 +205,24 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			unavailable()
 			return
 		}
-		websession.Respond(w, 200, view)
+		// Only this owner session may locate a verified copy after revocation.
+		// Neither a task receipt nor a model response carries the vault path.
+		result := struct {
+			projecttask.RetiredTask
+			Backup map[string]any `json:"backup,omitempty"`
+		}{RetiredTask: view}
+		if view.Operation == "server_delete" && view.State == "completed" {
+			if copy, err := access.InspectTrash(ctx, original.Target); err == nil && !copy.Directory && copy.Root == "projects" && copy.Path == view.Path {
+				rel, err := filepath.Rel(tools.home.dataDir, filepath.Join(access.State, copy.Copy))
+				if err == nil && filepath.IsLocal(rel) {
+					result.Backup = map[string]any{"relative_to_data": rel, "bytes": copy.Bytes, "sha256": copy.SHA256}
+				}
+			}
+			if !visible() {
+				unavailable()
+				return
+			}
+		}
+		websession.Respond(w, 200, result)
 	}))
 }

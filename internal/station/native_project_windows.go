@@ -21,15 +21,17 @@ import (
 
 const nativeProjectRoute = "/api/local/project-tools/project-development/native"
 
-var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit"}
+var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}
 
 var projectQueries = []string{"server_status", "server_list", "server_read", "server_search"}
 
 type projectBuild struct {
-	CanWrite bool   `json:"can_write,omitempty"`
-	Version  string `json:"version"`
-	Manifest string `json:"manifest_sha256"`
-	Binary   string `json:"exe_sha256"`
+	CanDelete  bool   `json:"can_delete,omitempty"`
+	CanRestore bool   `json:"can_restore,omitempty"`
+	CanWrite   bool   `json:"can_write,omitempty"`
+	Version    string `json:"version"`
+	Manifest   string `json:"manifest_sha256"`
+	Binary     string `json:"exe_sha256"`
 }
 
 type projectApproval struct {
@@ -89,10 +91,28 @@ func projectCandidate(p discoveredToolPackage, v *nativeComponentStatus) *projec
 	}
 	build := &projectBuild{Version: v.Version, Manifest: p.digest, Binary: p.Files["Tool.exe"]}
 	build.CanWrite = pluginhost.DependencyCompatible(">=0.1.16 <0.2.0", v.Version) && slices.Contains(p.Permissions, "workspace.write")
-	for op := range projectWriteRights {
+	for _, op := range []string{"server_mkdir", "server_write", "server_edit"} {
 		build.CanWrite = build.CanWrite && slices.Contains(v.Capabilities, op)
 	}
+	if build.CanWrite && pluginhost.DependencyCompatible(">=0.1.18 <0.2.0", v.Version) {
+		build.CanDelete = slices.Contains(v.Capabilities, "server_delete")
+		build.CanRestore = slices.Contains(v.Capabilities, "server_restore")
+	}
 	return build
+}
+
+func (b projectBuild) permits(op string) bool {
+	if !b.CanWrite {
+		return false
+	}
+	switch op {
+	case "server_delete":
+		return b.CanDelete
+	case "server_restore":
+		return b.CanRestore
+	default:
+		return projectWriteRights[op] != ""
+	}
 }
 
 func (s *localProjectTools) currentProjectBuild() (*projectBuild, string) {
@@ -229,7 +249,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 				return errDirectoryDenied
 			}
 			for i, op := range ops {
-				if projectWriteRights[op] == "" || slices.Contains(ops[:i], op) {
+				if !candidate.permits(op) || slices.Contains(ops[:i], op) {
 					return errDirectoryDenied
 				}
 			}

@@ -321,6 +321,9 @@ func (a Access) recoverDeletion(ctx context.Context, w workspace, svc tooltask.S
 		return
 	}
 	defer unlock()
+	if w.confirmPublication != nil && w.confirmPublication() != nil {
+		return
+	}
 	_ = a.withRegistry(false, func(_ string, current registry) error {
 		if ctx.Err() != nil || sumJSON(current) != w.revision {
 			return tooltask.ErrChanged
@@ -348,7 +351,7 @@ func (a Access) recoverDeletion(ctx context.Context, w workspace, svc tooltask.S
 	})
 }
 
-// TrashInfo is only for the local owner CLI. Never forward vault locations
+// TrashInfo is only for the local owner CLI and station owner history. Never forward vault locations
 // into application replies or automatically reauthorize an expired session.
 type TrashInfo struct {
 	Directory bool   `json:"directory,omitempty"`

@@ -1,6 +1,7 @@
 package projecttask
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,5 +75,63 @@ func TestGuardedFilePublication(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(root, "forbidden")); !os.IsNotExist(err) {
 		t.Fatal("published after revocation")
+	}
+}
+
+func TestGuardedRecycle(t *testing.T) {
+	owner, root := recycleSetup(t)
+	a := Access{Caller: "station", Session: "cli-guard", State: owner.State}
+	if err := a.Change("work", "", []string{"read", "list", "delete", "restore"}, false); err != nil {
+		t.Fatal(err)
+	}
+	v := query(t, a, "server_status", map[string]any{}, "completed").Authorization
+	data := []byte("synthetic-file")
+	file := filepath.Join(root, "file")
+	writeSample(t, file, data)
+	const exe = "binary"
+	req := recycleReq(a, "remove", "file", sumBytes(data), "")
+	for _, extra := range []string{"directory", "permanent", "confirmation"} {
+		bad := changeRequest(a, "wide", "server_delete", map[string]any{"path": "file", "expected_sha256": sumBytes(data), extra: true})
+		if _, _, e := FileChangeKey(bad); e == nil {
+			t.Fatal("wide key", extra)
+		}
+		if _, e := a.GuardedChangeTask(t.Context(), bad, v, exe, func() error { t.Fatal("wide request"); return nil }); e == nil {
+			t.Fatal("accepted wide request", extra)
+		}
+	}
+	key, _, e := FileChangeKey(req)
+	later := req
+	later.TaskID = "different"
+	again, _, e2 := FileChangeKey(later)
+	if e != nil || e2 != nil || key != again {
+		t.Fatal("self-referential deletion key")
+	}
+	calls := 0
+	confirm := func() error { calls++; return nil }
+	drop, e := a.GuardedChangeTask(t.Context(), req, v, exe, confirm)
+	if e != nil || drop.State != "completed" || calls != 1 {
+		t.Fatal(e, drop)
+	}
+	if _, e = a.VerifyChange(t.Context(), req, v, exe, drop); e != nil {
+		t.Fatal(e)
+	}
+	old, e := a.InspectTrash(t.Context(), req.TaskID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	backup := filepath.Join(a.State, old.Copy)
+	if e = os.WriteFile(backup, bytes.Repeat([]byte("x"), len(data)), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = a.VerifyChange(t.Context(), req, v, exe, drop); e == nil {
+		t.Fatal("accepted changed backup")
+	}
+	restore := recycleReq(a, "restore", "file", sumBytes(data), req.TaskID)
+	result, e := a.GuardedChangeTask(t.Context(), restore, v, exe, confirm)
+	if e != nil || result.State == "completed" || calls != 1 {
+		t.Fatal("bad backup restored", result, e)
+	}
+	if _, e = os.Stat(file); !os.IsNotExist(e) {
+		t.Fatal("changed backup published")
 	}
 }

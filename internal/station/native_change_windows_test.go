@@ -73,7 +73,7 @@ func TestNativeProjectChanges(t *testing.T) {
 	}
 	denyDirectoryCall(t, old, nativeChangeName, write)
 	decide(map[string][]string{"wechat": {"server_edit"}}, 409)
-	decide(map[string][]string{"station": {"server_delete"}}, 409)
+	decide(map[string][]string{"station": {"server_delete_preview"}}, 409)
 	decide(map[string][]string{"station": {"server_edit", "server_edit"}}, 409)
 	decide(map[string][]string{"station": {"server_mkdir", "server_write", "server_edit"}, "bilibili": {"server_write"}}, 200)
 	denyDirectoryCall(t, old, nativeChangeName, write)
@@ -125,6 +125,7 @@ func TestNativeProjectChanges(t *testing.T) {
 	call(station, nativeTaskName, status, "completed")
 	edit := request("server_edit", args{"path": "文档/示例.txt", "expected_sha256": created.Artifacts[0].SHA256, "offset": 3, "length": 3, "content": "中文"})
 	denyDirectoryCall(t, bili, nativeChangeName, edit)
+	denyDirectoryCall(t, station, nativeChangeName, recycleInput("文档/示例.txt", sha([]byte("abc123")), ""))
 	change(station, edit)
 	// Same logical request, new key order and explicit default spelling.
 	if got := localWorkspaceToolCall(t, station, nativeChangeName, request("server_write", args{"content": "abc123", "encoding": "utf8", "path": "文档/示例.txt"})); !strings.Contains(got, created.TaskID) || !strings.Contains(got, "needs_review") {

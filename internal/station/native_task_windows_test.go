@@ -45,6 +45,7 @@ func controlFixtureBuild(t *testing.T, root, dir string) string {
 			t.Fatal(err)
 		}
 	}
+	patch("recycle", "err = commit(func() error {", "j.event(\"before_commit\")\n err = commit(func() error {")
 	patch("publish", "err = commit(func() error {", "journal.event(\"before_commit\")\n err = commit(func() error {")
 	patch("recovery", "if j.observe != nil {", fmt.Sprintf(`
  marker:=%q

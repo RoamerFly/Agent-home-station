@@ -65,7 +65,7 @@ def verify_comment_download(browser, static):
 
 
 BILI_PREVIEWS = {f"0.2.{i}" for i in range(16)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(18)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(19)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -126,11 +126,27 @@ def verify_ui(origin, offline, capabilities, version):
                 create = dialog.get_by_label("主聊天 · 新建文件")
                 expect(create).not_to_be_checked()
                 create.check()
+                recycle = dialog.get_by_label("主聊天 · 可恢复删除文件")
+                restore = dialog.get_by_label("主聊天 · 原位恢复文件")
+                if PROJECT_PREVIEWS[version] >= 18:
+                    expect(recycle).not_to_be_checked()
+                    expect(restore).not_to_be_checked()
+                    expect(dialog.get_by_label("B 站 · 可恢复删除文件")).to_be_disabled()
+                    recycle.check()
+                    expect(restore).not_to_be_checked()
+                    restore.check()
+                else:
+                    expect(recycle).to_have_count(0)
+                    expect(restore).to_have_count(0)
                 expect(dialog.get_by_label("主聊天 · 编辑文件")).not_to_be_checked()
                 dialog.get_by_label("我信任此版本").check()
                 dialog.get_by_role("button", name="批准所选读写权限").click()
                 expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件")
                 expect(create).to_be_checked()
+                if PROJECT_PREVIEWS[version] >= 18:
+                    expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件、可恢复删除文件、原位恢复文件")
+                    expect(recycle).to_be_checked()
+                    expect(restore).to_be_checked()
                 dialog.get_by_role("button", name="主聊天 · 查看写入任务").click()
                 expect(dialog).to_contain_text("当前授权下还没有写入任务")
                 if PROJECT_PREVIEWS.get(version, -1) >= 17:
@@ -171,6 +187,9 @@ def verify_ui(origin, offline, capabilities, version):
                 dialog.get_by_label("主聊天 · projects").uncheck()
                 expect(create).to_be_disabled()
                 expect(create).not_to_be_checked()
+                if PROJECT_PREVIEWS[version] >= 18:
+                    expect(recycle).not_to_be_checked()
+                    expect(restore).not_to_be_checked()
             dialog.get_by_role("button", name="停用独立工具").click()
             expect(dialog).to_contain_text("未获调用授权")
             expect(dialog.get_by_label("主聊天 · projects")).not_to_be_checked()

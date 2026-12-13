@@ -471,7 +471,46 @@ func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, 
 }
 
 func stationFileChange(req tooltask.Request) bool {
-	return req.Action == "submit" && len(req.Resources) == 1 && slices.Contains([]string{"server_mkdir", "server_write", "server_edit"}, req.Operation)
+	if req.Action != "submit" || len(req.Resources) != 1 {
+		return false
+	}
+	switch req.Operation {
+	case "server_mkdir", "server_write", "server_edit":
+		return true
+	case "server_delete", "server_restore":
+		// The station does not grant permanent deletion or directory operations.
+		// Reject even optional fields outside the ordinary-file contract.
+		var p struct {
+			Path     string `json:"path"`
+			Expected string `json:"expected_sha256"`
+			Restore  string `json:"restore_id,omitempty"`
+		}
+		return tooltask.Decode(req.Parameters, &p) == nil && p.Path != "" && p.Expected != "" && (req.Operation == "server_restore") == (p.Restore != "")
+	}
+	return false
+}
+
+// Stored requests use changeSpec, not the raw parameters. Keep the same
+// boundary for cancel/recover even when a ledger also has standalone jobs.
+func stationSavedChange(req tooltask.Request) bool {
+	if req.Operation != "server_delete" && req.Operation != "server_restore" {
+		return stationFileChange(req)
+	}
+	var p changeSpec
+	if req.Action != "submit" || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil || p.RestoreID == "" || p.Expected == "" || !validChangePath(p.Path) {
+		return false
+	}
+	ordinary := changeSpec{Path: p.Path, Expected: p.Expected, RestoreID: p.RestoreID}
+	return (req.Operation == "server_delete") == (p.RestoreID == req.TaskID) && sumJSON(p) == sumJSON(ordinary)
+}
+
+func stationChangeKey(req tooltask.Request, p changeSpec) string {
+	// The deletion's own task ID is assigned only after reserving the
+	// checkpoint key. On restore the source ID is part of the caller input.
+	if req.Operation == "server_delete" {
+		p.RestoreID = ""
+	}
+	return sumJSON([]any{req.Operation, req.Resources, p})
 }
 
 // FileChangeKey validates and canonicalizes a station request before the
@@ -489,7 +528,7 @@ func FileChangeKey(req tooltask.Request) (key string, probe bool, err error) {
 	if tooltask.Decode(normalized.Parameters, &p) != nil {
 		return "", false, tooltask.ErrInvalid
 	}
-	return sumJSON([]any{req.Operation, req.Resources, normalized.Parameters}), p.Upload != nil && p.Upload.Probe, nil
+	return stationChangeKey(req, p), p.Upload != nil && p.Upload.Probe, nil
 }
 
 // CommitChallenge is exchanged only on the launching host's private pipes.
@@ -531,7 +570,7 @@ func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, 
 	if confirm != nil && req.Action != "submit" {
 		job, e := service.Store.ComponentJob(ctx, ID, a.Caller, req.TaskID)
 		var original tooltask.Request
-		if e != nil || tooltask.Decode(job.Arguments, &original) != nil || !stationFileChange(original) || original.TaskID != req.TaskID || original.Caller != a.Caller || original.Tool != ID {
+		if e != nil || tooltask.Decode(job.Arguments, &original) != nil || !stationSavedChange(original) || original.TaskID != req.TaskID || original.Caller != a.Caller || original.Tool != ID {
 			return tooltask.Receipt{}, tooltask.ErrDenied
 		}
 	}

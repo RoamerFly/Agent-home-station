@@ -115,6 +115,22 @@ func TestNativeProjectWriteCompatibility(t *testing.T) {
 	check(false)
 	v.Version = "0.1.16"
 	check(true)
+	legacy := slices.Clone(v.Capabilities)
+	v.Capabilities = append(v.Capabilities, "server_delete", "server_restore")
+	v.Version = "0.1.17"
+	if c := projectCandidate(p, v); !c.CanWrite || c.permits("server_delete") || c.permits("server_restore") {
+		t.Fatal("old version got extra permissions")
+	}
+	v.Version = "0.1.18"
+	if c := projectCandidate(p, v); !c.permits("server_delete") || !c.permits("server_restore") {
+		t.Fatal("missing recycle support")
+	}
+	v.Capabilities = v.Capabilities[:len(v.Capabilities)-1]
+	if c := projectCandidate(p, v); !c.permits("server_delete") || c.permits("server_restore") {
+		t.Fatal("restore missing from manifest")
+	}
+	v.Capabilities = legacy
+	check(true)
 	p.Permissions = p.Permissions[:1]
 	check(false)
 	p.Permissions = p.Permissions[:2]
@@ -158,7 +174,7 @@ func TestNativeComponentCatalog(t *testing.T) {
 		expected := []any{op}
 		version, _ := v["version"].(string)
 		previewPatch := func(minor int) int {
-			for i := 0; i <= 17; i++ {
+			for i := 0; i <= 18; i++ {
 				if version == fmt.Sprintf("0.%d.%d", minor, i) {
 					return i
 				}

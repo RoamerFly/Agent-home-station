@@ -259,10 +259,10 @@
     if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
     const label = "独立命令行预览 " + preview.version;
     if (!preview.dependencies_ready) return label + " · 待核对依赖";
-    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
-    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
-    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
-    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
+    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
+    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
+    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
     return label + " · " + (names.join("、") || "暂无可用命令");
   }
   function appSourceRow(record, listing) {
@@ -9076,6 +9076,7 @@
       }
     }
   }
+  const projectOperations = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件", server_delete: "可恢复删除文件", server_restore: "原位恢复文件" };
   function nativeProjectTasks(project, caller, label, retired = false) {
     const container = appElement("div", "", "native-project-tasks");
     const rows = appElement("div", "");
@@ -9116,15 +9117,21 @@
           throw error;
         }
         const states = { pending: "等待执行", in_progress_or_unknown: "执行中或结果待核对", needs_review: "需核对", completed: "已完成", partial: "已分段保存", cancelled: "已取消", failed: "未完成", rejected: "无法确认" };
-        const op = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件" }[r.operation];
+        const op = projectOperations[r.operation];
         const path = retired ? r.path : r.effective_parameters?.path;
         const pending = ["pending", "in_progress_or_unknown", "needs_review"].includes(r.state);
-        const detail = r.error_code === "not_published" ? "新内容未提交，原件已核对" : r.error_code;
+        const detail = r.error_code === "not_deleted" ? "原件仍在，未删除" :
+          r.error_code === "not_published" ? (r.operation === "server_restore" ? "文件未恢复，副本保留" : "新内容未提交，原件已核对") : r.error_code;
         const progress = r.progress?.total > 0 ? r.progress.processed + "/" + r.progress.total + (r.progress.unit === "bytes" ? " 字节" : " 项") : "";
         status.textContent = [op, path, states[r.state] || "未知", progress, detail,
           pending && r.cancel_requested ? "已请求取消，请继续查询" : ""].filter(Boolean).join(" · ");
+        if (r.operation === "server_delete" && r.state === "completed" && r.effective_parameters?.restore_id) {
+          status.textContent += " · 原删除任务号 " + r.effective_parameters.restore_id + " · SHA-256 " + r.effective_parameters.expected_sha256;
+        }
         controls.replaceChildren(refresh);
         if (retired) {
+          if (r.backup) status.textContent += " · 已核验旧副本 " + r.backup.bytes + " 字节 · SHA-256 " + r.backup.sha256 +
+            " · 相对工作站数据目录 " + r.backup.relative_to_data + "。如需取回，请复制到空闲位置，保留原副本。";
           if (r.cleanup?.removed) status.textContent += " · 已清理旧暂存，项目文件保留。";
           else if (r.cleanup?.confirmation) {
             const confirm = appElement("label", "");
@@ -9170,7 +9177,7 @@
   }
   function nativeProjectSettings(tool, current) {
     const { candidate, approved, targets, active, review, writes } = tool.native_project;
-    const operations = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件" };
+    const operations = projectOperations;
     const box = appElement("div", "", "project-tool-permissions native-project-settings");
     const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音" };
     const busy = current.loading || Boolean(current.applying);
@@ -9178,6 +9185,7 @@
     box.append(appElement("strong", "独立工具 · 项目目录授权"));
     line("选中入口即可列出、读取和搜索该入口的 projects 目录。调用时还需主人登录、目录授权和对应应用可用。");
     if (candidate?.can_write) line("写入权限按入口另选。新建不会覆盖同名文件，编辑前须核对原文件的完整摘要。");
+    if (candidate?.can_delete || candidate?.can_restore) line("仅限普通文件。要让 Agent 能撤销删除，请同时勾选原位恢复。恢复需要原删除任务号和同一次批准，已有同名文件时会停止。");
     if (approved) {
       line("上次批准 " + approved.version + " · " + targets.map((id) => labels[id]).join("、"));
       if (active?.length) line("授权有效 · " + active.map((id) => labels[id]).join("、"));
@@ -9235,7 +9243,9 @@
           inputs.push(target);
           if (candidate.can_write) {
             const options = appElement("div", "", "native-project-rights");
-            const checks = Object.entries(operations).map(([op, text]) => {
+            const checks = Object.entries(operations).filter(([op]) =>
+              (op !== "server_delete" || candidate.can_delete) && (op !== "server_restore" || candidate.can_restore)
+            ).map(([op, text]) => {
               const input = check(options, text, op, target.checked && writes?.[id]?.includes(op) === true);
               input.setAttribute("aria-label", label + " · " + text);
               return input;

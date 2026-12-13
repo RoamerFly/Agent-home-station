@@ -21,7 +21,15 @@ import (
 
 func (t *localToolSet) nativeWritable() bool {
 	n := t.native
-	return n != nil && n.approval.Build.CanWrite && len(n.approval.Writes[n.caller]) > 0
+	if n == nil || len(n.approval.Writes[n.caller]) == 0 {
+		return false
+	}
+	for _, op := range n.approval.Writes[n.caller] {
+		if !n.approval.Build.permits(op) {
+			return false
+		}
+	}
+	return true
 }
 
 func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
@@ -35,7 +43,7 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 		description += " cancel 请求取消在途任务，须继续查询直至确认，已完成的操作不会撤回。"
 		if !t.inspectOnly {
 			actions = append(actions, "recover")
-			description += " 仅在原工具进程已退出且状态仍不明时，用 recover 核对最终改名。可能恢复原件或确认成品。无法核实时保留现场，禁止重复提交。"
+			description += " 仅在原工具进程已退出且状态仍不明时，用 recover 核对原操作是否提交。可能恢复原件或核实已提交的结果，不会重新删除。无法核实时保留现场，禁止重复提交。"
 		}
 	}
 	enum, _ := json.Marshal(actions)
@@ -43,10 +51,58 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	if t.inspectOnly {
 		return tools
 	}
-	ops, _ := json.Marshal(t.native.approval.Writes[t.native.caller])
-	return append(tools, mcptools.NewTool(nativeChangeName,
-		"独立项目开发工具，路径相对当前入口的 projects。仅限 operation 枚举中的操作。server_mkdir 建目录，parents 可建父目录。server_write 仅新建。server_edit 必须提供原文件完整 expected_sha256，可按字节指定 offset 和 length 替换，默认替换到末尾。文件内容 content 可用 utf8 或 base64。多次写入时 upload 描述替换内容的总字节和完整摘要，每次沿用同一 id，按回执的偏移和前缀摘要续写。probe 查询或 abort 放弃时 content 传空串。重复请求按任务号去重，未确认结果请先查询。",
-		`{"type":"object","additionalProperties":false,"required":["operation","parameters"],"properties":{"operation":{"type":"string","enum":`+string(ops)+`},"parameters":{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"},"parents":{"type":"boolean"},"content":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"expected_sha256":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0},"upload":{"type":"object","additionalProperties":false,"required":["id","total_bytes","sha256","offset"],"properties":{"id":{"type":"string"},"total_bytes":{"type":"integer","minimum":1},"sha256":{"type":"string"},"offset":{"type":"integer","minimum":0},"prefix_sha256":{"type":"string"},"probe":{"type":"boolean"},"abort":{"type":"boolean"}}}}}}}`))
+	allowed := t.native.approval.Writes[t.native.caller]
+	ops, _ := json.Marshal(allowed)
+	info := "独立项目开发工具，路径相对当前入口的 projects。只允许 operation 枚举中的操作。"
+	fields := `"path":{"type":"string"}`
+	if slices.Contains(allowed, "server_mkdir") {
+		info += "server_mkdir 建目录，parents 可建父目录。"
+		fields += `,"parents":{"type":"boolean"}`
+	}
+	if slices.Contains(allowed, "server_write") {
+		info += "server_write 仅新建。"
+	}
+	if slices.Contains(allowed, "server_edit") {
+		info += "server_edit 必须提供原文件完整 expected_sha256，可按字节指定 offset 和 length 替换，默认替换到末尾。"
+		fields += `,"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0}`
+	}
+	if slices.Contains(allowed, "server_write") || slices.Contains(allowed, "server_edit") {
+		info += "新建或编辑的 content 可用 utf8 或 base64。分段写入时 upload 描述替换内容的总字节和完整摘要，沿用同一 id，按回执的偏移和前缀摘要续写。probe 查询或 abort 放弃时 content 传空串。"
+		fields += `,"content":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"upload":{"type":"object","additionalProperties":false,"required":["id","total_bytes","sha256","offset"],"properties":{"id":{"type":"string"},"total_bytes":{"type":"integer","minimum":1},"sha256":{"type":"string"},"offset":{"type":"integer","minimum":0},"prefix_sha256":{"type":"string"},"probe":{"type":"boolean"},"abort":{"type":"boolean"}}}`
+	}
+	if slices.Contains(allowed, "server_delete") {
+		info += "server_delete 仅可恢复删除单个普通文件，指定 path 和原文件完整 expected_sha256。保存成功回执中的 task_id、路径和摘要。不能删除目录或永久删除。"
+	}
+	if slices.Contains(allowed, "server_restore") {
+		info += "server_restore 仅恢复同一入口、同一批准下的普通文件。restore_id 填原删除任务的 task_id，path 与 expected_sha256 沿用原值。禁止覆盖同名文件。"
+		fields += `,"restore_id":{"type":"string","pattern":"^[0-9a-f]{64}$"}`
+	}
+	if slices.Contains(allowed, "server_edit") || slices.Contains(allowed, "server_delete") || slices.Contains(allowed, "server_restore") {
+		fields += `,"expected_sha256":{"type":"string"}`
+	}
+	info += "重复请求按任务号去重，未确认结果请先查询。"
+	return append(tools, mcptools.NewTool(nativeChangeName, info, `{"type":"object","additionalProperties":false,"required":["operation","parameters"],"properties":{"operation":{"type":"string","enum":`+string(ops)+`},"parameters":{"type":"object","additionalProperties":false,"required":["path"],"properties":{`+fields+`}}}}`))
+}
+
+// A restore depends on a second original request. Bind its source to the
+// same turn so clearing it during staging also prevents publication.
+func (t *localToolSet) trackProjectTask(ctx context.Context, id string) bool {
+	if len(id) != 64 || !t.projectTaskVisible(ctx, id) {
+		return false
+	}
+	if t.native.taskIDs == nil {
+		t.native.taskIDs = map[string]bool{}
+	}
+	t.native.taskIDs[id] = true
+	t.native.used = true
+	return true
+}
+
+func (t *localToolSet) trackRestore(ctx context.Context, raw json.RawMessage) bool {
+	var p struct {
+		ID string `json:"restore_id"`
+	}
+	return json.Unmarshal(raw, &p) == nil && t.trackProjectTask(ctx, p.ID)
 }
 
 func (t *localToolSet) nativeGrantKey() string {
@@ -102,18 +158,22 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 		default:
 			return "", tooltask.ErrInvalid
 		}
-		if !t.projectTaskVisible(ctx, status.ID) {
+		if !t.trackProjectTask(ctx, status.ID) {
 			if status.Action != "status" {
 				return "", errDirectoryDenied
 			}
 			return localProcessJSON(map[string]any{"protocol": tooltask.Protocol, "tool": projecttask.ID, "caller": n.caller, "task_id": status.ID, "state": "rejected", "error_code": "access_denied"})
 		}
-		if n.taskIDs == nil {
-			n.taskIDs = map[string]bool{}
-		}
-		n.taskIDs[status.ID] = true
-		n.used = true
 		req.Action, req.TaskID = status.Action, status.ID
+		if req.Action == "recover" && n.approval.Build.CanRestore {
+			// A recovery may consume the backup of an interrupted restore.
+			probe := req
+			probe.Action = "status"
+			prior, e := access.ChangeTask(ctx, probe, n.approval.Targets[n.caller], strings.ToLower(n.approval.Build.Binary))
+			if e != nil || prior.State == "rejected" || !slices.Contains(n.approval.Writes[n.caller], prior.Operation) || prior.Operation == "server_restore" && !t.trackRestore(ctx, prior.Effective) {
+				return "", errDirectoryDenied
+			}
+		}
 		return t.projectReceipt(ctx, access, exe, req)
 	case nativeChangeName:
 		var args struct {
@@ -130,6 +190,9 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 	key, probe, err := projecttask.FileChangeKey(req)
 	if err != nil {
 		return "", err
+	}
+	if req.Operation == "server_restore" && !t.trackRestore(ctx, req.Parameters) {
+		return "", errDirectoryDenied
 	}
 	if probe {
 		req.TaskID = localCheckpointKey("project-probe", t.nativeGrantKey(), t.traceID, key, rand.Text())
