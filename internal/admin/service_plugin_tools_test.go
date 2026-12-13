@@ -102,12 +102,33 @@ func TestServicePluginCallDiscoversAndInvokesInstalledDynamicPlugin(t *testing.T
 	if err != nil || !strings.Contains(listed, `"future-synthetic"`) || !strings.Contains(listed, `"future.echo"`) {
 		t.Fatalf("dynamic package not discoverable: result=%s err=%v", listed, err)
 	}
+	if id, err := p.RetainToolOutput(ctx, "service_plugins", listed); err != nil || id == "" {
+		t.Fatal("catalog unavailable", err)
+	}
 	result, err := p.Call(ctx, "service_plugin_call", json.RawMessage(`{"plugin":"future-synthetic","capability":"future.echo","arguments":{"value":"ok"},"request_key":"future-1"}`))
 	if err != nil {
 		t.Fatalf("dynamic package invocation failed: %v", err)
 	}
 	if executor.starts != 1 || executor.calls != 1 || !strings.Contains(result, `"completed"`) {
 		t.Fatalf("start=%d calls=%d result=%s; successful dispatch must invoke, not merely start", executor.starts, executor.calls, result)
+	}
+	var envelope struct {
+		Job pluginhost.Job `json:"job"`
+	}
+	if json.Unmarshal([]byte(result), &envelope) != nil || envelope.Job.ID == "" {
+		t.Fatal("missing local continuation")
+	}
+	query, _ := json.Marshal(map[string]string{"task_id": envelope.Job.ID})
+	retained, err := p.Call(ctx, "service_plugin_task", query)
+	if err != nil || !strings.Contains(retained, envelope.Job.ID) || !strings.Contains(retained, `"result"`) {
+		t.Fatal("failed to recover authorized result", err)
+	}
+	for _, raw := range []string{result, retained} {
+		for _, field := range []string{"context", "arguments", "config_revision", "submission", "remote_id", "package_digest", "authorization", "request_key"} {
+			if strings.Contains(raw, `"`+field+`"`) {
+				t.Fatalf("exposed private %s", field)
+			}
+		}
 	}
 	if _, err = p.Call(ctx, "service_plugin_call", json.RawMessage(`{"plugin":"future-synthetic","capability":"not.declared","arguments":{},"request_key":"future-2"}`)); err == nil {
 		t.Fatal("undeclared dynamic capability reached runtime")
@@ -313,7 +334,7 @@ func TestServiceDeepSeekRouteBindsProviderAndResult(t *testing.T) {
 }
 
 func TestServicePublicSearchAcceptsFallbackMatchQuality(t *testing.T) {
-	_, p, _, job, cap := deepSeekWebJob(t)
+	p, job, cap := publicWebSearchFixture(t)
 	const source = "https://example.test/search"
 	policy := servicePluginPolicy{p: p, observed: map[string]bool{source: true}}
 	exact := `{"ok":true,"backend":"public","query":"  synthetic search  ","source":"https://example.test/search","items":[{"url":"https://example.test/a","title":"Synthetic","summary":"first result"}],"match_quality":"exact","requires_candidate_check":false,"untrusted_external_content":true}`
@@ -547,8 +568,11 @@ func TestServiceResultForgetAndLiveRevocationApplyToRetainedPages(t *testing.T) 
 		t.Fatal(id, e)
 	}
 	pageArgs, _ := json.Marshal(map[string]string{"result_id": id})
-	if _, e = p.readToolOutput(ctx, "tool_output_read", pageArgs); e != nil {
-		t.Fatal(e)
+	if page, err := p.readToolOutput(ctx, "tool_output_read", pageArgs); err != nil || strings.Contains(page, "request_key") || strings.Contains(page, "config_revision") || !strings.Contains(page, "synthetic") {
+		t.Fatal("retained service output exposed private fields or lost result", err)
+	}
+	if err := p.validatePage(ctx, retainedToolOutput{Tool: "service_plugin_call", Result: string(envelope)}); err == nil {
+		t.Fatal("raw pre-migration job page allowed")
 	}
 	f.manager.mu.Lock()
 	f.manager.mcp.WebFetchEnabled = false

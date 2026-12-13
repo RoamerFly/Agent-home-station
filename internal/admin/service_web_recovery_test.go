@@ -103,7 +103,7 @@ func TestPublicWebReadRecoveryOnlyReplaysInterruptedReadOnce(t *testing.T) {
 					secondResult.Job.ID != firstResult.Job.ID || !secondResult.Reused {
 					t.Fatal("verified read not reused", first, second)
 				}
-				diagnostics, err := p.callDiagnostics(json.RawMessage(`{}`))
+				diagnostics, err := p.callDiagnostics(t.Context(), json.RawMessage(`{}`))
 				if err != nil || !strings.Contains(diagnostics, firstResult.Job.ID) || !strings.Contains(diagnostics, "continue_same_source") {
 					t.Fatal("missing recovery diagnostics", diagnostics, err)
 				}

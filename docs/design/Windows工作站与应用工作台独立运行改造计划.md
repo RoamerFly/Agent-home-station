@@ -8,11 +8,11 @@
 
 ## 当前进度与下次起点
 
-**2026-12-13 · 阶段 2 进行中。** 2.1a 本机目录和 2.1b 微信文件授权已验。2.1c 已分项核验源码与应用包、工具状态、ComfyUI 文件与模型清单、语音与音乐任务及其来源、歌曲缓存和模拟交付、微信自管工具启停。兼容端新增文档任务目录已与群共享目录分离，Windows 隔离进程已验证同群任务间拒绝读写、中文长路径 OCR、DOCX 重建和 PDF 导出。旧任务目录及无来源标记附件仍需迁移核对。各入口的验收范围见 2.1c 明细和实施记录。
+**2026-12-13 · 阶段 2 进行中。** 2.1a 本机目录和 2.1b 微信文件授权已验。2.1c 已分项核验源码与应用包、工具状态、ComfyUI 文件与模型清单、语音与音乐任务及其来源、歌曲缓存和模拟交付、微信自管工具启停。兼容端新增文档任务目录已与群共享目录分离，Windows 隔离进程已验证同群任务间拒绝读写、中文长路径 OCR、DOCX 重建和 PDF 导出。兼容微信后台插件作业、服务任务、诊断和结果分页已验证发起人隔离与分项撤权。旧任务目录及无来源标记附件仍需迁移核对。各入口的验收范围见 2.1c 明细和实施记录。
 
 开发分支为 `codex/creator-workbench-b-20261130`。1.1 至 1.7、1.8a、1.9a 和 1.9b 有对应验收。零组件基础包已在开发机隔离桌面流程中完成首次配置、模拟模型对话、重启后的原文检索和读取。工作站已能区分独立命令行预览、宿主安装及调用前检查，外部宿主包新增和更新由主人确认。基础工作站、三款工作台和项目开发工具都可独立构建。文件摘要已通过独立工具和三个工作台调用，现有 MCP 文件操作仍需宿主。B 站 0.2.0 命令行预览已可单独阅读指定的评论快照。创作者路由和后台任务按应用登记挂载。应用预览、源码副本与运行登记分开显示，工作台聊天按所属应用限制平台工具和任务。三款工作台完整图形界面、在线业务及两种 AI 模式尚未验收。
 
-**下一项仍为 2.1c。** 从兼容微信[插件清单与调用](../../internal/admin/service_plugin_tools.go)、[历史作业查询及取消](../../internal/admin/plugin_jobs.go)、[诊断入口](../../internal/admin/agent_tools.go)和[通用目录挂载](../../internal/admin/managed_workspace.go)接续。检查同群作业权限、私有设置、日志、专用模型与 SDK 目录、可执行节点及撤权，衔接 2.1d 独立权限、进程在途撤权和回执隔离。保留旧目录与无来源标记附件的迁移待办。1.8b 等待干净机器和真实模型，1.9c 随阶段 4 继续。
+**下一项仍为 2.1c。** 从兼容微信[通用目录挂载](../../internal/admin/managed_workspace.go)、[项目目录](../../internal/admin/project_directory.go)和[项目工具代理](../../internal/admin/project_plugin.go)接续。先查文档插件未安装或停用时的运行环境挂载，再核对专用模型、SDK、可执行节点、其他工具配置和日志入口，检查撤权后的文件与命令访问。衔接 2.1d 独立权限、进程在途撤权和回执隔离。保留旧目录与无来源标记附件的迁移待办。1.8b 等待干净机器和真实模型，1.9c 随阶段 4 继续。
 
 ### 持续目标如何读取和回写
 
@@ -129,6 +129,11 @@
   - 隔离复制文档运行环境、CLI Python 和启动器。`TestDocumentPortableTaskRuntime` 读合成 DOCX 通过。首次图片检查在 281 字符路径下未能打开输入。[OCR 代理](../../internal/pluginruntime/document_ocr.go)改为通过标准输入传递已核验文件并核对实际传输摘要，取消 OCR 子进程的任务输入挂载。修正长路径测试切换工作区时机后，开启 `WECHAT_DOCUMENT_LPAC_TEST=1` 并将 `STATION_DOCUMENT_TEST_RELEASE` 指向隔离副本，`TestDocumentWorkshopNormalLPACArtifactFlow` 在超过 260 字符的中文目录中通过真实中文图片识别、DOCX 重建、PDF 导出和模拟暂存。工作站用 `AHS_LOCAL_PROJECT_DOCUMENT_LPAC_TEST=1` 和隔离目录，`Test(LiveStationWechatDocumentLPAC|StationWechatDocumentScope|StationWechatImageDocumentReconstruction|WechatTaskDocumentsRequire|DocumentOCRText)` 通过 5 项。
   - 最终 `go test ./internal/admin ./internal/pluginruntime -run '^Test(ArtifactAccess|WindowsArtifactRejects|DocumentMemorySurvives|MessageInspectionCache|MessageMediaCache|ArtifactPipeline|ArtifactToolsAre|ArtifactScriptWorkspace|DirectImageTool|ArtifactPreviewPath|MemberDocumentTools|MembersShareGroupLearning|LearningDirectoryStable|DocumentWorkshopPolicy|DocumentWorkshopDiscoverability|DocumentPreviewRejects|DocumentWorkshopPDFOnly|ManagedWorkspaceRootsIgnore|OwnerGlobalExecutionScope|ProjectDirectoryGroupShared|VerifiedOCRRuntime|DocumentOCRRejects)'` 通过 31 项，`go vet ./...` 通过。仅用合成消息、临时目录和本机处理器，没有真实平台收发、付费模型、WPS 实际渲染、正式部署或发行。
 
+- 2026-12-13 · 2.1c 兼容微信插件作业、诊断与分页。起点 `c4b18228`，开发分支与远端一致，正式清单仍为 3 个应用、16 个工具，未标源码 SHA。合成群复现同群他人可复用作业、查询与取消，原交付测试也暴露了以文件执行权限代替插件授权的问题。
+  - [后台作业](../../internal/admin/plugin_jobs.go)和[通用任务入口](../../internal/admin/agent_tools.go)按账号、会话、原发起人与来源复核，模型列表不再返回原始票据。旧编号继续用于防重复，冲突不重新提交。取消前核对快照，结果暂存和模拟上传后复查授权。[群内回归](../../internal/admin/plugin_job_access_test.go)验证同群他人不可见、第二名管理员不能代为跨会话取消、原发起人明确跨会话取消只执行一次、撤权后不可续读、上传中途停用后不写入媒体缓存或准备交付。显式任务列表页大小不再被固定缩至 100。
+  - [服务调用](../../internal/admin/service_plugin_tools.go)仅返回本地任务标识、工具、状态、已验证结果等必要字段。网页发现与阅读记录由宿主根据编号重新取证，读取来源核对版本。[诊断](../../internal/admin/agent_diagnostics.go)按权限先筛选再分页，[大结果分页](../../internal/admin/tool_output.go)复核当前权限，拦截携带内部记录的旧页。保留搜索插件 0.3.8 的公共索引回退，仅在宿主确认同一作业相同参数的首选请求失败后开放；取消、成功与替换参数均拒绝。
+  - 指定隔离测试用 `WECHAT_PLUGIN_TEST_PYTHON`，`AGENT_STATION_URL` 指向本机不可用端口。`go test ./internal/admin -count=1 -run '^Test(PluginBackground|PluginCancellation|PluginUnknown|PluginJobScope|PreparedPlugin|PluginDeadline|ExternalJob|ExternalPoll|ExternalLegacy|ServicePlugin|DynamicPlugin|DynamicNetworkPlugin|ServiceDeepSeek|ServicePublic|ServiceResult|PublicPluginKeeps|PublicWebReadRecovery|WebDiscoveryHost|ASRDiagnostics|OwnerDiagnostics|WebPluginAliases|SurfReadEvidence|WebDiscoveryAdapter|DiscoveryValidation|InstalledWebPlugin|ToolOutputPagination|RetainedMemoryPage|MemoryResultCannot|AgentTaskScoped|TaskHistoryAndSchedule|MusicTaskGroup|CapabilitiesHaveOneHandler|LiveExternalJobInstalledLPAC|LiveExternalPollInstalledLPAC|LiveWebPublicMigrationIsolationContract|WebPublicProxy|WebSearchDefaultPublic|WebDeepSeek|WebPublicReadDrops|ConfirmedTasksLeave|AdministratorReopensOriginal|RestartReconcilesKnownExternal|AgentPrivilegeChecks|MediaServiceDiscovery)'` 共 63 项通过，含 3 项 Windows 隔离插件用例。`python -B -m unittest discover -s plugins/web-search/tests -p test_runtime.py` 23 项、`go vet ./...` 通过。仅合成 HTTP、模拟上传和本机隔离执行。未验证真实供应商、微信收发、正式部署或发行下载，未改正式数据。下一步查通用挂载和专用目录。
+
 ## 一、十项缺口与验收目标
 
 | 编号 | 原评估项 | 已有基础和缺口 | 完成标志 | 阶段 | 当前状态 |
@@ -141,7 +146,7 @@
 | 06 | 目录简洁明确 | 独立预览目录现有四个文件。工具登记、运行状态、环境仍有多处位置 | 根目录说明标明放包位置与数据保护范围，模型、配置和运行时各有明确归属 | 1、5 | 进行中 |
 | 07 | 新手安装与更新 | 外部宿主工具已有清单确认安装与更新，缺少统一 ZIP 安装和恢复流程 | 新用户只看随包说明即可选装、升级和移除组件，失败可恢复 | 5、6 | 进行中 |
 | 08 | 公共工具职责独立 | 原生摘要操作只回传核验结果。旧适配器仍有微信专用回调和宿主业务逻辑 | 工具只处理获准输入并返回结果。平台选择、接收人、投递和回执在应用内完成 | 1、3、4 | 进行中 |
-| 09 | Agent 访问授权目录 | 主聊天、两个创作者会话、微信兼容管理端及工作站原生微信已有授权目录查询。主聊天和两个创作者会话可按入口授权查读公共工具及对应应用包、创建开发副本。原生微信支持单独授权本人在指定会话查读和复制公共工具。兼容管理端已区分主人私聊原包与会话副本。ComfyUI 已区分当前工作区图、共享图及模型元数据。兼容微信任务、上传和取附件按账号、会话和发起人隔离。工作站工具状态和微信代查按公开字段返回。主聊天和创作者会话的 TTS、RVC、audio.cpp 已隔离任务、声线或模型查询和成品输入。已复核原生微信读声线、合成、换声和转写，本机与微信裁剪 WAV，以及兼容端工作站语音调用。本机与原生微信 YuE 已核验参考成品、原任务及取消。兼容端 YuE、RVC 已区分同会话进度查询和音频权限，私有声线目录已限定本人和指定任务。兼容端翻唱和换声已复核会话原件、曲库、语音任务和登记版本、底稿实际用到的文件及音乐任务列表。新歌曲缓存复用及模拟队列提交前授权已验，旧版无来源标记附件仍需迁移核对。微信自管工具状态和工作站代管操作已验角色变更及撤权。文档新任务已按请求人和任务隔离，群原件与学习笔记仍共享，旧目录未迁移 | Agent 可查询可见目录与逐项权限，按当前授权直接操作，撤权立即生效 | 2 | 进行中 |
+| 09 | Agent 访问授权目录 | 主聊天、两个创作者会话、微信兼容管理端及工作站原生微信已有授权目录查询。主聊天和两个创作者会话可按入口授权查读公共工具及对应应用包、创建开发副本。原生微信支持单独授权本人在指定会话查读和复制公共工具。兼容管理端已区分主人私聊原包与会话副本。ComfyUI 已区分当前工作区图、共享图及模型元数据。兼容微信任务、上传和取附件按账号、会话和发起人隔离。工作站工具状态和微信代查按公开字段返回。主聊天和创作者会话的 TTS、RVC、audio.cpp 已隔离任务、声线或模型查询和成品输入。已复核原生微信读声线、合成、换声和转写，本机与微信裁剪 WAV，以及兼容端工作站语音调用。本机与原生微信 YuE 已核验参考成品、原任务及取消。兼容端 YuE、RVC 已区分同会话进度查询和音频权限，私有声线目录已限定本人和指定任务。兼容端翻唱和换声已复核会话原件、曲库、语音任务和登记版本、底稿实际用到的文件及音乐任务列表。新歌曲缓存复用及模拟队列提交前授权已验，旧版无来源标记附件仍需迁移核对。微信自管工具状态和工作站代管操作已验角色变更及撤权。文档新任务按请求人和任务隔离，群原件与学习笔记仍共享。兼容端插件作业与服务查询、诊断和分页已分项核验，旧目录未迁移 | Agent 可查询可见目录与逐项权限，按当前授权直接操作，撤权立即生效 | 2 | 进行中 |
 | 10 | 项目开发工具文件管理 | 已有新建、读、改、搜索，缺少删除等五个专用入口 | Agent 可直接完成增删改查及文件整理，支持大文件、二进制、取消和恢复 | 2 | 待实施 |
 
 ### 实施次序
@@ -149,7 +154,7 @@
 | 阶段 | 首要交付 | 进入下一阶段的依据 | 当前状态 |
 | --- | --- | --- | --- |
 | 1 | 三类组件的接口、目录约定、空工作站和依赖清单 | 基础包可独立启动，能识别可用、缺失和不兼容组件 | 1.8a、1.9a、1.9b 已验，1.8b 待验，1.9c 随阶段 4 继续 |
-| 2 | 统一目录授权与项目开发工具 | 不开工作站也能在主人选定的临时目录完成文件操作，接入后权限收紧有效 | 2.1a、2.1b 文件范围已验，2.1c 已验源码与 ComfyUI 资源的一部分，兼容微信 ComfyUI 任务隔离、工具状态及本机三项音频工具的会话授权已验，原生微信三项语音入口、兼容代调站内语音与音频工坊分项已验。YuE 本机及原生微信分项已验，兼容端音乐任务与下载分项已验，声线目录、翻唱和换声的输入分项已验，命名朗读文件、群内音乐任务和新歌曲缓存复用分项已验，已验歌曲入队后授权与模拟提交、微信自管工具状态与启停权限，已验文档任务挂载和 Windows 隔离处理，继续查插件作业与诊断 |
+| 2 | 统一目录授权与项目开发工具 | 不开工作站也能在主人选定的临时目录完成文件操作，接入后权限收紧有效 | 2.1a、2.1b 文件范围已验，2.1c 已验源码与 ComfyUI 资源的一部分，兼容微信 ComfyUI 任务隔离、工具状态及本机三项音频工具的会话授权已验，原生微信三项语音入口、兼容代调站内语音与音频工坊分项已验。YuE 本机及原生微信分项已验，兼容端音乐任务与下载分项已验，声线目录、翻唱和换声的输入分项已验，命名朗读文件、群内音乐任务和新歌曲缓存复用分项已验，已验歌曲入队后授权与模拟提交、微信自管工具状态与启停权限，已验文档任务挂载和 Windows 隔离处理，兼容插件作业、服务结果与诊断已分项核验，继续查通用挂载和专用目录 |
 | 3 | 公共工具逐包改造 | 完成下表逐包核对，未就绪能力明确列为待办且不能被误调用 | 待实施 |
 | 4 | 三款独立工作台、各自的应用内工具和 AI 选择 | 先验证 B 站，再复用到抖音，最后迁移微信。各应用既可单独运行，也能组合工作 | B 站离线阅读已验，其余待实施 |
 | 5 | 目录整理、安装、升级、停用与回滚 | 原数据受保护，新手可按说明操作，无须编辑配置文件才能完成安装 | 已有外部工具授权步骤，ZIP 待实施 |
@@ -212,7 +217,8 @@
   - [x] 微信自管工具状态不返回私有设置字段，音乐服务状态不返回默认声线名与原始错误；工作站代查后重新核验权限，账号内音乐包与音乐桥停止、重启和修复遵守主人权限。
   - [x] 微信兼容端文档工具的新任务。核对原件与当前发起人、记忆和处理器授权、输入副本摘要、检查缓存、输出文件类型和暂存前后权限。群内复用同一原件时任务目录分开。已在 Windows 验证项目开发 MCP、隔离进程、OCR、重建与导出。
   - [ ] 旧文档任务目录迁移与未完成任务恢复，WPS 与外部模型实际读取及在途撤权。新布局不自动信任旧任务文件。
-  - [ ] 兼容端无标记旧素材迁移、真实最终交付、其他模型与声线、工具专用配置及日志接口和自定义节点独立授权。专用接口和通用目录权限逐一核对。
+  - [x] 兼容微信后台插件作业的发起人校验、重复请求、活动与历史列表、取消、结果暂存撤权；服务插件任务返回字段与网页来源复核；普通群成员仅查看本人可归属的诊断行，模型配置仅限已授权主人。已验本地合成服务及 Windows 隔离进程。
+  - [ ] 兼容端无标记旧素材迁移、真实最终交付、其他模型与声线、其余工具专用配置及日志接口和自定义节点独立授权。专用接口和通用目录权限逐一核对。
 - [ ] **2.1d 独立与接入权限**　主人指定独立工具根和逐项权限，接入时取交集。核验跨入口拒绝、撤权、在途任务及重启，补齐工作台限定的进程和专用文件入口检查。
 
 | 资源 | 建议授权方式 | 需要验证 |

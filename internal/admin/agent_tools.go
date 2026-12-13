@@ -181,7 +181,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		return p.callVoiceLibrary(ctx, name, args)
 	}
 	if name == "agent_diagnostics" {
-		return p.callDiagnostics(args)
+		return p.callDiagnostics(ctx, args)
 	}
 	if strings.HasPrefix(name, "project_") || name == "agent_global_search" {
 		result, err := p.callProject(ctx, name, args)
@@ -281,7 +281,6 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			if requested == 0 {
 				requested = 20
 			}
-			limit := min(requested, 100)
 			query := strings.ToLower(strings.TrimSpace(in.Query))
 			matches := []map[string]any{}
 			for _, task := range m.agent.list(p.trace.Account, thread) {
@@ -305,8 +304,8 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				matches = append(matches, map[string]any{"id": task.ID, "title": task.Title, "state": task.State, "origin_message_id": task.OriginTrace, "thread_id": task.Thread, "updated": task.Updated, "result": logText(task.LastResult, 240)})
 			}
 			start := min(in.Offset, len(matches))
-			end := start + min(limit, len(matches)-start)
-			return encode(map[string]any{"items": matches[start:end], "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": limit}, nil)
+			end := start + min(requested, len(matches)-start)
+			return encode(map[string]any{"items": matches[start:end], "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": requested}, nil)
 		}
 		tasks := m.agent.active(p.trace.Account, thread)
 		visible := tasks[:0]
@@ -323,11 +322,6 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		tasks = visible
 		for i := range tasks {
 			tasks[i] = modelTaskView(tasks[i])
-			if tasks[i].PluginJob != nil {
-				// Origin is host recovery evidence, not conversation-visible data.
-				tasks[i].PluginJob.Origin = nil
-				tasks[i].PluginJob.PollState = nil
-			}
 			if tasks[i].OwnerRequested && !p.privileged() {
 				tasks[i].Actions = nil
 				tasks[i].Goal = ""
@@ -349,10 +343,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			if requested == 0 {
 				requested = 20
 			}
-			limit := min(requested, 100)
 			start := min(in.Offset, len(matches))
-			end := start + min(limit, len(matches)-start)
-			return encode(map[string]any{"items": taskListItems(matches[start:end]), "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": limit}, nil)
+			end := start + min(requested, len(matches)-start)
+			return encode(map[string]any{"items": taskListItems(matches[start:end]), "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": requested}, nil)
 		}
 		return encode(taskListItems(tasks), nil)
 	case "agent_task":
@@ -390,6 +383,10 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			target, ok := m.agent.lookupTask(in.TargetTaskID, p.trace.Account, "")
 			if !ok || target.Sender != p.trace.Sender || !p.conversationReadAllowed(taskDeliveryThread(target)) || !p.canEditTaskRecord(target) {
 				return "", toolInputError("指定任务不存在、不是本人任务或投递目标已撤权")
+			}
+			if target.PluginJob != nil {
+				updated, err := m.cancelPluginTask(ctx, target)
+				return encode(modelTaskView(updated), err)
 			}
 			if target.State == "cancelled" {
 				return encode(modelTaskView(target), nil)
@@ -726,6 +723,9 @@ func (p *permittedTools) rememberAgentSend(thread, text, key string) {
 // Retry bookkeeping belongs to the host scheduler and must not become model
 // evidence through task lookup or checkpoint tool results.
 func modelTaskView(task agentTask) agentTask {
+	if task.PluginJob != nil {
+		return agentTask{ID: task.ID, Thread: task.Thread, Title: task.Title, State: task.State, Updated: task.Updated}
+	}
 	task = copyTask(task)
 	task.MusicResources = ""
 	task.RoundRetry = false

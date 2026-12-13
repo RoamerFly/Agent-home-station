@@ -14,6 +14,8 @@ import (
 )
 
 type retainedToolOutput struct {
+	Access              string    `json:"access,omitempty"`
+	PluginTask          string    `json:"plugin_task,omitempty"`
 	MemoryEpoch         string    `json:"memory_epoch,omitempty"`
 	MemoryAuthorization string    `json:"memory_authorization,omitempty"`
 	Created             time.Time `json:"created"`
@@ -45,6 +47,10 @@ func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result stri
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	result, err := p.servicePage(ctx, name, result)
+	if err != nil {
+		return "", err
+	}
 	b, _ := json.Marshal([]string{p.trace.TraceID, name, result})
 	h := sha256.Sum256(b)
 	id := hex.EncodeToString(h[:])
@@ -52,7 +58,18 @@ func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result stri
 		return "", err
 	}
 	stored := retainedToolOutput{Created: time.Now().UTC(), Tool: name, Result: result}
-	if err := p.validateServiceOutput(ctx, name, result); err != nil {
+	if name == "plugin_job_status" || name == "plugin_job_cancel" {
+		var summary struct {
+			ID string `json:"task_id"`
+		}
+		_ = json.Unmarshal([]byte(result), &summary)
+		stored.PluginTask = summary.ID
+		if stored.PluginTask == "" {
+			stored.PluginTask = p.trace.TaskID
+		}
+	}
+	stored.Access, err = p.pageAccess(ctx, stored)
+	if err != nil {
 		return "", err
 	}
 	if memoryOutputTool(name) {
@@ -82,7 +99,7 @@ func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result stri
 	if err := writePrivate(filepath.Join(dir, id+".json"), data); err != nil {
 		return "", err
 	}
-	if err := p.validateServiceOutput(ctx, name, result); err != nil {
+	if err := p.validatePage(ctx, stored); err != nil {
 		_ = os.Remove(filepath.Join(dir, id+".json"))
 		return "", err
 	}
@@ -132,7 +149,7 @@ func (p *permittedTools) readToolOutput(ctx context.Context, _ string, args json
 	if !p.enabled(stored.Tool) {
 		return "", toolInputError("原工具权限已关闭，不能继续读取其私有结果")
 	}
-	if err := p.validateServiceOutput(ctx, stored.Tool, stored.Result); err != nil {
+	if err := p.validatePage(ctx, stored); err != nil {
 		return "", err
 	}
 	if memoryOutputTool(stored.Tool) {
@@ -170,7 +187,7 @@ func (p *permittedTools) readToolOutput(ctx context.Context, _ string, args json
 	if memoryOutputTool(stored.Tool) && !p.MemoryResultAuthorized(stored.MemoryAuthorization) {
 		return "", toolInputError("memory_authorization_changed: 读取期间记忆权限已变化")
 	}
-	if err := p.validateServiceOutput(ctx, stored.Tool, stored.Result); err != nil {
+	if err := p.validatePage(ctx, stored); err != nil {
 		return "", err
 	}
 	return string(out), nil
@@ -281,4 +298,104 @@ func (p *permittedTools) stampMemoryQuery(ctx context.Context, epoch, authorizat
 		return "", toolInputError("memory_authorization_changed: 查询期间记忆权限已变化，请重新查询")
 	}
 	return string(b), err
+}
+
+// Versioned access evidence keeps pre-migration summaries and diagnostics
+// out of pagination. Service results have their own durable job policy.
+func (p *permittedTools) pageAccess(ctx context.Context, stored retainedToolOutput) (string, error) {
+	denied := toolInputError("分页权限或内容已变化，请重新查询原任务或诊断")
+	switch stored.Tool {
+	case "agent_diagnostics", "agent_tasks", "agent_task", "plugin_job_status", "plugin_job_cancel", "service_plugins":
+	default:
+		return "", nil
+	}
+	if !p.requestingTaskActive() || !p.enabled(stored.Tool) {
+		return "", denied
+	}
+	cfg := p.manager.agent.config()
+	scope := []any{"scoped-pages-v1", p.trace.Account, p.trace.Thread, p.trace.Sender, p.privileged(), cfg.CrossConversation, cfg.ExternalOwnerOnly, cfg.Host.Mode, p.manager.Config().Companion.Permissions}
+	switch stored.Tool {
+	case "agent_diagnostics":
+		var view struct {
+			Thread string  `json:"thread_id"`
+			Model  *string `json:"asr_model"`
+		}
+		if json.Unmarshal([]byte(stored.Result), &view) != nil || !p.inspectionThreadAllowed(view.Thread) || (view.Model != nil) != p.privileged() {
+			return "", denied
+		}
+	case "agent_tasks", "agent_task":
+		// A task list may include multiple conversations. Recheck the records
+		// represented on this page, not other tasks added since the query.
+		type ref struct {
+			ID string `json:"id"`
+		}
+		var refs []ref
+		var page struct {
+			ID    string `json:"id"`
+			Task  ref    `json:"task"`
+			Items []ref  `json:"items"`
+		}
+		if json.Unmarshal([]byte(stored.Result), &refs) != nil {
+			if json.Unmarshal([]byte(stored.Result), &page) != nil {
+				return "", denied
+			}
+			refs = append(page.Items, ref{ID: page.ID}, page.Task)
+		}
+		for _, item := range refs {
+			if item.ID == "" {
+				continue
+			}
+			t, ok := p.manager.agent.lookupTask(item.ID, p.trace.Account, "")
+			if !ok || !p.conversationReadAllowed(t.Thread) {
+				return "", denied
+			}
+			visible, ok := p.visibleTaskRecord(t)
+			if !ok || visible.ID != item.ID {
+				return "", denied
+			}
+			scope = append(scope, t.ID, t.Thread, t.Sender, t.OwnerRequested, t.PluginJob != nil)
+		}
+	case "plugin_job_status", "plugin_job_cancel":
+		t, ok := p.manager.agent.lookupTask(stored.PluginTask, p.trace.Account, p.trace.Thread)
+		if !ok || !p.canAccessPluginTask(t) || t.State == "cancelled" || !p.enabled(t.PluginJob.Ticket.Tool) {
+			return "", denied
+		}
+		if _, _, _, err := p.manager.externalPackageCapability(ctx, externalTaskCapability(t)); err != nil {
+			return "", denied
+		}
+		_, hash, err := p.manager.externalHTTPBridge()
+		if err != nil || hash != t.PluginJob.LegacyConfigurationSHA256 {
+			return "", denied
+		}
+		scope = append(scope, t.ID, t.OriginTrace, t.PluginJob.Ticket.Fingerprint, hash)
+	case "service_plugins":
+		current, err := p.callServicePlugin(ctx, stored.Tool, json.RawMessage(`{}`))
+		if err != nil || !sameJSON(json.RawMessage(stored.Result), json.RawMessage(current)) {
+			return "", denied
+		}
+	}
+	b, err := json.Marshal(scope)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(b)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func (p *permittedTools) validatePage(ctx context.Context, stored retainedToolOutput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	access, err := p.pageAccess(ctx, stored)
+	if err != nil {
+		return err
+	}
+	result, err := p.servicePage(ctx, stored.Tool, stored.Result)
+	if err != nil {
+		return err
+	}
+	if access != stored.Access || result != stored.Result {
+		return toolInputError("分页证据已变化，请重新查询原任务")
+	}
+	return nil
 }

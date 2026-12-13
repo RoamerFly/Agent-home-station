@@ -157,7 +157,7 @@ func (p *permittedTools) enabled(name string) bool {
 		return false
 	}
 	if name == "service_plugins" || name == "service_plugin_call" || name == "service_plugin_task" {
-		return p.servicePluginsAllowed()
+		return p.servicePluginsAllowed() && p.requestingTaskActive()
 	}
 	if capability := webServiceCapability(name); capability != "" {
 		allowed := p.installedWebCapability(context.Background(), capability) == nil && p.servicePluginsAllowed() && p.serviceWebAllowed(capability)
@@ -350,7 +350,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 		origin = "surf"
 	}
 	if strings.HasPrefix(name, "web_") {
-		p.manager.record(bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: "tool", ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: "running", Reason: "tool_started"})
+		p.manager.record(bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: "tool", Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: "running", Reason: "tool_started"})
 	}
 	defer func() {
 		if callErr == nil && p.trace.Surf && name == "web_search" {
@@ -368,7 +368,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 			case webReadName != "":
 				_, historyErr = p.manager.surfHistory.recordRead(p.trace, webReadName, webReadURL, result, callErr)
 			case name == "service_plugin_task":
-				historyErr = p.manager.surfHistory.recordReadTask(p.trace, result, callErr)
+				historyErr = p.manager.surfHistory.recordReadTask(ctx, p, result, callErr)
 			case name == "web_media_download":
 				_, historyErr = p.manager.surfHistory.recordRead(p.trace, name, webArgs.URL, result, callErr)
 			}
@@ -419,7 +419,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 					reason = mcptools.FailureDescription(callErr)
 				}
 			}
-			record := bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: category, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: status, Reason: reason, DurationMS: time.Since(started).Milliseconds(), Bytes: downloadBytes, MediaCount: len(media.Media), ToolCacheHit: media.CatalogCacheHit, ToolRequests: requests, ToolRetries: retries, ToolHTTPStatus: lastStatus, ToolCode: lastCode, ToolStage: lastStage}
+			record := bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: category, Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: status, Reason: reason, DurationMS: time.Since(started).Milliseconds(), Bytes: downloadBytes, MediaCount: len(media.Media), ToolCacheHit: media.CatalogCacheHit, ToolRequests: requests, ToolRetries: retries, ToolHTTPStatus: lastStatus, ToolCode: lastCode, ToolStage: lastStage}
 			diagnosticMu.Unlock()
 			p.manager.record(record)
 		}
@@ -428,14 +428,14 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 			if reason == "" {
 				reason = mcptools.FailureDescription(callErr)
 			}
-			p.manager.record(bot.Record{ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_failed", Category: "error", Tool: name, ToolArgs: toolArgsSummary(args), ToolCode: code, Content: name, Reason: reason, Status: "failed", Origin: "tool"})
+			p.manager.record(bot.Record{Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_failed", Category: "error", Tool: name, ToolArgs: toolArgsSummary(args), ToolCode: code, Content: name, Reason: reason, Status: "failed", Origin: "tool"})
 		}
 		if callErr == nil && !strings.HasPrefix(name, "web_") {
 			origin := "tool"
 			if name == "media_recent" || name == "media_reuse" || name == "media_history" || name == "music_library_search" {
 				origin = "local_asset"
 			}
-			p.manager.record(bot.Record{ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_succeeded", Category: "tool", Tool: name, ToolArgs: toolArgsSummary(args), Content: name, Effect: p.toolEffect(name, args, result), Status: "succeeded", Origin: origin})
+			p.manager.record(bot.Record{Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_succeeded", Category: "tool", Tool: name, ToolArgs: toolArgsSummary(args), Content: name, Effect: p.toolEffect(name, args, result), Status: "succeeded", Origin: origin})
 		}
 	}()
 	if p.privateSurfOrigin != nil {
@@ -900,7 +900,7 @@ func (p *permittedTools) stageOutputWithAsset(ctx context.Context, output plugin
 			required = append(required, item.ID)
 		}
 	}
-	p.manager.record(bot.Record{Event: "plugin_output_ready", Category: "tool", ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, MediaCount: len(items), Status: "succeeded", Origin: "tool"})
+	p.manager.record(bot.Record{Event: "plugin_output_ready", Category: "tool", Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, MediaCount: len(items), Status: "succeeded", Origin: "tool"})
 	result, _ := json.Marshal(map[string]any{"required_media_ids": required, "text": output.Text, "media": items, "instruction": "媒体已准备；发送时将本轮 media[].id 放入 reply.media_ids。asset_id 用于以后复用原件。"})
 	return string(result), nil
 }
