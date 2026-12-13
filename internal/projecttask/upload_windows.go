@@ -46,6 +46,7 @@ func (u *uploadSpec) valid(n int64) bool {
 // HashState is private: SHA-256 carries up to 63 bytes of unprocessed
 // input. It must never be copied into the task ledger or continuation.
 type uploadPosition struct {
+	FirstTask string `json:"first_task,omitempty"`
 	Binding   string
 	Identity  string
 	Offset    int64
@@ -86,7 +87,7 @@ func (a Access) uploadFolder(id string) (string, error) {
 	return filepath.Join(state, "component-tasks", ID, "uploads", sumJSON([]string{scope, id})), nil
 }
 
-func readPosition(parent *os.File, folder, key, binding string) (uploadPosition, error) {
+func loadPosition(parent *os.File, folder string) (uploadPosition, error) {
 	var pos uploadPosition
 	f, err := relativeFile(parent, "position.json", false)
 	if err != nil {
@@ -97,7 +98,18 @@ func readPosition(parent *os.File, folder, key, binding string) (uploadPosition,
 		return pos, err
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(raw) > 4096 || tooltask.Decode(raw, &pos) != nil || pos.Binding != binding || !hmac.Equal(pos.MAC, pos.sign(key)) {
+	if err != nil || len(raw) > 4096 || tooltask.Decode(raw, &pos) != nil {
+		return pos, tooltask.ErrChanged
+	}
+	return pos, nil
+}
+
+func readPosition(parent *os.File, folder, key, binding string) (uploadPosition, error) {
+	pos, err := loadPosition(parent, folder)
+	if err != nil {
+		return pos, err
+	}
+	if pos.Binding != binding || !hmac.Equal(pos.MAC, pos.sign(key)) {
 		return pos, tooltask.ErrChanged
 	}
 	if pos.Closed {
@@ -173,16 +185,21 @@ func (p changeSpec) partial(pos uploadPosition, out *tooltask.Outcome) {
 	out.Continuation, _ = json.Marshal(next)
 }
 
+func uploadBinding(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec) string {
+	u := p.Upload
+	return sumJSON([]any{"upload-v1", w.scope, binary, req.Operation, req.Resources, g.Identity, p.Path, p.Expected, p.Offset, p.Length, u.ID, u.Total, u.SHA256})
+}
+
 // A per-transfer lock orders different task IDs, while the normal job
 // ledger handles replay of the same task. No bytes are put in the selected
 // project until the final request passes the original publish checks.
-func (a Access) upload(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec, data []byte, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error) error {
+func (a Access) upload(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec, data []byte, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error, journal *publication) error {
 	u := p.Upload
 	folder, err := a.uploadFolder(u.ID)
 	if err != nil {
 		return err
 	}
-	binding := sumJSON([]any{"upload-v1", w.scope, binary, req.Operation, req.Resources, g.Identity, p.Path, p.Expected, p.Offset, p.Length, u.ID, u.Total, u.SHA256})
+	binding := uploadBinding(w, req, binary, g, p)
 	out.Progress = tooltask.Progress{Unit: "bytes", Total: u.Total}
 	check := func() error { return checkpoint(out.Progress) }
 	if err = check(); err != nil {
@@ -237,7 +254,7 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 		return err
 	}
 	if create {
-		pos = uploadPosition{Identity: id, Binding: binding}
+		pos = uploadPosition{FirstTask: req.TaskID, Identity: id, Binding: binding}
 		if err = pos.save(folder, w.scope); err != nil {
 			_ = discardPinned(f)
 			return err
@@ -324,13 +341,14 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 	// Failed validation or cancellation leaves the previous position intact.
 	p.Bytes, p.Digest = u.Total, u.SHA256
 	source := io.MultiReader(io.NewSectionReader(f, 0, pos.Offset), bytes.NewReader(data))
+	journal.seal = func() error {
+		sealed := pos
+		sealed.Sealed = true
+		sealed.HashState = nil
+		return sealed.save(folder, w.scope)
+	}
 	artifact, err := g.writeFile(p, source, func(tooltask.Progress) error { return check() }, func(fn func() error) error {
 		return commit(func() error {
-			// A crash after this marker cannot result in a second publication
-			// under a fresh task ID. Ambiguous outcomes require inspection.
-			if e := (uploadPosition{Binding: binding, Sealed: true}).save(folder, w.scope); e != nil {
-				return e
-			}
 			if e := fn(); e != nil {
 				if errors.Is(e, errRecovery) || pos.save(folder, w.scope) != nil {
 					return errRecovery
@@ -339,7 +357,7 @@ func (a Access) upload(w workspace, req tooltask.Request, binary string, g selec
 			}
 			return finish()
 		})
-	})
+	}, journal)
 	if err != nil {
 		return err
 	}

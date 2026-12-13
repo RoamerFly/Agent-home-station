@@ -212,7 +212,7 @@ func stageChange(old, stage *os.File, p changeSpec, data io.Reader, progress fun
 	return result, progress(progressState)
 }
 
-func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tooltask.Progress) error, commit func(func() error) error) (tooltask.Artifact, error) {
+func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tooltask.Progress) error, commit func(func() error) error, journal *publication) (tooltask.Artifact, error) {
 	var empty tooltask.Artifact
 	dir, err := g.openDir(path.Dir(p.Path))
 	if err != nil {
@@ -249,7 +249,7 @@ func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tool
 	defer stage.Close()
 	published := false
 	defer func() {
-		if !published {
+		if !published && !errors.Is(err, errRecovery) {
 			_ = discardPinned(stage)
 		}
 	}()
@@ -268,11 +268,17 @@ func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tool
 			if _, err := identity(old, full); err != nil {
 				return err
 			}
+		}
+		if err := journal.prepare(parent, old, stage, temp, result); err != nil {
+			return err
+		}
+		if old != nil {
 			// Keep the exact verified original until the new name is secured.
 			// A competing writer wins an empty slot but is never overwritten.
 			if err := renameExclusive(parent, old, temp+"-original"); err != nil {
 				return err
 			}
+			journal.event("original_moved")
 		}
 		if err := renameExclusive(parent, stage, name); err != nil {
 			if old != nil && renameExclusive(parent, old, name) != nil {
@@ -281,9 +287,11 @@ func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tool
 			return err
 		}
 		published = true
+		journal.event("output_published")
 		if old != nil && discardPinned(old) != nil {
 			return errRecovery
 		}
+		journal.event("backup_disposed")
 		return nil
 	})
 	return result, err

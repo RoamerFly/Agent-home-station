@@ -242,13 +242,33 @@ def verify_changes(native, root, apps, pin):
         target.write_bytes(b"newer")
         require(call(edit) == dict(result, reused=True) and target.read_bytes() == b"newer",
                 "retry replaced newer work")
+        require(call(dict(status, action="recover")) == dict(result, reused=True)
+                and target.read_bytes() == b"newer", "recover replayed a terminal task")
         verify_uploads(call, change, project, dirname)
         if not owner:
+            data = b"cleanup"
+            partial = dict(change, task_id="orphan", operation="server_write", parameters=dict(
+                path=dirname + "/orphan", content="clean", upload=dict(
+                    id="unused", total_bytes=len(data), sha256=hashlib.sha256(data).hexdigest())))
+            require(call(partial)["state"] == "partial", "could not create temporary transfer")
             require(invoke(exe, root, status, *options[:-1], "other", workspace=True)["state"] == "rejected",
                     "receipt leaked to other session")
             grant(native, root, "--revoke", "write", *scope)
             require(call(status)["state"] == "rejected" and call(edit)["state"] == "rejected"
                     and target.read_bytes() == b"newer", "revoke ignored")
+            require(call(dict(status, action="recover"))["state"] == "rejected", "recovery after revoke")
+            cleanup = [native, "--state", root / "ledger", *scope, "--cleanup-upload", "unused"]
+
+            def owner_cleanup(*flags):
+                proc = subprocess.run([*cleanup, *flags], cwd=root, stdin=subprocess.DEVNULL, capture_output=True,
+                                      creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=30)
+                return json.loads(proc.stdout)
+
+            preview = owner_cleanup()
+            require(not preview["removed"] and preview["bytes"] == 5, "unexpected cleanup preview")
+            removed = owner_cleanup("--confirm-cleanup", preview["confirmation"])
+            require(removed == dict(removed=True, bytes=5) and not (project / dirname / "orphan").exists(),
+                    "owner cleanup altered project")
     require(not any(original.encode() in f.read_bytes() for f in (root / "ledger").rglob("*") if f.is_file()),
             "write content persisted in ledger")
 
@@ -403,7 +423,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

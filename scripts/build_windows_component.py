@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 CHANNEL = "development-preview"
 
 
@@ -147,7 +147,8 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 ~~~
 可按工具说明使用 server_list、server_read，项目开发 0.1.2 起还可用 server_search。0.1.3 起可按工具说明单独授权建目录、新建和修改。
 分段写入需要项目开发工具 0.1.4 及配套工作台，请一并更新。
-使用 submit、status 或 cancel 时同样保留本工作台的 caller 与会话参数，不传 --input。
+若写入在最终改名时异常退出，用项目开发工具 0.1.5 与配套工作台，按工具说明对原任务调用 recover。
+使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
     return text + """
@@ -215,7 +216,8 @@ server_read 可传 include_sha256=true 和 length=0，只取完整摘要 file_sh
 server_edit 核对原文件完整 SHA-256，默认替换全文。用 offset 和 length 按字节指定范围，length 为 0 表示插入。
 二进制内容使用 encoding=base64。本次提交的分段须能放入内存。若提示 resource_changed，请先重新读取。
 status 与 cancel 只传 protocol、caller、tool、原 task_id 和 action。重试返回历史回执，查看当前内容请重新读取。
-修改时原件会短暂改名。遇到 recovery_required 或意外中断，先检查同目录 .ahs-pending- 开头的文件，后缀 -original 是待核对原件。
+修改时原件会短暂改名。程序意外退出时先用 status 查询。若最终改名未确认，保留原任务编号、调用者、程序和授权，只把 status 改成 recover。此操作不会重新执行写入。
+completed 表示任务已完成，not_published 表示未发布，新建文件保持缺失或原件已核对并保留。结果仍不确定时保留目标及同目录 .ahs-pending- 文件，后缀 -original 是待核对原件。不要盲目重试。
 
 ## 分段写入大文件
 
@@ -224,6 +226,12 @@ status 与 cancel 只传 protocol、caller、tool、原 task_id 和 action。重
 2. 每段使用新的 task_id，保留相同的操作和根目录。收到 partial 后把 continuation 作为下一次 parameters，再补上新段 content 和 encoding。按 upload.offset 从源文件继续。重试同一段时保留原 task_id 和参数。
 3. 只有最后返回 completed 才表示写入目标。若丢失续传位置，用首段参数、空 content 和 upload.probe=true 查询已确认的位置。需要放弃整个暂存时用最新 continuation、空 content 和 upload.abort=true。这两种操作也要换新 task_id。
 4. cancel 只取消正在执行的任务。已确认分段仍可继续。更换授权、会话或程序会使旧传输失效。工具数据目录会保存未完成的文件片段，请按私有文件保护。
+
+## 主人清理未完成的传输
+
+0.1.5 起，用原调用方及会话执行 Tool.exe --state <私有目录> --cleanup-upload <传输编号> 预览暂存字节数。
+工作台的传输还需 --caller <应用 ID> --session <原会话 ID>。确实要放弃这份暂存时，再加 --confirm-cleanup <预览返回的 confirmation>。
+仅清理对应私有暂存，不改项目文件。正在传输或已进入最终改名核对的暂存不允许直接清理。
 
 要给工作台单独开放目录，将下面的 bilibili 换成 bilibili、douyin 或 wechat，demo 换成指定会话 ID。
 按需要分别执行授权或撤销命令。撤销目录会同时清除该目录的会话授权。
@@ -259,7 +267,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.4"
+            version = "0.2.5"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

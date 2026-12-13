@@ -139,7 +139,7 @@ func (a Access) lockChanges() (func(), error) {
 	return hostfile.Lock(filepath.Join(state, "component-tasks", ID, "changes", "publish.lock"))
 }
 
-func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, binary string) (tooltask.Plan, error) {
+func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, binary string, store *pluginhost.Store, observe func(string)) (tooltask.Plan, error) {
 	var p changeSpec
 	var plan tooltask.Plan
 	if len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil {
@@ -187,9 +187,10 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 				return fn()
 			})
 		}
+		journal := publication{ctx: ctx, store: store, caller: a.Caller, task: req.TaskID, key: publicationKey(w, req, binary, p), observe: observe}
 		var err error
 		if p.Upload != nil {
-			err = a.upload(w, req, binary, g, p, data, &out, checkpoint, commit)
+			err = a.upload(w, req, binary, g, p, data, &out, checkpoint, commit, &journal)
 		} else if right == "mkdir" {
 			out.Progress = tooltask.Progress{Unit: "directories", Total: 1}
 			err = g.mkdir(p, commit)
@@ -198,7 +199,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 			}
 		} else {
 			var artifact tooltask.Artifact
-			artifact, err = g.writeFile(p, bytes.NewReader(data), progress, commit)
+			artifact, err = g.writeFile(p, bytes.NewReader(data), progress, commit, &journal)
 			if err == nil {
 				out.Artifacts = []tooltask.Artifact{artifact}
 			}
@@ -269,7 +270,7 @@ func (a Access) changeService(binary string, w workspace, data []byte) (tooltask
 		return service, err
 	}
 	return tooltask.Service{Store: store, Caller: a.Caller, Tool: ID, Version: "1", Digest: binary, ConfigRevision: "1", Resolve: func(req tooltask.Request) (tooltask.Plan, error) {
-		return a.resolveChange(w, req, data, binary)
+		return a.resolveChange(w, req, data, binary, store, nil)
 	}}, nil
 }
 
@@ -292,6 +293,9 @@ func (a Access) ChangeTask(ctx context.Context, req tooltask.Request, expected, 
 		return tooltask.Receipt{}, err
 	}
 	defer service.Store.Close()
+	if req.Action == "recover" {
+		return a.recoverPublication(ctx, w, req, service), nil
+	}
 	if req.Action == "cancel" {
 		unlock, e := a.lockChanges()
 		if e != nil {

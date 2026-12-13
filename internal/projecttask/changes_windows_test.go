@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,32 +205,37 @@ func TestChangeCancelledRevokedOrRaced(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := a.resolveChange(w, req, data, "approved")
-			if err != nil {
-				t.Fatal(err)
-			}
 			file := filepath.Join(root, "a.txt")
-			out := plan.Execute(context.Background(), func(p tooltask.Progress) error {
-				if p.Processed == p.Total {
-					switch action {
-					case "cancel":
-						return tooltask.ErrCancelled
-					case "revoke":
-						return a.Change("work", "", nil, true)
-					case "race":
-						writeSample(t, file, []byte("external"))
-					}
+			svc.Resolve = func(r tooltask.Request) (tooltask.Plan, error) {
+				plan, e := a.resolveChange(w, r, data, "approved", svc.Store, nil)
+				execute := plan.Execute
+				plan.Execute = func(ctx context.Context, checkpoint func(tooltask.Progress) error) tooltask.Outcome {
+					return execute(ctx, func(p tooltask.Progress) error {
+						if p.Processed == p.Total {
+							switch action {
+							case "cancel":
+								return tooltask.ErrCancelled
+							case "revoke":
+								if e := a.Change("work", "", nil, true); e != nil {
+									t.Fatal(e)
+								}
+							case "race":
+								writeSample(t, file, []byte("external"))
+							}
+						}
+						return checkpoint(p)
+					})
 				}
-				return nil
-			})
-			raw, _ := json.Marshal(out)
+				return plan, e
+			}
+			got := svc.Run(t.Context(), req)
 			if action == "race" {
-				actual, err := os.ReadFile(file)
-				if string(actual) != "external" || err != nil || out.ErrorCode != "already_exists" {
-					t.Fatal(string(raw), err)
+				actual, e := os.ReadFile(file)
+				if got.ErrorCode != "already_exists" || e != nil || string(actual) != "external" {
+					t.Fatal(got, e)
 				}
-			} else if _, err := os.Stat(file); !os.IsNotExist(err) || out.ErrorCode == "" {
-				t.Fatal("unexpected publication", string(raw))
+			} else if _, e := os.Stat(file); !os.IsNotExist(e) || got.ErrorCode == "" {
+				t.Fatal("unexpected publication", got, e)
 			}
 		})
 	}

@@ -79,7 +79,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 		query := req.Action == "query"
 		ops := []string{"server_status", "server_list", "server_read", "server_search"}
 		if !query {
-			if !slices.Contains(tool.Permissions, "workspace.write") || !slices.Contains([]string{"submit", "status", "cancel"}, req.Action) {
+			if !slices.Contains(tool.Permissions, "workspace.write") || !slices.Contains([]string{"submit", "status", "cancel", "recover"}, req.Action) {
 				return tooltask.ErrDenied
 			}
 			ops = []string{"server_mkdir", "server_write", "server_edit"}

@@ -31,7 +31,7 @@
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write` 和 `server_edit`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.4`，其余三包为 `0.1.4`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.5`，其余三包为 `0.1.5`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -189,11 +189,11 @@ $demo
 - 对于已有文件，用 `query` 调用 `server_read`，参数为 `{"path":"草稿/第一版/说明.txt","length":0,"include_sha256":true}`，从 `result.file_sha256` 取完整摘要。`page_sha256` 仅覆盖返回页。遇到 `resource_changed` 请先重读和核对修订内容，再用新任务编号提交。
 - 工作台需要主人将相应权限另授给应用与会话。沿用目录查询的调用参数，省略 `--input`。工作台按获准程序和授权版本核对持久回执，首次完成时检查文件或目录，重试不重复写入。`reused=true` 的回执描述历史操作，文件当前内容须重新查询。
 - 同一调用方、会话和工具程序使用原任务号与相同参数重试。查询或取消只提交 `protocol`、`caller`、`tool`、`task_id` 及 `action=status` 或 `action=cancel`。取消已完成的任务不会撤销文件修改。更换程序、撤权或更改授权后旧任务可能无法查回。私有账本包含项目内相对路径和内容摘要，不保存输入正文。
-- 适用于普通项目文件。修改前会拒绝硬链接、附加数据流及所有者或访问权限与暂存文件不符的原件。修改时先在同目录写入暂存文件，短暂移开原件后再以不覆盖方式改名。意外退出或 `recovery_required` 时，先核对目标及同目录的 `.ahs-pending-` 文件，后缀 `-original` 标识原件。保留副本，确认内容后再处理。尚无断电自动恢复。
+- 适用于普通项目文件。修改前会拒绝硬链接、附加数据流及所有者或访问权限与暂存文件不符的原件。修改时先在同目录写入暂存文件，短暂移开原件后再以不覆盖方式改名。意外退出时，保留目标及同目录的 `.ahs-pending-` 文件，后缀 `-original` 标识原件。按下文步骤核对原任务。
 
 ### 跨进程分段写入
 
-用项目开发工具 0.1.4 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.5 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -246,6 +246,35 @@ $r.artifacts
 - **找回位置**　如果只丢了回执，先用原任务号查 `status`。如果进程中断，使用原根、操作、目标和首段参数，设 `content=""`、`upload.probe=true`，换新任务号提交。工具会重新计算已确认前缀的摘要，丢弃未确认尾部，返回最新 `continuation`。旧任务状态可能仍为 `in_progress_or_unknown`。遇到 `resource_changed` 先核对原件、授权、输入与偏移，不要直接覆盖目标。
 - **取消或放弃**　`cancel` 只取消正在执行的那一段，可通过 `probe` 续办。要放弃整份暂存，把最新 `continuation` 作为参数，设 `content=""`、`upload.abort=true` 并换新任务号提交。收到 `cancelled` 后不再续写该传输。已结束的传输拒绝再次使用，返回 `upload_closed`。
 - **私有数据**　未完成的内容和摘要计算状态保存在工具私有目录 `component-tasks/project-development/uploads`，完成或主动放弃时清理正文。授权版本、调用身份、会话或工具程序改变后不能沿用原传输，失效的暂存可能仍占用空间。最终改名阶段突然中断可能返回 `recovery_required`，需先核对原件和目标，不能假设已自动恢复。
+
+### 写入中断后如何核对
+
+先用 `status` 查询原任务。查询、取消或重发任务都不会主动恢复文件。确认原进程已退出且结果仍为 `in_progress_or_unknown` 或 `needs_review` 时，保留原程序、数据目录和授权，用原任务号调用 `recover`。这里沿用前面修改说明文件的例子。工作台调用也要保持原应用、会话和批准的程序摘要。
+
+~~~powershell
+@{protocol=1; caller="local-owner"; tool="project-development"; action="recover"; task_id="edit"} | ConvertTo-Json -Compress | .\Tool.exe --state $state
+~~~
+
+- `completed` 表示已完成。按回执的字节数和 SHA-256 核对。已结束的任务仅返回原回执，不会覆盖后来修改的文件。
+- `failed` 且 `error_code` 为 `not_published` 表示这次没有写入目标。新建的目标仍不存在，修改的原件已保留或恢复。分段任务先用 `probe` 查看已确认的前缀，再以新任务号续传。
+- 仍然不确定时，保留目录和原始记录。没有最终改名记录、授权已变、其他程序占用或文件身份与摘要不符，都可能需要人工核对。不要把结果不明当作成功或直接删掉备份。本流程针对进程中断，未验证整机断电。
+
+### 主人如何放弃失效的分段暂存
+
+工具 0.1.5 起创建的传输支持主人本机清理，撤权后也能操作。用原来的工具数据目录和传输编号。下面以 B 站会话 `demo` 为例，先将 `$transfer` 设为该次传输的编号。直接调用产生的传输省略 `--caller bilibili --session demo`。
+
+~~~powershell
+$preview = .\Tool.exe --state $state --caller bilibili --session demo --cleanup-upload $transfer | ConvertFrom-Json
+$preview
+~~~
+
+先核对编号和 `bytes`。确认要永久放弃这份暂存后，单独执行下一条。它只清理该传输的私有正文，项目文件不受影响。
+
+~~~powershell
+.\Tool.exe --state $state --caller bilibili --session demo --cleanup-upload $transfer --confirm-cleanup $preview.confirmation
+~~~
+
+成功时 `removed` 为真。工具会拒绝过期的确认值、正在传输或等待最终改名核对的暂存。旧版暂存缺少首次任务记录时也会拒绝清理。
 
 ## 程序与数据
 

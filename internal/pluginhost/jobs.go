@@ -62,6 +62,34 @@ func (s *Store) ComponentJob(ctx context.Context, component, caller, taskID stri
 	return s.JobByRequest(ctx, componentJobPrefix+component, caller, taskID)
 }
 
+// PrepareComponentRecovery durably records the identity of staged objects
+// before a local component changes their names. This record is never part of
+// a public job or receipt. Only a terminal ledger transition clears it.
+func (s *Store) PrepareComponentRecovery(ctx context.Context, j Job, payload json.RawMessage) error {
+	if !strings.HasPrefix(j.Plugin, componentJobPrefix) || j.State != "submitting" || j.CancelRequested || !json.Valid(payload) {
+		return ErrRevision
+	}
+	r, err := s.db.ExecContext(ctx, `INSERT INTO component_recovery(job_id,payload)
+	SELECT id,? FROM jobs WHERE id=? AND revision=? AND plugin=? AND state='submitting'`, []byte(payload), j.ID, j.Revision, j.Plugin)
+	if err != nil {
+		return err
+	}
+	if n, e := r.RowsAffected(); e != nil || n != 1 {
+		return ErrRevision
+	}
+	return nil
+}
+
+func (s *Store) ComponentRecovery(ctx context.Context, j Job) (json.RawMessage, error) {
+	if !strings.HasPrefix(j.Plugin, componentJobPrefix) {
+		return nil, ErrRevision
+	}
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT r.payload FROM component_recovery r JOIN jobs j ON j.id=r.job_id
+	WHERE j.id=? AND j.plugin=? AND j.revision=? AND j.state IN ('submitting','needs_review')`, j.ID, j.Plugin, j.Revision).Scan(&raw)
+	return raw, err
+}
+
 // CheckpointComponent records verified progress without marking a submission
 // successful. Only a confirmed stop may make a cancellation terminal.
 func (s *Store) CheckpointComponent(ctx context.Context, id string, revision int, progress json.RawMessage, stopped bool) (Job, error) {
@@ -239,6 +267,11 @@ func (s *Store) mutateJobPrivate(ctx context.Context, id string, revision int, p
 	}
 	if n != 1 {
 		return job, ErrRevision
+	}
+	if strings.HasPrefix(job.Plugin, componentJobPrefix) && job.Recovery() == "terminal" {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM component_recovery WHERE job_id=?`, job.ID); err != nil {
+			return job, err
+		}
 	}
 	if len(private) > 0 {
 		if job.State != "completed" {

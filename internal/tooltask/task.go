@@ -395,6 +395,9 @@ func (s Service) execute(ctx context.Context, j pluginhost.Job, plan Plan) (plug
 			next, err = s.Store.ReviewJobFailure(durable, j.ID, current.Revision, pluginhost.JobFailureAuthority)
 		case marshalErr != nil || !result.validAfter(last):
 			next, err = s.Store.ReviewJobFailure(durable, j.ID, current.Revision, pluginhost.JobFailureValidation)
+		case result.ErrorCode == "recovery_required":
+			// An ambiguous local publication is not a confirmed failure.
+			next, err = s.Store.ReviewJobFailure(durable, j.ID, current.Revision, pluginhost.JobFailureResultMode)
 		case result.ErrorCode == "cancelled":
 			next, err = s.Store.CheckpointComponent(durable, j.ID, current.Revision, raw, true)
 		case result.ErrorCode != "":

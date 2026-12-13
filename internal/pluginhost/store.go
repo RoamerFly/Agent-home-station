@@ -79,6 +79,7 @@ func OpenStore(dir, account string) (*Store, error) {
 		// application plugin. Filter inside SQLite so a publication page is not
 		// consumed by unrelated interaction records before LIMIT is applied.
 		`CREATE INDEX IF NOT EXISTS jobs_plugin_tool_sequence ON jobs(plugin,json_extract(CAST(record AS TEXT),'$.tool'),seq)`,
+		`CREATE TABLE IF NOT EXISTS component_recovery(job_id TEXT PRIMARY KEY,payload BLOB NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS job_private_results(job_id TEXT PRIMARY KEY,revision INTEGER NOT NULL,payload BLOB NOT NULL)`,
 		// A live session is a durable host coordination record. This Store is
 		// account-scoped, so the partial unique index below gives each fish one
