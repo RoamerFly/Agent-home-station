@@ -1,5 +1,6 @@
 """Build one native Windows preview from source. Never package a live installation."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,14 +26,16 @@ PROJECT_VERSION = "0.1.20"
 CHANNEL = "development-preview"
 
 
-def plan(kind, key):
+def plan(kind, key, wechat_runtime=None):
+    if wechat_runtime is not None and (kind, key) != ("application", "wechat"):
+        raise ValueError("Only the independent WeChat app accepts a native runtime")
     entries = {"application": APPLICATIONS, "tool": TOOLS}.get(kind, {})
     if key not in entries:
         raise ValueError("This component has no independent Windows build target")
     return {"target": kind, "id": key, "entrypoint": entries[key][1],
             "applications": [key] if kind == "application" else [],
             "public_tools": [key] if kind == "tool" else [],
-            "station": False, "managed_python": kind == "tool", "wechat_runtime": False,
+            "station": False, "managed_python": kind == "tool", "wechat_runtime": wechat_runtime is not None,
             "release_channel": CHANNEL}
 
 
@@ -168,17 +171,21 @@ def directory_capabilities():
                                 "required": required}, "output_schema": {"type": "object"}}
 
 
-def instructions(name, exe, key, app, version):
+def instructions(name, exe, key, app, version, *, native=False):
     text = f"""# {name} · Windows x64 命令行开发预览 {version}
 
 请在本目录打开 PowerShell。移动时保留整个文件夹。无需运行工作站或安装 Python。
 """
     if key == "wechat":
-        text = f"""# {name} · Windows x64 离线桌面预览 {version}
+        mode = "原生" if native else "离线"
+        service = ("此包内置微信原生服务。启动时在独立目录展开，退出时随窗口关闭。可在设置 → 微信账号查看状态。"
+                   "请勿复制其他程序的登录文件。仅核验了未登录启动，真实登录、消息处理和投递仍待验证。"
+                   if native else "此包不附带微信原生服务，微信连接显示服务不可用，暂不能扫码登录或收发消息。")
+        text = f"""# {name} · Windows x64 {mode}桌面预览 {version}
 
 保留整个 `wechat` 文件夹，双击 WeChat.exe。需要本机 Microsoft Edge，无需运行工作站或安装 Python。
 窗口沿用工作站“打开微信工作台”的原版控制台。可在“总览 → 流程画布”修改名称并保存，关闭后重新打开可继续编辑。
-通过左侧会话、活动、工具、角色和设置查看本机独立数据。此包不附带微信原生服务，微信连接显示服务不可用，暂不能扫码登录或收发消息。工作站 AI 连接和人格继承尚未接入，请勿用正式账号、密钥或会话测试。
+通过左侧会话、活动、工具、角色和设置查看本机独立数据。{service}工作站 AI 连接和人格继承尚未接入，请勿用正式账号、密钥或会话测试。
 
 本机数据和浏览器资料在 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat`。配置和画布等文件未全部加密，请勿分享数据目录。
 升级或回退前先关闭窗口，备份本机数据，再整体替换程序文件夹。不要覆盖正式版微信目录。
@@ -398,7 +405,7 @@ def instructions(name, exe, key, app, version):
     if app:
         scope = ("平台账号操作仅限桌面窗口，命令行评论工具只读取指定的离线文件。" if key == "bilibili" else
                  "平台读取功能仅限桌面窗口。命令行可发现独立工具。" if key == "douyin" else
-                 "微信离线桌面和命令行工具发现均可单独使用。")
+                 "微信桌面和命令行工具发现均可单独使用。")
         return text + f"""
 运行 `.\\{exe} --list-tools` 可查看可用的本机组件及问题。没有安装工具时列表为空。
 也可运行 `.\\{exe} --list-tools --tool-root "D:\\工具\\publictools"` 选择工具目录。
@@ -647,8 +654,41 @@ def runner_overlay(temp):
     return overlay
 
 
-def build(kind, key, output):
-    selected = plan(kind, key)
+def wechat_overlay(temp, runtime):
+    runtime = Path(os.path.abspath(runtime))
+    if any(is_link(p) for p in (runtime, *runtime.parents)) or not runtime.is_dir():
+        raise ValueError("Invalid WeChat runtime directory")
+    approved = json.loads((SOURCE / "scripts/wechat_native_windows_x64.json").read_bytes())
+    manifest = runtime / "windows-native-manifest.json"
+    if is_link(manifest) or not manifest.is_file():
+        raise ValueError("Missing WeChat runtime manifest")
+    data = json.loads(manifest.read_bytes())
+    if (data.get("platform") != "windows-x64" or data.get("schema_version") != 1
+            or data.get("native_sha256") != approved["wx.exe"] or not isinstance(data.get("files"), dict)):
+        raise ValueError("Unsupported WeChat runtime")
+    # Embed only the approved native client and libraries. The console is
+    # built from source. Never include the legacy admin, profiles or tokens.
+    payload = temp / "native.zip"
+    notices = []
+    with zipfile.ZipFile(payload, "x") as archive:
+        for name, expected in sorted(approved.items()):
+            path = runtime / name
+            if is_link(path) or not path.is_file() or data["files"].get(name) != expected:
+                raise ValueError("Invalid native member: " + name)
+            content = path.read_bytes()
+            if hashlib.sha256(content).hexdigest() != expected:
+                raise ValueError("Incorrect native digest: " + name)
+            if name.endswith(".txt"):
+                notices.append("### " + name + "\n\n" + content.decode("utf-8-sig"))
+            else:
+                archive.writestr(zipfile.ZipInfo(name), content, compress_type=zipfile.ZIP_DEFLATED)
+    overlay = temp / "overlay.json"
+    write_json(overlay, {"Replace": {str(SOURCE / "internal/workbench/wechatdesktop/native.payload"): str(payload)}})
+    return overlay, "\n\n## 微信原生服务许可与声明\n\n" + "\n\n".join(notices)
+
+
+def build(kind, key, output, wechat_runtime=None):
+    selected = plan(kind, key, wechat_runtime)
     if os.name != "nt":
         raise ValueError("This build requires Windows")
     output = Path(os.path.abspath(output))
@@ -668,8 +708,13 @@ def build(kind, key, output):
         if not app:
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
+        notices = ""
         if key == "wechat":
             version = "0.2.0"
+            if wechat_runtime is not None:
+                version = "0.2.1"
+                overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
+                command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
             version = "0.2.15"
@@ -686,7 +731,7 @@ def build(kind, key, output):
         subprocess.run(command, cwd=SOURCE, check=True, env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
         if source_state() != (revision, modified):
             raise ValueError("Source revision changed while compiling")
-        (root / "README.md").write_text(instructions(name, exe, key, app, version), encoding="utf8", newline="\n")
+        (root / "README.md").write_text(instructions(name, exe, key, app, version, native=bool(notices)) + notices, encoding="utf8", newline="\n")
         write_json(root / "capabilities.json", {"version": 1, "capabilities": capabilities})
         descriptor = {
             "schema_version": 1, "id": key, "name": name, "version": version,
@@ -715,12 +760,13 @@ def main():
     parser.add_argument("--kind", required=True, choices=("application", "tool"))
     parser.add_argument("--id", required=True)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--wechat-runtime", type=Path)
     parser.add_argument("--plan", action="store_true")
     args = parser.parse_args()
     if not args.plan and not args.output:
         parser.error("Specify a new --output directory")
     try:
-        result = plan(args.kind, args.id) if args.plan else build(args.kind, args.id, args.output)
+        result = plan(args.kind, args.id, args.wechat_runtime) if args.plan else build(args.kind, args.id, args.output, args.wechat_runtime)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print(json.dumps(result))

@@ -295,15 +295,22 @@ function Stage-LocalStationSpeechRunner([string]$PackageDirectory){
  Write-Output ('Staged trusted station speech runner: '+$staged+' (SHA-256 '+$hash+'). Backend registration must use this explicit absolute path and digest.')
 }
 
-# Standalone targets never enter desktop staging or read the station runtime.
+# Only the explicit WeChat application build accepts a verified native bundle.
 if($BuildTarget){
- $extra=@($PSBoundParameters.Keys | Where-Object {$_ -notin @('BuildTarget','ComponentId','OutputDirectory','ShowComponentPlan')})
+ $allowed=@('BuildTarget','ComponentId','OutputDirectory','ShowComponentPlan')
+ if($BuildTarget -eq 'Application' -and $ComponentId -eq 'wechat' -and $WithWeChatRuntime -and $WeChatRuntimeDirectory){
+  $allowed+=@('WithWeChatRuntime','WeChatRuntimeDirectory')
+ }
+ $extra=@($PSBoundParameters.Keys | Where-Object {$_ -notin $allowed})
  if($extra.Count){throw ('Do not combine -Target with station options: '+($extra -join ', '))}
  if($BuildTarget -eq 'BaseStation'){
   if($ComponentId){throw 'BaseStation does not take -ComponentId.'}
  }else{
   if(-not $ComponentId){throw 'Choose one -ComponentId for this target.'}
   $arguments=@('-B','-X','utf8',(Join-Path $PSScriptRoot 'build_windows_component.py'),'--kind',$BuildTarget.ToLowerInvariant(),'--id',$ComponentId)
+  if($WithWeChatRuntime){
+   $arguments+=@('--wechat-runtime',$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WeChatRuntimeDirectory))
+  }
   if($ShowComponentPlan){
    $arguments+='--plan'
   }else{

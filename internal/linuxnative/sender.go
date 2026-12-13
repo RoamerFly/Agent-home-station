@@ -40,6 +40,9 @@ type Config struct {
 	Account      string
 	PollInterval time.Duration
 	ReadyTimeout time.Duration
+	// VerifyPeer runs before any credential is sent over a newly dialed
+	// connection. The standalone host pins its own child process here.
+	VerifyPeer func(net.Conn) error
 }
 
 // Sender implements sending.Engine.
@@ -111,7 +114,14 @@ func New(config Config) (*Sender, error) {
 			if splitErr != nil || !literalLoopback(host) {
 				return nil, errors.New("non-loopback dial denied")
 			}
-			return (&net.Dialer{}).DialContext(ctx, network, address)
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+			if err == nil && config.VerifyPeer != nil {
+				if err = config.VerifyPeer(conn); err != nil {
+					conn.Close()
+					return nil, err
+				}
+			}
+			return conn, err
 		},
 	}
 	writeTransport := readTransport.Clone()

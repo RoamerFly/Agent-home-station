@@ -15,7 +15,7 @@
 
 ## 单独构建一个组件
 
-以下命令在开发树根目录运行。每次使用新的输出目录。加 `-ShowComponentPlan` 可预览选择结果，不编译或写入目录。单组件命令与旧的 `-With...` 组合参数分开使用。
+以下命令在开发树根目录运行。每次使用新的输出目录。加 `-ShowComponentPlan` 可预览选择结果，不编译或写入目录。微信应用可选配 `-WithWeChatRuntime` 和 `-WeChatRuntimeDirectory`，两项必须同时指定。其余单组件命令不与旧组合参数混用。
 
 ~~~powershell
 .\scripts\Build-Desktop.ps1 -Target BaseStation -OutputDirectory .\temp\preview\station
@@ -28,10 +28,10 @@
 | 目标 | 入口 | 可实测范围 |
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
-| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站和抖音可双击打开与工作站共用界面的创作者工作台。B 站也可用 `--comments`。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。B 站和抖音支持独立 AI、工作站 AI 和本机草稿，已接入账号登录，模拟账号通过，真实账号另验 |
+| 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站和抖音可双击打开与工作站共用界面的创作者工作台，微信沿用原有微信管理控制台。B 站也可用 `--comments`。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。B 站和抖音支持独立 AI、工作站 AI 和本机草稿，已接入账号登录，模拟账号通过，真实账号另验 |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.38`，抖音为 `0.2.15`，微信为 `0.2.0`，项目开发工具为 `0.1.20`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.38`，抖音为 `0.2.15`，微信离线版为 `0.2.0`、原生版为 `0.2.1`，项目开发工具为 `0.1.20`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 **单独使用抖音创作者工作台**　解压后保留整个 `douyin` 文件夹，双击 `Douyin.exe`。进入「角色及设置 → 管理账号与授权」，在专属 Edge 窗口完成登录，保持窗口打开，回到工作台选择「确认登录并读取公开作品」。按需打开「读取作品评论」。
 
@@ -243,7 +243,15 @@ python -B -X utf8 scripts/check_portable_release.py --tool-root <公共工具目
 
 ### 工作台原生工具发现
 
-微信独立预览保留 `wechat` 整个目录，双击 `WeChat.exe`。使用本机 Edge 打开原有微信控制台。可在总览的流程画布编辑保存，重开继续使用。私有数据位于 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat`，与正式账号分开。当前离线包不含微信原生服务，不能登录或收发消息，尚未接入工作站 AI 和人格。升级或回退前关闭窗口并备份私有数据，不要覆盖正式微信目录。
+微信独立预览保留 `wechat` 整个目录，双击 `WeChat.exe`。使用本机 Edge 打开原有微信控制台。可在总览的流程画布编辑保存，重开继续使用。私有数据位于 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat`，与正式账号分开。离线包不含微信原生服务，不能登录或收发消息。原生包内置独立服务，首次打开显示未登录。已核验空账号启动、账号状态和退出，尚未核验扫码登录和收发消息。两版都尚未接入工作站 AI 和人格。升级或回退前关闭窗口并备份私有数据，不要覆盖正式微信目录。
+
+开发者若已有可信的 Windows x64 微信原生运行时，可单独构建原生版。将以下运行时路径替换为包含 `windows-native-manifest.json` 的目录。
+
+~~~powershell
+.\scripts\Build-Desktop.ps1 -Target Application -ComponentId wechat -WithWeChatRuntime -WeChatRuntimeDirectory 'D:\已核验组件\windows-x64' -OutputDirectory .\temp\preview-native\applications\wechat
+~~~
+
+构建时按 `scripts/wechat_native_windows_x64.json` 和原生清单双重核对摘要。程序内含 wx.exe 与所需 DLL，许可和声明见包内 README。只接受当前已核准版本。独立包不携带已有登录、工作站配置或旧 wechat-admin.exe。运行时只启动自己的服务，使用私有目录下的 `Private/native` 和临时回环端口。正常关闭回收展开的程序，异常中断可能在 Private 下留有 `wx-runtime-` 临时目录。请勿与旧版共用原生服务或复制登录文件。
 
 在开发树单独编译 B 站入口可使用以下命令。抖音或微信需把 `-tags workbench_bilibili` 分别改成 `-tags workbench_douyin` 或 `-tags workbench_wechat`，将 `main.applicationID` 改成 `douyin` 或 `wechat` 并调整输出文件名。生成可移动目录请使用上文的单组件构建命令。
 

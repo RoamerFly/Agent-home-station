@@ -418,10 +418,7 @@ func (a *accountRegistry) list(w http.ResponseWriter, r *http.Request) {
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
-			native, err := item.manager.native.Status(ctx)
-			if err != nil {
-				native.Connection = "unavailable"
-			}
+			native := consoleNativeStatus(ctx, item.manager.native)
 			name := item.record.Label
 			nickname := ""
 			if resolver, ok := item.manager.native.(interface {

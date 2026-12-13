@@ -1,5 +1,7 @@
 """Synthetic fixtures for single-component Windows builds and inventories."""
+import hashlib
 import json
+import zipfile
 import os
 from pathlib import Path
 import subprocess
@@ -179,11 +181,36 @@ class SingleComponentTests(unittest.TestCase):
         path.write_text(json.dumps(dict(json.loads(path.read_bytes()), optional_dependencies=[])), encoding="utf8")
         self.assertEqual(check_component(self.out)["errors"][0]["code"], "undeclared_tool_dependency")
 
+    def test_native_bundle_filters_and_checks_every_member(self):
+        source = self.out.parent / "runtime"
+        source.mkdir()
+        (source / "api-token").write_bytes(b"excluded synthetic data")
+        approved = {"wx.exe": b"synthetic", "library.dll": b"library", "NOTICE.txt": b"notice"}
+        hashes = {}
+        for name, body in approved.items():
+            (source / name).write_bytes(body)
+            hashes[name] = hashlib.sha256(body).hexdigest()
+        (self.out.parent / "scripts").mkdir()
+        (self.out.parent / "scripts/wechat_native_windows_x64.json").write_text(json.dumps(hashes))
+        manifest = dict(platform="windows-x64", schema_version=1, native_sha256=hashes["wx.exe"], files=hashes)
+        (source / "windows-native-manifest.json").write_text(json.dumps(manifest))
+        with patch.object(builder, "SOURCE", self.out.parent):
+            with tempfile.TemporaryDirectory() as work:
+                _, notices = builder.wechat_overlay(Path(work), source)
+                self.assertIn("notice", notices)
+                with zipfile.ZipFile(Path(work) / "native.zip") as archive:
+                    self.assertEqual(set(archive.namelist()), {"wx.exe", "library.dll"})
+            (source / "library.dll").write_bytes(b"changed")
+            with tempfile.TemporaryDirectory() as work, self.assertRaisesRegex(ValueError, "digest"):
+                builder.wechat_overlay(Path(work), source)
+
     def test_invalid_targets_and_plans_do_not_write(self):
         for args, ok in (
             (["-Target", "BaseStation"], True), (["-Target", "Application", "-ComponentId", "douyin"], True),
             (["-Target", "Tool", "-ComponentId", "project-development"], True),
             (["-Target", "Application", "-ComponentId", "wechat", "-WithWeChatRuntime"], False),
+            (["-Target", "Application", "-ComponentId", "wechat", "-WithWeChatRuntime", "-WeChatRuntimeDirectory", "source"], True),
+            (["-Target", "Application", "-ComponentId", "douyin", "-WithWeChatRuntime", "-WeChatRuntimeDirectory", "source"], False),
             (["-Target", "BaseStation", "-WithProjectDevelopment"], False),
             (["-Target", "Tool", "-ComponentId", "speech"], False),
             (["-Target", "Tool", "-ComponentId", "bilibili"], False),
@@ -199,6 +226,7 @@ class SingleComponentTests(unittest.TestCase):
                     plan = json.loads(result.stdout)
                     self.assertEqual(plan["station"], args[1] == "BaseStation")
                     self.assertEqual(plan["managed_python"], args[1] == "Tool")
+                    self.assertEqual(plan["wechat_runtime"], "-WithWeChatRuntime" in args)
                 self.assertFalse(self.out.exists())
 
 

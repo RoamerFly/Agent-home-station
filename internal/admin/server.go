@@ -341,11 +341,19 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, view)
 }
-func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	native, err := s.manager.native.Status(r.Context())
-	if err != nil {
-		native = linuxnative.Status{Connection: "unavailable"}
+func consoleNativeStatus(ctx context.Context, service Native) linuxnative.Status {
+	status, err := service.Status(ctx)
+	if errors.Is(err, linuxnative.ErrAccountNotFound) {
+		return linuxnative.Status{Connection: "disconnected"}
 	}
+	if err != nil {
+		return linuxnative.Status{Connection: "unavailable"}
+	}
+	return status
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	native := consoleNativeStatus(r.Context(), s.manager.native)
 	name := ""
 	if resolver, ok := s.manager.native.(interface {
 		DisplayName(context.Context) (string, error)

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 
-def check(exe, folder, output, browser, restart):
+def check(exe, folder, output, browser, restart, native):
     marker = "独立工作台测试画布"
     outside = folder / "unused-station"
     env = dict(os.environ, PATH="", LOCALAPPDATA=str(folder), WECHAT_WORKSPACE_ROOT=str(outside),
@@ -52,7 +52,20 @@ def check(exe, folder, output, browser, restart):
         assert api.post(base + "/api/canvas", headers={"Origin": base}, data={}).status == 403
         assert api.get(base + "/local-home").status == 404
         expect(page.locator(".main-nav")).to_have_count(6)
-        expect(page.get_by_text("服务不可用", exact=True).first).to_be_visible()
+        private = folder / "AgentHome/Workbenches/wechat/Private"
+        expect(page.locator("#native-detail")).to_have_text("未连接" if native else "服务不可用")
+        if native:
+            state = api.get(base + "/api/status").json()["native"]
+            assert state["connection"] == "disconnected" and not state["authenticated"]
+            accounts = api.get(base + "/api/accounts").json()
+            assert accounts["supported"] and not accounts["directory_error"]
+            assert accounts["primary"] == "desktop" and len(accounts["items"]) == 1
+            assert accounts["items"][0]["native"]["connection"] == "disconnected"
+            assert (private / "native/registry.sqlite").is_file()
+            runtime, = private.glob("wx-runtime-*")
+            assert (runtime / "wx.exe").is_file() and not (runtime / "wechat-admin.exe").exists()
+        else:
+            assert not (private / "native").exists()
         if not restart:
             page.screenshot(path=output / "overview.png", animations="disabled")
         page.locator('[data-section="workbench"]').first.click()
@@ -73,13 +86,17 @@ def check(exe, folder, output, browser, restart):
                 if section == "plugins":
                     expect(page.locator("#plugin-state")).to_contain_text("配置已读取")
             expect(page.locator("#account-list")).to_be_visible()
-            expect(page.locator(".login-panel .muted")).to_contain_text("未附带微信原生服务")
-            expect(page.locator("#start-login")).to_be_disabled()
-            expect(page.locator("#bot-toggle")).to_be_disabled()
-            csrf = api.get(base + "/api/session").json()["csrf"]
-            for path in ("/api/wechat/login", "/api/bot/start"):
-                result = api.post(base + path, headers={"Origin": base, "X-CSRF-Token": csrf}, data={})
-                assert result.status == 503 and "未附带微信原生服务" in result.text()
+            if native:
+                expect(page.locator("#start-login")).to_be_enabled()
+                expect(page.locator("#account-list")).to_contain_text("未登录")
+            else:
+                expect(page.locator(".login-panel .muted")).to_contain_text("未附带微信原生服务")
+                expect(page.locator("#start-login")).to_be_disabled()
+                expect(page.locator("#bot-toggle")).to_be_disabled()
+                csrf = api.get(base + "/api/session").json()["csrf"]
+                for path in ("/api/wechat/login", "/api/bot/start"):
+                    result = api.post(base + path, headers={"Origin": base, "X-CSRF-Token": csrf}, data={})
+                    assert result.status == 503 and "未附带微信原生服务" in result.text()
             page.screenshot(path=output / "accounts.png", animations="disabled")
             page.reload(wait_until="domcontentloaded")
             expect(page.locator("#account-select")).to_be_visible()
@@ -87,15 +104,17 @@ def check(exe, folder, output, browser, restart):
         assert not outside.exists()
         page.close()
         if not restart:
-            assert proc.wait(timeout=12) == 0
+            assert proc.wait(timeout=35) == 0
     finally:
         context.close()
         proc.stdin.close()
-        assert proc.wait(timeout=10) == 0
+        assert proc.wait(timeout=30) == 0
+    assert not list(private.glob("wx-runtime-*"))
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--native", action="store_true")
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -104,10 +123,10 @@ def main():
         browser = pw.chromium.launch(channel="msedge", headless=True)
         try:
             for restart in (False, True):
-                check(args.exe.resolve(), Path(folder), args.output, browser, restart)
+                check(args.exe.resolve(), Path(folder), args.output, browser, restart, args.native)
         finally:
             browser.close()
-    print("Standalone offline WeChat desktop, navigation, canvas, isolation and restart passed")
+    print("Standalone WeChat desktop, navigation, canvas, isolation and restart passed")
 
 
 if __name__ == "__main__":

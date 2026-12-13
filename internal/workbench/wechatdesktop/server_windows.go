@@ -3,6 +3,7 @@
 package wechatdesktop
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net/http"
@@ -16,7 +17,7 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
-func Run(control io.Reader, out io.Writer) error {
+func Run(control io.Reader, out io.Writer) (result error) {
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return err
@@ -50,11 +51,20 @@ func Run(control io.Reader, out io.Writer) error {
 	if err := os.Chdir(dir); err != nil {
 		return err
 	}
-	m, err := admin.NewManagerWithRetiredDeviceControl(dir, filepath.Join(dir, "bot-state"), offline{})
+	var native admin.Native = offline{}
+	if !bytes.Equal(bytes.TrimSpace(nativeBundle), []byte("offline")) {
+		client, stop, err := startNative(root, dir)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, stop()) }()
+		native = client
+	}
+	m, err := admin.NewManagerWithRetiredDeviceControl(dir, filepath.Join(dir, "bot-state"), native)
 	if err != nil {
 		return err
 	}
-	defer m.Close()
+	defer func() { result = errors.Join(result, m.Close()) }()
 	return desktop.RunWithHandler("wechat", control, out, func(host, token string, session http.HandlerFunc) (http.Handler, error) {
 		return admin.NewDesktopHandler(m, host, token, session)
 	})

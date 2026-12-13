@@ -224,6 +224,10 @@ func cursor(raw string) (int64, error) {
 	return n, nil
 }
 
+// ErrAccountNotFound distinguishes an unprovisioned local profile from an
+// unreachable daemon. It is still an error for all operational callers.
+var ErrAccountNotFound = errors.New("native account does not exist")
+
 func (s *Sender) readJSON(ctx context.Context, path string, value any) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -244,6 +248,16 @@ func (s *Sender) readJSON(ctx context.Context, path string, value any) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		if response.StatusCode == http.StatusNotFound && path == s.accountPath() {
+			var detail struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if decodeBounded(response.Body, &detail) && detail.Error.Code == "account_not_found" {
+				return ErrAccountNotFound
+			}
+		}
 		return errors.New("native read rejected (check account, login or event cursor)")
 	}
 	// Event metadata and one text message fit within this bound; large media is
