@@ -61,7 +61,7 @@ func validOps(ops []string) bool {
 	if len(ops) == 0 {
 		return false
 	}
-	known := []string{"list", "read", "search", "mkdir", "create", "edit", "delete", "restore", "recursive", "permanent"}
+	known := []string{"list", "read", "search", "mkdir", "create", "edit", "delete", "restore", "recursive", "permanent", "rename", "move"}
 	for i, op := range ops {
 		if !slices.Contains(known, op) || slices.Contains(ops[:i], op) {
 			return false

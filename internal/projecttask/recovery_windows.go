@@ -140,7 +140,7 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	job, err := svc.Store.ComponentJob(ctx, ID, a.Caller, control.TaskID)
 	var req tooltask.Request
 	var p changeSpec
-	if err != nil || tooltask.Decode(job.Arguments, &req) != nil || !validChangeRoots(req) || tooltask.Decode(req.Parameters, &p) != nil || req.Operation != "server_copy" && req.Operation != "server_write" && req.Operation != "server_edit" && req.Operation != "server_delete" && req.Operation != "server_restore" {
+	if err != nil || tooltask.Decode(job.Arguments, &req) != nil || !validChangeRoots(req) || tooltask.Decode(req.Parameters, &p) != nil || !isRelocation(req.Operation) && req.Operation != "server_copy" && req.Operation != "server_write" && req.Operation != "server_edit" && req.Operation != "server_delete" && req.Operation != "server_restore" {
 		return prior
 	}
 	raw, err := svc.Store.ComponentRecovery(ctx, job)
@@ -153,6 +153,10 @@ func (a Access) recoverPublication(ctx context.Context, w workspace, control too
 	}
 	g, ok := w.roots[req.Resources[len(req.Resources)-1]]
 	if !ok {
+		return status()
+	}
+	if isRelocation(req.Operation) {
+		a.recoverRelocation(ctx, w, svc, job, req, p, r)
 		return status()
 	}
 	if p.Permanent {

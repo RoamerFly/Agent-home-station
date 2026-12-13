@@ -50,7 +50,7 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 	}
 	var data []byte
 	switch req.Operation {
-	case "server_copy":
+	case "server_copy", "server_move", "server_rename":
 		var f struct {
 			Directory       json.RawMessage `json:"directory"`
 			Batch           json.RawMessage `json:"batch"`
@@ -67,6 +67,9 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 			if b, e := hex.DecodeString(v); e != nil || len(b) != sha256.Size {
 				return req, nil, tooltask.ErrInvalid
 			}
+		}
+		if isRelocation(req.Operation) && (f.Transfer != nil || f.Batch != nil) {
+			return req, nil, tooltask.ErrInvalid
 		}
 		if f.Directory != nil {
 			p.Directory = &treeSpec{}
@@ -222,7 +225,7 @@ func validChangePath(name string) bool {
 // The first root supplies the source. A second, distinct root names the
 // destination. Single-root changes, including local copies, use one ID.
 func validChangeRoots(req tooltask.Request) bool {
-	return len(req.Resources) == 1 || req.Operation == "server_copy" && len(req.Resources) == 2 && req.Resources[0] != req.Resources[1]
+	return len(req.Resources) == 1 || (req.Operation == "server_copy" || req.Operation == "server_move") && len(req.Resources) == 2 && req.Resources[0] != req.Resources[1]
 }
 
 func (a Access) changeWorkspace(expected string) (workspace, error) {
@@ -254,21 +257,32 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		return plan, tooltask.ErrInvalid
 	}
 	g, ok := w.roots[req.Resources[len(req.Resources)-1]]
-	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_copy": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}[req.Operation]
+	right := map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_copy": "create", "server_rename": "create", "server_move": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore"}[req.Operation]
 	if !ok || right == "" || !slices.Contains(g.Allow, right) || (right == "edit" || right == "delete" || right == "restore") && !slices.Contains(g.Allow, "read") {
 		return plan, tooltask.ErrDenied
 	}
 	var source selectedRoot
-	if req.Operation == "server_copy" {
+	if req.Operation == "server_copy" || isRelocation(req.Operation) {
 		source = w.roots[req.Resources[0]]
 		if !slices.Contains(source.Allow, "read") || !validChangePath(p.Source) {
 			return plan, tooltask.ErrDenied
 		}
 	}
+	if isRelocation(req.Operation) {
+		need := strings.TrimPrefix(req.Operation, "server_")
+		if !slices.Contains(source.Allow, need) {
+			return plan, tooltask.ErrDenied
+		}
+		from, to := filepath.Join(source.Path, filepath.FromSlash(p.Source)), filepath.Join(g.Path, filepath.FromSlash(p.Path))
+		sameParent := strings.EqualFold(filepath.Dir(from), filepath.Dir(to))
+		if (req.Operation == "server_rename") != sameParent || overlaps(from, to) {
+			return plan, tooltask.ErrInvalid
+		}
+	}
 	if p.Permanent && (right != "delete" || !g.permanentAllowed() || p.RestoreID != "") {
 		return plan, tooltask.ErrDenied
 	}
-	if p.Directory != nil && req.Operation == "server_copy" {
+	if p.Directory != nil && (req.Operation == "server_copy" || isRelocation(req.Operation)) {
 		if !source.canReadTree(p.Directory.Recursive) || !slices.Contains(g.Allow, "mkdir") || p.Directory.Recursive && !slices.Contains(g.Allow, "recursive") {
 			return plan, tooltask.ErrDenied
 		}
@@ -284,7 +298,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		if a.checkRevision(context.Background(), w.revision) != nil {
 			return false
 		}
-		if req.Operation == "server_copy" && len(req.Resources) == 2 {
+		if len(req.Resources) == 2 {
 			if id, e := rootIdentity(source.Path); e != nil || id != source.Identity {
 				return false
 			}
@@ -324,6 +338,8 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		var err error
 		if p.Permanent {
 			err = a.purge(w, req, g, p, &out, checkpoint, commit, &journal)
+		} else if isRelocation(req.Operation) {
+			err = a.relocate(w, req, source, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Directory != nil && req.Operation == "server_copy" {
 			err = a.copyTree(w, req, binary, source, g, p, &out, checkpoint, commit, &journal)
 		} else if p.Directory != nil {
@@ -524,6 +540,10 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 					return empty, e
 				}
 				dir.Close()
+			} else if isRelocation(child.Operation) {
+				if e := a.verifyRelocation(ctx, w, req, want, verified); e != nil {
+					return empty, e
+				}
 			} else if want.Directory != nil && child.Operation == "server_copy" {
 				if e := a.verifyCopyTree(ctx, w, g, want, verified); e != nil {
 					return empty, e

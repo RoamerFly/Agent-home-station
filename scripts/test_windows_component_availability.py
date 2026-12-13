@@ -64,8 +64,8 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-BILI_PREVIEWS = {f"0.2.{i}" for i in range(13)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(13)}
+BILI_PREVIEWS = {f"0.2.{i}" for i in range(14)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(14)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -93,6 +93,7 @@ def verify_ui(origin, offline, capabilities, version):
         expect(dialog.get_by_text("文件复制续传", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 11))
         if "server_copy_preview" in capabilities:
             expect(dialog).to_contain_text("预览并复制目录")
+        expect(dialog.get_by_text("重命名、同卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 13))
         if "server_copy" in capabilities:
             expect(dialog).to_contain_text("复制文件")
         if "server_delete" in capabilities:
@@ -245,6 +246,8 @@ def check_preview(row, valid, operation):
             expected.extend(["server_delete", "server_restore"])
         if patch >= 9:
             expected.append("server_copy")
+        if patch >= 13:
+            expected.extend(["server_rename", "server_move"])
     if native["station_authorized"] or native.get("capabilities", []) != expected:
         raise RuntimeError("incorrect capability or authorization for " + row["id"])
 

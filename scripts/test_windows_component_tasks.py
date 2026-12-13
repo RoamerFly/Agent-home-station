@@ -423,6 +423,64 @@ def verify_copy_trees(native, root, apps, pin):
             require(call(task)["state"] == "rejected", "tree copy ignored destination revocation")
 
 
+def verify_relocations(native, root, apps, pin):
+    source, dest = root / "整理原件", root / "整理目标"
+    source.mkdir()
+    dest.mkdir()
+    rights = "read,list,rename,move,create,mkdir,recursive"
+    create = "create,mkdir,recursive"
+    grant(native, root, "--grant", "organize", "--directory", source, "--allow", rights)
+    grant(native, root, "--grant", "outbox", "--directory", dest, "--allow", create)
+    for key in ("local-owner", *apps):
+        owner = key == "local-owner"
+        exe = native if owner else root / "applications" / key / apps[key].name
+        options = () if owner else ("--project-task", "--approved-sha256", pin, "--session", "demo")
+        scope = ("--caller", key, "--session", "demo")
+        if not owner:
+            grant(native, root, "--grant", "organize", *scope, "--allow", rights)
+            grant(native, root, "--grant", "outbox", *scope, "--allow", create)
+
+        def call(req):
+            return invoke(exe, root, req, *options, workspace=True)
+
+        base = dict(protocol=1, caller=key, tool="project-development")
+        for directory in (False, True):
+            label = key + ("-目录" if directory else "-文件")
+            src = source / label
+            if directory:
+                (src / "空").mkdir(parents=True)
+                item = src / "材料.bin"
+            else:
+                item = src
+            item.write_bytes(bytes(range(256)) * 512)
+            expected = digest(item)
+            original_id = src.stat().st_ino
+            for op in ("server_rename", "server_move"):
+                rename = op == "server_rename"
+                target = (source if rename else dest) / (label + ("-新名" if rename else "-已移"))
+                scan = dict(base, task_id="organize-info", action="query", resources=["organize"])
+                if directory:
+                    info = call(dict(scan, operation="server_copy_preview", parameters=dict(path=src.name, recursive=True)))["result"]
+                    params = dict(directory=info["directory"], expected_sha256=info["expected_sha256"])
+                else:
+                    info = call(dict(scan, operation="server_read", parameters=dict(path=src.name, length=0, include_sha256=True)))["result"]
+                    params = dict(expected_sha256=info["file_sha256"])
+                params.update(source=src.name, path=target.name, resource_version=info["resource_version"])
+                req = dict(base, task_id=op + ("-dir" if directory else "-file"), operation=op, action="submit",
+                           resources=["organize"] if rename else ["organize", "outbox"], parameters=params)
+                result = call(req)
+                require(result["state"] == "completed" and not src.exists() and target.stat().st_ino == original_id
+                        and result["artifacts"][0]["sha256"] == params["expected_sha256"]
+                        and len(result["manifest"]) == (3 if directory else 1)
+                        and call(req) == dict(result, reused=True), "relocation " + op)
+                require(digest(target / "材料.bin" if directory else target) == expected
+                        and (not directory or (target / "空").is_dir()), "relocation content")
+                src = target
+        if not owner:
+            grant(native, root, "--grant", "organize", *scope, "--allow", "read,create,list,recursive,mkdir")
+            require(call(req)["state"] == "rejected", "revoked move permission")
+
+
 def verify_changes(native, root, apps, pin):
     project = root / "写入测试"
     project.mkdir()
@@ -668,7 +726,7 @@ def verify(package=None, station_catalog=False):
             require(not catalog["issues"] and row["delivery"] == "standalone" and
                     [cap["id"] for cap in row["capabilities"]] ==
                     ["project.digest", "server_status", "server_list", "server_read", "server_search", "server_delete_preview", "server_copy_preview",
-                     "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy"], "wrong native catalog")
+                     "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move"], "wrong native catalog")
             flags = ("--project-task", "--approved-sha256")
             app_request = dict(request, caller=key)
             invoke(app, root, app_request, *flags, "0" * 64, fail=True)
@@ -688,6 +746,7 @@ def verify(package=None, station_catalog=False):
         verify_changes(native, root, apps, pin)
         verify_copies(native, root, apps, pin)
         verify_copy_trees(native, root, apps, pin)
+        verify_relocations(native, root, apps, pin)
         # Reject a tool outside the declared range even when the EXE is still pinned.
         manifest = native.parent / "plugin.json"
         original = manifest.read_bytes()
@@ -706,7 +765,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, resumable file and directory copy, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, recovery controls, delete, restore, recursive directory manifests, permanent deletion and audit, cross-root file and directory copy, resumable file and directory copy, rename and same-volume move, owner cleanup, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

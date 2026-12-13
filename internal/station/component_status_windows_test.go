@@ -135,7 +135,7 @@ func TestNativeComponentCatalog(t *testing.T) {
 		expected := []any{op}
 		version, _ := v["version"].(string)
 		previewPatch := func(minor int) int {
-			for i := 0; i <= 12; i++ {
+			for i := 0; i <= 13; i++ {
 				if version == fmt.Sprintf("0.%d.%d", minor, i) {
 					return i
 				}
@@ -164,6 +164,9 @@ func TestNativeComponentCatalog(t *testing.T) {
 			}
 			if patch >= 9 {
 				expected = append(expected, "server_copy")
+			}
+			if patch >= 13 {
+				expected = append(expected, "server_rename", "server_move")
 			}
 		}
 		if !ok || !slices.Equal(caps, expected) {

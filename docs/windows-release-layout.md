@@ -29,9 +29,9 @@
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
-| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview` 和 `server_copy`。尚不提供独立执行 |
+| 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename` 和 `server_move`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.12`，其余三包为 `0.1.12`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.13`，其余三包为 `0.1.13`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -195,7 +195,7 @@ $demo
 
 ### 跨目录复制普通文件
 
-项目开发工具 0.1.12 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
+项目开发工具 0.1.13 和配套工作台支持 `server_copy`。可以给来源目录只授 `read`，给目标目录只授 `create`。工作台还需分别取得当前会话的两项授权。**目标上级目录必须存在，已有文件不会被覆盖。**
 
 | 复制范围 | `resources` 填法 | 示例 |
 | --- | --- | --- |
@@ -362,9 +362,57 @@ $copy.artifacts | ConvertTo-Json
 - 中断后先确认旧进程已停止，用原任务号 `recover` 核对最终改名。私有暂存写入中断时，原任务可能仍显示 `in_progress_or_unknown`。确认尚未发布且没有待核对的目标盘暂存后，用新任务号、初始参数和 `batch.probe=true` 找回已确认的位置。不要在结果不明时重发整项复制。
 - 取消只停止当前请求。决定放弃时，用新任务号及最近确认的 `continuation`，设置 `batch.abort=true`，不要同时指定 `probe`。撤权后由[主人核对并清理私有暂存](#主人如何放弃失效的分段暂存)。来源清单或目标父目录有变化时，先核对原件和目标，再用新编号重新预览和复制。
 
+### 重命名和同卷移动
+
+从项目工具 0.1.13 起，整理项目文件可以直接改名或移到另一个已授权的文件夹。**两种操作都会移走原名，请先核对来源和新位置。** 想保留原件时使用 `server_copy`。
+
+| 需求 | 操作 | 授权及根 ID |
+| --- | --- | --- |
+| 在原文件夹改名 | `server_rename` | 一个根，授 `read,rename,create` |
+| 移到同一卷的另一个文件夹，可以选新名字 | `server_move` | 来源授 `read,move`，目标授 `create`。跨根按来源、目标顺序传两个 ID，同根合并授权，只传一个 ID |
+
+- 处理目录还要给来源授 `list`、目标授 `mkdir`。非空目录必须给两端授 `recursive`。工作台的当前会话也要取得相应授权。仅有复制、编辑或删除权限不能改名或移动。
+- `source` 和 `path` 分别是原相对路径和包含新名字的目标相对路径。目标父目录必须存在。不会覆盖同名对象或合并目录。只改变大小写、移动到自身或子目录、带链接或私有条目的目录均不适用。当前同卷移动保留原对象及其访问权限。
+- 普通文件用 `server_read` 取得 `resource_version` 和完整的 `file_sha256`。目录先用 [`server_copy_preview` 核对清单](#复制整个目录)，带回 `source`、`directory`、`resource_version` 和 `expected_sha256`。两种操作都不传 `transfer` 或 `batch`。每次改名后再移动，须重新核对新位置的版本。
+
+在项目开发工具目录运行下面的 PowerShell 示例。它只操作本次新建的临时文件。先把“草稿”改成“定稿”，再将文件移到“交付”目录。
+
+~~~powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$demo = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$state = Join-Path $demo "工具数据"
+$src = Join-Path $demo "资料"
+$dst = Join-Path $demo "交付"
+New-Item -ItemType Directory -Path $src,$dst -ErrorAction Stop | Out-Null
+[IO.File]::WriteAllText((Join-Path $src "草稿.txt"), "整理示例")
+.\Tool.exe --state $state --grant src --directory $src --allow read,rename,move,create
+.\Tool.exe --state $state --grant dst --directory $dst --allow create
+$name = "草稿.txt"
+foreach ($op in "server_rename","server_move") {
+    $q = @{protocol=1; caller="local-owner"; task_id=[guid]::NewGuid().ToString(); tool="project-development"; action="query"; operation="server_read"; resources=@("src"); parameters=@{path=$name; length=0; include_sha256=$true}}
+    $info = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+    if ($info.state -ne "completed") { throw "无法核对原件" }
+    $q.action = "submit"
+    $q.operation = $op
+    $q.task_id = [guid]::NewGuid().ToString()
+    if ($op -eq "server_move") { $q.resources = @("src","dst") }
+    $q.parameters = @{source=$name; path="定稿.txt"; resource_version=$info.result.resource_version; expected_sha256=$info.result.file_sha256}
+    $result = $q | ConvertTo-Json -Depth 6 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+    if ($result.state -ne "completed" -or $result.artifacts[0].sha256 -ne $info.result.file_sha256) { throw "请按任务号核对位置 $($q.task_id)" }
+    if (Test-Path -LiteralPath (Join-Path $src $name)) { throw "原位置仍有文件" }
+    $name = "定稿.txt"
+}
+if ([IO.File]::ReadAllText((Join-Path $dst $name)) -ne "整理示例") { throw "文件内容不符" }
+$result.artifacts | ConvertTo-Json
+$demo
+~~~
+
+中断后用原任务号 [`recover` 核对位置](#写入中断后如何核对)。`completed` 表示已核实新位置，`not_moved` 表示已核实原件仍在旧位置。两处都存在、清单变化或父目录被替换时可能仍为结果不明，应保留两侧文件并核对。`recover` 不会重新移动。跨卷返回 `same_volume_required`，可以先跨盘复制并核对副本，原件保留。
+
 ### 跨进程分段写入
 
-用项目开发工具 0.1.12 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+用项目开发工具 0.1.13 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
 
 沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
 
@@ -465,7 +513,7 @@ $demo
 
 ### 可恢复删除一个目录
 
-项目开发工具 0.1.12 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
+项目开发工具 0.1.13 和配套工作台会把目录整体移入工具私有数据目录，恢复时再移回原位。**项目与工具数据目录须在同一卷**，例如都在 D 盘的不同文件夹。遇到 `same_volume_required` 时，给这个项目在同一卷单独选一个项目外的私有目录作为 `--state` 并登记权限。保留旧数据目录，以便查询旧任务。单文件的跨盘备份不受影响。
 
 - 空目录的预览和删除要求 `list`、`read`、`delete`，恢复要求 `list`、`read`、`restore`。默认只允许空目录，遇到非空目录返回 `directory_not_empty`。
 - 删除非空目录，还要在主人目录和所用会话分别授权 `recursive`，预览时明确传 `recursive=true`。恢复也检查递归权限。

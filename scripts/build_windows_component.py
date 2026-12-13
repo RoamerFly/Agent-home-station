@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.12"
+VERSION = "0.1.13"
 CHANNEL = "development-preview"
 
 
@@ -123,6 +123,13 @@ def directory_capabilities():
          dict(source=text, path=text, expected_sha256=sha, resource_version=sha, directory=directory, transfer=transfer, batch=batch),
          ["source", "path", "expected_sha256", "resource_version"]),
     ]
+    for operation, action in (
+        ("server_rename", "同一父目录内重命名，resources 只传一个根，需要 read、rename 和 create"),
+        ("server_move", "同卷不同父目录间移动，可选新名字。同根只传一个根 ID，跨根按来源、目标顺序传两个 ID。来源需 read、move，目标需 create"),
+    ):
+        writes.append((operation, "submit " + action + "。不覆盖。source 和 path 分别填原相对路径和新相对路径。文件从 server_read 取 resource_version，expected_sha256 填完整 file_sha256。目录从 server_copy_preview 取 resource_version、expected_sha256 和 directory，来源另需 list，目标另需 mkdir，递归需两端 recursive",
+                       dict(source=text, path=text, expected_sha256=sha, resource_version=sha, directory=directory),
+                       ["source", "path", "expected_sha256", "resource_version"]))
     for op, label, fields in queries:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
                "permissions": ["workspace.read"],
@@ -133,7 +140,7 @@ def directory_capabilities():
 
     for op, label, fields, required in writes:
         yield {"id": op, "description": label, "implementation": "ready", "discoverable": True,
-               "permissions": ["workspace.read", "workspace.write"] if op in ("server_edit", "server_delete", "server_restore", "server_copy") else ["workspace.write"],
+               "permissions": ["workspace.read", "workspace.write"] if op in ("server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move") else ["workspace.write"],
                "input_schema": {"type": "object", "properties": fields, "additionalProperties": False,
                                 "required": required}, "output_schema": {"type": "object"}}
 
@@ -182,6 +189,7 @@ $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" -
 项目开发 0.1.10 和配套工作台可以预览和复制目录。非空目录须在两个根分别授权 recursive。
 项目开发 0.1.11 和配套工作台支持给 server_copy 传 transfer 分段复制普通文件，可在进程重启后核对并继续。
 项目开发 0.1.12 和配套工作台可用 batch 按清单分批复制目录。每批换任务号并用完整 continuation 继续。
+项目开发 0.1.13 和配套工作台可用 server_rename 同目录改名，或用 server_move 同卷跨目录移动。须分别授权 rename 或 move。
 使用 submit、status、cancel 或 recover 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
@@ -319,6 +327,15 @@ cancel 只停止当前请求。要彻底放弃暂存，在最新 continuation �
 cancel 保留此前已确认的批次。放弃时用最新 continuation 加 batch.abort=true。两种批次操作都要换新任务号。
 撤权后主人可用 --cleanup-upload 核对和清理该编号的私有暂存。
 
+## 重命名和同卷移动
+
+同一父目录内改名用 server_rename，授权 read、rename 和 create。跨父目录用 server_move，来源授权 read、move，目标授权 create。
+目录另需来源 list 和目标 mkdir。非空目录需两端 recursive。工作台还须取得当前会话的这些权限。旧授权不自动增加 rename 或 move。
+用 submit。resources 同根填一个 ID，跨根按来源、目标顺序填两个 ID。source 是原相对路径，path 是含新名字的目标相对路径，父目录须已存在。
+文件先用 server_read 取 resource_version，expected_sha256 填 file_sha256。目录用 server_copy_preview 取 resource_version、expected_sha256 和 directory。
+不传 transfer 或 batch，不覆盖已有对象，不支持仅改变大小写。移动保留对象和原有访问控制。跨卷返回 same_volume_required，原件保留。
+中断后用原任务号 recover。completed 表示已核对新位置，not_moved 表示已核对原位。结果不明时请保留两侧记录，不要重发。
+
 ## 永久删除须单独授权
 
 仅在确定不需要恢复时授予 permanent。永久删除会直接移除原件，工具不保留副本。不要以此绕过可恢复删除的同卷要求。
@@ -369,7 +386,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.12"
+            version = "0.2.13"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
