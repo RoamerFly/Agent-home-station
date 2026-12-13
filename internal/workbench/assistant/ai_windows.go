@@ -235,9 +235,10 @@ func (t Target) valid() bool {
 
 type prompt = workbenchlink.Comment
 type generateRequest struct {
-	Target   Target `json:"target"`
-	Revision string `json:"revision"`
-	Comment  prompt `json:"comment"`
+	Target                           Target `json:"target"`
+	Revision                         string `json:"revision"`
+	Comment                          prompt `json:"comment"`
+	expectedStation, expectedPersona string
 }
 
 type suggestion struct {
@@ -262,7 +263,8 @@ func (s *Store) compose(ctx context.Context, input generateRequest, cfg settings
 		return nil
 	}
 	if cfg.Source == "station" {
-		reply, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "draft", Revision: cfg.Revision, Comment: input.Comment, Role: cfg.Role, Inherit: cfg.Inherit})
+		reply, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "draft", Revision: cfg.Revision, Comment: input.Comment, Role: cfg.Role, Inherit: cfg.Inherit,
+			ExpectedStation: input.expectedStation, ExpectedPersona: input.expectedPersona})
 		task.Model, task.Meter = reply.Model, reply.Meter
 		task.Inherit = cfg.Inherit && (reply.Text != "" || reply.Meter.PersonaVersion != "")
 		if err := check(ctx); err != nil {

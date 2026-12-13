@@ -158,7 +158,12 @@ func catalog(ctx context.Context, get biliplatform.Get, mid string, nav map[stri
 
 // Only keep fields used by the comment display and drafting workflow.
 func comment(row map[string]any) map[string]any {
+	mid := id(row, "mid")
+	if mid == "" {
+		mid = id(object(row["member"]), "mid")
+	}
 	return map[string]any{
+		"mid":      mid,
 		"rpid_str": id(row, "rpid"), "parent_str": id(row, "parent"), "root_str": id(row, "root"),
 		"ctime": str(row["ctime"]), "like": str(row["like"]), "rcount": str(row["rcount"]), "action": str(row["action"]),
 		"member":  map[string]any{"uname": str(object(row["member"])["uname"])},

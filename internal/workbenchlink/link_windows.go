@@ -39,13 +39,14 @@ type Comment struct {
 }
 
 type Request struct {
-	ID        string
-	At        int64
-	Operation string
-	Revision  string
-	Inherit   bool
-	Role      string
-	Comment   Comment
+	ID                               string
+	At                               int64
+	Operation                        string
+	Revision                         string
+	Inherit                          bool
+	Role                             string
+	Comment                          Comment
+	ExpectedStation, ExpectedPersona string
 }
 
 type Reply struct {
@@ -174,7 +175,7 @@ func (g Grant) Call(ctx context.Context, req Request) (Reply, error) {
 	r.GetBody = nil
 	r.Header.Set("Content-Type", "application/octet-stream")
 	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if req.Operation == "status" {
+	if req.Operation == "status" || req.Operation == "review-context" {
 		client.Timeout = 3 * time.Second
 	}
 	res, err := client.Do(r)

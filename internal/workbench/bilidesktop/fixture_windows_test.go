@@ -19,6 +19,7 @@ type fixtureTransport struct {
 	Fail   func() bool
 }
 
+var reviewFixture bool
 var fixtureMP4 = []byte("test-only-video")
 
 func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -92,12 +93,28 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if q.Get("oid") != "777" {
 			return nil, fmt.Errorf("unexpected work")
 		}
-		raw = fmt.Sprintf(`{"code":0,"data":{"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":101,"root":0,"rcount":1,"like":2,"member":{"uname":"山间"},"content":{"message":"主评论%s"}}]}}`, mid)
+		raw = fmt.Sprintf(`{"code":0,"data":{"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":101,"mid":303,"root":0,"rcount":1,"like":2,"member":{"uname":"山间"},"content":{"message":"主评论%s"}}]}}`, mid)
+		if reviewFixture {
+			raw = `{"code":0,"data":{"page":{"count":4},"replies":[
+        {"oid":777,"type":1,"mid":302,"rpid":101,"root":0,"rcount":0,"member":{"uname":"访客甲"},"content":{"message":"第一条"}},
+        {"oid":777,"type":1,"mid":303,"rpid":103,"root":0,"rcount":0,"member":{"uname":"访客乙"},"content":{"message":"第二条"}},
+        {"oid":777,"type":1,"mid":101,"rpid":104,"root":0,"rcount":1,"member":{"uname":"作者"},"content":{"message":"作者根评论"}},
+        {"oid":777,"type":1,"mid":305,"rpid":105,"root":0,"rcount":1,"member":{"uname":"访客丙"},"content":{"message":"已回复"}}]}}`
+		}
 	case "/x/v2/reply/reply":
+		if reviewFixture {
+			root := q.Get("root")
+			mid, id := "304", "106"
+			if root == "105" {
+				mid, id = "101", "107"
+			}
+			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
+			break
+		}
 		if q.Get("root") != "101" {
 			return nil, fmt.Errorf("unexpected root")
 		}
-		raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":101,"oid":777,"type":1,"root":0},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":102,"root":101,"parent":101,"member":{"uname":"作者"},"content":{"message":"楼中楼%s"}}]}}`, mid)
+		raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":101,"oid":777,"type":1,"root":0},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":102,"mid":404,"root":101,"parent":101,"member":{"uname":"作者"},"content":{"message":"楼中楼%s"}}]}}`, mid)
 		if f.Fail() {
 			raw = `{"code":12006}`
 		}

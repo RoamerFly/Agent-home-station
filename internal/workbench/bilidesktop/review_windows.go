@@ -1,0 +1,75 @@
+package bilidesktop
+
+import (
+	"context"
+	"errors"
+
+	"wechat-bot/internal/workbench/bilibili"
+)
+
+// Review is intentionally read-only and uses the same complete snapshot as
+// the page. No platform traffic is triggered by generating or editing drafts.
+func (l *Library) Review(ctx context.Context, mid, revision, id string) (bilibili.ReviewSet, error) {
+	var empty bilibili.ReviewSet
+	a, err := l.session()
+	if err != nil || mid == "" || a.MID != mid || a.Revision != revision {
+		return empty, errChanged
+	}
+	db, err := l.open(ctx)
+	if err != nil {
+		return empty, err
+	}
+	defer db.Close()
+	var works []work
+	catalogAt, err := l.cache(ctx, db, mid, "works", "", &works, false)
+	if err != nil {
+		return empty, err
+	}
+	for _, w := range works {
+		if w.ID != id {
+			continue
+		}
+		var snap bilibili.Snapshot
+		at, err := l.cache(ctx, db, mid, "comments", id, &snap, false)
+		if err != nil {
+			return empty, err
+		}
+		snap.Checked = at
+		set, err := snap.Review(mid)
+		if err != nil {
+			return empty, err
+		}
+		var note ownerNote
+		set.CatalogAt = catalogAt
+		set.NoteAt, err = l.cache(ctx, db, mid, "note", id, &note, false)
+		if err != nil {
+			return empty, err
+		}
+		set.Note, set.NoteVersion = note.Text, note.Version
+		if current, err := l.session(); err != nil || current.Revision != revision {
+			return empty, errChanged
+		}
+		return set, nil
+	}
+	return empty, errors.New("作品已变化，请刷新作品")
+}
+
+// Compare snapshot timestamps without decrypting the whole comment thread
+// on every cancellation check. Authorisation is tied to the same login.
+func (l *Library) ReviewCurrent(ctx context.Context, mid, revision, id string, set bilibili.ReviewSet) bool {
+	a, err := l.session()
+	if err != nil || a.MID != mid || a.Revision != revision {
+		return false
+	}
+	db, err := l.open(ctx)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	checked := func(kind, work string, want int64) bool {
+		var got int64
+		err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(checked),0) FROM creator_browse WHERE scope=? AND kind=? AND work=? AND page=''`, mid, kind, work).Scan(&got)
+		return err == nil && got == want
+	}
+	return checked("works", "", set.CatalogAt) && checked("comments", id, set.Checked) && checked("note", id, set.NoteAt)
+}

@@ -135,7 +135,7 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 		} else {
 			reply.Model = model.Model
 		}
-	case "draft":
+	case "draft", "review-context":
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
 		stop := context.AfterFunc(l.ctx, cancel)
@@ -173,7 +173,7 @@ func (a *workbenchAI) accept(l *workbenchLease, req workbenchlink.Request) bool 
 
 func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenchlink.Request) workbenchlink.Reply {
 	changed := workbenchlink.Reply{Error: "授权、模型或角色已变化，请核对当前设置后重新生成"}
-	if strings.TrimSpace(req.Comment.Message) == "" || !workbenchlink.Current(a.base, req.Revision) {
+	if (req.Operation != "review-context" && strings.TrimSpace(req.Comment.Message) == "") || !workbenchlink.Current(a.base, req.Revision) {
 		return changed
 	}
 	model, settings, err := a.chat.models.clientSnapshotForRole(localChatModelSelection{}, req.Inherit)
@@ -198,6 +198,12 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		// Per-session fingerprint. Never send the document or its unsalted hash.
 		digest := sha256.Sum256([]byte(l.roleSalt + settings.Persona))
 		reply.Meter.PersonaVersion = fmt.Sprintf("%x", digest[:12])
+	}
+	if req.Operation == "review-context" {
+		return reply
+	}
+	if req.ExpectedStation != "" && (reply.Meter.StationRevision != req.ExpectedStation || reply.Meter.PersonaVersion != req.ExpectedPersona) {
+		return changed
 	}
 	ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
 	answer, err := model.Chat(deepseek.WithRequestGuard(ctx, guard), system, []map[string]string{{"role": "user", "content": string(message)}})

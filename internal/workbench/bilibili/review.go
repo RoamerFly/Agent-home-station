@@ -1,0 +1,88 @@
+package bilibili
+
+import (
+	"errors"
+	"strings"
+)
+
+// ReviewSet is an immutable local input for one work. Missing author IDs in
+// older browser snapshots cannot establish that a target is eligible.
+type ReviewSet struct {
+	Checked, CatalogAt, NoteAt int64
+	Note, NoteVersion          string
+	Items                      []ReviewTarget
+	Unknown                    int
+}
+
+type ReviewTarget struct {
+	ID       string `json:"id"`
+	Root     string `json:"root"`
+	Author   string `json:"author"`
+	Text     string `json:"text"`
+	RootText string `json:"-"`
+}
+
+func (s Snapshot) Review(mid string) (ReviewSet, error) {
+	set := ReviewSet{Checked: s.Checked}
+	if !positiveID.MatchString(mid) || s.Checked == 0 {
+		return set, errors.New("请先刷新评论")
+	}
+	if s.Closed {
+		return set, nil
+	}
+	seen := map[string]bool{}
+	for _, row := range s.visible(s.Roots) {
+		root := id(row, "rpid")
+		if !positiveID.MatchString(root) || seen[root] {
+			return set, errors.New("评论编号异常，请刷新评论")
+		}
+		seen[root] = true
+		children := s.visible(s.Threads[root])
+		mine := map[string]bool{root: id(row, "mid") == mid}
+		replied := map[string]bool{}
+		complete := true
+		for _, child := range children {
+			rid := id(child, "rpid")
+			if !positiveID.MatchString(rid) || seen[rid] || id(child, "root") != root {
+				return set, errors.New("楼层编号异常，请刷新评论")
+			}
+			seen[rid] = true
+			author := id(child, "mid")
+			if !positiveID.MatchString(author) {
+				complete = false
+				break
+			}
+			if author == mid {
+				mine[rid] = true
+				p := id(child, "parent")
+				if p == "0" || p == "" {
+					p = root
+				}
+				replied[p] = true
+			}
+		}
+		if !complete || !positiveID.MatchString(id(row, "mid")) {
+			set.Unknown++
+			continue
+		}
+		add := func(r map[string]any, rootText string) {
+			rid := id(r, "rpid")
+			text := strings.TrimSpace(nested(r, "content", "message"))
+			if mine[rid] || replied[rid] || text == "" {
+				return
+			}
+			set.Items = append(set.Items, ReviewTarget{ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText})
+		}
+		add(row, "")
+		for _, child := range children {
+			parent := id(child, "parent")
+			if parent == "" || parent == "0" {
+				parent = root
+			}
+			if mine[parent] {
+				add(child, nested(row, "content", "message"))
+			}
+		}
+	}
+	return set, nil
+}

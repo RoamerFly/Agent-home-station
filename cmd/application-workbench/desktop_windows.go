@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"io"
@@ -55,6 +56,9 @@ func init() {
 		defer library.Close()
 		drafts.ActiveAccount = library.Active
 		drafts.Register(api)
+		lifetime, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		drafts.RegisterReview(lifetime, api, library)
 		api.Handle("POST /api/library", library)
 		api.HandleFunc("GET "+bilidesktop.MediaPath+"{key}/{id}/{kind}", library.Media)
 		api.HandleFunc("POST /api/comments", commentPage)

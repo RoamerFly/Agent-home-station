@@ -19,7 +19,7 @@ from test_bilibili_station_ai import Provider, setup, serve
 from test_windows_component_tasks import SOURCE
 
 
-def fixture_build(root):
+def fixture_build(root, review=False):
     # Keep the production EXE free of fixture options. Overlay only the
     # transport. Never contact an external service from this test binary.
     package = SOURCE / "internal/workbench/bilidesktop"
@@ -51,6 +51,9 @@ func init(){
                     "testsrc2=size=640x360:rate=20:duration=16", "-threads", "2", "-c:v", "libx264",
                     "-g", "20", "-crf", "16", "-movflags", "+faststart", root / "video.mp4"],
                    check=True, timeout=30)
+    if review:
+        with video.open("a", encoding="utf8") as out:
+            out.write("func init(){reviewFixture=true}\n")
     overlay = root / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {
         str(source): str(mock),

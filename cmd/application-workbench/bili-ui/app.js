@@ -117,6 +117,10 @@
       if(!host.currentWork())state.workID=state.works[0]?.id||"";
       state.workComments.clear();
       state.errors.clear();
+      state.reviews.clear();
+      state.reviewJobs.clear();
+      state.reviewSelection.clear();
+      state.fullReviewLists.clear();
       state.workFilter="";
       state.query="";
       state.workComplete=state.workLoaded=false;
@@ -131,6 +135,8 @@
   async function loadLibrary(sync){
     const {state}=host;
     if(!state.account.logged_in||syncing)return;
+    if(sync&&hasEdits()){report("请先保存审核修改，再刷新作品。");return;}
+    if(sync)report();
     const ticket=accountEpoch, request=++libraryRequest;
     if(sync){syncing=true;host.render();}
     try{
@@ -155,8 +161,51 @@
       }
     }
   }
+  function review(work,action,extra={}){
+    const {state}=host;
+    if(!state.works.includes(work)||!work.account||state.account.mid!==work.account)throw Error("账号或作品已变化。");
+    return api("review",{action,work:work.id,account:work.account,login:state.account.revision,...extra});
+  }
+  async function beginReview(work,previous,resume){
+    const args={previous:previous?.id||"",resume};
+    const {job,proof,unknown}=await review(work,"preview",args);
+    if(host.currentWork()!==work||host.state.page!=="works"||host.state.accountPage)return;
+    if(!job.total&&unknown)throw Error("有 "+unknown+" 个楼层缺少作者信息，请先刷新评论。");
+    if(job.total){
+      const source=job.source==="station"?"工作站 AI":"独立 AI";
+      if(!confirm("将按本机快照逐条生成 "+job.total+" 条待审草稿，保留已保存的草稿。\n"+
+        source+" · "+job.model+" 将收到目标评论、主评论和已保存的号主备注，可能产生费用。\n"+
+        (unknown?"跳过 "+unknown+" 个作者不明的楼层。\n":"")+"只保存到本机，不发送到平台。继续吗？"))return;
+    }
+    if(!assistant.leaveDraft())return;
+    return review(work,"start",{...args,confirm:proof});
+  }
+  async function saveReview(work,rows){
+    for(const row of rows){
+      if(row.editor===row.draft)continue;
+      if(!host.state.works.includes(work)||host.state.account.mid!==work.account)throw Error("账号或作品已变化。");
+      const target={scope:"account",account:work.account,work:work.id,id:row.id};
+      const saved=await api("draft",{target,save:{text:row.editor,revision:row.version}});
+      row.draft=saved.text;
+      row.version=saved.revision;
+    }
+  }
+  function hasEdits(){
+    return host&&[...host.state.reviews.values()].some(rows=>rows.some(row=>row.draft!==row.editor));
+  }
+  window.addEventListener("beforeunload",e=>{
+    if(hasEdits()){
+      e.preventDefault();e.returnValue="";
+    }
+  });
+
   const local={
-    account,
+    account,review,beginReview,saveReview,
+    canOpenAccount(){
+      if(!hasEdits()){report();return true;}
+      report("请在「作品与发布」保存审核修改，再切换账号。");
+      return false;
+    },
     async note(work,text){
       if(!host.state.works.includes(work)||work.account!==host.state.account.mid)throw Error("请重新选择作品。");
       const note=text===undefined?undefined:{text,version:work.noteRevision||""};
