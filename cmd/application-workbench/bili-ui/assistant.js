@@ -12,7 +12,7 @@ window.standaloneUsage = function(rows) {
     return total;
   }
 
-  const category=row=>row.kind==="interests"?"创作兴趣":row.kind==="work-vision"?"画面识别":row.kind==="work-understanding"?"作品解读":row.kind==="vision"?"图片识别":row.target?.scope==="chat"?"应用内聊天":"评论回复";
+  const category=row=>row.kind==="interests"?"创作兴趣":row.kind==="work-vision"?"画面识别":row.kind==="work-understanding"?"作品解读":row.kind==="vision"?"图片识别":row.target?.scope==="chat"||row.work===""?"应用内聊天":"评论回复";
   const items=["station","independent"].flatMap(source=>["应用内聊天","评论回复","图片识别","画面识别","作品解读","创作兴趣"].map(name=>
     aggregate(rows.filter(row=>row.source===source&&category(row)===name),(source==="station"?"工作站 AI":"独立 AI")+" · "+name)));
   return {total:aggregate(rows),items:items.filter(item=>item.requests)};

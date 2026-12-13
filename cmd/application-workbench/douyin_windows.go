@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"io"
 	"io/fs"
@@ -16,7 +17,7 @@ import (
 	"wechat-bot/internal/workbench/douyindesktop"
 )
 
-//go:embed douyin-ui bili-ui/assistant.js
+//go:embed douyin-ui bili-ui/assistant.js bili-ui/chat.js
 var douyinAssets embed.FS
 
 type douyinDesktop struct{}
@@ -27,6 +28,8 @@ func (douyinDesktop) Open(name string) (fs.File, error) {
 		return creatorassets.Files.Open("creator-workbench.html")
 	case "assets/creator-workbench-entry.js":
 		return douyinAssets.Open("douyin-ui/app.js")
+	case "assets/chat.js":
+		return douyinAssets.Open("bili-ui/chat.js")
 	case "assets/assistant.js":
 		return douyinAssets.Open("bili-ui/assistant.js")
 	case ".":
@@ -54,7 +57,9 @@ func init() {
 		drafts := assistant.New(base, id)
 		drafts.ActiveAccount = lib.Active
 		lib.BeforeChange = drafts.ChangeAccount
-		drafts.RegisterDouyin(api, lib)
+		life, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		drafts.RegisterDouyin(life, api, lib)
 		api.Handle("POST /api/douyin", lib)
 		var in io.Reader
 		if stdio {

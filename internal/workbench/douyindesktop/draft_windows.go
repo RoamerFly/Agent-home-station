@@ -15,26 +15,25 @@ func (l *Library) Active() (string, error) {
 	return l.active()
 }
 
-func (l *Library) DraftAccount(revision string) (string, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if revision != l.session.Revision {
-		return "", errSession
-	}
-	return l.active()
-}
-
 func (l *Library) cachedComment(work, root, id string) (comment, error) {
 	var t thread
 	if err := l.read(l.threadName(work, root), &t); err != nil {
 		return comment{}, err
 	}
-	for _, p := range t.Pages {
+	for key, n := "", 0; n < len(t.Pages); n++ {
+		p, ok := t.Pages[key]
+		if !ok {
+			break
+		}
 		for _, row := range p.Items {
 			if row.ID == id {
 				return row, nil
 			}
 		}
+		if p.Complete || p.Next == "" {
+			break
+		}
+		key = p.Next
 	}
 	return comment{}, errPage
 }

@@ -47,18 +47,42 @@ type chatPage struct {
 	Notice string     `json:"notice,omitempty"`
 }
 
-func (s *reviewer) registerChat(mux *http.ServeMux, lib chatLibrary) {
+// Bilibili exposes a public UID. Douyin resolves the private owner internally.
+func resolveChatOwner(lib chatLibrary, account, login string) (string, error) {
+	if resolver, ok := lib.(interface{ ChatOwner(string) (string, error) }); ok {
+		if account != "" {
+			return "", errChatChanged
+		}
+		owner, e := resolver.ChatOwner(login)
+		if e != nil {
+			return "", errChatChanged
+		}
+		return owner, nil
+	}
+	if account != "" && !commentID.MatchString(account) {
+		return "", errChatChanged
+	}
+	return account, nil
+}
+
+func (s *Store) registerChat(lifetime context.Context, mux *http.ServeMux, lib chatLibrary) {
 	s.registerArchive(mux, lib)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		var q chatRequest
 		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
-		if !readRequest(r, &q) || q.Cursor < 0 || q.Account == "" && q.ReadCache || q.Account != "" && !commentID.MatchString(q.Account) {
+		if !readRequest(r, &q) || q.Cursor < 0 {
 			http.Error(w, "对话参数无效", 400)
 			return
 		}
+		owner, e := resolveChatOwner(lib, q.Account, q.Login)
+		if e != nil || owner == "" && q.ReadCache {
+			respond(w, nil, errChatChanged)
+			return
+		}
+		q.Account = owner
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 		defer cancel()
-		stop := context.AfterFunc(s.lifetime, cancel)
+		stop := context.AfterFunc(lifetime, cancel)
 		defer stop()
 		out, err := s.chat(ctx, lib, q)
 		respond(w, out, err)
@@ -70,7 +94,7 @@ var errChatModel = errors.New("对话未完成，请检查模型服务和工具�
 
 type chatPin struct{ Station, Persona string }
 
-func (s *reviewer) chatIdentity(ctx context.Context, cfg settings) (chatPin, error) {
+func (s *Store) chatIdentity(ctx context.Context, cfg settings) (chatPin, error) {
 	if cfg.Source == "station" {
 		reply, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "review-context", Revision: cfg.Revision, Inherit: cfg.Inherit})
 		if e != nil || reply.Meter.StationRevision == "" {
@@ -87,7 +111,7 @@ func (s *reviewer) chatIdentity(ctx context.Context, cfg settings) (chatPin, err
 	return chatPin{}, nil
 }
 
-func (s *reviewer) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatPage, error) {
+func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatPage, error) {
 	var out chatPage
 	cfg, err := s.read()
 	if err != nil {
@@ -215,7 +239,7 @@ func chatTurns(lines []chatLine, text string) []map[string]string {
 	return append(turns, map[string]string{"role": "user", "content": text})
 }
 
-func (s *reviewer) converse(ctx context.Context, lib chatLibrary, cfg settings, q chatRequest, pin chatPin, lines []chatLine, task *generation, check func(context.Context) error) (string, []string, error) {
+func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q chatRequest, pin chatPin, lines []chatLine, task *generation, check func(context.Context) error) (string, []string, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go func() {
@@ -239,7 +263,7 @@ func (s *reviewer) converse(ctx context.Context, lib chatLibrary, cfg settings, 
 		input.Tools = lib.ChatTools()
 	}
 	var client *deepseek.Client
-	system := workbenchlink.ChatInstruction
+	system := workbenchlink.ChatPrompt(s.app)
 	if cfg.Source == "independent" {
 		var err error
 		client, err = cfg.client()
@@ -318,7 +342,10 @@ func (s *reviewer) converse(ctx context.Context, lib chatLibrary, cfg settings, 
 				return "", nil, err
 			}
 			label := "本人视频"
-			if d.Tool == "bilibili_comments" {
+			if d.Tool == "douyin_works" {
+				label = "本人作品"
+			}
+			if d.Tool == "bilibili_comments" || d.Tool == "douyin_comments" {
 				label = "主评论"
 				var args struct{ Root string }
 				if json.Unmarshal(d.Arguments, &args) == nil && args.Root != "" {

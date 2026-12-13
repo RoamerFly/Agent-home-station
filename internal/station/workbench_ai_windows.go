@@ -85,7 +85,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 		switch in.Action {
 		case "grant":
 			if a.app == "douyin" && (in.Vision || in.WorkAudio || in.WorkVideo) {
-				websession.Fail(w, 400, "当前抖音工作台仅开放文字回复草稿")
+				websession.Fail(w, 400, "当前抖音工作台仅开放文字聊天与回复草稿")
 				return
 			}
 			addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
@@ -137,6 +137,30 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 	websession.Respond(w, 200, map[string]bool{"active": a.valid(a.active), "vision": a.active != nil && a.active.vision, "work_audio": a.active != nil && a.active.workAudio, "work_video": a.active != nil && a.active.workVideo})
 }
 
+// The station forwards text decisions. Only the app can read a local snapshot.
+func douyinTextRequest(req workbenchlink.Request) bool {
+	if req.Comment.Observation != "" || req.Comment.Understanding != "" || req.Comment.OwnerNote != "" ||
+		len(req.Audio) != 0 || req.AudioVersion != "" || len(req.Frames) != 0 || len(req.Interests) != 0 ||
+		req.Material != (workbenchlink.WorkMaterial{}) || req.Overview.Duration != 0 || len(req.Overview.Times) != 0 {
+		return false
+	}
+	switch req.Operation {
+	case "status", "review-context", "draft":
+		return req.Chat == nil
+	case "chat":
+		if req.Chat == nil {
+			return false
+		}
+		for _, tool := range req.Chat.Tools {
+			if tool.Name != "douyin_works" && tool.Name != "douyin_comments" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 	remote, _, _ := net.SplitHostPort(r.RemoteAddr)
 	a.mu.Lock()
@@ -151,8 +175,7 @@ func (a *workbenchAI) process(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(403)
 		return
 	}
-	// Do not turn the text-only Douyin grant into access to other app operations.
-	if a.app == "douyin" && (req.Operation != "status" && req.Operation != "draft" || req.Comment.Observation != "" || req.Comment.Understanding != "" || req.Comment.OwnerNote != "" || req.Chat != nil || len(req.Audio) != 0 || len(req.Frames) != 0 || len(req.Interests) != 0) {
+	if a.app == "douyin" && !douyinTextRequest(req) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -243,6 +266,9 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	}
 	if req.Operation == "review-context" {
 		reply.ChatAvailable = true
+		if a.app == "douyin" {
+			return reply
+		}
 		reply.InterestsAvailable = true
 		reply.AudioAvailable = l.workAudio && l.workVideo && l.visionRevision == settings.Revision
 		reply.ReadingAvailable = true
@@ -301,7 +327,7 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		if !ok {
 			return changed
 		}
-		answer, err = l.chatStep(ctx, client, req, role, &reply, guard)
+		answer, err = l.chatStep(ctx, a.app, client, req, role, &reply, guard)
 	} else {
 		ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
 		answer, err = model.Chat(deepseek.WithRequestGuard(ctx, guard), workbenchlink.DraftInstruction(a.app)+role, []map[string]string{{"role": "user", "content": string(message)}})

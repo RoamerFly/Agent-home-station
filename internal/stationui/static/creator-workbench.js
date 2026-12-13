@@ -326,7 +326,7 @@
     async function usageRequest(url) {
       if (!localDouyin) return request(url);
       const account = state.account;
-      if (!account?.comments_enabled || account.attempt_id) return window.standaloneUsage([]);
+      if (!account || account.attempt_id) return window.standaloneUsage([]);
       const rows = await localDouyin.ai("usage", {login: account.revision});
       if (state.account?.revision !== account.revision || state.account.attempt_id) throw Error("请重新读取用量");
       const query = new URL(url, location.href).searchParams;
@@ -394,6 +394,7 @@
       const changed = state.account?.revision !== value.revision || state.account?.attempt_id !== value.attempt_id;
       state.account = value;
       if (!changed) return;
+      dyChat.resetChat();
       dyAssistant.resetAccount();
       dyAssistant.showAccount();
       void usageBoard.refresh();
@@ -467,7 +468,7 @@
       const activityScroll = panel.querySelector(".cw-activity-list")?.scrollTop || 0;
       const selection = focused && typeof focused.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const titleBlock = element("div", "", element("h1", "", "创作者工作台"));
-      if (state.page === "overview") titleBlock.append(element("p", "muted", localDouyin ? "浏览本人公开作品、主评论和楼中楼回复。" : standalone ? "与大肥鱼讨论创作、查询本机作品和分析评论。" : "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
+      if (state.page === "overview") titleBlock.append(element("p", "muted", (localDouyin || standalone) ? "与大肥鱼讨论创作、查询本机作品和分析评论。" : "与大肥鱼协作管理评论、推进回合、准备与发布作品。"));
       header.classList.toggle("intro", state.page === "overview");
       const refreshingRounds = !state.accountPage && state.page === "rounds" &&
         (state.busy.has("round-action") || state.busy.has("round-refresh"));
@@ -521,7 +522,7 @@
       render();
       if (localDouyin) {
         if (page === "settings") void dyAssistant.loadSettings();
-        if (page === "overview") void usageBoard.refresh();
+        if (page === "overview") void enterDouyinOverview();
         if (page === "works") {
           if (state.workLoaded) void loadSelectedWork();
           else if (connected() && !state.account.attempt_id) void loadCatalog();
@@ -577,8 +578,8 @@
       if (state.accountPage) return accountPage.enter();
       if (localDouyin) {
         if (state.page === "settings") await dyAssistant.loadSettings();
-        if (state.page === "overview") await usageBoard.refresh();
         await loadAccount();
+        if (state.page === "overview") await enterDouyinOverview();
         if (connected() && !state.account.attempt_id) await loadCatalog();
         return !state.errors.get("account") && !state.errors.get("works");
       }
@@ -844,7 +845,7 @@
     }
     let chatTimer;
     async function loadChat(older = false) {
-      if (standalone) return standalone.loadChat(older);
+      if (standalone || dyChat) return (standalone || dyChat).loadChat(older);
       if (!older) clearTimeout(chatTimer);
       await run("chat-history", async () => {
         const params = new URLSearchParams({ app_id: app, limit: "50" });
@@ -858,7 +859,7 @@
       });
     }
     async function sendChat(text) {
-      if (standalone) return standalone.sendChat(text);
+      if (standalone || dyChat) return (standalone || dyChat).sendChat(text);
       const normalized = text.trim();
       if (!normalized || state.busy.has("chat-send")) return;
       const pending = state.chatRequest?.text === normalized ? state.chatRequest : { text: normalized, request_id: crypto.randomUUID() };
@@ -873,8 +874,8 @@
     }
     function overview() {
       const strip = element("div", "cw-panel cw-strip",
-        element("div", "", element("strong", "", standalone ? "角色 · 大肥鱼" : "应用内角色：大肥鱼"), element("small", "", standalone ? "创作协作 · 评论互动" : "创作协作 · 评论互动 · 发布协助")),
-        element("div", "", element("strong", "", localDouyin ? "独立工作台" : standalone?.source() || "工作站与应用设定"), element("small", "", localDouyin ? "抖音 · 作品与评论" : title + " · 应用内角色优先")),
+        element("div", "", element("strong", "", standalone || localDouyin ? "角色 · 大肥鱼" : "应用内角色：大肥鱼"), element("small", "", standalone || localDouyin ? "创作协作 · 评论互动" : "创作协作 · 评论互动 · 发布协助")),
+        element("div", "", element("strong", "", (standalone || dyAssistant)?.source() || "工作站与应用设定"), element("small", "", localDouyin ? "抖音 · 作品与评论" : title + " · 应用内角色优先")),
         usageBoard.node);
       const stats = element("div", "cw-activity-stats");
       const openRounds = state.groups.filter((group) => group.state === "pending").length;
@@ -895,8 +896,8 @@
         const sender = item.role === "user" ? "你" : "大肥鱼";
         const bubble = element("article", "cw-message " + item.role, element("small", "", sender),
           element("p", "cw-message-body", item.text), element("time", "", prettyTime(item.time)));
-        if (standalone && item.reads?.length) bubble.append(element("small", "muted", "已查询本机快照 · " + item.reads.join("、")));
-        const artifacts = new Set(!standalone && item.role === "assistant" ? item.text.match(/\bwork-[a-f0-9]{64}\b/g) || [] : []);
+        if ((standalone || localDouyin) && item.reads?.length) bubble.append(element("small", "muted", "已查询本机快照 · " + item.reads.join("、")));
+        const artifacts = new Set(!standalone && !localDouyin && item.role === "assistant" ? item.text.match(/\bwork-[a-f0-9]{64}\b/g) || [] : []);
         for (const id of artifacts) {
           const reveal = button("打开成品目录", "quiet", async () => {
             try { await sendJSON("/api/local/works/artifact-" + id + "/reveal", {}); }
@@ -940,11 +941,8 @@
         log, message("chat-history"), message("chat-send"), composer);
       if (standalone) standalone.overview(conversation, log, input, action);
       if (localDouyin) {
-        input.disabled = true;
-        input.placeholder = "请在「作品与发布」选择评论，生成回复草稿";
         conversation.querySelector(".cw-chat-head button").replaceWith(button("账号与授权", "quiet", () => openAccount()));
-        log.replaceChildren(blank(connected() ? "可以在「作品与发布」查看本人作品和评论。" : "连接创作者账号后，可在「作品与发布」查看本人公开作品和评论。"),
-          button(connected() ? "查看公开作品" : "管理账号与授权", "primary", () => connected() ? showPage("works") : openAccount()));
+        dyChat.overview(conversation, log, input, action);
       }
       const activityList = element("div", "cw-activity-list");
       activityList.tabIndex = 0;
@@ -3149,12 +3147,24 @@
     document.addEventListener("visibilitychange", () => {
       if (state.page === "rounds" && !document.hidden) void loadRounds();
     });
-    const dyAssistant = localDouyin ? window.createStandaloneAssistant({
-      app, state, openAccount, showPage, render, commentListKey, loadWorkUsage, ui: {element, button, field, select, pill}
-    }, localDouyin.ai) : null;
+    const dyHost = localDouyin && {
+      app, state, openAccount, showPage, render, commentListKey, loadWorkUsage, usageBoard, panel, error,
+      ui: {element, button, field, select, pill, prettyTime, blank}
+    };
+    const dyChat = localDouyin && window.createWorkbenchChat(dyHost, localDouyin.ai, () =>
+      button(connected() ? "查看公开作品" : "管理账号与授权", "primary", () => connected() ? showPage("works") : openAccount()));
+    if (dyHost) dyHost.configureChat = dyChat.configureChat;
+    const dyAssistant = localDouyin && window.createStandaloneAssistant(dyHost, localDouyin.ai);
+    async function enterDouyinOverview() {
+      if (state.page !== "overview" || !state.account || state.account.attempt_id) return;
+      await Promise.all([dyAssistant.loadSettings(), usageBoard.refresh()]);
+      if (state.page !== "overview") return;
+      render();
+      await dyChat.loadChat();
+    }
     if (localDouyin) {
       render();
-      void loadAccount();
+      void loadAccount().then(enterDouyinOverview);
       return { refresh: refreshPage };
     }
     if (standalone) {

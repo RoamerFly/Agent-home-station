@@ -122,8 +122,8 @@ func TestDesktopProofAndGrants(t *testing.T) {
 	if _, _, e := l.ResolveDraft(q.Revision, q.Work, rootID, child.ID); e == nil {
 		t.Fatal("revoked access")
 	}
-	if _, e := l.DraftAccount(q.Revision); e == nil {
-		t.Fatal("usage after revocation")
+	if _, e := l.ChatOwner(allowed.Revision); e == nil {
+		t.Fatal("stale chat after revocation")
 	}
 	reject(q)
 	reject(request{Action: "confirm", Revision: q.Revision, Attempt: started.Attempt})

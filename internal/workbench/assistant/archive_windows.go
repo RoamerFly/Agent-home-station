@@ -46,7 +46,7 @@ type archivePage struct {
 
 var sessionDigest = regexp.MustCompile("^[0-9a-f]{64}$")
 
-func (s *reviewer) registerArchive(mux *http.ServeMux, lib chatLibrary) {
+func (s *Store) registerArchive(mux *http.ServeMux, lib chatLibrary) {
 	mux.HandleFunc("POST /api/chat-archive", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		var q archiveRequest
@@ -55,6 +55,12 @@ func (s *reviewer) registerArchive(mux *http.ServeMux, lib chatLibrary) {
 			respond(w, nil, errConflict)
 			return
 		}
+		owner, err := resolveChatOwner(lib, q.Account, q.Login)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		q.Account = owner
 		out, e := s.archive(r.Context(), lib, q)
 		respond(w, out, e)
 	})
@@ -62,7 +68,7 @@ func (s *reviewer) registerArchive(mux *http.ServeMux, lib chatLibrary) {
 
 // Owner-only local reads. Do not use chatIdentity, request model access,
 // restore old prompts or change the active context when opening the archive.
-func (s *reviewer) archive(ctx context.Context, lib chatLibrary, q archiveRequest) (archivePage, error) {
+func (s *Store) archive(ctx context.Context, lib chatLibrary, q archiveRequest) (archivePage, error) {
 	var out archivePage
 	if !lib.ChatAccount(q.Account, q.Login) {
 		return out, errChatChanged

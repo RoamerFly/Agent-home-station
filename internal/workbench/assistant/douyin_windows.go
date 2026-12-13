@@ -10,7 +10,9 @@ import (
 )
 
 type douyinLibrary interface {
-	DraftAccount(revision string) (string, error)
+	chatLibrary
+	Active() (string, error)
+	ChatOwner(login string) (string, error)
 	ResolveDraft(revision, work, root, id string) (string, workbenchlink.Comment, error)
 }
 type douyinComment struct{ Login, Work, Root, ID string }
@@ -23,19 +25,20 @@ func (q douyinComment) resolve(lib douyinLibrary) (Target, prompt, error) {
 	return Target{Scope: "account", Account: account, Work: q.Work, ID: q.ID}, p, nil
 }
 
-func (s *Store) RegisterDouyin(mux *http.ServeMux, lib douyinLibrary) {
+func (s *Store) RegisterDouyin(lifetime context.Context, mux *http.ServeMux, lib douyinLibrary) {
 	if s.app != "douyin" {
 		panic("wrong assistant for douyin")
 	}
 	s.registerSettings(mux)
+	s.registerChat(lifetime, mux, lib)
 	mux.HandleFunc("POST /api/usage", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Login string }
 		if !readRequest(r, &q) {
 			http.Error(w, "请核对账号", 400)
 			return
 		}
-		owner, e := lib.DraftAccount(q.Login)
-		if e != nil || owner == "" {
+		owner, e := lib.ChatOwner(q.Login)
+		if e != nil {
 			respond(w, nil, errChanged)
 			return
 		}
@@ -51,15 +54,16 @@ func (s *Store) RegisterDouyin(mux *http.ServeMux, lib douyinLibrary) {
 			Work    string              `json:"work"`
 			Meter   workbenchlink.Meter `json:"meter"`
 		}
+		comments, _ := lib.Active()
 		visible := []usage{}
 		for _, row := range rows {
-			if row.Application == s.app && row.Target.Account == owner {
+			if row.Application == s.app && row.Target.Account == owner && (row.Target.Scope == "chat" || owner != "" && owner == comments && row.Target.Scope == "account") {
 				m := row.Meter
 				m.PersonaVersion, m.StationRevision = "", ""
 				visible = append(visible, usage{row.Source, row.Started, row.Target.Work, m})
 			}
 		}
-		if account, err := lib.DraftAccount(q.Login); err != nil || account != owner {
+		if !lib.ChatAccount(owner, q.Login) {
 			respond(w, nil, errChanged)
 			return
 		}

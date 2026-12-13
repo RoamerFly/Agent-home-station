@@ -4,6 +4,7 @@
 // A cache-enabled conversation has a separate model context.
 window.createWorkbenchChat = function(host,api,files) {
   const {state,ui}=host;
+  const douyin=host.app==="douyin";
   let revision="",scope="",readCache=false,sequence=0,active;
   function reset(){
     archive=null;
@@ -30,7 +31,7 @@ window.createWorkbenchChat = function(host,api,files) {
     revision=v.revision;
   }
   function query(action,extra={}){
-    return {action,account:state.account.mid||"",login:state.account.revision||"",revision,
+    return {action,account:state.account?.mid||"",login:state.account?.revision||"",revision,
       scope,read_cache:readCache,...extra};
   }
   function accept(result,older=false){
@@ -109,7 +110,7 @@ window.createWorkbenchChat = function(host,api,files) {
     const page=archive??={sessions:[],lines:[]};
     page.busy=true;
     page.error="";
-    const query={account:state.account.mid||"",login:state.account.revision||"",session,
+    const query={account:state.account?.mid||"",login:state.account?.revision||"",session,
       after:!session&&older?page.next:"",cursor:session&&older?page.cursor:0};
     redraw();
     try{
@@ -174,10 +175,15 @@ window.createWorkbenchChat = function(host,api,files) {
   function overview(conversation,log,input,send){
     if(archive)return showArchive(conversation,log);
     const header=conversation.querySelector(".cw-chat-head");
-    header.querySelector("button").disabled=!state.account.logged_in;
-    header.querySelector("p").textContent=readCache?"按需查询本机作品和评论":"创作协作 · 仅对话";
+    const linked=douyin?state.account?.state==="saved"&&!state.account.attempt_id:state.account.logged_in;
+    if(!douyin)header.querySelector("button").disabled=!linked;
+    const withComments=!douyin||state.account?.comments_enabled;
+    const resources=withComments?"本机作品和评论":"本机作品";
+    header.querySelector("p").textContent=readCache?(douyin?resources:"按需查询"+resources):"创作协作 · 仅对话";
     const access=ui.button("读取本机作品","cw-auto-control",async()=>{
-      if(!readCache&&!confirm("允许当前会话查询 UID "+state.account.mid+" 的本机作品和评论？\n相关标题、简介、昵称和评论正文会交给当前模型。仅查询本机快照，不会访问平台或执行写入。切换后使用单独的聊天记录。"))return;
+      const owner=douyin?"当前抖音账号":" UID "+state.account.mid+" ";
+      const fields=withComments?"标题、简介、昵称和评论正文":"标题和简介";
+      if(!readCache&&!confirm("允许当前会话查询"+owner+"的"+resources+"？\n相关"+fields+"会交给当前模型。仅查询本机快照，不会访问平台或执行写入。切换后使用单独的聊天记录。"))return;
       const draft=state.chatDraft;
       reset();
       state.chatDraft=draft;
@@ -186,15 +192,15 @@ window.createWorkbenchChat = function(host,api,files) {
       await loadChat();
     });
     access.setAttribute("aria-pressed",String(readCache));
-    access.disabled=!state.account.logged_in||!revision||!!active;
-    access.title=state.account.logged_in?"切换本机视频和评论的只读权限":"请先登录 B 站账号";
+    access.disabled=!linked||!revision||!!active;
+    access.title=linked?"切换"+resources+"的只读权限":douyin?"请先登录抖音账号":"请先登录 B 站账号";
     const history=ui.button("历史会话","quiet",()=>void readArchive());
-    history.disabled=!!active;
+    history.disabled=!!active||(douyin&&(!state.account||!!state.account.attempt_id));
     header.insertBefore(history,header.lastElementChild);
     header.insertBefore(access,header.lastElementChild);
     if(!state.chat.length){
       const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":readCache?
-        "试试问我最近同步了哪些视频，或让我们一起分析某个视频下的评论。":"聊聊新作品和创作思路。对话会交给当前模型，可能产生费用。";
+        (douyin?"试试问我已同步哪些作品。"+(withComments?"也可以指定作品分析主评论或楼中楼。":"如需分析评论，请在账号与授权开启评论读取。"):"试试问我最近同步了哪些视频，或让我们一起分析某个视频下的评论。"):"聊聊新作品和创作思路。对话会交给当前模型，可能产生费用。";
       log.replaceChildren(ui.blank(hint),files());
     }
     input.placeholder=revision?"输入消息":"请先配置 AI";

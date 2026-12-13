@@ -97,7 +97,7 @@ func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib Revi
 		svc.registerSavedDrafts(mux, drafts)
 	}
 	if chat, ok := lib.(chatLibrary); ok {
-		svc.registerChat(mux, chat)
+		s.registerChat(ctx, mux, chat)
 	}
 	if delivery, ok := lib.(deliveryLibrary); ok {
 		svc.registerDelivery(mux, delivery)

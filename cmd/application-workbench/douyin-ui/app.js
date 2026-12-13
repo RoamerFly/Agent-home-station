@@ -36,6 +36,7 @@
   };
   try{
     await import("/assets/assistant.js");
+    await import("/assets/chat.js");
     window.mountCreatorWorkbench(root,{app:"douyin",request,localDouyin,close:()=>window.close()});
   }catch(e){
     ready.textContent="本机工作台打开失败，请重新启动。";

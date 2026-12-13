@@ -18,7 +18,7 @@ type chatContinuation struct {
 	revision, model, persona string
 }
 
-func (l *workbenchLease) chatStep(ctx context.Context, client *deepseek.Client, req workbenchlink.Request, role string, reply *workbenchlink.Reply, guard func(context.Context) error) (string, error) {
+func (l *workbenchLease) chatStep(ctx context.Context, app string, client *deepseek.Client, req workbenchlink.Request, role string, reply *workbenchlink.Reply, guard func(context.Context) error) (string, error) {
 	in := req.Chat
 	expired := errors.New("对话已过期")
 	if in == nil || len(in.Turns) == 0 || req.ExpectedStation == "" {
@@ -49,7 +49,7 @@ func (l *workbenchLease) chatStep(ctx context.Context, client *deepseek.Client, 
 		}
 	}
 	call = deepseek.WithUsageObserver(deepseek.WithRequestGuard(call, guard), reply.Meter.Observe)
-	text, err := client.ChatFunctions(call, workbenchlink.ChatInstruction+role, in.Turns, in.Tools)
+	text, err := client.ChatFunctions(call, workbenchlink.ChatPrompt(app)+role, in.Turns, in.Tools)
 	if err != nil || ctx.Err() != nil || len(workbenchlink.Calls(text)) == 0 {
 		step.clear()
 		return text, err
