@@ -173,6 +173,16 @@ def instructions(name, exe, key, app, version):
 
 请在本目录打开 PowerShell。移动时保留整个文件夹。无需运行工作站或安装 Python。
 """
+    if key == "wechat":
+        text = f"""# {name} · Windows x64 离线桌面预览 {version}
+
+保留整个 `wechat` 文件夹，双击 WeChat.exe。需要本机 Microsoft Edge，无需运行工作站或安装 Python。
+窗口沿用工作站“打开微信工作台”的原版控制台。可在“总览 → 流程画布”修改名称并保存，关闭后重新打开可继续编辑。
+通过左侧会话、活动、工具、角色和设置查看本机独立数据。此包不附带微信原生服务，微信连接显示服务不可用，暂不能扫码登录或收发消息。工作站 AI 连接和人格继承尚未接入，请勿用正式账号、密钥或会话测试。
+
+本机数据和浏览器资料在 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat`。配置和画布等文件未全部加密，请勿分享数据目录。
+升级或回退前先关闭窗口，备份本机数据，再整体替换程序文件夹。不要覆盖正式版微信目录。
+"""
     if key == "douyin":
         text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
 
@@ -388,7 +398,7 @@ def instructions(name, exe, key, app, version):
     if app:
         scope = ("平台账号操作仅限桌面窗口，命令行评论工具只读取指定的离线文件。" if key == "bilibili" else
                  "平台读取功能仅限桌面窗口。命令行可发现独立工具。" if key == "douyin" else
-                 "应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。")
+                 "微信离线桌面和命令行工具发现均可单独使用。")
         return text + f"""
 运行 `.\\{exe} --list-tools` 可查看可用的本机组件及问题。没有安装工具时列表为空。
 也可运行 `.\\{exe} --list-tools --tool-root "D:\\工具\\publictools"` 选择工具目录。
@@ -658,6 +668,9 @@ def build(kind, key, output):
         if not app:
             capabilities.extend(directory_capabilities())
         version = VERSION if app else PROJECT_VERSION
+        if key == "wechat":
+            version = "0.2.0"
+            command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
             version = "0.2.15"
             command.extend(["-tags", "workbench_douyin"])

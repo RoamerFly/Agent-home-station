@@ -42,6 +42,14 @@ func handler(host, token string, assets fs.FS, api http.Handler, lifetime http.H
 // A streamed request tracks the actual page, including when Edge reuses an
 // existing browser process. Allow reloads without keeping an orphan server.
 func Run(id string, assets fs.FS, api http.Handler, control io.Reader, output io.Writer) error {
+	return RunWithHandler(id, control, output, func(host, token string, session http.HandlerFunc) (http.Handler, error) {
+		return handler(host, token, assets, api, session), nil
+	})
+}
+
+// RunWithHandler allows an existing console to retain its session and CSRF
+// protocol. The handler must authorize the launch token before tracking a page.
+func RunWithHandler(id string, control io.Reader, output io.Writer, factory func(string, string, http.HandlerFunc) (http.Handler, error)) error {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -78,7 +86,11 @@ func Run(id string, assets fs.FS, api http.Handler, control io.Reader, output io
 		case <-ctx.Done():
 		}
 	}
-	server := http.Server{Handler: handler(host, token, assets, api, session), ReadHeaderTimeout: 10 * time.Second}
+	h, err := factory(host, token, session)
+	if err != nil {
+		return err
+	}
+	server := http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ln) }()
 	defer server.Close()

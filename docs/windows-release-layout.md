@@ -31,7 +31,7 @@
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站和抖音可双击打开与工作站共用界面的创作者工作台。B 站也可用 `--comments`。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。B 站和抖音支持独立 AI、工作站 AI 和本机草稿，已接入账号登录，模拟账号通过，真实账号另验 |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.38`，抖音为 `0.2.15`，微信为 `0.1.15`，项目开发工具为 `0.1.20`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.38`，抖音为 `0.2.15`，微信为 `0.2.0`，项目开发工具为 `0.1.20`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 **单独使用抖音创作者工作台**　解压后保留整个 `douyin` 文件夹，双击 `Douyin.exe`。进入「角色及设置 → 管理账号与授权」，在专属 Edge 窗口完成登录，保持窗口打开，回到工作台选择「确认登录并读取公开作品」。按需打开「读取作品评论」。
 
@@ -243,7 +243,9 @@ python -B -X utf8 scripts/check_portable_release.py --tool-root <公共工具目
 
 ### 工作台原生工具发现
 
-在开发树单独编译 B 站入口可使用以下命令。抖音或微信需去掉 `-tags workbench_bilibili`，将 `main.applicationID` 改成 `douyin` 或 `wechat` 并调整输出文件名。生成可移动目录请使用上文的单组件构建命令。
+微信独立预览保留 `wechat` 整个目录，双击 `WeChat.exe`。使用本机 Edge 打开原有微信控制台。可在总览的流程画布编辑保存，重开继续使用。私有数据位于 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat`，与正式账号分开。当前离线包不含微信原生服务，不能登录或收发消息，尚未接入工作站 AI 和人格。升级或回退前关闭窗口并备份私有数据，不要覆盖正式微信目录。
+
+在开发树单独编译 B 站入口可使用以下命令。抖音或微信需把 `-tags workbench_bilibili` 分别改成 `-tags workbench_douyin` 或 `-tags workbench_wechat`，将 `main.applicationID` 改成 `douyin` 或 `wechat` 并调整输出文件名。生成可移动目录请使用上文的单组件构建命令。
 
 ~~~powershell
 go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bilibili" -o .\temp\Bilibili.exe ./cmd/application-workbench

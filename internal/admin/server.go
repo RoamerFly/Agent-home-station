@@ -1,9 +1,11 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
+	"html"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,6 +57,10 @@ func NewHandler(manager *Manager, password, origin string) (http.Handler, error)
 }
 
 func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handler, error) {
+	return newConsoleHandler(manager, auth, root, false)
+}
+
+func newConsoleHandler(manager *Manager, auth *websession.Store, root, standalone bool) (http.Handler, error) {
 	autoLogin := os.Getenv("WECHAT_LEGACY_AUTOLOGIN") == "1"
 	for _, arg := range os.Args[1:] {
 		if arg == "--desktop" {
@@ -62,7 +68,11 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 			break
 		}
 	}
-	s := &Server{manager: manager, auth: auth, autoLogin: autoLogin}
+	s := &Server{manager: manager, auth: auth, autoLogin: autoLogin && !standalone}
+	var offline string
+	if native, ok := manager.native.(interface{ OfflineReason() string }); standalone && ok {
+		offline = native.OfflineReason()
+	}
 	if root {
 		var err error
 		s.accounts, err = newAccountRegistry(s)
@@ -80,7 +90,9 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		}
 		apphttp.Register(mux, s.auth, registry)
 		s.accounts.routes(mux)
-		station.RegisterLegacyHomeRoutes(s.auth, mux, manager.fish, manager.managedRoot(), manager.dir)
+		if !standalone {
+			station.RegisterLegacyHomeRoutes(s.auth, mux, manager.fish, manager.managedRoot(), manager.dir)
+		}
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("GET /api/startup/diagnostics", s.protected(func(w http.ResponseWriter, r *http.Request) {
@@ -161,7 +173,7 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		if s.autoLogin && name == "/" {
 			s.auth.AutoLogin(w, r)
 		}
-		if stationui.ServeLegacy(w, r, name) {
+		if (!standalone || name == "/assets/night-sea.webp" || name == "/assets/whale-girl-cutout.png" || name == "/assets/whale-girl-cutout.webp") && stationui.ServeLegacy(w, r, name) {
 			return
 		}
 		switch name {
@@ -258,6 +270,10 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		}
 		switch filepath.Ext(name) {
 		case ".html":
+			if standalone {
+				script := `<script src="/desktop.js" data-offline="` + html.EscapeString(offline) + `"></script>`
+				data = bytes.Replace(data, []byte("</head>"), []byte(script+"</head>"), 1)
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		case ".js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
@@ -278,6 +294,10 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		if offline != "" && r.Method == http.MethodPost && (r.URL.Path == "/api/bot/start" || r.URL.Path == "/api/wechat/login") {
+			s.protected(func(w http.ResponseWriter, r *http.Request) { fail(w, http.StatusServiceUnavailable, offline) })(w, r)
+			return
+		}
 		if s.accounts != nil {
 			s.accounts.selectAccount(w, r, mux)
 		} else {
