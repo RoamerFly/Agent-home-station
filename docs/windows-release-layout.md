@@ -32,6 +32,19 @@ python -B -X utf8 scripts/check_portable_release.py --release-root <工作站目
 python -B -X utf8 scripts/check_portable_release.py --tool-root <公共工具目录> --json <报告路径>
 ~~~
 
+### 工作台原生工具发现
+
+在开发树构建工作台的发现入口。对抖音或微信分别将 `bilibili` 换成 `douyin` 或 `wechat` 并调整输出文件名。当前入口只提供只读的 `--list-tools` 命令，工作台图形界面和独立业务仍待接入。
+
+~~~powershell
+go build -trimpath -ldflags "-X main.applicationID=bilibili" -o .\temp\Bilibili.exe ./cmd/application-workbench
+.\temp\Bilibili.exe --list-tools --tool-root "D:\我的工具\publictools"
+~~~
+
+省略 `--tool-root` 时，独立目录从 EXE 旁的 `publictools` 查找。放在 `applications/<应用目录>/` 时从与 `applications` 同级的 `publictools` 查找。默认目录不存在时返回空列表，明确指定的目录不存在时返回错误。移动后可以重新指定位置，不读取工作站登记库或系统 Python。
+
+结果中的 `tools` 是通过索引和必需依赖检查的候选，包含交付形式、声明权限及能力状态。`issues` 按目录报告重复、损坏或依赖问题，`optional: true` 表示可选项。返回清单不意味着已授权执行。单个坏包不会使其他无关工具消失。
+
 ## 程序与数据
 
 根目录只保留 AgentHomeStation.exe、manifest.json、许可证，以及 applications、publictools、env、data 四个目录。

@@ -141,18 +141,22 @@ func validateHTTPRouteResources(dir string, p Package) error {
 	if err != nil {
 		return err
 	}
+	caps, err := os.ReadFile(filepath.Join(dir, "capabilities.json"))
+	if err != nil {
+		return err
+	}
+	return validateRouteDocuments(p, raw, caps)
+}
+
+func validateRouteDocuments(p Package, raw, caps []byte) error {
 	var schema ConfigSchema
 	if json.Unmarshal(raw, &schema) != nil {
 		return errors.New("invalid HTTP route credential schema")
 	}
-	raw, err = os.ReadFile(filepath.Join(dir, "capabilities.json"))
-	if err != nil {
-		return err
-	}
 	var doc struct {
 		Capabilities []Capability `json:"capabilities"`
 	}
-	if json.Unmarshal(raw, &doc) != nil {
+	if json.Unmarshal(caps, &doc) != nil {
 		return errors.New("invalid HTTP route capabilities")
 	}
 	capabilities := map[string][]string{}

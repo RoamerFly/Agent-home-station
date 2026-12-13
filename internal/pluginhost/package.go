@@ -29,7 +29,7 @@ type Package struct {
 	Name          string            `json:"name"`
 	Version       string            `json:"version"`
 	HostProtocol  int               `json:"host_protocol"`
-	CallMetadata string            `json:"call_metadata,omitempty"`
+	CallMetadata  string            `json:"call_metadata,omitempty"`
 	Status        string            `json:"status"`
 	Platforms     []string          `json:"platforms"`
 	Runtime       Runtime           `json:"runtime"`
@@ -221,66 +221,9 @@ func VerifyDescriptor(dir, descriptor string) (Package, error) {
 	if err != nil {
 		return p, err
 	}
-	if len(raw) > 1<<20 {
-		return p, errors.New("manifest exceeds 1 MiB")
-	}
-	if err = json.Unmarshal(raw, &p); err != nil {
-		return p, errors.New("invalid manifest")
-	}
-	if p.SchemaVersion != 1 || p.HostProtocol != Protocol || !identifier.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || p.Version == "" {
-		return p, errors.New("unsupported package identity or protocol")
-	}
-	if p.CallMetadata != "" && p.CallMetadata != "opaque-v1" {
-		return p, errors.New("unsupported package call metadata")
-	}
-	switch p.Status {
-	case "template", "migration-pending", "ready":
-	default:
-		return p, errors.New("invalid implementation status")
-	}
-	switch p.Runtime.Transport {
-	case "mcp-stdio", "mcp-http", "http-adapter", "unbound":
-	default:
-		return p, errors.New("invalid transport")
-	}
-	if p.Status == "ready" && p.Runtime.Transport == "unbound" {
-		return p, errors.New("ready package requires runtime")
-	}
-	if p.Runtime.Entrypoint != "" && !safePath(p.Runtime.Entrypoint) {
-		return p, errors.New("unsafe entrypoint")
-	}
-	if len(p.Platforms) == 0 {
-		return p, errors.New("platforms missing")
-	}
-	seen := map[string]bool{}
-	for _, permission := range p.Permissions {
-		if !allowedPermission(permission) || seen[permission] {
-			return p, errors.New("unknown or repeated permission")
-		}
-		seen[permission] = true
-	}
-	seenDependencies := map[string]bool{}
-	for _, dependency := range p.Dependencies {
-		if !identifier.MatchString(dependency.ID) || dependency.ID == p.ID || seenDependencies[dependency.ID] || !validDependencyConstraint(dependency.Version) {
-			return p, errors.New("invalid dependency")
-		}
-		seenDependencies[dependency.ID] = true
-	}
-	if err := validateHTTPRoutes(p); err != nil {
+	p, err = parseDescriptor(raw, descriptor)
+	if err != nil {
 		return p, err
-	}
-	for name, digest := range p.Files {
-		if !safePath(name) || name == descriptor || len(digest) != 64 {
-			return p, errors.New("invalid file index")
-		}
-		if _, err = hex.DecodeString(digest); err != nil {
-			return p, errors.New("invalid digest")
-		}
-	}
-	for _, name := range []string{"config.schema.json", "ui.schema.json", "capabilities.json", "README.md", "PERMISSIONS.md", "MIGRATION.md", "CHANGELOG.md"} {
-		if _, ok := p.Files[name]; !ok {
-			return p, fmt.Errorf("required file missing: %s", name)
-		}
 	}
 	found := map[string]bool{}
 	// The desktop checks the separate Windows native inventory before launch.
@@ -362,4 +305,72 @@ func allowedPermission(p string) bool {
 		return true
 	}
 	return false
+}
+
+// parseDescriptor validates declarations only. Both the strict installer and the
+// read-only catalog must additionally verify the bytes referenced by the index.
+func parseDescriptor(raw []byte, descriptor string) (Package, error) {
+	var p Package
+	if len(raw) > 1<<20 {
+		return p, errors.New("manifest exceeds 1 MiB")
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, errors.New("invalid manifest")
+	}
+	if p.SchemaVersion != 1 || p.HostProtocol != Protocol || !identifier.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" || p.Version == "" {
+		return p, errors.New("unsupported package identity or protocol")
+	}
+	if p.CallMetadata != "" && p.CallMetadata != "opaque-v1" {
+		return p, errors.New("unsupported package call metadata")
+	}
+	switch p.Status {
+	case "template", "migration-pending", "ready":
+	default:
+		return p, errors.New("invalid implementation status")
+	}
+	switch p.Runtime.Transport {
+	case "mcp-stdio", "mcp-http", "http-adapter", "unbound":
+	default:
+		return p, errors.New("invalid transport")
+	}
+	if p.Status == "ready" && p.Runtime.Transport == "unbound" {
+		return p, errors.New("ready package requires runtime")
+	}
+	if p.Runtime.Entrypoint != "" && !safePath(p.Runtime.Entrypoint) {
+		return p, errors.New("unsafe entrypoint")
+	}
+	if len(p.Platforms) == 0 {
+		return p, errors.New("platforms missing")
+	}
+	seen := map[string]bool{}
+	for _, permission := range p.Permissions {
+		if !allowedPermission(permission) || seen[permission] {
+			return p, errors.New("unknown or repeated permission")
+		}
+		seen[permission] = true
+	}
+	seenDependencies := map[string]bool{}
+	for _, dependency := range p.Dependencies {
+		if !identifier.MatchString(dependency.ID) || dependency.ID == p.ID || seenDependencies[dependency.ID] || !validDependencyConstraint(dependency.Version) {
+			return p, errors.New("invalid dependency")
+		}
+		seenDependencies[dependency.ID] = true
+	}
+	if err := validateHTTPRoutes(p); err != nil {
+		return p, err
+	}
+	for name, digest := range p.Files {
+		if !safePath(name) || name == descriptor || len(digest) != 64 {
+			return p, errors.New("invalid file index")
+		}
+		if _, err := hex.DecodeString(digest); err != nil {
+			return p, errors.New("invalid digest")
+		}
+	}
+	for _, name := range []string{"config.schema.json", "ui.schema.json", "capabilities.json", "README.md", "PERMISSIONS.md", "MIGRATION.md", "CHANGELOG.md"} {
+		if _, ok := p.Files[name]; !ok {
+			return p, fmt.Errorf("required file missing: %s", name)
+		}
+	}
+	return p, nil
 }
