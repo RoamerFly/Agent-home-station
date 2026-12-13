@@ -366,7 +366,7 @@ func (p *projectPluginPolicy) mediate(ctx context.Context, authorized func() boo
 		value, err = p.p.mediateWorkspaceDirectory(ctx, p.request.Arguments)
 	} else if p.tool.Operation == "process" || p.tool.Operation == "windows_process" {
 		var result string
-		result, err = p.p.mediateWorkspaceProcess(ctx, p.request.Arguments, p.tool.Operation == "windows_process", authorized)
+		result, err = p.mediateWorkspaceProcess(ctx, p.request.Arguments, p.tool.Operation == "windows_process", authorized)
 		if err == nil {
 			observation.Value = json.RawMessage(result)
 		}

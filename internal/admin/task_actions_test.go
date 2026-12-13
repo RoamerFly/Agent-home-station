@@ -40,6 +40,19 @@ func TestTaskContinuationRetainsGoalAndRealActionEvidence(t *testing.T) {
 		t.Fatal("non-owner overwrote action evidence")
 	}
 }
+func TestProcessActionHistoryKeepsOnlyReferences(t *testing.T) {
+	old := []taskAction{
+		{Tool: "background_process_result", Result: `{"id":"process-old","output":"secret-output","state":"completed"}`},
+		{Tool: "server_windows_process", Arguments: `{"argv":["secret-command"]}`, Result: `{"id":"process-two","output":"secret-output","state":"completed"}`},
+		{Tool: "server_process", Arguments: "secret-command", Result: `{"id":"process-truncated","output":"secret`},
+	}
+	v := modelTaskView(agentTask{Actions: old})
+	b, _ := json.Marshal(v.Actions)
+	if len(v.Actions) != 2 || strings.Contains(string(b), "secret") || !strings.Contains(string(b), "process-old") || !strings.Contains(string(b), "process-two") || !strings.Contains(old[0].Result, "secret") {
+		t.Fatalf("unexpected history projection: %s", b)
+	}
+}
+
 func TestOwnerModelFailureSchedulesContinuation(t *testing.T) {
 	f, _ := trustedAgent(t)
 	task := agentTask{ID: "work", Account: "test", Thread: "wxid_owner", Sender: "wxid_owner", OwnerRequested: true, State: "running", Checkpoint: "先核对已完成的行动"}

@@ -7,6 +7,9 @@ func (task agentTask) hasMusicRecord() bool {
 // Project before title matching and pagination. A group progress check must
 // never return the raw task ID, a recipe, a checkpoint or a delivery receipt.
 func (p *permittedTools) visibleTaskRecord(task agentTask) (agentTask, bool) {
+	if task.ProcessID != "" {
+		return modelTaskView(task), p.canAccessProcessTask(task)
+	}
 	if task.PluginJob != nil {
 		return modelTaskView(task), p.canAccessPluginTask(task)
 	}
@@ -31,6 +34,9 @@ func (p *permittedTools) visibleTaskRecord(task agentTask) (agentTask, bool) {
 }
 
 func (p *permittedTools) canEditTaskRecord(task agentTask) bool {
+	if task.ProcessID != "" {
+		return p.canAccessProcessTask(task)
+	}
 	if task.PluginJob != nil {
 		return p.canAccessPluginTask(task)
 	}

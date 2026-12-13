@@ -633,6 +633,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		} else if in.ID != "" {
 			return "", toolInputError("未找到本会话任务")
 		}
+		if t.ProcessID != "" && in.State != "cancelled" {
+			return "", toolInputError("后台程序任务按实际执行结果更新；请用进程 status 核对")
+		}
 		if t.PluginJob != nil {
 			if in.State == "cancelled" {
 				updated, err := m.cancelPluginTask(ctx, t)
@@ -723,11 +726,12 @@ func (p *permittedTools) rememberAgentSend(thread, text, key string) {
 // Retry bookkeeping belongs to the host scheduler and must not become model
 // evidence through task lookup or checkpoint tool results.
 func modelTaskView(task agentTask) agentTask {
-	if task.PluginJob != nil {
+	if task.PluginJob != nil || task.ProcessID != "" {
 		return agentTask{ID: task.ID, Thread: task.Thread, Title: task.Title, State: task.State, Updated: task.Updated}
 	}
 	task = copyTask(task)
 	task.MusicResources = ""
+	task.Actions = processActionViews(task.Actions)
 	task.RoundRetry = false
 	task.RoundRetryFresh = false
 	task.RoundRetryLineage = false

@@ -142,6 +142,7 @@ func (s *Server) cancelRoundTasks(in roundActionRequest, exceptTask string) ([]a
 		} else if !saved {
 			return nil, errors.New("关联任务状态已变化，请刷新后重试")
 		}
+		s.manager.stopProcessTask(task)
 	}
 	return stopped, s.manager.agent.retireSettled()
 }

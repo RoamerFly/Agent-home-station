@@ -175,6 +175,7 @@ type agentTask struct {
 	ReportSourceThread     string                        `json:"report_source_thread,omitempty"`
 	OwnerRequested         bool                          `json:"owner_requested,omitempty"`
 	ProcessID              string                        `json:"process_id,omitempty"`
+	ProcessGlobal          bool                          `json:"process_global,omitempty"`
 	FishHomeID             string                        `json:"fish_home_id,omitempty"`
 	DeviceTask             string                        `json:"device_task,omitempty"`
 	MusicResources         string                        `json:"music_resources,omitempty"`
@@ -1153,7 +1154,7 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 		if err := m.agent.task(t); err != nil {
 			return nil, err
 		}
-		actions := t.Actions
+		actions := processActionViews(t.Actions)
 		if !t.CorrectionAt.IsZero() {
 			current := make([]taskAction, 0, len(actions))
 			for _, action := range actions {
@@ -1733,9 +1734,6 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				t.Runs = 0
 			} else {
 				t.State, t.Next = "cancelled", time.Time{}
-				if t.ProcessID != "" {
-					_, _ = s.manager.processes.Status(agentID(t.Account, t.Thread, t.Sender), t.ProcessID, true)
-				}
 			}
 			saved, err := s.manager.agent.transitionSnapshot(t, in.Action == "resume")
 			if err != nil {

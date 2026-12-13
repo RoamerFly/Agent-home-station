@@ -68,7 +68,7 @@ func (h *wechatOperationHost) Load(_ context.Context, raw json.RawMessage) (wech
 	a.mu.Lock()
 	op, ok := a.data.Operations[in.ID]
 	a.mu.Unlock()
-	if !ok || op.ID != in.ID || op.Thread != h.p.trace.Thread {
+	if !ok || op.ID != in.ID || op.Thread != h.p.trace.Thread || op.Tool == "server_process" || op.Tool == "server_windows_process" {
 		return wechatapp.Operation{}, toolInputError("只能查询本会话发起的操作")
 	}
 	if op.AppAction != nil && (op.AppAction.ConnectionRef != wechatConnectionRef(h.p.manager.native.Account()) || op.AppAction.RequesterID != h.p.trace.Sender) {

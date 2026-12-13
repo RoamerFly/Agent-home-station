@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
+	"reflect"
+	"strings"
 	"time"
+
+	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/companion"
 )
 
@@ -22,9 +25,11 @@ func (p *permittedTools) callProcessPlatform(ctx context.Context, raw json.RawMe
 
 // The host retains durable process identity, sandbox admission, cancellation
 // and original actor follow-up. This is reached only through the bound broker.
-func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.RawMessage, windows bool, authorized func() bool) (result string, callErr error) {
+func (policy *projectPluginPolicy) mediateWorkspaceProcess(ctx context.Context, raw json.RawMessage, windows bool, authorized func() bool) (result string, callErr error) {
+	p := policy.p
 	defer func() { callErr = localAgentError(callErr) }()
 	var in struct {
+		Global                    bool `json:"global"`
 		GPU                       bool `json:"gpu"`
 		FishHome                  bool `json:"fish_home"`
 		Action, ID, Path, Command string
@@ -63,8 +68,8 @@ func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.R
 	if !p.workspaceExecutionAllowed() || cfg.Mode != "full" {
 		return "", &RuntimeFailure{Code: "execution_permission_denied", Stage: "authorization", Message: "后台程序执行未授权", NotStarted: true, EffectiveScope: scope, Continuation: "核对当前真实请求者和执行权限；不得重用其他账号或会话的授权"}
 	}
+	cfg.ProcessAdmission = policy.processAdmission(cfg, scope, in.Global)
 	var value any
-	var e error
 	switch in.Action {
 	case "start":
 		if !p.manager.agent.config().TasksEnabled {
@@ -74,7 +79,7 @@ func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.R
 		allowed := func() bool {
 			access := &permittedTools{manager: p.manager, trace: trace}
 			current, e := access.scopedHostConfig(raw)
-			if e != nil || !access.workspaceExecutionAllowed() || current.Mode != "full" || !slices.Equal(current.Roots, cfg.Roots) {
+			if e != nil || !access.workspaceExecutionAllowed() || current.Mode != "full" || !reflect.DeepEqual(current.Roots, cfg.Roots) || !reflect.DeepEqual(current.Isolation, cfg.Isolation) {
 				return false
 			}
 			if fishHomeID != "" {
@@ -90,7 +95,7 @@ func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.R
 			toolName = "server_windows_process"
 		}
 		run := func() (any, error) {
-			var value any
+			var value agenthost.Process
 			var startErr error
 			if windows {
 				if len(in.Argv) > 0 {
@@ -104,12 +109,14 @@ func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.R
 			if startErr != nil {
 				return nil, processAdmissionFailure(startErr.Error(), scope)
 			}
-			return value, nil
+			// Keep only the reference in the operation cache. The response
+			// below comes from the current process, including on retries.
+			return map[string]string{"id": value.ID}, nil
 		}
 		var result string
 		var err error
 		if p.privileged() {
-			result, err = p.privilegedCall(ctx, toolName, raw, run)
+			result, err = p.claimBoundCall(ctx, toolName, raw, nil, cfg.ProcessAdmission, run)
 		} else {
 			v, e := run()
 			err = e
@@ -120,9 +127,10 @@ func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.R
 			return "", err
 		}
 		var process struct {
-			ID     string `json:"id"`
-			State  string `json:"state"`
-			Reason string `json:"reason"`
+			ID          string `json:"id"`
+			State       string `json:"state"`
+			Reason      string `json:"reason"`
+			OperationID string `json:"operation_id"`
 		}
 		if json.Unmarshal([]byte(result), &process) == nil && process.State == "rejected" {
 			return "", processAdmissionFailure(process.Reason, scope)
@@ -130,10 +138,15 @@ func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.R
 		if json.Unmarshal([]byte(result), &process) != nil || process.ID == "" {
 			return result, nil
 		}
+		// Even an owner operation replay must still refer to this admission.
+		current, err := p.manager.processes.Status(scope, process.ID, false)
+		if err != nil || current.Admission != cfg.ProcessAdmission || current.Key != in.Key {
+			return "", errProcessUnavailable
+		}
 		taskID := agentID(p.trace.Account, p.trace.Thread, "process", process.ID)
-		found := false
-		for _, old := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
-			found = found || old.ID == taskID
+		existing, found := p.manager.agent.lookupTask(taskID, p.trace.Account, p.trace.Thread)
+		if found && (existing.ProcessID != current.ID || existing.Sender != p.trace.Sender || existing.ProcessGlobal != in.Global || existing.FishHomeID != fishHomeID) {
+			return "", errProcessUnavailable
 		}
 		if !found {
 			request := p.trace.RequestedText
@@ -144,41 +157,65 @@ func (p *permittedTools) mediateWorkspaceProcess(ctx context.Context, raw json.R
 			if origin == "" {
 				origin = p.trace.TraceID
 			}
-			task := agentTask{OwnerRequested: p.privileged(), ParentID: p.trace.TaskID, ID: taskID, ProcessID: process.ID, FishHomeID: fishHomeID, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, Title: "后台程序", RequestedText: request, Checkpoint: "等待真实程序结果，使用原进程编号查询，不重新运行命令", State: "waiting", Next: time.Now().Add(2 * time.Second), OriginTrace: origin, QuoteServerID: p.trace.QuoteServerID}
+			task := agentTask{OwnerRequested: p.privileged(), ParentID: p.trace.TaskID, ID: taskID, ProcessID: process.ID, ProcessGlobal: in.Global, FishHomeID: fishHomeID, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, Title: "后台程序", RequestedText: request, Checkpoint: "等待真实程序结果，使用原进程编号查询，不重新运行命令", State: "waiting", Next: time.Now().Add(2 * time.Second), OriginTrace: origin, QuoteServerID: p.trace.QuoteServerID}
 			task.Constraints = p.taskConstraints("process", "", "", "")
 			if task.ParentID != "" {
 				task.RequestedText = ""
 				task.Goal = "读取该程序真实结果并通知父任务；不是重新执行原始用户请求"
 			}
-			if e = p.manager.agent.task(task); e != nil {
+			if err := p.manager.agent.task(task); err != nil {
 				_, _ = p.manager.processes.Status(scope, process.ID, true)
 				b, _ := json.Marshal(map[string]any{"id": process.ID, "state": "needs_review", "automatic_followup": false, "instruction": "程序已启动，但后续任务无法保存，已请求停止。查询此进程编号核对，不重新启动。"})
 				return string(b), nil
 			}
 		}
-		var response map[string]any
-		_ = json.Unmarshal([]byte(result), &response)
-		response["task_id"] = taskID
-		response["automatic_followup"] = true
-		response["instruction"] = "进程和原会话后续任务已保存，结束后主模型将读取真实结果继续处理，不用反复轮询或另建任务。"
+		response := struct {
+			agenthost.Process
+			OperationID string `json:"operation_id,omitempty"`
+			TaskID      string `json:"task_id"`
+			Automatic   bool   `json:"automatic_followup"`
+			Instruction string `json:"instruction"`
+		}{Process: current, OperationID: process.OperationID, TaskID: taskID,
+			Automatic: !found || existing.State == "waiting" || existing.State == "pending" || existing.State == "running"}
+		if response.Automatic {
+			response.Instruction = "进程和原会话后续任务已保存，结束后主模型将读取真实结果继续处理，不用反复轮询或另建任务。"
+		} else {
+			response.Instruction = "返回原进程的当前记录，未重启程序或重新安排后续任务。"
+		}
 		b, e := json.Marshal(response)
 		return string(b), e
 	case "status", "cancel":
-		value, e = p.manager.processes.Status(scope, in.ID, in.Action == "cancel")
+		job, err := p.manager.processes.Status(scope, in.ID, false)
+		if err != nil || job.Admission != cfg.ProcessAdmission {
+			return "", errProcessUnavailable
+		}
+		if in.Action == "cancel" {
+			if authorized == nil || !authorized() {
+				return "", errProcessUnavailable
+			}
+			job, err = p.manager.processes.Status(scope, in.ID, true)
+			if err != nil || job.Admission != cfg.ProcessAdmission {
+				return "", errProcessUnavailable
+			}
+		}
+		value = job
 	case "list":
-		value = p.manager.processes.List(scope)
+		visible := []agenthost.Process{}
+		for _, job := range p.manager.processes.List(scope) {
+			if job.Admission == cfg.ProcessAdmission {
+				visible = append(visible, job)
+			}
+		}
+		value = visible
 	default:
 		return "", errors.New("进程操作须为start/status/cancel/list")
-	}
-	if e != nil {
-		return "", e
 	}
 	b, e := json.Marshal(value)
 	return string(b), e
 }
 
 func (m *Manager) claimProcessTask(task agentTask, now time.Time) (*companion.Input, error) {
-	p := &permittedTools{manager: m, trace: companion.Input{Account: task.Account, Thread: task.Thread, Sender: task.Sender}}
+	p := &permittedTools{manager: m, trace: companion.Input{Channel: "wechat", Account: task.Account, Thread: task.Thread, Sender: task.Sender, IsGroup: strings.HasSuffix(task.Thread, "@chatroom"), TaskID: task.ParentID, OriginTraceID: task.OriginTrace}}
 	scope := p.processScope()
 	if task.FishHomeID != "" {
 		// A persisted fish ID is deliberately insufficient. A restart may happen
@@ -201,15 +238,17 @@ func (m *Manager) claimProcessTask(task agentTask, now time.Time) (*companion.In
 		return nil, err
 	}
 	process, err := m.processes.Status(scope, task.ProcessID, false)
-	// Pre-fish-home tasks retain their established compatibility fallback. It
-	// must never apply to a fish-home watcher because that would let a revoked
-	// binding inspect an old process namespace.
-	if err != nil && task.FishHomeID == "" && p.privileged() {
-		process, err = m.processes.Status(agentID(task.Account, task.Thread, task.Sender), task.ProcessID, false)
-	}
 	if err != nil {
 		task.State = "needs_review"
 		task.LastResult = "原进程记录不可核验，不重复执行"
+		_, err := m.agent.updateSnapshot(task)
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if task.ID != agentID(task.Account, task.Thread, "process", process.ID) || !p.matchesProcess(ctx, process, task.ProcessGlobal, task.FishHomeID) {
+		task.State = "cancelled"
+		task.LastResult = "进程原授权无法核验，未交付历史输出"
 		_, err := m.agent.updateSnapshot(task)
 		return nil, err
 	}
@@ -219,21 +258,23 @@ func (m *Manager) claimProcessTask(task agentTask, now time.Time) (*companion.In
 		return nil, err
 	}
 	if task.ParentID != "" {
+		// Do not duplicate output in parent history. A later turn can
+		// retrieve the live receipt with the original explicit scope.
+		result := processNotice(process, task.ProcessGlobal, task.FishHomeID != "")
 		a := m.agent
 		a.mu.Lock()
 		parent, ok := a.data.Tasks[task.ParentID]
 		child, current := a.data.Tasks[task.ID]
-		if current && child.Updated.Equal(task.Updated) && ok && parent.Account == task.Account && parent.Sender == task.Sender {
+		if current && child.Updated.Equal(task.Updated) && ok && parent.Account == task.Account && parent.Thread == task.Thread && parent.Sender == task.Sender && child.State != "cancelled" {
 			oldParent := copyTask(parent)
-			result, _ := json.Marshal(process)
-			parent.Actions = append(append([]taskAction{}, parent.Actions...), taskAction{Tool: "background_process_result", State: process.State, At: now, Result: logText(string(result), 2200)})
+			parent.Actions = append(append([]taskAction{}, parent.Actions...), taskAction{Tool: "background_process_result", State: process.State, At: now, Result: result})
 			if parent.State == "waiting" || parent.State == "pending" {
 				parent.Next = now
 			}
 			parent.Updated = now
 			child.State = "completed"
 			child.WorkCompleted = true
-			child.LastResult = "程序结果已并入父任务，不单独重复回复原请求"
+			child.LastResult = "进程编号与状态已并入父任务，按原授权查询输出"
 			child.Updated = now
 			a.data.Tasks[parent.ID] = parent
 			a.data.Tasks[child.ID] = child
@@ -248,19 +289,15 @@ func (m *Manager) claimProcessTask(task agentTask, now time.Time) (*companion.In
 			}
 			return nil, err
 		}
-		if retiredParent, retired := a.archived[task.ParentID]; retired && current && retiredParent.Account == task.Account && retiredParent.Sender == task.Sender {
-			// A parent can have been archived by an older runtime before its
-			// cross-thread child completed. Preserve the result in the archived
-			// record instead of silently discarding it; the history view and a
-			// later recovery can still see the durable action.
-			result, _ := json.Marshal(process)
-			retiredParent.Actions = append(append([]taskAction{}, retiredParent.Actions...), taskAction{Tool: "background_process_result", State: process.State, At: now, Result: logText(string(result), 2200)})
-			retiredParent.LastResult = "程序结果已并入已归档父任务，结果保留在执行记录中"
+		if retiredParent, retired := a.archived[task.ParentID]; retired && current && child.Updated.Equal(task.Updated) && child.State != "cancelled" && retiredParent.Account == task.Account && retiredParent.Thread == task.Thread && retiredParent.Sender == task.Sender {
+			// A previously archived parent gets the same scoped receipt reference.
+			retiredParent.Actions = append(append([]taskAction{}, retiredParent.Actions...), taskAction{Tool: "background_process_result", State: process.State, At: now, Result: result})
+			retiredParent.LastResult = "已记录进程编号与状态，按原授权查询输出"
 			retiredParent.Updated = now
 			a.archived[task.ParentID] = retiredParent
 			child.State = "completed"
 			child.WorkCompleted = true
-			child.LastResult = "父任务已结束，程序结果已保留在父任务执行记录中"
+			child.LastResult = "父任务已结束，进程编号与状态已保留在父任务执行记录中"
 			a.data.Tasks[child.ID] = child
 			err := a.persist()
 			a.mu.Unlock()
@@ -270,6 +307,9 @@ func (m *Manager) claimProcessTask(task agentTask, now time.Time) (*companion.In
 			return nil, err
 		}
 		a.mu.Unlock()
+		task.State, task.LastResult = "needs_review", "父任务已变化，未转交进程内容"
+		_, err := m.agent.updateSnapshot(task)
+		return nil, err
 	}
 	return m.claimTaskResult(task, now, process, "读取原进程结果，自行决定检查文件、修复、运行验证、保存经验或回复。interrupted表示应核查，不自动重放。")
 }

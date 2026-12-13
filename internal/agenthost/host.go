@@ -22,12 +22,14 @@ import (
 )
 
 type Config struct {
-	Isolation      *Isolation     `json:"isolation,omitempty"`
-	Windows        *WindowsConfig `json:"windows,omitempty"`
-	Mode           string         `json:"mode"` // disabled, read, files, full
-	Roots          []string       `json:"roots"`
-	TimeoutSeconds int            `json:"timeout_seconds"`
-	OutputBytes    int            `json:"output_bytes"`
+	// ProcessAdmission is opaque broker evidence, never a client setting.
+	ProcessAdmission string         `json:"-"`
+	Isolation        *Isolation     `json:"isolation,omitempty"`
+	Windows          *WindowsConfig `json:"windows,omitempty"`
+	Mode             string         `json:"mode"` // disabled, read, files, full
+	Roots            []string       `json:"roots"`
+	TimeoutSeconds   int            `json:"timeout_seconds"`
+	OutputBytes      int            `json:"output_bytes"`
 }
 
 func Defaults() Config {
