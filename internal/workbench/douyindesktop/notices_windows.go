@@ -14,14 +14,15 @@ import (
 
 // Display only. Candidate paths and raw account IDs stay out of the UI.
 type noticeEntry struct {
-	Auto     string       `json:"auto_like,omitempty"`
-	Version  string       `json:"version,omitempty"`
-	Check    *noticeCheck `json:"check,omitempty"`
-	ID       string       `json:"id"`
-	Work     string       `json:"work_id"`
-	Type     int          `json:"type"`
-	Time     time.Time    `json:"time"`
-	Observed bool         `json:"observed"`
+	Reply    *autoReplyResult `json:"auto_reply,omitempty"`
+	Auto     string           `json:"auto_like,omitempty"`
+	Version  string           `json:"version,omitempty"`
+	Check    *noticeCheck     `json:"check,omitempty"`
+	ID       string           `json:"id"`
+	Work     string           `json:"work_id"`
+	Type     int              `json:"type"`
+	Time     time.Time        `json:"time"`
+	Observed bool             `json:"observed"`
 }
 type noticeList struct {
 	Items    []noticeEntry `json:"items"`

@@ -12,6 +12,7 @@ import (
 
 // A saved display result is never authority to perform an interaction.
 type noticeEvidence struct {
+	Reply          *autoReplyResult
 	Ref            douyin.Notice
 	Epoch, Version string
 	Last           *noticeCheck
@@ -44,6 +45,7 @@ func (store noticeStore) view(s session) noticeList {
 				out.Items[i].Check = &noticeCheck{State: "unresolved"}
 				continue
 			}
+			out.Items[i].Reply = ev.Reply
 			out.Items[i].Auto = ev.Auto
 			out.Items[i].Version = ev.Version
 			out.Items[i].Check = ev.Last

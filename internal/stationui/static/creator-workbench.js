@@ -535,6 +535,8 @@
         accountPage.leave();
       }
       state.page = page;
+      // Do not render the previous page's enabled switch while reloading its grant.
+      if (localDouyin && (page === "works" || page === "settings")) state.automation = null;
       panel.scrollTop = 0;
       render();
       if (localDouyin) {
@@ -1009,7 +1011,7 @@
     }
     function noticeFeedback() {
       const data = state.notices;
-      const note = "同步可能标为已读。若已开启自动点赞，同步也会触发处理。刷新仅查看本机记录。";
+      const note = "同步可能标为已读。若已开启自动点赞或回复，同步也会触发处理。刷新仅查看本机记录。";
       if (!data?.pages) return note;
       const more = data.progress === "cursor_stalled" ? "翻页位置重复，请从首批同步。" :
         data.progress ? "后续页面暂不可用，可继续读取。" : data.cursor ? "还有更早的通知。" : "";
@@ -2794,7 +2796,7 @@
       const busy = state.busy.has("comment-settings") || state.busy.has("settings-save");
       const stationReady = !!state.automation && connected() && (!douyin || state.account?.notice_bound && state.account?.notice_agent_enabled);
       for (const [label, key] of [["自动点赞", "likes"], ["自动回复", "replies"]]) {
-        const ready = localDouyin ? key === "likes" && localDouyin.autoReady() : stationReady;
+        const ready = localDouyin ? localDouyin.autoReady(key) : stationReady;
         const active = !!state.automation?.[key];
         const control = button(label, "cw-auto-control", () => {
           if (douyin && key === "replies" && !active && !state.account?.replies_enabled) {
@@ -2805,7 +2807,7 @@
         });
         control.setAttribute("aria-pressed", String(active));
         control.dataset.focusKey = "auto-" + key;
-        control.title = localDouyin && !ready ? (key === "likes" ? "请先授权读取评论、互动通知和点赞" : "独立版暂未开放自动回复") :
+        control.title = localDouyin && !ready ? (key === "likes" ? "请先授权读取评论、互动通知和点赞" : "请先授权读取评论、互动通知和发送回复") :
           ready ? "适用于当前账号的新评论" : "完成账号登录和评论授权后可设置";
         control.disabled = !ready || busy || (standalone && !work?.account);
         controls.append(control);
@@ -3079,7 +3081,7 @@
     async function updateCommentAutomation(likes, replies, keywords) {
       const current = state.automation;
       if (!current) throw new Error("请先读取评论互动设置。");
-      if (localDouyin) return keywords === undefined ? localDouyin.autoLikes(current, likes) : localDouyin.saveKeywords(current, keywords);
+      if (localDouyin) return localDouyin.saveKeywords(current, keywords);
       if (standalone) return standalone.saveInteraction(current, likes, replies, keywords);
       const originalLikeGrant = !!state.account?.auto_comment_likes_enabled;
       const changeLikeGrant = douyin && likes !== !!current.likes && likes !== originalLikeGrant;
@@ -3114,7 +3116,9 @@
       await run("comment-settings", async () => {
         if (!state.automation) throw new Error("请先读取评论互动设置。");
         const selection = { likes: state.automation.likes, replies: state.automation.replies, [key]: enabled };
-        if (await updateCommentAutomation(selection.likes, selection.replies) === false) return;
+        const saved = localDouyin ? await localDouyin.autoToggle(state.automation, key, enabled) :
+          await updateCommentAutomation(selection.likes, selection.replies);
+        if (saved === false) return;
         state.commentSettingsSaved = (key === "likes" ? "自动点赞" : "自动回复") + (enabled ? "已开启" : "已关闭");
       });
     }
@@ -3122,7 +3126,7 @@
       const text = state.busy.has("comment-settings") ? "正在保存互动设置…" : state.commentSettingsSaved;
       const next = (standalone || localDouyin) && state.automation?.next;
       const hint = next ? "下次检查 " + prettyTime(next * 1000) : "";
-      const status = element("small", "cw-status", [text, (standalone || localDouyin) && state.automation?.notice, hint].filter(Boolean).join(" · "));
+      const status = element("small", "cw-status", [text, (standalone || localDouyin) && state.automation?.notice, localDouyin && state.automation?.reply_notice, hint].filter(Boolean).join(" · "));
       if (localDouyin) status.dataset.autoStatus = "";
       status.setAttribute("role", "status");
       return status;
@@ -3157,7 +3161,7 @@
       });
       save.disabled = !interactionReady;
       return field(standalone || localDouyin ? "互动过滤关键词" : "点赞及回复过滤关键词", element("div", "", element("div", "cw-tools", input, save),
-        element("small", "muted", localDouyin ? "用空格分隔。正文含任一词时，跳过自动点赞、批量点赞和回复。单条手动操作不受影响。留空保存关闭过滤。" : standalone ? "用空格分隔。正文含任一词时，跳过自动和批量互动。留空关闭过滤。" : "用空格分隔。评论正文包含任一关键词时，跳过自动互动和一键批量互动。留空关闭过滤。")));
+        element("small", "muted", localDouyin ? "用空格分隔。正文含任一词时，跳过自动和批量互动。单条手动操作不受影响。留空保存关闭过滤。" : standalone ? "用空格分隔。正文含任一词时，跳过自动和批量互动。留空关闭过滤。" : "用空格分隔。评论正文包含任一关键词时，跳过自动互动和一键批量互动。留空关闭过滤。")));
     }
     async function saveSettings() {
       await run("settings-save", async () => {
@@ -3244,8 +3248,13 @@
           ready ? "每 30 分钟检查通知。仅在本次运行期间处理新评论。" : "请先授权读取评论、互动通知和点赞。", "评论自动点赞");
         control.dataset.focusKey = "settings-auto-likes";
         control.addEventListener("change", () => void saveCommentToggle("likes", control.checked));
+        const canReply = localDouyin.autoReady("replies");
+        const [replies, replyControl] = toggle(!!state.automation?.replies, !canReply || state.busy.has("comment-settings"),
+          canReply ? "用已保存的 AI 直接公开回复，可能产生费用。保存 AI 设置后需重新开启。" : "请先授权读取评论、互动通知和发送回复。", "评论自动回复");
+        replyControl.dataset.focusKey = "settings-auto-replies";
+        replyControl.addEventListener("change", () => void saveCommentToggle("replies", replyControl.checked));
         const controls = [element("hr"), element("h3", "", "评论互动"),
-          field("评论自动点赞", likes),
+          field("评论自动点赞", likes), field("评论自动回复", replies),
           commentKeywords(enabled && typeof state.automation?.keywords === "string" && !state.busy.has("comment-settings")),
           commentSettingsStatus(), message("comment-settings"), message("automation")];
         if (!enabled) controls.push(element("small","muted","请先登录并开启「读取作品评论」。"));

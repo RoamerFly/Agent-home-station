@@ -323,6 +323,11 @@ func respond(w http.ResponseWriter, v any, err error) {
 }
 
 func (s *Store) registerSettings(mux *http.ServeMux) {
+	saved := func(err error, probe bool) {
+		if err == nil && !probe && s.ModelSaved != nil {
+			s.ModelSaved()
+		}
+	}
 	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.read()
 		respond(w, s.inspect(r.Context(), v), err)
@@ -337,10 +342,12 @@ func (s *Store) registerSettings(mux *http.ServeMux) {
 			probe := action == "probe"
 			if in.Source == "station" {
 				out, e := s.connect(r.Context(), in, probe)
+				saved(e, probe)
 				respond(w, out, e)
 				return
 			}
 			v, err := s.configure(in, probe)
+			saved(err, probe)
 			if err != nil || !probe {
 				respond(w, v.public(), err)
 				return
@@ -379,6 +386,7 @@ func (s *Store) registerSettings(mux *http.ServeMux) {
 			cfg.Revision = rand.Text()
 			return nil
 		})
+		saved(err, false)
 		respond(w, cfg.public(), err)
 	})
 }

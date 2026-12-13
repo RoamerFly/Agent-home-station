@@ -41,7 +41,22 @@ def exercise(browser, root, exe, original, output):
         switch.click()
         expect(switch).not_to_be_checked()
         assert before == log.read_bytes()
-        click(page, "作品与发布")
+        pending = []
+
+        def hold_status(route):
+            if route.request.post_data_json.get("action") == "auto-status":
+                pending.append(route)
+            else:
+                route.continue_()
+
+        page.route("**/api/douyin", hold_status)
+        with page.expect_request(lambda req: req.url.endswith("/api/douyin") and
+                                 req.post_data_json.get("action") == "auto-status"):
+            click(page, "作品与发布")
+        expect(action()).to_be_disabled()
+        assert len(pending) == 1
+        pending.pop().continue_()
+        page.unroute("**/api/douyin", hold_status)
         expect(action()).to_be_enabled()
         prompts = []
         page.on("dialog", lambda d: (prompts.append(d.message), d.accept()))

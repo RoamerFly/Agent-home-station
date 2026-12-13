@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	sb "wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/reviewdata"
 )
 
 type interactionReceipt struct {
@@ -138,7 +139,10 @@ func (l *Library) submitLocked(parent context.Context, q request, owner string, 
 		if receipt.Reply == "uncertain" {
 			return nil, errPending
 		}
-		text, err = l.SavedDraft(owner, q.Work, q.Comment, q.Draft)
+		text, err = l.replyText(parent, owner, q)
+		if q.autoReply != nil && err != nil {
+			return nil, err
+		}
 		if err != nil || strings.TrimSpace(text) == "" {
 			return nil, errDraft
 		}
@@ -179,7 +183,10 @@ func (l *Library) submitLocked(parent context.Context, q request, owner string, 
 		}
 		pending := receipt
 		if reply {
-			current, e := l.SavedDraft(owner, q.Work, q.Comment, q.Draft)
+			current, e := l.replyText(call, owner, q)
+			if q.autoReply != nil && e != nil {
+				return e
+			}
 			if e != nil || current != text {
 				return errDraft
 			}
@@ -260,7 +267,7 @@ func (l *Library) submitLocked(parent context.Context, q request, owner string, 
 		if errors.Is(err, sb.ErrDouyinWebLoginRequired) {
 			return nil, sb.ErrDouyinWebLoginRequired
 		}
-		if errors.Is(err, errSkipped) || errors.Is(err, errDraft) || errors.Is(err, errStorage) {
+		if errors.Is(err, reviewdata.ErrDraftProtected) || errors.Is(err, reviewdata.ErrFiltered) || errors.Is(err, errSkipped) || errors.Is(err, errDraft) || errors.Is(err, errStorage) {
 			return nil, err
 		}
 		if code == "platform_rejected" || code == "platform_rate_limited" {

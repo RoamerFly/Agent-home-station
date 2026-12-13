@@ -6,18 +6,20 @@ window.attachDouyinReview = function(local, host, assistant, root) {
   const call = (path, data) => local.ai(path, {login:state.account.revision, ...data});
   let sequence=0, timer;
   const autoState=revision=>local.interact({action:"auto-status",revision});
-  local.autoReady=()=>!!(state.automation?.auto_version && state.account?.likes_enabled &&
+  local.autoReady=(key="likes")=>!!(state.automation?.auto_version &&
+    (key==="replies"?state.account?.replies_enabled:state.account?.likes_enabled) &&
     state.account.comments_enabled && state.account.notices_enabled && !state.account.attempt_id);
   const follow=()=>{
     clearTimeout(timer);
     const current=state.automation, login=state.account?.revision;
-    if (!current?.likes || state.accountPage || !["works","settings"].includes(state.page)) return;
+    if (!(current?.likes || current?.replies) || state.accountPage || !["works","settings"].includes(state.page)) return;
     timer=setTimeout(async()=>{
       try {
         const next=await autoState(login);
         if (current!==state.automation || login!==state.account?.revision || state.busy.has("comment-settings")) return;
+        const changed=current.auto_version!==next.auto_version;
         Object.assign(current,next);
-        if (!next.likes) {
+        if (changed) {
           state.commentSettingsSaved="";
           host.render();
         } else {
@@ -29,14 +31,24 @@ window.attachDouyinReview = function(local, host, assistant, root) {
       } finally { if (current===state.automation) follow(); }
     },4000);
   };
-  local.autoLikes=async (current,enabled)=>{
-    if (current!==state.automation || !local.autoReady()) throw Error("请核对评论、通知和点赞授权。");
+  local.autoToggle=async (current,key,enabled)=>{
+    const reply=key==="replies";
+    if (current!==state.automation || !local.autoReady(key)) throw Error("请核对评论、通知和互动授权。");
     const revision=state.account.revision;
-    if (enabled && !window.confirm("开启自动点赞？\n每 30 分钟联网读取互动通知，手动同步通知也会触发。抖音可能标为已读。\n仅对开启后已同步作品下的新主评论和直接回复我的楼中楼公开点赞。跳过命中过滤词及手动取消过的评论。\n关闭、变更授权或退出后停止后续操作。无需 AI。")) return false;
+    if (enabled && !reply && !window.confirm("开启自动点赞？\n每 30 分钟联网读取互动通知，手动同步通知也会触发。抖音可能标为已读。\n仅对开启后已同步作品下的新主评论和直接回复我的楼中楼公开点赞。跳过命中过滤词及手动取消过的评论。\n关闭、变更授权或退出后停止后续操作。无需 AI。")) return false;
     ++sequence;
     try {
-      const next=await local.interact({action:enabled?"auto-start":"auto-stop",revision,
-        version:current.auto_version,confirm:enabled,allow_mark_read:enabled});
+      const version=current.auto_version;
+      let proof="";
+      if (enabled && reply) {
+        const preview=await local.interact({action:"reply-preview",revision,version});
+        if (state.account?.revision!==revision || current!==state.automation) return false;
+        const who=preview.model+(preview.inherit?" · 继承工作站人格":" · 仅使用工作台角色");
+        if (!window.confirm("开启自动回复？\n"+who+"\n每 30 分钟联网检查，手动同步也会触发。通知可能标为已读。\n仅处理开启后已同步作品的新主评论和直接回复我的楼中楼。把昵称、评论和相关楼层发给模型，可能产生费用。\n生成后直接公开发送，不再逐条确认。已有本机草稿、回复记录或命中过滤词时跳过。请避免在其他程序重复回复。\n关闭、换号、保存 AI 设置或退出会停止后续回复。")) return false;
+        proof=preview.proof;
+      }
+      const action=(reply?"reply-":"auto-")+(enabled?"start":"stop");
+      const next=await local.interact({action,revision,version,proof,confirm:enabled,allow_mark_read:enabled});
       if (state.account?.revision!==revision || current!==state.automation) return false;
       Object.assign(current,next);
       follow();
@@ -55,10 +67,14 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     try {
       const auto=await autoState(account.revision);
       // A broken keyword file must not prevent the owner from stopping a worker.
-      if (auto.likes && ticket===sequence && state.account?.revision===account.revision) state.automation=auto;
+      if ((auto.likes || auto.replies) && ticket===sequence && state.account?.revision===account.revision) state.automation=auto;
       const rules=await call("interaction",{action:"read"});
       const settings={...rules,...auto};
-      if (ticket===sequence && state.account?.revision===account.revision) state.automation=settings;
+      if (ticket===sequence && state.account?.revision===account.revision) {
+        state.automation=settings;
+        if (state.commentSettingsSaved==="自动回复已开启" && !settings.replies ||
+            state.commentSettingsSaved==="自动点赞已开启" && !settings.likes) state.commentSettingsSaved="";
+      }
     } catch (e) {
       if (ticket===sequence && state.account?.revision===account.revision) host.error("automation",e);
     } finally {
@@ -118,6 +134,11 @@ window.attachDouyinReview = function(local, host, assistant, root) {
       if (result.root) card.append(element("p","","主评论 · "+result.root));
       if (result.parent) card.append(element("p","","我的回复 · "+result.parent));
       if (result.text) card.append(element("p","cw-message-body",(result.author||"评论")+" · "+result.text));
+    }
+    if (item.auto_reply) {
+      const {state:outcome,model,body,reply_id}=item.auto_reply;
+      card.append(element("small","cw-status",["自动回复",outcome,model,reply_id && "回复编号 "+reply_id].filter(Boolean).join(" · ")));
+      if (body) card.append(element("p","cw-message-body","回复 · "+body));
     }
     if (!work || !item.version || !state.account.comments_enabled) return card;
     const verify=button(checking===item.id?"核对中…":result?.at?"重新核对":"核对评论","quiet",async()=>{

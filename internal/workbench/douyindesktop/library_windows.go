@@ -78,7 +78,8 @@ type status struct {
 	Verifying bool   `json:"verifying"`
 }
 type request struct {
-	poll         *autoLikes
+	poll         *autoRun
+	autoReply    *generatedReply
 	Notice       string `json:"notice_id"`
 	beforeReview func(context.Context) error
 	AllowLikes   bool   `json:"allow_likes"`
@@ -102,7 +103,8 @@ type request struct {
 }
 type Library struct {
 	Filtered          func(owner, text string) (bool, error)
-	auto              *autoLikes
+	auto              *autoRun
+	Responder         autoResponder
 	autoView          autoStatus
 	SavedDraft        func(account, work, id, revision string) (string, error)
 	cancelInteraction context.CancelFunc
@@ -323,8 +325,8 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			return nil, e
 		}
 		return l.statusAfter(l.setSession(session{}))
-	case "auto-status", "auto-start", "auto-stop":
-		return l.autoAction(q)
+	case "auto-status", "auto-start", "auto-stop", "reply-preview", "reply-start", "reply-stop":
+		return l.autoAction(ctx, q)
 	case "notice-check":
 		return l.checkNotice(ctx, q)
 	case "notice-enable", "notice-disable", "notice-list", "notice-sync":

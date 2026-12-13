@@ -17,6 +17,7 @@ import (
 type Store struct {
 	dir, base, app string
 	ActiveAccount  func() (string, error)
+	ModelSaved     func()
 }
 
 // Retire requests and station retries before an account transition.

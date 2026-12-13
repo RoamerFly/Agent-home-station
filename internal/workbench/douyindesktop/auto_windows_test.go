@@ -168,6 +168,7 @@ func TestDesktopAutoNotices(t *testing.T) {
 			l.mu.Lock()
 			a := l.auto
 			a.since = ts - 10
+			a.likes.since = a.since
 			if mode != "manual" {
 				l.autoView.Next = 1
 				a.wake <- struct{}{}
@@ -231,12 +232,12 @@ func TestDesktopAutoNotices(t *testing.T) {
 	}
 }
 
-func waitForAuto(t *testing.T, l *Library, a *autoLikes, processed int) {
+func waitForAuto(t *testing.T, l *Library, a *autoRun, processed int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		l.mu.Lock()
-		idle := l.auto != a || l.autoView.Next > time.Now().Unix() && a.after.Pages == 0 && len(a.queue) == 0 && a.liked+a.skipped >= processed && l.profileUse.TryLock()
+		idle := l.auto != a || l.autoView.Next > time.Now().Unix() && a.after.Pages == 0 && len(a.queue) == 0 && a.liked+a.skipped+a.replied >= processed && l.profileUse.TryLock()
 		if idle && l.auto == a {
 			l.profileUse.Unlock()
 		}
