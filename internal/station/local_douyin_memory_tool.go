@@ -68,6 +68,9 @@ func (t *localToolSet) douyinMemoryState(ctx context.Context) (localDouyinWebRec
 	}
 	defer root.Close()
 	record, err := readLocalDouyinWebRecord(root, t.access.fishID)
+	if record.Paused || record.Detached {
+		return localDouyinWebRecord{}, apphost.ErrObservationForbidden
+	}
 	if err != nil || record.Memory == (localDouyinMemoryGrants{}) {
 		return record, err
 	}

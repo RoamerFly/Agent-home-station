@@ -127,6 +127,9 @@ func (t *localToolSet) callLive(ctx context.Context, raw json.RawMessage) (value
 		}
 		result = map[string]any{"targets": targets, "active": active, "available": len(targets) > 0, "reason": liveAvailabilityReason(targets, h.liveEncoder)}
 	case "start":
+		if !t.allowsApplication(in.AppID) {
+			return "", apphost.ErrLiveDenied
+		}
 		if t.inspectOnly {
 			return "", apphost.ErrLiveConflict
 		}

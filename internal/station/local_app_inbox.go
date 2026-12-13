@@ -105,7 +105,7 @@ func (t *localToolSet) callInbox(ctx context.Context, raw json.RawMessage) (valu
 			}
 		}
 	}
-	if _, ok := t.publications.applications.Lookup(in.AppID); !ok {
+	if !t.allowsApplication(in.AppID) {
 		return "", errLocalDouyinNoticeGrant
 	}
 	m := t.publications.home.douyinWeb

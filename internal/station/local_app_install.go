@@ -66,13 +66,17 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 			} else if native != nil {
 				catalogState = native.catalogState()
 			}
-			if id != "wechat" && catalogState == "missing" && installState != "installed" && installState != "conflict" && !detached {
+			mounted := h.workbenchMounted(id)
+			if !mounted && id != "wechat" && catalogState == "missing" && installState != "installed" && installState != "conflict" && !detached {
 				continue
 			}
 			row := map[string]any{
 				"id": id, "name": contract.Package.Name, "version": contract.Package.Version,
 				"digest": contract.Digest, "source_available": sourceErr == nil, "state": "source_only",
-				"install_state": installState, "catalog_state": catalogState,
+				"install_state": installState, "catalog_state": catalogState, "workbench_mounted": mounted,
+			}
+			if h.artifacts != nil && h.artifacts.chat != nil {
+				row["switch"] = h.artifacts.chat.applicationSwitch(id)
 			}
 			if native != nil {
 				row["native"] = native

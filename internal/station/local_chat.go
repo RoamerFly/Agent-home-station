@@ -417,6 +417,10 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, 400, "请提供稳定请求编号以及有效正文或附件；正文最多 65536 字节，单轮最多 64 个附件")
 		return
 	}
+	if request.AppID != "" && !h.applicationEnabled(request.AppID) {
+		websession.Fail(w, 409, "应用未登记或已暂停，仍可查看历史记录")
+		return
+	}
 	seenAttachments := map[string]bool{}
 	for _, id := range request.Attachments {
 		if !localAttachmentID(id) || seenAttachments[id] {

@@ -90,9 +90,12 @@ func (h *localChatService) interactionHostWithGuard(check func(context.Context, 
 }
 
 func (h *localChatService) interactionTargets(ctx context.Context) []map[string]any {
+	return interactionTargetsFor(ctx, h.applications.Restrict(h.applicationEnabled))
+}
+func interactionTargetsFor(ctx context.Context, registry apphost.Registry) []map[string]any {
 	items := []map[string]any{}
-	for _, app := range h.applications.Applications() {
-		entry, _ := h.applications.Lookup(app.ID)
+	for _, app := range registry.Applications() {
+		entry, _ := registry.Lookup(app.ID)
 		provider, ok := entry.Provider.(apphost.InteractionProvider)
 		if !ok {
 			continue
@@ -172,10 +175,11 @@ func (t *localToolSet) callInteraction(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return "", err
 	}
+	host = host.WithApplicationScope(t.allowsApplication)
 	var result any
 	switch in.Action {
 	case "targets":
-		result = map[string]any{"items": t.publications.interactionTargets(ctx)}
+		result = map[string]any{"items": interactionTargetsFor(ctx, t.publications.applications.Restrict(t.allowsApplication))}
 	case "list":
 		if in.AppID == "" {
 			in.AppID = "douyin"

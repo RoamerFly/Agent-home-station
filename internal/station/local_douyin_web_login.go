@@ -324,23 +324,27 @@ func (h *localHomeService) applicationVisible(id string) bool {
 }
 
 func (h *localHomeService) douyinRegistrationDetached() (bool, error) {
+	record, err := h.douyinRegistration()
+	return record.Detached, err
+}
+
+func (h *localHomeService) douyinRegistration() (localDouyinWebRecord, error) {
 	identity, err := h.identity.Read()
 	if err != nil {
-		return false, err
+		return localDouyinWebRecord{}, err
 	}
 	if identity.LocalOwner == nil {
-		return false, nil
+		return localDouyinWebRecord{}, nil
 	}
 	root, err := workspacefs.OpenPath(filepath.Join(stationApplicationsDir(h.dataDir), "douyin", "web-login", identity.FishID))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return localDouyinWebRecord{}, nil
 	}
 	if err != nil {
-		return false, err
+		return localDouyinWebRecord{}, err
 	}
 	defer root.Close()
-	record, err := readLocalDouyinWebRecord(root, identity.FishID)
-	return record.Detached, err
+	return readLocalDouyinWebRecord(root, identity.FishID)
 }
 
 func (m *localDouyinWebLogin) view(record localDouyinWebRecord) localDouyinWebView {

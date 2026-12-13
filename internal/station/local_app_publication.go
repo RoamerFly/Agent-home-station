@@ -67,6 +67,13 @@ func (t *localToolSet) callPublication(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return "", err
 	}
+	publisher = publisher.WithApplicationScope(t.allowsDraft)
+	if in.Action == "draft" && !t.allowsDraft(in.AppID) {
+		return "", apphost.ErrNotFound
+	}
+	if in.Action == "list" && in.AppID != "" && in.AppID != "local" && !t.allowsApplication(in.AppID) {
+		return "", apphost.ErrNotFound
+	}
 	var out any
 	switch in.Action {
 	case "targets":

@@ -11,13 +11,7 @@ import (
 )
 
 func TestCreatorLocalDraftIsPersistedWithoutPublishAction(t *testing.T) {
-	base := t.TempDir()
-	f := newLocalHomeFixture(t, filepath.Join(base, "data"), filepath.Join(base, "workspaces"))
-	_, session := f.request("GET", "/api/session", nil, false)
-	f.csrf, _ = session["csrf"].(string)
-	if code, home := f.request("POST", "/api/local/home", map[string]string{"action": "initialize"}, true); code != http.StatusOK {
-		t.Fatalf("home: %d %#v", code, home)
-	}
+	f := registeredCreatorFixture(t, "bilibili")
 	source := filepath.Join(f.root, "home", "works", "test.mp4")
 	if err := os.MkdirAll(filepath.Dir(source), 0700); err != nil {
 		t.Fatal(err)
@@ -50,6 +44,25 @@ func TestCreatorLocalDraftIsPersistedWithoutPublishAction(t *testing.T) {
 	}, true)
 	if code != http.StatusOK || draft["state"] != "local_draft" || draft["remote_id"] != nil {
 		t.Fatalf("draft: %d %#v", code, draft)
+	}
+	// Creator drafts share the local ledger. An agent cannot read or cancel
+	// a draft from a different workbench, even with its actual job ID.
+	publisher, actor, err := f.handler.chat.publicationHost()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := publisher.WithApplicationScope(func(app string) bool { return app == "douyin" })
+	other = other.WithApplicationScope(func(string) bool { return true })
+	if _, err := other.ReviewForOwner(t.Context(), actor, "bilibili", draft["job_id"].(string)); err == nil {
+		t.Fatal("cross-application owner review")
+	}
+	if page, err := other.List(t.Context(), actor, "local", 0, 10); err != nil || len(page.Items) != 0 {
+		t.Fatal("cross-application draft", page, err)
+	}
+	for _, action := range []string{"status", "cancel"} {
+		if _, err := other.Action(t.Context(), actor, draft["job_id"].(string), action); err == nil {
+			t.Fatalf("unexpected %s", action)
+		}
 	}
 	for _, app := range []string{"bilibili", "douyin"} {
 		code, listing := f.request("GET", "/api/local/publications?app_id=local&creator_app="+app, nil, false)

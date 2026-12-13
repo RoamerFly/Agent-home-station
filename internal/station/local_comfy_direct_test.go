@@ -56,7 +56,8 @@ func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
 }
 
 func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
-	f, registration := comfyDeploymentFixture(t)
+	f := registeredCreatorFixture(t, "bilibili")
+	registration := comfyFixtureRegistration(t, f)
 	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
 		t.Fatalf("configure deployment: %d %#v", code, result)
 	}

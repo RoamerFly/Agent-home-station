@@ -109,10 +109,14 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	creator := false
 	standaloneCreator := false
 	if manifest != nil && isCreatorPersonaApp(manifest.AppID) {
+		if !h.applicationEnabled(manifest.AppID) {
+			return fail(409, "应用未登记或已暂停，未调用模型")
+		}
 		appRole, err = (localAppPersonaStore{dir: h.home.dataDir}).View(manifest.AppID)
 		if err != nil {
 			return fail(409, "应用内角色设定不可读，未调用模型")
 		}
+		tools.appRoles = map[string]localAppPersona{manifest.AppID: appRole}
 		creator = in.Thread == companion.LocalCreatorThread(in.Sender, manifest.AppID)
 		standaloneCreator = creator && !appRole.IncludeWorkstation
 	}

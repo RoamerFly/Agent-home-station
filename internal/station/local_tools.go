@@ -31,6 +31,8 @@ type localToolSet struct {
 	run                         *companion.LocalToolRun
 	traceID                     string
 	threadID                    string
+	creatorApp                  string
+	appRoles                    map[string]localAppPersona
 	inspectOnly                 bool
 	store                       *companion.Store
 	wechat                      *stationWechat
@@ -102,24 +104,37 @@ func (h *localChatService) tools(store *companion.Store, in companion.Input) *lo
 		// A switched-off application is not at home: its memory, contacts and
 		// group tools are not attached at all. The catalog still lists it as
 		// off so the companion remembers that the home has it.
-		if h.wechat != nil && !h.wechat.appPower().off() {
+		tools.creatorApp = creatorScope(in)
+		if tools.creatorApp == "" && h.wechat != nil && !h.wechat.appPower().off() {
 			tools.wechat = h.wechat
 		}
 		tools.observations = h.observations
 		tools.publications = h
 		tools.projectTools = h.projectTools
 		tools.requestTime, _ = time.Parse(time.RFC3339Nano, in.MessageTime)
-		tools.catalog = h.homeCatalog()
+		tools.catalog = h.homeCatalogFor(tools.creatorApp)
 		// Discoverability follows the home, not the wording. An attached
 		// application stays queryable even when the owner says "短视频那边",
 		// which no keyword list can cover; the tool itself still checks the
 		// registration, the switch state and the owner's grants on every call.
-		tools.douyinMemoryRequested = h.homeHasApp(douyinapp.ID)
+		tools.douyinMemoryRequested = tools.allowsApplication(douyinapp.ID)
 	}
 	return tools
 }
 
 func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
+	if t.creatorApp != "" && !t.allowsApplication(t.creatorApp) {
+		return apphost.ErrObservationForbidden
+	}
+	for id, original := range t.appRoles {
+		if !t.allowsApplication(id) {
+			return apphost.ErrObservationForbidden
+		}
+		current, err := (localAppPersonaStore{dir: t.publications.home.dataDir}).View(id)
+		if err != nil || current != original {
+			return apphost.ErrObservationForbidden
+		}
+	}
 	if err := t.checkMemoryLink(ctx); err != nil {
 		return err
 	}
@@ -176,30 +191,25 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	all = append(all, t.localExternalHTTPTools(ctx)...)
 	all = append(all, t.localExternalTaskTools(ctx)...)
 	all = append(all, t.localExternalMCPTools(ctx)...)
-	if t.publications != nil && t.run != nil {
-		all = append(all, stationOverviewTool(), localPublicationTool(), localInteractionTool(), localLiveTool(), localFollowupTool(), localInboxTool())
-		if !t.publicUseOnly && t.run.Tracked {
-			all = append(all, homeAttachmentTool())
-		}
-		if t.douyinMemoryRequested {
-			all = append(all, localDouyinRoundsTool(), localDouyinNoticeReplyTool())
-		}
+	all = append(all, t.applicationTools(ctx)...)
+	if t.publications != nil && t.run != nil && t.run.Tracked {
+		all = append(all, homeAttachmentTool())
 	}
-	if t.observations.HasDiscoverable(ctx) {
-		all = append(all, localAppObservationTool())
-	}
-	if t.wechat != nil && t.wechat.hasContactGrant() {
+	wechatOn := t.wechat != nil && !t.wechat.appPower().off()
+	if wechatOn && t.wechat.hasContactGrant() {
 		all = append(all, wechatapp.StationContactsTool())
 	}
-	if (t.wechat != nil || t.douyinMemoryRequested && t.publications != nil) && t.run != nil && t.run.Tracked {
+	if (wechatOn || t.douyinMemoryRequested && t.allowsApplication(douyinapp.ID)) && t.run != nil && t.run.Tracked {
 		all = append(all, localWechatMemorySchema())
 	}
-	if t.wechat != nil && t.run != nil && t.run.Tracked && len(t.wechat.stationMuteTargets(t.requestTime)) > 0 {
+	if wechatOn && t.run != nil && t.run.Tracked && len(t.wechat.stationMuteTargets(t.requestTime)) > 0 {
 		all = append(all, wechatapp.StationGroupMuteTool())
 	}
 	if t.access.home.artifacts != nil && t.run != nil {
 		all = append(all, mcptools.NewTool(localArtifactPublishTool, "把家目录中已完成的文件登记为不可变成品快照。path 为家目录相对路径，宿主自动计算并返回实际 SHA-256；已知哈希时可选 expected_sha256 核对指定版本，无需仅为登记另起进程算哈希。返回 artifact_id，不会向应用发送。", `{"type":"object","properties":{"path":{"type":"string"},"expected_sha256":{"type":"string","minLength":64,"maxLength":64}},"required":["path"],"additionalProperties":false}`))
-		all = append(all, localDouyinVideoCheckTool())
+		if t.allowsApplication(douyinapp.ID) {
+			all = append(all, localDouyinVideoCheckTool())
+		}
 	}
 	// Execution and generation only appear after the owner hands them over.
 	if t.grants.Documents {
@@ -303,6 +313,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		return result, nil
 	}
 	if name == localLiveToolName {
+		if t.creatorApp != "" || t.publicUseOnly {
+			return "", apphost.ErrLiveDenied
+		}
 		return t.callLive(ctx, raw)
 	}
 	if name == localInteractionToolName {
@@ -368,6 +381,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		return t.publishCheckpointed(ctx, raw)
 	}
 	if name == localDouyinVideoCheckToolName {
+		if !t.allowsApplication(douyinapp.ID) {
+			return "", apphost.ErrObservationForbidden
+		}
 		return t.callDouyinVideoCheck(ctx, raw)
 	}
 	if strings.HasPrefix(name, "memory_") {

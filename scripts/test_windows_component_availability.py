@@ -103,6 +103,37 @@ def verify_ui(origin, offline):
     print("Edge UI OK: three previews, version-specific capabilities, no platform actions")
 
 
+def verify_bilibili_registration(origin, *, mounted, enabled):
+    """Check the real desktop endpoints and UI, using no platform account."""
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="msedge", headless=True)
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        page.set_default_timeout(10000)
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin + "/") else route.abort())
+        page.goto(origin)
+        for path in ["/workbench/bilibili", "/?workbench=bilibili", "/workbench/douyin"]:
+            expected = 200 if mounted and "bilibili" in path else 404
+            if page.request.get(origin + path).status != expected:
+                raise RuntimeError("unexpected creator page availability at " + path)
+        page.locator("#apps-tab").click()
+        cards = page.locator("#apps-list")
+        expect(cards.locator(".app-record")).to_have_count(3)
+        expect(cards.locator("button.app-card-entry")).to_have_count(int(mounted))
+        page.locator("#project-tools-tab").click()
+        page.locator("#app-tools-tab").click()
+        panel = page.locator("#app-tools-panel")
+        expect(panel.locator(".app-tool-group")).to_have_count(3)
+        expect(panel.locator(".app-tool-group button")).to_have_count(int(mounted))
+        expect(panel.locator(".app-tool-capabilities")).to_have_count(int(enabled))
+        if not mounted:
+            expect(panel).to_contain_text("仅有源码副本")
+        elif not enabled:
+            expect(panel).to_contain_text("应用已暂停")
+        browser.close()
+
+
 def verify(previews, ui):
     ids = ("wechat", "bilibili", "douyin")
     tool = "project-development"
@@ -135,6 +166,8 @@ def verify(previews, ui):
                     check_preview(row, repaired or row["id"] != "wechat", "tools.list")
                     if row["id"] == "bilibili":
                         offline = row["native"]["version"] == "0.2.0"
+                    if row["switch"] != "not_registered" or row["workbench_mounted"]:
+                        raise RuntimeError("preview exposed a workbench")
                     if row["source_available"] or row["install_state"] != "not_installed":
                         raise RuntimeError("unexpected source checkout")
                 tools = request("/api/local/project-tools")["tools"]
@@ -149,7 +182,23 @@ def verify(previews, ui):
                     echo = next(row for row in tools if row["id"] == "example-echo")
                     if not echo["installed"] or echo["enabled"]:
                         raise RuntimeError("expected an approved but disabled example tool")
-    print("Windows component availability OK: two starts, missing files isolated, no automatic grants or registrations")
+                    # Move only disposable preview copies. Adding the verified legacy
+                    # adapter at runtime must not grant it an execution path.
+                    target = package / "applications/bilibili"
+                    target.rename(Path(temporary) / "preview")
+                    source = Path(__file__).resolve().parents[1] / "connected-apps/bilibili"
+                    shutil.copytree(source, target)
+                    verify_bilibili_registration(origin, mounted=False, enabled=False)
+        if ui:
+            with serve(package, data, password, with_origin=True) as (request, origin):
+                if [app["id"] for app in request("/api/apps")["items"]] != ["bilibili"]:
+                    raise RuntimeError("unexpected registration after restart")
+                verify_bilibili_registration(origin, mounted=True, enabled=True)
+                power = "/api/local/apps/bilibili/power"
+                request(power, {"revision": request(power)["revision"], "enabled": False})
+                verify_bilibili_registration(origin, mounted=True, enabled=False)
+            print("Edge UI OK: source only, Bilibili registered, paused with owner controls")
+    print("Windows component availability OK: missing files isolated, no automatic preview grants")
 
 
 def check_preview(row, valid, operation):

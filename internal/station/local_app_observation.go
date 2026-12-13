@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	biliapp "wechat-bot/connected-apps/bilibili/adapter"
@@ -80,6 +81,12 @@ func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessa
 	if err := strictLocalMemoryDecode(raw, &in); err != nil {
 		return "", apphost.ErrObservationInvalid
 	}
+	if in.Action == "list" && in.AppID == "" {
+		in.AppID = t.creatorApp
+	}
+	if in.AppID != "" && !t.allowsApplication(in.AppID) {
+		return "", apphost.ErrObservationForbidden
+	}
 	var value any
 	switch in.Action {
 	case "own_creative_works":
@@ -137,9 +144,14 @@ func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessa
 		if err != nil {
 			return "", err
 		}
+		if t.appRoles == nil {
+			t.appRoles = map[string]localAppPersona{}
+		}
+		t.appRoles[in.AppID] = profile
 		value = map[string]any{"app_id": in.AppID, "scope": "application_only", "revision": profile.Revision, "persona": profile.Persona}
 	case "list":
-		value = map[string]any{"items": t.observations.DiscoverApplication(ctx, in.AppID)}
+		items := t.observations.DiscoverApplication(ctx, in.AppID)
+		value = map[string]any{"items": slices.DeleteFunc(items, func(item apphost.ObservationTarget) bool { return !t.allowsApplication(item.AppID) })}
 	case "", "read":
 		result, err := t.observations.Read(ctx, in.ObservationInput)
 		if err != nil {
@@ -158,6 +170,9 @@ func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessa
 	}
 	if err := t.checkAppObservationIdentity(); err != nil {
 		return "", err
+	}
+	if in.AppID != "" && !t.allowsApplication(in.AppID) {
+		return "", apphost.ErrObservationForbidden
 	}
 	body, err := json.Marshal(value)
 	return string(body), err
@@ -181,6 +196,9 @@ func (t *localToolSet) checkAppObservations(ctx context.Context) error {
 		return err
 	}
 	for _, result := range t.appReads {
+		if !t.allowsApplication(result.AppID) {
+			return apphost.ErrObservationForbidden
+		}
 		if err := t.observations.Check(ctx, result); err != nil {
 			return err
 		}

@@ -38,7 +38,7 @@ func (p *Publisher) ApproveAndSubmit(ctx context.Context, actor pluginhost.Invoc
 		return PublicationView{}, ErrPublicationOwnership
 	}
 	draft := record.Draft
-	if draft.CreatorApp != review.AppID && draft.Target.AppID != review.AppID {
+	if !p.allowed(draft) || draft.CreatorApp != review.AppID && draft.Target.AppID != review.AppID {
 		return PublicationView{}, ErrNotFound
 	}
 	if job.Revision != review.Revision || record.Manifest != review.Manifest || job.State != "pending" || job.CancelRequested {

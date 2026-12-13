@@ -39,7 +39,7 @@ func TestLocalChatReadsOnlyRequestedApplicationPersonaOnDemand(t *testing.T) {
 }
 
 func TestLocalChatDouyinPersonaRequiresExplicitRequestScope(t *testing.T) {
-	f := localChatFixture(t)
+	f := registeredCreatorFixture(t, "douyin")
 	store := localAppPersonaStore{dir: f.dir}
 	if _, err := store.Save("douyin", localAppPersona{Persona: "合成抖音子角色：偏好短视频分镜"}); err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestLegacyGlobalRoleMovesToWeChatOnlyWhenUnchanged(t *testing.T) {
 }
 
 func TestCreatorWorkbenchChatKeepsSeparateHistoryAndRoles(t *testing.T) {
-	f := localChatFixture(t)
+	f := registeredCreatorFixture(t, "douyin", "bilibili")
 	roles := localAppPersonaStore{dir: f.dir}
 	for _, app := range []string{"douyin", "bilibili"} {
 		if _, err := roles.Save(app, localAppPersona{Persona: "角色-" + app}); err != nil {

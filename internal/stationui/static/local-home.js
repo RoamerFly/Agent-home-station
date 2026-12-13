@@ -3198,7 +3198,7 @@
     for (const record of ordered) {
       const label = record.name || record.id;
       const missing = record.catalog_state === "missing" && record.install_state === "not_installed" && !record.detached;
-      const inactive = (componentPreviewNote(record) || missing) && record.install_state !== "installed" && !apps.registered?.some((item) => item.id === record.id);
+      const inactive = !record.workbench_mounted && !apps.registered?.some((item) => item.id === record.id);
       const evidence = inactive ? { state: "not_connected", service: "未登记", account: "未接入", grant: "未授权" } : appEvidence(record.id);
       if (!(label + " " + record.id).toLowerCase().includes(search)) continue;
       if (filter && (filter === "connected") !== (evidence.state !== "not_connected")) continue;
@@ -3215,7 +3215,7 @@
       if (inactive) {
         const previewBody = appElement("div", "", "app-card-entry");
         previewBody.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"),
-          appElement("span", missing ? "将应用包解压到 applications 目录后刷新" : source.native?.verified ? "请按包内说明独立运行" : "请整理目录后刷新", "app-card-footer"));
+          appElement("span", missing ? "将应用包解压到 applications 目录后刷新" : source?.native?.verified ? "请按包内说明独立运行" : record.source_available ? "已发现源码，请重启工作站核对登记" : "未登记工作台，请检查应用包", "app-card-footer"));
         card.append(previewBody);
         cards.push(card);
         continue;
@@ -8746,9 +8746,12 @@
       const cards = (catalog.value.applications || []).map((app) => {
         const card = appElement("article", "", "app-tool-group");
         const head = appElement("div", "", "app-tool-group-heading");
-        if (!registered.has(app.id) && !app.source_available && app.install_state !== "installed") {
+        if (!registered.has(app.id)) {
           head.append(appElement("h3", app.name || app.id));
-          card.append(head, appElement("p", componentPreviewNote(app) || "未发现已登记的应用工具。", "local-vision-note"));
+          const note = registration.status === "rejected" ? "暂时无法核对应用登记，请刷新。" :
+            app.detached ? "已撤下，请在应用中心重新登记。" :
+            componentPreviewNote(app) || (app.source_available || app.install_state === "installed" ? "仅有源码副本，工作站尚未登记应用工具。" : "未发现已登记的应用工具。");
+          card.append(head, appElement("p", note, "local-vision-note"));
           return card;
         }
         const manage = appElement("button", ["wechat", "douyin", "bilibili"].includes(app.id) ? "打开工作台" : "应用中心", "button compact secondary");
@@ -8760,9 +8763,15 @@
           else { setActiveView("apps"); $("#apps-tab").focus(); }
         });
         head.append(appElement("h3", app.name || app.id), manage);
+        if (app.switch !== "on") {
+          const note = app.switch === "off" ? "应用已暂停。可在应用中心恢复授权。" :
+            app.switch === "not_connected" ? "尚未连接账号，请在工作台配置账号与权限。" : "应用状态暂不可用，请刷新。";
+          card.append(head, appElement("p", note, "local-vision-note"));
+          return card;
+        }
         const capabilities = appElement("ul", "", "app-tool-capabilities");
         for (const label of labels[app.id] || []) capabilities.append(appElement("li", label));
-        card.append(head, capabilities);
+        card.append(head, appElement("p", "工作台功能范围，实际操作以当前账号授权为准。", "local-vision-note"), capabilities);
         if (app.id === "wechat" && config.status === "fulfilled") {
           for (const live of config.value.wechat || []) {
             if (!wechatLabels[live.id] || !live.backends?.length) continue;

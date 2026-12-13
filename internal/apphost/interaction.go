@@ -114,6 +114,9 @@ func (p *Interactor) PlanContinuation(ctx context.Context, actor pluginhost.Invo
 	if !sameActor(actor, job.Context) {
 		return InteractionContinuationPlan{}, ErrInteractionOwnership
 	}
+	if p.allowApp != nil && !p.allowApp(record.Draft.Target.AppID) {
+		return InteractionContinuationPlan{}, ErrNotFound
+	}
 	// Creating a draft does not authorize a background submission.
 	if job.State == "pending" || job.Recovery() == "terminal" || job.CancelRequested {
 		return InteractionContinuationPlan{}, nil
@@ -181,10 +184,19 @@ type InteractionPage struct {
 	Limit   int               `json:"limit"`
 }
 type Interactor struct {
+	allowApp   func(string) bool
 	registry   Registry
 	store      *pluginhost.Store
 	validate   func(context.Context, pluginhost.Job, InteractionDraft) error
 	queryGuard func(context.Context, pluginhost.Job, InteractionDraft) error
+}
+
+// WithApplicationScope also gates terminal jobs, which need no provider call.
+func (p *Interactor) WithApplicationScope(allow func(string) bool) *Interactor {
+	cp := *p
+	cp.allowApp = intersectVisibility(p.allowApp, allow)
+	cp.registry = p.registry.Restrict(allow)
+	return &cp
 }
 
 func (p *Interactor) WithQueryGuard(check func(context.Context, pluginhost.Job, InteractionDraft) error) *Interactor {
@@ -264,6 +276,9 @@ func (p *Interactor) Action(ctx context.Context, actor pluginhost.Invocation, jo
 	if !sameActor(actor, job.Context) {
 		return InteractionView{}, ErrInteractionOwnership
 	}
+	if p.allowApp != nil && !p.allowApp(record.Draft.Target.AppID) {
+		return InteractionView{}, ErrNotFound
+	}
 	if job.Recovery() == "terminal" && (action == "status" || action == "cancel") {
 		return p.decorate(ctx, p.view(job, record), job, record), nil
 	}
@@ -286,6 +301,9 @@ func (p *Interactor) List(ctx context.Context, actor pluginhost.Invocation, appI
 	if appID == "" {
 		appID = "local"
 	}
+	if p.allowApp != nil && !p.allowApp(appID) {
+		return InteractionPage{}, ErrNotFound
+	}
 	page, err := p.store.JobsForTool(ctx, "application/"+appID, "interaction", after, limit)
 	if err != nil {
 		return InteractionPage{}, err
@@ -296,7 +314,7 @@ func (p *Interactor) List(ctx context.Context, actor pluginhost.Invocation, appI
 			continue
 		}
 		record, e := interactionFromJob(job)
-		if e != nil {
+		if e != nil || p.allowApp != nil && !p.allowApp(record.Draft.Target.AppID) {
 			continue
 		}
 		out.Items = append(out.Items, p.decorate(ctx, p.view(job, record), job, record))

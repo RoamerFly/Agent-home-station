@@ -25,6 +25,10 @@ func (h *localChatService) saveCreatorPublication(w http.ResponseWriter, r *http
 		websession.Fail(w, http.StatusBadRequest, "请选择应用和一个已登记视频，填写标题；平台发布须选择已授权账号")
 		return
 	}
+	if !h.applicationEnabled(in.AppID) {
+		websession.Fail(w, 409, "应用未登记或已暂停，请先在应用中心检查状态")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	publisher, actor, err := h.publicationHost()

@@ -45,6 +45,11 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusBadRequest, "创作者工作台标识无效")
 		return
 	}
+	// Owner status and cancellation remain available after the application is paused.
+	if request.AppID != "" && request.Action != "job" && request.Action != "jobs" && !h.applicationEnabled(request.AppID) {
+		websession.Fail(w, 409, "工作台未登记或已暂停，请在应用中心检查状态")
+		return
+	}
 	var tool string
 	var args json.RawMessage
 	switch request.Action {

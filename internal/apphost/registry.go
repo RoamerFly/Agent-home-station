@@ -163,6 +163,22 @@ func New(registrations ...Registration) (Registry, error) {
 	return r, nil
 }
 
+// Restrict intersects a per-caller scope with existing visibility. An earlier
+// registration withdrawal must still take effect for an already issued view.
+func (r Registry) Restrict(allow func(string) bool) Registry {
+	return r.WithVisibility(intersectVisibility(r.visible, allow))
+}
+
+func intersectVisibility(current, extra func(string) bool) func(string) bool {
+	if current == nil {
+		return extra
+	}
+	if extra == nil {
+		return current
+	}
+	return func(id string) bool { return current(id) && extra(id) }
+}
+
 func (r Registry) Applications() []Application {
 	result := make([]Application, 0, len(r.apps))
 	for id := range r.apps {

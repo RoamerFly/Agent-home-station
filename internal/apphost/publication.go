@@ -182,6 +182,7 @@ type PublicationPage struct {
 }
 
 type Publisher struct {
+	allowApp      func(string) bool
 	registry      Registry
 	store         *pluginhost.Store
 	validate      func(context.Context, pluginhost.Job, PublicationDraft) error
@@ -191,6 +192,25 @@ type Publisher struct {
 }
 
 var ErrPublicationReviewRequired = errors.New("publication requires owner review")
+
+// WithApplicationScope narrows a caller's access, including private creator
+// drafts stored under "local". An empty ID means an unscoped personal draft.
+func (p *Publisher) WithApplicationScope(allow func(string) bool) *Publisher {
+	cp := *p
+	cp.allowApp = intersectVisibility(p.allowApp, allow)
+	cp.registry = p.registry.Restrict(allow)
+	return &cp
+}
+
+func (p *Publisher) allowed(d PublicationDraft) bool {
+	if p.allowApp == nil {
+		return true
+	}
+	if d.Target.AppID != "" {
+		return p.allowApp(d.Target.AppID)
+	}
+	return p.allowApp(d.CreatorApp)
+}
 
 func (p *Publisher) RequireOwnerReview() *Publisher {
 	p.requireReview = true
@@ -265,6 +285,9 @@ func (p *Publisher) Draft(ctx context.Context, actor pluginhost.Invocation, draf
 	if p == nil || p.store == nil || !validDraft(draft) {
 		return PublicationView{}, ErrPublicationInvalidDraft
 	}
+	if !p.allowed(draft) {
+		return PublicationView{}, ErrNotFound
+	}
 	appID, version, digest, revision, err := p.draftContract(ctx, draft.Target)
 	if err != nil {
 		return PublicationView{}, err
@@ -313,6 +336,9 @@ func (p *Publisher) Action(ctx context.Context, actor pluginhost.Invocation, job
 		}
 		return PublicationView{}, ErrPublicationOwnership
 	}
+	if !p.allowed(record.Draft) {
+		return PublicationView{}, ErrNotFound
+	}
 	switch action {
 	case "status":
 		return p.status(ctx, job, record)
@@ -354,7 +380,7 @@ func (p *Publisher) ReviewForOwner(ctx context.Context, actor pluginhost.Invocat
 	if !sameActor(actor, job.Context) {
 		return PublicationReview{}, ErrPublicationOwnership
 	}
-	if record.Draft.Target.AppID != appID && record.Draft.CreatorApp != appID {
+	if !p.allowed(record.Draft) || record.Draft.Target.AppID != appID && record.Draft.CreatorApp != appID {
 		return PublicationReview{}, ErrNotFound
 	}
 	return PublicationReview{
@@ -376,6 +402,9 @@ func (p *Publisher) list(ctx context.Context, actor pluginhost.Invocation, appID
 	if appID == "" {
 		appID = "local"
 	}
+	if appID != "local" && p.allowApp != nil && !p.allowApp(appID) {
+		return PublicationPage{}, ErrNotFound
+	}
 	page, err := p.store.JobsForTool(ctx, "application/"+appID, "publication", after, limit)
 	if err != nil {
 		return PublicationPage{}, err
@@ -386,7 +415,7 @@ func (p *Publisher) list(ctx context.Context, actor pluginhost.Invocation, appID
 			continue
 		}
 		record, err := publicationFromJob(job)
-		if err != nil {
+		if err != nil || !p.allowed(record.Draft) {
 			continue
 		}
 		view := viewFor(job, record)
