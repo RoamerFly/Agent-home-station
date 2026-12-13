@@ -53,14 +53,24 @@ func (p *WebApp) ValidatePublicationDraft(draft apphost.PublicationDraft) error 
 		return apphost.ErrPublicationInvalidDraft
 	}
 	var options struct {
-		Visibility string `json:"visibility"`
+		Visibility string   `json:"visibility"`
+		Tags       []string `json:"tags,omitempty"`
 	}
 	if decodeDouyinPublication(draft.Options, &options) != nil ||
 		(options.Visibility != "public" && options.Visibility != "private" && options.Visibility != "friends") {
 		return apphost.ErrPublicationInvalidDraft
 	}
 	text := strings.TrimSpace(draft.Title)
-	if body := strings.TrimSpace(draft.Body); body != "" {
+	body := strings.TrimSpace(draft.Body)
+	for _, tag := range options.Tags {
+		if tag == "" || strings.ContainsAny(tag, " #\t\r\n,，") {
+			return apphost.ErrPublicationInvalidDraft
+		}
+	}
+	if len(options.Tags) > 0 {
+		body = strings.TrimSpace(body + "\n#" + strings.Join(options.Tags, " #"))
+	}
+	if body != "" {
 		if text != "" {
 			text += "\n"
 		}

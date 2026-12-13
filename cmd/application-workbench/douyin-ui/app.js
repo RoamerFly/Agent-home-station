@@ -21,12 +21,12 @@
     return value;
   }
   const base="/api/local/apps/douyin";
-  async function publishing(kind, data={}, file){
+  async function publishing(kind, data={}, file, signal){
     const login=localDouyin.getLogin();
     if(!login)throw Error("请先连接抖音账号。");
     const params=new URLSearchParams({login});
     if(file)params.set("name",file.name);
-    const res=await post("/api/publishing/"+kind+"?"+params,file||JSON.stringify(data));
+    const res=await post("/api/publishing/"+kind+"?"+params,file||JSON.stringify(data),signal);
     if(!res.ok)throw Error((await res.text()).trim()||"无法读取本机草稿");
     const result=await res.json();
     if(localDouyin.getLogin()!==login)throw Error("账号已变化，请重新读取。");
@@ -39,6 +39,8 @@
     if(path.pathname==="/api/local/works")return publishing("materials");
     if(path.pathname==="/api/local/publications"&&!options.body)
       return publishing("list",{app_id:q.get("app_id"),after:Number(q.get("after")),limit:Number(q.get("limit"))});
+    if(path.pathname==="/api/local/publications/review"&&options.method==="POST")
+      return publishing("approve",JSON.parse(options.body),null,options.signal);
     if(path.pathname==="/api/local/publications/review"&&!options.body)
       return publishing("review",{app_id:"douyin",job_id:q.get("job_id")});
     throw Error("当前独立版尚未接入该操作。");

@@ -2,6 +2,7 @@ package apphost
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"wechat-bot/internal/pluginhost"
@@ -55,6 +56,27 @@ func (p *Publisher) lockMedia(target ConnectionRef, files []PublicationArtifact)
 		return nil, ErrPublicationHistory
 	}
 	return lease, nil
+}
+
+// Only the attempt that wrote an uncertain marker may promote it after a
+// later lookup. A newer resubmission must keep its own result and version.
+func (p *Publisher) promoteHistory(ctx context.Context, job pluginhost.Job, record publicationRecord) {
+	if p.historyLock == nil || p.historyApp != record.Draft.Target.AppID {
+		return
+	}
+	state, e := p.publicationCheckpoint(ctx, job, record)
+	var submitted PublicationMatch
+	if e != nil || json.Unmarshal(state.Records["history"], &submitted) != nil || submitted.Version == "" || submitted.Accepted {
+		return
+	}
+	lease, e := p.lockMedia(record.Draft.Target, record.Draft.Artifacts)
+	if e != nil || lease == nil {
+		return
+	}
+	defer lease.Close()
+	if lease.Match() == submitted {
+		_ = lease.Record(true)
+	}
 }
 
 // Include both targeted drafts and local creator drafts approved later.

@@ -81,8 +81,7 @@ func TestLocalDouyinPublicationRecoveryRejectsChangedIdentityBeforeBrowser(t *te
 	}
 	checkpoint.RemoteID = "123"
 	req.Reference.RemoteID = "456"
-	a, _ := p.access(t.Context())
-	if _, err := p.reconcile(t.Context(), a, req.Reference, checkpoint); !errors.Is(err, apphost.ErrPublicationConflict) {
+	if _, err := p.ReconcilePublication(t.Context(), req.Reference, mustLocalDouyinJSON(checkpoint), false); !errors.Is(err, apphost.ErrPublicationConflict) {
 		t.Fatal("conflicting recovered ID", err)
 	}
 }

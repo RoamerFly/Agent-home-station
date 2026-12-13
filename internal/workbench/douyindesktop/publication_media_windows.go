@@ -18,7 +18,8 @@ import (
 const publicationRoute = "/api/local/media/douyin-drafts/"
 
 type publicationSession struct {
-	owner, revision, dir, book string
+	owner, revision, dir, book, profile string
+	allowed                             bool
 }
 
 func (s *publicationService) session(revision string) (publicationSession, error) {
@@ -30,7 +31,7 @@ func (s *publicationService) session(revision string) (publicationSession, error
 		return publicationSession{}, errSession
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(a.Account)))
-	return publicationSession{a.Account, a.Revision, filepath.Join(l.dir, "Publications", key), "videos-" + key + ".bin"}, nil
+	return publicationSession{a.Account, a.Revision, filepath.Join(l.dir, "Publications", key), "videos-" + key + ".bin", l.profilePath(a.Profile), a.Publish}, nil
 }
 
 func (s *publicationService) previewURL(a publicationSession, id string) string {

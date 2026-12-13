@@ -1513,9 +1513,10 @@
     }
     async function updatePublication(job, action) {
       if (localDouyin) {
-        if (action !== "cancel" || !window.confirm("取消这份草稿？已导入的成片仍保留在本机。")) return;
-        await localDouyin.publishing("cancel", { app_id: app, job_id: job.job_id, manifest_sha256: job.manifest_sha256 });
-        if (state.editDraft?.job_id === job.job_id) resetLocalDraft();
+        if (action === "cancel" && !window.confirm("取消这份未提交的作品？已导入的成片仍保留在本机。")) return;
+        if (action === "resume" && !window.confirm("继续上传并按原审核参数发布「" + job.title + "」？")) return;
+        await localDouyin.publishing(action, { app_id: app, job_id: job.job_id, manifest_sha256: job.manifest_sha256 });
+        if (action === "cancel" && state.editDraft?.job_id === job.job_id) resetLocalDraft();
         await loadPublications();
         return;
       }
@@ -1585,7 +1586,7 @@
       if (desktopPublisher) {
         save.disabled = locked || !chosen;
         review.disabled = locked || !chosen;
-        if (localDouyin) form.append(element("small", "muted", "可导入 MP4 或 WebM。本机保留视频副本，本版仅保存草稿和审核参数。"));
+        if (localDouyin) form.append(element("small", "muted", state.account.publish_enabled ? "可导入 MP4 或 WebM。保存到本机后，审核确认才会上传。" : "可导入 MP4 或 WebM。若需发布，请在「账号与授权」开启「允许发布作品」。"));
         else if (!chosen) form.append(element("small", "muted", "选择本账号已导入的成片，或导入 MP4。本机会保留视频副本。"));
       }
       form.addEventListener("submit", (event) => { event.preventDefault(); void saveDraft(); });
@@ -1638,11 +1639,14 @@
           element("time", "", prettyTime(job.updated_at)),
           job.remote_id ? element("small", "", "平台作品编号 " + job.remote_id) : null);
         const actions = element("div", "cw-tools");
-        if (localDouyin && job.available_actions?.includes("review")) {
+        if (localDouyin && job.state==="local_draft" && job.available_actions?.includes("review")) {
           actions.append(button("编辑草稿", "quiet", () => void editLocalDraft(job)));
         }
         const labels = { status: "查看状态", review: "审核作品", resume: "继续发布", cancel: "取消" };
         for (const action of job.available_actions || []) {
+          if (localDouyin && job.state === "draft" && action === "review" && !state.account.publish_enabled) continue;
+          if (localDouyin && action === "cancel" && !["draft", "local_draft"].includes(job.state) &&
+              (!job.progress || ["posting", "accepted", "rejected"].includes(job.progress.stage))) continue;
           if (labels[action]) actions.append(button(labels[action], action === "review" ? "primary" : "quiet", () => {
             if (localDouyin && action === "review" && state.editDraft?.job_id === job.job_id && localDraftDirty()) {
               error("draft", "当前作品还有未保存的修改，请先保存草稿。");
@@ -1652,6 +1656,11 @@
             if (action === "review") void reviewer.open(app, job.job_id);
             else void publicationAction(job, action);
           }));
+        }
+        if (localDouyin && job.state === "awaiting_receipt") {
+          row.append(element("small", "muted", job.available_actions?.includes("resume") ?
+            "提交前中断，可按原审核参数继续发布或取消。" :
+            job.progress?.stage === "posting" ? "提交结果待核对。点「查看状态」查询创作者中心，请勿重复投稿。" : "请核对原任务和账号授权。"));
         }
         if (standalone && job.progress?.total_parts && job.state === "awaiting_receipt") {
           const text = job.progress.stage === "uploading"

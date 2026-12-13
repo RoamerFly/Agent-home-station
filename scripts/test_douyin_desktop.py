@@ -16,9 +16,12 @@ def build(root):
     code = src.read_text("utf8")
     assert code.count("web: nativeBrowser()") == 1
     mock = root / "library.go"
+    assert code.count("publication: nativePublicationBrowser()") == 1
+    code = code.replace("publication: nativePublicationBrowser()", "publication: fixturePublicationBrowser()")
     mock.write_text(code.replace("web: nativeBrowser()", "web: fixtureBrowser()"), "utf8")
     overlay = root / "overlay.json"
     overlay.write_text(json.dumps({"Replace": {
+        str(pkg / "publication_fixture_windows.go"): str(pkg / "publication_fixture_windows_test.go"),
         str(src): str(mock), str(pkg / "fixture_windows.go"): str(pkg / "fixture_windows_test.go")
     }}), "utf8")
     exe = root / "synthetic.exe"

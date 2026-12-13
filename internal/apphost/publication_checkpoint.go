@@ -95,7 +95,7 @@ func (p *Publisher) listProgress(ctx context.Context, job pluginhost.Job, record
 	return &PublicationProgress{Stage: progress.Stage, ErrorCode: progress.ErrorCode, ConfirmedParts: progress.ConfirmedParts, TotalParts: progress.TotalParts}, nil
 }
 
-func (p *Publisher) runCheckpointed(ctx context.Context, job pluginhost.Job, record publicationRecord, active *atomic.Bool, workflow CheckpointedPublicationProvider, req PublicationRequest) (PublicationReceipt, error) {
+func (p *Publisher) runCheckpointed(ctx context.Context, job pluginhost.Job, record publicationRecord, active *atomic.Bool, workflow CheckpointedPublicationProvider, req PublicationRequest, lease PublicationLease) (PublicationReceipt, error) {
 	state, err := p.publicationCheckpoint(ctx, job, record)
 	if err != nil {
 		return PublicationReceipt{}, err
@@ -115,6 +115,11 @@ func (p *Publisher) runCheckpointed(ctx context.Context, job pluginhost.Job, rec
 		// A late response can still advance the checkpoint after cancellation.
 		// Starting any subsequent side effect requires CheckActive again.
 		data := map[string]json.RawMessage{publicationCheckpointKey: payload}
+		if lease != nil {
+			if mark := lease.Match(); mark.Version != "" && mark.Version != record.Prior {
+				data["history"] = mustJSON(mark)
+			}
+		}
 		plugin := "application-" + record.Draft.Target.AppID
 		if revision == 0 {
 			saved, err := p.store.InitializeHostState(ctx, plugin, job.ID, record.Manifest, data)

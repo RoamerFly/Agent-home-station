@@ -153,7 +153,8 @@
     }
     function render(app, review) {
       const douyin = app === "douyin";
-      const localDraft = douyin && standalone && review.local_only && !!saveLocal;
+      const desktopDouyin = douyin && standalone && !!saveLocal;
+      const localDraft = desktopDouyin && review.local_only;
       const options = review.platform_options || {};
       const task = review.task;
       const form = el("form", "pub-review-form");
@@ -164,7 +165,8 @@
       body.rows = 4; body.value = review.body || "";
       const description = label("简介", body);
       const connection = select([["", "请选择发布账号"], ...(review.targets || []).map(t => [t.connection_id,
-        names[app] + " · " + t.connection_id + " · " + String(t.account_id || "").slice(-8)])],
+        desktopDouyin ? "抖音 · 账号标识 " + t.account_id.slice(0, 12) :
+          names[app] + " · " + t.connection_id + " · " + String(t.account_id || "").slice(-8)])],
       task.target?.connection_id || (review.targets?.length === 1 ? review.targets[0].connection_id : ""));
       connection.required = true;
       const tags = el("input");
@@ -227,7 +229,7 @@
           el("label", "pub-review-check", noReprint, "禁止转载"), label("封面地址", coverURL),
           el("small", "pub-review-muted", "当前 B 站投稿连接支持公开投稿。"));
       }
-      const prior = !douyin && review.prior_submission;
+      const prior = (!douyin || desktopDouyin) && review.prior_submission;
       const repeat = el("input");
       if (prior) {
         repeat.type = "checkbox";
@@ -242,15 +244,18 @@
       confirm.type = "submit";
       confirm.disabled = localDraft || !review.targets?.length || !["draft", "local_draft"].includes(task.state);
       const later = action("暂不发布", () => dialog.close());
-      if (localDraft) {
-        const save = action("保存审核修改", null, true);
-        save.type = "submit";
+      const save = action("保存审核修改", null, localDraft);
+      if (desktopDouyin && task.state === "local_draft") {
         later.textContent = "返回草稿";
         footer.append(later, save);
-        form.append(el("p", "pub-review-muted", "修改仅保存到本机，不会上传或发布视频。"));
-        form.addEventListener("submit", async event => {
+        if (localDraft) {
+          save.type = "submit";
+          form.append(el("p", "pub-review-muted", "修改仅保存到本机，不会上传或发布视频。"));
+        } else footer.append(confirm);
+        (localDraft ? form : save).addEventListener(localDraft ? "submit" : "click", async event => {
           event.preventDefault();
-          if (busy) return;
+          if (busy || !inputTitle.reportValidity()) return;
+          confirm.disabled = true;
           busy = save.disabled = close.disabled = later.disabled = true;
           notice.textContent = "正在核对视频并保存…";
           try {
@@ -260,7 +265,10 @@
             content.replaceChildren(el("p", "", "审核修改已保存到本机。"));
             notice.textContent = "";
           } catch (e) { notice.textContent = e.message; }
-          finally { busy = save.disabled = close.disabled = later.disabled = false; }
+          finally {
+            busy = save.disabled = close.disabled = later.disabled = false;
+            confirm.disabled = localDraft;
+          }
         });
       } else footer.append(later, confirm);
       if (!localDraft && !review.targets?.length) form.append(el("p", "pub-review-muted", "请先在目标工作台启用投稿授权。草稿仍可预览。"));
@@ -285,16 +293,26 @@
           payload.proof = review.proof;
           payload.visibility = visibility.value;
         }
-        busy = confirm.disabled = close.disabled = later.disabled = true;
+        if (desktopDouyin && !window.confirm(labels[visibility.value] + "「" + payload.title + "」？确认后将上传视频并提交到抖音。")) return;
+        const controller = desktopDouyin ? new AbortController() : null;
+        busy = save.disabled = confirm.disabled = close.disabled = later.disabled = true;
+        if (controller) {
+          const stop = action("停止本次提交", () => {
+            stop.disabled = true;
+            controller.abort();
+          });
+          footer.replaceChildren(stop);
+        }
         notice.textContent = "正在提交，等待平台回执…";
         try {
-          const result = await request(endpoint + "/review", { method: "POST", body: JSON.stringify(payload) });
+          const result = await request(endpoint + "/review", { method: "POST", body: JSON.stringify(payload), signal: controller?.signal });
           content.replaceChildren(el("p", "", states[result.state] || "已记录投稿任务"),
             result.remote_id ? el("p", "pub-review-muted", "平台稿件编号 " + result.remote_id) : el("p", "pub-review-muted", "可在作品与发布中查看原任务。"));
           notice.textContent = "";
           try { await onChange(result); } catch { /* 回执已显示。 */ }
         } catch (error) {
-          notice.textContent = error.message;
+          if (controller) footer.replaceChildren();
+          notice.textContent = controller?.signal.aborted ? "已请求停止。已提交的作品无法撤回，请核对原任务。" : error.message;
           if (standalone) {
             try { await onChange(); } catch { /* Refresh the ledger before trying again. */ }
             notice.textContent += " 请关闭后核对原任务。";

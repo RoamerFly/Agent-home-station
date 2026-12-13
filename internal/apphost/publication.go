@@ -607,7 +607,7 @@ func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.J
 	var receipt PublicationReceipt
 	var err error
 	if workflow, ok := provider.(CheckpointedPublicationProvider); ok {
-		receipt, err = p.runCheckpointed(ctx, claimed, record, &active, workflow, request)
+		receipt, err = p.runCheckpointed(ctx, claimed, record, &active, workflow, request, lease)
 	} else {
 		receipt, err = provider.(PublicationProvider).SubmitPublication(ctx, request)
 	}
@@ -628,7 +628,7 @@ func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.J
 	if err != nil {
 		return viewFor(claimed, record), ErrPublicationReceipt
 	}
-	if lease != nil && settled.RemoteID != "" && receipt.State == "accepted" && lease.Match().Version != record.Prior {
+	if lease != nil && settled.RemoteID != "" && (receipt.State == "accepted" || receipt.State == "published") && lease.Match().Version != record.Prior {
 		// Failed promotion leaves a durable unknown marker. Never suppress a valid receipt.
 		_ = lease.Record(true)
 	}
@@ -653,6 +653,9 @@ func (p *Publisher) status(ctx context.Context, job pluginhost.Job, record publi
 	settled, err := p.settle(ctx, job, record, receipt)
 	if err != nil {
 		return viewFor(job, record), ErrPublicationReceipt
+	}
+	if settled.RemoteID != "" && (receipt.State == "accepted" || receipt.State == "published") {
+		p.promoteHistory(ctx, settled, record)
 	}
 	return viewWithProgress(settled, record, receipt), nil
 }

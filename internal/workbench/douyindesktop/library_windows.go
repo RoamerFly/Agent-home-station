@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sync"
 	"time"
+	pub "wechat-bot/internal/workbench/douyinpublication"
 
 	"wechat-bot/internal/hostfile"
 	sb "wechat-bot/internal/stationbrowser"
@@ -61,12 +62,14 @@ func nativeBrowser() browser {
 }
 
 type session struct {
+	Publish                                   bool
 	NoticeEpoch                               string
 	Likes, Replies                            bool
 	Profile, Account, Revision, NoticeAccount string
 	Comments                                  bool
 }
 type status struct {
+	Publish   bool   `json:"publish_enabled"`
 	Likes     bool   `json:"likes_enabled"`
 	Replies   bool   `json:"replies_enabled"`
 	Notices   bool   `json:"notices_enabled"`
@@ -79,6 +82,7 @@ type status struct {
 	Verifying bool   `json:"verifying"`
 }
 type request struct {
+	AllowPublish bool `json:"allow_publish"`
 	poll         *autoRun
 	autoReply    *generatedReply
 	Notice       string `json:"notice_id"`
@@ -103,6 +107,8 @@ type request struct {
 	Limit        int    `json:"limit"`
 }
 type Library struct {
+	base              string
+	publication       pub.Browser
 	coord             *douyincoord.Store
 	Filtered          func(owner, text string) (bool, error)
 	auto              *autoRun
@@ -138,7 +144,7 @@ func New(base string) (*Library, error) {
 		return nil, errors.New("独立抖音工作台已在运行或数据目录不可用")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	l := &Library{coord: douyincoord.New(base), root: root, dir: dir, release: release, web: nativeBrowser(), life: ctx, stop: cancel}
+	l := &Library{base: base, coord: douyincoord.New(base), root: root, dir: dir, release: release, web: nativeBrowser(), publication: nativePublicationBrowser(), life: ctx, stop: cancel}
 	if err = l.read("session.bin", &l.session); err != nil || l.session.Account != "" && (!profileID.MatchString(l.session.Profile) || l.session.Revision == "") {
 		l.Close()
 		return nil, errStorage
@@ -229,6 +235,7 @@ func (l *Library) status() status {
 	if l.session.Account != "" {
 		s.State = "saved"
 		s.Works = true
+		s.Publish = l.session.Publish
 		s.Comments = l.session.Comments
 		s.Likes = s.Comments && l.session.Likes
 		s.Replies = s.Comments && l.session.Replies
@@ -338,6 +345,13 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			return nil, errSession
 		}
 		return l.noticeAction(ctx, q)
+	case "set_publish":
+		if l.session.Account == "" || l.win != nil {
+			return nil, errSession
+		}
+		s := l.session
+		s.Publish = q.AllowPublish
+		return l.statusAfter(l.setSession(s))
 	case "interactions":
 		if _, err := l.active(); err != nil {
 			return nil, err

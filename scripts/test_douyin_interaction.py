@@ -15,6 +15,12 @@ def build_old_writer(root):
     package = source / "internal/workbench/douyindesktop"
     overlay = {str(package / "history_windows.go"): "",
                str(package / "fixture_windows.go"): str(package / "fixture_windows_test.go")}
+    # This old writer predates the publication API and its login grant.
+    for path in package.glob("publication*_windows.go"):
+        overlay[str(path)] = ""
+    stub = root / "no-publication.go"
+    stub.write_text('package douyindesktop\nimport "net/http"\nfunc (*Library) RegisterPublications(*http.ServeMux) {}\n', "utf8")
+    overlay[str(package / "publication_windows.go")] = str(stub)
     for filename in ("auto_reply_windows.go", "interactions_windows.go", "library_windows.go"):
         path = package / filename
         code = subprocess.check_output(["git", "show", "63d35791:" + path.relative_to(source).as_posix()],
