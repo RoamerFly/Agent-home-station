@@ -40,6 +40,8 @@ type namedSpeechBrokerResult struct {
 }
 
 type namedSpeechCheckpoint struct {
+	// Host-only selection for revalidation after a downstream job restarts.
+	FileIDs   []string                `json:"file_ids,omitempty"`
 	JobID     string                  `json:"job_id"`
 	Binding   string                  `json:"binding"`
 	Directory string                  `json:"directory"`
@@ -222,7 +224,10 @@ func (p *namedSpeechPluginPolicy) execute(ctx context.Context, j pluginhost.Job,
 		return empty, nil, err
 	}
 	result.Audio.Bytes = int64(len(data))
-	checkpoint := namedSpeechCheckpoint{JobID: j.ID, Binding: p.binding(), Directory: folder, Result: result}
+	checkpoint := namedSpeechCheckpoint{
+		JobID: j.ID, Binding: p.binding(), Directory: folder, Result: result,
+		FileIDs: []string{voiceFileID(p.resource.GPT), voiceFileID(p.resource.SoVITS), voiceFileID(p.resource.Reference), voiceFileID(p.resource.Prompt)},
+	}
 	if _, err = p.readCheckpoint(ctx, checkpoint); err != nil {
 		return empty, nil, err
 	}

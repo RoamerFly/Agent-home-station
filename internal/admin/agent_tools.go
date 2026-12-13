@@ -78,7 +78,7 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	tools = append(tools, agentTool("agent_clock", "Read current local time and timezone before scheduling. Create reminders only for an explicit future time; immediate work continues in its current task. Input {}.", `{"type":"object","properties":{},"additionalProperties":false}`))
 	if c.TasksEnabled {
 		tools = append(tools, reminderTool())
-		tools = append(tools, agentTool("agent_tasks", "查询持久任务：active（默认，含检查点）或 history（已结束，可搜索、分页）。续办旧主题时先查已有任务。主人可跨会话，其他人限本会话。", `{"type":"object","properties":{"status":{"type":"string","enum":["active","history"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"additionalProperties":false}`), agentTool("agent_task", "用 key 创建或 id 更新持续任务；当前任务续办沿用 ID。pending/waiting 仅用于已有异步作业或待确认投递；普通搜索失败当轮处理，不建延迟任务。用户更换视频参考图时，以 origin_message_id、图片和纠错消息 source_message_ids 及 corrected_request=true 重开原任务。completed/cancelled/needs_review 结束。", `{"type":"object","properties":{"id":{"type":"string"},"key":{"type":"string"},"title":{"type":"string"},"checkpoint":{"type":"string"},"state":{"type":"string","enum":["pending","waiting","completed","cancelled","needs_review"]},"delay_seconds":{"type":"integer","minimum":0},"origin_message_id":{"type":"string"},"source_thread_id":{"type":"string"},"source_message_ids":{"type":"array","items":{"type":"string"},"maxItems":50},"delivery_thread_id":{"type":"string"},"target_task_id":{"type":"string"},"corrected_request":{"type":"boolean"}},"required":["checkpoint","state"],"additionalProperties":false}`))
+		tools = append(tools, agentTool("agent_tasks", "查询持久任务：active（默认，含检查点）或 history（已结束，可搜索、分页）。续办旧主题时先查已有任务。主人获授权后可跨会话，其他人限本会话。群内他人音乐任务只返回作业进度。", `{"type":"object","properties":{"status":{"type":"string","enum":["active","history"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"additionalProperties":false}`), agentTool("agent_task", "用 key 创建或 id 更新持续任务；当前任务续办沿用 ID。pending/waiting 仅用于已有异步作业或待确认投递；普通搜索失败当轮处理，不建延迟任务。用户更换视频参考图时，以 origin_message_id、图片和纠错消息 source_message_ids 及 corrected_request=true 重开原任务。completed/cancelled/needs_review 结束。", `{"type":"object","properties":{"id":{"type":"string"},"key":{"type":"string"},"title":{"type":"string"},"checkpoint":{"type":"string"},"state":{"type":"string","enum":["pending","waiting","completed","cancelled","needs_review"]},"delay_seconds":{"type":"integer","minimum":0},"origin_message_id":{"type":"string"},"source_thread_id":{"type":"string"},"source_message_ids":{"type":"array","items":{"type":"string"},"maxItems":50},"delivery_thread_id":{"type":"string"},"target_task_id":{"type":"string"},"corrected_request":{"type":"boolean"}},"required":["checkpoint","state"],"additionalProperties":false}`))
 	}
 	if !p.privileged() {
 		return tools
@@ -288,10 +288,18 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				if freshRoundHidesTask(p.trace, task) {
 					continue
 				}
-				if task.State == "pending" || task.State == "waiting" || task.State == "running" || task.State == "waiting_delivery" || query != "" && !strings.Contains(strings.ToLower(task.Title), query) {
+				if task.State == "pending" || task.State == "waiting" || task.State == "running" || task.State == "waiting_delivery" {
 					continue
 				}
 				if task.Reminder != nil && task.Sender != p.trace.Sender && !p.privileged() {
+					continue
+				}
+				task, visible := p.visibleTaskRecord(task)
+				if !visible || query != "" && !strings.Contains(strings.ToLower(task.Title), query) {
+					continue
+				}
+				if task.ID == "" && task.MusicJob != "" {
+					matches = append(matches, task.musicProgressView())
 					continue
 				}
 				matches = append(matches, map[string]any{"id": task.ID, "title": task.Title, "state": task.State, "origin_message_id": task.OriginTrace, "thread_id": task.Thread, "updated": task.Updated, "result": logText(task.LastResult, 240)})
@@ -307,7 +315,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				continue
 			}
 			if task.Reminder == nil || task.Sender == p.trace.Sender {
-				visible = append(visible, task)
+				if view, ok := p.visibleTaskRecord(task); ok {
+					visible = append(visible, view)
+				}
 			}
 		}
 		tasks = visible
@@ -342,9 +352,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			limit := min(requested, 100)
 			start := min(in.Offset, len(matches))
 			end := start + min(limit, len(matches)-start)
-			return encode(map[string]any{"items": matches[start:end], "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": limit}, nil)
+			return encode(map[string]any{"items": taskListItems(matches[start:end]), "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": limit}, nil)
 		}
-		return encode(tasks, nil)
+		return encode(taskListItems(tasks), nil)
 	case "agent_task":
 		var in struct {
 			ID               string   `json:"id"`
@@ -378,7 +388,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				return "", toolInputError("跨会话任务只能由可信主人明确取消")
 			}
 			target, ok := m.agent.lookupTask(in.TargetTaskID, p.trace.Account, "")
-			if !ok || target.Sender != p.trace.Sender || !p.conversationReadAllowed(taskDeliveryThread(target)) {
+			if !ok || target.Sender != p.trace.Sender || !p.conversationReadAllowed(taskDeliveryThread(target)) || !p.canEditTaskRecord(target) {
 				return "", toolInputError("指定任务不存在、不是本人任务或投递目标已撤权")
 			}
 			if target.State == "cancelled" {
@@ -464,7 +474,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				}
 				previous, found = candidate, true
 			}
-			if !found || previous.State == "cancelled" {
+			if !found || previous.State == "cancelled" || previous.hasMusicRecord() {
 				return "", toolInputError("未找到可纠错的原视频任务")
 			}
 			// The model chooses whether this is a correction; native records prove
@@ -523,13 +533,13 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		}
 		if p.progressOnlyRequest() && (in.State == "pending" || in.State == "waiting") {
 			if current, ok := m.agent.lookupTask(in.ID, p.trace.Account, deliveryThread); ok &&
-				current.Sender == p.trace.Sender && taskSourceThread(current) == sourceThread {
+				current.Sender == p.trace.Sender && taskSourceThread(current) == sourceThread && p.canEditTaskRecord(current) {
 				return encode(map[string]any{"task": modelTaskView(current), "unchanged": true}, nil)
 			}
 			if existing, ok := m.agent.findComfyFollowUp(agentTask{
 				Account: p.trace.Account, Thread: deliveryThread, SourceThread: sourceThread, DeliveryThread: deliveryThread,
 				Sender: p.trace.Sender, Actions: []taskAction{p.comfyObservation},
-			}); ok {
+			}); ok && p.canEditTaskRecord(existing) {
 				return encode(map[string]any{"task": modelTaskView(existing), "unchanged": true}, nil)
 			}
 			return encode(map[string]any{"state": "status_only", "instruction": "查询原任务或原作业的状态。"}, nil)
@@ -591,25 +601,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		if sourceThread != deliveryThread {
 			t.QuoteServerID = ""
 		}
-		if t.ID != "" {
-			if old, ok := m.agent.lookupTask(t.ID, p.trace.Account, deliveryThread); ok && (old.State == "completed" || old.State == "cancelled") {
-				return encode(modelTaskView(old), nil)
-			}
-			found := false
-			for _, old := range m.agent.list(p.trace.Account, deliveryThread) {
-				if old.ID == t.ID {
-					if old.Sender != p.trace.Sender && !strings.HasSuffix(p.trace.Thread, "@chatroom") {
-						return "", toolInputError("任务会话与当前发言者不一致")
-					}
-					t = old
-					found = true
-					break
-				}
-			}
-			if !found {
-				return "", toolInputError("未找到本会话任务")
-			}
-		} else {
+		if t.ID == "" {
 			if in.Key == "" || len(in.Key) > 128 || in.Title == "" {
 				return "", toolInputError("新任务请同时传key和title；续办现有任务请传agent_tasks返回的id")
 			}
@@ -627,15 +619,22 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				// when the persisted source and input still match.
 				t.ID = legacyID
 			}
-			if old, ok := m.agent.lookupTask(t.ID, p.trace.Account, deliveryThread); ok && (old.State == "completed" || old.State == "cancelled") {
+		}
+		// Authorize the same snapshot we return or update, including archived
+		// receipts and retries resolved through a derived or legacy ID.
+		if old, ok := m.agent.lookupTask(t.ID, p.trace.Account, deliveryThread); ok {
+			if !p.canEditTaskRecord(old) {
+				return "", toolInputError("未找到可更新的本人任务")
+			}
+			if old.State == "completed" || old.State == "cancelled" {
 				return encode(modelTaskView(old), nil)
 			}
-			for _, old := range m.agent.list(p.trace.Account, deliveryThread) {
-				if old.ID == t.ID {
-					t = old
-					break
-				}
+			if old.Sender != p.trace.Sender && !strings.HasSuffix(p.trace.Thread, "@chatroom") {
+				return "", toolInputError("任务会话与当前发言者不一致")
 			}
+			t = old
+		} else if in.ID != "" {
+			return "", toolInputError("未找到本会话任务")
 		}
 		if t.PluginJob != nil {
 			if in.State == "cancelled" {
@@ -678,6 +677,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		t, err := m.agent.saveTask(t)
 		if err != nil {
 			return "", err
+		}
+		if !p.canEditTaskRecord(t) {
+			return "", toolInputError("任务权限已变化")
 		}
 		if t.ID != requestedID {
 			return encode(map[string]any{"task": modelTaskView(t), "unchanged": true}, nil)

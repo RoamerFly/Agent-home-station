@@ -37,7 +37,7 @@ func (p *permittedTools) musicResourceDigest(ctx context.Context, spec *songSpec
 	fields := []any{"music-input-v1", p.trace.Account, p.trace.Thread, requester, installation.Digest, installation.Revision, cfg.Revision, spec.Reference, spec.ReferenceHash, spec.VoiceID, spec.VoiceProfile}
 	if spec.Reference != "" {
 		if strings.HasPrefix(spec.Reference, "speech-job-") {
-			draft, err := p.musicDraftDigest(ctx, store, spec, requester)
+			draft, err := p.musicDraftDigest(ctx, store, spec, requester, verify)
 			if err != nil {
 				return "", err
 			}
@@ -91,7 +91,7 @@ func (p *permittedTools) musicResourceDigest(ctx context.Context, spec *songSpec
 
 // A speech draft never joins the shared song library. Its host job must still
 // be completed under the same installation, requester and named voice.
-func (p *permittedTools) musicDraftDigest(ctx context.Context, store *pluginhost.Store, spec *songSpec, requester string) (string, error) {
+func (p *permittedTools) musicDraftDigest(ctx context.Context, store *pluginhost.Store, spec *songSpec, requester string, verify bool) (string, error) {
 	id := strings.TrimPrefix(spec.Reference, "speech-job-")
 	j, err := store.Job(ctx, id)
 	if err != nil || j.ID != id || j.Plugin != "speech" || j.State != "completed" || j.CancelRequested || spec.Engine != "rvc" ||
@@ -142,6 +142,35 @@ func (p *permittedTools) musicDraftDigest(ctx context.Context, store *pluginhost
 		manifest, ok, err = namedSpeechManifestResourceProof(ctx, p.executionContext().Public)
 		if err != nil || !ok {
 			return "", errMusicInputs
+		}
+		if verify {
+			// The scheduler now has a different task ID. Prove current access
+			// and the original private checkpoint without replaying synthesis.
+			raw, err := store.PrivateJobResult(ctx, j, func(ctx context.Context, current pluginhost.Job) error {
+				if p.speechPluginAuthorization() == "" || !p.workspaceExecutionAllowed() || p.manager.agent.config().Host.Mode != "full" ||
+					current.Context.Requester != p.trace.Sender || current.Context.Thread != p.trace.Thread {
+					return errMusicInputs
+				}
+				return ctx.Err()
+			})
+			var checkpoint namedSpeechCheckpoint
+			if err != nil || strictServicePluginJSON(raw, &checkpoint) != nil || checkpoint.JobID != j.ID ||
+				checkpoint.Result.Audio.SHA256 != spec.ReferenceHash || checkpoint.Result.Voice.ID != input.Voice.ID ||
+				checkpoint.Result.Voice.Version != input.Voice.Version {
+				return "", errMusicInputs
+			}
+			// Legacy checkpoints can use defaults only when the entire resolved
+			// set still matches the version recorded at synthesis.
+			resource, err := p.namedSpeechResource(ctx, input.Voice.ID, checkpoint.FileIDs)
+			if err != nil || resource.Version != input.Voice.Version || voiceEntryDigest(resource.Voice) != source {
+				return "", errMusicInputs
+			}
+			grants, _ := json.Marshal(i.Permissions)
+			policy := namedSpeechPluginPolicy{invocation: j.Context, arguments: j.Arguments, resource: resource,
+				manifestProof: manifest, packageDigest: i.Digest, configRevision: cfg.Revision, grantProof: string(grants)}
+			if checkpoint.Binding != policy.binding() {
+				return "", errMusicInputs
+			}
 		}
 	case "speech.synthesize":
 	default:

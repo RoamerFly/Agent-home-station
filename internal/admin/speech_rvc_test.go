@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,7 +71,23 @@ func TestSpokenRVCRetryUsesOnlyVerifiedDraftAndDoesNotSubmitTwice(t *testing.T) 
 	if err := validateRequestedSpeechVoice(trace.Text, original.resource.Voice.ID, []voiceEntry{target, original.resource.Voice}); err == nil {
 		t.Fatal("role alias allowed an unrelated final voice")
 	}
-	args := json.RawMessage(`{"text":"合成验收","voice_id":"synthetic-named-voice","rvc_target_id":"synthetic-rvc"}`)
+	// Choose a different GPT weight from the library recommendation. Recovery
+	// must re-open this exact selection, even without the original tool call.
+	root := f.manager.privateVoiceLibrary()
+	weights := []byte("alternate synthetic GPT")
+	hash := namedSpeechSHA(weights)
+	extra := voiceFile{File: hash + ".ckpt", Filename: "alternate.ckpt", Kind: "gpt", Hash: hash, Bytes: int64(len(weights))}
+	if err := writePrivate(filepath.Join(root, "files", extra.File), weights); err != nil {
+		t.Fatal(err)
+	}
+	voice := original.resource.Voice
+	voice.Weights = append(voice.Weights, extra)
+	catalog, _ := json.Marshal(map[string]any{"items": []voiceEntry{voice}})
+	if err := writePrivate(filepath.Join(root, "catalog.json"), catalog); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{extra.File, original.resource.SoVITS.File, original.resource.Reference.File, original.resource.Prompt.File}
+	args, _ := json.Marshal(map[string]any{"text": "合成验收", "voice_id": "synthetic-named-voice", "rvc_target_id": "synthetic-rvc", "file_ids": files})
 	base, _, err := splitRVCTarget(args)
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +127,27 @@ func TestSpokenRVCRetryUsesOnlyVerifiedDraftAndDoesNotSubmitTwice(t *testing.T) 
 	audioPath := "/jobs/spoken-rvc-job/audio"
 	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err != nil {
 		t.Fatal("verified draft unavailable after reopening", err)
+	}
+	for _, file := range files {
+		path := filepath.Join(root, "files", file)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := append([]byte(nil), data...)
+		changed[0] ^= 1
+		if err := writePrivate(path, changed); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err == nil {
+			t.Errorf("changed speech file accepted: %s", filepath.Ext(file))
+		}
+		if err := writePrivate(path, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := p.newLocalMusicPluginPolicy(t.Context(), "GET", audioPath, nil, ""); err != nil {
+		t.Fatal("restored files unavailable", err)
 	}
 	installed, err := original.store.Installed(t.Context(), "speech")
 	if err != nil {
