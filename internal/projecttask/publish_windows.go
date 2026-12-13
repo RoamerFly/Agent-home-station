@@ -1,12 +1,12 @@
 package projecttask
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,14 +26,20 @@ var errRecovery = errors.New("recovery_required")
 // Never resolve the final name through an ambient path. The directory is
 // already pinned. Both old and new files stay locked through publication.
 func relativeFile(parent *os.File, name string, create bool) (*os.File, error) {
+	return openRelativeFile(parent, name, create, create)
+}
+
+func openRelativeFile(parent *os.File, name string, create, writable bool) (*os.File, error) {
 	value, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return nil, tooltask.ErrInvalid
 	}
 	attrs := windows.OBJECT_ATTRIBUTES{Length: uint32(unsafe.Sizeof(windows.OBJECT_ATTRIBUTES{})), RootDirectory: windows.Handle(parent.Fd()), ObjectName: value, Attributes: windows.OBJ_CASE_INSENSITIVE}
 	access, disposition := uint32(windows.GENERIC_READ|windows.DELETE|windows.SYNCHRONIZE), uint32(windows.FILE_OPEN)
-	if create {
+	if writable {
 		access |= windows.GENERIC_WRITE
+	}
+	if create {
 		disposition = windows.FILE_CREATE
 	}
 	var h windows.Handle
@@ -135,7 +141,7 @@ func canReplace(old, stage *os.File) bool {
 
 // Stream the unchanged portions of an edit into the new file. The expected
 // digest always covers the entire original, including the removed interval.
-func stageChange(old, stage *os.File, p changeSpec, data []byte, progress func(tooltask.Progress) error) (tooltask.Artifact, error) {
+func stageChange(old, stage *os.File, p changeSpec, data io.Reader, progress func(tooltask.Progress) error) (tooltask.Artifact, error) {
 	var result tooltask.Artifact
 	var size int64
 	if old != nil {
@@ -154,7 +160,10 @@ func stageChange(old, stage *os.File, p changeSpec, data []byte, progress func(t
 	}
 	before, after := sha256.New(), sha256.New()
 	dst := io.MultiWriter(stage, after)
-	progressState := tooltask.Progress{Unit: "bytes", Total: size + int64(len(data))}
+	if p.Bytes > math.MaxInt64-size {
+		return result, tooltask.ErrInvalid
+	}
+	progressState := tooltask.Progress{Unit: "bytes", Total: size + p.Bytes}
 	buf := make([]byte, 1<<20)
 	transfer := func(r io.Reader, w io.Writer, n int64) error {
 		for n > 0 {
@@ -181,8 +190,12 @@ func stageChange(old, stage *os.File, p changeSpec, data []byte, progress func(t
 			return result, err
 		}
 	}
-	if err := transfer(bytes.NewReader(data), dst, int64(len(data))); err != nil {
+	inputHash := sha256.New()
+	if err := transfer(data, io.MultiWriter(dst, inputHash), p.Bytes); err != nil {
 		return result, err
+	}
+	if hex.EncodeToString(inputHash.Sum(nil)) != p.Digest {
+		return result, tooltask.ErrChanged
 	}
 	if old != nil {
 		if err := transfer(old, io.MultiWriter(before, dst), size-end); err != nil {
@@ -195,11 +208,11 @@ func stageChange(old, stage *os.File, p changeSpec, data []byte, progress func(t
 	if err := stage.Sync(); err != nil {
 		return result, err
 	}
-	result = tooltask.Artifact{Ref: "output", Bytes: size - (end - p.Offset) + int64(len(data)), SHA256: hex.EncodeToString(after.Sum(nil))}
+	result = tooltask.Artifact{Ref: "output", Bytes: size - (end - p.Offset) + p.Bytes, SHA256: hex.EncodeToString(after.Sum(nil))}
 	return result, progress(progressState)
 }
 
-func (g selectedRoot) writeFile(p changeSpec, data []byte, progress func(tooltask.Progress) error, commit func(func() error) error) (tooltask.Artifact, error) {
+func (g selectedRoot) writeFile(p changeSpec, data io.Reader, progress func(tooltask.Progress) error, commit func(func() error) error) (tooltask.Artifact, error) {
 	var empty tooltask.Artifact
 	dir, err := g.openDir(path.Dir(p.Path))
 	if err != nil {

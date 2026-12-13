@@ -132,15 +132,15 @@ func TestNativeComponentCatalog(t *testing.T) {
 		}
 		caps, ok := v["capabilities"].([]any)
 		expected := []any{op}
-		if row["id"] == "bilibili" && (v["version"] == "0.2.0" || v["version"] == "0.2.1" || v["version"] == "0.2.2" || v["version"] == "0.2.3") {
+		if row["id"] == "bilibili" && (v["version"] == "0.2.0" || v["version"] == "0.2.1" || v["version"] == "0.2.2" || v["version"] == "0.2.3" || v["version"] == "0.2.4") {
 			expected = append(expected, "bilibili.comments")
 		}
-		if row["id"] == tool && (v["version"] == "0.1.1" || v["version"] == "0.1.2" || v["version"] == "0.1.3") {
+		if row["id"] == tool && (v["version"] == "0.1.1" || v["version"] == "0.1.2" || v["version"] == "0.1.3" || v["version"] == "0.1.4") {
 			expected = append(expected, "server_status", "server_list", "server_read")
-			if v["version"] == "0.1.2" || v["version"] == "0.1.3" {
+			if v["version"] == "0.1.2" || v["version"] == "0.1.3" || v["version"] == "0.1.4" {
 				expected = append(expected, "server_search")
 			}
-			if v["version"] == "0.1.3" {
+			if v["version"] == "0.1.3" || v["version"] == "0.1.4" {
 				expected = append(expected, "server_mkdir", "server_write", "server_edit")
 			}
 		}

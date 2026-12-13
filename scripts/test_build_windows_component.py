@@ -29,13 +29,23 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.3")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.4")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
 
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
+        self.assertEqual(plan["version"], "0.1.4")
+        catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
+        for item in catalog:
+            fields = item["input_schema"]["properties"]
+            if item["id"] in ("server_write", "server_edit"):
+                self.assertEqual(fields["upload"]["required"], ["id", "total_bytes", "sha256"])
+                self.assertIn("probe", fields["upload"]["properties"])
+                self.assertIn("abort", fields["upload"]["properties"])
+            else:
+                self.assertNotIn("upload", fields)
         self.assertEqual({p.name for p in self.out.iterdir()}, {"README.md", "plugin.json", "capabilities.json", "Tool.exe"})
         report = check_component(self.out)
         self.assertTrue(report["ok"], report["errors"])

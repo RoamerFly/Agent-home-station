@@ -17,7 +17,7 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe")}
 # Native preview versions are independent of the legacy adapter versions.
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 CHANNEL = "development-preview"
 
 
@@ -78,14 +78,22 @@ def directory_capabilities():
               encoding={"type": "string", "enum": ["utf8", "base64"]},
               max_files=nonnegative, page_bytes=nonnegative, exclude_dirs={"type": "array", "items": text})),
     ]
-    payload = dict(path=text, content=text, encoding={"type": "string", "enum": ["utf8", "base64"]})
+    sha = {"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"}
+    upload = {
+        "type": "object", "required": ["id", "total_bytes", "sha256"], "additionalProperties": False,
+        "description": "跨请求分段写入。id 固定，每段使用新 task_id。sha256 和 total_bytes 覆盖全部输入。收到 partial 时沿用 continuation 并补充本段 content、encoding。空 content 配合 probe 查验位置或 abort 放弃暂存。",
+        "properties": {"id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$"},
+                       "total_bytes": positive, "sha256": sha, "offset": nonnegative,
+                       "prefix_sha256": sha, "probe": {"type": "boolean"}, "abort": {"type": "boolean"}},
+    }
+    payload = dict(path=text, content=text, upload=upload, encoding={"type": "string", "enum": ["utf8", "base64"]})
     writes = [
         ("server_mkdir", "submit 新建目录，需 mkdir。parents 为 true 时创建缺失的上级目录",
          dict(path=text, parents={"type": "boolean"}), ["path"]),
         ("server_write", "submit 新建文件，需 create。同名不覆盖，内容可用 UTF-8 或 Base64",
          payload, ["path", "content"]),
         ("server_edit", "submit 修改文件，需 read 与 edit，先核对原文件完整摘要。默认替换全文，也可按字节指定 offset 和 length",
-         dict(payload, expected_sha256={"type": "string", "pattern": "^[A-Fa-f0-9]{64}$"},
+         dict(payload, expected_sha256=sha,
               offset=nonnegative, length=nonnegative), ["path", "content", "expected_sha256"]),
     ]
     for op, label, fields in queries:
@@ -137,7 +145,9 @@ $pin = "替换为获准的工具程序摘要"
 $q = '{{"protocol":1,"task_id":"roots","caller":"{key}","tool":"project-development","action":"query","operation":"server_status","parameters":{{}}}}'
 $q | .\\{exe} --project-task --approved-sha256 $pin --state "D:\\工具数据" --session demo
 ~~~
-可按工具说明使用 server_list、server_read，项目开发 0.1.2 起还可用 server_search。0.1.3 起可按工具说明单独授权建目录、新建和修改。\n使用 submit、status 或 cancel 时同样保留本工作台的 caller 与会话参数，不传 --input。
+可按工具说明使用 server_list、server_read，项目开发 0.1.2 起还可用 server_search。0.1.3 起可按工具说明单独授权建目录、新建和修改。
+分段写入需要项目开发工具 0.1.4 及配套工作台，请一并更新。
+使用 submit、status 或 cancel 时同样保留本工作台的 caller 与会话参数，不传 --input。
 应用平台登录、在线业务、图形界面和 AI 设置尚未接入此预览。
 """
     return text + """
@@ -201,10 +211,19 @@ $q.parameters = @{path="测试-$id.txt";expected_sha256=$r.artifacts[0].sha256;c
 $q | ConvertTo-Json -Compress | .\\Tool.exe --state $state
 ~~~
 server_mkdir 传 path 和可选的 parents，默认不补上级目录。server_write 同名不覆盖。
-server_read 可传 include_sha256=true 和 length=0，只取完整摘要 file_sha256。\nserver_edit 核对原文件完整 SHA-256，默认替换全文。用 offset 和 length 按字节指定范围，length 为 0 表示插入。
-二进制内容使用 encoding=base64。单次输入须能放入内存。若提示 resource_changed，请先重新读取。
+server_read 可传 include_sha256=true 和 length=0，只取完整摘要 file_sha256。
+server_edit 核对原文件完整 SHA-256，默认替换全文。用 offset 和 length 按字节指定范围，length 为 0 表示插入。
+二进制内容使用 encoding=base64。本次提交的分段须能放入内存。若提示 resource_changed，请先重新读取。
 status 与 cancel 只传 protocol、caller、tool、原 task_id 和 action。重试返回历史回执，查看当前内容请重新读取。
 修改时原件会短暂改名。遇到 recovery_required 或意外中断，先检查同目录 .ahs-pending- 开头的文件，后缀 -original 是待核对原件。
+
+## 分段写入大文件
+
+项目开发工具 0.1.4 支持给 server_write 和 server_edit 的参数增加 upload 对象。
+1. 选一个新 id。填写 total_bytes 和 sha256，均按所有分段拼在一起的输入字节计算。首段 offset 为 0。正文放在 content，二进制设 encoding 为 base64。
+2. 每段使用新的 task_id，保留相同的操作和根目录。收到 partial 后把 continuation 作为下一次 parameters，再补上新段 content 和 encoding。按 upload.offset 从源文件继续。重试同一段时保留原 task_id 和参数。
+3. 只有最后返回 completed 才表示写入目标。若丢失续传位置，用首段参数、空 content 和 upload.probe=true 查询已确认的位置。需要放弃整个暂存时用最新 continuation、空 content 和 upload.abort=true。这两种操作也要换新 task_id。
+4. cancel 只取消正在执行的任务。已确认分段仍可继续。更换授权、会话或程序会使旧传输失效。工具数据目录会保存未完成的文件片段，请按私有文件保护。
 
 要给工作台单独开放目录，将下面的 bilibili 换成 bilibili、douyin 或 wechat，demo 换成指定会话 ID。
 按需要分别执行授权或撤销命令。撤销目录会同时清除该目录的会话授权。
@@ -240,7 +259,7 @@ def build(kind, key, output):
             capabilities.extend(directory_capabilities())
         version = VERSION
         if key == "bilibili":
-            version = "0.2.3"
+            version = "0.2.4"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

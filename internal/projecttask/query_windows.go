@@ -345,6 +345,16 @@ func (g selectedRoot) openFile(version, name string) (*localinput.File, string, 
 		f.Close()
 		return nil, "", err
 	}
+	change, e := fileChangeTime(f.File)
+	if e != nil {
+		f.Close()
+		return nil, "", e
+	}
+	revision := sumJSON([]any{version, g.Identity, f.Revision, change})
+	return f, revision, nil
+}
+
+func fileChangeTime(f *os.File) (int64, error) {
 	// FILE_BASIC_INFO.ChangeTime also changes if a same-size edit restores
 	// the previous last-write timestamp. Do not combine those two files.
 	// Windows requires an aligned FILE_BASIC_INFO (four 64-bit times,
@@ -355,11 +365,9 @@ func (g selectedRoot) openFile(version, name string) (*localinput.File, string, 
 		_                               uint32
 	}
 	if windows.GetFileInformationByHandleEx(windows.Handle(f.Fd()), windows.FileBasicInfo, (*byte)(unsafe.Pointer(&basic)), uint32(unsafe.Sizeof(basic))) != nil {
-		f.Close()
-		return nil, "", tooltask.ErrDenied
+		return 0, tooltask.ErrDenied
 	}
-	revision := sumJSON([]any{version, g.Identity, f.Revision, basic.Change})
-	return f, revision, nil
+	return basic.Change, nil
 }
 
 // A full-file precondition for server_edit is distinct from the digest

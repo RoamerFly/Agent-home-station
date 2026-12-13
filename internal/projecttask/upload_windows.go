@@ -1,0 +1,349 @@
+package projecttask
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"hash"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workspacefs"
+)
+
+var errClosed = errors.New("upload_closed")
+
+// Upload offsets describe the replacement payload, independent of the
+// offset/length of the interval it will replace in an existing file.
+type uploadSpec struct {
+	ID     string `json:"id"`
+	Total  int64  `json:"total_bytes"`
+	SHA256 string `json:"sha256"`
+	Offset int64  `json:"offset"`
+	Prefix string `json:"prefix_sha256,omitempty"`
+	Probe  bool   `json:"probe,omitempty"`
+	Abort  bool   `json:"abort,omitempty"`
+}
+
+func (u *uploadSpec) valid(n int64) bool {
+	if !idPattern.MatchString(u.ID) || u.Total <= 0 || u.Offset < 0 || u.Offset >= u.Total || n > u.Total-u.Offset || u.Abort && u.Probe || (n == 0) != (u.Abort || u.Probe) {
+		return false
+	}
+	u.SHA256 = strings.ToLower(u.SHA256)
+	u.Prefix = strings.ToLower(u.Prefix)
+	valid := func(v string) bool { b, e := hex.DecodeString(v); return e == nil && len(b) == sha256.Size }
+	return valid(u.SHA256) && (u.Offset == 0 && u.Prefix == "" || u.Offset > 0 && valid(u.Prefix))
+}
+
+// HashState is private: SHA-256 carries up to 63 bytes of unprocessed
+// input. It must never be copied into the task ledger or continuation.
+type uploadPosition struct {
+	Binding   string
+	Identity  string
+	Offset    int64
+	Change    int64
+	Prefix    string
+	HashState []byte
+	Sealed    bool
+	Closed    bool
+	MAC       []byte
+}
+
+func (pos uploadPosition) sign(key string) []byte {
+	pos.MAC = nil
+	mac := hmac.New(sha256.New, []byte(key))
+	raw, _ := json.Marshal(pos)
+	mac.Write(raw)
+	return mac.Sum(nil)
+}
+
+func (pos uploadPosition) save(folder, key string) error {
+	pos.MAC = pos.sign(key)
+	raw, err := json.Marshal(pos)
+	if err != nil {
+		return err
+	}
+	return hostfile.WritePrivate(filepath.Join(folder, "position.json"), raw)
+}
+
+func (a Access) uploadFolder(id string) (string, error) {
+	scope, err := a.scope()
+	if err != nil {
+		return "", err
+	}
+	state, err := a.statePath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(state, "component-tasks", ID, "uploads", sumJSON([]string{scope, id})), nil
+}
+
+func readPosition(parent *os.File, folder, key, binding string) (uploadPosition, error) {
+	var pos uploadPosition
+	f, err := relativeFile(parent, "position.json", false)
+	if err != nil {
+		return pos, err
+	}
+	defer f.Close()
+	if _, err = identity(f, filepath.Join(folder, "position.json")); err != nil {
+		return pos, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(raw) > 4096 || tooltask.Decode(raw, &pos) != nil || pos.Binding != binding || !hmac.Equal(pos.MAC, pos.sign(key)) {
+		return pos, tooltask.ErrChanged
+	}
+	if pos.Closed {
+		return pos, errClosed
+	}
+	if pos.Sealed {
+		return pos, errRecovery
+	}
+	return pos, nil
+}
+
+func (pos uploadPosition) resume(f *os.File, probe bool, check func() error) (hash.Hash, error) {
+	h := sha256.New()
+	st, err := f.Stat()
+	if err != nil || st.Size() < pos.Offset {
+		return nil, tooltask.ErrChanged
+	}
+	stamp, err := fileChangeTime(f)
+	if err != nil {
+		return nil, err
+	}
+	// Ordinary sequential requests restore a constant-size digest. Re-check
+	// the bytes on probes, unexpected changes and interrupted appends. The
+	// complete input is always hashed anew while building the final output.
+	if !probe && st.Size() == pos.Offset && stamp == pos.Change && len(pos.HashState) > 0 {
+		if err = h.(encoding.BinaryUnmarshaler).UnmarshalBinary(pos.HashState); err != nil {
+			return nil, tooltask.ErrChanged
+		}
+	} else {
+		for left := pos.Offset; left > 0; {
+			if err = check(); err != nil {
+				return nil, err
+			}
+			n, e := io.CopyN(h, f, min(left, 1<<20))
+			if e != nil {
+				return nil, tooltask.ErrChanged
+			}
+			left -= n
+		}
+	}
+	if pos.Offset > 0 && hex.EncodeToString(h.Sum(nil)) != pos.Prefix {
+		return nil, tooltask.ErrChanged
+	}
+	if st.Size() > pos.Offset {
+		// The prior process stopped between flushing bytes and acknowledging
+		// them. Only the verified, committed prefix is part of the transfer.
+		if err = check(); err != nil {
+			return nil, err
+		}
+		if err = f.Truncate(pos.Offset); err != nil {
+			return nil, err
+		}
+	}
+	_, err = f.Seek(pos.Offset, io.SeekStart)
+	return h, err
+}
+
+func (p changeSpec) partial(pos uploadPosition, out *tooltask.Outcome) {
+	u := *p.Upload
+	u.Offset, u.Prefix, u.Probe, u.Abort = pos.Offset, pos.Prefix, false, false
+	next := map[string]any{"path": p.Path, "upload": u}
+	if p.Expected != "" {
+		next["expected_sha256"] = p.Expected
+		next["offset"] = p.Offset
+		if p.Length != nil {
+			next["length"] = *p.Length
+		}
+	}
+	out.Progress.Processed = pos.Offset
+	if pos.Offset > 0 {
+		out.Artifacts = []tooltask.Artifact{{Ref: "staged", Bytes: pos.Offset, SHA256: pos.Prefix}}
+	}
+	out.Continuation, _ = json.Marshal(next)
+}
+
+// A per-transfer lock orders different task IDs, while the normal job
+// ledger handles replay of the same task. No bytes are put in the selected
+// project until the final request passes the original publish checks.
+func (a Access) upload(w workspace, req tooltask.Request, binary string, g selectedRoot, p changeSpec, data []byte, out *tooltask.Outcome, checkpoint func(tooltask.Progress) error, commit func(func() error) error) error {
+	u := p.Upload
+	folder, err := a.uploadFolder(u.ID)
+	if err != nil {
+		return err
+	}
+	binding := sumJSON([]any{"upload-v1", w.scope, binary, req.Operation, req.Resources, g.Identity, p.Path, p.Expected, p.Offset, p.Length, u.ID, u.Total, u.SHA256})
+	out.Progress = tooltask.Progress{Unit: "bytes", Total: u.Total}
+	check := func() error { return checkpoint(out.Progress) }
+	if err = check(); err != nil {
+		return err
+	}
+	open := workspacefs.OpenPath
+	starting := u.Offset == 0 && !u.Probe && !u.Abort
+	if starting {
+		open = workspacefs.EnsurePath
+	}
+	dir, err := open(folder)
+	if err != nil {
+		return tooltask.ErrChanged
+	}
+	defer dir.Close()
+	parent, err := workspacefs.OpenDirectory(dir, ".")
+	if err != nil {
+		return tooltask.ErrDenied
+	}
+	defer parent.Close()
+	if _, err = identity(parent, folder); err != nil {
+		return err
+	}
+	unlock, err := hostfile.Lock(filepath.Join(folder, "transfer.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err = check(); err != nil {
+		return err
+	}
+	pos, err := readPosition(parent, folder, w.scope, binding)
+	create := errors.Is(err, errMissing) && starting
+	if err != nil && !create {
+		return err
+	}
+	if !u.Probe && (pos.Offset != u.Offset || pos.Prefix != u.Prefix) {
+		return tooltask.ErrChanged
+	}
+	f, err := openRelativeFile(parent, "payload", create, true)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if f != nil {
+			f.Close()
+		}
+	}()
+	filePath := filepath.Join(folder, "payload")
+	id, err := identity(f, filePath)
+	if err != nil {
+		return err
+	}
+	if create {
+		pos = uploadPosition{Identity: id, Binding: binding}
+		if err = pos.save(folder, w.scope); err != nil {
+			_ = discardPinned(f)
+			return err
+		}
+	} else if pos.Identity != id {
+		return tooltask.ErrChanged
+	}
+	out.Progress.Processed = pos.Offset
+	finish := func() error {
+		if discardPinned(f) != nil || (uploadPosition{Binding: binding, Closed: true}).save(folder, w.scope) != nil {
+			return errRecovery
+		}
+		return nil
+	}
+	if u.Abort {
+		err = commit(func() error {
+			if e := (uploadPosition{Binding: binding, Sealed: true}).save(folder, w.scope); e != nil {
+				return e
+			}
+			return finish()
+		})
+		if err != nil {
+			return err
+		}
+		return tooltask.ErrCancelled
+	}
+	h, err := pos.resume(f, u.Probe, check)
+	if err != nil {
+		return err
+	}
+	if u.Probe {
+		if err = check(); err != nil {
+			return err
+		}
+		p.partial(pos, out)
+		return nil
+	}
+	if pos.Offset+p.Bytes < u.Total {
+		for len(data) > 0 {
+			if err = check(); err != nil {
+				return err
+			}
+			chunk := data[:min(len(data), 1<<20)]
+			if _, err = f.Write(chunk); err != nil {
+				return err
+			}
+			h.Write(chunk)
+			data = data[len(chunk):]
+		}
+		if err = f.Sync(); err != nil {
+			return err
+		}
+		if err = f.Close(); err != nil {
+			return err
+		}
+		f, err = relativeFile(parent, "payload", false)
+		if err != nil {
+			return err
+		}
+		current, e := identity(f, filePath)
+		if e != nil || current != id {
+			return tooltask.ErrChanged
+		}
+		pos.Offset += p.Bytes
+		if st, e := f.Stat(); e != nil || st.Size() != pos.Offset {
+			return tooltask.ErrChanged
+		}
+		pos.Change, err = fileChangeTime(f)
+		if err != nil {
+			return err
+		}
+		pos.Prefix = hex.EncodeToString(h.Sum(nil))
+		pos.HashState, err = h.(encoding.BinaryMarshaler).MarshalBinary()
+		if err != nil {
+			return err
+		}
+		if err = commit(func() error { return pos.save(folder, w.scope) }); err != nil {
+			return err
+		}
+		p.partial(pos, out)
+		return nil
+	}
+	// A final chunk is streamed directly alongside the pinned prefix.
+	// Failed validation or cancellation leaves the previous position intact.
+	p.Bytes, p.Digest = u.Total, u.SHA256
+	source := io.MultiReader(io.NewSectionReader(f, 0, pos.Offset), bytes.NewReader(data))
+	artifact, err := g.writeFile(p, source, func(tooltask.Progress) error { return check() }, func(fn func() error) error {
+		return commit(func() error {
+			// A crash after this marker cannot result in a second publication
+			// under a fresh task ID. Ambiguous outcomes require inspection.
+			if e := (uploadPosition{Binding: binding, Sealed: true}).save(folder, w.scope); e != nil {
+				return e
+			}
+			if e := fn(); e != nil {
+				if errors.Is(e, errRecovery) || pos.save(folder, w.scope) != nil {
+					return errRecovery
+				}
+				return e
+			}
+			return finish()
+		})
+	})
+	if err != nil {
+		return err
+	}
+	out.Progress.Processed = u.Total
+	out.Artifacts = []tooltask.Artifact{artifact}
+	return nil
+}

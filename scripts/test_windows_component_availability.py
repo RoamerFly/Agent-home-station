@@ -171,7 +171,7 @@ def verify(previews, ui):
                 for row in rows:
                     check_preview(row, repaired or row["id"] != "wechat", "tools.list")
                     if row["id"] == "bilibili":
-                        offline = row["native"]["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3")
+                        offline = row["native"]["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4")
                     if row["switch"] != "not_registered" or row["workbench_mounted"]:
                         raise RuntimeError("preview exposed a workbench")
                     if row["source_available"] or row["install_state"] != "not_installed":
@@ -213,13 +213,13 @@ def check_preview(row, valid, operation):
     if row["catalog_state"] != ("standalone" if valid else "invalid") or native["verified"] != valid:
         raise RuntimeError("incorrect preview state for " + row["id"])
     expected = [operation] if valid else []
-    if valid and row["id"] == "bilibili" and native["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3"):
+    if valid and row["id"] == "bilibili" and native["version"] in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.2.4"):
         expected.append("bilibili.comments")
-    if valid and row["id"] == "project-development" and native["version"] in ("0.1.1", "0.1.2", "0.1.3"):
+    if valid and row["id"] == "project-development" and native["version"] in ("0.1.1", "0.1.2", "0.1.3", "0.1.4"):
         expected.extend(["server_status", "server_list", "server_read"])
-        if native["version"] in ("0.1.2", "0.1.3"):
+        if native["version"] in ("0.1.2", "0.1.3", "0.1.4"):
             expected.append("server_search")
-        if native["version"] == "0.1.3":
+        if native["version"] in ("0.1.3", "0.1.4"):
             expected.extend(["server_mkdir", "server_write", "server_edit"])
     if native["station_authorized"] or native.get("capabilities", []) != expected:
         raise RuntimeError("incorrect capability or authorization for " + row["id"])

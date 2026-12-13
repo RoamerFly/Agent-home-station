@@ -1,6 +1,7 @@
 package projecttask
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,13 +25,14 @@ import (
 // A durable task binds the exact input by digest. The submitted bytes never
 // enter the ledger, the effective parameters or a status response.
 type changeSpec struct {
-	Path     string `json:"path"`
-	Parents  bool   `json:"parents,omitempty"`
-	Expected string `json:"expected_sha256,omitempty"`
-	Offset   int64  `json:"offset,omitempty"`
-	Length   *int64 `json:"length,omitempty"`
-	Digest   string `json:"input_sha256,omitempty"`
-	Bytes    int64  `json:"input_bytes"`
+	Upload   *uploadSpec `json:"upload,omitempty"`
+	Path     string      `json:"path"`
+	Parents  bool        `json:"parents,omitempty"`
+	Expected string      `json:"expected_sha256,omitempty"`
+	Offset   int64       `json:"offset,omitempty"`
+	Length   *int64      `json:"length,omitempty"`
+	Digest   string      `json:"input_sha256,omitempty"`
+	Bytes    int64       `json:"input_bytes"`
 }
 
 func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
@@ -50,12 +52,13 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 		p.Path, p.Parents = m.Path, m.Parents
 	} else {
 		var f struct {
-			Path     string  `json:"path"`
-			Content  *string `json:"content"`
-			Encoding string  `json:"encoding"`
-			Expected *string `json:"expected_sha256"`
-			Offset   *int64  `json:"offset"`
-			Length   *int64  `json:"length"`
+			Upload   json.RawMessage `json:"upload"`
+			Path     string          `json:"path"`
+			Content  *string         `json:"content"`
+			Encoding string          `json:"encoding"`
+			Expected *string         `json:"expected_sha256"`
+			Offset   *int64          `json:"offset"`
+			Length   *int64          `json:"length"`
 		}
 		if tooltask.Decode(req.Parameters, &f) != nil || f.Content == nil {
 			return req, nil, tooltask.ErrInvalid
@@ -97,6 +100,13 @@ func normalizeChange(req tooltask.Request) (tooltask.Request, []byte, error) {
 		default:
 			return req, nil, tooltask.ErrInvalid
 		}
+		// A malformed upload must not silently become a whole-file write.
+		if f.Upload != nil {
+			p.Upload = &uploadSpec{}
+			if tooltask.Decode(f.Upload, p.Upload) != nil || !p.Upload.valid(int64(len(data))) {
+				return req, nil, tooltask.ErrInvalid
+			}
+		}
 		sum := sha256.Sum256(data)
 		p.Digest, p.Bytes = hex.EncodeToString(sum[:]), int64(len(data))
 	}
@@ -129,7 +139,7 @@ func (a Access) lockChanges() (func(), error) {
 	return hostfile.Lock(filepath.Join(state, "component-tasks", ID, "changes", "publish.lock"))
 }
 
-func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte) (tooltask.Plan, error) {
+func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, binary string) (tooltask.Plan, error) {
 	var p changeSpec
 	var plan tooltask.Plan
 	if len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &p) != nil {
@@ -178,7 +188,9 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte) (t
 			})
 		}
 		var err error
-		if right == "mkdir" {
+		if p.Upload != nil {
+			err = a.upload(w, req, binary, g, p, data, &out, checkpoint, commit)
+		} else if right == "mkdir" {
 			out.Progress = tooltask.Progress{Unit: "directories", Total: 1}
 			err = g.mkdir(p, commit)
 			if err == nil {
@@ -186,7 +198,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte) (t
 			}
 		} else {
 			var artifact tooltask.Artifact
-			artifact, err = g.writeFile(p, data, progress, commit)
+			artifact, err = g.writeFile(p, bytes.NewReader(data), progress, commit)
 			if err == nil {
 				out.Artifacts = []tooltask.Artifact{artifact}
 			}
@@ -199,6 +211,8 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte) (t
 			out.ErrorCode = "already_exists"
 		case errors.Is(err, errMissing):
 			out.ErrorCode = "not_found"
+		case errors.Is(err, errClosed):
+			out.ErrorCode = "upload_closed"
 		case errors.Is(err, errRecovery):
 			out.ErrorCode = "recovery_required"
 		case errors.Is(err, tooltask.ErrChanged):
@@ -255,7 +269,7 @@ func (a Access) changeService(binary string, w workspace, data []byte) (tooltask
 		return service, err
 	}
 	return tooltask.Service{Store: store, Caller: a.Caller, Tool: ID, Version: "1", Digest: binary, ConfigRevision: "1", Resolve: func(req tooltask.Request) (tooltask.Plan, error) {
-		return a.resolveChange(w, req, data)
+		return a.resolveChange(w, req, data, binary)
 	}}, nil
 }
 
@@ -346,7 +360,11 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 					return empty, e
 				}
 				actual := tooltask.Artifact{Ref: "output", Bytes: f.Size, SHA256: digest}
-				if len(verified.Artifacts) != 1 || verified.Artifacts[0] != actual || child.Operation == "server_write" && actual.SHA256 != want.Digest {
+				inputDigest := want.Digest
+				if want.Upload != nil {
+					inputDigest = want.Upload.SHA256
+				}
+				if len(verified.Artifacts) != 1 || verified.Artifacts[0] != actual || child.Operation == "server_write" && actual.SHA256 != inputDigest {
 					return empty, tooltask.ErrChanged
 				}
 			}

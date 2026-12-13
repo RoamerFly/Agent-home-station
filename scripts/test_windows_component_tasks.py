@@ -130,6 +130,54 @@ def verify_workspace(native, root, apps, pin):
             "transient file content persisted")
 
 
+def verify_uploads(call, change, project, dirname):
+    raw = bytes(range(256)) * 9001
+    relative = dirname + "/跨进程.bin"
+    file = project / relative
+    sha = hashlib.sha256(raw).hexdigest()
+    initial = dict(path=relative, upload=dict(id="upload", total_bytes=len(raw), sha256=sha, offset=0))
+
+    def request(task, args, data, operation="server_write"):
+        payload = dict(args, content=base64.b64encode(data).decode("ascii"), encoding="base64")
+        return dict(change, task_id=task, operation=operation, parameters=payload)
+
+    split, stop = 224055, 1458073
+    first = request("upload1", initial, raw[:split])
+    part = call(first)
+    require(part["state"] == "partial" and part["progress"]["processed"] == split and not file.exists(),
+            "published early or incorrect progress")
+    require(call(first) == dict(part, reused=True), "first segment was executed again")
+    probe = dict(initial, upload=dict(initial["upload"], probe=True))
+    pos = call(request("probe", probe, b""))
+    require(pos["continuation"] == part["continuation"], "lost checkpoint on restart")
+    second = request("upload2", pos["continuation"], raw[split:stop])
+    middle = call(second)
+    require(middle["state"] == "partial" and middle["continuation"]["upload"]["offset"] == stop and
+            middle["continuation"]["upload"]["prefix_sha256"] == hashlib.sha256(raw[:stop]).hexdigest()
+            and not file.exists(), "prefix digest mismatch")
+    require(call(dict(second, task_id="old"))["error_code"] == "resource_changed", "stale chunk accepted")
+    final = request("upload3", middle["continuation"], raw[stop:])
+    result = call(final)
+    require(result["state"] == "completed" and result["artifacts"] == [
+        dict(ref="output", bytes=len(raw), sha256=sha)] and file.read_bytes() == raw, "resumed binary changed")
+    require(call(final) == dict(result, reused=True), "duplicate publication")
+
+    replacement = "跨越字符边界".encode()
+    edit = dict(path=relative, expected_sha256=sha, offset=3, length=6, upload=dict(
+        id="replace", total_bytes=len(replacement), sha256=hashlib.sha256(replacement).hexdigest()))
+    head = call(request("edit1", edit, replacement[:1], "server_edit"))
+    require(head["state"] == "partial" and file.read_bytes() == raw, "changed original prematurely")
+    done = call(request("edit2", head["continuation"], replacement[1:], "server_edit"))
+    require(done["state"] == "completed" and file.read_bytes() == raw[:3] + replacement + raw[9:],
+            "split replacement damaged original")
+    abandoned = dict(initial, path=dirname + "/放弃.bin", upload=dict(initial["upload"], id="abandon"))
+    partial = call(request("staging", abandoned, raw[:split]))["continuation"]
+    abort = dict(partial, upload=dict(partial["upload"], abort=True))
+    require(call(request("abort", abort, b""))["state"] == "cancelled", "abort failed")
+    require(call(request("after-abort", partial, raw[split:stop]))["error_code"] == "upload_closed" and
+            not (project / abandoned["path"]).exists(), "reused abandoned transfer")
+
+
 def verify_changes(native, root, apps, pin):
     project = root / "写入测试"
     project.mkdir()
@@ -194,6 +242,7 @@ def verify_changes(native, root, apps, pin):
         target.write_bytes(b"newer")
         require(call(edit) == dict(result, reused=True) and target.read_bytes() == b"newer",
                 "retry replaced newer work")
+        verify_uploads(call, change, project, dirname)
         if not owner:
             require(invoke(exe, root, status, *options[:-1], "other", workspace=True)["state"] == "rejected",
                     "receipt leaked to other session")
@@ -354,7 +403,7 @@ def verify(package=None, station_catalog=False):
             require(test.returncode == 0 and b"--- PASS: TestNativeComponentCatalog" in test.stdout,
                     (test.stdout + test.stderr).decode("utf8", "replace"))
             print("Passed: TestNativeComponentCatalog against the four temporary builds")
-        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, concurrent replay, conflict, pin, partial, resume, stale source")
+        print("Passed: independent packages, direct and 3 workbenches, Bilibili-only offline comments, independent receipts, version-bound controls, directory grants, paging, name and content search, binary and session revocation, mkdir, create, edit, staged writes, probe, abort, concurrent replay, conflict, pin, partial, resume, stale source")
 
 
 if __name__ == "__main__":

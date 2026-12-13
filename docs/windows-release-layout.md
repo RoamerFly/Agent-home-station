@@ -31,7 +31,7 @@
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站另有 `--comments` 离线浏览。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取、建目录、新建及修改文件。尚无独立平台界面、账号登录或 AI |
 | 单工具 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write` 和 `server_edit`。尚不提供独立执行 |
 
-独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.3`，其余三包为 `0.1.3`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 命令行开发预览。四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.4`，其余三包为 `0.1.4`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 ~~~powershell
 python -B -X utf8 scripts/check_portable_release.py --component-root .\temp\preview\applications\bilibili
@@ -185,11 +185,67 @@ $demo
 | `server_write` | `create` | 仅新建，不覆盖同名文件。父目录应已存在。显式传入空字符串可建空文件。 |
 | `server_edit` | `read` 和 `edit` | 必填原文件完整的 `expected_sha256`。默认替换全文，也可按从零开始的字节位置 `offset` 和替换字节数 `length` 编辑。省略长度替换至文件末尾，长度为零表示插入。 |
 
-- 两个文件操作都传 `path` 与 `content`。默认 UTF-8，二进制设置 `encoding=base64`。本版一次提交的内容需能放进内存。进度按原文件扫描和输入处理的字节数合计，最终大小及 SHA-256 见 `artifacts[0]`。只有任务完成才表示已提交。
+- 两个文件操作都传 `path` 与 `content`。默认 UTF-8，二进制设置 `encoding=base64`。不使用分段写入时，单次提交的内容需放进内存，进度按原文件扫描和输入处理的字节数合计，最终大小及 SHA-256 见 `artifacts[0]`。只有任务完成才表示已提交。
 - 对于已有文件，用 `query` 调用 `server_read`，参数为 `{"path":"草稿/第一版/说明.txt","length":0,"include_sha256":true}`，从 `result.file_sha256` 取完整摘要。`page_sha256` 仅覆盖返回页。遇到 `resource_changed` 请先重读和核对修订内容，再用新任务编号提交。
 - 工作台需要主人将相应权限另授给应用与会话。沿用目录查询的调用参数，省略 `--input`。工作台按获准程序和授权版本核对持久回执，首次完成时检查文件或目录，重试不重复写入。`reused=true` 的回执描述历史操作，文件当前内容须重新查询。
 - 同一调用方、会话和工具程序使用原任务号与相同参数重试。查询或取消只提交 `protocol`、`caller`、`tool`、`task_id` 及 `action=status` 或 `action=cancel`。取消已完成的任务不会撤销文件修改。更换程序、撤权或更改授权后旧任务可能无法查回。私有账本包含项目内相对路径和内容摘要，不保存输入正文。
 - 适用于普通项目文件。修改前会拒绝硬链接、附加数据流及所有者或访问权限与暂存文件不符的原件。修改时先在同目录写入暂存文件，短暂移开原件后再以不覆盖方式改名。意外退出或 `recovery_required` 时，先核对目标及同目录的 `.ahs-pending-` 文件，后缀 `-original` 标识原件。保留副本，确认内容后再处理。尚无断电自动恢复。
+
+### 跨进程分段写入
+
+用项目开发工具 0.1.4 和配套工作台。适用于 `server_write` 新建及 `server_edit` 全文或局部替换。只需把一个分段放进内存。项目中不会出现半成品目标，最后提交时才在目标目录生成临时文件并核对整份内容。
+
+沿用上节的临时项目、授权和 `$state`。示例将上节生成的修订稿分成多个字节段写到另一个文件，每段都重新启动工具。写入大文件时可把 `$source` 换为有权使用的本机文件，按需要调整 `$chunkBytes`。示例中每段 4 字节仅用于验证跨中文字符边界的处理。
+
+~~~powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+$source = Join-Path $project "草稿\第一版\说明.txt"
+$chunkBytes = 4
+$total = (Get-Item -LiteralPath $source).Length
+if ($total -eq 0) { throw "空文件请直接用 server_write 和空字符串" }
+function Get-ProjectFileSHA256([string]$filePath) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $inputFile = [IO.File]::OpenRead($filePath)
+    try {
+        return [BitConverter]::ToString($sha.ComputeHash($inputFile)).Replace("-", "").ToLowerInvariant()
+    } finally {
+        $inputFile.Dispose()
+        $sha.Dispose()
+    }
+}
+$digest = Get-ProjectFileSHA256 $source
+$transfer = [guid]::NewGuid().ToString()
+$name = "分段-$transfer.bin"
+$argsForTool = @{ path=$name; upload=@{ id=$transfer; total_bytes=$total; sha256=$digest; offset=0 } }
+$stream = [IO.File]::OpenRead($source)
+try {
+    $buffer = [byte[]]::new($chunkBytes)
+    do {
+        $stream.Position = $argsForTool.upload.offset
+        $n = $stream.Read($buffer, 0, $buffer.Length)
+        if ($n -eq 0) { throw "源文件长度已改变" }
+        $q = @{ protocol=1; caller="local-owner"; task_id=[guid]::NewGuid().ToString(); tool="project-development"; action="submit"; resources=@("work"); operation="server_write"; parameters=$argsForTool }
+        $q.parameters.encoding = "base64"
+        $q.parameters.content = [Convert]::ToBase64String($buffer, 0, $n)
+        $r = $q | ConvertTo-Json -Depth 8 -Compress | .\Tool.exe --state $state | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $r.state -notin "partial","completed") { throw "写入未完成 $($r.error_code)" }
+        if ($r.state -eq "partial") {
+            $argsForTool = @{ path=$name; upload=$r.continuation.upload }
+        }
+    } while ($r.state -eq "partial")
+} finally {
+    $stream.Dispose()
+}
+if ((Get-ProjectFileSHA256 (Join-Path $project $name)) -ne $digest) { throw "输出摘要不符" }
+$r.artifacts
+~~~
+
+- 每次传输用唯一的 `upload.id`，每段用新 `task_id`。同一段重试沿用原请求和任务号。`upload.total_bytes` 和 `upload.sha256` 是完整输入的字节数和 SHA-256。编辑时，外层 `expected_sha256` 指原文件，外层 `offset` 和 `length` 定义替换区间，`upload.offset` 只指替换内容已经传到哪里。不同段可用不同大小。
+- `partial` 表示私有暂存已确认。下一段将 `continuation` 整体用作 `parameters`，补齐 `content` 和 `encoding`。`progress.processed` 和 `upload.offset` 是累计确认字节数，`prefix_sha256` 是已确认前缀的摘要。末段会重新校验完整输入，核对原件及权限后才提交。`completed` 的 `artifacts[0]` 指最终目标文件，编辑时可能与输入大小不同。
+- **找回位置**　如果只丢了回执，先用原任务号查 `status`。如果进程中断，使用原根、操作、目标和首段参数，设 `content=""`、`upload.probe=true`，换新任务号提交。工具会重新计算已确认前缀的摘要，丢弃未确认尾部，返回最新 `continuation`。旧任务状态可能仍为 `in_progress_or_unknown`。遇到 `resource_changed` 先核对原件、授权、输入与偏移，不要直接覆盖目标。
+- **取消或放弃**　`cancel` 只取消正在执行的那一段，可通过 `probe` 续办。要放弃整份暂存，把最新 `continuation` 作为参数，设 `content=""`、`upload.abort=true` 并换新任务号提交。收到 `cancelled` 后不再续写该传输。已结束的传输拒绝再次使用，返回 `upload_closed`。
+- **私有数据**　未完成的内容和摘要计算状态保存在工具私有目录 `component-tasks/project-development/uploads`，完成或主动放弃时清理正文。授权版本、调用身份、会话或工具程序改变后不能沿用原传输，失效的暂存可能仍占用空间。最终改名阶段突然中断可能返回 `recovery_required`，需先核对原件和目标，不能假设已自动恢复。
 
 ## 程序与数据
 

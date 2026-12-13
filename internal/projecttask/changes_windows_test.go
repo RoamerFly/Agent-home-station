@@ -206,7 +206,7 @@ func TestChangeCancelledRevokedOrRaced(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			plan, err := a.resolveChange(w, req, data)
+			plan, err := a.resolveChange(w, req, data, "approved")
 			if err != nil {
 				t.Fatal(err)
 			}
