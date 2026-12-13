@@ -51,6 +51,24 @@ type dyService struct {
 
 func (s *Store) registerDouyinReview(life context.Context, mux *http.ServeMux, lib douyinLibrary) {
 	svc := dyService{&reviewer{s, lib, life}, lib}
+	mux.HandleFunc("POST /api/interaction", func(w http.ResponseWriter, r *http.Request) {
+		var in dyFilterRequest
+		if !readRequest(r, &in) || in.Login == "" {
+			respond(w, nil, errConflict)
+			return
+		}
+		owner, e := lib.ChatOwner(in.Login)
+		q := reviewRequest{Account: owner, Login: in.Login}
+		if e != nil || owner == "" || !s.allowed(q.target("1")) {
+			respond(w, nil, errConflict)
+			return
+		}
+		out, e := svc.filter(q, in)
+		if !lib.ChatAccount(owner, in.Login) || !s.allowed(q.target("1")) {
+			e = errConflict
+		}
+		respond(w, out, e)
+	})
 	mux.HandleFunc("POST /api/review", func(w http.ResponseWriter, r *http.Request) {
 		var q reviewRequest
 		if !readRequest(r, &q) || !commentID.MatchString(q.Work) || q.Account != "" || q.Login == "" {
@@ -91,6 +109,56 @@ func (s *Store) registerDouyinReview(life context.Context, mux *http.ServeMux, l
 		}
 		respond(w, out, e)
 	})
+}
+
+type dyFilterRequest struct {
+	Action, Login, Revision string
+	Keywords                *string
+}
+
+// Account comes only from the current desktop session. Editing the filter
+// never grants a permission, selects a model, or starts an interaction.
+func (s dyService) filter(q reviewRequest, in dyFilterRequest) (interactionView, error) {
+	var disk interaction
+	var change func() error
+	switch in.Action {
+	case "read":
+		if in.Keywords != nil {
+			return interactionView{}, errConflict
+		}
+	case "keywords":
+		if in.Keywords == nil {
+			return interactionView{}, errConflict
+		}
+		normalized := strings.Join(strings.Fields(*in.Keywords), " ")
+		change = func() error {
+			if disk.Revision != in.Revision {
+				return errConflict
+			}
+			if disk.Keywords != normalized {
+				disk.Keywords = normalized
+				disk.Revision = rand.Text()
+			}
+			return nil
+		}
+	default:
+		return interactionView{}, errConflict
+	}
+	err := s.record(q.controls(), &disk, change)
+	return disk.interactionView, err
+}
+
+var errFilterChanged = errors.New("过滤关键词已变化，请重新核对本批评论")
+
+func (s dyService) checkFilter(q reviewRequest, j reviewJob) error {
+	v, e := s.interaction(q)
+	if e != nil {
+		return e
+	}
+	if !s.sameFilter(j.Scope, v) {
+		return errFilterChanged
+	}
+	return nil
 }
 
 func (s dyService) deliveryLease(q reviewRequest) (func(), error) {
@@ -182,6 +250,11 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 	if len(b.Rounds) > 0 && b.Rounds[0].State == "running" {
 		return nil, errors.New("已有互动任务，请在执行回合查看进度")
 	}
+	filter, e := s.interaction(q)
+	if e != nil {
+		return nil, e
+	}
+	words := strings.Fields(filter.Keywords)
 	var j reviewJob
 	var set reviewdata.ReviewSet
 	var round dyDelivery
@@ -191,8 +264,16 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 		if e != nil {
 			return nil, e
 		}
+		if skipped == nil {
+			skipped = map[string]int{}
+		}
+		j.Scope.Keywords, j.Scope.FilterRevision = filter.Keywords, filter.Revision
 		round = dyDelivery{Operation: "like", Work: q.Work, Title: set.Title, State: "running", Skipped: skipped}
 		for _, t := range set.Items {
+			if skipText(words, t.Text) {
+				skipped["filtered"]++
+				continue
+			}
 			round.Items = append(round.Items, dyDeliveryRow{ID: t.ID, Author: t.Author, Text: t.Text, State: "queued"})
 			in.Drafts = append(in.Drafts, selection{ID: t.ID, Version: t.Keys})
 		}
@@ -201,6 +282,9 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 		j, e = s.status(q)
 		if e != nil || j.ID == "" || j.ID != in.Job || j.State == "running" || s.scope(ctx, q, j) != nil {
 			return nil, errReviewStale
+		}
+		if !s.sameFilter(j.Scope, filter) {
+			return nil, errFilterChanged
 		}
 		set, e = s.desktop.Review(ctx, q.Account, q.Login, q.Work)
 		if e != nil || set.Snapshot != j.Scope.Snapshot {
@@ -215,6 +299,9 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 			t, ok := set.Targets[sel.ID]
 			if !ok || !allowed[sel.ID] || sel.Version == "" {
 				return nil, errReviewStale
+			}
+			if skipText(words, t.Text) {
+				return nil, errFilterChanged
 			}
 			delete(allowed, sel.ID)
 			d, e := s.draft(q.target(sel.ID), nil)
@@ -255,6 +342,10 @@ func (s dyService) deliver(ctx context.Context, q reviewRequest, in dyDeliveryRe
 		both()
 		return nil, errReviewStale
 	}
+	if e = s.checkFilter(q, j); e != nil {
+		both()
+		return nil, e
+	}
 	round.ID, round.Start = rand.Text(), time.Now().UTC()
 	_, e = s.ledger(q, func(now *dyLedger) error {
 		if len(now.Rounds) != len(b.Rounds) || len(now.Rounds) > 0 && now.Rounds[0].ID != head {
@@ -275,16 +366,17 @@ func (s dyService) send(q reviewRequest, j reviewJob, likes bool, id string, row
 	defer release()
 	final := "completed"
 	check := func(ctx context.Context) error {
-		if !likes {
-			return s.scope(ctx, q, j)
-		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !s.desktop.CanLike(q.Account, q.Login) {
-			return errReviewStale
+		if likes {
+			if !s.desktop.CanLike(q.Account, q.Login) {
+				return errReviewStale
+			}
+		} else if e := s.scope(ctx, q, j); e != nil {
+			return e
 		}
-		return nil
+		return s.checkFilter(q, j)
 	}
 	for i, sel := range rows {
 		if check(s.lifetime) != nil {
@@ -324,6 +416,9 @@ func (s dyService) send(q reviewRequest, j reviewJob, likes bool, id string, row
 			state, reason = "failed", err.Error()
 			if guardErr != nil {
 				state, reason = "cancelled", "提交前已停止"
+				if errors.Is(guardErr, errFilterChanged) {
+					reason = guardErr.Error()
+				}
 				if errors.Is(guardErr, context.Canceled) {
 					final = "cancelled"
 				} else {

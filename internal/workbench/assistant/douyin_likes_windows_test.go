@@ -29,7 +29,7 @@ func (d *dyLikeFixture) SubmitReviewedLike(ctx context.Context, owner, login, wo
 }
 
 func TestDouyinBatchLikeGuard(t *testing.T) {
-	for _, mode := range []string{"cancel", "account", "partial", "changed", "complete", "restart"} {
+	for _, mode := range []string{"cancel", "account", "partial", "filter", "restored", "changed", "complete", "restart"} {
 		t.Run(mode, func(t *testing.T) {
 			lib := &dyLikeFixture{}
 			lib.set = reviewdata.ReviewSet{Snapshot: "initial", Targets: map[string]reviewdata.ReviewTarget{}}
@@ -95,6 +95,13 @@ func TestDouyinBatchLikeGuard(t *testing.T) {
 				}
 				return "liked", "", nil
 			}
+			if mode == "restored" {
+				changeFilterTwice(t, svc, q)
+				if _, e = svc.deliver(t.Context(), q, req); e == nil {
+					t.Fatal("reused like preview after restoring words")
+				}
+				return
+			}
 			if mode == "changed" {
 				lib.set.Snapshot = "refreshed"
 				if _, e = svc.deliver(t.Context(), q, req); e == nil {
@@ -110,6 +117,9 @@ func TestDouyinBatchLikeGuard(t *testing.T) {
 			case <-next:
 			case <-time.After(4 * time.Second):
 				t.Fatal("second row not reached")
+			}
+			if mode == "filter" {
+				changeFilterTwice(t, svc, q)
 			}
 			if mode == "account" {
 				lib.revoked.Store(true)
@@ -129,7 +139,7 @@ func TestDouyinBatchLikeGuard(t *testing.T) {
 				if r.State == "running" {
 					continue
 				}
-				if r.Operation != "like" || r.Items[0].State != "liked" || r.State != map[string]string{"partial": "partial", "cancel": "cancelled", "account": "changed", "complete": "completed"}[mode] {
+				if r.Operation != "like" || r.Items[0].State != "liked" || r.State != map[string]string{"partial": "partial", "cancel": "cancelled", "account": "changed", "filter": "changed", "complete": "completed"}[mode] {
 					t.Fatal(r)
 				}
 				if mode == "complete" {

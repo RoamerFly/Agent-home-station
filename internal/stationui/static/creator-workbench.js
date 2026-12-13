@@ -400,6 +400,10 @@
       state.account = value;
       if (!changed) return;
       releaseDouyinMedia();
+      keywordDrafts.clear();
+      state.commentSettingsSaved = "";
+      state.automation = null;
+      if (state.page === "settings" && !state.accountPage) void localDouyin.loadInteraction();
       dyChat.resetChat();
       dyAssistant.resetAccount();
       dyAssistant.showAccount();
@@ -535,7 +539,10 @@
       render();
       if (localDouyin) {
         if (page === "rounds") void loadRounds();
-        if (page === "settings") void dyAssistant.loadSettings();
+        if (page === "settings") {
+          void dyAssistant.loadSettings();
+          void localDouyin.loadInteraction();
+        }
         if (page === "overview") void enterDouyinOverview();
         if (page === "works") {
           if (state.workLoaded) void loadSelectedWork();
@@ -593,8 +600,8 @@
       if (standalone) return standalone.enter(state.page, true);
       if (state.accountPage) return accountPage.enter();
       if (localDouyin) {
-        if (state.page === "settings") await dyAssistant.loadSettings();
         await loadAccount();
+        if (state.page === "settings") await Promise.all([dyAssistant.loadSettings(),localDouyin.loadInteraction()]);
         if (state.page === "overview") await enterDouyinOverview();
         if (connected() && !state.account.attempt_id) await loadCatalog();
         if (state.page === "rounds") await loadRounds();
@@ -2783,7 +2790,7 @@
       controls.setAttribute("aria-label", "作品评论互动");
       const work = currentWork();
       const busy = state.busy.has("comment-settings") || state.busy.has("settings-save");
-      const ready = !!state.automation && connected() && (!douyin || state.account?.notice_bound && state.account?.notice_agent_enabled);
+      const ready = !localDouyin && !!state.automation && connected() && (!douyin || state.account?.notice_bound && state.account?.notice_agent_enabled);
       for (const [label, key] of [["自动点赞", "likes"], ["自动回复", "replies"]]) {
         const active = !!state.automation?.[key];
         const control = button(label, "cw-auto-control", () => {
@@ -2980,7 +2987,7 @@
       });
     }
     async function loadAutomationSettings() {
-      if (standalone) return standalone.loadInteraction();
+      if (standalone || localDouyin) return (standalone || localDouyin).loadInteraction();
       if (!connected() || douyin && (!state.account?.notice_bound || !state.account?.notice_agent_enabled)) {
         state.automation = null;
         return;
@@ -3068,6 +3075,7 @@
     async function updateCommentAutomation(likes, replies, keywords) {
       const current = state.automation;
       if (!current) throw new Error("请先读取评论互动设置。");
+      if (localDouyin) return localDouyin.saveKeywords(current, keywords);
       if (standalone) return standalone.saveInteraction(current, likes, replies, keywords);
       const originalLikeGrant = !!state.account?.auto_comment_likes_enabled;
       const changeLikeGrant = douyin && likes !== !!current.likes && likes !== originalLikeGrant;
@@ -3116,31 +3124,35 @@
     }
     const keywordDrafts = new Map();
     function commentKeywords(interactionReady) {
-      if (douyin) return null;
+      if (douyin && !localDouyin) return null;
       const input = element("input");
       input.type = "text";
-      input.maxLength = 1000;
+      if (!localDouyin) input.maxLength = 1000;
       input.dataset.focusKey = "interaction-keywords";
-      if (standalone) input.addEventListener("keydown", event => {
+      if (standalone || localDouyin) input.addEventListener("keydown", event => {
         if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); save.click(); }
       });
       input.setAttribute("aria-label", "点赞及回复过滤关键词");
       input.disabled = !interactionReady;
-      const account = reviewAccount().account_mid;
+      const account = localDouyin ? state.account?.revision : reviewAccount().account_mid;
       input.value = keywordDrafts.get(account) ?? state.automation?.keywords ?? "";
       input.addEventListener("input", () => { keywordDrafts.set(account, input.value); });
       const save = button("保存关键词", "", () => {
         const value = input.value;
         state.commentSettingsSaved = "";
         void run("comment-settings", async () => {
-          await updateCommentAutomation(!!state.automation.likes, !!state.automation.replies, value);
+          if (localDouyin && account !== state.account?.revision) return;
+          if (localDouyin && [...state.reviews.values()].some(rows => rows.some(row => row.editor !== row.draft))) {
+            throw Error("请先在作品评论区保存审核修改。");
+          }
+          if (await updateCommentAutomation(!!state.automation.likes, !!state.automation.replies, value) === false) return;
           keywordDrafts.delete(account);
-          state.commentSettingsSaved = "互动过滤关键词已保存。";
+          state.commentSettingsSaved = localDouyin && !state.automation.keywords ? "已关闭关键词过滤。" : "互动过滤关键词已保存。";
         });
       });
       save.disabled = !interactionReady;
-      return field(standalone ? "互动过滤关键词" : "点赞及回复过滤关键词", element("div", "", element("div", "cw-tools", input, save),
-        element("small", "muted", standalone ? "用空格分隔。正文含任一词时，跳过自动和批量互动。留空关闭过滤。" : "用空格分隔。评论正文包含任一关键词时，跳过自动互动和一键批量互动。留空关闭过滤。")));
+      return field(standalone || localDouyin ? "互动过滤关键词" : "点赞及回复过滤关键词", element("div", "", element("div", "cw-tools", input, save),
+        element("small", "muted", localDouyin ? "用空格分隔。正文含任一词时，跳过批量点赞和回复。单条手动操作不受影响。留空保存关闭过滤。" : standalone ? "用空格分隔。正文含任一词时，跳过自动和批量互动。留空关闭过滤。" : "用空格分隔。评论正文包含任一关键词时，跳过自动互动和一键批量互动。留空关闭过滤。")));
     }
     async function saveSettings() {
       await run("settings-save", async () => {
@@ -3220,7 +3232,14 @@
         state.settingsSaved = false;
         count.textContent = countText();
       });
-      if (localDouyin) return dyAssistant.settings({intro, form, appRole, count, controls: []});
+      if (localDouyin) {
+        const enabled = connected() && state.account.comments_enabled && !state.account.attempt_id;
+        const controls = [element("hr"), element("h3", "", "评论互动"),
+          commentKeywords(enabled && !!state.automation && !state.busy.has("comment-settings")),
+          commentSettingsStatus(), message("comment-settings"), message("automation")];
+        if (!enabled) controls.push(element("small","muted","请先登录并开启「读取作品评论」。"));
+        return dyAssistant.settings({intro, form, appRole, count, controls});
+      }
       const interactionReady = connected() && !!state.automation && !state.busy.has("comment-settings");
       const [likes, likeControl] = toggle(!!state.automation?.likes,
         !interactionReady, douyin ? "开关即时保存。处理开启后收到的评论。" : "点赞开启后收到的主评论和楼中楼新回复。", "评论自动点赞");

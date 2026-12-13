@@ -39,6 +39,7 @@ func (q reviewRequest) target(id string) Target {
 func (q reviewRequest) name() string { return "review-" + q.target("").digest() }
 
 type reviewStatus struct {
+	Filtered  int    `json:"filtered,omitempty"`
 	Reading   bool   `json:"reading,omitempty"`
 	Unseen    int    `json:"unseen,omitempty"`
 	ID        string `json:"id"`
@@ -52,6 +53,7 @@ type reviewStatus struct {
 	Model     string `json:"model"`
 }
 type reviewScope struct {
+	FilterRevision                          string
 	Snapshot                                string
 	ReadingProof                            string
 	Keywords                                string
@@ -168,7 +170,12 @@ func (s *reviewer) status(q reviewRequest) (reviewJob, error) {
 	return j, err
 }
 
-func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string) ([]reviewRow, error) {
+func (s *reviewer) sameFilter(scope reviewScope, v interaction) bool {
+	return v.Keywords == scope.Keywords && (s.app != "douyin" || scope.FilterRevision == v.Revision)
+}
+
+// Use the same immutable settings for candidate selection and confirmation.
+func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string, words []string) ([]reviewRow, error) {
 	included := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		included[id] = true
@@ -181,11 +188,6 @@ func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string) (
 		}
 		blocked = b.blocked(q.Work)
 	}
-	v, e := s.interaction(q)
-	if e != nil {
-		return nil, e
-	}
-	words := strings.Fields(v.Keywords)
 	var rows []reviewRow
 	for _, item := range set.Items {
 		if blocked[item.ID] || skipText(words, item.Text) {
@@ -193,6 +195,10 @@ func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string) (
 		}
 		if ids != nil && !included[item.ID] {
 			continue
+		}
+		// A matching parent is omitted even when the child itself is eligible.
+		if s.app == "douyin" && skipText(words, item.RootText) {
+			item.RootText = ""
 		}
 		d, err := s.draft(q.target(item.ID), nil)
 		if err != nil {
@@ -217,6 +223,15 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 		return j, nil, "", e
 	}
 	j.Scope = reviewScope{Snapshot: set.Snapshot, Keywords: filter.Keywords, Revision: cfg.Revision, Login: q.Login, Note: set.NoteVersion, Checked: set.Checked}
+	words := strings.Fields(filter.Keywords)
+	if s.app == "douyin" {
+		j.Scope.FilterRevision = filter.Revision
+		for _, t := range set.Items {
+			if skipText(words, t.Text) {
+				j.Filtered++
+			}
+		}
+	}
 	if q.Resume && (old.Scope.Revision != cfg.Revision || old.Scope.Login != q.Login || old.Scope.Checked != set.Checked || old.Scope.Note != set.NoteVersion) {
 		return j, nil, "", errReviewStale
 	}
@@ -253,7 +268,7 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 		}
 		ids = old.IDs
 	}
-	rows, err := s.rows(q, set, ids)
+	rows, err := s.rows(q, set, ids, words)
 	if err != nil {
 		return j, nil, "", err
 	}
@@ -305,9 +320,6 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 		return out, err
 	}
 	if q.Action == "list" {
-		if len(old.IDs) > 0 {
-			out.Items, err = s.rows(q, set, old.IDs)
-		}
 		cfg, readErr := s.read()
 		if readErr != nil {
 			return out, readErr
@@ -316,11 +328,14 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 		if e != nil {
 			return out, e
 		}
-		if old.State != "running" && (set.Snapshot != old.Scope.Snapshot || filter.Keywords != old.Scope.Keywords || old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
+		if len(old.IDs) > 0 {
+			out.Items, err = s.rows(q, set, old.IDs, strings.Fields(filter.Keywords))
+		}
+		if old.State != "running" && (set.Snapshot != old.Scope.Snapshot || !s.sameFilter(old.Scope, filter) || old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
 			old.State = "changed"
 			old.Notice = "过滤词、AI 设置、作品或登录已更新。请点「一键回复」重新核对，已有草稿会保留。"
 			if s.app == "douyin" {
-				old.Notice = "评论快照、AI 设置或授权已更新。请点「一键回复」重新核对，已有草稿会保留。"
+				old.Notice = "过滤词、评论快照、AI 设置或授权已更新。请点「一键回复」重新核对，已有草稿会保留。"
 			}
 		}
 		return out, err
@@ -351,6 +366,9 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 	}
 	if set.Unknown > 0 {
 		j.Notice = fmt.Sprintf("已跳过 %d 个作者不明的楼层，请刷新评论。", set.Unknown)
+	}
+	if j.Filtered > 0 {
+		j.Notice += fmt.Sprintf("已按关键词跳过 %d 条评论。", j.Filtered)
 	}
 	if j.Unseen > 0 {
 		j.Notice += fmt.Sprintf("跳过 %d 条未识别或缺图的评论。请先识别图片，再点「一键回复」。", j.Unseen)
@@ -387,7 +405,7 @@ func (s *reviewer) check(ctx context.Context, q reviewRequest, j reviewJob, set 
 		return err
 	}
 	filter, e := s.interaction(q)
-	if e != nil || filter.Keywords != j.Scope.Keywords || cfg.Revision != j.Scope.Revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
+	if e != nil || !s.sameFilter(j.Scope, filter) || cfg.Revision != j.Scope.Revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
 		return errReviewStale
 	}
 	return nil

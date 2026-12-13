@@ -4,6 +4,40 @@ window.attachDouyinReview = function(local, host, assistant, root) {
   const {state, currentWork, reviewKey, openWork, loadRounds} = host;
   const {button, element} = host.ui;
   const call = (path, data) => local.ai(path, {login:state.account.revision, ...data});
+  let sequence=0;
+  local.loadInteraction = async () => {
+    const ticket=++sequence;
+    const account=state.account;
+    state.automation=null;
+    host.error("automation");
+    if (!account?.comments_enabled || account.attempt_id) return;
+    try {
+      const settings=await call("interaction",{action:"read"});
+      if (ticket===sequence && state.account?.revision===account.revision) state.automation=settings;
+    } catch (e) {
+      if (ticket===sequence && state.account?.revision===account.revision) host.error("automation",e);
+    } finally {
+      if (ticket===sequence && state.page==="settings" && !state.accountPage) host.render();
+    }
+  };
+  local.saveKeywords = async (current,keywords) => {
+    if (typeof keywords!=="string" || current!==state.automation) throw Error("请重新读取互动设置。");
+    const login=state.account.revision;
+    ++sequence;
+    try {
+      const next=await call("interaction",{action:"keywords",revision:current.revision,keywords});
+      if (login!==state.account?.revision) return false;
+      ++sequence;
+      state.automation=next;
+      if (next.revision!==current.revision) {
+        for (const rows of state.reviews.values()) for (const row of rows) row.selected=false;
+      }
+    } catch (e) {
+      if (login!==state.account?.revision) return false;
+      await local.loadInteraction();
+      throw e;
+    }
+  };
   function check(work) {
     if (!state.works.includes(work) || !state.account.comments_enabled || state.account.attempt_id) throw Error("账号、授权或作品已变化。");
   }
@@ -19,6 +53,7 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     if (job.total && !confirm("为《"+work.title+"》的 "+job.total+" 条评论生成待审草稿？\n"+
         (job.source==="station"?"工作站 AI":"独立 AI")+" · "+job.model+" 将收到已同步的昵称、正文和相关主评论，可能产生费用。\n"+
         "保留已有草稿。请核对本人评论和其他渠道已回复的内容。生成后不会自动发送。"+
+        (job.filtered?"\n已按关键词跳过 "+job.filtered+" 条评论。":"")+
         (unknown?"\n跳过 "+unknown+" 条信息不完整的评论。":""))) return;
     return local.review(work,"start",{...args,confirm:proof});
   };
@@ -46,7 +81,7 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     return confirmRound(work,key,{work:work.id,operation:"like"});
   };
   function exclusions(round) {
-    const names={self:"本人",unknown:"归属或信息不明",manual:"手动取消过",liked:"已点赞",pending:"待核对"};
+    const names={filtered:"命中关键词",self:"本人",unknown:"归属或信息不明",manual:"手动取消过",liked:"已点赞",pending:"待核对"};
     const counts=Object.entries(names).filter(([k])=>round.skipped?.[k]).map(([k,v])=>v+" "+round.skipped[k]+" 条");
     return counts.length?"跳过"+counts.join("、")+"。":"";
   }

@@ -26,7 +26,7 @@ func (d *dyTestDesktop) SubmitReviewed(ctx context.Context, owner, login, work s
 }
 
 func TestDouyinReviewDeliveryScope(t *testing.T) {
-	for _, scenario := range []string{"cancel", "switch", "uncertain", "restart", "changed-draft", "changed-selection", "stale-login"} {
+	for _, scenario := range []string{"cancel", "switch", "filter", "before-filter", "uncertain", "restart", "changed-draft", "changed-selection", "stale-login"} {
 		t.Run(scenario, func(t *testing.T) {
 			d := &dyTestDesktop{set: reviewdata.ReviewSet{Snapshot: "snapshot", Targets: map[string]reviewdata.ReviewTarget{
 				"1": {ID: "1", Root: "1", Text: "root", Identity: "first"},
@@ -88,6 +88,8 @@ func TestDouyinReviewDeliveryScope(t *testing.T) {
 				return "uncertain", "", nil
 			}
 			switch scenario {
+			case "before-filter":
+				changeFilterTwice(t, svc, q)
 			case "changed-draft":
 				if _, err := st.draft(q.target("2"), &Draft{Revision: in.Drafts[1].Version, Text: "updated"}); err != nil {
 					t.Fatal(err)
@@ -98,7 +100,7 @@ func TestDouyinReviewDeliveryScope(t *testing.T) {
 				q.Login = "changed"
 			}
 			value, e := svc.deliver(t.Context(), q, in)
-			if scenario == "changed-draft" || scenario == "changed-selection" || scenario == "stale-login" {
+			if scenario == "before-filter" || scenario == "changed-draft" || scenario == "changed-selection" || scenario == "stale-login" {
 				if e == nil {
 					t.Fatal("accepted stale approval")
 				}
@@ -114,6 +116,8 @@ func TestDouyinReviewDeliveryScope(t *testing.T) {
 			}
 			if scenario == "cancel" {
 				_, e = svc.deliver(t.Context(), q, dyDeliveryRequest{Action: "cancel", Job: value.(dyDelivery).ID})
+			} else if scenario == "filter" {
+				changeFilterTwice(t, svc, q)
 			} else if scenario == "switch" {
 				e = st.ChangeAccount()
 			}
@@ -130,7 +134,7 @@ func TestDouyinReviewDeliveryScope(t *testing.T) {
 				if r.State == "running" {
 					continue
 				}
-				want := map[string]string{"cancel": "cancelled", "switch": "changed", "uncertain": "partial"}[scenario]
+				want := map[string]string{"cancel": "cancelled", "switch": "changed", "filter": "changed", "uncertain": "partial"}[scenario]
 				if r.State != want || r.Items[1].State != "cancelled" || (scenario == "uncertain") != (clicks.Load() == 1) {
 					t.Fatal(r, clicks.Load())
 				}
