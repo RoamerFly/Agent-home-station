@@ -61,6 +61,7 @@
     }
   };
   try{
+    await import("/assets/douyin-review.js");
     await import("/assets/assistant.js");
     await import("/assets/chat.js");
     window.mountCreatorWorkbench(root,{app:"douyin",request,localDouyin,close:()=>window.close()});

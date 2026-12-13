@@ -6,10 +6,14 @@ import (
 	"strings"
 	"time"
 
+	"wechat-bot/internal/workbench/reviewdata"
 	"wechat-bot/internal/workbenchlink"
 )
 
 type douyinLibrary interface {
+	ReviewLibrary
+	CanReply(owner, login string) bool
+	SubmitReviewed(context.Context, string, string, string, reviewdata.ReviewTarget, string, func(context.Context) error) (string, string, error)
 	chatLibrary
 	Active() (string, error)
 	ChatOwner(login string) (string, error)
@@ -49,6 +53,7 @@ func (s *Store) RegisterDouyin(lifetime context.Context, mux *http.ServeMux, lib
 	}
 	s.registerSettings(mux)
 	s.registerChat(lifetime, mux, lib)
+	s.registerDouyinReview(lifetime, mux, lib)
 	mux.HandleFunc("POST /api/usage", func(w http.ResponseWriter, r *http.Request) {
 		var q struct{ Login string }
 		if !readRequest(r, &q) {

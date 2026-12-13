@@ -85,6 +85,9 @@ func fixtureBrowser() browser {
 				return result, sb.ErrDouyinInteractionUnknown
 			}
 			result.State, result.Code, result.RemoteID, result.Submitted = sb.DouyinInteractionApplied, "applied", "877000001", true
+			if q.RootCommentID == "" {
+				result.RemoteID = "9" + q.CommentID
+			}
 			return result, nil
 		},
 		identity: func(_ context.Context, path string, guard func() error) (string, string, error) {

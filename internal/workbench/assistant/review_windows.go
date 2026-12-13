@@ -52,6 +52,7 @@ type reviewStatus struct {
 	Model     string `json:"model"`
 }
 type reviewScope struct {
+	Snapshot                                string
 	ReadingProof                            string
 	Keywords                                string
 	Revision, Station, Persona, Login, Note string
@@ -172,11 +173,14 @@ func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string) (
 	for _, id := range ids {
 		included[id] = true
 	}
-	b, err := s.book(q)
-	if err != nil {
-		return nil, err
+	var blocked map[string]bool
+	if s.app != "douyin" {
+		b, err := s.book(q)
+		if err != nil {
+			return nil, err
+		}
+		blocked = b.blocked(q.Work)
 	}
-	blocked := b.blocked(q.Work)
 	v, e := s.interaction(q)
 	if e != nil {
 		return nil, e
@@ -212,7 +216,7 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 	if e != nil {
 		return j, nil, "", e
 	}
-	j.Scope = reviewScope{Keywords: filter.Keywords, Revision: cfg.Revision, Login: q.Login, Note: set.NoteVersion, Checked: set.Checked}
+	j.Scope = reviewScope{Snapshot: set.Snapshot, Keywords: filter.Keywords, Revision: cfg.Revision, Login: q.Login, Note: set.NoteVersion, Checked: set.Checked}
 	if q.Resume && (old.Scope.Revision != cfg.Revision || old.Scope.Login != q.Login || old.Scope.Checked != set.Checked || old.Scope.Note != set.NoteVersion) {
 		return j, nil, "", errReviewStale
 	}
@@ -221,7 +225,7 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 	if cfg.Source == "station" {
 		info, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "review-context", Revision: cfg.Revision, Inherit: cfg.Inherit})
 		if e != nil || info.Meter.StationRevision == "" {
-			return j, nil, "", errors.New("请使用配套工作站并核对 B 站连接授权和模型")
+			return j, nil, "", errors.New("请使用配套工作站并核对当前工作台的连接授权和模型")
 		}
 		j.Model, j.Scope.Station, j.Scope.Persona = info.Model, info.Meter.StationRevision, info.Meter.PersonaVersion
 		pin.Station, pin.Persona, pin.UseReading = j.Scope.Station, j.Scope.Persona, info.WorkVideoAvailable && info.ReadingAvailable
@@ -312,9 +316,12 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 		if e != nil {
 			return out, e
 		}
-		if old.State != "running" && (filter.Keywords != old.Scope.Keywords || old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
+		if old.State != "running" && (set.Snapshot != old.Scope.Snapshot || filter.Keywords != old.Scope.Keywords || old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
 			old.State = "changed"
 			old.Notice = "过滤词、AI 设置、作品或登录已更新。请点「一键回复」重新核对，已有草稿会保留。"
+			if s.app == "douyin" {
+				old.Notice = "评论快照、AI 设置或授权已更新。请点「一键回复」重新核对，已有草稿会保留。"
+			}
 		}
 		return out, err
 	}

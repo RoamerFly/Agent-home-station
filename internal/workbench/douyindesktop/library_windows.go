@@ -76,6 +76,7 @@ type status struct {
 	Verifying bool   `json:"verifying"`
 }
 type request struct {
+	beforeReview func(context.Context) error
 	AllowLikes   bool   `json:"allow_likes"`
 	AllowReplies bool   `json:"allow_replies"`
 	Confirm      bool   `json:"confirm"`

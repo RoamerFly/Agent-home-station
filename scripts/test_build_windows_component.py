@@ -38,13 +38,14 @@ class SingleComponentTests(unittest.TestCase):
         self.assertNotIn("图形界面和 AI 设置尚未接入", instructions)
 
     def test_douyin_desktop(self):
-        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.5")
+        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.6")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
         guide = (self.out / "README.md").read_text("utf8")
         self.assertIn("双击 Douyin.exe", guide)
         self.assertIn("读取公开作品", guide)
         self.assertIn("核对点赞", guide)
+        self.assertIn("加入本批", guide)
         self.assertNotIn("互动写入及发布尚未接入", guide)
         self.assertNotIn("图形界面和 AI 设置尚未接入", guide)
 

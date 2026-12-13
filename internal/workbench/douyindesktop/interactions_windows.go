@@ -151,6 +151,11 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 	}
 	reserved := false
 	before := func(call context.Context) error {
+		if q.beforeReview != nil {
+			if e := q.beforeReview(call); e != nil {
+				return e
+			}
+		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if reserved || call.Err() != nil || ctx.Err() != nil || l.session.Revision != q.Revision {
@@ -193,6 +198,17 @@ func (l *Library) interactLocked(parent context.Context, q request) (any, error)
 	l.mu.Lock()
 	switch {
 	case reply && reserved && err == nil && state == sb.DouyinInteractionApplied && code == "applied" && numeric.MatchString(remote):
+		// A previously recorded ID cannot establish a second submission.
+		for _, previous := range book {
+			for _, seen := range previous.Sent {
+				if seen == remote {
+					if l.session.Revision != q.Revision {
+						return nil, errSession
+					}
+					return record.Current, nil
+				}
+			}
+		}
 		receipt.Reply, receipt.ReplyID = "accepted", remote
 		if record.Sent == nil {
 			record.Sent = map[string]string{}

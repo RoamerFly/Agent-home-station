@@ -6,39 +6,13 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"wechat-bot/internal/workbench/reviewdata"
 )
 
-// ReviewSet is an immutable local input for one work. Missing author IDs in
-// older browser snapshots cannot establish that a target is eligible.
-type ReviewSet struct {
-	Targets                    map[string]ReviewTarget
-	Checked, CatalogAt, NoteAt int64
-	Note, NoteVersion, AID     string
-	Title, Description         string
-	Items                      []ReviewTarget
-	Reactions                  []ReactionTarget
-	Unknown                    int
-}
-
-type ReactionTarget struct {
-	ReviewTarget
-	Liked, Own bool
-}
-
-type ReviewTarget struct {
-	Pictures     int    `json:"pictures,omitempty"`
-	Missing      bool   `json:"missing,omitempty"`
-	Keys         string `json:"-"`
-	RootPictures int    `json:"-"`
-	Observation  string `json:"observation,omitempty"`
-	Created      int64  `json:"created,omitempty"`
-	ID           string `json:"id"`
-	Root         string `json:"root"`
-	Author       string `json:"author"`
-	Text         string `json:"text"`
-	RootText     string `json:"-"`
-	Identity     string `json:"identity"`
-}
+type ReviewSet = reviewdata.ReviewSet
+type ReactionTarget = reviewdata.ReactionTarget
+type ReviewTarget = reviewdata.ReviewTarget
 
 func (s Snapshot) Review(mid string) (ReviewSet, error) {
 	set := ReviewSet{Checked: s.Checked, Targets: map[string]ReviewTarget{}}
@@ -116,7 +90,7 @@ func (s Snapshot) Review(mid string) (ReviewSet, error) {
 			}
 			set.Targets[rid] = t
 			if a := field(r["action"]); a == "1" || a == "0" {
-				set.Reactions = append(set.Reactions, ReactionTarget{t, a == "1", mine[rid]})
+				set.Reactions = append(set.Reactions, ReactionTarget{ReviewTarget: t, Liked: a == "1", Own: mine[rid]})
 			}
 			if addressed && !mine[rid] && !replied[rid] && (text != "" || t.Pictures > t.RootPictures) {
 				set.Items = append(set.Items, t)

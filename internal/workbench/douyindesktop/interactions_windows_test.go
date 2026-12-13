@@ -114,6 +114,43 @@ func TestDesktopActionTargetAndDedup(t *testing.T) {
 	}
 }
 
+func TestReviewedReplyRequiresUniqueReceipt(t *testing.T) {
+	l, q := interactionFixture(t)
+	ctx := t.Context()
+	owner := l.session.Account
+	initial, err := l.Review(ctx, owner, q.Revision, q.Work)
+	if err != nil || len(initial.Items) != 1 {
+		t.Fatal(initial, err)
+	}
+	if _, err = lockedAction(ctx, l, request{Revision: q.Revision, Action: "read", Work: q.Work, Root: q.Comment, Mode: "sync"}); err != nil {
+		t.Fatal(err)
+	}
+	if l.ReviewCurrent(ctx, owner, q.Revision, q.Work, initial) {
+		t.Fatal("stale review")
+	}
+	set, err := l.Review(ctx, owner, q.Revision, q.Work)
+	if err != nil || len(set.Items) != 2 || set.Items[1].Root != q.Comment || set.Items[1].RootText != set.Items[0].Text {
+		t.Fatal(err, set)
+	}
+	l.SavedDraft = func(account, work, id, rev string) (string, error) { return "reply" + id, nil }
+	l.web.reply = func(ctx context.Context, _ string, r sb.DouyinInteractionRequest, _ func() error) (sb.DouyinInteractionResult, error) {
+		if e := r.BeforeSubmit(ctx); e != nil {
+			return sb.DouyinInteractionResult{}, e
+		}
+		return sb.DouyinInteractionResult{State: "applied", Code: "applied", RemoteID: "777"}, nil
+	}
+	for i, want := range []string{"accepted", "uncertain"} {
+		state, remote, e := l.SubmitReviewed(ctx, owner, q.Revision, q.Work, set.Items[i], "v1", func(context.Context) error { return nil })
+		if e != nil || state != want || (i == 0) != (remote == "777") {
+			t.Fatal(i, state, remote, e)
+		}
+	}
+	remaining, err := l.Review(ctx, owner, q.Revision, q.Work)
+	if err != nil || len(remaining.Items) != 0 {
+		t.Fatal("previous replies were included", err)
+	}
+}
+
 func TestDesktopInteractionRevokeDuringSubmission(t *testing.T) {
 	l, q := interactionFixture(t)
 	ready := make(chan struct{})

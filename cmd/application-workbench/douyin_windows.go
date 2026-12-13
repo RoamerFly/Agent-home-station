@@ -28,6 +28,8 @@ func (douyinDesktop) Open(name string) (fs.File, error) {
 		return creatorassets.Files.Open("creator-workbench.html")
 	case "assets/creator-workbench-entry.js":
 		return douyinAssets.Open("douyin-ui/app.js")
+	case "assets/douyin-review.js":
+		return douyinAssets.Open("douyin-ui/review.js")
 	case "assets/chat.js":
 		return douyinAssets.Open("bili-ui/chat.js")
 	case "assets/assistant.js":
