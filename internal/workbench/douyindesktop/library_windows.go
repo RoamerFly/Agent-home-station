@@ -39,6 +39,8 @@ type window interface {
 }
 
 type browser struct {
+	identity func(context.Context, string, func() error) (string, string, error)
+	notices  func(context.Context, string, sb.DouyinNoticeRequest, func() error) (sb.DouyinNoticePage, error)
 	mediaBrowser
 	open     func(context.Context, string, bool) (window, error)
 	works    func(context.Context, string, sb.DouyinCreatorWorksRequest, func() error) (sb.DouyinCreatorWorksPage, error)
@@ -46,7 +48,7 @@ type browser struct {
 }
 
 func nativeBrowser() browser {
-	return browser{mediaBrowser{sb.ReadDouyinCreatorImages, sb.ReadDouyinWebMedia, sb.ReadDouyinNoteLivePhotos, sb.ReadDouyinLivePhoto}, func(ctx context.Context, path string, verify bool) (window, error) {
+	return browser{sb.DouyinNoticeIdentity, sb.ReadDouyinNotice, mediaBrowser{sb.ReadDouyinCreatorImages, sb.ReadDouyinWebMedia, sb.ReadDouyinNoteLivePhotos, sb.ReadDouyinLivePhoto}, func(ctx context.Context, path string, verify bool) (window, error) {
 		if verify {
 			return sb.OpenDouyinLogin(ctx, path)
 		}
@@ -55,10 +57,11 @@ func nativeBrowser() browser {
 }
 
 type session struct {
-	Profile, Account, Revision string
-	Comments                   bool
+	Profile, Account, Revision, NoticeAccount string
+	Comments                                  bool
 }
 type status struct {
+	Notices   bool   `json:"notices_enabled"`
 	State     string `json:"state"`
 	Revision  string `json:"revision"`
 	Attempt   string `json:"attempt_id,omitempty"`
@@ -68,6 +71,7 @@ type status struct {
 	Verifying bool   `json:"verifying"`
 }
 type request struct {
+	MarkRead bool   `json:"allow_mark_read"`
 	Action   string `json:"action"`
 	Revision string `json:"revision"`
 	Attempt  string `json:"attempt_id"`
@@ -196,6 +200,7 @@ func (l *Library) status() status {
 		s.State = "saved"
 		s.Works = true
 		s.Comments = l.session.Comments
+		s.Notices = l.session.NoticeAccount != ""
 	}
 	return s
 }
@@ -243,7 +248,7 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 	}
 	// Only one native browser operation may own the profile. Disconnect
 	// and permission changes remain available during media reads.
-	if q.Action == "sync" || q.Action == "next" || q.Action == "read" && q.Mode == "sync" {
+	if q.Action == "notice-enable" || q.Action == "notice-sync" || q.Action == "sync" || q.Action == "next" || q.Action == "read" && q.Mode == "sync" {
 		if !l.profileUse.TryLock() {
 			return nil, errPreviewBusy
 		}
@@ -291,6 +296,11 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 			return nil, e
 		}
 		return l.statusAfter(l.setSession(session{}))
+	case "notice-enable", "notice-disable", "notice-list", "notice-sync":
+		if l.session.Account == "" || l.win != nil {
+			return nil, errSession
+		}
+		return l.noticeAction(ctx, q)
 	case "authorize":
 		if l.session.Account == "" || l.win != nil {
 			return nil, errSession

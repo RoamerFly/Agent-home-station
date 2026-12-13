@@ -55,6 +55,39 @@ func fixtureBrowser() browser {
 		return sb.DouyinWebMedia{Data: data, ContentType: typ}, e
 	}
 	return browser{
+		identity: func(_ context.Context, path string, guard func() error) (string, string, error) {
+			who := owner(path)
+			return "notice-" + who, who, guard()
+		},
+		notices: func(_ context.Context, path string, q sb.DouyinNoticeRequest, guard func() error) (sb.DouyinNoticePage, error) {
+			who := owner(path)
+			if guard() != nil || !q.AllowMarkRead || q.Account != "notice-"+who || note(path) == "offline" {
+				return sb.DouyinNoticePage{}, sb.ErrDouyinNoticeUnavailable
+			}
+			page := sb.DouyinNoticePage{Account: q.Account, CreatorAccount: who, PagesRead: 1, RenderedText: "synthetic-private-text"}
+			if who == "合成乙" {
+				return page, nil
+			}
+			first := sb.DouyinNotice{ID: "880001", WorkID: "7181234567890123456", Type: 2, CreatedAt: 1796083500}
+			checkpoint := sb.DouyinNoticeCheckpoint{Pages: 1, Digest: [32]byte{41}}
+			switch q.After {
+			case sb.DouyinNoticeCheckpoint{}:
+				second := first
+				second.ID = "880002"
+				second.CreatedAt += 60
+				page.Items = []sb.DouyinNotice{first, second}
+				page.HasMore = true
+				page.Next = checkpoint
+				if q.Pages > 1 {
+					page.Progress = "next_unavailable"
+				}
+			case checkpoint:
+				page.Items = []sb.DouyinNotice{first, {ID: "880003", Type: 1, CreatedAt: 1795997100}}
+			default:
+				return page, sb.ErrDouyinNoticeCursorChanged
+			}
+			return page, nil
+		},
 		mediaBrowser: mediaBrowser{
 			images: func(ctx context.Context, src []string, check func() error) ([]sb.DouyinWebMedia, error) {
 				if len(src) != 1 || check() != nil {

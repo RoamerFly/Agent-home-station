@@ -20,8 +20,15 @@ import (
 // DouyinNoticeAccount probes the signed-in account without opening the
 // notification panel. Use its fingerprint as the subject of the owner's grant.
 func DouyinNoticeAccount(ctx context.Context, profile string, authorize func() error) (string, error) {
+	account, _, err := DouyinNoticeIdentity(ctx, profile, authorize)
+	return account, err
+}
+
+// DouyinNoticeIdentity returns the two scoped digests of the same signed-in
+// UID before the caller grants access to the notification panel.
+func DouyinNoticeIdentity(ctx context.Context, profile string, authorize func() error) (account, creator string, err error) {
 	page, err := readDouyinNotice(ctx, profile, DouyinNoticePageURL, nil, authorize, false)
-	return page.Account, err
+	return page.Account, page.CreatorAccount, err
 }
 
 func ReadDouyinNotice(ctx context.Context, profile string, input DouyinNoticeRequest, authorize func() error) (DouyinNoticePage, error) {

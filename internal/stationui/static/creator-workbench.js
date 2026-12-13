@@ -318,7 +318,6 @@
       const node = element("button", "cw-nav", icon(glyph), element("span", "", label));
       node.type = "button";
       node.setAttribute("aria-label", label);
-      if (localDouyin && page === "rounds") { node.disabled = true; node.title = "此预览暂未开放自动回合"; }
       node.addEventListener("click", () => showPage(page));
       navButtons.set(page, node);
       nav.append(node);
@@ -405,6 +404,9 @@
       dyAssistant.showAccount();
       void usageBoard.refresh();
       state.works = []; state.workID = ""; state.query = "";
+      state.notices = null; state.expanded = state.workFilter = state.statusFilter = "";
+      state.allDays = true; state.noticePages = 1;
+      if (state.page === "rounds") void loadRounds();
       state.workLoaded = state.workComplete = state.moreWorks = false;
       state.workComments.clear(); state.commentStatus.clear(); state.errors.clear();
       if (connected() && !value.attempt_id) void loadCatalog();
@@ -415,6 +417,8 @@
     function roundAccess() {
       if (standalone && connected()) return "在「作品与发布」审核和发送，或在「角色及设置」管理自动互动。";
       if (!connected()) return "请先连接当前应用的账号。";
+      if (localDouyin) return state.account.attempt_id ? "请先完成登录或验证。" :
+        state.account.notices_enabled ? "" : "请在「互动通知授权」中允许同步。抖音可能将通知标为已读。";
       if (douyin && !state.account.notice_agent_enabled) return "授权后可读取本人公开作品、视频页文字、评论和互动通知。抖音可能将通知标为已读。";
       return "";
     }
@@ -527,6 +531,7 @@
       panel.scrollTop = 0;
       render();
       if (localDouyin) {
+        if (page === "rounds") void loadRounds();
         if (page === "settings") void dyAssistant.loadSettings();
         if (page === "overview") void enterDouyinOverview();
         if (page === "works") {
@@ -587,7 +592,8 @@
         await loadAccount();
         if (state.page === "overview") await enterDouyinOverview();
         if (connected() && !state.account.attempt_id) await loadCatalog();
-        return !state.errors.get("account") && !state.errors.get("works");
+        if (state.page === "rounds") await loadRounds();
+        return !state.errors.get("account") && !state.errors.get("works") && (state.page !== "rounds" || !state.errors.get("rounds"));
       }
       const page = state.page;
       let calls = [];
@@ -970,8 +976,34 @@
     }
 
 
+    async function loadNotices(sync = false, cursor = "") {
+      if (roundAccess()) return;
+      const revision = state.account.revision;
+      await run("rounds", async () => {
+        const result = await localDouyin.notices(revision, sync, cursor, state.noticePages);
+        if (revision === state.account?.revision && !state.account.attempt_id) state.notices = result;
+      });
+      if (revision !== state.account?.revision && state.page === "rounds") await loadNotices();
+    }
+    function noticeControls(blocked) {
+      const pages = select([1,2,3,4,5].map(n => [String(n), n + " 页"]), String(state.noticePages),
+        value => { state.noticePages = Number(value); });
+      const sync = button(state.busy.has("rounds") ? "读取中…" : "同步通知", "primary", () => void loadNotices(true));
+      const next = button("继续读取", "quiet", () => void loadNotices(true, state.notices.cursor));
+      pages.disabled = sync.disabled = next.disabled = blocked || state.busy.has("rounds");
+      return [element("label", "", "每批", pages), sync, state.notices?.cursor ? next : null];
+    }
+    function noticeFeedback() {
+      const data = state.notices;
+      if (!data?.pages) return "手动同步可能将通知标为已读。刷新仅查看本机记录。";
+      const more = data.progress === "cursor_stalled" ? "翻页位置重复，请从首批同步。" :
+        data.progress ? "后续页面暂不可用，可继续读取。" : data.cursor ? "还有更早的通知。" : "";
+      return prettyTime(data.updated) + " 同步至第 " + data.pages + " 页，本机共 " + (data.items?.length || 0) +
+        " 条。" + more + "联网读取可能标为已读。";
+    }
     let roundTimer, roundLoad;
     function loadRounds({ fresh = false } = {}) {
+      if (localDouyin) return loadNotices();
       if (standalone) return standalone.enter("rounds");
       if (roundLoad) return fresh ? roundLoad.then(() => loadRounds()) : roundLoad;
       roundLoad = readRounds().finally(() => { roundLoad = undefined; });
@@ -1099,10 +1131,11 @@
       });
       await loadRounds({ fresh: true });
     }
+    const roundStatuses = standalone?.statuses || localDouyin?.statuses || statusText;
     function roundState(group) {
       if (!group.manual && group.state === "pending" && !group.reason && timestamp(group.end) > Date.now() &&
         !group.comments.some((row) => row.like === "queued" || row.reply === "queued")) return "collecting";
-      return (standalone?.statuses || statusText)[group.state] ? group.state : "pending";
+      return roundStatuses[group.state] ? group.state : "pending";
     }
 
     async function manageRound(group, hide) {
@@ -1143,7 +1176,7 @@
       const paused = roundsPaused();
       const access = roundAccess();
       const blocked = !!access || paused || state.busy.has("round-action");
-      const buttons = [
+      const buttons = localDouyin ? noticeControls(blocked) : [
         ["一键点赞", "", true, false],
         ["一键回复", "", false, true]
       ].map(([label, style, likes, replies]) => {
@@ -1162,45 +1195,49 @@
       content.append(element("div", "cw-round-tools", element("h3", "", standalone ? "执行回合" : "按作品聚合 · 30 分钟"), ...buttons));
       const day = element("input");
       day.type = "date"; day.value = state.day;
-      if (standalone) day.disabled = !!state.allDays;
+      if (standalone || localDouyin) day.disabled = !!state.allDays;
       day.addEventListener("change", () => {
         if (!day.value) return;
         state.day = day.value;
         standalone?.resetHistory();
         state.groups = [];
         state.expanded = "";
-        void loadRounds();
+        if (localDouyin) render();
+        else void loadRounds();
       });
       const byWork = select([["", "全部作品"], ...state.works.map((work) => [work.id, work.title])], state.workFilter, (value) => {
         state.workFilter = value;
         standalone?.resetHistory();
         render();
       });
-      const byState = select([["", "全部状态"], ...Object.entries(standalone?.statuses || statusText)], state.statusFilter, (value) => { state.statusFilter = value; standalone?.resetHistory(); render(); });
+      const byState = select([["", "全部状态"], ...Object.entries(roundStatuses)], state.statusFilter, (value) => { state.statusFilter = value; standalone?.resetHistory(); render(); });
       const scan = button(state.busy.has("round-action") ? "同步中…" : "同步评论", "quiet", () => void submitCommentRound("scan", false, false));
       scan.disabled = blocked;
       content.append(element("div", "cw-round-tools", element("label", "", "作品", byWork),
         element("label", "", "状态", byState), element("label", "", "日期", day),
-        standalone ? button(state.allDays ? "按日查看" : "全部日期", "quiet", () => {
+        standalone || localDouyin ? button(state.allDays ? "按日查看" : "全部日期", "quiet", () => {
           state.allDays = !state.allDays;
-          standalone.resetHistory();
+          standalone?.resetHistory();
           render();
-        }) : null, scan,
+        }) : null, localDouyin ? null : scan,
+        localDouyin ? button("互动通知授权", "quiet", () => openAccount("douyin-notices")) :
         douyin ? button("评论工作台授权", "quiet", () => openAccount("douyin-comment-workbench")) : null));
       const rows = element("div", "cw-round-list", element("div", "cw-round-head",
         ...["作品", "回合时间", "状态", "互动统计"].map((value) => element("span", "", value))));
-      const groups = state.groups.filter((group) => (!standalone || standalone.filterDay(group)) && (!state.workFilter || group.workID === state.workFilter ||
+      const source = localDouyin ? localDouyin.noticeRounds(state.notices?.items, state.works)
+        .filter(group => state.allDays || dateKey.format(group.start) === state.day) : state.groups;
+      const groups = source.filter((group) => (!standalone || standalone.filterDay(group)) && (!state.workFilter || group.workID === state.workFilter ||
         group.manual && group.comments.some((row) => row.workID === state.workFilter)) && (!state.statusFilter || roundState(group) === state.statusFilter));
       for (const group of standalone ? standalone.visibleRounds(groups) : groups) {
         const work = state.works.find((item) => item.id === group.workID);
         const expanded = state.expanded === group.id;
         const status = roundState(group);
         const name = work?.title || (group.danmaku || standalone && group.workID ? "作品 " + group.workID : group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
-        const time = standalone ? prettyTime(group.start, state.allDays ? displayDate : displayClock) : group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
+        const time = localDouyin && state.allDays ? prettyTime(group.start) : standalone ? prettyTime(group.start, state.allDays ? displayDate : displayClock) : group.manual ? "手动处理" : prettyTime(group.start, displayClock) + "–" + prettyTime(group.end, displayClock);
         const verb = group.danmaku ? "弹幕点赞" : group.operation === "like" ? "点赞" : group.operation === "unlike" ? "取消点赞" : "回复";
         const row = element("button", "cw-round-row", element("span", "cw-round-work", expanded ? "⌄" : "›", cover(work), element("b", "", name)),
-          element("span", "", time), pill((standalone?.statuses || statusText)[status], status === "completed" ? "green" : ""),
-          element("span", "", standalone ? (group.automatic ? "自动" : "") + verb + " " + group.comments.length + " · 已受理 " + group.comments.filter(item => (group.operation ? item.like : item.reply) === "accepted").length :
+          element("span", "", time), pill(roundStatuses[status], status === "completed" ? "green" : ""),
+          element("span", "", localDouyin ? "通知 " + group.comments.length + " 条" : standalone ? (group.automatic ? "自动" : "") + verb + " " + group.comments.length + " · 已受理 " + group.comments.filter(item => (group.operation ? item.like : item.reply) === "accepted").length :
             (group.comments.some((item) => item.danmaku) ? "互动 " : "评论 ") + group.comments.length + " · 已点赞 " + group.comments.filter((item) => item.like === "accepted").length +
             " · 已回复 " + group.comments.filter((item) => item.reply === "accepted").length));
         row.type = "button";
@@ -1215,12 +1252,12 @@
       }
       const notice = access || (paused
         ? "B 站暂缓评论请求（HTTP " + state.platformStatus + "）。工作台将在 " + prettyTime(state.platformRetryAt) + " 后重新检查。"
-        : douyin && !state.account?.replies_enabled ? "可同步评论。使用一键回复前，请在账号与授权中开启评论回复许可。" : "");
+        : localDouyin ? noticeFeedback() : douyin && !state.account?.replies_enabled ? "可同步评论。使用一键回复前，请在账号与授权中开启评论回复许可。" : "");
       if (notice) {
         const status = element("p", "cw-status", notice);
         status.setAttribute("role", "status");
         content.append(status);
-        if (douyin && connected() && !state.account.notice_agent_enabled) {
+        if (!localDouyin && douyin && connected() && !state.account.notice_agent_enabled) {
           const enabling = state.busy.has("round-notices");
           const enable = button(enabling ? "正在核对账号…" : "一次授权评论工作台", "primary", () => void authorizeDouyinRoundAccess());
           enable.disabled = enabling;
@@ -1239,6 +1276,17 @@
     }
 
     function roundDetail(group, work) {
+      if (localDouyin) {
+        const context = element("section", "cw-timeline", element("h3", "", "互动通知"),
+          element("p", "muted", work ? "请到作品评论区核对原文和回复关系。" : "本机尚未匹配到公开作品。"),
+          work ? button("查看作品评论", "quiet", () => openWork(work.id)) : null);
+        const items = element("section", "cw-comments", element("h3", "", "通知记录"));
+        for (const item of group.comments) items.append(element("article", "cw-comment",
+          element("div", "", element("b", "", "类型 " + item.type),
+            element("time", "", (item.observed ? "收录于 " : "") + prettyTime(item.time))),
+          element("p", "", "通知编号 " + item.id)));
+        return element("div", "cw-panel cw-round-details", context, items);
+      }
       const likes = group.comments.filter((row) => row.like === "accepted").length;
       const replies = group.comments.filter((row) => row.reply === "accepted").length;
       const unavailable = group.comments.filter((row) => row.like === "unavailable" || row.reply === "unavailable").length;

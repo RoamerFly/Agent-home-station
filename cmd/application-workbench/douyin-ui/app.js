@@ -26,7 +26,27 @@
     if(url===base+"/workbench/comments")return call(JSON.parse(options.body));
     throw Error("当前独立版尚未接入该操作。");
   }
+  // Notification metadata is separate from comments and carries no reply grant.
+  function noticeRounds(items,works){
+    const known=new Set(works.map(work=>work.id));
+    const groups=new Map(), halfHour=30*60*1000;
+    for(const item of items||[]){
+      const start=Math.floor(Date.parse(item.time)/halfHour)*halfHour;
+      const id=start+"/"+item.work_id;
+      if(!groups.has(id))groups.set(id,{
+        id, workID:item.work_id, start, end:start+halfHour, comments:[],
+        state:known.has(item.work_id)?"matched":"unknown"
+      });
+      groups.get(id).comments.push(item);
+    }
+    return [...groups.values()];
+  }
   const localDouyin={
+    statuses:{matched:"已匹配作品",unknown:"作品待核对"},
+    noticeRounds,
+    notices:(revision,sync,cursor,limit)=>call(sync?
+      {revision,action:"notice-sync",allow_mark_read:true,cursor,limit}:
+      {revision,action:"notice-list"}),
     catalog:(revision,action)=>call({revision,action}),
     async gallery(url){
       const res=await post(url);

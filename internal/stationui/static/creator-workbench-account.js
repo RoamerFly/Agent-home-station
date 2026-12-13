@@ -182,6 +182,10 @@
         publishing.append(element("p", "muted", "只读访问本人公开作品的评论与楼中楼。同步时重新核对账号和作品。"),
           connected && !active ? grantSwitch("读取作品评论", account.comments_enabled,
             value => douyinAction("authorize", { allow_comments: value })) : null,
+          connected && !active ? disclosure("douyin-notices", "互动通知",
+            element("p", "muted", "开启时联网核对本人账号。仅在「执行回合」手动同步时读取，抖音可能将通知标为已读。关闭后隐藏本机记录。"),
+            grantSwitch("允许同步互动通知并接受可能标为已读", account.notices_enabled,
+              value => douyinAction(value ? "notice-enable" : "notice-disable", { allow_mark_read: value }))) : null,
           element("p", "muted", "断开后仍保留本机记录和原浏览器目录。切换账号时使用新目录。"));
         return;
       }
