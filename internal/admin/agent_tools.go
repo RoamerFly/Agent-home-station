@@ -59,7 +59,7 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 		snapshotWriteVisible = snapshotWriteVisible || tool.Name == "server_write"
 	}
 	if p.workspaceExecutionAllowed() && (c.Host.Mode == "files" || c.Host.Mode == "full") && projectWriteVisible {
-		tools = append(tools, agentTool("project_checkout_plugin", "Create or reopen an editable source copy of an installed plugin in the fish's conversation workspace. Copies verified package files only and preserves existing edits. Input {plugin_id:string}.", `{"type":"object","properties":{"plugin_id":{"type":"string"}},"required":["plugin_id"],"additionalProperties":false}`))
+		tools = append(tools, agentTool("project_checkout_plugin", "Create or reopen an editable source copy of an installed plugin in the fish's conversation workspace. Copies verified package files only and preserves existing edits. Pass package_digest from server_status to pin a version. Input {plugin_id:string,package_digest?:string}.", `{"type":"object","properties":{"plugin_id":{"type":"string"},"package_digest":{"type":"string","minLength":64,"maxLength":64}},"required":["plugin_id"],"additionalProperties":false}`))
 	}
 	if projectWriteVisible && p.privileged() {
 		tools = append(tools, projectReviewPluginTool())

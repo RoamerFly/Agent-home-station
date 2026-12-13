@@ -151,13 +151,14 @@ func (p *projectPluginPolicy) directoryStatus(ctx context.Context, cfg agenthost
 		dirs = append(dirs, agenthost.Directory{ID: id, Path: path, Source: source, Operations: ops})
 	}
 	scope := agentID("wechat-directories-v1", x.Account, x.OriginThread, x.Requester, strconv.FormatBool(x.Owner), strconv.Itoa(settings.Revision), p.installed.Digest, strconv.Itoa(p.installed.Revision), strconv.Itoa(p.configRevision))
+	dirs, scope = p.appendSources(dirs, read, write, scope)
 	page, err := agenthost.PageDirectories(scope, dirs, in.DirectoryQuery)
 	if err != nil {
 		return nil, err
 	}
 	roots, readonly := []string{}, []string{}
 	for _, dir := range page.Directories {
-		if slices.Contains(cfg.Roots, dir.Path) {
+		if slices.Contains(cfg.Roots, dir.Path) || dir.Source == "tool_checkout" {
 			roots = append(roots, dir.Path)
 		} else {
 			readonly = append(readonly, dir.Path)

@@ -125,20 +125,21 @@ func (p *permittedTools) projectPluginTools(ctx context.Context) []mcptools.Tool
 }
 
 type projectPluginPolicy struct {
-	p              *permittedTools
-	store          *pluginhost.Store
-	installed      pluginhost.InstalledPackage
-	configRevision int
-	catalog        []projectPluginTool
-	tool           projectPluginTool
-	request        projectPluginRequest
-	arguments      json.RawMessage
-	invocation     pluginhost.Invocation
-	authorization  string
-	admin          *speechAdminTestAuthority
-	mu             sync.Mutex
-	requested      bool
-	observed       json.RawMessage
+	p               *permittedTools
+	store           *pluginhost.Store
+	installed       pluginhost.InstalledPackage
+	configRevision  int
+	catalog         []projectPluginTool
+	sources, copies []pluginhost.InstalledPackage
+	tool            projectPluginTool
+	request         projectPluginRequest
+	arguments       json.RawMessage
+	invocation      pluginhost.Invocation
+	authorization   string
+	admin           *speechAdminTestAuthority
+	mu              sync.Mutex
+	requested       bool
+	observed        json.RawMessage
 }
 
 func (p *permittedTools) projectPluginAuthorization(raw json.RawMessage) string {
@@ -255,6 +256,9 @@ func (p *permittedTools) newProjectPluginPolicy(ctx context.Context, name string
 	if policy.admin != nil {
 		policy.invocation = pluginhost.Invocation{Account: policy.admin.Account, Thread: "host:project-console", Requester: "administrator", Purpose: "admin public project registry inspection", RequestKey: key, Authorization: policy.authorization}
 	}
+	if err := policy.pinSources(ctx); err != nil {
+		return nil, err
+	}
 	policy.arguments, _ = json.Marshal(policy.request)
 	return policy, nil
 }
@@ -312,7 +316,7 @@ func (p *projectPluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap p
 			return errors.New("project_plugin_job_changed")
 		}
 	}
-	return nil
+	return p.checkSources(ctx)
 }
 
 func (p *projectPluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, method string, raw json.RawMessage) (json.RawMessage, error) {
@@ -369,10 +373,21 @@ func (p *projectPluginPolicy) mediate(ctx context.Context, authorized func() boo
 	} else {
 		var cfg agenthost.Config
 		cfg, err = p.p.scopedHostConfig(p.request.Arguments)
+		// Refuse out-of-scope writes before the privileged effect ledger
+		// can describe a request that never ran as an uncertain write.
+		if err == nil && (p.tool.Operation == "write" || p.tool.Operation == "edit") {
+			var input agenthost.Input
+			if json.Unmarshal(p.request.Arguments, &input) != nil || !filepath.IsAbs(input.Path) || !slices.ContainsFunc(cfg.Roots, func(base string) bool { return pathWithin(base, input.Path) }) {
+				err = agenthost.ErrPathOutsideRoots
+			}
+		}
 		if err == nil {
 			call := func() (any, error) {
 				if p.tool.Operation == "status" {
 					return p.directoryStatus(ctx, cfg)
+				}
+				if len(p.sources) > 0 {
+					return p.readSource(ctx, cfg)
 				}
 				return (agenthost.Host{Config: cfg}).Call(ctx, "server_"+p.tool.Operation, p.request.Arguments)
 			}

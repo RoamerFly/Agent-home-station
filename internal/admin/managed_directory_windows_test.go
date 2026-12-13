@@ -40,3 +40,36 @@ func TestWindowsNotesRejectAncestorJunction(t *testing.T) {
 		t.Fatal("junction escaped notes grant", result)
 	}
 }
+
+func TestWindowsProjectSourceRejectsCheckoutJunction(t *testing.T) {
+	_, p := trustedAgent(t)
+	store := installProjectPluginTestRuntime(t, p)
+	item, err := store.Installed(t.Context(), projectPluginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := checkoutPluginDirectory(projectPluginID, item.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(p.executionContext().Conversation, "tool-sources")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	link := filepath.Join(root, name)
+	cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", link, outside)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err, string(output))
+	}
+	deniedAccountTool(t, p, "project_checkout_plugin", map[string]any{"plugin_id": projectPluginID, "package_digest": item.Digest})
+	for _, d := range readProjectDirectories(t, p, map[string]any{}).Directories {
+		if d.Path == link || d.Source == "tool_checkout" {
+			t.Fatal("redirected copy listed", d)
+		}
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatal("redirected copy changed", err)
+	}
+}

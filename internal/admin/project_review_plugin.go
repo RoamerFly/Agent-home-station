@@ -51,7 +51,7 @@ func (p *permittedTools) reviewPluginCheckout(ctx context.Context, raw json.RawM
 		return "", err
 	}
 	installed, err := store.Installed(ctx, in.PluginID)
-	if err != nil || installed.Removed || installed.Digest != in.Digest {
+	if err != nil || installed.Removed || !installed.Enabled || installed.Digest != in.Digest {
 		return "", toolInputError("当前安装包已变更。保留现有副本，重新检出当前版本后比对和测试。")
 	}
 	conversation, err := workspacefs.OpenPath(p.executionContext().Conversation)
@@ -114,7 +114,7 @@ func (p *permittedTools) reviewPluginCheckout(ctx context.Context, raw json.RawM
 		return "", err
 	}
 	current, err := store.Installed(ctx, in.PluginID)
-	if err != nil || current.Removed || current.Digest != installed.Digest || !p.privileged() || !p.projectCheckoutPluginAllowed(ctx) || !p.manager.agentTaskActive(p.trace) {
+	if err != nil || current.Removed || !current.Enabled || current.Revision != installed.Revision || current.Digest != installed.Digest || !p.privileged() || !p.projectCheckoutPluginAllowed(ctx) || !p.manager.agentTaskActive(p.trace) {
 		return "", toolInputError("plugin_review_authority_or_baseline_changed")
 	}
 	result, err := json.Marshal(map[string]any{"plugin_id": in.PluginID, "baseline_digest": in.Digest, "version": installed.Package.Version, "changes": changes,

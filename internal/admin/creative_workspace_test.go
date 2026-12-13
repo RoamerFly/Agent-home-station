@@ -57,6 +57,16 @@ func TestGroupCreationUsesFishWorkspaceWithoutOwnerIdentity(t *testing.T) {
 	if _, err := (agenthost.Host{Config: config}).Call(t.Context(), "server_write", write); err != nil {
 		t.Fatal("group project write failed", err)
 	}
+	if _, err := p.checkoutPluginSource(t.Context(), json.RawMessage(`{"plugin_id":"project-development"}`)); err == nil {
+		t.Fatal("unknown task acquired a checkout")
+	}
+	// Keep the original task identity and supply a real per-account record.
+	setTask := func(state string) {
+		f.manager.agent.mu.Lock()
+		defer f.manager.agent.mu.Unlock()
+		f.manager.agent.data.Tasks[p.trace.TaskID] = agentTask{ID: p.trace.TaskID, Account: p.trace.Account, Thread: p.trace.Thread, State: state}
+	}
+	setTask("running")
 	copy, err := p.checkoutPluginSource(t.Context(), json.RawMessage(`{"plugin_id":"project-development"}`))
 	if err != nil {
 		t.Fatal("group plugin source checkout failed", err)
@@ -66,5 +76,9 @@ func TestGroupCreationUsesFishWorkspaceWithoutOwnerIdentity(t *testing.T) {
 	}
 	if json.Unmarshal([]byte(copy), &checked) != nil || filepath.Dir(filepath.Dir(checked.Path)) != p.executionContext().Conversation {
 		t.Fatal("plugin source copy escaped conversation workspace", copy)
+	}
+	setTask("cancelled")
+	if _, err := p.checkoutPluginSource(t.Context(), json.RawMessage(`{"plugin_id":"project-development"}`)); err == nil {
+		t.Fatal("cancelled task reopened a checkout")
 	}
 }

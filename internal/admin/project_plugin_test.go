@@ -550,6 +550,21 @@ func TestLiveProjectPluginIsolatedRuntimeWithSyntheticWorkspace(t *testing.T) {
 	}
 	p.manager.packageRuntime, p.manager.packageRuntimeReady = controller, true
 	t.Cleanup(func() { _ = controller.Close() })
+	installed, err := store.Installed(t.Context(), projectPluginID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := store.PackageDirectory(installed.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := readProjectDirectories(t, p, map[string]any{})
+	page.expect(t, "installed_tool", dir, "list", "read", "search", "checkout")
+	manifest := filepath.Join(dir, "plugin.json")
+	if !strings.Contains(accountTool(t, p, "server_read", map[string]any{"path": manifest}), projectPluginID) {
+		t.Fatal("isolated read missed manifest")
+	}
+	deniedAccountTool(t, p, "server_write", map[string]any{"path": filepath.Join(dir, "blocked"), "content": "not writable"})
 	result, err := p.callProjectPlugin(t.Context(), "project_create", json.RawMessage(`{"name":"isolated-synthetic"}`))
 	if err != nil {
 		t.Fatal(err)
