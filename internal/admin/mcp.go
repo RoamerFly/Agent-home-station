@@ -186,7 +186,12 @@ func (p *permittedTools) enabled(name string) bool {
 		return p.pluginTaskAllowed()
 	}
 	if name == "music_rvc_start" || name == "music_sampling_options" || name == "music_local_start" || name == "music_local_status" || name == "music_reference_inspect" || name == "music_lyrics_compare" || name == "music_service_status" {
-		return len(p.yueTools()) > 0
+		for _, tool := range p.yueTools() {
+			if tool.Name == name {
+				return true
+			}
+		}
+		return false
 	}
 	if name == "speech_synthesize" || name == "music_generate" {
 		for _, t := range p.speechTools() {

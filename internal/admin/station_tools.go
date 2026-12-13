@@ -950,10 +950,28 @@ func (p *permittedTools) attachStationComfyArtifact(ctx context.Context, session
 	return p.stageOutputWithAsset(ctx, plugins.Output{Text: "工作站成品已准备为微信附件，尚未发送。", Media: []plugins.MediaResult{{Kind: kind, Data: content, MIMEType: mimeType, Filename: artifact.Filename}}}, &assetOriginal{Data: content, MIME: mimeType, Filename: artifact.Filename})
 }
 
-func (p *permittedTools) callStationTool(ctx context.Context, action string, raw json.RawMessage) (string, error) {
-	if !p.privileged() && !p.workspaceExecutionAllowed() {
-		return "", toolInputError("station_tool_not_authorized")
+// Pin the caller's role for this operation. A catalogue lookup, health probe
+// or idle stop may outlive the task or the caller's original permission.
+func (p *permittedTools) checkToolControl(ctx context.Context, owner bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	if !p.agentToolsAllowed() || owner != p.privileged() || !owner && !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) {
+		return toolInputError("station_tool_not_authorized")
+	}
+	return nil
+}
+
+func (p *permittedTools) callStationTool(ctx context.Context, action string, raw json.RawMessage) (reply string, callErr error) {
+	owner := p.privileged()
+	if err := p.checkToolControl(ctx, owner); err != nil {
+		return "", err
+	}
+	defer func() {
+		if err := p.checkToolControl(ctx, owner); err != nil {
+			reply, callErr = "", err
+		}
+	}()
 	var in struct {
 		Action        string `json:"action"`
 		ToolID        string `json:"tool_id"`
@@ -971,18 +989,15 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 	if in.ExecutionHost != "" && in.ExecutionHost != "auto" && in.ExecutionHost != "station" && in.ExecutionHost != "wechat" {
 		return "", toolInputError("station_tool_execution_host_invalid")
 	}
-	if in.ToolID != "" {
-		if _, err := stationToolIDs(in.ToolID); err != nil {
+	if in.ToolID != "" || action != "status" {
+		id, err := stationToolIDs(in.ToolID)
+		if err != nil {
 			return "", err
 		}
-	}
-	if action != "status" {
-		if _, err := stationToolIDs(in.ToolID); err != nil {
-			return "", err
-		}
+		in.ToolID = id
 	}
 	if in.ToolID == "music-bridge" {
-		return p.manageMusicBridge(ctx, action)
+		return p.manageMusicBridge(ctx, action, owner)
 	}
 	if action == "status" && in.ToolID == "" {
 		result := map[string]any{"detail": "station_tool_manage action=status tool_id=<id> execution_host=wechat|station"}
@@ -995,6 +1010,9 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 			}
 		}
 		if in.ExecutionHost != "wechat" {
+			if err := p.checkToolControl(ctx, owner); err != nil {
+				return "", err
+			}
 			session, err := p.stationToolLogin(ctx)
 			if err == nil {
 				var data []byte
@@ -1005,6 +1023,9 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 					}
 					err = json.Unmarshal(data, &view)
 					if err == nil {
+						if err := p.checkToolControl(ctx, owner); err != nil {
+							return "", err
+						}
 						result["station_tools"] = compactStationToolStatus(view.Tools)
 						result["music_bridge"] = p.musicBridgeStatus(ctx)
 					}
@@ -1024,18 +1045,21 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 	preferStation = preferStation && (in.ToolID == "rvc" || in.ToolID == "yue")
 	if in.ExecutionHost != "station" && !preferStation {
 		if in.ExecutionHost == "wechat" {
-			return p.manageWechatTool(ctx, action, in.ToolID)
+			return p.manageWechatTool(ctx, action, in.ToolID, owner)
 		}
 		installed, err := p.wechatToolInstalled(ctx, in.ToolID)
 		if err != nil {
 			return "", errors.New("wechat_tool_status_unavailable")
 		}
 		if installed {
-			return p.manageWechatTool(ctx, action, in.ToolID)
+			return p.manageWechatTool(ctx, action, in.ToolID, owner)
 		}
 	}
 	session, err := p.stationToolLogin(ctx)
 	if err != nil {
+		return "", err
+	}
+	if err := p.checkToolControl(ctx, owner); err != nil {
 		return "", err
 	}
 	if action == "status" {
@@ -1058,7 +1082,7 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 		}
 		return "", errors.New("station_tool_not_found")
 	}
-	id, _ := stationToolIDs(in.ToolID)
+	id := in.ToolID
 	data, err := p.stationToolRequest(ctx, session, http.MethodGet, stationAgentCatalog, nil)
 	if err != nil {
 		return "", err
@@ -1079,7 +1103,10 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 	if current == nil {
 		return "", errors.New("station_tool_not_found")
 	}
-	if action == "enable" && (!current.Installed || !current.ExternalPackage && !p.privileged()) {
+	if err := p.checkToolControl(ctx, owner); err != nil {
+		return "", err
+	}
+	if action == "enable" && (!current.Installed || !current.ExternalPackage && !owner) {
 		return "", errors.New("station_tool_owner_install_required")
 	}
 	if action == "start" || action == "restart" {
@@ -1088,7 +1115,7 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 		}
 	}
 	path := "/api/local/project-tools/" + url.PathEscape(id) + "?view=agent"
-	response, err := p.stationToolRequest(ctx, session, http.MethodPut, path, map[string]any{"action": action, "revision": current.Revision, "idle_only": action == "repair" || !p.privileged()})
+	response, err := p.stationToolRequest(ctx, session, http.MethodPut, path, map[string]any{"action": action, "revision": current.Revision, "idle_only": action == "repair" || !owner})
 	if err != nil {
 		return "", err
 	}

@@ -55,6 +55,23 @@ type yueHealth struct {
 	Ready               bool   `json:"ready"`
 }
 
+// The owner diagnostics include a voice profile and may describe local
+// failures. Only expose host-defined state and recovery hints to the Agent.
+func (h yueHealth) agentStatus() yueHealth {
+	status := yueHealth{BridgeVersion: h.BridgeVersion, State: h.State, Ready: h.Ready}
+	switch h.State {
+	case "ready":
+		status.Message = "YuE 桥接和生成后端均已就绪"
+	case "stopped":
+		status.Message = "本机音乐服务已停止，可用 station_tool_manage 的 ensure_ready 检查并启动 music-bridge"
+	case "backend_unavailable":
+		status.Message = "生成后端未就绪，请先检查服务状态"
+	default:
+		status.Message = "音乐桥未就绪，请根据状态检查本机配置与连接"
+	}
+	return status
+}
+
 func (p *permittedTools) probeYuE(ctx context.Context) yueHealth {
 	if !p.manager.localMusicPluginConfigured(ctx) {
 		return yueHealth{State: "migration_required", Message: "请安装、授权并配置音乐工具的本地桥接；旧版语音配置不再直接授权音乐请求"}
@@ -103,7 +120,11 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 		return string(data), err
 	}
 	if name == "music_service_status" {
-		result, err := json.Marshal(p.probeYuE(ctx))
+		health := p.probeYuE(ctx)
+		if !p.enabled(name) || p.localMusicAuthorization() == "" {
+			return "", toolInputError("music_service_status_not_authorized")
+		}
+		result, err := json.Marshal(health.agentStatus())
 		return string(result), err
 	}
 	var in struct {

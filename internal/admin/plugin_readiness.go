@@ -58,6 +58,11 @@ func missingRequiredFields(ctx context.Context, store *pluginhost.Store, id stri
 }
 
 func pluginReadiness(ctx context.Context, store *pluginhost.Store, controller *pluginruntime.Controller, installed pluginhost.InstalledPackage, connected bool) pluginPackageReadiness {
+	return packageReadiness(ctx, store, controller, installed, connected, true)
+}
+
+// Agent status has no need to open the account's private schema or settings.
+func packageReadiness(ctx context.Context, store *pluginhost.Store, controller *pluginruntime.Controller, installed pluginhost.InstalledPackage, connected, includeFields bool) pluginPackageReadiness {
 	if controller == nil {
 		return readinessReason("runtime_unavailable", "runtime_controller_unavailable", "工具执行环境状态不可用")
 	}
@@ -70,7 +75,7 @@ func pluginReadiness(ctx context.Context, store *pluginhost.Store, controller *p
 		result := readinessReason("not_enableable", dependency.Code, pluginDependencyMessage(dependency))
 		if dependency.Code == "dependency_configuration" {
 			result.State = "needs_configuration"
-			if dependency.Dependency == installed.Package.ID {
+			if includeFields && dependency.Dependency == installed.Package.ID {
 				result.MissingRequiredFields = missingRequiredFields(ctx, store, installed.Package.ID)
 			}
 		}

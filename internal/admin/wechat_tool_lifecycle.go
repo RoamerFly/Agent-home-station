@@ -70,7 +70,7 @@ func wechatToolStatus(ctx context.Context, store *pluginhost.Store, h *pluginrun
 		ExecutionHost: "wechat", ID: item.Package.ID, Name: item.Package.Name,
 		Version: item.Package.Version, Digest: item.Digest, Installed: true,
 		Enabled: item.Enabled, Revision: item.Revision, State: "stopped", RuntimeReady: ready,
-		Readiness: pluginReadiness(ctx, store, h, item, ready),
+		Readiness: packageReadiness(ctx, store, h, item, ready, false),
 	}
 	if h != nil {
 		status := h.Status(item.Package.ID)
@@ -118,19 +118,43 @@ func (p *permittedTools) wechatToolList(ctx context.Context) ([]wechatToolView, 
 	return views, nil
 }
 
-func (p *permittedTools) manageWechatTool(ctx context.Context, action, id string) (string, error) {
+// Never relay the executor's raw failure or host filesystem paths.
+func wechatToolControlError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, pluginhost.ErrRevision):
+		return toolInputError("wechat_tool_revision_changed")
+	case err.Error() == "tool_busy_wait_for_completion", err.Error() == "managed_service_owner_busy":
+		return toolInputError("tool_busy_wait_for_completion")
+	default:
+		return toolInputError("wechat_tool_operation_failed_check_status")
+	}
+}
+
+func (p *permittedTools) manageWechatTool(ctx context.Context, action, id string, owner bool) (string, error) {
+	// StopIdleSession also stops managed services owned by the package.
+	// An explicit WeChat package request must respect the bridge owner rule.
+	if id == "music" && !owner && (action == "stop" || action == "restart" || action == "repair") {
+		return "", toolInputError("wechat_music_control_requires_owner")
+	}
 	store, h, ready, err := p.wechatToolRuntime()
 	if err != nil {
-		return "", err
+		return "", errors.New("wechat_tool_runtime_unavailable")
 	}
 	item, err := store.Installed(ctx, id)
 	if err != nil || item.Removed {
 		return "", errors.New("wechat_tool_not_installed")
 	}
-	if action != "status" && h == nil || action != "status" && !ready {
+	if err := p.checkToolControl(ctx, owner); err != nil {
+		return "", err
+	}
+	if action != "status" && (h == nil || !ready) {
 		return "", errors.New("wechat_tool_runtime_unavailable")
 	}
-	if action == "enable" && !p.privileged() {
+	if action == "enable" && !owner {
 		return "", errors.New("wechat_tool_owner_enable_required")
 	}
 	if (action == "start" || action == "restart" || action == "ensure_ready" || action == "repair") && !item.Enabled {
@@ -149,19 +173,22 @@ func (p *permittedTools) manageWechatTool(ctx context.Context, action, id string
 			err = h.StopIdleSession(ctx, id, item.Revision)
 		}
 		if err == nil {
+			err = p.checkToolControl(ctx, owner)
+		}
+		if err == nil {
 			err = h.EnsureStarted(ctx, id, item.Revision)
 		}
 	}
 	if err != nil {
-		return "", err
+		return "", wechatToolControlError(err)
 	}
 	item, err = store.Installed(ctx, id)
-	if err != nil {
-		return "", err
+	if err != nil || item.Removed {
+		return "", errors.New("wechat_tool_status_unavailable")
 	}
 	view, err := wechatToolStatus(ctx, store, h, ready, item, true)
 	if err != nil {
-		return "", err
+		return "", errors.New("wechat_tool_status_unavailable")
 	}
 	out, _ := json.Marshal(view)
 	return string(out), nil
