@@ -156,6 +156,8 @@ func (s *localModelStore) Save(input LocalModelInput) (LocalModelSettings, error
 		key = ""
 	} else if input.APIKey != "" {
 		key = input.APIKey
+	} else if key != "" && (input.Provider != current.Provider || input.BaseURL != current.BaseURL) {
+		return LocalModelSettings{}, errors.New("更换服务商或接口地址时请重新填写对应的 API Key，或先清除旧密钥")
 	}
 	next := localModelRecord{LocalModelSettings: input.LocalModelSettings, APIKey: key}
 	if s.personaPath != "" {
@@ -234,14 +236,15 @@ func (s *localModelStore) clientSnapshotForRole(selection localChatModelSelectio
 	}
 	thinking := record.ThinkingEnabled
 	model, err := deepseek.NewWithAPIKey(deepseek.Config{
-		BaseURL:         record.BaseURL,
-		Model:           record.Model,
-		SystemPrompt:    record.Persona,
-		MaxTokens:       record.MaxTokens,
-		ThinkingEnabled: &thinking,
-		ReasoningEffort: record.ReasoningEffort,
-		Compatible:      record.Provider == "openai-compatible",
-		OnUsage:         usage,
+		BaseURL:           record.BaseURL,
+		Model:             record.Model,
+		SystemPrompt:      record.Persona,
+		MaxTokens:         record.MaxTokens,
+		ThinkingEnabled:   &thinking,
+		ReasoningEffort:   record.ReasoningEffort,
+		Compatible:        record.Provider == "openai-compatible",
+		AllowLoopbackHTTP: true,
+		OnUsage:           usage,
 	}, record.APIKey)
 	if err != nil {
 		return nil, settings, err
@@ -326,13 +329,14 @@ func validateLocalModelRecord(record localModelRecord) error {
 	thinking := record.ThinkingEnabled
 	key := localValidationAPIKey(record.APIKey)
 	_, err := deepseek.NewWithAPIKey(deepseek.Config{
-		BaseURL:         record.BaseURL,
-		Model:           record.Model,
-		SystemPrompt:    record.Persona,
-		MaxTokens:       record.MaxTokens,
-		ThinkingEnabled: &thinking,
-		ReasoningEffort: record.ReasoningEffort,
-		Compatible:      record.Provider == "openai-compatible",
+		BaseURL:           record.BaseURL,
+		Model:             record.Model,
+		SystemPrompt:      record.Persona,
+		MaxTokens:         record.MaxTokens,
+		ThinkingEnabled:   &thinking,
+		ReasoningEffort:   record.ReasoningEffort,
+		Compatible:        record.Provider == "openai-compatible",
+		AllowLoopbackHTTP: true,
 	}, key)
 	if err != nil {
 		return errors.New("请检查本机聊天模型地址、名称、输出和思考设置")

@@ -16,7 +16,7 @@ import (
 // Models fetches the authenticated provider catalogue without generating text.
 func (c *Client) Models(ctx context.Context) ([]string, error) {
 	u, err := url.Parse(c.endpoint)
-	if err != nil || u.Scheme != "https" {
+	if err != nil || (u.Scheme != "https" && !(c.compatible && loopbackModelURL(u))) {
 		return nil, errors.New("model_catalogue_address_invalid")
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/chat/completions") + "/models"

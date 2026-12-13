@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,6 +28,7 @@ type Config struct {
 	ReasoningEffort         string
 	ToolMaxTokens           int
 	Compatible              bool
+	AllowLoopbackHTTP       bool // Explicitly enabled only for a local compatible server.
 	OnUsage                 func(Usage)
 }
 type Client struct {
@@ -80,6 +82,16 @@ func NewWithAPIKey(config Config, key string) (*Client, error) {
 	return newConfiguredClient(config, key)
 }
 
+// Require a literal loopback address and a specific port. Never resolve a
+// hostname or consult a proxy to select the destination of a plaintext call.
+func loopbackModelURL(u *url.URL) bool {
+	if u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") {
+		return false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	return err == nil && port != 0 && u.Host == net.JoinHostPort(u.Hostname(), u.Port())
+}
+
 func normalizeConfig(config Config) (Config, error) {
 	if config.BaseURL == "" {
 		config.BaseURL = "https://api.deepseek.com"
@@ -109,7 +121,8 @@ func normalizeConfig(config Config) (Config, error) {
 		return Config{}, errors.New("invalid reasoning effort")
 	}
 	u, err := url.Parse(config.BaseURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Scheme != "https" && !(config.Compatible && config.AllowLoopbackHTTP && loopbackModelURL(u))) {
 		return Config{}, errors.New("DeepSeek base URL must be HTTPS")
 	}
 	if len(config.Model) > 128 || strings.ContainsAny(config.Model, "\r\n\x00") {

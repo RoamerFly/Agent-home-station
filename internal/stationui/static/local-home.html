@@ -343,7 +343,8 @@
                   </label>
                 </div>
                 <label>接口地址
-                  <input id="model-base-url" name="base_url" type="url" placeholder="https://api.deepseek.com" required>
+                  <input id="model-base-url" name="base_url" type="url" placeholder="https://api.deepseek.com" aria-describedby="model-url-note" required>
+                  <small id="model-url-note">远程服务使用 HTTPS。本机 OpenAI 兼容服务可填 http://127.0.0.1:端口/v1。切换地址时请重新填写对应密钥。</small>
                 </label>
                 <div class="field-grid">
                   <label>单次回复上限
