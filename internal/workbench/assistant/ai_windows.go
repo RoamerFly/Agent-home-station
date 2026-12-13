@@ -239,6 +239,7 @@ type generateRequest struct {
 }
 
 type suggestion struct {
+	Notice   string `json:"notice,omitempty"`
 	Text     string `json:"text"`
 	Source   string `json:"source"`
 	Model    string `json:"model"`
@@ -246,15 +247,8 @@ type suggestion struct {
 	Inherit  bool   `json:"inherit"`
 }
 
-func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion, error) {
+func (s *Store) compose(ctx context.Context, input generateRequest, cfg settings, task *generation) (suggestion, error) {
 	var empty suggestion
-	cfg, err := s.read()
-	if err != nil {
-		return empty, err
-	}
-	if cfg.Revision == "" || cfg.Revision != input.Revision {
-		return empty, errChanged
-	}
 	check := func(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -267,6 +261,8 @@ func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion
 	}
 	if cfg.Source == "station" {
 		reply, e := s.station(ctx, cfg, workbenchlink.Request{Operation: "draft", Revision: cfg.Revision, Comment: input.Comment, Role: cfg.Role, Inherit: cfg.Inherit})
+		task.Model, task.Meter = reply.Model, reply.Meter
+		task.Inherit = cfg.Inherit && (reply.Text != "" || reply.Meter.PersonaVersion != "")
 		if err := check(ctx); err != nil {
 			return empty, err
 		}
@@ -286,8 +282,9 @@ func (s *Store) generate(ctx context.Context, input generateRequest) (suggestion
 		system += "\n本工作台的角色与表达偏好\n" + cfg.Role
 	}
 	body, _ := json.Marshal(input.Comment)
+	ctx = deepseek.WithUsageObserver(ctx, task.Meter.Observe)
 	answer, e := c.Chat(deepseek.WithRequestGuard(ctx, check), system, []map[string]string{{"role": "user", "content": string(body)}})
-	if err = check(ctx); err != nil {
+	if err := check(ctx); err != nil {
 		return empty, err
 	}
 	if e != nil || strings.TrimSpace(answer) == "" {
@@ -389,6 +386,7 @@ func (s *Store) Register(mux *http.ServeMux) {
 		d, e := s.draft(req.Target, req.Save)
 		respond(w, d, e)
 	})
+	mux.HandleFunc("POST /api/generations", s.history)
 	mux.HandleFunc("POST /api/generate", func(w http.ResponseWriter, r *http.Request) {
 		var in generateRequest
 		if !readRequest(r, &in) || !in.Target.valid() || strings.TrimSpace(in.Comment.Message) == "" {

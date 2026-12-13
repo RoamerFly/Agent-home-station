@@ -53,13 +53,25 @@ def desktop(exe, root):
         assert "人工" not in str(request)
 
 
+def open_reply(page):
+    page.locator(".cw-thread-actions button").first.click()
+    page.locator(".cw-public-replies").get_by_role("button", name="回复", exact=True).first.click()
+    expect(page.locator("#draft")).to_be_enabled()
+
+
 def check_assistant(page, model, restart):
-    page.locator("#replies .reply").nth(1).click()
+    open_reply(page)
     expect(page.locator("#to")).to_contain_text("山间放映室")
     expect(page.locator("#draft")).to_be_enabled()
     if restart:
         expect(page.locator("#draft")).to_have_value("人工核对后的草稿")
         expect(page.locator("#providerLabel")).to_contain_text("test-model")
+        with page.expect_response("**/api/generations") as response:
+            page.get_by_role("button", name="执行回合").click()
+        row, = response.value.json()
+        assert row["source"] == "independent" and row["state"] == "generated"
+        assert row["meter"]["attempts"] == 1 and row["meter"]["reported"] == 0
+        expect(page.locator(".cw-round-list")).to_contain_text("用量未知")
         page.locator("#settingsButton").click()
         expect(page.locator("#credential")).to_have_value("")
         expect(page.locator("#role")).to_have_value("测试账号人设")
@@ -88,7 +100,7 @@ def check_assistant(page, model, restart):
     page.locator("#draft").fill("人工核对后的草稿")
     page.locator("#saveDraft").click()
     expect(page.locator("#draftStatus")).to_have_text("已保存到本机")
-    page.locator("#replies .reply").first.click()
+    page.locator(".cw-comment-entry").first.get_by_role("button", name="回复", exact=True).click()
     expect(page.locator("#draft")).to_be_enabled()
     expect(page.locator("#draft")).to_have_value("")
 
@@ -107,39 +119,44 @@ def exercise(exe, root, model, restart):
                 page.on("pageerror", lambda err: errors.append(str(err)))
                 page.on("request", lambda req: errors.append("external request") if not req.url.startswith(url.split("#")[0]) else None)
                 page.goto(url)
-                expect(page.get_by_role("heading", name="从一份评论文件开始")).to_be_visible()
+                page.set_default_timeout(6000)
+                expect(page.locator(".cw-nav")).to_have_text(["总览与聊天", "执行回合", "作品与发布", "角色及设置"])
+                expect(page.locator(".cw-usage-board")).to_be_visible()
+                static = Path(__file__).resolve().parents[1] / "internal/stationui/static"
+                for asset in ("creator-workbench.html", "creator-workbench.css", "creator-workbench.js"):
+                    path = "/" if asset.endswith(".html") else "/assets/" + asset
+                    assert page.request.get(url.split("/#")[0] + path).body() == (static / asset).read_bytes()
                 page.get_by_role("button", name="查看示例").click()
-                expect(page.locator("#replies article")).to_have_count(3)
-                expect(page.locator("#replies")).to_contain_text("谢谢")
-                page.get_by_role("button", name="最热").click()
-                expect(page.locator("#replies")).to_contain_text("长镜头")
-                page.locator("#list button").nth(1).click()
-                expect(page.locator("#replies article")).to_have_count(3)
+                expect(page.locator(".cw-public-comment-list article")).to_have_count(3)
+                page.get_by_label("评论排序").select_option("hot")
+                expect(page.locator(".cw-comment").first).to_contain_text("长镜头")
+                page.get_by_label("评论排序").select_option("time")
+                expect(page.locator(".cw-comment").first).to_contain_text("海边日出")
                 page.locator("#size").fill("1")
-                page.locator("#size").press("Enter")
                 page.locator("#size").blur()
-                expect(page.locator("#list button")).to_have_count(1)
-                page.locator("#pages").get_by_text("下页").click()
-                expect(page.locator("#more")).to_contain_text("1 / 2")
-                page.locator("#more").get_by_text("下页").click()
-                expect(page.locator("#replies")).to_contain_text("谢谢")
+                expect(page.locator(".cw-public-comment-list article")).to_have_count(1)
+                page.locator(".cw-public-comment-list").get_by_role("button", name="加载更多").click()
+                expect(page.locator(".cw-public-comment-list article")).to_have_count(2)
+                page.locator(".cw-thread-actions button").first.click()
+                page.locator(".cw-public-replies").get_by_role("button", name="加载更多").click()
+                expect(page.locator(".cw-public-replies")).to_contain_text("谢谢")
                 sample = root / "测试 快照.json"
                 sample.write_text(json.dumps(dict(version=1, application="bilibili", bvid="BV1GJ411x7h7",
                     synced_at=123, comments=[dict(id="123", author="作者", message="<b>测试</b>")])), "utf8")
                 page.locator("#pick").set_input_files(sample)
-                expect(page.locator("#work")).to_have_text("BV1GJ411x7h7")
-                expect(page.locator("#list .message")).to_have_text("<b>测试</b>")
+                expect(page.locator(".cw-public-work-title")).to_have_text("BV1GJ411x7h7")
+                expect(page.locator(".cw-public-comment-body > p").first).to_have_text("<b>测试</b>")
                 bad = root / "损坏.json"
                 bad.write_text("{}", "utf8")
                 page.locator("#pick").set_input_files(bad)
                 expect(page.get_by_role("alert")).to_contain_text("有效")
-                expect(page.locator("#list .message")).to_have_text("<b>测试</b>")
+                expect(page.locator(".cw-public-comment-body > p").first).to_have_text("<b>测试</b>")
                 page.set_viewport_size({"width": 780, "height": 580})
-                page.locator("#reset").click()
-                expect(page.locator("#start")).to_be_visible()
+                page.get_by_role("button", name="关闭文件").click()
+                expect(page.locator(".cw-work-row")).to_have_count(1)
                 page.reload()
                 page.locator("#demo").click()
-                expect(page.locator("#replies article")).to_have_count(3)
+                expect(page.locator(".cw-public-comment-list article")).to_have_count(3)
                 check_assistant(page, model, restart)
                 assert not errors, errors
                 browser.close()

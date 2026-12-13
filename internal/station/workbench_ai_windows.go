@@ -2,10 +2,14 @@ package station
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +21,13 @@ import (
 )
 
 type workbenchLease struct {
-	grant  workbenchlink.Grant
-	login  *http.Request
-	owner  stationservices.Owner
-	ctx    context.Context
-	cancel context.CancelFunc
-	seen   map[string]int64
+	roleSalt string
+	grant    workbenchlink.Grant
+	login    *http.Request
+	owner    stationservices.Owner
+	ctx      context.Context
+	cancel   context.CancelFunc
+	seen     map[string]int64
 }
 
 type workbenchAI struct {
@@ -93,7 +98,7 @@ func (a *workbenchAI) settings(w http.ResponseWriter, r *http.Request) {
 			session := &http.Request{Header: make(http.Header)}
 			session.AddCookie(&http.Cookie{Name: localOwnerCookie, Value: login})
 			ctx, cancel := context.WithCancel(a.chat.ctx)
-			a.active = &workbenchLease{grant: grant, login: session, owner: owner, ctx: ctx, cancel: cancel, seen: map[string]int64{}}
+			a.active = &workbenchLease{roleSalt: rand.Text(), grant: grant, login: session, owner: owner, ctx: ctx, cancel: cancel, seen: map[string]int64{}}
 		case "revoke":
 			if a.active != nil {
 				a.active.cancel()
@@ -187,12 +192,21 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 	}
 	system := workbenchlink.Instruction + applicationPersonaPolicy(settings.Persona, localAppPersona{IncludeWorkstation: req.Inherit, Persona: req.Role})
 	message, _ := json.Marshal(req.Comment)
+	reply := workbenchlink.Reply{Model: settings.Model}
+	reply.Meter.StationRevision = strconv.FormatUint(settings.Revision, 10)
+	if req.Inherit {
+		// Per-session fingerprint. Never send the document or its unsalted hash.
+		digest := sha256.Sum256([]byte(l.roleSalt + settings.Persona))
+		reply.Meter.PersonaVersion = fmt.Sprintf("%x", digest[:12])
+	}
+	ctx = deepseek.WithUsageObserver(ctx, reply.Meter.Observe)
 	answer, err := model.Chat(deepseek.WithRequestGuard(ctx, guard), system, []map[string]string{{"role": "user", "content": string(message)}})
 	if guard(ctx) != nil {
-		return changed
+		reply.Error = changed.Error
+	} else if err != nil || strings.TrimSpace(answer) == "" {
+		reply.Error = "工作站模型未返回可用回复，原草稿已保留"
+	} else {
+		reply.Text = answer
 	}
-	if err != nil || strings.TrimSpace(answer) == "" {
-		return workbenchlink.Reply{Error: "工作站模型未返回可用回复，原草稿已保留"}
-	}
-	return workbenchlink.Reply{Text: answer, Model: settings.Model}
+	return reply
 }

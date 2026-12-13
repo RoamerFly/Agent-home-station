@@ -48,6 +48,7 @@ type Request struct {
 }
 
 type Reply struct {
+	Meter Meter
 	Model string
 	Text  string
 	Error string
@@ -184,7 +185,7 @@ func (g Grant) Call(ctx context.Context, req Request) (Reply, error) {
 		return Reply{}, ErrOffline
 	}
 	if result.Error != "" {
-		return Reply{}, errors.New(result.Error)
+		return result, errors.New(result.Error)
 	}
 	return result, nil
 }

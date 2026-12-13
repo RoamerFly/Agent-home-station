@@ -1,11 +1,65 @@
 "use strict";
 
-let config, editing, pending, configTask;
-async function request(path, data, signal) {
-  const response = await post("/api/"+path, JSON.stringify(data),signal);
-  if (!response.ok) throw Error((await response.text()).trim() || "本机连接失败，请重新打开工作台。");
-  return response.json();
+// The shared creator workbench owns navigation, layout and comment threads.
+// Keep the same editor node when the work list or the comment column redraws.
+window.createStandaloneAssistant = function (host, request) {
+const {button, element, field, select, pill} = host.ui;
+const controls = new Map();
+const $ = id => controls.get(id);
+function bind(id, node, props={}) {
+  controls.set(id, node);
+  return Object.assign(node, {id}, props);
 }
+const input = (id,type,placeholder,required=false) => bind(id,element("input"),{type,placeholder,required});
+const action = (id,label,kind="quiet") => bind(id,button(label,kind));
+const tools = (...items) => element("div","cw-tools",...items);
+const editor=bind("editor",element("div","cw-comment-form cw-inline-review",
+  element("div","cw-titleline",bind("to",element("strong")),action("providerLabel","角色及设置")),
+  bind("proposal",element("div","readonly",tools(element("b","","AI 建议"),action("dismiss","丢弃建议"),action("accept","采用到草稿")),
+    bind("suggestion",element("p","cw-message-body"))),{hidden:true}),
+  bind("draft",element("textarea"),{rows:3,placeholder:"写下回复，保存到本机。不会发送到平台。"}),
+  element("div","cw-comment-compose-tools",action("cancelEdit","取消"),tools(action("generate","生成建议"),action("saveDraft","保存草稿","primary"))),
+  bind("draftStatus",element("p","cw-status"))),{hidden:true});
+$("draft").setAttribute("aria-label","回复草稿");
+$("draftStatus").setAttribute("role","status");
+$("cancelEdit").onclick=leaveDraft;
+let page, previous="overview", reads=0;
+function settings({intro,form,appRole,count}) {
+  if(page) return page;
+  bind("aiForm",form,{autocomplete:"off"});
+  bind("role",appRole,{disabled:false});
+  const source = bind("source",select([["independent","独立配置 AI"],["station","连接工作站"]],"independent"));
+  source.setAttribute("aria-label","AI 来源");
+  const station = bind("stationFields",element("div","",
+    field("工作站角色设定",element("div","cw-shared-role",
+      element("label","",input("inherit","checkbox",""),"继承工作站人格"),
+      element("small","muted","请在工作站「角色与模型」允许 B 站连接。重启工作站后需重新授权并保存连接。断开时保留本机草稿。")))),{hidden:true});
+  const independent=bind("independentFields",element("div","",
+    field("服务商",bind("provider",select([["compatible","OpenAI 兼容接口"],["deepseek","DeepSeek"]],"compatible"))),
+    field("服务基础地址",element("div","",input("endpoint","url","https://example.com/v1",true),
+      element("small","muted","不填 /chat/completions。本机免密接口可用 http://127.0.0.1:端口/v1。"))),
+    field("模型名称",input("model","text","服务商提供的模型 ID",true)),
+    bind("thinkingField",field("思考强度",bind("thinking",select([["off","关闭"],["low","低"],["high","高"],["max","最高"]],"off")))),
+    field("API 密钥",element("div","",input("credential","password","本机免密服务可留空"),action("forget","清除已保存密钥"))),
+    field("工作站角色设定",element("div","readonly","独立 AI 仅使用本工作台角色，不能继承工作站人格。"))));
+  $("credential").autocomplete="new-password";
+  const save=action("saveSettings","保存设置","primary");
+  save.type="submit";
+  form.append(element("h3","","角色设定"),field("AI 来源",source),station,independent,
+    field("应用内角色设定",element("div","",appRole,count)),
+    element("small","muted","保存将停止当前生成并保留草稿。生成建议会将所选评论和角色信息交给模型，可能产生费用。"),
+    element("hr"),tools(save,action("probe","测试连接"),bind("probeNote",element("small")),action("closeSettings","返回")),
+    bind("settingsStatus",element("p","cw-status")));
+  $("settingsStatus").setAttribute("role","status");
+  const preview=element("aside","cw-panel cw-persona-preview",element("h3","cw-side-heading","当前生效的角色顺序"),
+    element("ol","",element("li","",element("b","","应用内角色设定（优先）"),bind("activeRole",element("p"))),
+    element("li","",element("b","","工作站角色设定"),bind("activeInheritance",element("p")))),
+    element("div","cw-side-heading","账号与授权"),pill("未连接","neutral"),element("p","muted","独立版当前可浏览本地评论文件，账号登录暂未接入。"));
+  page=element("div","cw-page",intro,element("div","cw-settings",form,preview));
+  wireSettings();
+  return page;
+}
+let config, editing, pending, configTask;
 const statusText = text => { $("draftStatus").textContent=text; };
 const settingsText = text => { $("settingsStatus").textContent=text; };
 function updateConfig(next) {
@@ -25,19 +79,14 @@ function showProvider() {
 }
 function showSource() {
   const connected=$("source").value==="station";
-  $("independentFields").hidden=$("independentFields").disabled=connected;
+  $("independentFields").hidden=connected;
+  $("independentFields").querySelectorAll("input,select,button").forEach(control=>control.disabled=connected);
   $("stationFields").hidden=!connected;
   $("inherit").disabled=!connected;
   if (!connected) $("inherit").checked=false;
   $("probeNote").textContent=connected?"仅检查工作站授权":"仅读取模型列表";
   $("forget").hidden=!config.has_key || config.source==="station";
 }
-$("source").onchange=()=>{
-  $("inherit").checked=$("source").value==="station" && config.previous_inheritance;
-  $("credential").value="";
-  showSource();
-  settingsText("");
-};
 function fillSettings(v) {
   updateConfig(v);
   $("source").value=v.source||"independent";
@@ -47,11 +96,22 @@ function fillSettings(v) {
   $("model").value=v.model;
   $("thinking").value=v.thinking;
   $("role").value=v.role;
+  $("role").dispatchEvent(new Event("input"));
+  $("activeRole").textContent=v.role.slice(0,200)||"可编辑应用内角色 Markdown。";
+  $("activeInheritance").textContent=v.source==="station"&&v.inherit?(v.ready?"已启用":"工作站未连接"):"未启用";
   $("credential").value="";
   $("credential").placeholder=v.has_key?"已保存，留空可保留当前密钥":"本机免密服务可留空";
   showSource();
   showProvider();
 }
+function wireSettings(){
+$("closeSettings").onclick=()=>host.showPage(previous);
+$("source").onchange=()=>{
+  $("inherit").checked=$("source").value==="station" && config.previous_inheritance;
+  $("credential").value="";
+  showSource();
+  settingsText("");
+};
 $("endpoint").oninput=()=>{
   if ($("endpoint").value.trim()!==config.base_url) $("credential").value="";
 };
@@ -60,21 +120,43 @@ $("provider").onchange=()=>{
   $("endpoint").value=config.provider===$("provider").value?config.base_url:"";
   showProvider();
 };
-async function openSettings(){
+$("aiForm").onsubmit=e=>{e.preventDefault();configure("save");};
+$("forget").onclick=()=>{if(confirm("清除独立 AI 的已保存密钥？本地草稿会保留。")) configure("forget");};
+$("probe").onclick=()=>{if($("aiForm").reportValidity()) configure("probe");};
+
+}
+function openSettings(){host.showPage("settings");}
+$("providerLabel").onclick=openSettings;
+async function loadSettings(){
+  const seq=++reads;
+  const inputs=page?.querySelectorAll("input,select,textarea,button");
+  if(host.state.page==="settings"){
+    inputs.forEach(e=>e.disabled=true);
+    settingsText("正在读取设置…");
+  }
   try {
     const v=await request("settings");
-    fillSettings(v);
-    settingsText(v.notice || (v.ready?"当前模型为 "+(v.station_model||v.model):""));
-    $("settings").showModal();
-    $("settings").scrollTop=0;
-  } catch(e){report(e.message);}
+    if(seq!==reads) return;
+    if(host.state.page==="settings"){
+      inputs.forEach(e=>e.disabled=false);
+      fillSettings(v);
+      settingsText(v.notice || (v.ready?"当前模型为 "+(v.station_model||v.model):""));
+    }else updateConfig(v);
+  } catch(e){
+    if(seq===reads && host.state.page==="settings"){
+      $("closeSettings").disabled=false;
+      settingsText(e.message);
+    }
+  }
 }
-$("settingsButton").onclick=$("providerLabel").onclick=openSettings;
-$("closeSettings").onclick=()=>$("settings").close();
-$("settings").onclose=()=>{
-  $("credential").value="";
-  configTask?.abort();
-};
+function leaving(from,to){
+  if(to==="settings"&&from!=="settings")previous=from;
+  if(from==="settings"&&to!=="settings"){
+    ++reads;
+    $("credential").value="";
+    configTask?.abort();
+  }
+}
 function cancelProposal(){
   pending?.abort();
   pending=null;
@@ -105,16 +187,12 @@ async function configure(action) {
       cancelProposal();
       fillSettings(result);
       statusText(action==="forget"?"已清除密钥":result.source==="station"?"已连接工作站":"独立 AI 设置已保存");
-      if(action==="save") $("settings").close();
+      if(action==="save") host.showPage(previous);
       else settingsText("已清除本机保存的密钥。");
     }
   } catch(e){if(!controller.signal.aborted) settingsText(e.message);}
   finally {configTask=null;inputs.forEach(e=>e.disabled=false);showSource();}
 }
-$("aiForm").onsubmit=e=>{e.preventDefault();configure("save");};
-$("forget").onclick=()=>{if(confirm("清除独立 AI 的已保存密钥？本地草稿会保留。")) configure("forget");};
-$("probe").onclick=()=>{if($("aiForm").reportValidity()) configure("probe");};
-
 function dirty(){return editing?.saved && editing.saved.text!==$("draft").value;}
 function leaveDraft(){
   if (editing?.saving){statusText("正在保存，请稍候。");return false;}
@@ -126,14 +204,21 @@ function leaveDraft(){
   return true;
 }
 window.addEventListener("beforeunload",e=>{if(dirty()){e.preventDefault();e.returnValue=true;}});
-async function editComment(item) {
-  if(editing?.item===item){$("draft").focus();return;}
-  if(!leaveDraft()) return;
-  const target={scope:state.demo?"demo":"offline",work:state.data.bvid,id:item.rpid_str};
-  const entry={target,item};
+async function editComment(work,item,root,ai){
+  if(editing?.target.id===item.id && editing.target.work===work.id){
+    $("draft").focus();
+    if(ai&&!pending)$("generate").click();
+    return;
+  }
+  if(!leaveDraft())return;
+  const target={scope:work.demo?"demo":"offline",work:work.id,id:item.id};
+  const parent=host.state.workComments.get(host.commentListKey(work))?.rows.find(row=>row.id===root);
+  const entry={target,item,parent};
   editing=entry;
+  host.render();
   $("editor").hidden=false;
-  $("to").textContent="回复 "+(item.member.uname||"未记录昵称")+" 的草稿";
+  $("editor").scrollIntoView({block:"nearest"});
+  $("to").textContent="回复 "+(item.author||"未记录昵称")+" 的草稿";
   $("draft").disabled=$("saveDraft").disabled=$("generate").disabled=true;
   statusText("正在读取草稿…");
   try {
@@ -143,7 +228,9 @@ async function editComment(item) {
     updateConfig(v);
     $("draft").value=saved.text;
     $("draft").disabled=$("saveDraft").disabled=$("generate").disabled=false;
-    statusText(saved.text?"已读取本机草稿":"仅保存到本机");
+    $("draft").focus();
+    if(ai)$("generate").click();
+    else statusText(saved.text?"已读取本机草稿":"仅保存到本机");
   } catch(e){if(editing===entry)statusText(e.message);}
 }
 $("draft").oninput=()=>statusText(dirty()?"尚未保存":"仅保存到本机");
@@ -169,8 +256,8 @@ $("generate").onclick=async()=>{
   if(pending){cancelProposal();statusText("已停止等待，原草稿保留");return;}
   if(!config?.ready){openSettings();return;}
   const {item,target}=editing;
-  const comment={author:item.member.uname,message:item.content.message};
-  if (target.id!==state.root) comment.root=state.thread.root.content.message;
+  const comment={author:item.author,message:item.text};
+  if(target.id!==editing.parent?.id) comment.root=editing.parent?.text;
   cancelProposal();
   const controller=new AbortController();
   pending=controller;
@@ -184,11 +271,11 @@ $("generate").onclick=async()=>{
     $("proposal").scrollTop=0;
     $("proposal").hidden=false;
     $("editor").scrollTop=0;
-    statusText((result.source==="station"?(result.inherit?"工作站 · 已继承人格":"工作站 · 未继承人格"):"独立 AI")+" · 请核对后采用");
+    statusText(result.notice || (result.source==="station"?(result.inherit?"工作站 · 已继承人格":"工作站 · 未继承人格"):"独立 AI")+" · 请核对后采用");
   }catch(e){
     if(pending===controller){
       statusText(e.message);
-      if(config.source==="station"){
+      if(config.source==="station" || e.status===409){
         try {
           const current=await request("settings",undefined,controller.signal);
           if(pending===controller) updateConfig(current);
@@ -197,4 +284,18 @@ $("generate").onclick=async()=>{
     }
   }
   finally{if(pending===controller){pending=null;$("generate").textContent="生成建议";}}
+};
+
+return {
+  settings, loadSettings, leaving, leaveDraft,
+  source:()=>$("providerLabel").textContent,
+  replyButtons(actions,work,row,root){
+    if(!row.placeholder) actions.append(
+      button("回复","quiet",()=>editComment(work,row,root,false)),
+      button("AI 回复","quiet",()=>editComment(work,row,root,true),"spark"));
+  },
+  attachEditor(content,work,row){
+    if(editing?.target.work===work.id&&editing.target.id===row.id)content.append(editor);
+  }
+};
 };

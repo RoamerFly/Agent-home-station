@@ -64,7 +64,7 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-BILI_PREVIEWS = {f"0.2.{i}" for i in range(19)}
+BILI_PREVIEWS = {f"0.2.{i}" for i in range(20)}
 PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(21)}
 
 

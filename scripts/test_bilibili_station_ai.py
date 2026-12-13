@@ -12,7 +12,7 @@ import threading
 from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
-from test_bilibili_desktop import Model
+from test_bilibili_desktop import Model, open_reply
 from test_windows_base_station import serve
 from test_windows_component_tasks import build, SOURCE
 
@@ -29,7 +29,8 @@ class Provider(Model):
                 self.send_error(503)
                 return
         try:
-            self.reply(dict(choices=[dict(message=dict(content=payload["model"] + " 建议"), finish_reason="stop")]))
+            self.reply(dict(choices=[dict(message=dict(content=payload["model"] + " 建议"), finish_reason="stop")],
+                            usage=dict(prompt_tokens=30, completion_tokens=7)))
         except (ConnectionError, OSError):
             pass  # Revocation cancels an in-flight call.
 
@@ -43,7 +44,7 @@ def workbench(browser, exe, root):
         try:
             page.goto(proc.stdout.readline().decode().strip())
             page.locator("#demo").click()
-            page.locator("#replies .reply").nth(1).click()
+            open_reply(page)
             expect(page.locator("#draft")).to_be_enabled()
             yield page
         finally:
@@ -175,6 +176,26 @@ def exercise(package, exe, root, model, browser):
         expect(page.locator("#suggestion")).to_have_text("station-fixture 建议")
         check_call(model, "independent", False)
         expect(page.locator("#draft")).to_have_value("本机手写")
+        assert len(model.calls) == 6
+        with page.expect_response("**/api/generations") as response:
+            page.get_by_role("button", name="执行回合").click()
+        entries = response.value.json()
+        assert len(entries) == 6 and len({r["id"] for r in entries}) == 6
+        assert [r["state"] for r in entries] == ["generated", "changed", "generated", "offline", "generated", "generated"]
+        assert entries[0]["source"] == "independent" and entries[0]["meter"]["input"] == 30
+        assert not entries[0]["inherit"] and "persona_version" not in entries[0]["meter"]
+        assert entries[2]["inherit"] and entries[2]["meter"]["persona_version"]
+        assert entries[4]["meter"]["station_revision"] and not entries[-1]["inherit"]
+        assert not any(secret in response.value.text() for secret in [
+            "synthetic-", "工作站合成角色", "应用合成角色", "本机手写", "五点半", "station-fixture 建议"])
+        page.get_by_role("button", name="总览与聊天").click()
+        board = page.locator(".cw-usage-board")
+        board.get_by_label("全部").check()
+        expect(board.locator("dd").first).to_have_text("148")
+        expect(board).to_contain_text("未计价")
+        board.locator("summary").click()
+        expect(board).to_contain_text("工作站 AI · 评论回复")
+        expect(board).to_contain_text("独立 AI · 评论回复")
         assert len(model.calls) == 6
 
 

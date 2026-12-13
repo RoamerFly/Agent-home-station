@@ -14,7 +14,7 @@ import (
 	"wechat-bot/internal/wechatui"
 )
 
-//go:embed static/*
+//go:embed static/*.html static/*.js static/*.css static/*.webp static/*.png
 var files embed.FS
 
 type asset struct {

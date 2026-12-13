@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"wechat-bot/internal/workbench/assistant"
+	"strings"
 
+	creatorassets "wechat-bot/internal/stationui/static"
+	"wechat-bot/internal/workbench/assistant"
 	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/desktop"
 )
@@ -19,12 +21,29 @@ import (
 //go:embed bili-ui
 var biliAssets embed.FS
 
+// Use the station's page and renderers. Only the data adapter differs.
+type creatorDesktop struct{}
+
+func (creatorDesktop) Open(name string) (fs.File, error) {
+	switch name {
+	case "index.html":
+		return creatorassets.Files.Open("creator-workbench.html")
+	case "assets/creator-workbench-entry.js":
+		return biliAssets.Open("bili-ui/app.js")
+	case "assets/assistant.js":
+		return biliAssets.Open("bili-ui/assistant.js")
+	case ".":
+		return creatorassets.Files.Open(".")
+	}
+	if asset, ok := strings.CutPrefix(name, "assets/"); ok && fs.ValidPath(asset) && asset != "." {
+		return creatorassets.Files.Open(asset)
+	}
+	return nil, fs.ErrNotExist
+}
+
 func init() {
 	openDesktop = func(id string, stdio bool, out io.Writer) error {
-		assets, err := fs.Sub(biliAssets, "bili-ui")
-		if err != nil {
-			return err
-		}
+		assets := creatorDesktop{}
 		base, e := os.UserCacheDir()
 		if e != nil {
 			return e

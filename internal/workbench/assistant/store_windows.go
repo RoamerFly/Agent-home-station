@@ -4,8 +4,6 @@ package assistant
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -97,7 +95,6 @@ type Draft struct {
 
 func (s *Store) draft(target Target, input *Draft) (Draft, error) {
 	var d Draft
-	id := sha256.Sum256([]byte(target.Scope + "\x00" + target.Work + "\x00" + target.ID))
 	var update func() error
 	if input != nil {
 		update = func() error {
@@ -108,6 +105,6 @@ func (s *Store) draft(target Target, input *Draft) (Draft, error) {
 			return nil
 		}
 	}
-	err := s.record("draft-"+hex.EncodeToString(id[:])+".bin", &d, update)
+	err := s.record("draft-"+target.digest()+".bin", &d, update)
 	return d, err
 }
