@@ -648,13 +648,22 @@ func (m *Manager) makeModel(c Config) (*deepseek.Client, error) {
 	if err := writePrivate(keyFile, []byte(c.APIKey)); err != nil {
 		return nil, err
 	}
-	return deepseek.New(deepseek.Config{ThinkingEnabled: &c.ThinkingEnabled, ReasoningEffort: c.ReasoningEffort, BaseURL: c.BaseURL, KeyFile: keyFile, Model: c.Model, SystemPrompt: c.SystemPrompt, MaxTokens: c.MaxTokens, ToolMaxTokens: c.MaxTokens, Compatible: c.Provider == "openai-compatible", OnUsage: func(u deepseek.Usage) {
+	return m.inMemoryModel(c)
+}
+
+// Private runtime snapshots must not race another caller through provider-key.
+// Legacy makeModel callers still maintain the separate on-disk copy.
+func (m *Manager) inMemoryModel(c Config) (*deepseek.Client, error) {
+	if c.APIKey == "" {
+		return nil, errors.New("请先保存 API Key")
+	}
+	return deepseek.NewWithAPIKey(deepseek.Config{ThinkingEnabled: &c.ThinkingEnabled, ReasoningEffort: c.ReasoningEffort, BaseURL: c.BaseURL, Model: c.Model, SystemPrompt: c.SystemPrompt, MaxTokens: c.MaxTokens, ToolMaxTokens: c.MaxTokens, Compatible: c.Provider == "openai-compatible", OnUsage: func(u deepseek.Usage) {
 		if m.billing != nil {
 			if err := m.billing.Record(modelForBilling(c), u); err != nil {
 				m.log("usage_record_save_failed")
 			}
 		}
-	}})
+	}}, c.APIKey)
 }
 func (m *Manager) start(c Config) {
 	if c.ConnectionPaused {
@@ -803,10 +812,11 @@ func (m *Manager) TestModel(ctx context.Context) error {
 	m.mu.Lock()
 	c := cloneConfig(m.config)
 	m.mu.Unlock()
-	model, err := m.makeModel(c)
+	model, err := m.inMemoryModel(c)
 	if err != nil {
 		return err
 	}
+	defer model.CloseIdleConnections()
 	_, err = model.Complete(ctx, "请只回复：连接成功。")
 	if err != nil {
 		m.log("model_test_failed")

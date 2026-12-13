@@ -76,7 +76,7 @@ func TestLocalTurnSharedPipelineAcceptsOriginalRequestWithoutNewUserEvent(t *tes
 			return `{"action":"reply","messages":["共享生成流程已核对。"]}`, nil
 		}), nil
 	}
-	response, err := f.handler.chat.generateLocalTurn(t.Context(), store, in, run, "")
+	response, err := f.handler.chat.generateLocalTurn(t.Context(), store, in, run, "", nil)
 	if err != nil || response.RequestID != request || response.Status != "completed" || calls != 1 {
 		t.Fatal(response, err, calls)
 	}

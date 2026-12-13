@@ -145,7 +145,11 @@ func (p *permittedTools) inspectDocumentDirect(ctx context.Context, raw json.Raw
 		return "", err
 	}
 	a := policy.materialized[0]
+	config := p.manager.runtimeConfig()
 	check := func() error {
+		if modelForBilling(p.manager.runtimeConfig()) != modelForBilling(config) {
+			return toolInputError("document_model_changed")
+		}
 		if !p.manager.Config().Behavior.DirectImageInput || p.manager.directImageInputReady() != nil {
 			return toolInputError("direct_image_input_disabled")
 		}
@@ -164,10 +168,7 @@ func (p *permittedTools) inspectDocumentDirect(ctx context.Context, raw json.Raw
 		}
 		return `{"mode":"deepseek_original_image","image_attached":true,"instruction":"下一次模型请求直接载入原图，请自行理解。"}`, nil
 	}
-	p.manager.mu.Lock()
-	config := p.manager.config
-	p.manager.mu.Unlock()
-	model, err := p.manager.makeModel(config)
+	model, err := p.manager.inMemoryModel(config)
 	if err != nil {
 		return "", err
 	}
@@ -179,7 +180,7 @@ func (p *permittedTools) inspectDocumentDirect(ctx context.Context, raw json.Raw
 	if err = check(); err != nil {
 		return "", err
 	}
-	reused, err := model.AttachDocument(ctx, a.Filename, data, layout)
+	reused, err := model.AttachDocument(deepseek.WithRequestGuard(ctx, func(context.Context) error { return check() }), a.Filename, data, layout)
 	if err != nil {
 		return "", err
 	}

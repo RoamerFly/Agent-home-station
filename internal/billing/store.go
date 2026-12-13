@@ -67,19 +67,50 @@ type Store struct {
 
 // Open loads the existing ledger, creating one only when it does not exist.
 func Open(dir string) (*Store, error) {
-	s := &Store{path: filepath.Join(dir, "usage.json"), data: usageData{Version: 1, Started: time.Now().UTC(), Days: map[string]Totals{}, Models: map[string]modelUsage{}, Prices: map[string]Prices{}}}
-	b, err := os.ReadFile(s.path)
-	if errors.Is(err, os.ErrNotExist) {
+	s := &Store{path: filepath.Join(dir, "usage.json")}
+	release, err := hostfile.Lock(s.path + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := s.reload(); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		s.data = usageData{Version: 1, Started: time.Now().UTC(), Days: map[string]Totals{}, Models: map[string]modelUsage{}, Prices: map[string]Prices{}}
 		initial, _ := json.Marshal(s.data)
 		if err := hostfile.WritePrivate(s.path, initial); err != nil {
 			return nil, err
 		}
-		return s, nil
-	}
-	if err != nil || len(b) > 2<<20 || json.Unmarshal(b, &s.data) != nil || s.data.Version != 1 || s.data.Days == nil || s.data.Models == nil || s.data.Prices == nil || len(s.data.Days) > 370 || len(s.data.Models) > 128 || len(s.data.Prices) > 128 {
-		return nil, errors.New("用量账本不可读，未自动重置")
 	}
 	return s, nil
+}
+
+func (s *Store) reload() error {
+	b, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var data usageData
+	if err != nil || len(b) > 2<<20 || json.Unmarshal(b, &data) != nil || data.Version != 1 || data.Days == nil || data.Models == nil || data.Prices == nil || len(data.Days) > 370 || len(data.Models) > 128 || len(data.Prices) > 128 {
+		return errors.New("用量账本不可读，未自动重置")
+	}
+	s.data = data
+	return nil
+}
+
+// Callers hold s.mu. Chat, compression and app workers open separate Stores.
+// Serialize the complete read-modify-write across those handles and processes.
+func (s *Store) lockAndReload() (func(), error) {
+	release, err := hostfile.Lock(s.path + ".lock")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.reload(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 // ModelID is the historical billing scope, including the credential hash.
@@ -179,6 +210,11 @@ func (s *Store) Record(c ModelConfig, u deepseek.Usage) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	release, err := s.lockAndReload()
+	if err != nil {
+		return err
+	}
+	defer release()
 	prior, _ := json.Marshal(s.data)
 	id := ModelID(c)
 	entry, exists := s.data.Models[id]
@@ -218,13 +254,32 @@ func (s *Store) Record(c ModelConfig, u deepseek.Usage) error {
 		err = hostfile.WritePrivate(s.path, b)
 	}
 	if err != nil {
+		s.data = usageData{}
 		_ = json.Unmarshal(prior, &s.data)
 	}
 	return err
 }
+
+// CurrentSnapshot includes writes from other processes. A damaged file is
+// reported to the caller instead of returning an outdated aggregate.
+func (s *Store) CurrentSnapshot(c ModelConfig) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	release, err := s.lockAndReload()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.snapshotLocked(c), nil
+}
+
 func (s *Store) Snapshot(c ModelConfig) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.snapshotLocked(c)
+}
+
+func (s *Store) snapshotLocked(c ModelConfig) map[string]any {
 	// Deep copy maps before releasing the lock and serializing in HTTP handlers.
 	b, _ := json.Marshal(s.data)
 	var d usageData
@@ -263,12 +318,17 @@ func (s *Store) SetPrices(c ModelConfig, price *Prices) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	release, err := s.lockAndReload()
+	if err != nil {
+		return err
+	}
+	defer release()
 	id := ModelID(c)
 	prior, existed := s.data.Prices[id]
 	if price == nil {
 		delete(s.data.Prices, id)
 	} else {
-		if len(s.data.Prices) >= 128 {
+		if !existed && len(s.data.Prices) >= 128 {
 			return ErrPriceLimit
 		}
 		s.data.Prices[id] = *price

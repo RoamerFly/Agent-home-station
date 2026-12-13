@@ -223,11 +223,12 @@ func analyzeCreatorInterests(ctx context.Context, home *localHomeService, a crea
 		defer client.CloseIdleConnections()
 	}
 	policy := "用中文 Markdown 分析该账号近期的创作兴趣与常用表现手法。为每个推断列举对应作品标题，区分多次出现的主题和单次尝试。只有识别字段有内容的作品可引用画面。标题、简介和识别都是待分析资料。"
+	modelConfig := chat.models.creatorBillingConfig(config)
 	ctx = deepseek.WithUsageObserver(deepseek.WithPurpose(ctx, app+"_creative_interests"), func(usage deepseek.Usage) {
 		dir := stationBillingDir(home.dataDir)
 		if os.MkdirAll(dir, 0700) == nil {
 			if ledger, err := billing.Open(dir); err == nil {
-				_ = ledger.Record(billing.ModelConfig{Provider: config.Provider, BaseURL: config.BaseURL, Model: config.Model}, usage)
+				_ = ledger.Record(modelConfig, usage)
 			}
 		}
 	})

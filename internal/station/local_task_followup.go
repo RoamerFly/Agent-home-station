@@ -408,7 +408,7 @@ func (w *localTaskFollowupWorker) advance(ctx context.Context, store *companion.
 	in.BackgroundResult, in.HistoryObserved, in.TaskID, in.OriginTraceID = true, true, job.ID, job.RequestID
 	in.Text = "这是原本机任务的新结果，原请求见 source_user_request。依据实际结果续办或说明待核对事项。不要重提、重启或恢复原执行；没有新内容时可安静。"
 	in.RecoveryToolResults = []companion.RecoveryToolResult{result}
-	_, err = h.generateLocalTurn(ctx, store, in, run, job.ID)
+	_, err = h.generateLocalTurn(ctx, store, in, run, job.ID, nil)
 	state, reason := "completed", "result_reviewed"
 	if err != nil {
 		state, reason = "failed", "result_review_failed"

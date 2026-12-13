@@ -24,11 +24,24 @@ type localCompressionUsage struct {
 	CostKnown        bool               `json:"cost_known"`
 }
 
+// These routes only operate on the main chat. Never interpret a workbench
+// selector as permission to clear or summarize the owner's main thread.
+func mainChatMaintenance(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.RawQuery != "" {
+		websession.Fail(w, 400, "此操作仅适用于工作站主聊天")
+		return false
+	}
+	return r.ContentLength == 0 || websession.Decode(w, r, &struct{}{})
+}
+
 // clearHistory affects only the owner's local chat scope. Store.Clear hides
 // its source events from history and model recall, clears the active summary,
 // and retires memories derived from that scope. It retains the private SQLite
 // journal, application conversations, works, and model configuration.
-func (h *localChatService) clearHistory(w http.ResponseWriter, r *http.Request) {
+func (h *localChatService) clearHistory(w http.ResponseWriter, r *http.Request, active func() bool) {
+	if !mainChatMaintenance(w, r) {
+		return
+	}
 	if h == nil || h.stopping.Load() {
 		websession.Fail(w, http.StatusServiceUnavailable, "本机服务正在停止")
 		return
@@ -52,6 +65,10 @@ func (h *localChatService) clearHistory(w http.ResponseWriter, r *http.Request) 
 	}
 	scopeID := companion.ScopeID(in.Channel, in.Account, in.Thread)
 	if _, err := store.Read(scopeID, localConversationConfig(""), time.Now()); err == nil {
+		if !active() {
+			websession.Fail(w, 409, "登录或主人身份已变化，未清空聊天")
+			return
+		}
 		if err := store.Clear(scopeID); err != nil {
 			websession.Fail(w, http.StatusServiceUnavailable, "聊天记录未清空，请稍后重试")
 			return
@@ -75,7 +92,10 @@ func (h *localChatService) clearHistory(w http.ResponseWriter, r *http.Request) 
 // compressHistory performs one bounded incremental batch using the normal
 // source-bound summary. The uncompressed recent tail remains available to the
 // model, while the original journal stays browseable in chat history.
-func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Request) {
+func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Request, active func() bool) {
+	if !mainChatMaintenance(w, r) {
+		return
+	}
 	if h == nil || h.stopping.Load() {
 		websession.Fail(w, http.StatusServiceUnavailable, "本机服务正在停止")
 		return
@@ -95,7 +115,13 @@ func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Reques
 		websession.Fail(w, http.StatusConflict, "本机模型配置不可读")
 		return
 	}
-	config := localConversationConfig(settings.Persona)
+	// The summarizer gets the source-bound messages and its own policy only.
+	config := localConversationConfig("按来源整理聊天摘要。")
+	currentModel := h.models.modelGuard(settings, false)
+	current := func() bool { return active() && currentModel(r.Context()) == nil }
+	reject := func() {
+		websession.Fail(w, 409, "登录或模型配置已变化，请刷新后核对摘要，聊天原文已保留")
+	}
 	scopeID := companion.ScopeID(in.Channel, in.Account, in.Thread)
 	before, err := store.Read(scopeID, config, time.Now())
 	if errors.Is(err, companion.ErrMemoryScopeNotFound) {
@@ -106,6 +132,10 @@ func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Reques
 	}
 	usage := localCompressionUsage{EstimatedCosts: map[string]float64{}, CostIsEstimate: true, CostKnown: true}
 	respond := func(after companion.Scope, changed bool, warning string) {
+		if !current() {
+			reject()
+			return
+		}
 		status := "unchanged"
 		if changed {
 			status = "compressed"
@@ -130,7 +160,15 @@ func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Reques
 	if h.modelFactory != nil {
 		model, err = h.modelFactory()
 	} else {
-		model, settings, err = h.models.ClientSnapshot()
+		var selected LocalModelSettings
+		model, selected, err = h.models.clientSnapshotForRole(localChatModelSelection{}, false)
+		if err == nil && selected.Revision != settings.Revision {
+			if client, ok := model.(interface{ CloseIdleConnections() }); ok {
+				client.CloseIdleConnections()
+			}
+			reject()
+			return
+		}
 	}
 	if err != nil {
 		websession.Fail(w, http.StatusServiceUnavailable, "本机模型暂不可用，聊天记录未改动")
@@ -139,7 +177,7 @@ func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Reques
 	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
 		defer client.CloseIdleConnections()
 	}
-	engine, err := companion.New(localConversationConfig(settings.Persona), store, model, "本机聊天摘要")
+	engine, err := companion.New(config, store, model, "本机聊天摘要")
 	if err != nil {
 		websession.Fail(w, http.StatusServiceUnavailable, "聊天压缩引擎暂不可用")
 		return
@@ -154,7 +192,15 @@ func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Reques
 	ctx = deepseek.WithUsageObserver(deepseek.WithPurpose(ctx, "local_compression"), func(item deepseek.Usage) {
 		observed = append(observed, item)
 	})
-	changed, compressErr := engine.CompressContext(ctx, in, true)
+	modelConfig := h.models.creatorBillingConfig(settings)
+	allowed := func() bool { return ctx.Err() == nil && current() }
+	ctx = deepseek.WithRequestGuard(ctx, func(context.Context) error {
+		if !allowed() {
+			return companion.ErrCompressionPermissionRevoked
+		}
+		return nil
+	})
+	changed, compressErr := engine.CompressContextWithGuard(ctx, in, true, allowed)
 	// Record every provider response, including responses from an unsuccessful
 	// compression. No callback means that the price and token count are unknown.
 	var ledger *billing.Store
@@ -177,7 +223,6 @@ func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Reques
 			usage.CostKnown = false
 			continue
 		}
-		modelConfig := billing.ModelConfig{Provider: settings.Provider, BaseURL: settings.BaseURL, Model: settings.Model}
 		if costs, known, _ := ledger.Estimate(modelConfig, item); known {
 			for currency, amount := range costs {
 				usage.EstimatedCosts[currency] += amount
@@ -194,6 +239,10 @@ func (h *localChatService) compressHistory(w http.ResponseWriter, r *http.Reques
 	}
 	if !usage.CostKnown {
 		usage.EstimatedCosts = nil
+	}
+	if errors.Is(compressErr, companion.ErrCompressionPermissionRevoked) || !current() {
+		reject()
+		return
 	}
 	if compressErr != nil {
 		websession.Fail(w, http.StatusBadGateway, "聊天压缩未完成，原始记录已保留")

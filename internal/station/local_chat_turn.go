@@ -67,7 +67,7 @@ func writeLocalTurnResponse(w http.ResponseWriter, response localTurnResponse, e
 // pipeline for an admitted user turn and a host-verified continuation. Callers
 // retain turn serialization and must supply the actual original source/run;
 // this helper never observes a fabricated user message.
-func (h *localChatService) generateLocalTurn(ctx context.Context, store *companion.Store, in companion.Input, run *companion.LocalToolRun, continuationID string, selections ...localChatModelSelection) (localTurnResponse, error) {
+func (h *localChatService) generateLocalTurn(ctx context.Context, store *companion.Store, in companion.Input, run *companion.LocalToolRun, continuationID string, active func() bool, selections ...localChatModelSelection) (localTurnResponse, error) {
 	response := localTurnResponse{RequestID: in.TraceID}
 	fail := func(status int, message string) (localTurnResponse, error) {
 		return response, &localTurnError{status: status, message: message}
@@ -132,7 +132,13 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	if client, ok := model.(interface{ CloseIdleConnections() }); ok {
 		defer client.CloseIdleConnections()
 	}
-	tools.modelGuard = h.models.modelGuard(settings, !standaloneCreator && h.modelFactory == nil)
+	currentModel := h.models.modelGuard(settings, !standaloneCreator && h.modelFactory == nil)
+	tools.modelGuard = func(ctx context.Context) error {
+		if active != nil && !active() {
+			return errModelScopeChanged
+		}
+		return currentModel(ctx)
+	}
 	persona := settings.Persona
 	if standaloneCreator {
 		persona = "在当前创作者工作台与账号主人协作，按应用内角色设定交流。"
@@ -187,6 +193,7 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	if continuationID != "" {
 		purpose = "local_task_continuation"
 	}
+	modelConfig := h.models.creatorBillingConfig(settings)
 	var usageErr error
 	ctx = deepseek.WithUsageObserver(deepseek.WithPurpose(ctx, purpose), func(u deepseek.Usage) {
 		dir := stationBillingDir(h.home.dataDir)
@@ -196,7 +203,7 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 			ledger, err = billing.Open(dir)
 		}
 		if err == nil {
-			err = ledger.Record(billing.ModelConfig{Provider: settings.Provider, BaseURL: settings.BaseURL, Model: settings.Model}, u)
+			err = ledger.Record(modelConfig, u)
 		}
 		usageErr = errors.Join(usageErr, err)
 	})
@@ -218,6 +225,9 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 		}
 		return response, &localTurnError{status: 502, code: code, stage: "conversation", message: message}
 	}
+	if active != nil && !active() {
+		return fail(409, "登录或主人身份已变化，原消息保留")
+	}
 	if decision.Action != "reply" || len(decision.Messages) == 0 || len(decision.MediaIDs) != 0 || decision.ImageID != "" {
 		response.Messages, response.Status, response.Reason = []string{}, "no_reply", decision.Reason
 		return response, nil
@@ -233,6 +243,9 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	}
 	if err = tools.checkAppObservations(ctx); err != nil {
 		return fail(409, "应用读取授权已变化，本次回复未写入聊天")
+	}
+	if err := tools.modelGuard(ctx); err != nil {
+		return fail(409, "登录或模型设置已变化，本次回复未写入聊天")
 	}
 	in.RequestScopedReply = tools.RequestScopedMemory()
 	if continuationID != "" {

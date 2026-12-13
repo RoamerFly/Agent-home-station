@@ -330,6 +330,14 @@ func (s *Server) logSendStates(ctx context.Context, items []LogEntry) map[string
 
 // Pages traverse immutable archive batches, never load all archived bodies into
 // memory. The UI follows continuation positions automatically for a chosen day.
+func (s *Server) respondLogs(w http.ResponseWriter, r *http.Request, view map[string]any) {
+	if _, _, ok := s.session(r); !ok || r.Context().Err() != nil {
+		fail(w, 409, "登录已失效，请重新登录后读取日志")
+		return
+	}
+	respond(w, 200, view)
+}
+
 func (s *Server) logsByDate(w http.ResponseWriter, r *http.Request) {
 	day := r.URL.Query().Get("date")
 	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
@@ -382,5 +390,5 @@ func (s *Server) logsByDate(w http.ResponseWriter, r *http.Request) {
 	}
 	items = s.projectCrossMediaLogOrigins(items)
 	inbox, plans, loaded := s.logRuntimeStates()
-	respond(w, 200, map[string]any{"items": s.manager.nameLogEntries(r.Context(), items), "task_states": s.logTaskStates(items), "send_states": s.logSendStates(r.Context(), items), "inbox_states": inbox, "plan_states": plans, "inbox_loaded": loaded, "date": day, "next": next, "complete": next == "", "archive_batches": len(batches)})
+	s.respondLogs(w, r, map[string]any{"items": s.manager.nameLogEntries(r.Context(), items), "task_states": s.logTaskStates(items), "send_states": s.logSendStates(r.Context(), items), "inbox_states": inbox, "plan_states": plans, "inbox_loaded": loaded, "date": day, "next": next, "complete": next == "", "archive_batches": len(batches)})
 }

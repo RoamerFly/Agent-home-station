@@ -66,6 +66,7 @@ type localToolSet struct {
 	grants          localToolGrants
 	homeRevision    uint64
 	fileEvidence    *localWorkspaceGrant
+	mediaChecks     map[string]func(context.Context) error
 	audioEvidence   []localAudioProof
 	sourceEvidence  []localSourceGrant
 	comfySharedOnly bool
@@ -166,6 +167,11 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 			return apphost.ErrObservationForbidden
 		}
 	}
+	for _, check := range t.mediaChecks {
+		if err := check(ctx); err != nil {
+			return err
+		}
+	}
 	for _, proof := range t.audioEvidence {
 		if !proof.current(ctx, t) {
 			return errAudioAccess
@@ -241,7 +247,7 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	all = append(all, t.localExternalTaskTools(ctx)...)
 	all = append(all, t.localExternalMCPTools(ctx)...)
 	all = append(all, t.applicationTools(ctx)...)
-	if t.publications != nil && t.run != nil && t.run.Tracked {
+	if t.publications != nil && t.run != nil && t.run.Tracked && t.grants.Files && !t.publicUseOnly {
 		all = append(all, homeAttachmentTool())
 	}
 	wechatOn := t.wechat != nil && !t.wechat.appPower().off()
@@ -402,6 +408,11 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	}
 	if name == wechatapp.StationGroupMuteToolName {
 		return t.localWechatGroupMute(ctx, raw)
+	}
+	if documentToolCapability(name) != "" || name == "project_document_memory" {
+		if !t.grants.Documents || !t.currentDirectoryCaller(ctx) {
+			return "", errDirectoryDenied
+		}
 	}
 	if name == localDocumentToolName {
 		return t.createLocalDocument(ctx, raw)

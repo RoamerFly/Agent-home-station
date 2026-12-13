@@ -13,6 +13,7 @@ import (
 
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/apphttp"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/identity"
 	"wechat-bot/internal/linuxnative"
 	"wechat-bot/internal/station"
@@ -97,13 +98,15 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 	mux.HandleFunc("POST /api/persona-document", s.protected(s.savePersonaDocument))
 	mux.HandleFunc("GET /api/status", s.protected(s.status))
 	mux.HandleFunc("GET /api/logs", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Query().Has("date") {
 			s.logsByDate(w, r)
 			return
 		}
 		items := s.projectCrossMediaLogOrigins(s.manager.displayLogs(r.Context()))
 		inbox, plans, loaded := s.logRuntimeStates()
-		respond(w, 200, map[string]any{"items": items, "task_states": s.logTaskStates(items), "send_states": s.logSendStates(r.Context(), items), "inbox_states": inbox, "plan_states": plans, "inbox_loaded": loaded})
+		out := map[string]any{"items": items, "task_states": s.logTaskStates(items), "send_states": s.logSendStates(r.Context(), items), "inbox_states": inbox, "plan_states": plans, "inbox_loaded": loaded}
+		s.respondLogs(w, r, out)
 	}))
 	mux.HandleFunc("POST /api/logs/round/manual-complete", s.protected(s.manualRoundCompletion))
 	mux.HandleFunc("POST /api/logs/round/close", s.protected(s.manualRoundClose))
@@ -113,22 +116,7 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 	mux.HandleFunc("POST /api/bot/start", s.protected(func(w http.ResponseWriter, r *http.Request) { s.toggle(w, r, true) }))
 	mux.HandleFunc("POST /api/bot/stop", s.protected(func(w http.ResponseWriter, r *http.Request) { s.toggle(w, r, false) }))
 	mux.HandleFunc("POST /api/model/test", s.protected(s.testModel))
-	mux.HandleFunc("GET /api/model/models", s.protected(func(w http.ResponseWriter, r *http.Request) {
-		s.manager.mu.Lock()
-		c := cloneConfig(s.manager.config)
-		s.manager.mu.Unlock()
-		client, err := s.manager.makeModel(c)
-		if err != nil {
-			fail(w, 400, "请先保存服务商与密钥配置")
-			return
-		}
-		ids, err := client.Models(r.Context())
-		if err != nil {
-			fail(w, 502, "暂时无法获取模型列表，请检查服务商配置")
-			return
-		}
-		respond(w, 200, map[string]any{"items": ids, "generation_calls": 0})
-	}))
+	mux.HandleFunc("GET /api/model/models", s.modelCatalogue((*deepseek.Client).Models))
 	mux.HandleFunc("GET /api/groups", s.protected(s.groups))
 	s.companionRoutes(mux)
 	s.billingRoutes(mux)

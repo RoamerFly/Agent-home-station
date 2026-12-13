@@ -180,3 +180,53 @@ func TestReviewerUsageKeepsActualModelAndIndependentPrices(t *testing.T) {
 		t.Fatal("unknown review model inherited conversational prices")
 	}
 }
+
+func TestLedgerMultipleHandlesKeepUsageAndPrices(t *testing.T) {
+	dir := t.TempDir()
+	first, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultTestModel()
+	cfg.APIKey = "synthetic-provider-scope"
+	if err := first.SetPrices(cfg, &Prices{Currency: "CNY", Input: 5}); err != nil {
+		t.Fatal(err)
+	}
+	item := deepseek.Usage{Time: time.Now(), Reported: true, CacheHitReported: true, Input: 1000000, Purpose: "local_conversation"}
+	if err := second.Record(cfg, item); err != nil {
+		t.Fatal(err)
+	}
+	item.Purpose = "local_compression"
+	if err := first.Record(cfg, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.SetPrices(cfg, &Prices{Currency: "CNY", Input: 7}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Totals().Requests != 2 || after.Totals().Costs["CNY"] != 10 || after.PurposeTotals("local_compression").Input != 1000000 || after.PurposeTotals("local_conversation").Input != 1000000 {
+		t.Fatal(after.Totals())
+	}
+	if snapshot, err := first.CurrentSnapshot(cfg); err != nil || snapshot["prices"].(Prices).Input != 7 || snapshot["total"].(Totals).Requests != 2 {
+		t.Fatal("stale read", err)
+	}
+	if err := os.WriteFile(after.path, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot, err := first.CurrentSnapshot(cfg); err == nil || snapshot != nil {
+		t.Fatal("stale snapshot")
+	}
+	if first.Record(cfg, item) == nil || second.SetPrices(cfg, nil) == nil {
+		t.Fatal("stale instance overwrote unreadable ledger")
+	}
+	if data, err := os.ReadFile(after.path); err != nil || string(data) != "damaged" {
+		t.Fatal("private original lost", err)
+	}
+}

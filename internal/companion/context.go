@@ -210,6 +210,9 @@ func (e *Engine) compressSnapshot(ctx context.Context, in Input, force bool, gua
 		// One schema repair is a read-only model call. Never commit a partial
 		// or malformed summary and never reinterpret it as an instruction.
 		turns = append(turns, map[string]string{"role": "assistant", "content": boundedText(result, 28000)}, map[string]string{"role": "user", "content": "摘要校验：" + validationErr.Error() + "。修复JSON并保留原资料事实；字段齐全、空集合[]、version=1，每数组最多20项，总长约2000字符。"})
+		if guard != nil && !guard() {
+			return false, ErrCompressionPermissionRevoked
+		}
 		result, err = chat(ctx, summaryPrompt, turns)
 		if err != nil {
 			return false, err

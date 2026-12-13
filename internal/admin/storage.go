@@ -246,6 +246,10 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if _, _, ok := s.session(r); !ok || r.Context().Err() != nil {
+			fail(w, 409, "登录已失效，请重新登录后读取归档")
+			return
+		}
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", `attachment; filename="wechat-history-`+r.PathValue("id")[:12]+`.json"`)
 		}

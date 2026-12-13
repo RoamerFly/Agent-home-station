@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 	"wechat-bot/internal/bot"
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/linuxnative"
 )
 
@@ -43,7 +44,50 @@ func logText(s string, limit int) string {
 	}
 	return s + "…[截断]"
 }
+func hideProviderKey(key string, fields ...*string) {
+	if key == "" {
+		return
+	}
+	for _, field := range fields {
+		*field = strings.ReplaceAll(*field, key, "[已隐藏密钥]")
+	}
+}
+
+// Diagnostic pointers and slices can belong to another observer. Redact a
+// private copy without changing its error classification or counters.
+func safeReviewFailure(key string, failure *companion.ReviewFailure) *companion.ReviewFailure {
+	if failure == nil || key == "" {
+		return failure
+	}
+	copy := *failure
+	hideProviderKey(key, &copy.Code, &copy.Stage, &copy.ReviewState, &copy.Detail)
+	copy.ViolationKinds = append([]string(nil), failure.ViolationKinds...)
+	for i := range copy.ViolationKinds {
+		hideProviderKey(key, &copy.ViolationKinds[i])
+	}
+	if failure.Request != nil {
+		d := *failure.Request
+		hideProviderKey(key, &d.Code, &d.Stage, &d.FinishReason, &d.ProtocolCode)
+		copy.Request = &d
+	}
+	return &copy
+}
+
+func (entry *LogEntry) hideProviderKey(key string) {
+	hideProviderKey(key, &entry.Content, &entry.Source, &entry.SenderName, &entry.Reason, &entry.DecisionNote,
+		&entry.Query, &entry.Tool, &entry.ToolArgs, &entry.TargetURL, &entry.Effect, &entry.ToolStage, &entry.ToolCode,
+		&entry.ModelStage, &entry.ModelProtocolCode, &entry.ModelFinishReason, &entry.UsageModel, &entry.UsagePurpose, &entry.UsagePriceSource)
+	entry.ReviewFailure = safeReviewFailure(key, entry.ReviewFailure)
+}
+
 func (m *Manager) record(r bot.Record) {
+	// Redact before the surf journal and before any field is truncated.
+	m.mu.Lock()
+	key := m.config.APIKey
+	m.mu.Unlock()
+	hideProviderKey(key, &r.Content, &r.Reason, &r.DecisionNote, &r.Query, &r.Tool, &r.ToolArgs, &r.TargetURL, &r.Effect,
+		&r.ToolStage, &r.ToolCode, &r.ModelStage, &r.ModelProtocolCode, &r.ModelFinishReason, &r.UsageModel, &r.UsagePurpose, &r.UsagePriceSource)
+	r.ReviewFailure = safeReviewFailure(key, r.ReviewFailure)
 	if m.surfHistory != nil {
 		if err := m.surfHistory.recordActivity(r); err != nil {
 			r.Reason = "surf_history_persistence_failed"
@@ -117,11 +161,9 @@ func (m *Manager) record(r bot.Record) {
 	if r.ThreadID == "filehelper" {
 		entry.Source = "文件传输助手"
 	}
-	if m.config.APIKey != "" {
-		entry.Content = strings.ReplaceAll(entry.Content, m.config.APIKey, "[已隐藏密钥]")
-		entry.Reason = strings.ReplaceAll(entry.Reason, m.config.APIKey, "[已隐藏密钥]")
-		entry.Query = strings.ReplaceAll(entry.Query, m.config.APIKey, "[已隐藏密钥]")
-		entry.ToolArgs = strings.ReplaceAll(entry.ToolArgs, m.config.APIKey, "[已隐藏密钥]")
+	hideProviderKey(key, &entry.Source)
+	if m.config.APIKey != key {
+		entry.hideProviderKey(m.config.APIKey)
 	}
 	// Keep full bodies outside the bounded activity index, including after archive rotation.
 	if err := m.storeLogContent(&entry); err != nil {
@@ -147,6 +189,7 @@ func (m *Manager) Logs() []LogEntry {
 	out := append(append([]LogEntry{}, m.logs...), m.journal...)
 	for i := range out {
 		m.restoreLogContent(&out[i])
+		out[i].hideProviderKey(m.config.APIKey)
 		if out[i].Category == "" {
 			out[i].Category = eventCategory(out[i].Event)
 		}

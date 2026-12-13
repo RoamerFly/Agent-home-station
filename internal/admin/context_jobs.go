@@ -229,16 +229,24 @@ func (m *Manager) runContextCompression(ctx context.Context, scope companion.Sco
 	cfg := m.runtimeConfig()
 	changed := false
 	rememberEnabled := func() bool {
-		return m.runtimeConfig().Companion.Permissions.Remember
+		current := m.runtimeConfig()
+		return ctx.Err() == nil && current.Companion.Permissions.Remember && modelForBilling(current) == modelForBilling(cfg)
 	}
-	var provider companion.LanguageModel
+	ctx = deepseek.WithRequestGuard(ctx, func(context.Context) error {
+		if !rememberEnabled() {
+			return companion.ErrCompressionPermissionRevoked
+		}
+		return nil
+	})
+	var provider *deepseek.Client
 	var err error
 	if !rememberEnabled() {
 		err = companion.ErrCompressionPermissionRevoked
 	} else {
-		provider, err = m.makeModel(cfg)
+		provider, err = m.inMemoryModel(cfg)
 	}
 	if err == nil {
+		defer provider.CloseIdleConnections()
 		var engine *companion.Engine
 		engine, err = companion.New(cfg.sharedCompanion(), m.memory, provider, cfg.SystemPrompt)
 		if err == nil {

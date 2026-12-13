@@ -136,11 +136,12 @@ func (c *localChatService) loadCreatorUnderstanding(ctx context.Context, a creat
 	if work.OwnerNote != "" {
 		policy += "号主备注优先解释作品的创作意图、人物关系与指代，结合画面说明可观察的细节。"
 	}
+	modelConfig := c.models.creatorBillingConfig(config)
 	ctx = deepseek.WithUsageObserver(deepseek.WithPurpose(ctx, "creator_work_understanding"), func(usage deepseek.Usage) {
 		dir := stationBillingDir(c.home.dataDir)
 		if os.MkdirAll(dir, 0700) == nil {
 			if ledger, err := billing.Open(dir); err == nil {
-				_ = ledger.Record(billing.ModelConfig{Provider: config.Provider, BaseURL: config.BaseURL, Model: config.Model}, usage)
+				_ = ledger.Record(modelConfig, usage)
 			}
 		}
 	})

@@ -28,6 +28,14 @@ func TestLocalChatClearAndCompressUseOnlyLocalScope(t *testing.T) {
 	if err := store.Observe(other, config, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	for _, route := range []string{"/api/local/chat/clear", "/api/local/chat/compress"} {
+		if code, _ := f.request("POST", route+"?app_id=douyin", map[string]any{}, true); code != 400 {
+			t.Fatal("workbench query changed main chat", code)
+		}
+		if code, _ := f.request("POST", route, map[string]any{"app_id": "bilibili"}, true); code != 400 {
+			t.Fatal("workbench body changed main chat", code)
+		}
+	}
 	// A manual operation cannot race the response or a background follow-up.
 	f.handler.chat.turn.Lock()
 	for _, route := range []string{"/api/local/chat/clear", "/api/local/chat/compress"} {
