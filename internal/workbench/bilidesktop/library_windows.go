@@ -20,13 +20,22 @@ import (
 
 	_ "modernc.org/sqlite"
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbench/browsecache"
 	"wechat-bot/internal/workbenchlink"
 	"wechat-bot/internal/workspacefs"
 )
 
+func (l *Library) applyLikes(mid, work string, snap *bilibili.Snapshot) error {
+	if l.ApplyLikes == nil {
+		return nil
+	}
+	return l.ApplyLikes(mid, work, snap)
+}
+
 type Library struct {
+	ApplyLikes   func(string, string, *bilibili.Snapshot) error
 	dir          string
 	client       *http.Client
 	binding      string

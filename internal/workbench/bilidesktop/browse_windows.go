@@ -284,6 +284,9 @@ func (l *Library) browse(ctx context.Context, a account, q query) (map[string]an
 					return nil, err
 				}
 				snap.Checked = at
+				if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
+					return nil, err
+				}
 				file, err := snap.Export(item.ID)
 				if err != nil {
 					return nil, errors.New("没有可导出的评论快照，请刷新评论")
@@ -368,6 +371,9 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 		}
 	}
 	snap.Checked = checked
+	if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
+		return nil, err
+	}
 	page, err := snap.Page(view, nil)
 	if err != nil {
 		return nil, err

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +21,7 @@ type fixtureTransport struct {
 }
 
 var reviewFixture, deliveryFixture bool
+var rootLike atomic.Int32
 var fixtureMP4 = []byte("test-only-video")
 
 func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -44,6 +46,21 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			_ = png.Encode(rr, img)
 		}
 		return rr.Result(), nil
+	}
+	if deliveryFixture && r.Method == "POST" && r.URL.String() == "https://api.bilibili.com/x/v2/reply/action" {
+		if r.ParseForm() != nil || r.PostForm.Get("csrf") != "fixture-csrf" || r.PostForm.Get("oid") != "777" || r.PostForm.Get("type") != "1" || !strings.Contains(r.Header.Get("Cookie"), "fixture-first") {
+			return nil, fmt.Errorf("invalid synthetic credentials")
+		}
+		id, action := r.PostForm.Get("rpid"), r.PostForm.Get("action")
+		f.Record("REACT " + id + " " + action)
+		if id == "101" {
+			if action == "1" {
+				rootLike.Store(1)
+			} else {
+				rootLike.Store(0)
+			}
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":null}`))}, nil
 	}
 	if deliveryFixture && r.Method == "POST" && r.URL.String() == "https://api.bilibili.com/x/v2/reply/add" {
 		if r.ParseForm() != nil || r.PostForm.Get("csrf") != "fixture-csrf" || r.PostForm.Get("oid") != "777" || !strings.Contains(r.Header.Get("Cookie"), "fixture-first") {
@@ -107,10 +124,10 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		raw = fmt.Sprintf(`{"code":0,"data":{"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":101,"mid":303,"root":0,"rcount":1,"like":2,"member":{"uname":"山间"},"content":{"message":"主评论%s"}}]}}`, mid)
 		if reviewFixture {
 			raw = `{"code":0,"data":{"page":{"count":4},"replies":[
-        {"oid":777,"type":1,"mid":302,"rpid":101,"root":0,"rcount":0,"member":{"uname":"访客甲"},"content":{"message":"第一条"}},
-        {"oid":777,"type":1,"mid":303,"rpid":103,"root":0,"rcount":0,"member":{"uname":"访客乙"},"content":{"message":"第二条"}},
-        {"oid":777,"type":1,"mid":101,"rpid":104,"root":0,"rcount":1,"member":{"uname":"作者"},"content":{"message":"作者根评论"}},
-        {"oid":777,"type":1,"mid":305,"rpid":105,"root":0,"rcount":1,"member":{"uname":"访客丙"},"content":{"message":"已回复"}}]}}`
+        {"oid":777,"type":1,"mid":302,"rpid":101,"root":0,"action":0,"like":2,"rcount":0,"member":{"uname":"访客甲"},"content":{"message":"第一条"}},
+        {"oid":777,"type":1,"mid":303,"rpid":103,"root":0,"action":0,"rcount":0,"member":{"uname":"访客乙"},"content":{"message":"第二条"}},
+        {"oid":777,"type":1,"mid":101,"rpid":104,"root":0,"action":0,"rcount":1,"member":{"uname":"作者"},"content":{"message":"作者根评论"}},
+        {"oid":777,"type":1,"mid":305,"rpid":105,"root":0,"action":1,"rcount":1,"member":{"uname":"访客丙"},"content":{"message":"已回复"}}]}}`
 		}
 	case "/x/v2/reply/reply":
 		if reviewFixture {
@@ -118,7 +135,7 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			if deliveryFixture {
 				switch root {
 				case "101":
-					raw = `{"code":0,"data":{"root":{"rpid":101,"mid":302,"oid":777,"type":1,"root":0,"content":{"message":"第一条"}},"page":{"count":0},"replies":[]}}`
+					raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":101,"action":%d,"mid":302,"oid":777,"type":1,"root":0,"content":{"message":"第一条"}},"page":{"count":0},"replies":[]}}`, rootLike.Load())
 					return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(raw))}, nil
 				case "103":
 					return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(`{"code":12006}`))}, nil
@@ -128,7 +145,7 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			if root == "105" {
 				mid, id = "101", "107"
 			}
-			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0,"mid":101,"content":{"message":"作者根评论"}},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
+			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0,"mid":101,"content":{"message":"作者根评论"}},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"action":0,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
 			break
 		}
 		if q.Get("root") != "101" {

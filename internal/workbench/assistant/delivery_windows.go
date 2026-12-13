@@ -26,21 +26,26 @@ type selection struct {
 	Version string `json:"version"`
 }
 type deliveryRequest struct {
+	Operation string `json:"operation"`
+	Comment   string `json:"comment"`
 	reviewRequest
 	Drafts []selection `json:"drafts"`
 }
 type deliveryItem struct {
+	Like string `json:"like,omitempty"`
 	reviewRow
 	bilibili.Outcome
 }
 type deliveryRound struct {
-	ID       string         `json:"id"`
-	Work     string         `json:"work"`
-	Started  time.Time      `json:"started"`
-	State    string         `json:"state"`
-	Reason   string         `json:"reason,omitempty"`
-	Stopping bool           `json:"stopping,omitempty"`
-	Items    []deliveryItem `json:"items"`
+	Operation string         `json:"operation,omitempty"`
+	Checked   int64          `json:"checked,omitempty"`
+	ID        string         `json:"id"`
+	Work      string         `json:"work"`
+	Started   time.Time      `json:"started"`
+	State     string         `json:"state"`
+	Reason    string         `json:"reason,omitempty"`
+	Stopping  bool           `json:"stopping,omitempty"`
+	Items     []deliveryItem `json:"items"`
 }
 type deliveryBook struct {
 	Rounds []deliveryRound `json:"rounds"`
@@ -68,7 +73,7 @@ func (b deliveryBook) latest() string {
 func (b deliveryBook) blocked(work string) map[string]bool {
 	ids := map[string]bool{}
 	for _, r := range b.Rounds {
-		if r.Work == work {
+		if r.Work == work && r.Operation == "" {
 			for _, item := range r.Items {
 				switch item.State {
 				case "accepted", "uncertain", "queued":
@@ -101,9 +106,9 @@ func (s *reviewer) updateRound(q reviewRequest, id string, fn func(*deliveryRoun
 func (r *deliveryRound) finish(state, reason string) {
 	r.State, r.Reason = state, reason
 	for i, it := range r.Items {
-		switch it.State {
+		switch it.status() {
 		case "queued":
-			r.Items[i].Outcome = bilibili.Outcome{State: "cancelled", Reason: "未提交"}
+			r.Items[i].result(bilibili.Outcome{State: "cancelled", Reason: "未提交"})
 		case "uncertain":
 			r.State, r.Reason = "uncertain", it.Reason
 		}
@@ -167,7 +172,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 			return nil
 		})
 	case "preview", "confirm":
-		if !q.target("1").valid() || len(in.Drafts) == 0 {
+		if !q.target("1").valid() || in.Operation == "" && (len(in.Drafts) == 0 || in.Comment != "") {
 			return out, errApproval
 		}
 		if len(b.Rounds) > 0 && b.Rounds[0].State == "running" {
@@ -184,34 +189,42 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 	if err != nil {
 		return out, err
 	}
-	rows := map[string]bilibili.ReviewTarget{}
-	for _, t := range set.Items {
-		rows[t.ID] = t
-	}
-	skip := b.blocked(q.Work)
-	r := deliveryRound{Work: q.Work, State: "running"}
-	for _, sel := range in.Drafts {
-		t, ok := rows[sel.ID]
-		if skip[sel.ID] {
-			return out, errors.New("该评论已在队列、已有回执或结果待核对，请查看「执行回合」")
-		}
-		if !ok {
-			return out, errors.New("仅支持未回复的文字主评论和直接回复号主的文字楼层，请刷新评论核对")
-		}
-		if t.Identity == "" || !q.target(t.ID).valid() {
-			return out, errApproval
-		}
-		delete(rows, sel.ID)
-		d, err := s.draft(q.target(sel.ID), nil)
+	r := deliveryRound{Work: q.Work, Operation: in.Operation, State: "running", Checked: set.Checked}
+	if in.Operation != "" {
+		r.Items, err = b.planReactions(in, set)
 		if err != nil {
 			return out, err
 		}
-		if d.Revision != sel.Version || strings.TrimSpace(d.Text) == "" || len(d.Text) > 12000 {
-			return out, errApproval
+	} else {
+		rows := map[string]bilibili.ReviewTarget{}
+		for _, t := range set.Items {
+			rows[t.ID] = t
 		}
-		r.Items = append(r.Items, deliveryItem{reviewRow{t, d.Text, d.Revision}, bilibili.Outcome{State: "queued"}})
+		skip := b.blocked(q.Work)
+
+		for _, sel := range in.Drafts {
+			t, ok := rows[sel.ID]
+			if skip[sel.ID] {
+				return out, errors.New("该评论已在队列、已有回执或结果待核对，请查看「执行回合」")
+			}
+			if !ok {
+				return out, errors.New("仅支持未回复的文字主评论和直接回复号主的文字楼层，请刷新评论核对")
+			}
+			if t.Identity == "" || !q.target(t.ID).valid() {
+				return out, errApproval
+			}
+			delete(rows, sel.ID)
+			d, err := s.draft(q.target(sel.ID), nil)
+			if err != nil {
+				return out, err
+			}
+			if d.Revision != sel.Version || strings.TrimSpace(d.Text) == "" || len(d.Text) > 12000 {
+				return out, errApproval
+			}
+			r.Items = append(r.Items, deliveryItem{reviewRow: reviewRow{t, d.Text, d.Revision}, Outcome: bilibili.Outcome{State: "queued"}})
+		}
 	}
-	raw, _ := json.Marshal([]any{q.Account, q.Login, set.AID, set.Checked, set.CatalogAt, set.NoteAt, cfg.Revision, b.latest(), r})
+	raw, _ := json.Marshal([]any{q.Account, q.Login, in.Comment, set.AID, set.Checked, set.CatalogAt, set.NoteAt, cfg.Revision, b.latest(), r})
 	proof := fmt.Sprintf("%x", sha256.Sum256(raw))
 	if q.Action == "preview" {
 		return deliveryResult{Proof: proof, Round: &r}, nil
@@ -281,6 +294,9 @@ func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRoun
 			if err != nil || cfg.Revision != revision || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
 				return errApproval
 			}
+			if r.Operation != "" {
+				return nil
+			}
 			d, err := s.draft(q.target(it.ID), nil)
 			if err != nil || d.Revision != it.Version || d.Text != it.Draft {
 				return errApproval
@@ -291,23 +307,23 @@ func (s *reviewer) dispatch(lib deliveryLibrary, q reviewRequest, r deliveryRoun
 			finish("failed", err.Error())
 			return
 		}
-		input := bilibili.Submission{MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
+		input := bilibili.Submission{Operation: r.Operation, MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
 		result := lib.Submit(ctx, input, func() error {
 			if err := check(); err != nil {
 				return err
 			}
 			return s.updateRound(q, r.ID, func(cur *deliveryRound, b *deliveryBook) error {
-				if ctx.Err() != nil || cur.Stopping || cur.Items[i].State != "queued" {
+				if ctx.Err() != nil || cur.Stopping || cur.Items[i].status() != "queued" {
 					return errApproval
 				}
-				cur.Items[i].Outcome = bilibili.Outcome{State: "uncertain", Reason: "尚无明确回执，请先到 B 站核对，不会自动重发。"}
+				cur.Items[i].result(bilibili.Outcome{State: "uncertain", Reason: "尚无明确回执，请先到 B 站核对，不会自动重发。"})
 				b.Next = time.Now().Add(6 * time.Second)
 				return nil
 			})
 		})
 		stop := false
 		if s.updateRound(q, r.ID, func(cur *deliveryRound, _ *deliveryBook) error {
-			cur.Items[i].Outcome = result
+			cur.Items[i].result(result)
 			switch {
 			case cur.Stopping:
 				cur.finish("cancelled", "已停止发送")

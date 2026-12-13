@@ -55,6 +55,7 @@ func init() {
 		library := bilidesktop.New(base, drafts.ChangeAccount)
 		defer library.Close()
 		drafts.ActiveAccount = library.Active
+		library.ApplyLikes = drafts.ApplyLikes
 		drafts.Register(api)
 		lifetime, cancel := context.WithCancel(context.Background())
 		defer cancel()

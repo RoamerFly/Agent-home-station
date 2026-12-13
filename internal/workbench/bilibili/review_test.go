@@ -5,6 +5,7 @@ import "testing"
 func TestReviewEligibility(t *testing.T) {
 	r := func(id, author, root, parent string) map[string]any {
 		return map[string]any{
+			"action":   "0",
 			"rpid_str": id, "mid": author, "root_str": root, "parent_str": parent, "content": map[string]string{"message": "text" + id},
 		}
 	}
@@ -14,7 +15,11 @@ func TestReviewEligibility(t *testing.T) {
 		"3": {r("31", "4", "3", "0")},
 		"5": {r("51", "", "5", "5")},
 	}}
+	s.Liked = map[string]bool{"21": true}
 	set, err := s.Review("1")
+	if len(set.Reactions) != 9 || set.Reactions[0].ID != "1" || !set.Reactions[1].Own || set.Reactions[6].ID != "21" || !set.Reactions[6].Liked {
+		t.Fatal("reaction candidates must include answered comments and replies between guests", set.Reactions)
+	}
 	if err != nil || set.Unknown != 2 || len(set.Items) != 3 {
 		t.Fatal(set, err)
 	}

@@ -49,6 +49,11 @@ func TestLiveTargetAndReceipts(t *testing.T) {
 			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(text)), Header: http.Header{"Retry-After": {"180"}}}
 		}
 		if r.Method == "POST" {
+			if in.Operation != "" {
+				if r.URL.Path != "/x/v2/reply/action" || r.ParseForm() != nil || r.PostForm.Get("rpid") != "101" || r.PostForm.Get("action") != "1" || r.PostForm.Has("message") {
+					t.Fatal("incorrect reaction request")
+				}
+			}
 			posts++
 			if reserved != posts {
 				t.Fatal("POST without durable reservation")
@@ -81,10 +86,24 @@ func TestLiveTargetAndReceipts(t *testing.T) {
 	check("uncertain", 3)
 	body = `{"code":12006}`
 	check("unavailable", 4)
+	in.Operation = bilibili.Like
+	// Missing state and changed authors cannot be silently treated as unliked.
+	check("unavailable", 4)
+	raw = strings.Replace(thread, `"mid":302`, `"mid":303,"action":0`, 1)
+	check("unavailable", 4)
+	raw = strings.Replace(thread, `"mid":302`, `"mid":302,"action":1`, 1)
+	check("matched", 4)
+	raw = strings.Replace(answered, `"mid":302`, `"mid":302,"action":0`, 1)
+	body = `{"code":0,"data":null}`
+	check("accepted", 5)
+	body = `{"code":0,"data":{"action":0}}`
+	check("uncertain", 6)
+	body = `{"code":0,"data":{"rpid":103}}`
+	check("uncertain", 7)
 	code = 429
-	check("not_submitted", 5)
+	check("not_submitted", 8)
 	before := total
-	check("not_submitted", 5)
+	check("not_submitted", 8)
 	if total != before {
 		t.Fatal("rate limit ignored")
 	}

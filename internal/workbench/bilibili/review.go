@@ -13,7 +13,13 @@ type ReviewSet struct {
 	Checked, CatalogAt, NoteAt int64
 	Note, NoteVersion, AID     string
 	Items                      []ReviewTarget
+	Reactions                  []ReactionTarget
 	Unknown                    int
+}
+
+type ReactionTarget struct {
+	ReviewTarget
+	Liked, Own bool
 }
 
 type ReviewTarget struct {
@@ -68,26 +74,27 @@ func (s Snapshot) Review(mid string) (ReviewSet, error) {
 			set.Unknown++
 			continue
 		}
-		add := func(r map[string]any, rootText string) {
+		add := func(r map[string]any, rootText string, addressed bool) {
 			rid := id(r, "rpid")
 			text := strings.TrimSpace(nested(r, "content", "message"))
-			if mine[rid] || replied[rid] || text == "" {
-				return
-			}
 			// Bind a reviewed reply to the original author's identity, parent, text
 			// and thread without exposing additional member IDs to the model.
 			digest := sha256.Sum256([]byte(strings.Join([]string{root, id(row, "mid"), rootText, rid, id(r, "mid"), id(r, "parent"), text}, "\x00")))
-			set.Items = append(set.Items, ReviewTarget{ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText, Identity: fmt.Sprintf("%x", digest)})
+			t := ReviewTarget{ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText, Identity: fmt.Sprintf("%x", digest)}
+			if a := field(r["action"]); a == "1" || a == "0" {
+				set.Reactions = append(set.Reactions, ReactionTarget{t, a == "1", mine[rid]})
+			}
+			if addressed && !mine[rid] && !replied[rid] && text != "" {
+				set.Items = append(set.Items, t)
+			}
 		}
-		add(row, "")
+		add(row, "", true)
 		for _, child := range children {
 			parent := id(child, "parent")
 			if parent == "" || parent == "0" {
 				parent = root
 			}
-			if mine[parent] {
-				add(child, nested(row, "content", "message"))
-			}
+			add(child, nested(row, "content", "message"), mine[parent])
 		}
 	}
 	return set, nil

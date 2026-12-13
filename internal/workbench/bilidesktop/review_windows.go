@@ -35,6 +35,9 @@ func (l *Library) Review(ctx context.Context, mid, revision, id string) (bilibil
 			return empty, err
 		}
 		snap.Checked = at
+		if err := l.applyLikes(mid, id, &snap); err != nil {
+			return empty, err
+		}
 		set, err := snap.Review(mid)
 		if err != nil {
 			return empty, err

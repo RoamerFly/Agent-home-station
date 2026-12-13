@@ -120,6 +120,7 @@
       state.reviews.clear();
       state.reviewJobs.clear();
       state.groups=[];
+      state.commentStatus.clear();
       state.expanded="";
       clearTimeout(roundTimer);
       ++roundRequest;
@@ -201,26 +202,31 @@
   }
   async function sendReview(work,rows){
     const {state}=host;
-    const ticket=accountEpoch;
     if(!state.works.includes(work)||work.account!==state.account.mid||rows.some(row=>row.draft!==row.editor))throw Error("请核对账号和已保存的修改。");
     if(hasEdits()||assistant.hasDraftChanges())throw Error("请先保存全部修改。");
-    const args={work:work.id,drafts:rows.map(({id,version})=>({id,version}))};
+    return approve(work,{work:work.id,drafts:rows.map(({id,version})=>({id,version}))});
+  }
+  async function approve(work,args){
+    const {state}=host;
+    const ticket=accountEpoch;
+    if(!state.works.includes(work)||!work.account||work.account!==state.account.mid)throw Error("请重新选择本人作品。");
     const {proof,round}=await delivery("preview",args);
+    const reaction=round.operation==="like"?"点赞":round.operation==="unlike"?"取消点赞":"";
     if(ticket!==accountEpoch||!state.works.includes(work))return;
     const {element,button}=ui;
     const dialog=element("dialog","cw-cleanup cw-cleanup-confirm");
-    dialog.setAttribute("aria-label","核对发送内容");
-    const back=button("返回修改","",()=>dialog.close());
+    dialog.setAttribute("aria-label",reaction?"核对点赞操作":"核对发送内容");
+    const back=button(reaction?"返回":"返回修改","",()=>dialog.close());
     back.autofocus=true;
     const items=element("div","cw-cleanup-results");
     for(const row of round.items){
       items.append(element("article","cw-comment",element("b","",row.author+" · 评论 "+row.id),
-        element("p","",row.text),element("p","cw-message-body","回复 · "+row.draft)));
+        element("p","",row.text||"无文字评论"),reaction?null:element("p","cw-message-body","回复 · "+row.draft)));
     }
-    dialog.append(element("h3","","向 B 站发送 "+round.items.length+" 条公开回复？"),
+    dialog.append(element("h3","",reaction?"在 B 站为 "+round.items.length+" 条评论"+reaction+"？":"向 B 站发送 "+round.items.length+" 条公开回复？"),
       element("p","","UID "+work.account+" · "+work.title+" · "+work.id),items,
-      element("p","muted","发送前会复核原评论。取消回合只能停止尚未提交的回复。"),
-      element("div","cw-tools",back,button("确认发送到 B 站","primary",()=>dialog.close("approve"))));
+      element("p","muted",reaction?(args.comment?"提交前会复核原评论及点赞状态。":"包含本作品已同步的主评论和楼中楼。跳过本人、已点赞、手动取消和状态不明的评论。"):"发送前会复核原评论。取消回合只能停止尚未提交的回复。"),
+      element("div","cw-tools",back,button(reaction?"确认"+reaction:"确认发送到 B 站","primary",()=>dialog.close("approve"))));
     root.append(dialog);
     const decision=new Promise(resolve=>dialog.addEventListener("close",()=>resolve(dialog.returnValue),{once:true}));
     dialog.showModal();
@@ -230,6 +236,22 @@
     const reply=await delivery("confirm",{...args,confirm:proof});
     if(ticket===accountEpoch)return reply.round;
   }
+  async function react(work,row){
+    const ticket=accountEpoch;
+    const round=await approve(work,{work:work.id,operation:row?.liked?"unlike":"like",comment:row?.id||""});
+    if(!round||!row)return round;
+    while(ticket===accountEpoch){
+      const {rounds}=await delivery("list");
+      if(ticket!==accountEpoch)return;
+      const current=rounds?.find(r=>r.id===round.id);
+      if(!current)throw Error("请在「执行回合」核对点赞记录。");
+      if(current.state!=="running"){
+        host.reflectReactions(rounds);
+        return current;
+      }
+      await new Promise(resolve=>setTimeout(resolve,650));
+    }
+  }
   async function loadRounds(){
     const {state}=host;
     const ticket=accountEpoch,request=++roundRequest;
@@ -238,10 +260,11 @@
       const [items,book]=await Promise.all([historyRows(),state.account.logged_in?delivery("list"):{}]);
       if(ticket!==accountEpoch||request!==roundRequest)return;
       tasks=items;
+      host.reflectReactions(book.rounds||[]);
       state.groups=(book.rounds||[]).filter(r=>ui.dateKey.format(new Date(r.started))===state.day)
         .map(r=>({...r,manual:true,workID:r.work,start:r.started,comments:r.items.map(item=>({...item,time:r.started}))}));
-      if(state.page==="rounds"&&state.groups.some(g=>g.state==="running")){
-        roundTimer=setTimeout(()=>{if(state.page==="rounds")void loadRounds();},1000);
+      if(book.rounds?.some(g=>g.state==="running"&&(g.operation||state.page==="rounds"))){
+        roundTimer=setTimeout(()=>void loadRounds(),1000);
       }
       host.error("rounds","");
     }catch(error){
@@ -260,7 +283,7 @@
   });
 
   const local={
-    account,review,beginReview,saveReview,sendReview,
+    account,review,beginReview,saveReview,sendReview,react,
     cancelRound:id=>delivery("cancel",{previous:id}),
     canOpenAccount(){
       if(!hasEdits()){report();return true;}

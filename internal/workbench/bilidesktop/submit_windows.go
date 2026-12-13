@@ -71,18 +71,50 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	if err != nil || targets.Unknown != 0 {
 		return unsent("无法确认楼层作者或回复关系")
 	}
-	valid := false
-	for _, item := range targets.Items {
-		if item.ID == in.ID && item.Identity == in.Identity {
-			valid = true
-			break
+	endpoint := "/x/v2/reply/add"
+	var values url.Values
+	switch in.Operation {
+	case bilibili.Like, bilibili.Unlike:
+		endpoint = "/x/v2/reply/action"
+		var target *bilibili.ReactionTarget
+		for i := range targets.Reactions {
+			t := &targets.Reactions[i]
+			if t.ID == in.ID && t.Identity == in.Identity {
+				target = t
+				break
+			}
 		}
+		if target == nil {
+			return unavailable("目标已变化或无法核对点赞状态")
+		}
+		if target.Liked == (in.Operation == bilibili.Like) {
+			return bilibili.Outcome{State: "matched", Reason: "平台状态已符合要求，未重复提交"}
+		}
+		action := "0"
+		if in.Operation == bilibili.Like {
+			action = "1"
+		}
+		values = url.Values{"rpid": {in.ID}, "action": {action}}
+	case "":
+		valid := false
+		for _, item := range targets.Items {
+			if item.ID == in.ID && item.Identity == in.Identity {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return unavailable("评论已变更、已有号主回复或目标失效")
+		}
+		values = url.Values{"root": {in.Root}, "parent": {in.ID}, "message": {in.Text}, "plat": {"1"}}
+	default:
+		return unsent("未知的评论操作")
 	}
-	if !valid {
-		return unavailable("评论已变更、已有号主回复或目标失效")
-	}
-	values := url.Values{"type": {"1"}, "oid": {in.AID}, "root": {in.Root}, "parent": {in.ID}, "message": {in.Text}, "plat": {"1"}, "csrf": {csrf.Value}, "csrf_token": {csrf.Value}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.bilibili.com/x/v2/reply/add", strings.NewReader(values.Encode()))
+	values.Set("type", "1")
+	values.Set("oid", in.AID)
+	values.Set("csrf", csrf.Value)
+	values.Set("csrf_token", csrf.Value)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.bilibili.com"+endpoint, strings.NewReader(values.Encode()))
 	if err != nil || ctx.Err() != nil {
 		return unsent("提交已停止")
 	}
@@ -97,6 +129,9 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 		return unsent(err.Error())
 	}
 	unknown := bilibili.Outcome{State: "uncertain", Reason: "未取得可核验的回复编号，请在 B 站核对。不会自动重发。"}
+	if in.Operation != "" {
+		unknown.Reason = "未取得明确的点赞回执，请刷新评论核对，不会自动重试。"
+	}
 	resp, err := l.client.Do(req)
 	if err != nil {
 		return unknown
@@ -124,6 +159,14 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	default:
 		unknown.Reason = fmt.Sprintf("B 站返回 %d，未确认是否受理，请先核对平台记录", *env.Code)
 		return unknown
+	}
+	if in.Operation != "" {
+		for field, want := range map[string]string{"oid": in.AID, "rpid": in.ID, "action": values.Get("action")} {
+			if actual := id(env.Data, field); actual != "" && actual != want {
+				return unknown
+			}
+		}
+		return bilibili.Outcome{State: "accepted", Reason: "平台已受理"}
 	}
 	reply := object(env.Data["reply"])
 	rid := id(reply, "rpid")
