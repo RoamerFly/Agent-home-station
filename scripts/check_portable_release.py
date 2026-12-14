@@ -202,7 +202,8 @@ def check_component(root: Path):
                 extra = {PYTHON_MARKER, *("runtime/python/" + name for name in runtime["files"])}
             elif (row["runtime"]["transport"] == "http-adapter"
                   and row["runtime"]["entrypoint"] == "runtime/managed-service.json"
-                  and (row["id"], row["standalone"]["mode"]) in {("obs-preview", "desktop"), ("comfyui", "cli")}):
+                  and (row["id"], row["standalone"]["mode"]) in {
+                      ("obs-preview", "desktop"), ("comfyui", "cli"), ("audio-cpp", "cli")}):
                 extra = set()
             else:
                 raise ValueError("expected_standalone_package")

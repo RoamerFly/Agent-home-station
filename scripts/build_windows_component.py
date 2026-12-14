@@ -25,12 +25,14 @@ TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": 
          "share-reader": ("分享内容读取", "Tool.exe"),
          "external-tools": ("外部工具连接", "Tool.exe"), "obs-preview": ("OBS 节目预览", "Tool.exe"),
          "comfyui": ("ComfyUI 图像与视频生成", "Tool.exe"),
-         "media-understanding": ("媒体理解", "Tool.exe")}
+         "media-understanding": ("媒体理解", "Tool.exe"),
+         "audio-cpp": ("audio.cpp 语音引擎", "Tool.exe")}
 ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.2", "desktop", "run-obs.ps1"),
-                 "comfyui": ("comfy-tool", "0.1.4", "cli", "run-service.ps1")}
+                 "comfyui": ("comfy-tool", "0.1.4", "cli", "run-service.ps1"),
+                 "audio-cpp": ("audio-tool", "0.1.3", "cli", "run-audio-cpp.ps1")}
 PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
                   "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4",
-                  "media-understanding": "0.2.5"}
+                  "media-understanding": "0.2.6"}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
 PROJECT_VERSION = "0.1.20"

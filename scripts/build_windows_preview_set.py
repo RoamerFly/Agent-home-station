@@ -17,10 +17,12 @@ TOOLS = {
     "document-workshop": "文档工坊（DOCX、XLSX）", "web-search": "网络搜索和网页读取",
     "share-reader": "公开分享读取", "external-tools": "外部工具连接", "obs-preview": "OBS 节目预览",
     "comfyui": "ComfyUI 图像与视频生成", "media-understanding": "媒体理解",
+    "audio-cpp": "audio.cpp 离线合成与转写",
 }
 NEEDS = {
     "comfyui": ["本机 ComfyUI 服务、工作流需要的模型和节点"],
-    "media-understanding": ["自行指定的图像、音频或转写服务"],
+    "media-understanding": ["指定的模型服务或 audio-cpp 离线转写工具"],
+    "audio-cpp": ["本机 audio.cpp 引擎及 GGUF 模型，Kokoro 需要 eSpeak NG"],
     "obs-preview": ["Microsoft Edge", "本机 OBS WebSocket v5"],
     "external-tools": ["主人登记的 HTTP 或 HTTP MCP 服务"],
     "web-search": ["可用的公开网络"], "share-reader": ["可用的公开网络"],

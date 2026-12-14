@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 import re
 import secrets
+import subprocess
+import tempfile
 import sys
 from urllib.parse import urlsplit
 import wave
@@ -130,10 +132,60 @@ def send(target, key, packet, files, asr_format):
         connection.close()
 
 
+def offline(args):
+    # Only a directly selected executable can be started. A service JSON file
+    # or incoming provider response cannot select a local executable.
+    tool = args["audio_tool"].resolve(strict=True)
+    manifest = json.loads((tool.parent/"plugin.json").read_bytes())
+    digest = sha256(tool.read_bytes()).hexdigest()
+    if (tool.name != "Tool.exe" or manifest.get("id") != "audio-cpp"
+            or manifest.get("standalone", {}).get("entrypoint") != tool.name
+            or manifest.get("files", {}).get(tool.name) != digest):
+        raise ValueError("audio_tool_mismatch")
+    raw = args["file"].read_bytes()
+    audio = dict(media_ref="source1", mime=identify(raw, "audio"), sha256=sha256(raw).hexdigest(), version=1)
+    settings = dict(asr_backend="local", local_asr_profile_id="audio-cpp")
+    metadata = dict(local_asr=dict(profile_id="audio-cpp", resource_version=digest))
+
+    def recognize(method, packet):
+        if (method != "wechat/local_transcription" or packet["audio"] != audio
+                or packet["resource_version"] != digest):
+            raise ValueError("local_asr_request_invalid")
+        with tempfile.TemporaryDirectory(prefix="offline-asr-") as temp:
+            source = Path(temp)/"input.wav"
+            source.write_bytes(raw)
+            command = [tool, "transcribe", "--input", source, "--config", args["config"].resolve(strict=True),
+                       "--timeout", str(packet["timeout_seconds"]) + "s"]
+            for name in ("language", "backend", "threads", "chunk_seconds", "chunk_mode", "vad_model"):
+                if name in args:
+                    command.extend(["--" + name.replace("_", "-"), str(args[name])])
+            run = subprocess.run(command, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            response = json.loads(run.stdout)
+            if run.returncode or not response.get("ok") or response.get("task") != "asr":
+                raise ValueError("local_audio_cpp_failed")
+            text = response["text"]
+            return {"state": "transcribed" if text.strip() else "no_recognizable_speech", "text": text}
+
+    params = dict(audio=audio, timeout_seconds=args.get("timeout_seconds", 300))
+    result = main.transcription.transcribe(params, settings, metadata, recognize)
+    result.update(backend="audio-cpp", usage={"source": "local"}, tool_sha256=digest)
+    return result
+
+
 def execute(argv, interactive):
     options = argparse.ArgumentParser(prog="Tool.exe", description="向自己配置的服务提交选定的本机媒体")
     options.add_argument("--config", type=Path, required=True)
     actions = options.add_subparsers(dest="mode", required=True)
+    local = actions.add_parser("offline", help="使用指定的 audio.cpp 工具本机转写")
+    local.add_argument("file", type=Path)
+    local.add_argument("--audio-tool", type=Path, required=True)
+    local.add_argument("--timeout-seconds", type=int)
+    local.add_argument("--threads", type=int)
+    local.add_argument("--language")
+    local.add_argument("--backend")
+    local.add_argument("--chunk-mode", choices=["fixed", "none", "auto", "vad"])
+    local.add_argument("--chunk-seconds", type=float)
+    local.add_argument("--vad-model", type=Path)
     for mode in ("image", "audio", "transcribe"):
         command = actions.add_parser(mode)
         command.add_argument("files", type=Path, nargs="+" if mode == "image" else 1)
@@ -145,6 +197,8 @@ def execute(argv, interactive):
             command.add_argument("--thinking", action=argparse.BooleanOptionalAction)
             command.add_argument("--reasoning-effort", choices=["low", "high", "max"])
     args = {k: v for k, v in vars(options.parse_args(argv)).items() if v is not None}
+    if args["mode"] == "offline":
+        return offline(args)
     settings = json.loads(args.pop("config").read_text("utf-8-sig"))
     mode = args.pop("mode")
     route = {"image": "vision", "audio": "audio_review", "transcribe": "asr"}[mode]
@@ -190,10 +244,16 @@ def execute(argv, interactive):
 
 
 def prompt():
-    mode = {"1": "image", "2": "transcribe", "3": "audio"}.get(
-        input("1 图片观察   2 语音转写   3 音频观察\n请选择 ").strip())
+    mode = {"1": "image", "2": "transcribe", "3": "audio", "4": "offline"}.get(
+        input("1 图片观察   2 服务转写   3 音频观察   4 离线转写\n请选择 ").strip())
     if not mode:
         raise KeyboardInterrupt
+    if mode == "offline":
+        print("选择你信任的 audio.cpp 工具包内的 Tool.exe")
+        tool = select_file(False, "exe", "audio.cpp 工具", "Tool.exe")
+        config = select_file(False, "json", "audio.cpp 资源配置", "*.json")
+        media = select_file(False, "wav", "待转写音频", "*.wav")
+        return ["--config", config, mode, media, "--audio-tool", tool]
     print("请选择服务配置文件")
     config = select_file(False, "json", "模型服务配置", "*.json")
     media = (select_file(False, "png", "图片", "*.png;*.jpg;*.jpeg;*.gif;*.webp") if mode == "image"

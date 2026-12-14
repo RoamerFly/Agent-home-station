@@ -2,7 +2,15 @@
 
 完整解压后双击 `Tool.exe`，选择「图片观察」「语音转写」或「音频观察」。依次选择个人服务配置 JSON 和待处理文件，核对接收服务，确认后才会把所选文件的完整内容发送给该服务。请使用自己的可信服务并留意费用。没有设置工作站也能使用。工具不自动查找工作站密钥或聊天记录。
 
-## 配置
+## 使用 audio.cpp 离线转写
+
+可选装独立的 audio-cpp 包和本机 SenseVoice 资源。双击选择 4，依次选择可信的 audio-cpp 包内的 `Tool.exe`、该工具使用的资源配置 JSON、需要转写的 WAV。此模式只在本机运行，失败时不会切换到网络服务。资源配置示例见 audio-cpp 的 `README.md`。
+
+```powershell
+.\Tool.exe --config D:\语音资源\audio.json offline 试听.wav --audio-tool ..\audio-cpp\Tool.exe --chunk-seconds 30
+```
+
+## 在线或本机 HTTP 服务配置
 
 只需填写要用的那一组。下面以本机接口为例，请按实际模型名称和完整接口地址修改。将配置保存在工具文件夹以外，例如 `D:\个人设置\media.json`，不要分享或上传到代码仓库。
 
