@@ -20,7 +20,7 @@ import (
 
 const filename = ".component-links.dat"
 
-var invalid = errors.New("组件登记不可读，请用原 Windows 账号在原目录检查登记")
+var invalid = errors.New("组件登记不可读。若已移动组合，请用原 Windows 账号在安装助手选择 14 恢复登记")
 var identifier = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 var digest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -45,8 +45,8 @@ func valid(entries Entries) bool {
 	return true
 }
 
-func purpose(root *os.Root) string {
-	return "component-links/v1/" + strings.ToLower(filepath.Clean(root.Name()))
+func purpose(path string) string {
+	return "component-links/v1/" + strings.ToLower(filepath.Clean(path))
 }
 func read(root *os.Root, name string) ([]byte, error) {
 	info, err := root.Lstat(name)
@@ -76,7 +76,11 @@ func Load(root *os.Root) (Entries, error) {
 	if err != nil {
 		return nil, invalid
 	}
-	raw, err := winprivate.Protect(purpose(root), b, false)
+	return decode(root.Name(), b)
+}
+
+func decode(path string, b []byte) (Entries, error) {
+	raw, err := winprivate.Protect(purpose(path), b, false)
 	var entries Entries
 	if err != nil || strictjson.DecodeKnownFields(raw, &entries) != nil || !valid(entries) {
 		return nil, invalid
@@ -105,15 +109,79 @@ func Edit(root *os.Root, fn func(Entries) error) error {
 		}
 		return nil
 	}
-	raw, err := json.Marshal(entries)
-	if err != nil {
-		return err
-	}
-	sealed, err := winprivate.Protect(purpose(root), raw, true)
+	sealed, err := seal(root, entries)
 	if err != nil {
 		return err
 	}
 	return hostfile.WritePrivate(filepath.Join(root.Name(), filename), sealed)
+}
+
+func seal(root *os.Root, entries Entries) ([]byte, error) {
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := winprivate.Protect(purpose(root.Name()), raw, true)
+	if err != nil || len(sealed) > 4<<20 {
+		return nil, invalid
+	}
+	return sealed, nil
+}
+
+// RebindMoved only touches the records already present in the destination.
+// Verify both groups before writing either. Each private replacement is
+// atomic and a retry skips groups already bound to their new location.
+func RebindMoved(oldBase string, groups []*os.Root, verify func(string, Entries) error) (int, error) {
+	type pending struct {
+		path string
+		data []byte
+	}
+	var writes []pending
+	count := 0
+	for _, root := range groups {
+		group := filepath.Base(filepath.Clean(root.Name()))
+		if group != "publictools" && group != "applications" {
+			return 0, invalid
+		}
+		path := filepath.Join(root.Name(), filename)
+		unlock, err := hostfile.TryLock(path + ".lock")
+		if err != nil {
+			return 0, errors.New("组件登记正在使用，请关闭相关程序后重试")
+		}
+		defer unlock()
+		b, err := read(root, filename)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return 0, invalid
+		}
+		if _, err = decode(root.Name(), b); err == nil {
+			continue
+		}
+		entries, err := decode(filepath.Join(oldBase, group), b)
+		if err != nil {
+			return 0, errors.New("无法核对原位置。请检查旧组合的完整路径、Windows 账号和登记文件")
+		}
+		if err = verify(group, entries); err != nil {
+			return 0, err
+		}
+		if !valid(entries) {
+			return 0, invalid
+		}
+		sealed, err := seal(root, entries)
+		if err != nil {
+			return 0, err
+		}
+		writes = append(writes, pending{path, sealed})
+		count += len(entries)
+	}
+	for _, w := range writes {
+		if err := hostfile.WritePrivate(w.path, w.data); err != nil {
+			return 0, errors.New("登记写入未完成，请保留现有目录并使用同一旧路径重试")
+		}
+	}
+	return count, nil
 }
 
 // Open checks both indexes before consumers verify the individual program

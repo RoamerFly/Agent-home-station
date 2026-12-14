@@ -32,9 +32,9 @@ func run(args []string, reader *bufio.Reader) error {
 	dest := f.String("to", "", "新目录完整路径，补装时为已有工作站或组合根目录")
 	add := f.Bool("add", false, "补装一个未安装的工作台或工具")
 	list := f.Bool("list", false, "仅列出组件")
-	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用")
+	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用、rebind 恢复搬迁后的登记")
 	inspect := f.String("inspect", "", "检查根目录中的安装位置和版本")
-	from := f.String("from", "", "同批 ZIP 或已解压的组件文件夹")
+	from := f.String("from", "", "同批 ZIP 或已解压的组件文件夹，恢复搬迁时填原组合根目录")
 	if err = f.Parse(args); err != nil {
 		return err
 	}
@@ -43,7 +43,7 @@ func run(args []string, reader *bufio.Reader) error {
 	}
 	fmt.Printf("Windows 组件安装  %s\n", c.Revision[:8])
 	interactive := len(args) == 0
-	if *action != "" && (*inspect != "" || *list || *add || *from != "" && *action != "register") {
+	if *action != "" && (*inspect != "" || *list || *add || *from != "" && *action != "register" && *action != "rebind") {
 		return errors.New("切换时请用 --action、--pick 和 --to")
 	}
 	if *inspect != "" {
@@ -70,7 +70,7 @@ func run(args []string, reader *bufio.Reader) error {
 		return strings.Trim(strings.TrimSpace(v), "\"")
 	}
 	if interactive {
-		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序\n10 原位登记，11 解除登记，12 停用，13 启用 ") {
+		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序\n10 原位登记，11 解除登记，12 停用，13 启用，14 恢复搬迁后的登记 ") {
 		case "":
 		case "2":
 			*add = true
@@ -98,6 +98,12 @@ func run(args []string, reader *bufio.Reader) error {
 			*action = "disable"
 		case "13":
 			*action = "enable"
+		case "14":
+			*action = "rebind"
+			*from = ask("搬迁前组合根目录的完整路径（原位置可以已不存在） ")
+			if *from == "" {
+				return errors.New("请填写原组合根目录")
+			}
 		case "4":
 			*from = ask("拖入同批 ZIP 或含清单的程序目录 ")
 			if *from == "" {
@@ -121,6 +127,17 @@ func run(args []string, reader *bufio.Reader) error {
 		} else {
 			*dest = ask(`新文件夹完整路径，例如 D:\我的工作站 `)
 		}
+	}
+	if *action == "rebind" {
+		if *pick != "" || *from == "" || *dest == "" {
+			return errors.New("请用 --action rebind --from 原组合根目录 --to 新组合根目录，无需选择组件")
+		}
+		fmt.Printf("原组合 %s\n现组合 %s\n", *from, *dest)
+		fmt.Println("仅恢复新目录中的登记和停用状态。无法核实的外部程序将停用，不复制数据、启动程序或授权。")
+		if interactive && !strings.EqualFold(ask("请退出相关程序，输入 Y 确认 "), "y") {
+			return errors.New("已取消")
+		}
+		return c.rebind(*from, *dest)
 	}
 	selected := map[string]bool{}
 	for _, token := range strings.FieldsFunc(*pick, func(r rune) bool { return strings.ContainsRune(" ,，、\t", r) }) {

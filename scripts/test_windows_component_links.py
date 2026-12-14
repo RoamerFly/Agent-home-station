@@ -51,6 +51,11 @@ def exercise(folder):
         for action in ("status", "cancel"):
             ctrl = dict(protocol=1, caller="bilibili", tool=tool, task_id="sample-1", action=action)
             assert invoke(app, home, ctrl, *flags) == dict(receipt, reused=True)
+        old = home
+        home = old.rename(work / "迁移后 组合")
+        app = home / app.relative_to(old)
+        install("--action", "rebind", "--from", old)
+        assert not discover(app, "bilibili", home)["tools"]
         change("enable")
         assert len(discover(app, "bilibili", home)["tools"]) == 1
         moved = src.rename(work / "moved")

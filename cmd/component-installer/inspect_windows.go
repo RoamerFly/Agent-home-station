@@ -104,8 +104,19 @@ func entries(root *os.Root) ([]os.DirEntry, error) {
 	return files, err
 }
 
-// Only visit the two program groups and one extra ZIP wrapper. Never descend
-// into a component, a user data tree, an engine directory, or a reparse point.
+// Scan nested ZIP wrappers only in the two component groups. Never follow
+// reparse points, descend into a component, or walk known data/engine trees.
+func skipTree(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch strings.ToLower(name) {
+	case "data", "userdata", "user-data", "user_data", "profiles", "cache", "logs", "models", "runtime", "runtimes", "engine", "engines", "media", "sessions", "config", "downloads", "workspaces", "node_modules", "__pycache__", "venv", "env", "数据", "模型":
+		return true
+	}
+	return false
+}
+
 func scanGroup(root *os.Root, base string, wrapper bool) ([]found, error) {
 	files, err := entries(root)
 	if err != nil {
@@ -114,7 +125,7 @@ func scanGroup(root *os.Root, base string, wrapper bool) ([]found, error) {
 	var rows []found
 	for _, file := range files {
 		name := file.Name()
-		if strings.HasPrefix(name, ".install-") {
+		if skipTree(name) {
 			continue
 		}
 		path := filepath.Join(base, name)
@@ -136,13 +147,13 @@ func scanGroup(root *os.Root, base string, wrapper bool) ([]found, error) {
 		item, ok := readDeclaration(child, path)
 		if ok {
 			rows = append(rows, item)
-		} else if !wrapper {
+		} else {
 			sub, e := scanGroup(child, path, true)
 			if e != nil {
 				child.Close()
 				return nil, e
 			}
-			if len(sub) == 0 {
+			if !wrapper && len(sub) == 0 {
 				rows = append(rows, found{path: path, problem: "未找到 app.json 或 plugin.json，请核对解压层级"})
 			}
 			rows = append(rows, sub...)
@@ -163,6 +174,8 @@ func inventory(base *os.Root) ([]found, error) {
 		}
 		if item, ok := readDeclaration(group, name); ok {
 			rows = append(rows, item)
+			group.Close()
+			continue
 		}
 		list, e := scanGroup(group, name, false)
 		group.Close()

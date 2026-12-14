@@ -89,15 +89,9 @@ func manage(dest string, c component, action string) error {
 					return errors.New("同一组件同时有外部登记和本地目录，请先解决重复")
 				}
 				if action == "enable" {
-					descriptor := "plugin.json"
-					if c.Kind == "application" {
-						descriptor = "app.json"
+					if !verifiedExternal(item, c) {
+						return errors.New("请用登记时的同批助手核对外部程序，目录已移动或被替换时请重新登记")
 					}
-					ext, e := item.Open(descriptor)
-					if e != nil {
-						return errors.New("外部目录已移动或被替换，请重新登记")
-					}
-					ext.Close()
 				}
 			} else {
 				if len(matches) != 1 || !strings.EqualFold(itemsPath(items, c.ID), filepath.FromSlash(c.Folder)) {
@@ -120,6 +114,93 @@ func manage(dest string, c component, action string) error {
 		}
 		return nil
 	})
+}
+
+func verifiedExternal(item componentrefs.Entry, c component) bool {
+	desc := "plugin.json"
+	if c.Kind == "application" {
+		desc = "app.json"
+	}
+	if item.Manifest != c.Members[desc].SHA256 || item.Python != c.Members["runtime/python/runtime-manifest.json"].SHA256 {
+		return false
+	}
+	root, err := item.Open(desc)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	return copyMembers(root, nil, c) == nil
+}
+
+func (c catalog) rebind(old, dest string) error {
+	old, dest = filepath.Clean(old), filepath.Clean(dest)
+	for _, path := range []string{old, dest} {
+		name := filepath.Base(path)
+		if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || strings.EqualFold(name, "applications") || strings.EqualFold(name, "publictools") {
+			return errors.New("请填写本机组合根目录的完整路径，不要选 applications 或 publictools")
+		}
+	}
+	if strings.EqualFold(old, dest) {
+		return errors.New("原目录和新目录相同，请用选项 3 检查")
+	}
+	base, err := workspacefs.OpenPath(dest)
+	if err != nil {
+		return errors.New("请选搬迁后实际存在的普通组合根目录")
+	}
+	defer base.Close()
+	items, err := inventory(base)
+	if err != nil {
+		return err
+	}
+	var groups []*os.Root
+	for _, name := range []string{"applications", "publictools"} {
+		group, e := workspacefs.OpenExistingDirectory(base, name)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil {
+			return e
+		}
+		defer group.Close()
+		groups = append(groups, group)
+	}
+	if len(groups) == 0 {
+		return errors.New("新目录缺少 applications 或 publictools，请检查搬迁位置")
+	}
+	var paused []string
+	n, err := componentrefs.RebindMoved(old, groups, func(group string, refs componentrefs.Entries) error {
+		for id, item := range refs {
+			if item.Directory == "" {
+				continue
+			} // Preserve disabled local entries.
+			if rel, e := filepath.Rel(old, item.Directory); e == nil && filepath.IsLocal(rel) {
+				item.Directory = filepath.Join(dest, rel)
+			}
+			row, known := c.lookup(id)
+			conflict := overlap(item.Directory, dest) || len(occurrences(items, id)) != 0
+			for _, name := range []string{"applications", "publictools", "data", historyRoot} {
+				conflict = conflict || overlap(filepath.Join(dest, name), item.Directory)
+			}
+			if conflict || !known || row.Kind == "station" || groupFor(row.Kind) != group || !verifiedExternal(item, row) {
+				item.Disabled = true
+				paused = append(paused, id)
+			}
+			refs[id] = item
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		fmt.Println("未找到需要恢复的登记，已绑定当前位置的记录保持原样。")
+		return nil
+	}
+	fmt.Printf("已恢复 %d 项登记或停用记录。请用选项 3 检查新目录。\n", n)
+	if len(paused) > 0 {
+		fmt.Println("以下外部程序未通过核对，已停用。请核对位置、版本及重复项后再启用或重新登记。", strings.Join(paused, "、"))
+	}
+	return nil
 }
 
 func (c catalog) inspectLinks(base *os.Root) error {

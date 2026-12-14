@@ -97,8 +97,8 @@ func TestDirectorySourceAndDuplicateIDs(t *testing.T) {
 	if _, err = os.Stat(filepath.Join(dest, row.Folder, "private.txt")); !os.IsNotExist(err) {
 		t.Fatal("unindexed file included")
 	}
-	nested := filepath.Join(dest, "applications", "wrapper")
-	if err = os.Mkdir(nested, 0700); err != nil {
+	nested := filepath.Join(dest, "applications", "wrapper", "extra", "nested", "archive")
+	if err = os.MkdirAll(nested, 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Rename(filepath.Join(dest, row.Folder), filepath.Join(nested, "renamed")); err != nil {
