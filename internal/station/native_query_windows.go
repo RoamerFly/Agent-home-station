@@ -26,6 +26,8 @@ import (
 )
 
 type nativeTurn struct {
+	output       workshopApproval
+	outputUsed   bool
 	audio        workshopApproval
 	audioUsed    bool
 	document     workshopApproval
@@ -47,6 +49,7 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 	if err == nil && caller != "wechat" && a.Targets[caller] != "" {
 		t.native = &nativeTurn{live: live, approval: a, caller: caller}
 		t.native.document, _ = t.projectTools.readWorkshopApproval(documentWorkshop, caller)
+		t.native.output, _ = t.projectTools.readWorkshopApproval(documentOutputWorkshop, caller)
 		t.native.audio, _ = t.projectTools.readWorkshopApproval(audioWorkshop, caller)
 	}
 }
@@ -82,6 +85,11 @@ func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, st
 func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	if t.native == nil || !t.native.used {
 		return nil
+	}
+	if t.native.outputUsed {
+		if _, err := t.workshopPackage(documentOutputWorkshop, true); err != nil {
+			return err
+		}
 	}
 	if t.native.audioUsed {
 		if _, err := t.workshopPackage(audioWorkshop, true); err != nil {
@@ -147,6 +155,9 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	tools := t.nativeChangeTools()
 	if t.inspectOnly || t.projectPaused() {
 		return tools
+	}
+	if p, err := t.workshopPackage(documentOutputWorkshop, false); err == nil {
+		tools = append(tools, workspaceDocumentOutputTool(p))
 	}
 	if _, err := t.workshopPackage(audioWorkshop, false); err == nil {
 		tools = append(tools, audiobridge.Tool())

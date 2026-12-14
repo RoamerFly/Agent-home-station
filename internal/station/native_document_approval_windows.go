@@ -24,12 +24,14 @@ import (
 const documentPackage = "document-workshop"
 const nativeDocumentRoute = "/api/local/project-tools/document-workshop/native"
 
+const nativeDocumentOutputRoute = "/api/local/project-tools/document-workshop/output"
 const audioPackage = "audio-workshop"
 const nativeAudioRoute = "/api/local/project-tools/audio-workshop/native"
 
 type workshop struct{ id, stem, versions, label string }
 
 var documentWorkshop = workshop{documentPackage, "document", ">=0.1.16 <0.2.0", "文档工坊"}
+var documentOutputWorkshop = workshop{documentPackage, "document-output", documentWorkshop.versions, "文档工坊另存"}
 var audioWorkshop = workshop{audioPackage, "audio", ">=0.1.4 <0.2.0", "音频工坊"}
 
 // Workshop permission is narrower than project access and has its own
@@ -112,7 +114,7 @@ func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop)
 	}
 	projects := map[string]string{}
 	for caller, version := range a.Targets {
-		if kind == audioWorkshop && (!slices.Contains(a.Writes[caller], "server_write") || !current.permits("server_write")) {
+		if kind != documentWorkshop && (!slices.Contains(a.Writes[caller], "server_write") || !current.permits("server_write")) {
 			continue
 		}
 		// WeChat resolves its project only when the original inbound event is known.
@@ -135,28 +137,21 @@ func workshopReviewKey(kind workshop, caller, project, revision, manifest, pytho
 
 func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v *localProjectToolView, p discoveredToolPackage) {
 	r := &workshopReview{}
+	show := false
 	var projects map[string]string
 	if v.CatalogState != "duplicate" && validWorkshop(kind, p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
 		r.Python, _ = documentbridge.Runtime(p.directory)
 		if r.Python != "" {
 			r.Manifest = p.digest
 			projects = s.workshopProjects(ctx, kind)
-			if kind == audioWorkshop {
-				v.NativeAudio = r
-			} else {
-				v.NativeDocument = r
-			}
+			show = true
 		}
 	}
 	for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
 		a, err := s.readWorkshopApproval(kind, caller)
 		scope := workshopScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
 		if a.Manifest != "" || err != nil {
-			if kind == audioWorkshop {
-				v.NativeAudio = r
-			} else {
-				v.NativeDocument = r
-			}
+			show = true
 		}
 		if project := projects[caller]; project != "" && err == nil {
 			scope.Review = workshopReviewKey(kind, caller, project, a.Revision, p.digest, r.Python)
@@ -165,7 +160,7 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 				v.Native.StationAuthorized = true
 				if !v.Installed {
 					v.BusinessState = "native_read_only"
-					if kind == audioWorkshop {
+					if kind != documentWorkshop {
 						v.BusinessState = "native_file_access"
 					}
 				}
@@ -175,6 +170,16 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 			r.workshopScope = scope
 		} else {
 			r.Apps = append(r.Apps, scope)
+		}
+	}
+	if show {
+		switch kind {
+		case documentWorkshop:
+			v.NativeDocument = r
+		case documentOutputWorkshop:
+			v.NativeDocumentOutput = r
+		case audioWorkshop:
+			v.NativeAudio = r
 		}
 	}
 }
@@ -262,11 +267,15 @@ func (t *localToolSet) workshopPackage(kind workshop, verify bool) (discoveredTo
 		return empty, errDirectoryDenied
 	}
 	approved := n.document
-	if kind == audioWorkshop {
+	if kind != documentWorkshop {
 		if !t.nativeWritable() || !slices.Contains(n.approval.Writes[n.caller], "server_write") {
 			return empty, errDirectoryDenied
 		}
-		approved = n.audio
+		if kind == documentOutputWorkshop {
+			approved = n.output
+		} else {
+			approved = n.audio
+		}
 	}
 	if n.caller != projectCaller(t.creatorApp) || approved.Caller != n.caller || t.inspectOnly || t.publicUseOnly || approved.Project == "" || approved.Project != n.approval.Revision || !n.live() || t.projectPaused() {
 		return empty, errDirectoryDenied

@@ -215,6 +215,7 @@ func projectProbe(ctx context.Context, access projecttask.Access, expected strin
 func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjectToolView, p discoveredToolPackage) {
 	if view.ID == documentPackage {
 		s.reviewWorkshop(ctx, documentWorkshop, view, p)
+		s.reviewWorkshop(ctx, documentOutputWorkshop, view, p)
 		return
 	}
 	if view.ID == audioPackage {
@@ -406,6 +407,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 
 func (s *localProjectTools) projectApprovalRoutes(owner *websession.Store, mux *http.ServeMux) {
 	s.workshopApprovalRoute(documentWorkshop, nativeDocumentRoute, owner, mux)
+	s.workshopApprovalRoute(documentOutputWorkshop, nativeDocumentOutputRoute, owner, mux)
 	s.workshopApprovalRoute(audioWorkshop, nativeAudioRoute, owner, mux)
 	mux.HandleFunc("PUT "+nativeProjectRoute, owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		var d projectDecision

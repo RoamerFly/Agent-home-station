@@ -15,12 +15,12 @@ import (
 	"wechat-bot/internal/projecttask"
 )
 
-func audioScope(t *testing.T, f *localHomeFixture, caller string) workshopScope {
+func workshopTestScope(t *testing.T, f *localHomeFixture, id, field, caller string) workshopScope {
 	t.Helper()
 	var v workshopReview
-	b, _ := json.Marshal(localProjectToolByID(t, f, audioPackage)["native_audio"])
+	b, _ := json.Marshal(localProjectToolByID(t, f, id)[field])
 	if string(b) == "null" || json.Unmarshal(b, &v) != nil {
-		t.Fatal("missing audio review")
+		t.Fatal("missing workshop review")
 	}
 	for _, a := range append(v.Apps, v.workshopScope) {
 		if a.Caller == caller {
@@ -31,7 +31,7 @@ func audioScope(t *testing.T, f *localHomeFixture, caller string) workshopScope 
 	return workshopScope{}
 }
 
-func allowProjectAudio(t *testing.T, f *localHomeFixture, callers ...string) {
+func allowProductWrite(t *testing.T, f *localHomeFixture, callers ...string) {
 	t.Helper()
 	row := localProjectToolByID(t, f, projecttask.ID)["native_project"].(map[string]any)
 	d := projectDecision{Action: "approve", Targets: callers, Review: row["review"].(string), Writes: map[string][]string{}}
@@ -45,7 +45,7 @@ func allowProjectAudio(t *testing.T, f *localHomeFixture, callers ...string) {
 
 func allowAudioTool(t *testing.T, f *localHomeFixture, caller string) {
 	t.Helper()
-	scope := audioScope(t, f, caller)
+	scope := workshopTestScope(t, f, audioPackage, "native_audio", caller)
 	if scope.Review == "" || scope.Active {
 		t.Fatal("missing review", scope)
 	}
@@ -85,11 +85,11 @@ func TestWorkspaceAudio(t *testing.T) {
 	}
 	f := registeredCreatorFixture(t, "bilibili", "douyin")
 	f.handler.chat.projectTools.options.CatalogDirectory = filepath.Join(root, "publictools")
-	if audioScope(t, f, "station").Review != "" {
+	if workshopTestScope(t, f, audioPackage, "native_audio", "station").Review != "" {
 		t.Fatal("project required")
 	}
 	callers := []string{"station", "bilibili", "douyin"}
-	allowProjectAudio(t, f, callers...)
+	allowProductWrite(t, f, callers...)
 	before := noticeToolSet(t, f, "before-audio", true)
 	before.bindNativeProject(func() bool { return true })
 	for _, caller := range callers {
@@ -129,7 +129,7 @@ func TestWechatProjectAudio(t *testing.T) {
 	testWechatProjectInstalled(t, false, func(t *testing.T, f *localHomeFixture, a *stationAttachmentTools, trace func(string, string, string, time.Time) companion.Input, original companion.Input) {
 		ctx := t.Context()
 		owner := original.Sender
-		allowProjectAudio(t, f, "wechat")
+		allowProductWrite(t, f, "wechat")
 		a.SetTrace(trace(owner, owner, "old-audio", time.Now().UTC()))
 		allowAudioTool(t, f, "wechat")
 		listed := func() bool {

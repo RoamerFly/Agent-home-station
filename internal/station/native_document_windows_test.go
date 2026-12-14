@@ -113,11 +113,7 @@ func TestWorkspaceDocument(t *testing.T) {
 	read["resource_version"] = "stale"
 	denyDirectoryCall(t, x, nativeDocumentName, read)
 	read["resource_version"] = reply.Version
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `Add-Type -AssemblyName System.Drawing; $b=[Drawing.Bitmap]::new(900,200); $g=[Drawing.Graphics]::FromImage($b);$g.Clear([Drawing.Color]::White);$g.DrawString('TEST 2026',[Drawing.Font]::new('Arial',60),[Drawing.Brushes]::Black,50,40);$b.Save("$pwd/sample.png",[Drawing.Imaging.ImageFormat]::Png)`)
-	cmd.Dir = dir
-	if b, e := cmd.CombinedOutput(); e != nil {
-		t.Fatal(e, string(b))
-	}
+	sampleOCRImage(t, dir)
 	got = localWorkspaceToolCall(t, x, nativeDocumentName, map[string]any{"operation": "ocr", "path": "sample.png", "language": "eng"})
 	if !strings.Contains(got, "2026") || !strings.Contains(got, "needs_review") {
 		t.Fatal(got)
@@ -204,5 +200,14 @@ func TestWorkspaceDocument(t *testing.T) {
 	denyDirectoryCall(t, x, nativeDocumentName, read)
 	if _, _, e := turn("after").nativeAccess(t.Context()); e != nil {
 		t.Fatal("project permission lost", e)
+	}
+}
+
+func sampleOCRImage(t *testing.T, dir string) {
+	t.Helper()
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `Add-Type -AssemblyName System.Drawing; $b=[Drawing.Bitmap]::new(900,200); $g=[Drawing.Graphics]::FromImage($b);$g.Clear([Drawing.Color]::White);$g.DrawString('TEST 2026',[Drawing.Font]::new('Arial',60),[Drawing.Brushes]::Black,50,40);$b.Save("$pwd/sample.png",[Drawing.Imaging.ImageFormat]::Png)`)
+	cmd.Dir = dir
+	if b, e := cmd.CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
 	}
 }

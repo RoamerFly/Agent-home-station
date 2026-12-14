@@ -28,10 +28,12 @@ func wechatFileRight(op string) bool {
 }
 
 type wechatFiles struct {
-	audio       *discoveredToolPackage
-	audioPython string
-	document    *discoveredToolPackage
-	python      string
+	output       *discoveredToolPackage
+	outputPython string
+	audio        *discoveredToolPackage
+	audioPython  string
+	document     *discoveredToolPackage
+	python       string
 	projectbridge.Chat
 	evidence        *wechatProjectGrant
 	owner, dir, pin string
@@ -101,6 +103,7 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 		p.bindWorkshop(s, documentWorkshop, a.Revision, sent)
 		if p.Allows("server_write") {
 			p.bindWorkshop(s, audioWorkshop, a.Revision, sent)
+			p.bindWorkshop(s, documentOutputWorkshop, a.Revision, sent)
 		}
 	}
 	return p, nil
@@ -124,9 +127,12 @@ func (g *wechatFiles) bindWorkshop(s *localProjectTools, kind workshop, project 
 	if py == "" || py != approval.Python {
 		return
 	}
-	if kind == audioWorkshop {
+	switch kind {
+	case audioWorkshop:
 		g.audio, g.audioPython = &p, py
-	} else {
+	case documentOutputWorkshop:
+		g.output, g.outputPython = &p, py
+	case documentWorkshop:
 		g.document, g.python = &p, py
 	}
 	g.pin = localCheckpointKey(g.pin, approval)
@@ -149,6 +155,12 @@ func (t *stationAttachmentTools) listWechatFiles(ctx context.Context) []mcptools
 	rows := g.namedTools(wechatFilePrefix, "仅本微信会话的 projects 子目录。")
 	if g.account != nil {
 		rows = append(rows, g.account.namedTools(wechatFilePrefix+"account_", "本人私聊专用。只读本账号全部会话的项目文件，按会话目录分隔。跨会话查找请先搜索文件名，按返回的相对路径读取。")...)
+	}
+	if g.output != nil {
+		doc := workspaceDocumentOutputTool(*g.output)
+		doc.Name = wechatFilePrefix + "document_output"
+		doc.Description = "仅当前微信本人私聊的项目，在本机另存，不发送文件。" + doc.Description
+		rows = append(rows, doc)
 	}
 	if g.audio != nil {
 		audio := audiobridge.Tool()
@@ -229,6 +241,10 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		if g.document == nil || !g.Allows("server_read") {
 			return "", errWechatProject
 		}
+	} else if action == "document_output" {
+		if g.output == nil || !g.Allows("server_read") || !g.Allows("server_write") {
+			return "", errWechatProject
+		}
 	} else if action == "audio" {
 		if g.audio == nil || !g.Allows("server_read") || !g.Allows("server_write") {
 			return "", errWechatProject
@@ -268,6 +284,20 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		_, e := s.wechatProjectHistory(g.owner, g.dir, &req, receipt)
 		return e
 	}
+	ordinal := t.fileTurn.ordinal
+	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
+		return g.CreateProduct(ctx, "wechat", tools, catalog, t.trace.TraceID, ordinal, path, src, size, digest, check, log)
+	}
+	if action == "document_output" {
+		releaseDoc := s.markActive(documentPackage)
+		defer releaseDoc()
+		approved, pkg := documentbridge.Discover(tools, catalog)
+		if approved.Descriptor != g.output.digest || approved.Python != g.outputPython || !strings.EqualFold(approved.Directory, g.output.directory) {
+			return "", errWechatProject
+		}
+		in := portablebridge.Input{Access: g.Access("wechat"), Version: g.Authorization, Root: "work", Python: g.outputPython, Validate: check, Watch: check}
+		return pkg.Output(ctx, in, raw, save)
+	}
 	if action == "audio" {
 		releaseAudio := s.markActive(audioPackage)
 		defer releaseAudio()
@@ -276,10 +306,7 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 			return "", errWechatProject
 		}
 		in := portablebridge.Input{Access: g.Access("wechat"), Version: g.Authorization, Root: "work", Python: g.audioPython, Validate: check, Watch: check}
-		ordinal := t.fileTurn.ordinal
-		return audiobridge.Invoke(ctx, pkg, in, raw, func(path string, src io.Reader, size int64, digest string) (string, error) {
-			return g.CreateProduct(ctx, "wechat", tools, catalog, t.trace.TraceID, ordinal, path, src, size, digest, check, log)
-		})
+		return audiobridge.Invoke(ctx, pkg, in, raw, save)
 	}
 	return g.Invoke(ctx, "wechat", tools, catalog, t.trace.TraceID, t.fileTurn.ordinal, op, raw, check, log)
 }

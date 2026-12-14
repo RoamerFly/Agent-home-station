@@ -7602,15 +7602,15 @@
     void refresh();
     return section;
   }
-  function workshopScopes(tool) {
-    const setting = tool?.native_audio || tool?.native_document;
+  function workshopScopes(tool, output = false) {
+    const setting = output ? tool?.native_document_output : tool?.native_audio || tool?.native_document;
     return setting ? [setting, ...(setting.apps || [])] : [];
   }
   function projectToolStatus(tool) {
     if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
-    if (!tool?.installed && (tool?.native_audio || tool?.native_document)) {
-      const scopes = workshopScopes(tool);
-      const count = scopes.filter((scope) => scope.active).length;
+    if (!tool?.installed && (tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
+      const scopes = [...workshopScopes(tool), ...workshopScopes(tool, true)];
+      const count = new Set(scopes.filter(scope => scope.active).map(scope => scope.caller)).size;
       if (scopes.some((scope) => scope.unavailable || (scope.approved && !scope.active))) return ["有授权待复核", componentPreviewNote(tool) || "请核对已批准的独立包。"];
       if (count) return [count + " 个入口已授权", componentPreviewNote(tool)];
     }
@@ -8915,16 +8915,17 @@
     }
     return panel;
   }
-  async function saveNativeProject(tool, decision) {
+  async function saveNativeProject(tool, decision, output = false) {
     const current = projectTools;
     if (current.loading || current.applying) return;
     current.applying = tool.id;
     projectToolsFeedback("");
     renderProjectTools();
     try {
-      const route = tool.id === "audio-workshop" ? "/api/local/project-tools/audio-workshop/native"
+      const route = output ? "/api/local/project-tools/document-workshop/output"
+        : tool.id === "audio-workshop" ? "/api/local/project-tools/audio-workshop/native"
         : tool.id === "document-workshop" ? "/api/local/project-tools/document-workshop/native" : "";
-      const permission = route ? workshopScopes(tool).find((scope) => scope.caller === decision.caller) : tool.native_project;
+      const permission = route ? workshopScopes(tool, output).find((scope) => scope.caller === decision.caller) : tool.native_project;
       await request(route || "/api/local/project-tools/project-development/native", {
         method: "PUT", body: JSON.stringify({ revision: permission.revision, ...decision })
       });
@@ -9094,28 +9095,24 @@
   }
   function nativeWorkshopSettings(tool, current) {
     const audio = tool.id === "audio-workshop";
-    const action = audio ? "剪辑" : "查读";
-    const { manifest, python_sha256: python } = audio ? tool.native_audio : tool.native_document;
+    const setting = tool.native_audio || tool.native_document || tool.native_document_output;
+    const { manifest, python_sha256: python } = setting;
     const box = appElement("div", "", "project-tool-permissions native-project-settings");
     const busy = current.loading || Boolean(current.applying);
     const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
-    box.append(appElement("strong", audio ? "独立音频工坊 · 按入口剪辑" : "独立文档工坊 · 按入口查读"),
-      appElement("span", audio ? "仅在各自项目内裁剪整数 PCM WAV 或转为单声道，另存为新 WAV。剪辑只向模型返回处理信息，不会自动发送文件。" : "每个入口只读自己的项目文件副本。识别在本机完成，提取的文字会返回该入口的聊天模型。"));
+    box.append(appElement("strong", audio ? "独立音频工坊 · 按入口剪辑" : "独立文档工坊 · 按入口查读和另存"),
+      appElement("span", audio ? "仅在各自项目内裁剪整数 PCM WAV 或转为单声道，另存为新 WAV。剪辑只向模型返回处理信息，不会自动发送文件。" : "查读会将提取的文字交给当前模型。另存单独授权，可生成 Word 或修改主标题字号，含 PDF 或 OCR 的版本还可导出 PDF 或提取文字。只在本入口项目中新建文件。"));
     if (manifest) box.append(appElement("span", "工具清单 SHA-256 · " + manifest),
       appElement("span", "Python 清单 SHA-256 · " + python));
     else box.append(appElement("span", "请检查独立包是否完整，目录中只保留一个版本。"));
     const choices = appElement("div", "", "native-project-choices");
-    for (const { caller, review, approved, active, unavailable } of workshopScopes(tool)) {
-      const name = labels[caller];
-      if (!name) continue;
-      const row = appElement("div", "", "native-project-scope");
-      const path = caller === "station" ? "projects" : caller === "wechat" ? "本人私聊的 projects" : "Workbenches/" + caller + "/projects";
-      row.append(appElement("strong", name + " · " + path));
-      if (caller === "wechat") row.append(appElement("span", "还需绑定微信本人并在微信项目文件授权中允许该私聊" + (audio ? "读取和写入" : "读取") + "。仅处理批准后的新消息，不含群聊和其他会话。"));
-      if (unavailable) row.append(appElement("span", "授权记录无法读取，本入口已拒绝接入。"));
-      else if (active) row.append(appElement("span", audio ? "已批准剪辑并另存" : "已批准只读"));
-      else if (approved) row.append(appElement("span", "上次批准已失效，请核对项目权限和工坊版本。"));
-      if (manifest && !review && !unavailable) row.append(appElement("span", "请先在「项目开发」批准" + name + (audio ? "读取项目并勾选新建文件，再刷新。" : "访问项目目录，再刷新。")));
+    const addPermission = (row, scope, output) => {
+      const { caller, review, approved, active, unavailable } = scope;
+      const name = labels[caller], action = audio ? "剪辑" : output ? "另存" : "查读";
+      if (unavailable) row.append(appElement("span", action + "授权记录无法读取，已拒绝接入。"));
+      else if (active) row.append(appElement("span", "已批准" + action));
+      else if (approved) row.append(appElement("span", action + "授权已失效，请核对项目权限和工坊版本。"));
+      if (manifest && !review && !unavailable) row.append(appElement("span", action + "需在「项目开发」批准" + name + (audio || output ? "读取项目并勾选新建文件。" : "访问项目目录。")));
       if (review && !active) {
         const label = appElement("label", "");
         const trust = appElement("input", "");
@@ -9127,7 +9124,7 @@
         allow.disabled = true;
         trust.addEventListener("change", () => { allow.disabled = busy || !trust.checked; });
         allow.addEventListener("click", () => {
-          if (!allow.disabled) void saveNativeProject(tool, { action: "approve", caller, review });
+          if (!allow.disabled) void saveNativeProject(tool, { action: "approve", caller, review }, output);
         });
         row.append(label, allow);
       }
@@ -9135,9 +9132,21 @@
         const stop = appElement("button", "停用" + name + action, "button compact secondary");
         stop.type = "button";
         stop.disabled = busy;
-        stop.addEventListener("click", () => { void saveNativeProject(tool, { action: "disable", caller }); });
+        stop.addEventListener("click", () => { void saveNativeProject(tool, { action: "disable", caller }, output); });
         row.append(stop);
       }
+    };
+    const primary = workshopScopes(tool), outputs = workshopScopes(tool, true);
+    for (const [caller, name] of Object.entries(labels)) {
+      const main = primary.find(s => s.caller === caller);
+      const output = outputs.find(s => s.caller === caller);
+      if (!main && !output) continue;
+      const row = appElement("div", "", "native-project-scope");
+      const path = caller === "station" ? "projects" : caller === "wechat" ? "本人私聊的 projects" : "Workbenches/" + caller + "/projects";
+      row.append(appElement("strong", name + " · " + path));
+      if (caller === "wechat") row.append(appElement("span", "须绑定微信本人并允许该私聊读取项目，保存成品还需写入权限。仅处理批准后的新消息。"));
+      if (main) addPermission(row, main, false);
+      if (output) addPermission(row, output, true);
       choices.append(row);
     }
     box.append(choices);
@@ -9302,8 +9311,8 @@
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
       if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
-      if (tool.native_audio || tool.native_document) detail.append(nativeWorkshopSettings(tool, current));
-      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_audio || tool.native_document)) {
+      if (tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));
+      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_audio || tool.native_document || tool.native_document_output)) {
         card.append(detail);
         return card;
       }
@@ -9407,7 +9416,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_audio || tool.native_document || tool.catalog_state === "duplicate")) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
       }

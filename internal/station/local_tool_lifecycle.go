@@ -232,15 +232,17 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 		workshopTool := map[string]string{"document-workshop": nativeDocumentName, "audio-workshop": nativeAudioName}[v.ID]
 		if action == "status" && workshopTool != "" && v.Native != nil && v.Native.Verified {
 			for _, tool := range t.nativeProjectTools(ctx) {
-				if tool.Name == workshopTool {
+				if tool.Name == workshopTool || v.ID == "document-workshop" && tool.Name == nativeDocumentOutputName {
 					v.Native.StationAuthorized = true
 					if !v.Installed {
 						v.BusinessState = "native_read_only"
-						if tool.Name == nativeAudioName {
+						if tool.Name != nativeDocumentName {
 							v.BusinessState = "native_file_access"
 						}
 					}
-					break
+					if tool.Name != nativeDocumentName {
+						break
+					}
 				}
 			}
 		}

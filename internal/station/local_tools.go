@@ -20,12 +20,13 @@ import (
 )
 
 const (
-	nativeAudioName    = "project_workspace_audio"
-	nativeDocumentName = "project_workspace_document"
-	nativeQueryName    = "project_workspace_query"
-	nativeChangeName   = "project_workspace_change"
-	nativeTaskName     = "project_workspace_task"
-	nativeRunName      = "project_workspace_run"
+	nativeDocumentOutputName = "project_workspace_document_output"
+	nativeAudioName          = "project_workspace_audio"
+	nativeDocumentName       = "project_workspace_document"
+	nativeQueryName          = "project_workspace_query"
+	nativeChangeName         = "project_workspace_change"
+	nativeTaskName           = "project_workspace_task"
+	nativeRunName            = "project_workspace_run"
 )
 
 type localToolSet struct {
@@ -366,8 +367,8 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	if name == nativeChangeName || name == nativeTaskName || name == nativeRunName {
 		return t.callNativeChange(ctx, name, raw)
 	}
-	if name == nativeAudioName {
-		return t.callWorkspaceAudio(ctx, raw)
+	if name == nativeAudioName || name == nativeDocumentOutputName {
+		return t.callWorkspaceProduct(ctx, name, raw)
 	}
 	if name == nativeDocumentName {
 		return t.callWorkspaceDocument(ctx, raw)
