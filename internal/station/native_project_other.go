@@ -16,6 +16,11 @@ func (h *localChatService) projectTaskRoutes(*websession.Store, *http.ServeMux) 
 
 type projectReview struct{}
 type workshopReview struct{}
+
+func (*localToolSet) callWorkspaceTranscript(context.Context, json.RawMessage) (string, error) {
+	return "", errDirectoryDenied
+}
+
 type readerTurn struct{}
 
 func (*localToolSet) bindReaders(func() bool)               {}

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/pluginhost"
@@ -37,12 +38,13 @@ var audioWorkshop = workshop{audioPackage, "audio", ">=0.1.4 <0.2.0", "音频工
 // Workshop permission is narrower than project access and has its own
 // revision. Changing it must not retire in-flight project write tasks.
 type workshopApproval struct {
-	Since    string `json:"since,omitempty"`
-	Caller   string `json:"caller,omitempty"`
-	Python   string `json:"python_sha256"`
-	Revision string `json:"revision"`
-	Project  string `json:"project"`
-	Manifest string `json:"manifest"`
+	ASR      asrbridge.Approval `json:"asr,omitzero"`
+	Since    string             `json:"since,omitempty"`
+	Caller   string             `json:"caller,omitempty"`
+	Python   string             `json:"python_sha256"`
+	Revision string             `json:"revision"`
+	Project  string             `json:"project"`
+	Manifest string             `json:"manifest"`
 }
 
 // Keep the original station fields at the top level for older owner UIs.
@@ -54,6 +56,7 @@ type workshopReview struct {
 }
 
 type workshopScope struct {
+	Resources   string `json:"resources,omitempty"`
 	Caller      string `json:"caller"`
 	Revision    string `json:"revision"`
 	Review      string `json:"review,omitempty"`
@@ -102,7 +105,7 @@ func validWorkshop(kind workshop, p discoveredToolPackage) bool {
 	if kind.reader() && p.Files["runtime/ReadPublic.exe"] == "" {
 		return false
 	}
-	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && p.Files["runtime/standalone.py"] != "" && pluginhost.DependencyCompatible(kind.versions, p.Version)
+	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && (kind == asrWorkshop || p.Files["runtime/standalone.py"] != "") && pluginhost.DependencyCompatible(kind.versions, p.Version)
 }
 
 func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop) map[string]string {
@@ -127,7 +130,7 @@ func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop)
 	}
 	projects := map[string]string{}
 	for caller, version := range a.Targets {
-		if kind != documentWorkshop && (!slices.Contains(a.Writes[caller], "server_write") || !current.permits("server_write")) {
+		if kind != documentWorkshop && kind != asrWorkshop && (!slices.Contains(a.Writes[caller], "server_write") || !current.permits("server_write")) {
 			continue
 		}
 		// WeChat resolves its project only when the original inbound event is known.
@@ -153,8 +156,10 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 	show := false
 	var projects map[string]string
 	if v.CatalogState != "duplicate" && validWorkshop(kind, p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
-		r.Python, _ = documentbridge.Runtime(p.directory)
-		if r.Python != "" {
+		if kind != asrWorkshop {
+			r.Python, _ = documentbridge.Runtime(p.directory)
+		}
+		if r.Python != "" || kind == asrWorkshop {
 			r.Manifest = p.digest
 			projects = s.workshopProjects(ctx, kind)
 			show = true
@@ -163,17 +168,23 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 	for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
 		a, err := s.readWorkshopApproval(kind, caller)
 		scope := workshopScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
+		if kind == asrWorkshop {
+			scope.Resources = a.ASR.Source
+		}
 		if a.Manifest != "" || err != nil {
 			show = true
 		}
 		if project := projects[caller]; project != "" && err == nil {
 			scope.Review = workshopReviewKey(kind, caller, project, a.Revision, p.digest, r.Python)
 			scope.Active = a.Project == project && a.Manifest == p.digest && a.Python == r.Python
+			if kind == asrWorkshop && scope.Active {
+				scope.Active = a.ASR.Tool.Directory == p.directory && a.ASR.Tool.Descriptor == p.digest
+			}
 			if scope.Active {
 				v.Native.StationAuthorized = true
 				if !v.Installed {
 					v.BusinessState = "native_read_only"
-					if kind != documentWorkshop && !kind.reader() {
+					if kind != documentWorkshop && kind != asrWorkshop && !kind.reader() {
 						v.BusinessState = "native_file_access"
 					}
 				}
@@ -193,6 +204,8 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 			v.NativeDocumentOutput = r
 		case audioWorkshop:
 			v.NativeAudio = r
+		case asrWorkshop:
+			v.NativeASR = r
 		default:
 			if kind.reader() {
 				v.NativeReader = r
@@ -202,10 +215,11 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 }
 
 type workshopDecision struct {
-	Caller   string `json:"caller,omitempty"`
-	Revision string `json:"revision"`
-	Action   string `json:"action"`
-	Review   string `json:"review,omitempty"`
+	ASR      asrbridge.Approval `json:"asr,omitzero"`
+	Caller   string             `json:"caller,omitempty"`
+	Revision string             `json:"revision"`
+	Action   string             `json:"action"`
+	Review   string             `json:"review,omitempty"`
 }
 
 func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d workshopDecision, active func() bool) error {
@@ -240,12 +254,20 @@ func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d
 		}
 		v := nativePreview(p, "plugin.json")
 		project := s.workshopProjects(ctx, kind)[d.Caller]
-		next.Python, _ = documentbridge.Runtime(p.directory)
-		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || next.Python == "" || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
+		if kind == asrWorkshop {
+			checked, e := s.inspectASR(ctx, d.ASR.Source)
+			if e != nil || checked != d.ASR || checked.Tool.Descriptor != p.digest || !s.separateASR(checked, d.Caller) {
+				return errDirectoryDenied
+			}
+			next.ASR = checked
+		} else {
+			next.Python, _ = documentbridge.Runtime(p.directory)
+		}
+		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || (kind != asrWorkshop && next.Python == "") || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
-		if d.Caller == "wechat" || kind.reader() {
+		if d.Caller == "wechat" || kind.reader() || kind == asrWorkshop {
 			next.Since = time.Now().UTC().Format(time.RFC3339Nano)
 		}
 	case "disable":

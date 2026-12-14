@@ -7603,12 +7603,12 @@
     return section;
   }
   function workshopScopes(tool, output = false) {
-    const setting = output ? tool?.native_document_output : tool?.native_reader || tool?.native_audio || tool?.native_document;
+    const setting = output ? tool?.native_document_output : tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document;
     return setting ? [setting, ...(setting.apps || [])] : [];
   }
   function projectToolStatus(tool) {
     if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
-    if (!tool?.installed && (tool?.native_reader || tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
+    if (!tool?.installed && (tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
       const scopes = [...workshopScopes(tool), ...workshopScopes(tool, true)];
       const count = new Set(scopes.filter(scope => scope.active).map(scope => scope.caller)).size;
       if (scopes.some((scope) => scope.unavailable || (scope.approved && !scope.active))) return ["有授权待复核", componentPreviewNote(tool) || "请核对已批准的独立包。"];
@@ -8922,7 +8922,7 @@
     projectToolsFeedback("");
     renderProjectTools();
     try {
-      const route = tool.native_reader ? "/api/local/project-tools/" + tool.id + "/native"
+      const route = tool.native_reader || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
         : output ? "/api/local/project-tools/document-workshop/output"
         : tool.id === "audio-workshop" ? "/api/local/project-tools/audio-workshop/native"
         : tool.id === "document-workshop" ? "/api/local/project-tools/document-workshop/native" : "";
@@ -9095,30 +9095,36 @@
     return container;
   }
   function nativeWorkshopSettings(tool, current) {
-    const reader = Boolean(tool.native_reader);
+    const reader = Boolean(tool.native_reader), asr = Boolean(tool.native_asr);
     const audio = tool.id === "audio-workshop";
-    const setting = tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output;
+    const setting = tool.native_asr || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output;
     const { manifest, python_sha256: python } = setting;
     const box = appElement("div", "", "project-tool-permissions native-project-settings");
     const busy = current.loading || Boolean(current.applying);
     const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
-    if (reader) {
+    if (asr) {
+      box.append(appElement("strong", "本机语音转写 · 按入口授权"),
+        appElement("span", "需在项目开发中批准读取。每个入口单独核对资源，只转写该项目内的 WAV，文字交给当前模型。无需新建文件或安装音频工坊。"),
+        appElement("span", "请将本机引擎和模型放在项目目录外。更换资源后请停用并重新授权。"));
+    } else if (reader) {
       const operation = tool.id === "web-search" ? "检索网页、读取网页或订阅" : "解析公开分享链接";
       box.append(appElement("strong", "公开联网 · 按入口授权"),
         appElement("span", "允许当前 AI 在新消息中按需" + operation + "。检索词和链接会发往公网，结果交给模型。请勿提交私人信息或含凭据的链接。停用无法撤回已发出的请求。"),
         appElement("span", "无需项目目录或文件权限。独立工作台请在各自的聊天或微信设置中另行授权。"));
     } else box.append(appElement("strong", audio ? "独立音频工坊 · 按入口剪辑" : "独立文档工坊 · 按入口查读和另存"),
       appElement("span", audio ? "仅在各自项目内裁剪整数 PCM WAV 或转为单声道，另存为新 WAV。剪辑只向模型返回处理信息，不会自动发送文件。" : "查读会将提取的文字交给当前模型。另存单独授权，可生成 Word 或修改主标题字号，含 PDF 或 OCR 的版本还可导出 PDF 或提取文字。只在本入口项目中新建文件。"));
-    if (manifest) box.append(appElement("span", "工具清单 SHA-256 · " + manifest),
-      appElement("span", "Python 清单 SHA-256 · " + python));
+    if (manifest) {
+      box.append(appElement("span", "工具清单 SHA-256 · " + manifest));
+      if (python) box.append(appElement("span", "Python 清单 SHA-256 · " + python));
+    }
     else box.append(appElement("span", "请检查独立包是否完整，目录中只保留一个版本。"));
     const choices = appElement("div", "", "native-project-choices");
     const addPermission = (row, scope, output) => {
       const { caller, review, approved, active, unavailable } = scope;
-      const name = labels[caller], action = reader ? "联网" : audio ? "剪辑" : output ? "另存" : "查读";
+      const name = labels[caller], action = asr ? "转写" : reader ? "联网" : audio ? "剪辑" : output ? "另存" : "查读";
       if (unavailable) row.append(appElement("span", action + "授权记录无法读取，已拒绝接入。"));
-      else if (active) row.append(appElement("span", "已批准" + action));
-      else if (approved) row.append(appElement("span", reader ? "联网授权已失效，请核对主人及工具版本。" : action + "授权已失效，请核对项目权限和工坊版本。"));
+      else if (active) row.append(appElement("span", "已批准" + action + (asr ? " · " + scope.resources + " · 调用时复核资源" : "")));
+      else if (approved) row.append(appElement("span", reader ? "联网授权已失效，请核对主人及工具版本。" : action + "授权已失效，请核对项目权限和工具版本。"));
       if (manifest && !review && !unavailable) row.append(appElement("span", reader ? "请核对当前主人和工具安装目录。" : action + "需在「项目开发」批准" + name + (audio || output ? "读取项目并勾选新建文件。" : "访问项目目录。")));
       if (review && !active) {
         const label = appElement("label", "");
@@ -9129,9 +9135,45 @@
         const allow = appElement("button", "批准" + name + action, "button compact primary");
         allow.type = "button";
         allow.disabled = true;
-        trust.addEventListener("change", () => { allow.disabled = busy || !trust.checked; });
+        let verified;
+        if (asr) {
+          const input = appElement("input", "");
+          input.type = "text";
+          input.setAttribute("aria-label", name + "的 audio.cpp 资源目录或 audio.json");
+          input.placeholder = "资源目录或 audio.json，留空使用工具旁的资源";
+          input.value = scope.resources || "";
+          const check = appElement("button", "核对本机转写资源", "button compact secondary");
+          check.type = "button";
+          check.disabled = busy;
+          const details = appElement("span", "");
+          details.setAttribute("role", "status");
+          trust.disabled = true;
+          const clear = () => {
+            verified = undefined;
+            trust.checked = false;
+            trust.disabled = allow.disabled = true;
+            details.textContent = "";
+          };
+          input.addEventListener("input", clear);
+          check.addEventListener("click", async () => {
+            clear();
+            check.disabled = input.disabled = true;
+            details.textContent = "正在核对引擎、运行库和模型…";
+            try {
+              const source = input.value.trim().replace(/^"|"$/g, "");
+              const result = await request("/api/local/project-tools/audio-cpp/native/inspect", { method: "POST", body: JSON.stringify({ source }) });
+              if (result.tool.descriptor !== manifest) throw Error("工具版本已变化，请刷新。");
+              verified = result;
+              details.textContent = "工具 " + result.tool.directory + " · 引擎 " + result.engine + " · 引擎与依赖 SHA-256 " + result.engine_sha256 + " · 模型 " + result.model + " · 模型 SHA-256 " + result.model_sha256;
+              trust.disabled = false;
+            } catch (error) { details.textContent = error.message; }
+            finally { input.disabled = check.disabled = false; }
+          });
+          row.append(input, check, details);
+        }
+        trust.addEventListener("change", () => { allow.disabled = busy || !trust.checked || (asr && !verified); });
         allow.addEventListener("click", () => {
-          if (!allow.disabled) void saveNativeProject(tool, { action: "approve", caller, review }, output);
+          if (!allow.disabled) void saveNativeProject(tool, { action: "approve", caller, review, asr: verified }, output);
         });
         row.append(label, allow);
       }
@@ -9318,8 +9360,8 @@
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
       if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
-      if (tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));
-      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output)) {
+      if (tool.native_asr || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));
+      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_asr || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output)) {
         card.append(detail);
         return card;
       }
@@ -9423,7 +9465,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_asr || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
       }

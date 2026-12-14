@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/localinput"
@@ -26,6 +27,8 @@ import (
 )
 
 type nativeTurn struct {
+	asr          workshopApproval
+	asrUsed      bool
 	output       workshopApproval
 	outputUsed   bool
 	audio        workshopApproval
@@ -48,6 +51,7 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 	// WeChat must bind the actual inbound message and conversation policy.
 	if err == nil && caller != "wechat" && a.Targets[caller] != "" {
 		t.native = &nativeTurn{live: live, approval: a, caller: caller}
+		t.native.asr, _ = t.projectTools.readWorkshopApproval(asrWorkshop, caller)
 		t.native.document, _ = t.projectTools.readWorkshopApproval(documentWorkshop, caller)
 		t.native.output, _ = t.projectTools.readWorkshopApproval(documentOutputWorkshop, caller)
 		t.native.audio, _ = t.projectTools.readWorkshopApproval(audioWorkshop, caller)
@@ -85,6 +89,11 @@ func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, st
 func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	if t.native == nil || !t.native.used {
 		return nil
+	}
+	if t.native.asrUsed {
+		if _, err := t.transcriptPackage(); err != nil {
+			return err
+		}
 	}
 	if t.native.outputUsed {
 		if _, err := t.workshopPackage(documentOutputWorkshop, true); err != nil {
@@ -155,6 +164,9 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	tools := t.nativeChangeTools()
 	if t.inspectOnly || t.projectPaused() {
 		return tools
+	}
+	if _, err := t.transcriptPackage(); err == nil {
+		tools = append(tools, asrbridge.Tool())
 	}
 	if p, err := t.workshopPackage(documentOutputWorkshop, false); err == nil {
 		tools = append(tools, workspaceDocumentOutputTool(p))

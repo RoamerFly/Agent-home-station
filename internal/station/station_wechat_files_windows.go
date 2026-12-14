@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/portablebridge"
 
@@ -28,6 +29,7 @@ func wechatFileRight(op string) bool {
 }
 
 type wechatFiles struct {
+	asr          asrbridge.Approval
 	output       *discoveredToolPackage
 	outputPython string
 	audio        *discoveredToolPackage
@@ -100,6 +102,12 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 	}
 	// Workshop access never inherits the account-wide or group root.
 	if !in.IsGroup && !in.Surf && !in.Preview && !in.ReportOnly && in.Thread == in.Sender {
+		if grant, e := s.readWorkshopApproval(asrWorkshop, "wechat"); e == nil && grant.Manifest != "" && grant.ASR.Allowed(p.dir) {
+			if _, err := s.transcriptPackage(grant, a.Revision, sent); err == nil {
+				p.asr = grant.ASR
+				p.pin = localCheckpointKey(p.pin, grant)
+			}
+		}
 		p.bindWorkshop(s, documentWorkshop, a.Revision, sent)
 		if p.Allows("server_write") {
 			p.bindWorkshop(s, audioWorkshop, a.Revision, sent)
@@ -155,6 +163,12 @@ func (t *stationAttachmentTools) listWechatFiles(ctx context.Context) []mcptools
 	rows := g.namedTools(wechatFilePrefix, "仅本微信会话的 projects 子目录。")
 	if g.account != nil {
 		rows = append(rows, g.account.namedTools(wechatFilePrefix+"account_", "本人私聊专用。只读本账号全部会话的项目文件，按会话目录分隔。跨会话查找请先搜索文件名，按返回的相对路径读取。")...)
+	}
+	if g.asr.Tool.Descriptor != "" {
+		tool := asrbridge.Tool()
+		tool.Name = wechatFilePrefix + "transcribe"
+		tool.Description = "仅当前微信本人私聊的项目。" + tool.Description
+		rows = append(rows, tool)
 	}
 	if g.output != nil {
 		doc := workspaceDocumentOutputTool(*g.output)
@@ -237,7 +251,11 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		g, action = g.account, suffix
 	}
 	op := "server_" + action
-	if action == "document" {
+	if action == "transcribe" {
+		if g.asr.Tool.Descriptor == "" || !g.Allows("server_read") {
+			return "", errWechatProject
+		}
+	} else if action == "document" {
 		if g.document == nil || !g.Allows("server_read") {
 			return "", errWechatProject
 		}
@@ -270,6 +288,16 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		return "", e
 	}
 	t.fileTurn.used = pin
+	if action == "transcribe" {
+		releaseASR := s.markActive(asrWorkshop.id)
+		defer releaseASR()
+		tool, pkg := asrbridge.Discover(tools, catalog)
+		if tool != g.asr.Tool {
+			return "", errWechatProject
+		}
+		in := portablebridge.Input{Access: g.Access("wechat"), Version: g.Authorization, Root: "work", Validate: check, Watch: check}
+		return asrbridge.Invoke(ctx, g.asr, pkg, in, raw)
+	}
 	if action == "document" {
 		releaseDoc := s.markActive(documentPackage)
 		defer releaseDoc()
