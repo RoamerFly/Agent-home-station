@@ -10,14 +10,21 @@ import (
 
 	"encoding/json"
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/rvcbridge"
 	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
-func TestDesktopProjectVoice(t *testing.T) {
-	root := os.Getenv("AHS_VOICE_PREVIEW_ROOT")
+func TestDesktopProjectVoice(t *testing.T) { testDesktopProjectAudioModel(t, false) }
+func TestDesktopProjectRVC(t *testing.T)   { testDesktopProjectAudioModel(t, true) }
+func testDesktopProjectAudioModel(t *testing.T, rvc bool) {
+	key := "AHS_VOICE_PREVIEW_ROOT"
+	if rvc {
+		key = "AHS_RVC_PREVIEW_ROOT"
+	}
+	root := os.Getenv(key)
 	if root == "" {
-		t.Skip("set AHS_VOICE_PREVIEW_ROOT to the synthetic voice preview")
+		t.Skip("set " + key + " to use synthetic audio fixtures")
 	}
 	for _, source := range []string{"independent", "station"} {
 		t.Run(source, func(t *testing.T) {
@@ -48,22 +55,54 @@ func TestDesktopProjectVoice(t *testing.T) {
 			view := result.(map[string]any)
 
 			q := desktopApproval{Action: "inspect-voice", Thread: "owner", Program: view["approval"].(projectbridge.Program), Pin: view["pin"].(string), Resources: filepath.Join(root, "合成测试", "mine.json"), Directory: t.TempDir()}
+			name, job, output := privateVoiceTool, "speech_job_id", "问候.wav"
+			args := `{"voice_id":"demo","text":"你好","speed":1.25,"output":"问候.wav"}`
+			if rvc {
+				q.Action = "inspect-rvc"
+				q.Resources = filepath.Join(root, "模型 目录", "rvc.json")
+				name, job, output = privateRVCTool, "rvc_job_id", "换声.wav"
+				args = `{"mode":"convert","voice_id":"demo","path":"输入.wav","output":"换声.wav","pitch":-2}`
+				if source == "station" {
+					output = "分轨-vocals.wav"
+					args = `{"mode":"separate","model":"MGM_MAIN_v4.pth","path":"输入.wav","output":"分轨","device":"cpu","params":["batch_size=2"]}`
+				}
+			}
 			result, e = p.action(ctx, q)
 			if e != nil {
 				t.Fatal(e)
 			}
-			q.Voice = result.(voicebridge.Review).Approval
-			q.Voice.IDs = "demo"
+			if rvc {
+				review := result.(rvcbridge.Review)
+				q.RVC = review.Approval
+				for _, v := range review.Choices {
+					if source == "independent" && v.ID == "demo" || source == "station" && v.Mode == "separate" {
+						q.RVC.Selected = rvcbridge.Select([]rvcbridge.Choice{v})
+					}
+				}
+				data, e := os.ReadFile(filepath.Join(root, "模型 目录", "input.wav"))
+				if e != nil || os.WriteFile(filepath.Join(q.Directory, "输入.wav"), data, 0600) != nil {
+					t.Fatal("input")
+				}
+			} else {
+				q.Voice = result.(voicebridge.Review).Approval
+				q.Voice.IDs = "demo"
+			}
 			q.Action = "grant"
 			q.Ops = []string{"read"}
 			if _, e = p.action(ctx, q); e == nil {
 				t.Fatal("missing create")
 			}
 			q.Ops = []string{"create"}
+			if rvc {
+				if _, e = p.action(ctx, q); e == nil {
+					t.Fatal("no read")
+				}
+				q.Ops = append(q.Ops, "read")
+			}
 			if _, e = p.action(ctx, q); e != nil {
 				t.Fatal(e)
 			}
-			const args = `{"voice_id":"demo","text":"你好","speed":1.25,"output":"问候.wav"}`
+
 			m.config.Enabled = true
 			in := companion.Input{Channel: "wechat", Account: "test", Thread: "owner", Sender: "owner", TraceID: "trace", MessageTime: time.Now().Add(time.Second).Format(time.RFC3339Nano)}
 			for i := range 4 {
@@ -81,7 +120,7 @@ func TestDesktopProjectVoice(t *testing.T) {
 				}
 				s := p.session()
 				s.SetTrace(bad)
-				if _, e = s.Call(ctx, privateVoiceTool, []byte(args)); e == nil {
+				if _, e = s.Call(ctx, name, []byte(args)); e == nil {
 					t.Fatal("unexpected access", i)
 				}
 			}
@@ -95,23 +134,30 @@ func TestDesktopProjectVoice(t *testing.T) {
 				s, caller = linked, linked
 			}
 			tools, e := s.List(ctx)
-			if e != nil || len(tools) != 3 || tools[2].Name != privateVoiceTool || !desktopEphemeral(privateVoiceTool) {
+			if e != nil || len(tools) != 2+len(q.Ops) || tools[len(tools)-1].Name != name || !desktopEphemeral(name) {
 				t.Fatal(e, len(tools))
 			}
 
 			schema, _ := json.Marshal(tools)
-			if strings.Contains(string(schema), "private-voice") || strings.Contains(string(schema), "mine.json") {
+			if strings.Contains(string(schema), "private-voice") || strings.Contains(string(schema), filepath.Base(q.Resources)) {
 				t.Fatal("exposed registration")
 			}
-			if _, e = caller.Call(ctx, privateVoiceTool, []byte(strings.Replace(args, "demo", "private-voice", 1))); e == nil {
+			denied := strings.Replace(args, "demo", "private-voice", 1)
+			if denied == args {
+				denied = strings.Replace(args, "MGM_MAIN_v4.pth", "missing.pth", 1)
+			}
+			if _, e = caller.Call(ctx, name, []byte(denied)); e == nil {
 				t.Fatal("unapproved voice")
 			}
-			out, e := caller.Call(ctx, privateVoiceTool, []byte(args))
-			if e != nil || !strings.Contains(out, "speech_job_id") || !strings.Contains(out, "task_id") {
+			out, e := caller.Call(ctx, name, []byte(args))
+			if e != nil || !strings.Contains(out, job) || !strings.Contains(out, "task_id") {
 				t.Fatal("missing receipt", e)
 			}
-			if st, e := os.Stat(filepath.Join(q.Directory, "问候.wav")); e != nil || st.Size() <= 44 {
+			if st, e := os.Stat(filepath.Join(q.Directory, output)); e != nil || st.Size() <= 44 {
 				t.Fatal("missing product", e)
+			}
+			if rvc && source == "station" && strings.Count(out, "task_id") != 2 {
+				t.Fatal("missing second track")
 			}
 			m.config.AI.Source = map[string]string{"station": "independent", "independent": "station"}[source]
 			if s.ValidateGenerationSources(ctx) == nil {

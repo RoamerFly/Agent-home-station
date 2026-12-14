@@ -597,6 +597,14 @@
 <p class="hint" id="project-asr-info" role="status" style="overflow-wrap:anywhere"></p>
 <label class="switch-row"><span>信任已核对的工具、引擎和模型，允许本机语音转写</span><input type="checkbox" id="project-asr-enable" disabled><span class="switch" aria-hidden="true"></span></label>
 </div>
+<div id="project-rvc" hidden>
+<label for="project-rvc-source">RVC 换声与人声分离</label>
+<input type="text" id="project-rvc-source" placeholder="项目外的 rvc.json 完整路径" autocomplete="off">
+<p class="hint">需允许读取和新建文件。请将可信工程和模型放在项目外。只勾选该联系人有权使用的声线或分离模型。成品逐轨另存 WAV，不自动发送。</p>
+<button type="button" class="secondary" id="project-rvc-check">核对 RVC 资源</button>
+<p class="hint" id="project-rvc-info" role="status" style="overflow-wrap:anywhere"></p>
+<div id="project-rvc-options"></div>
+</div>
 <div id="project-voice" hidden>
 <label for="project-voice-source">登记声线合成 · GPT-SoVITS</label>
 <input type="text" id="project-voice-source" placeholder="项目外的声线登记 JSON 完整路径" autocomplete="off">

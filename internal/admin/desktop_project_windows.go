@@ -22,6 +22,7 @@ import (
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/publicbridge"
+	"wechat-bot/internal/rvcbridge"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
@@ -35,6 +36,7 @@ type desktopProjects struct {
 	mu          sync.Mutex
 }
 type desktopGrant struct {
+	RVC            rvcbridge.Approval
 	Voice          voicebridge.Approval
 	Media          mediabridge.Approval
 	TTS            asrbridge.Approval
@@ -47,6 +49,7 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	RVC            rvcbridge.Approval      `json:"rvc,omitempty"`
 	Voice          voicebridge.Approval    `json:"voice,omitempty"`
 	Media          mediabridge.Approval    `json:"media,omitempty"`
 	Port           uint16                  `json:"port,omitempty"`
@@ -203,9 +206,16 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	asr, _ := asrbridge.Discover(p.tools, catalog)
 	media, _ := mediabridge.Discover(p.tools, catalog)
 	voice, _ := voicebridge.Discover(p.tools, catalog)
-	if q.Action == "inspect-voice" || q.Action == "inspect-tts" || q.Action == "inspect-asr" || q.Action == "inspect-media" {
+	rvc, _ := rvcbridge.Discover(p.tools, catalog)
+	if q.Action == "inspect-rvc" || q.Action == "inspect-voice" || q.Action == "inspect-tts" || q.Action == "inspect-asr" || q.Action == "inspect-media" {
 		if old.ID != "" || loginErr != nil || toolErr != nil || pol.Running || pol.Pin == "" || q.Pin != pol.Pin || !slices.Contains(pol.Owners, q.Thread) {
 			return nil, errDesktopProject
+		}
+		if q.Action == "inspect-rvc" {
+			if !pol.Write {
+				return nil, errDesktopProject
+			}
+			return rvcbridge.Inspect(ctx, rvc, q.Resources)
 		}
 		if q.Action == "inspect-voice" {
 			if !pol.Write {
@@ -228,6 +238,13 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	doc, _ := documentbridge.Discover(p.tools, catalog)
 	if q.Action == "status" {
 		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
+		if rvc.Descriptor != "" && pol.Write {
+			out["rvc"] = rvc
+		}
+		if old.RVC.Tool.Descriptor != "" {
+			out["rvc_selected"] = old.RVC.Selected
+			out["rvc_ready"] = old.RVC.Confirm(rvc, old.Directory, pol.Write && old.Allows("server_write") && old.Allows("server_read"), false) == nil
+		}
 		if voice.Descriptor != "" && pol.Write {
 			out["voice"] = voice
 		}
@@ -297,6 +314,9 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	if e := q.Media.Confirm(media, dir, slices.Contains(q.Ops, "read")); e != nil {
 		return nil, e
 	}
+	if e := q.RVC.Confirm(rvc, dir, pol.Write && slices.Contains(q.Ops, "create") && slices.Contains(q.Ops, "read"), true); e != nil {
+		return nil, e
+	}
 	if e := q.Voice.Confirm(voice, dir, pol.Write && slices.Contains(q.Ops, "create")); e != nil {
 		return nil, e
 	}
@@ -335,7 +355,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		}
 	}
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
-	g := desktopGrant{Voice: q.Voice, Media: q.Media, TTS: q.TTS, ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	g := desktopGrant{RVC: q.RVC, Voice: q.Voice, Media: q.Media, TTS: q.TTS, ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
 	owner := projecttask.Access{Caller: "local-owner", State: g.State}
 	access := g.Access("wechat")
 	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {

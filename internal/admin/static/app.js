@@ -286,6 +286,37 @@
     title.style.overflowWrap='anywhere';toggle.className='switch';toggle.setAttribute('aria-hidden','true');
     row.append(title,input,toggle);container.append(row);
   }
+  const rvcPanel=$('#project-rvc'),rvcSource=$('#project-rvc-source'),rvcInfo=$('#project-rvc-info'),rvcOptions=$('#project-rvc-options');
+  const rvcLabel=v=>(v.mode==='convert'?'换声 ':'分离 ')+v.id;
+  let rvcRequest=0,rvcReview=null;
+  function clearRVC(){
+    rvcRequest++;rvcReview=null;rvcInfo.textContent='';rvcOptions.replaceChildren();
+  }
+  rvcSource.addEventListener('input',clearRVC);
+  $('#project-rvc-check').addEventListener('click',async()=>{
+    if(!projectSnapshot?.rvc||rvcPanel.hidden)return;
+    clearRVC();
+    if(!['read','create'].every(key=>$('#project-rights input[value="'+key+'"]')?.checked)){rvcInfo.textContent='请先允许读取和新建文件。';return}
+    const request=rvcRequest;
+    rvcInfo.textContent='正在核对换声与分离模型…';
+    try{
+      const json={action:'inspect-rvc',thread:$('#project-thread').value,pin:projectSnapshot.pin,resources:rvcSource.value.trim().replace(/^"|"$/g,'')};
+      const data=await api('/api/desktop-project',{method:'POST',json});
+      if(request!==rvcRequest)return;
+      const {approval,choices}=data;
+      rvcInfo.textContent=[approval.tool.version,approval.tool.directory,'清单 SHA-256 '+approval.tool.descriptor,data.project,data.separation,data.python,'Python SHA-256 '+approval.python_sha256,approval.source,'配置 SHA-256 '+approval.config_sha256].filter(Boolean).join(' · ');
+      if(data.unavailable?.length)rvcInfo.textContent+=' · 未就绪 '+data.unavailable.join('、');
+      choices.forEach((v,i)=>{
+        const detail=v.mode==='convert'?' · 说话人 '+v.speaker_id+(v.has_index?' · 已有索引':' · 无索引'):'';
+        addProjectOption(rvcOptions,String(i),'允许'+rvcLabel(v)+detail);
+        const details=document.createElement('details'),summary=document.createElement('summary');
+        summary.textContent='核对版本';details.style.overflowWrap='anywhere';
+        details.append(summary,'资源版本 '+v.version+' · 程序入口 SHA-256 '+v.engine_sha256);
+        rvcOptions.append(details);
+      });
+      rvcReview=data;
+    }catch(e){if(request===rvcRequest)rvcInfo.textContent=e.message}
+  });
   const voicePanel=$('#project-voice'),voiceSource=$('#project-voice-source'),voiceInfo=$('#project-voice-info'),voiceOptions=$('#project-voice-options');
   let voiceRequest=0,voiceApproval=null;
   function clearVoice(){
@@ -336,6 +367,7 @@
     }catch(e){if(request===mediaRequest)mediaInfo.textContent=e.message}
   });
   function resetProject(){
+    clearRVC();rvcSource.value='';rvcPanel.hidden=true;
     clearVoice();voiceSource.value='';voicePanel.hidden=true;
     clearMedia();mediaSource.value='';mediaPanel.hidden=true;
     transcript.reset();synthesis.reset();
@@ -367,6 +399,12 @@
           if(!previous.document||!body.operations.includes('read')||!body.operations.includes('create')){info.textContent='请核对文档工坊并允许读取和新建文件。';return}
           body.document_output=previous.document;
           permissions.push('文档另存（在本机项目内创建新文件）');
+        }
+        const rvcChosen=Array.from(rvcOptions.querySelectorAll('input:checked'),el=>rvcReview?.choices[Number(el.value)]);
+        if(rvcChosen.length){
+          if(!rvcReview||!body.operations.includes('read')||!body.operations.includes('create')){info.textContent='请核对 RVC 资源并允许读取和新建文件。';return}
+          body.rvc={...rvcReview.approval,selected:rvcChosen};
+          permissions.push('RVC（'+rvcChosen.map(rvcLabel).join('、')+'，在项目内另存 WAV）');
         }
         const voices=Array.from(voiceOptions.querySelectorAll('input:checked'),el=>el.value);
         if(voices.length){
@@ -425,7 +463,7 @@
       const source=v.source==='station'?'工作站 AI':'独立 AI';
       $('#project-revoke').hidden=!v.previous;
       if(v.previous){
-        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.voice_ids?(v.voice_ready?'登记声线 · '+v.voice_ids.split(',').join('、'):'声线授权已变化，请撤销后重新核对'):'',v.media_approved?(v.media_ready?'媒体服务 · '+Object.keys(mediaLabels).filter(k=>v.media_approved[k]).map(k=>mediaLabels[k]).join('、'):'媒体服务已变化，请撤销后重新授权'):'',v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
+        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.rvc_selected?(v.rvc_ready?'RVC · '+v.rvc_selected.map(rvcLabel).join('、')+'，调用时复核模型':'RVC 已变化，请撤销后重新核对'):'',v.voice_ids?(v.voice_ready?'登记声线 · '+v.voice_ids.split(',').join('、'):'声线授权已变化，请撤销后重新核对'):'',v.media_approved?(v.media_ready?'媒体服务 · '+Object.keys(mediaLabels).filter(k=>v.media_approved[k]).map(k=>mediaLabels[k]).join('、'):'媒体服务已变化，请撤销后重新授权'):'',v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
         return;
       }
       if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}
@@ -439,6 +477,10 @@
         const title=document.createElement('span'),toggle=document.createElement('span');
         title.textContent=label;toggle.className='switch';toggle.setAttribute('aria-hidden','true');
         row.append(title,input,toggle);$('#project-rights').append(row);
+      }
+      if(v.rvc&&v.write){
+        rvcPanel.hidden=false;
+        for(const key of ['read','create'])$('#project-rights input[value="'+key+'"]').addEventListener('change',clearRVC);
       }
       if(v.voice&&v.write){
         voicePanel.hidden=false;
@@ -489,7 +531,7 @@
     $('#project-'+key).addEventListener('click',()=>projectAction(action));
   }
   for(const field of ['project-thread','project-path']){
-    $('#'+field).addEventListener('input',()=>{clearVoice();clearMedia();transcript.clear();synthesis.clear();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
+    $('#'+field).addEventListener('input',()=>{clearRVC();clearVoice();clearMedia();transcript.clear();synthesis.clear();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
   }
   window.addEventListener('wechat-admin:logout',resetProject);
   let sourceCheck=0;

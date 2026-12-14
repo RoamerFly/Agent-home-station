@@ -257,6 +257,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。需先允许工作区写入。成品只保存在本机项目，不自动发送。
 
+独立微信如需换声或分离音轨，将 `rvc` 0.1.3 和 `project-development` 0.1.23 放进 `publictools`。按 `rvc/README.md` 在项目外准备可信工程、模型和配置。暂停 Agent，在「可信私聊的项目文件」指定联系人和项目，允许读取和新建文件。填写 `rvc.json` 路径，点「核对 RVC 资源」，只勾选该联系人可用的声线和分离模型，授权后恢复 Agent。成品逐轨另存，不自动发送。部分成功时先核对记录，再换前缀并指定缺少的轨名补存。
+
 独立微信如需登记声线合成，把 `station-speech` 0.1.3 和 `project-development` 0.1.23 放进 `publictools`。按 `station-speech/README.md` 在项目外登记你有权使用的声线。暂停 Agent，在「可信私聊的项目文件」指定联系人和项目，允许新建文件，填入登记 JSON 完整路径，点「核对登记声线」。确认本机程序可信，只勾选该联系人可用的声线，授权后恢复 Agent。只接受此后新私聊的明确请求，成品另存为项目 WAV，不自动发送。修改配置或 AI 来源后请先撤销并重新核对。
 
 独立微信如需分析项目素材，把 `project-development` 0.1.23 和 `media-understanding` 0.2.6 放进 `publictools`。按 `media-understanding/README.md` 在项目外准备服务 JSON。暂停 Agent，在「可信私聊的项目文件」选择联系人和项目，允许读取文件，填写配置路径，点「核对媒体服务」。确认地址与模型后按需勾选图片分析、音频听辨或服务端转写，授权后恢复 Agent。只处理获准私聊的新请求。指定素材与提示词将提交给所选服务，可能计费，结果交给当前 AI。只需本机转写时选 audio.cpp。更换配置或 AI 来源后请撤销旧授权并重新核对。
@@ -1058,7 +1060,7 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.26"
+                version = "0.2.27"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
