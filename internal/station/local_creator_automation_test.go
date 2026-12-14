@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +17,16 @@ import (
 	"wechat-bot/internal/stationbrowser"
 	"wechat-bot/internal/workbench/creatorledger"
 )
+
+// Use the fixture's chosen round and synthetic clock, bypassing the polling interval.
+func (c *creatorAutomation) executeRound(t *testing.T, ctx context.Context, db *sql.DB, a creatorPlatformAccount, s creatorAutomationSettings, r creatorRound) {
+	d := creatorledger.Driver{Advance: func(ctx context.Context, s creatorAutomationSettings, r creatorRound) creatorledger.Result {
+		return c.advanceResult(ctx, db, a, s, r)
+	}}
+	if _, e := d.Execute(ctx, db, a.Scope, s, r); e != nil {
+		t.Fatal(e)
+	}
+}
 
 func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
 	pages := 0
@@ -447,7 +458,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 	if err != nil || round == nil {
 		t.Fatalf("round not due %v", err)
 	}
-	service.executeRound(ctx, db, a, enabled, *round)
+	service.executeRound(t, ctx, db, a, enabled, *round)
 	result := creatorRound{ID: round.ID}
 	if err := creatorledger.LoadComments(ctx, db, a.Scope, &result); err != nil {
 		t.Fatal(err)
@@ -479,7 +490,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 		t.Fatal("work context was exposed to another account")
 	}
 
-	service.executeRound(ctx, db, a, enabled, result)
+	service.executeRound(t, ctx, db, a, enabled, result)
 	if modelCalls != 1 || interpretations != 1 || likes != 1 || replies != 1 {
 		t.Fatal("second pass repeated an accepted operation")
 	}
@@ -834,7 +845,7 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	if err != nil || due == nil || len(due.Comments) != 1 || due.Comments[0].ID != "102" {
 		t.Fatalf("approved round didn't become ready: %+v %v", due, err)
 	}
-	c.executeRound(ctx, db, a, settings, *due)
+	c.executeRound(t, ctx, db, a, settings, *due)
 	if platformWrites != 1 || modelCalls != 1 {
 		t.Fatalf("wrong reply count or regenerated at send: writes=%d model=%d", platformWrites, modelCalls)
 	}
@@ -1092,7 +1103,7 @@ func TestBiliRoundSkipsTargetMissingFromVerifiedThread(t *testing.T) {
 		t.Fatalf("round missing: %v %v", due, err)
 	}
 	c := &creatorAutomation{chat: f.handler.chat}
-	c.executeRound(ctx, db, a, setting, *due)
+	c.executeRound(t, ctx, db, a, setting, *due)
 	var state, like, reply, draft string
 	err = db.QueryRowContext(ctx, "SELECT r.state,e.like_state,e.reply_state,e.draft FROM round r JOIN event e ON e.round=r.id WHERE r.id=?", due.ID).
 		Scan(&state, &like, &reply, &draft)
@@ -1253,7 +1264,7 @@ func TestBiliRoundSkips12006FromThreadWithoutRetry(t *testing.T) {
 		t.Fatalf("round missing: %v %v", due, err)
 	}
 	c := &creatorAutomation{chat: f.handler.chat}
-	c.executeRound(ctx, db, a, setting, *due)
+	c.executeRound(t, ctx, db, a, setting, *due)
 	var state, like, reply, draft string
 	err = db.QueryRowContext(ctx, "SELECT r.state,e.like_state,e.reply_state,e.draft FROM round r JOIN event e ON e.round=r.id WHERE r.id=?", due.ID).
 		Scan(&state, &like, &reply, &draft)
@@ -1304,7 +1315,7 @@ func TestBiliRoundSkips12006WhenTargetDisappearsDuringSubmission(t *testing.T) {
 		t.Fatalf("round missing: %v %v", due, err)
 	}
 	c := &creatorAutomation{chat: f.handler.chat}
-	c.executeRound(ctx, db, a, setting, *due)
+	c.executeRound(t, ctx, db, a, setting, *due)
 	var state, like, reply, draft string
 	err = db.QueryRowContext(ctx, "SELECT r.state,e.like_state,e.reply_state,e.draft FROM round r JOIN event e ON e.round=r.id WHERE r.id=?", due.ID).
 		Scan(&state, &like, &reply, &draft)

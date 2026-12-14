@@ -145,26 +145,18 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 	}
 	set := c.creatorDouyinToolSet(a, check)
 	notice := localDouyinNoticeProof{record: a.Douyin, profile: a.Profile}
-	byWork := map[string][]creatorComment{}
-	for _, event := range round.Comments {
-		if event.Like == "queued" && creatorledger.ActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) ||
-			event.Reply == "queued" && (event.Operation != "" || creatorledger.ActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())) {
-			byWork[event.Work] = append(byWork[event.Work], event)
-		}
-	}
-	for work, events := range byWork {
+	for _, group := range creatorledger.Actions(round, setting, time.Now()) {
+		work := group.Work
 		verified := []verifiedCreatorDouyinReply{}
 		var deferred error
-		for _, event := range events {
-			// A persisted job is checked directly so the input transcript and
-			// target proofs need not be loaded again after an uncertain send.
-			wantReply := event.Reply == "queued" && creatorledger.ActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())
-			wantLike := event.Like == "queued" && creatorledger.ActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now())
+		for _, item := range group.Items {
+			event := item.Event
+			wantReply, wantLike := item.Reply, item.Like
 			if wantReply && !a.Douyin.RepliesEnabled {
 				deferred = errors.New("抖音评论回复许可已关闭")
 				wantReply = false
 			}
-			if event.Reply == "queued" && event.Operation != "" {
+			if item.CheckJob {
 				if err := c.continueCreatorDouyinJob(ctx, db, a, event, false, wantReply); err != nil {
 					deferred = err
 				}

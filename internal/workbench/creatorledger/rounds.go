@@ -36,7 +36,7 @@ func List(ctx context.Context, db *sql.DB, scope string, day time.Time, after st
 	if err := Settle(ctx, db, scope, time.Now()); err != nil {
 		return nil, "", err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id,work,start,due,manual,state,reason,attempts FROM round
+	rows, err := db.QueryContext(ctx, `SELECT id,work,start,due,manual,state,reason,attempts,next FROM round
  WHERE scope=? AND state<>'hidden' AND start>=? AND start<? AND (start<? OR (start=? AND id>?))
  ORDER BY start DESC,id LIMIT ?`, scope, from, to, before, before, after, int64(limit)+1)
 	if err != nil {
@@ -108,7 +108,11 @@ func ChangeState(ctx context.Context, db *sql.DB, scope, id, action string) erro
 		}
 		return tx.Commit()
 	}
-	result, err := tx.ExecContext(ctx, "UPDATE round SET state='cancelled',reason='已取消未提交的互动',next=0 WHERE scope=? AND id=? AND state IN ('pending','running','cancelled')", scope, id)
+	result, err := tx.ExecContext(ctx, `UPDATE round SET state='cancelled',reason=CASE
+ WHEN EXISTS(SELECT 1 FROM event e WHERE e.scope=round.scope AND e.round=round.id AND
+ (e.like_state='uncertain' OR e.reply_state='uncertain' OR (e.reply_state='queued' AND e.operation<>'')))
+ THEN '已停止后续操作，已有互动结果待核对' ELSE '已取消未提交的互动' END,next=0
+ WHERE scope=? AND id=? AND state IN ('pending','running','cancelled')`, scope, id)
 	if err != nil {
 		return err
 	}
@@ -117,7 +121,8 @@ func ChangeState(ctx context.Context, db *sql.DB, scope, id, action string) erro
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE event SET
 like_state=CASE WHEN like_state='queued' THEN 'cancelled' ELSE like_state END,
-reply_state=CASE WHEN reply_state='queued' THEN 'cancelled' ELSE reply_state END
+reply_state=CASE WHEN reply_state='queued' AND operation<>'' THEN 'uncertain'
+ WHEN reply_state='queued' THEN 'cancelled' ELSE reply_state END
 WHERE scope=? AND round=?`, scope, id); err != nil {
 		return err
 	}
@@ -138,7 +143,7 @@ func readRoundRows(rows *sql.Rows) ([]Round, error) {
 	result := []Round{}
 	for rows.Next() {
 		var row Round
-		if err := rows.Scan(&row.ID, &row.Work, &row.Start, &row.Due, &row.Manual, &row.State, &row.Reason, &row.Attempts); err != nil {
+		if err := rows.Scan(&row.ID, &row.Work, &row.Start, &row.Due, &row.Manual, &row.State, &row.Reason, &row.Attempts, &row.Next); err != nil {
 			return nil, err
 		}
 		result = append(result, row)
@@ -178,7 +183,7 @@ func LoadComments(ctx context.Context, db *sql.DB, scope string, result *Round) 
 }
 
 func Due(ctx context.Context, db *sql.DB, scope string, setting Settings, now time.Time) (*Round, error) {
-	rows, err := db.QueryContext(ctx, `SELECT r.id,r.work,r.start,r.due,r.manual,r.state,r.reason,r.attempts FROM round r
+	rows, err := db.QueryContext(ctx, `SELECT r.id,r.work,r.start,r.due,r.manual,r.state,r.reason,r.attempts,r.next FROM round r
 WHERE r.scope=? AND r.state IN ('running','pending') AND r.start<=? AND r.next<=? AND r.attempts<?
 AND EXISTS(SELECT 1 FROM event e LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
  WHERE e.round=r.id AND e.scope=r.scope AND ((e.like_state='queued' AND ((r.manual AND COALESCE(d.like_after,0)=0) OR ((CASE WHEN e.id LIKE 'dm:%' THEN ? ELSE ? END) AND COALESCE(d.like_after,0)<=?)))

@@ -20,7 +20,7 @@ import (
 
 const biliDanmakuRoute = "/api/local/apps/bilibili/danmaku-likes"
 
-var errBiliDanmakuWriteScheduled = errors.New("等待下次弹幕点赞")
+var errBiliDanmakuWriteScheduled = creatorledger.ErrWriteScheduled
 
 type biliDanmakuBatch struct {
 	ID      string   `json:"id"`

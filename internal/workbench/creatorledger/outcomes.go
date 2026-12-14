@@ -8,7 +8,7 @@ import (
 )
 
 func SkipComment(ctx context.Context, db *sql.DB, scope string, event Comment) error {
-	_, err := db.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN like_state='queued' THEN 'skipped' ELSE like_state END,reply_state=CASE WHEN reply_state='queued' THEN 'skipped' ELSE reply_state END WHERE scope=? AND work=? AND id=?",
+	_, err := db.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN like_state='queued' THEN 'skipped' ELSE like_state END,reply_state=CASE WHEN reply_state='queued' AND operation='' THEN 'skipped' ELSE reply_state END WHERE scope=? AND work=? AND id=?",
 		scope, event.Work, event.ID)
 	return err
 }

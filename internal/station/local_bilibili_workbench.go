@@ -20,6 +20,7 @@ import (
 	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 // Cookie login is independent of the official publication OAuth grant.
@@ -32,6 +33,7 @@ type videoPermit interface {
 }
 
 type biliWorkbench struct {
+	receiptSnapshot    func(string) (creatorledger.SharedReceipts, error)
 	coordinate         func(mid, work string, in biliWorkbenchInput) (videoPermit, error)
 	mu                 sync.Mutex
 	browseSync         sync.Mutex

@@ -8,6 +8,7 @@ import (
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/websession"
 	"wechat-bot/internal/workbench/bilicoord"
+	"wechat-bot/internal/workbench/creatorledger"
 	"wechat-bot/internal/workbench/publicationmedia"
 )
 
@@ -67,6 +68,16 @@ func videoCoordinator(base string) func(string, string, biliWorkbenchInput) (vid
 func (b *biliWorkbench) interactionRoutes(auth *websession.Store, mux *http.ServeMux, h *localHomeService) {
 	base, _ := os.UserCacheDir()
 	b.coordinate = videoCoordinator(base)
+	b.receiptSnapshot = func(mid string) (creatorledger.SharedReceipts, error) {
+		history, err := bilicoord.Read(base, mid)
+		if err != nil {
+			return nil, err
+		}
+		return func(work, id string) (string, string) {
+			item := history.Get(work, id)
+			return item.Like, item.Reply
+		}, nil
+	}
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/share-receipts", auth.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		var in struct {

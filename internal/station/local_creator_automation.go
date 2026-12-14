@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -397,29 +396,10 @@ func (c *creatorAutomation) requestWake(app string) {
 }
 
 func (c *creatorAutomation) run(ctx context.Context, app string) {
-	timer := time.NewTicker(time.Minute)
-	defer timer.Stop()
-	// Let the desktop establish its tool and app services before the first poll.
-	start := time.NewTimer(8 * time.Second)
-	defer start.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-start.C:
-		case <-timer.C:
-		case <-c.lane(app).wake:
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		callCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
-		c.step(callCtx, app)
-		cancel()
-	}
+	creatorledger.Poll(ctx, c.lane(app).wake, func(call context.Context) time.Time { return c.step(call, app) })
 }
 
-func (c *creatorAutomation) step(ctx context.Context, app string) {
+func (c *creatorAutomation) step(ctx context.Context, app string) (next time.Time) {
 	lane := c.lane(app)
 	gate := lane.operationGate()
 	select {
@@ -428,19 +408,18 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 		return
 	}
 	defer func() { <-gate }()
+	b := c.chat.home.biliWorkbench
 	bili := app == "bilibili"
-	if bili && c.chat.home.biliWorkbench != nil {
-		b := c.chat.home.biliWorkbench
+	if bili {
+		if b == nil {
+			return
+		}
 		if _, active := b.platformBackoff(time.Now()); active || b.powerCheck() != nil {
 			return
 		}
 	}
-	db, err := openCreatorLedger(ctx, c.chat.home.dataDir)
-	if err != nil {
-		return
-	}
-	defer db.Close()
 	var a creatorPlatformAccount
+	var err error
 	if bili {
 		a, err = c.localBiliRoundAccount(ctx)
 	} else {
@@ -449,58 +428,54 @@ func (c *creatorAutomation) step(ctx context.Context, app string) {
 	if err != nil {
 		return
 	}
-	setting, err := creatorledger.ReadSettings(ctx, db, a.Scope)
+	dir := creatorLedgerDir(c.chat.home.dataDir)
+	db, err := creatorledger.Open(ctx, dir)
 	if err != nil {
 		return
 	}
-	now := time.Now()
-	if err := creatorledger.Settle(ctx, db, a.Scope, now); err != nil {
-		return
-	}
-	round, err := creatorledger.Due(ctx, db, a.Scope, setting, now)
-	if err != nil {
-		return
-	}
-	if round == nil && !setting.Likes && !setting.Replies {
-		// Discovery needs only the enabled Bilibili account's latest work.
-		// Interaction settings from other accounts or platforms are irrelevant.
-		if b := c.chat.home.biliWorkbench; bili && b != nil && b.onLatestWork != nil && time.Now().After(lane.nextCatalog) {
+	defer db.Close()
+	driver := creatorledger.Driver{
+		Idle: func(ctx context.Context) {
+			if !bili || b.onLatestWork == nil || !time.Now().After(lane.nextCatalog) {
+				return
+			}
 			lane.nextCatalog = time.Now().Add(5 * time.Minute)
 			if verified, err := c.account(ctx, app); err == nil && verified.Scope == a.Scope {
 				_, _ = b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: 1, PageSize: 1}, verified.Cookie, verified.ID, verified.Nav)
 			}
-		}
-		return
-	}
-	if round != nil && round.Manual {
-		c.executeRound(ctx, db, a, setting, *round)
-		return
-	}
-	if (setting.Likes || setting.Replies) && (!bili || c.canScanBiliComments(ctx, db, a.Scope, now)) {
-		if bili && a.Nav == nil {
-			verified, err := c.account(ctx, app)
-			if err != nil || verified.Scope != a.Scope {
-				return
+		},
+		Scan: func(scan context.Context) error {
+			if bili {
+				if !c.canScanBiliComments(scan, db, a.Scope, time.Now()) {
+					return nil
+				}
+				if a.Nav == nil {
+					verified, err := c.account(scan, app)
+					if err != nil {
+						return err
+					}
+					if verified.Scope != a.Scope {
+						return errors.New("B 站账号已切换")
+					}
+					a = verified
+				}
 			}
-			a = verified
-		}
-		scan, cancel := context.WithTimeout(ctx, 70*time.Second)
-		_, scanErr := c.collect(scan, db, a, "", false)
-		cancel()
-		if bili {
-			if _, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
-				return
+			_, scanErr := c.collect(scan, db, a, "", false)
+			if bili {
+				if pause, active := b.platformBackoff(time.Now()); active {
+					return pause
+				}
+			} else if scanErr != nil && ctx.Err() == nil {
+				_, _ = db.ExecContext(ctx, "UPDATE round SET reason=? WHERE scope=? AND state='pending' AND attempts=0 AND reason=''", scanErr.Error(), a.Scope)
 			}
-		} else if scanErr != nil && ctx.Err() == nil {
-			_, _ = db.ExecContext(ctx, "UPDATE round SET reason=? WHERE scope=? AND state='pending' AND attempts=0 AND reason=''", scanErr.Error(), a.Scope)
-		}
+			return nil
+		},
+		Advance: func(ctx context.Context, s creatorAutomationSettings, r creatorRound) creatorledger.Result {
+			return c.advanceResult(ctx, db, a, s, r)
+		},
 	}
-	round, err = creatorledger.Due(ctx, db, a.Scope, setting, time.Now())
-	if err == nil && round != nil {
-		run, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		c.executeRound(run, db, a, setting, *round)
-		cancel()
-	}
+	next, _ = driver.Tick(ctx, db, dir, a.Scope)
+	return
 }
 
 type creatorCommentScan struct {
@@ -623,78 +598,26 @@ func (b *biliWorkbench) creatorPlatformPaused() bool {
 	return active
 }
 
-func (c *creatorAutomation) executeRound(ctx context.Context, db *sql.DB, a creatorPlatformAccount, settings creatorAutomationSettings, round creatorRound) {
-	started, err := db.ExecContext(ctx, "UPDATE round SET state='running',reason='' WHERE id=? AND scope=? AND state IN ('pending','running')", round.ID, a.Scope)
-	if err != nil {
-		return
-	}
-	if count, err := started.RowsAffected(); err != nil || count != 1 {
-		return
-	}
-	err = c.advanceRound(ctx, db, a, settings, round)
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+func (c *creatorAutomation) advanceResult(ctx context.Context, db *sql.DB, a creatorPlatformAccount, settings creatorAutomationSettings, round creatorRound) creatorledger.Result {
+	err := c.advanceRound(ctx, db, a, settings, round)
+	result := creatorledger.Result{Err: err}
 	if err == nil {
-		_, _ = db.ExecContext(saveCtx, `UPDATE round SET state=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND
-(like_state='queued' OR reply_state='queued')) OR (manual=0 AND due>?) THEN 'pending' ELSE 'completed' END,
-reason=CASE WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='uncertain' OR reply_state='uncertain')) THEN '平台回执未确认'
-WHEN EXISTS(SELECT 1 FROM event WHERE round=? AND (like_state='failed' OR reply_state='failed')) THEN '部分互动失败' ELSE '' END,
-next=0,attempts=0 WHERE id=? AND scope=? AND state='running'`,
-			round.ID, time.Now().Unix(), round.ID, round.ID, round.ID, a.Scope)
-		return
+		return result
 	}
-	if errors.Is(err, errBiliDanmakuWriteScheduled) {
-		next := c.lane(a.App).nextWrite
-		// The ledger uses second precision. Round up to avoid waking before
-		// the existing account-wide write interval has elapsed.
-		next = next.Truncate(time.Second).Add(time.Second)
-		if _, writeErr := db.ExecContext(saveCtx, "UPDATE round SET state='pending',next=?,attempts=0 WHERE id=? AND scope=? AND state='running'",
-			next.Unix(), round.ID, a.Scope); writeErr == nil {
-			time.AfterFunc(time.Until(next), func() {
-				if c.chat.ctx.Err() == nil {
-					c.requestWake(a.App)
-				}
-			})
-		}
-		return
-	}
-	if a.App == "bilibili" {
+	switch {
+	case errors.Is(err, errBiliDanmakuWriteScheduled):
+		result.NextWrite = c.lane(a.App).nextWrite
+	case a.App == "bilibili":
 		b := c.chat.home.biliWorkbench
 		if b.powerCheck() != nil || errors.Is(err, errBiliAppPaused) {
-			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=? WHERE id=? AND scope=? AND state='running'", "哔哩哔哩应用已暂停", round.ID, a.Scope)
-			return
+			result.Err, result.Paused = errBiliAppPaused, true
+		} else if pause, active := b.platformBackoff(time.Now()); active {
+			result.Err, result.Backoff = pause, pause.Until
 		}
-		if pause, active := b.platformBackoff(time.Now()); active {
-			_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=? AND state='running'",
-				pause.Error(), pause.Until.Unix(), round.ID, a.Scope)
-			return
-		}
+	case errors.Is(err, errCreatorRoundProgress):
+		result.Progress = true
 	}
-	if errors.Is(err, errCreatorRoundProgress) && time.Now().Before(time.Unix(round.Due, 0).Add(30*time.Minute)) {
-		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=? WHERE id=? AND scope=? AND state='running'",
-			err.Error(), time.Now().Add(time.Minute).Unix(), round.ID, a.Scope)
-		return
-	}
-	var queuedBefore, queuedAfter int
-	for _, event := range round.Comments {
-		if event.Like == "queued" {
-			queuedBefore++
-		}
-		if event.Reply == "queued" {
-			queuedBefore++
-		}
-	}
-	if countErr := db.QueryRowContext(saveCtx, `SELECT COALESCE(SUM((like_state='queued')+(reply_state='queued')),0)
-FROM event WHERE round=? AND scope=?`, round.ID, a.Scope).Scan(&queuedAfter); countErr == nil && queuedAfter < queuedBefore {
-		_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=0 WHERE id=? AND scope=? AND state='running'",
-			err.Error(), time.Now().Add(time.Minute).Unix(), round.ID, a.Scope)
-		return
-	}
-	_, _ = db.ExecContext(saveCtx, "UPDATE round SET state='pending',reason=?,next=?,attempts=attempts+1 WHERE id=? AND scope=? AND state='running'",
-		err.Error(), time.Now().Add(time.Duration(round.Attempts+1)*time.Minute).Unix(), round.ID, a.Scope)
-	if round.Attempts+1 >= creatorledger.MaxAttempts {
-		_ = creatorledger.Settle(saveCtx, db, a.Scope, time.Now())
-	}
+	return result
 }
 
 func (c *creatorAutomation) actionAllowed(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, field string, after int64) error {
@@ -728,80 +651,29 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 		return c.advanceDouyin(ctx, db, a, settings, round)
 	}
 	b := c.chat.home.biliWorkbench
-	byWork := map[string][]creatorComment{}
-	var firstError error
-	recordError := func(err error) bool {
-		if err == nil {
-			return false
-		}
-		if firstError == nil {
-			firstError = err
-		}
-		return ctx.Err() != nil || b.creatorPlatformPaused()
-	}
-	for _, event := range round.Comments {
-		likes := settings.Likes
-		if event.Danmaku {
-			likes = settings.DanmakuLikes
-		}
-		if event.Like == "queued" && creatorledger.ActionEnabled(round.Manual, event.LikeAfter, likes, time.Now()) {
-			err := c.performBili(ctx, db, a, round, event, "like_state")
-			if errors.Is(err, errBiliDanmakuWriteScheduled) {
-				return err
-			}
-			if recordError(err) {
-				return firstError
-			}
-		}
-		if event.Reply == "queued" && creatorledger.ActionEnabled(round.Manual, event.ReplyAfter, settings.Replies, time.Now()) {
-			byWork[event.Work] = append(byWork[event.Work], event)
+	var prior creatorledger.SharedReceipts
+	if b.receiptSnapshot != nil {
+		var err error
+		prior, err = b.receiptSnapshot(a.ID)
+		if err != nil {
+			return err
 		}
 	}
-	for workID, events := range byWork {
-		pending := events[:0]
-		for _, event := range events {
-			queued, err := creatorledger.ActionQueued(ctx, db, a.Scope, round.ID, event, "reply_state")
-			if err != nil {
-				return err
-			}
-			if queued {
-				pending = append(pending, event)
-			}
-		}
-		events = pending
-		if len(events) == 0 {
-			continue
-		}
-		if err := c.actionAllowed(ctx, db, a, round, "reply_state", events[0].ReplyAfter); err != nil {
-			if recordError(err) {
-				return firstError
-			}
-			continue
-		}
-		if slices.ContainsFunc(events, func(event creatorComment) bool { return event.Draft == "" }) {
-			visionCtx, cancel := context.WithTimeout(ctx, 110*time.Second)
-			work, err := b.creatorReplyContext(visionCtx, c.chat.home, a, workID)
+	actions := creatorledger.BiliActions{
+		Prior: prior, Paused: b.creatorPlatformPaused,
+		AllowReplies: func(after int64) error { return c.actionAllowed(ctx, db, a, round, "reply_state", after) },
+		Draft: func(ctx context.Context, workID string, events []creatorComment) error {
+			vision, cancel := context.WithTimeout(ctx, 110*time.Second)
+			work, err := b.creatorReplyContext(vision, c.chat.home, a, workID)
 			cancel()
-			if err == nil {
-				err = c.prepareReplies(ctx, db, a, work, events, nil)
-			}
 			if err != nil {
-				if recordError(err) {
-					return firstError
-				}
-				continue
+				return err
 			}
-		}
-		for _, event := range events {
-			if event.Draft == "" {
-				continue
-			}
-			if recordError(c.performBili(ctx, db, a, round, event, "reply_state")) {
-				return firstError
-			}
-		}
+			return c.prepareReplies(ctx, db, a, work, events, nil)
+		},
+		Perform: func(event creatorComment, field string) error { return c.performBili(ctx, db, a, round, event, field) },
 	}
-	return firstError
+	return actions.Process(ctx, db, a.Scope, round, settings)
 }
 
 func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work creatorWorkContext, events []creatorComment, verifiedTargets map[string]creatorReplyTarget) error {

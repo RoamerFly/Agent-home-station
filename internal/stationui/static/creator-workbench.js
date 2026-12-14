@@ -1143,7 +1143,7 @@
         }
         state.groups = (result.rounds || []).map((group) => ({
           id: group.id, workID: group.work_id, start: group.start, end: group.due,
-          manual: group.manual, state: group.state,
+          manual: group.manual, state: group.state, attempts:group.attempts, next:group.next,
           reason: !douyin && /^B站接口 HTTP (412|429)$/.test(group.reason || "") ? "" : group.reason,
           comments: (group.comments || []).map((row) => ({
             id: row.id, workID: row.work_id, author: row.author, text: row.text, time: row.time || row.seen,
@@ -1425,6 +1425,10 @@
         if (matched) context.append(blank("已有 " + matched + " 条符合目标状态，未重复提交。"));
       }
       if (unavailable) context.append(element("p", "muted", "已跳过 " + unavailable + (standalone ? " 条已失效或变化的目标。" : " 条平台已无法读取的目标。")));
+      if (!standalone && group.state === "pending" && group.next) {
+        const retry = group.attempts ? "连续失败 " + group.attempts + " 次 · " : "";
+        context.append(element("p", "cw-status", retry + "下次检查时间 " + prettyTime(group.next)));
+      }
       if (group.reason) context.append(element("p", "muted", group.reason));
       else if (roundState(group) === "collecting") {
         context.append(element("p", "muted", "当前互动已处理，继续收录窗口内的新互动。"));

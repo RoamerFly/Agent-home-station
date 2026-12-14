@@ -13,7 +13,10 @@ type creatorRound = creatorledger.Round
 type creatorMention = creatorledger.Mention
 type creatorAutomationSettings = creatorledger.Settings
 
+func creatorLedgerDir(dataDir string) string {
+	return filepath.Join(stationApplicationsDir(dataDir), "creator-workbench")
+}
+
 func openCreatorLedger(ctx context.Context, dataDir string) (*sql.DB, error) {
-	dir := filepath.Join(stationApplicationsDir(dataDir), "creator-workbench")
-	return creatorledger.Open(ctx, dir)
+	return creatorledger.Open(ctx, creatorLedgerDir(dataDir))
 }

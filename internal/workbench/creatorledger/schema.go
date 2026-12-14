@@ -54,7 +54,8 @@ type Round struct {
 	Manual   bool      `json:"manual"`
 	State    string    `json:"state"`
 	Reason   string    `json:"reason,omitempty"`
-	Attempts int       `json:"-"`
+	Attempts int       `json:"attempts,omitempty"`
+	Next     int64     `json:"next,omitempty"`
 	Comments []Comment `json:"comments"`
 }
 
