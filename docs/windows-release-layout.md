@@ -37,7 +37,7 @@
 | 音频工坊 | `audio-workshop/Tool.exe` | 双击选择 WAV，裁剪、混合声道并另存，支持命令行与工作站受管调用 |
 | 项目开发 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.41`，抖音为 `0.2.18`，微信离线版为 `0.2.0`、原生版为 `0.2.18`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.42`，抖音为 `0.2.19`，微信离线版为 `0.2.0`、原生版为 `0.2.18`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 构建文档工坊时，单包和整批脚本均可传入 `--document-runtime <已核验的文档环境目录> --document-ocr`。打包脚本会核对离线依赖清单与摘要，只复制清单允许的文件。只传环境目录时生成 PDF 版，两项都省略时生成基础版。使用者直接解压相应的 ZIP，无需配置这些参数。
 
@@ -294,6 +294,8 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 ### 在独立创作者工作台查读文档
 
 如需在独立 B 站或抖音中查读文档，请把项目开发和文档工坊两个完整目录放进 `publictools`。在「总览与聊天 → 项目文件」选择项目目录，勾选「读取文件」。展开文档工坊核对版本、路径和两份清单摘要，确认信任后勾选文档查读，再点「确认授权」。新授权会替换此工作台的上次项目授权。试着让助手读取 `报告.docx` 的前 500 字，带 OCR 的版本还可识别扫描 PDF。提取内容会返回当前模型。工作站的授权不会自动授予单独运行的工作台。
+
+如需剪辑音频，将 `project-development` 和 `audio-workshop` 的完整目录放到 `publictools`。在独立 B 站或抖音的「总览与聊天 → 项目文件」选择项目目录，勾选「读取文件」和「新建文件」。核对音频工坊的版本、路径及两份清单摘要，勾选「音频剪辑」，确认授权。把整数 PCM WAV 放进项目，再试「从 录音.wav 第 2 秒开始保留 5 秒，转为单声道，另存为 片段.wav」。目标须为新文件，输入和输出各限 512 MiB。剪辑操作只向模型返回处理信息。普通文件读取仍可能将项目内容交给模型。
 
 ### 在独立微信查读项目文档
 

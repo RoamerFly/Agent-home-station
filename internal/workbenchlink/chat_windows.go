@@ -15,7 +15,7 @@ type ChatInput struct {
 
 func IsProjectTool(name string) bool {
 	switch name {
-	case "project_workspace_document", "server_status", "server_list", "server_search", "server_read", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
+	case "project_workspace_audio", "project_workspace_document", "server_status", "server_list", "server_search", "server_read", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
 		return true
 	}
 	return false

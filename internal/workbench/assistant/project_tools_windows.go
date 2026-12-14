@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"slices"
+	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/workbench/projectbridge"
@@ -11,6 +12,9 @@ func (g projectGrant) rights() projectbridge.Rights {
 	return projectbridge.Rights{ID: g.ID, Ops: g.Ops}
 }
 func (g projectGrant) allows(op string) bool {
+	if op == audiobridge.Name {
+		return g.Audio.Descriptor != "" && g.Audio.Python != "" && g.rights().Allows("server_read") && g.rights().Allows("server_write")
+	}
 	if op == documentbridge.Name {
 		return g.ID != "" && g.Document.Descriptor != "" && g.Document.Python != "" && slices.Contains(g.Ops, "read")
 	}
@@ -20,6 +24,9 @@ func (g projectGrant) tools() []mcptools.Tool {
 	tools := g.rights().Tools()
 	if g.allows(documentbridge.Name) {
 		tools = append(tools, documentbridge.Tool(g.Document.PDF, g.Document.OCR))
+	}
+	if g.allows(audiobridge.Name) {
+		tools = append(tools, audiobridge.Tool())
 	}
 	return tools
 }

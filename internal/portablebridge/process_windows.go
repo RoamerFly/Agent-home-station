@@ -1,4 +1,4 @@
-package documentbridge
+package portablebridge
 
 import (
 	"os/exec"
@@ -11,7 +11,7 @@ import (
 
 // The launcher starts Python, which can start a renderer and Tesseract.
 // Assign the suspended launcher before letting any child read the input.
-func runDocumentProcess(cmd *exec.Cmd) error {
+func runProcess(cmd *exec.Cmd) error {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return err

@@ -23,6 +23,10 @@ func (g Chat) Access(caller string) projecttask.Access {
 	return projecttask.Access{State: g.State, Caller: caller, Session: g.ID}
 }
 func (g Chat) Invoke(ctx context.Context, caller, tools string, catalog pluginhost.ToolCatalog, turn string, ordinal int, op string, params json.RawMessage, check func(context.Context) error, log func(tooltask.Request, *tooltask.Receipt) error) (string, error) {
+	return g.invoke(ctx, caller, tools, catalog, turn, ordinal, op, params, check, log, false)
+}
+
+func (g Chat) invoke(ctx context.Context, caller, tools string, catalog pluginhost.ToolCatalog, turn string, ordinal int, op string, params json.RawMessage, check func(context.Context) error, log func(tooltask.Request, *tooltask.Receipt) error, generated bool) (string, error) {
 	if !g.Allows(op) || check(ctx) != nil || IsWrite(op) && log == nil {
 		return "", errors.New("请重新核对项目授权")
 	}
@@ -34,7 +38,7 @@ func (g Chat) Invoke(ctx context.Context, caller, tools string, catalog pluginho
 	if IsWrite(op) {
 		req.Action = "submit"
 		var body map[string]json.RawMessage
-		if json.Unmarshal(params, &body) != nil || body["permanent"] != nil || body["directory"] != nil || body["confirmation"] != nil || body["upload"] != nil || body["transfer"] != nil || body["resume_from"] != nil {
+		if json.Unmarshal(params, &body) != nil || body["permanent"] != nil || body["directory"] != nil || body["confirmation"] != nil || (!generated && body["upload"] != nil) || body["transfer"] != nil || body["resume_from"] != nil {
 			return "", errors.New("只允许已授权的普通文件操作")
 		}
 	}

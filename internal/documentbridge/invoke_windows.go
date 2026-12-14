@@ -1,27 +1,17 @@
 package documentbridge
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"maps"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
-
-	"wechat-bot/internal/localinput"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
-	"wechat-bot/internal/workspacefs"
 )
 
 func Tool(pdf, ocr bool) mcptools.Tool {
@@ -109,153 +99,37 @@ func (d documentRead) arguments(p Package, ext, file string) ([]string, error) {
 	return args, nil
 }
 
-// Copy only indexed files into a fresh directory. Extra modules or DLLs in
-// the installation cannot be loaded alongside the approved runtime.
-func stageDocumentTool(ctx context.Context, p Package, dir, python string) error {
-	root, err := workspacefs.OpenPath(p.Directory)
-	if err != nil {
-		return ErrAccess
-	}
-	defer root.Close()
-	py, index := Runtime(p.Directory)
-	if py == "" || py != python {
-		return ErrAccess
-	}
-	files := maps.Clone(p.Files)
-	files[pythonIndex] = py
-	for n, hash := range index {
-		if !fs.ValidPath(n) || strings.ContainsAny(n, "\\:") {
-			return ErrAccess
-		}
-		files["runtime/python/"+n] = hash
-	}
-	for name, digest := range files {
-		if ctx.Err() != nil || !filepath.IsLocal(name) {
-			return ErrAccess
-		}
-		path := filepath.Join(dir, filepath.FromSlash(name))
-		if os.MkdirAll(filepath.Dir(path), 0700) != nil {
-			return ErrAccess
-		}
-		src, e := workspacefs.OpenRegular(root, filepath.FromSlash(name))
-		if e != nil {
-			return ErrAccess
-		}
-		dst, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			src.Close()
-			return ErrAccess
-		}
-		h := sha256.New()
-		_, e = io.Copy(io.MultiWriter(dst, h), src)
-		src.Close()
-		if closeErr := dst.Close(); e != nil || closeErr != nil || fmt.Sprintf("%x", h.Sum(nil)) != digest {
-			return ErrAccess
-		}
-	}
-	return nil
-}
-
 func (p Package) Invoke(ctx context.Context, access projecttask.Access, version, root, python string, raw json.RawMessage, validate, watch func(context.Context) error) (string, error) {
 	var d documentRead
 	if tooltask.Decode(raw, &d) != nil {
 		return "", tooltask.ErrInvalid
 	}
 	ext := strings.ToLower(filepath.Ext(d.Path))
-	tmp, err := os.MkdirTemp("", "project-doc-")
-	if err != nil {
-		return "", ErrAccess
-	}
-	defer os.RemoveAll(tmp)
-	input := filepath.Join(tmp, "input"+ext)
-	args, err := d.arguments(p, ext, input)
-	if err != nil {
-		return "", err
-	}
-	f, revision, err := access.OpenRead(ctx, version, root, d.Path, d.Resource)
-	if err != nil {
-		return "", ErrAccess
-	}
-	defer f.Close()
-	if f.Size > 128<<20 {
-		return "", errors.New("文档工坊单文件上限为 128 MiB，请拆分后读取")
-	}
-	out, err := os.OpenFile(input, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
-	if err != nil {
-		return "", ErrAccess
-	}
-	h := sha256.New()
-	size, err := io.Copy(io.MultiWriter(out, h), f)
-	if closeErr := out.Close(); err != nil || closeErr != nil || size != f.Size {
-		return "", ErrAccess
-	}
-	pinned, err := localinput.Open(input)
-	if err != nil {
-		return "", ErrAccess
-	}
-	defer pinned.Close()
-	digest := fmt.Sprintf("%x", h.Sum(nil))
-	dir := filepath.Join(tmp, "tool")
-	if err := stageDocumentTool(ctx, p, dir, python); err != nil {
-		return "", err
-	}
-	if err := validate(ctx); err != nil {
-		return "", err
-	}
-	run, cancel := context.WithCancel(ctx)
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		timer := time.NewTicker(500 * time.Millisecond)
-		defer timer.Stop()
-		for {
-			select {
-			case <-run.Done():
-				return
-			case <-timer.C:
-				if e := watch(run); e != nil {
-					cancel()
-					return
-				}
-			}
+	in := portablebridge.Input{Access: access, Version: version, Root: root, Python: python, Path: d.Path, Resource: d.Resource, MaxBytes: 128 << 20, Validate: validate, Watch: watch}
+	return portablebridge.Package(p).Execute(ctx, in, func(input, _ string) ([]string, error) { return d.arguments(p, ext, input) }, func(stdout []byte, err error, digest, revision, _ string) (string, error) {
+		var result struct {
+			OK       bool           `json:"ok"`
+			Error    string         `json:"error,omitempty"`
+			Partial  bool           `json:"partial,omitempty"`
+			Evidence map[string]any `json:"evidence"`
+			Resource string         `json:"resource_version"`
 		}
-	}()
-	cmd := exec.CommandContext(run, filepath.Join(dir, "Tool.exe"), args...)
-	cmd.Dir = dir
-	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + filepath.Join(os.Getenv("SystemRoot"), "System32"), "TEMP=" + tmp, "TMP=" + tmp}
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-
-	err = runDocumentProcess(cmd)
-	stopped := run.Err() != nil
-	cancel()
-	<-done
-	if stopped || validate(ctx) != nil {
-		return "", ErrAccess
-	}
-	var result struct {
-		OK       bool           `json:"ok"`
-		Error    string         `json:"error,omitempty"`
-		Partial  bool           `json:"partial,omitempty"`
-		Evidence map[string]any `json:"evidence"`
-		Resource string         `json:"resource_version"`
-	}
-	if json.Unmarshal(stdout.Bytes(), &result) != nil || err != nil && result.OK {
-		return "", errors.New("文档工坊未返回有效结果，请核对文件格式、选页与参数")
-	}
-	if !result.OK && !result.Partial {
-		return "", fmt.Errorf("文档工坊读取失败（%s）", result.Error)
-	}
-	field := "sha256"
-	if d.Operation == "ocr" {
-		field = "input_sha256"
-	}
-	if result.Evidence[field] != digest {
-		return "", ErrAccess
-	}
-	result.Resource = revision
-	result.Evidence["untrusted_document_content"] = true
-	answer, err := json.Marshal(result)
-	return string(answer), err
+		if json.Unmarshal(stdout, &result) != nil || err != nil && result.OK {
+			return "", errors.New("文档工坊未返回有效结果，请核对文件格式、选页与参数")
+		}
+		if !result.OK && !result.Partial {
+			return "", fmt.Errorf("文档工坊读取失败（%s）", result.Error)
+		}
+		field := "sha256"
+		if d.Operation == "ocr" {
+			field = "input_sha256"
+		}
+		if result.Evidence[field] != digest {
+			return "", ErrAccess
+		}
+		result.Resource = revision
+		result.Evidence["untrusted_document_content"] = true
+		answer, err := json.Marshal(result)
+		return string(answer), err
+	})
 }
