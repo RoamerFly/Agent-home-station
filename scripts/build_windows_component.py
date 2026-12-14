@@ -22,9 +22,10 @@ APPLICATIONS = {
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": ("音频工坊", "Tool.exe"),
          "document-workshop": ("文档工坊", "Tool.exe"), "web-search": ("网络搜索", "Tool.exe"),
-         "share-reader": ("分享内容读取", "Tool.exe")}
+         "share-reader": ("分享内容读取", "Tool.exe"),
+         "external-tools": ("外部工具连接", "Tool.exe")}
 PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
-                  "web-search": "0.3.9", "share-reader": "0.1.14"}
+                  "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4"}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
 PROJECT_VERSION = "0.1.20"
@@ -722,15 +723,22 @@ def build_portable_tool(selected, output):
                         "./cmd/portable-tool"], cwd=SOURCE, check=True,
                        env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
         (root / "runtime/standalone.py").write_bytes((wrapper / (key + ".py")).read_bytes())
-        if key in ("web-search", "share-reader"):
-            extra = ["runtime/public_read.py", "runtime/ReadPublic.exe"]
-            (root / extra[0]).write_bytes((wrapper / "public_read.py").read_bytes())
-            subprocess.run(["go", "build", "-trimpath", "-buildvcs=true", "-ldflags=-s -w",
-                            "-o", str(root / extra[1]), "./cmd/public-reader"], cwd=SOURCE, check=True,
-                           env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
+        extra = []
+        if key == "external-tools":
+            helper, command = "ExternalHost.exe", "./cmd/external-host"
+        elif key in ("web-search", "share-reader"):
+            helper, command = "ReadPublic.exe", "./cmd/public-reader"
+            extra.append("runtime/public_read.py")
         else:
-            extra = ["runtime/owner_io.py"]
-            (root / extra[0]).write_bytes((wrapper / "owner_io.py").read_bytes())
+            helper = None
+            extra.append("runtime/owner_io.py")
+        for name in extra:
+            (root / name).write_bytes((wrapper / Path(name).name).read_bytes())
+        if helper:
+            extra.append("runtime/" + helper)
+            subprocess.run(["go", "build", "-trimpath", "-buildvcs=true", "-ldflags=-s -w",
+                            "-o", str(root / "runtime" / helper), command], cwd=SOURCE, check=True,
+                           env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
         guide = root / "README.md"
         guide.write_bytes((wrapper / (key + ".md")).read_bytes() + b"\n" + guide.read_bytes())
         doc.update(version=PORTABLE_TOOLS[key], release_channel=CHANNEL, source_revision=revision,
