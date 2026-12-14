@@ -2,9 +2,11 @@ package projecttask
 
 import (
 	"context"
+	"crypto/hmac"
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workspacefs"
 )
 
 // RetiredSource is supplied only by the station from its private checkpoint.
@@ -15,16 +17,18 @@ type RetiredSource struct {
 }
 
 type RetiredTask struct {
-	Permanent bool                     `json:"permanent,omitempty"`
-	Confirmed []tooltask.ManifestEntry `json:"confirmed,omitempty"`
-	Directory *treeSpec                `json:"directory,omitempty"`
-	Source    string                   `json:"source,omitempty"`
-	Operation string                   `json:"operation"`
-	Path      string                   `json:"path"`
-	State     string                   `json:"state"`
-	Progress  tooltask.Progress        `json:"progress"`
-	Segmented bool                     `json:"segmented"`
-	Cleanup   *CleanupPreview          `json:"cleanup,omitempty"`
+	// The station checks visibility of this separate checkpoint before linking it.
+	InitialCopy string                   `json:"-"`
+	Permanent   bool                     `json:"permanent,omitempty"`
+	Confirmed   []tooltask.ManifestEntry `json:"confirmed,omitempty"`
+	Directory   *treeSpec                `json:"directory,omitempty"`
+	Source      string                   `json:"source,omitempty"`
+	Operation   string                   `json:"operation"`
+	Path        string                   `json:"path"`
+	State       string                   `json:"state"`
+	Progress    tooltask.Progress        `json:"progress"`
+	Segmented   bool                     `json:"segmented"`
+	Cleanup     *CleanupPreview          `json:"cleanup,omitempty"`
 }
 
 func (a Access) retired() bool {
@@ -103,6 +107,9 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 		view.Permanent, view.Confirmed, view.State = true, report.Confirmed, report.State
 		return view, nil
 	}
+	if confirmation == "" && view.State == "partial" && req.Operation == "server_copy" && transfer != nil && transfer.Offset > 0 && !transfer.Abort && !transfer.Probe {
+		view.InitialCopy = a.initialCopyTask(ctx, svc, job.Context.Authorization, p)
+	}
 	if transfer == nil || transfer.Offset != 0 || transfer.Abort || transfer.Probe || job.Recovery() != "terminal" {
 		if confirmation != "" {
 			return empty, tooltask.ErrDenied
@@ -119,4 +126,43 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 		return empty, err
 	}
 	return view, nil
+}
+
+// A later page can locate the original record, never confirm its removal.
+// Read the signed private position only. No retired project root is reopened.
+func (a Access) initialCopyTask(ctx context.Context, svc tooltask.Service, scope string, p changeSpec) string {
+	transfer := p.transferSpec()
+	folder, e := a.uploadFolder(transfer.ID)
+	if e != nil || scope == "" {
+		return ""
+	}
+	dir, e := workspacefs.OpenPath(folder)
+	if e != nil {
+		return ""
+	}
+	defer dir.Close()
+	parent, e := workspacefs.OpenDirectory(dir, ".")
+	if e != nil {
+		return ""
+	}
+	defer parent.Close()
+	pos, e := loadPosition(parent, folder)
+	if e != nil || pos.Sealed || pos.Closed || !idPattern.MatchString(pos.FirstTask) || !hmac.Equal(pos.MAC, pos.sign(scope)) {
+		return ""
+	}
+	first, e := svc.Store.ComponentJob(ctx, ID, a.Caller, pos.FirstTask)
+	var req tooltask.Request
+	var initial changeSpec
+	if e != nil || first.Context.Authorization != scope || first.Recovery() != "terminal" ||
+		tooltask.Decode(first.Arguments, &req) != nil || req.Operation != "server_copy" || req.TaskID != pos.FirstTask ||
+		req.Caller != a.Caller || req.Tool != ID || !stationSavedChange(req) || req.Resources[0] != "projects" ||
+		tooltask.Decode(req.Parameters, &initial) != nil || initial.Source != p.Source || initial.Path != p.Path ||
+		initial.Expected != p.Expected || initial.ResourceVersion != p.ResourceVersion || sumJSON(initial.Directory) != sumJSON(p.Directory) {
+		return ""
+	}
+	u := initial.transferSpec()
+	if u == nil || u.ID != transfer.ID || u.Offset != 0 || u.Total != transfer.Total || u.Abort || u.Probe {
+		return ""
+	}
+	return pos.FirstTask
 }

@@ -113,17 +113,30 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	allowed := t.native.approval.Writes[t.native.caller]
 	operations := slices.DeleteFunc(projectChangeOps(allowed), func(op string) bool { return op == projecttask.ProcessRun })
 	actions := []string{"status"}
+	var copyFields string
 	description := "按 task_id 查询当前入口和批准版本下的原任务。隔离进程仅可查询与取消，不可恢复重跑。默认 status 只返回历史回执，当前文件请另行读取。"
 	if t.canControlProject() {
 		actions = append(actions, "cancel")
 		description += " cancel 请求取消在途任务，须继续查询直至确认，已完成的操作不会撤回。"
 		if len(operations) > 0 && !t.inspectOnly && !t.projectPaused() {
 			actions = append(actions, "recover")
+			if slices.Contains(operations, "server_copy") {
+				actions = append(actions, "probe_copy", "continue_copy", "abort_copy")
+				description += " 分段复制可直接传最近一次 partial 的 task_id。continue_copy 按原位置继续一批，保存返回的新 task_id。probe_copy 仅核对当前进度，若已有更新则用返回的 continuation 通过 project_workspace_change 接续。abort_copy 放弃该位置的暂存，不删除原件。"
+				if slices.Contains(allowed, "server_copy") {
+					copyFields += `,"page_bytes":{"type":"integer","minimum":1}`
+					description += " 继续复制文件时可传 page_bytes。"
+				}
+				if slices.Contains(allowed, "copy_directory") {
+					copyFields += `,"page_entries":{"type":"integer","minimum":1}`
+					description += " 继续复制目录时可传 page_entries。"
+				}
+			}
 			description += " 仅在原工具进程已退出且状态仍不明时，用 recover 核对原操作是否提交。可能恢复原件或核实已提交的结果，不会重新删除。无法核实时保留现场，禁止重复提交。"
 		}
 	}
 	enum, _ := json.Marshal(actions)
-	tools := []mcptools.Tool{mcptools.NewTool(nativeTaskName, description, `{"type":"object","additionalProperties":false,"required":["task_id"],"properties":{"task_id":{"type":"string"},"action":{"type":"string","enum":`+string(enum)+`}}}`)}
+	tools := []mcptools.Tool{mcptools.NewTool(nativeTaskName, description, `{"type":"object","additionalProperties":false,"required":["task_id"],"properties":{"task_id":{"type":"string"},"action":{"type":"string","enum":`+string(enum)+`}`+copyFields+`}}`)}
 	if t.inspectOnly || t.projectPaused() {
 		return tools
 	}
@@ -306,11 +319,18 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 		if _, err = hex.DecodeString(status.ID); err != nil {
 			return "", tooltask.ErrInvalid
 		}
+		if status.Action != "continue_copy" && (status.PageBytes != nil || status.PageEntries != nil) {
+			return "", tooltask.ErrInvalid
+		}
 		if status.Action == "" {
 			status.Action = "status"
 		}
 		switch status.Action {
 		case "status":
+		case "continue_copy", "abort_copy", "probe_copy":
+			if !t.canControlProject() || t.inspectOnly || t.projectPaused() {
+				return "", errDirectoryDenied
+			}
 		case "cancel", "recover":
 			if !t.canControlProject() || (t.inspectOnly || t.projectPaused()) && status.Action == "recover" {
 				return "", errDirectoryDenied
@@ -323,6 +343,20 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 				return "", errDirectoryDenied
 			}
 			return localProcessJSON(map[string]any{"protocol": tooltask.Protocol, "tool": projecttask.ID, "caller": n.caller, "task_id": status.ID, "state": "rejected", "error_code": "access_denied"})
+		}
+		if status.Action == "continue_copy" || status.Action == "abort_copy" || status.Action == "probe_copy" {
+			priorReq := req
+			priorReq.Action, priorReq.TaskID = "status", status.ID
+			prior, e := access.ChangeTask(ctx, priorReq, n.approval.Targets[n.caller], strings.ToLower(n.approval.Build.Binary))
+			if e != nil || prior.TaskID != status.ID || prior.Caller != n.caller || prior.Tool != projecttask.ID || !permitsProjectChange(n.approval.Writes[n.caller], prior.Operation, prior.Effective) {
+				return "", errDirectoryDenied
+			}
+			params, e := projecttask.CopyStep(prior, status.Action, status.PageBytes, status.PageEntries)
+			if e != nil {
+				return "", e
+			}
+			req.Action, req.Operation, req.Parameters, req.Resources = "submit", "server_copy", params, []string{"projects"}
+			break
 		}
 		req.Action, req.TaskID = status.Action, status.ID
 		if req.Action == "recover" && (n.approval.Build.CanRestore || n.approval.Build.CanRun) {

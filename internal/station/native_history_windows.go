@@ -117,8 +117,8 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			unavailable()
 			return
 		}
-		records := func(before int64, fetch int) ([]companion.HistoricalProjectTask, error) {
-			rows, e := store.HistoricalProjectTasks(ctx, in, nativeChangeName, owner, input.Caller, input.Revision, input.ID, before, fetch)
+		records := func(id string, before int64, fetch int) ([]companion.HistoricalProjectTask, error) {
+			rows, e := store.HistoricalProjectTasks(ctx, in, nativeChangeName, owner, input.Caller, input.Revision, id, before, fetch)
 			if e != nil {
 				return nil, e
 			}
@@ -136,7 +136,7 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 				websession.Fail(w, 400, "分页参数无效")
 				return
 			}
-			rows, e := records(before, fetch)
+			rows, e := records(input.ID, before, fetch)
 			if e != nil || !current() {
 				unavailable()
 				return
@@ -158,7 +158,7 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 			unavailable()
 			return
 		}
-		rows, e := records(0, 2)
+		rows, e := records(input.ID, 0, 2)
 		if e != nil || len(rows) != 1 {
 			unavailable()
 			return
@@ -177,7 +177,7 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 		source := projecttask.RetiredSource{TaskID: original.Target, Binary: b.Binary, DirectoryVersion: b.DirectoryVersion, Operations: rights,
 			Scope: localCheckpointKey("owner-review-v1", login, input.Revision, grants, b.Grant, original.Target)}
 		visible := func() bool {
-			now, e := records(0, 2)
+			now, e := records(input.ID, 0, 2)
 			return e == nil && len(now) == 1 && reflect.DeepEqual(now[0], original) && current()
 		}
 		// Do not block a new decision during hashing. Hold the approval lock
@@ -224,8 +224,19 @@ func (h *localChatService) retiredProjectRoutes(s *websession.Store, mux *http.S
 		// Neither a task receipt nor a model response carries the vault path.
 		result := struct {
 			projecttask.RetiredTask
-			Backup map[string]any `json:"backup,omitempty"`
+			Backup  map[string]any `json:"backup,omitempty"`
+			Initial string         `json:"initial_task_id,omitempty"`
 		}{RetiredTask: view}
+		if id := view.InitialCopy; id != "" && id != input.ID {
+			first, e := records(id, 0, 2)
+			if e == nil && len(first) == 1 && first[0].Target == id && reflect.DeepEqual(first[0].Binding, b) {
+				result.Initial = id
+			}
+			if !visible() {
+				unavailable()
+				return
+			}
+		}
 		if !view.Permanent && view.Operation == "server_delete" && view.State == "completed" {
 			if copy, err := access.InspectTrash(ctx, original.Target); err == nil && copy.Root == "projects" && copy.Path == view.Path {
 				rel, err := filepath.Rel(tools.home.dataDir, filepath.Join(access.State, copy.Copy))

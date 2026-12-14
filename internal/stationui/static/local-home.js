@@ -8973,14 +8973,14 @@
         nav.append(button("收起输出", () => output.replaceChildren()));
         output.append(caption, text, nav);
       };
-      const inspect = async (action, confirmation) => {
+      const inspect = async (action, confirmation, taskID = item.task_id) => {
         output.replaceChildren();
         if (retired) {
           controls.replaceChildren(refresh);
           status.textContent = "正在核对历史记录…";
         }
         let r;
-        try { r = await call(action, { task_id: item.task_id, confirmation }); }
+        try { r = await call(action, { task_id: taskID, confirmation }); }
         catch (error) {
           if (retired) status.textContent = "未核实，请重新预览。";
           throw error;
@@ -9015,18 +9015,25 @@
         if (retired) {
           if (r.backup) status.textContent += (r.backup.directory ? " · 已核验目录副本 " : " · 已核验旧副本 ") + r.backup.bytes + " 字节 · SHA-256 " + r.backup.sha256 +
             " · 相对工作站数据目录 " + r.backup.relative_to_data + "。如需取回，请复制到空闲位置，保留原副本。";
+          if (taskID !== item.task_id) status.textContent += " · 首次复制任务 " + taskID;
           if (r.cleanup?.removed) status.textContent += " · 已清理旧暂存，项目文件保留。";
           else if (r.cleanup?.confirmation) {
             const confirm = appElement("label", "");
             const check = appElement("input", "");
             check.type = "checkbox";
             confirm.append(check, document.createTextNode("放弃这次传输的 " + r.cleanup.bytes + " 字节暂存，清理后无法续传"));
-            const remove = button("确认清理暂存", () => check.checked && inspect("cleanup", r.cleanup.confirmation));
+            const remove = button("确认清理暂存", () => check.checked && inspect("cleanup", r.cleanup.confirmation, taskID));
             remove.disabled = true;
             check.addEventListener("change", () => { remove.disabled = !check.checked; });
             controls.append(confirm, remove);
+          } else if (r.initial_task_id) {
+            controls.append(button("核对首次复制和暂存", () => inspect("preview", undefined, r.initial_task_id)));
           } else if (r.segmented) status.textContent += " · 此记录没有可安全清理的暂存。";
           return;
+        }
+        if (supportsControl && r.operation === "server_copy" && r.state === "partial") {
+          controls.append(button("核对复制进度", () => inspect("probe_copy")));
+          status.textContent += action === "probe_copy" ? " · 已核对当前暂存进度" : " · 此为该批回执，可核对当前进度";
         }
         if (run && r.process && project.process_enabled) {
           controls.append(button("标准输出", () => showOutput("stdout")), button("错误输出", () => showOutput("stderr")));
@@ -9188,7 +9195,7 @@
     if (tool.native_project.revision && !busy) {
       const history = appElement("details", "");
       history.append(appElement("summary", "旧授权下的写入任务"),
-        appElement("p", "主人可核对仍有来源记录的旧任务。历史结果不代表文件现状。要放弃分段暂存，请从首次写入的任务核对。"));
+        appElement("p", "主人可核对仍有来源记录的旧任务。历史结果不代表文件现状。要放弃分段暂存，请核对首次写入任务。复制的后续批次可定位首次记录。"));
       for (const [id, label] of Object.entries(labels)) history.append(nativeProjectTasks(tool.native_project, id, label, true));
       box.append(history);
     }

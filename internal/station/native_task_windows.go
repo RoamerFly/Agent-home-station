@@ -16,8 +16,10 @@ import (
 const projectTasksRoute = "/api/local/project-tools/project-development/tasks"
 
 type projectTaskCommand struct {
-	ID     string `json:"task_id,omitempty"`
-	Action string `json:"action,omitempty"`
+	ID          string `json:"task_id,omitempty"`
+	Action      string `json:"action,omitempty"`
+	PageBytes   *int64 `json:"page_bytes,omitempty"`
+	PageEntries *int   `json:"page_entries,omitempty"`
 }
 
 func (t *localToolSet) canControlProject() bool {
@@ -101,7 +103,8 @@ func (h *localChatService) projectTaskRoutes(s *websession.Store, mux *http.Serv
 			unavailable()
 			return
 		}
-		if (input.Output != nil) != (input.Action == "output") {
+		// Only the original chat flow can reserve a new copy mutation.
+		if input.Action == "continue_copy" || input.Action == "abort_copy" || input.PageBytes != nil || input.PageEntries != nil || (input.Output != nil) != (input.Action == "output") {
 			unavailable()
 			return
 		}
