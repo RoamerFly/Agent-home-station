@@ -229,13 +229,15 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 		}
 		// Owner settings cover multiple scopes. Model status reports only
 		// what this foreground turn can actually invoke.
-		if action == "status" && (v.ID == "web-search" || v.ID == "share-reader" || v.ID == "comfyui" || v.ID == "yue") && v.Native != nil && v.Native.Verified {
+		if action == "status" && (v.ID == "web-search" || v.ID == "share-reader" || v.ID == "comfyui" || v.ID == "yue" || v.ID == "external-tools") && v.Native != nil && v.Native.Verified {
 			for _, tool := range t.readers.tools(ctx) {
-				if v.ID == "web-search" && tool.Name == nativeWebName || v.ID == "share-reader" && tool.Name == nativeShareName || v.ID == "comfyui" && tool.Name == nativeComfyName || v.ID == "yue" && tool.Name == nativeMusicName {
+				if v.ID == "web-search" && tool.Name == nativeWebName || v.ID == "share-reader" && tool.Name == nativeShareName || v.ID == "comfyui" && tool.Name == nativeComfyName || v.ID == "yue" && tool.Name == nativeMusicName || v.ID == "external-tools" && tool.Name == nativeExternalName {
 					v.Native.StationAuthorized = true
 					if !v.Installed {
 						v.BusinessState = "native_read_only"
-						if tool.Name == nativeComfyName || tool.Name == nativeMusicName {
+						if tool.Name == nativeExternalName {
+							v.BusinessState = "native_external"
+						} else if tool.Name == nativeComfyName || tool.Name == nativeMusicName {
 							v.BusinessState = "native_generation"
 						}
 					}

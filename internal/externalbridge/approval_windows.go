@@ -69,6 +69,8 @@ func discover(root string) (portablebridge.Approval, portablebridge.Package, err
 	return portablebridge.Approval{}, portablebridge.Package{}, errors.New("请在 publictools 安装并启用一份外部工具连接 external-tools 0.6.4 或兼容版本")
 }
 
+// Program returns only the identity of a ready package, never a tool grant.
+func Program(root string) portablebridge.Approval { a, _, _ := discover(root); return a }
 func open(path string) (*localinput.File, []byte, error) {
 	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".json") {
 		return nil, nil, errConfig

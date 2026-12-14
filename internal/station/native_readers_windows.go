@@ -43,6 +43,7 @@ func (s *localProjectTools) readerBinding(a portablebridge.Approval) string {
 }
 
 type readerTurn struct {
+	external  *registeredTurn
 	workflows []*nativeWorkflowTurn
 	host      *localProjectTools
 	caller    string
@@ -68,7 +69,10 @@ func (s *localProjectTools) readerTurn(caller string, sent time.Time, live func(
 			r.workflows = append(r.workflows, &nativeWorkflowTurn{grant: g, kind: kind})
 		}
 	}
-	if len(r.grants) == 0 && len(r.workflows) == 0 {
+	if g, e := s.readExternal(caller); e == nil && g.Owner != "" && !g.Since.IsZero() && sent.After(g.Since) {
+		r.external = &registeredTurn{grant: g}
+	}
+	if len(r.grants) == 0 && len(r.workflows) == 0 && r.external == nil {
 		return nil
 	}
 	return r
@@ -89,6 +93,10 @@ func (t *localToolSet) bindReaders(active func() bool) {
 		return e == nil && record.LocalOwner != nil && record.LocalOwner.HomeAccess && record.LocalOwner.Revision == t.homeRevision && t.access.matches(record.FishID, record.LocalOwner.ID)
 	})
 	if t.readers != nil {
+		if x := t.readers.external; x != nil {
+			x.trace = t.traceID
+			x.scope = localCheckpointKey(x.grant.Owner, caller, t.threadID)
+		}
 		for _, w := range t.readers.workflows {
 			t.bindLocalWorkflow(w)
 		}
@@ -114,6 +122,12 @@ func (t *stationAttachmentTools) bindReaders(ctx context.Context) {
 	})
 	if r != nil && r.live(ctx) {
 		t.readers = r
+		if x := r.external; x != nil {
+			if proof, e := t.ownerMessage(ctx); e == nil && in.PrivateQuote == "" && in.TaskID == "" && !in.HistoricalReview && !in.BackgroundResult && !in.ReportOnly && !in.ConversationDelivery && !in.Preview && !in.Surf {
+				x.trace = in.TraceID
+				x.scope = localCheckpointKey(x.grant.Owner, "wechat", in.Account, in.Thread, in.Sender, proof.state.Revision, t.crossConnection)
+			}
+		}
 		for _, w := range r.workflows {
 			t.bindWechatWorkflow(ctx, w)
 		}
@@ -148,6 +162,11 @@ func (r *readerTurn) validate(ctx context.Context) error {
 				return e
 			}
 		}
+		if r.external != nil && r.external.used {
+			if e := r.externalCheck(ctx); e != nil {
+				return e
+			}
+		}
 		for id := range r.used {
 			if _, e := r.check(ctx, id, true); e != nil {
 				return e
@@ -163,12 +182,20 @@ func (r *readerTurn) tools(ctx context.Context) []mcptools.Tool {
 	web, _ := r.check(ctx, "web-search", true)
 	share, _ := r.check(ctx, "share-reader", true)
 	tools := (publicbridge.Readers{Web: web, Share: share}).Tools()
+	if r.external != nil && r.externalCheck(ctx) == nil {
+		t := r.external.grant.Approved.ModelTool()
+		t.Name = nativeExternalName
+		tools = append(tools, t)
+	}
 	for _, w := range r.workflows {
 		tools = r.appendWorkflow(ctx, w, tools)
 	}
 	return tools
 }
 func (r *readerTurn) call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	if name == nativeExternalName {
+		return r.callExternal(ctx, raw)
+	}
 	if r != nil {
 		for _, w := range r.workflows {
 			if name == w.name() {

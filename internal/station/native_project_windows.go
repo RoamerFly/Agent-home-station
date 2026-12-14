@@ -213,6 +213,10 @@ func projectProbe(ctx context.Context, access projecttask.Access, expected strin
 }
 
 func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjectToolView, p discoveredToolPackage) {
+	if view.ID == externalWorkshop.id {
+		s.reviewExternal(view, p)
+		return
+	}
 	if view.ID == comfyWorkshop.id || view.ID == musicWorkshop.id {
 		s.reviewComfy(view, p)
 		return
@@ -432,6 +436,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 
 func (s *localProjectTools) projectApprovalRoutes(owner *websession.Store, mux *http.ServeMux) {
 	s.comfyApprovalRoutes(owner, mux)
+	s.externalRoutes(owner, mux)
 	for _, reader := range readerWorkshops {
 		s.workshopApprovalRoute(reader, "/api/local/project-tools/"+reader.id+"/native", owner, mux)
 	}

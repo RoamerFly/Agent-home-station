@@ -9267,7 +9267,92 @@
     });
     row.append(input, check, details, services);
   }
+  function nativeExternalSettings(tool, current) {
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
+    const busy = current.loading || Boolean(current.applying);
+    box.append(appElement("strong", "已登记的外部工具 · 按入口授权"),
+      appElement("span", "登记文件须保存在家目录和微信项目目录外。核对文件仅读取本机配置，读取 MCP 目录会连接指定服务。"),
+      appElement("span", "调用参数会发给服务，返回文本交给当前 AI。外部调用可能扣费或写入数据。停用授权不会停止已提交的任务。"));
+    const choices = appElement("div", "", "native-project-choices");
+    for (const scope of workshopScopes(tool)) {
+      const { caller, revision, review, approved, active } = scope, name = labels[caller];
+      const row = appElement("div", "", "native-project-scope");
+      row.append(appElement("strong", name));
+      if (scope.unavailable) row.append(appElement("span", "授权记录无法读取，请核对本机数据目录。"));
+      else if (approved) {
+        row.append(appElement("span", active ? "已批准 · " + scope.resources : "授权失效，请停用后重新核对。"));
+        const stop = appElement("button", "停用" + name + "外部工具", "button compact secondary");
+        stop.type = "button"; stop.disabled = busy;
+        stop.onclick = () => void saveNativeProject(tool, { action: "disable", caller });
+        row.append(stop);
+      } else if (review) {
+        const file = appElement("input", ""), status = appElement("span", ""), list = appElement("div", "", "native-project-output");
+        file.type = "text"; file.autocomplete = "off"; file.placeholder = "本机登记文件 services.json 的完整路径";
+        file.setAttribute("aria-label", name + "登记文件"); status.setAttribute("role", "status");
+        const check = appElement("button", "核对登记文件", "button compact secondary");
+        const grant = appElement("button", "批准" + name + "所选工具", "button compact primary");
+        grant.type = check.type = "button";
+        const selected = new Set();
+        let stamp = "";
+        function lock(value) {
+          file.disabled = check.disabled = value || busy;
+          grant.disabled = value || busy || !stamp || !selected.size;
+          list.querySelectorAll("button,input").forEach(el => el.disabled = value);
+        }
+        function clear() {
+          stamp = ""; selected.clear(); list.replaceChildren(); status.textContent = ""; lock(false);
+        }
+        async function load(server) {
+          if (!server) clear();
+          lock(true);
+          status.textContent = server ? "正在读取所选服务的目录…" : "正在核对登记文件…";
+          try {
+            const q = server ? { action: "page", server, stamp } : { action: "inspect", file: file.value.trim().replace(/^"|"$/g, "") };
+            const data = await request("/api/local/project-tools/external-tools/native/inspect", {
+              method: "POST", body: JSON.stringify({ caller, revision, review, ...q })
+            });
+            if (current !== projectTools || !row.isConnected) return;
+            const { program, entries, servers, digest } = data.info;
+            if (program.descriptor !== tool.native_reader.manifest) throw new Error("工具版本已变化，请刷新。");
+            stamp = data.stamp;
+            status.textContent = program.directory + " · 工具清单 SHA-256 " + program.descriptor + " · 登记文件 SHA-256 " + digest;
+            list.replaceChildren();
+            for (const v of entries || []) {
+              const label = appElement("label", ""), toggle = appElement("input", "");
+              toggle.type = "checkbox"; toggle.checked = selected.has(v.id);
+              toggle.onchange = () => {
+                if (toggle.checked) selected.add(v.id); else selected.delete(v.id);
+                lock(false);
+              };
+              const text = v.server ? v.server + " / " + v.name + " · HTTP MCP" : v.name + (v.action === "start" ? " · 异步任务" : " · HTTP");
+              label.append(toggle, document.createTextNode(" " + text));
+              const detail = appElement("details", "");
+              detail.append(appElement("summary", "工具说明与参数"), appElement("div", v.description || "无说明"), appElement("div", JSON.stringify(v.input_schema)));
+              list.append(label, detail);
+            }
+            for (const s of servers || []) {
+              if (!s.more) { list.append(appElement("span", "已读完 MCP 目录 · " + s.id)); continue; }
+              const next = appElement("button", (s.loaded ? "读取下一页 · " : "读取 MCP 目录 · ") + s.id, "button compact secondary");
+              next.type = "button"; next.onclick = () => void load(s.id); list.append(next);
+            }
+          } catch (e) { status.textContent = e.message; }
+          finally { lock(false); }
+        }
+        file.oninput = clear; check.onclick = () => void load();
+        grant.onclick = () => {
+          if (stamp && selected.size) void saveNativeProject(tool, { action: "approve", caller, review, stamp, selected: [...selected] });
+        };
+        lock(false);
+        row.append(file, check, status, list, grant);
+      }
+      choices.append(row);
+    }
+    box.append(choices);
+    return box;
+  }
   function nativeWorkshopSettings(tool, current) {
+    if (tool.id === "external-tools" && tool.native_reader) return nativeExternalSettings(tool, current);
     const media = Boolean(tool.native_media), voice = Boolean(tool.native_voice), rvc = Boolean(tool.native_rvc);
     const reader = Boolean(tool.native_reader), asr = Boolean(tool.native_asr || tool.native_tts);
     const audio = tool.id === "audio-workshop";

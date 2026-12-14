@@ -444,7 +444,7 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	if t.trace.PrivateQuote != "" || t.cross != nil && t.cross.Required {
 		return "", errors.New("跨会话查询结果仅供本轮私聊答复，其他工具请另起请求")
 	}
-	if name == nativeComfyName || name == nativeMusicName || name == nativeWebName || name == nativeShareName {
+	if name == nativeExternalName || name == nativeComfyName || name == nativeMusicName || name == nativeWebName || name == nativeShareName {
 		return t.readers.call(ctx, name, raw)
 	}
 	if strings.HasPrefix(name, wechatFilePrefix) {
