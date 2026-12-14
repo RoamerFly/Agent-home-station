@@ -79,7 +79,7 @@ def exercise(package, exe, root, browser, platform, model, output):
         station.locator("#wechat-ai-revoke").click()
         expect(station.locator("#wechat-ai-grant")).to_be_visible()
         model.resume.set()
-        wait_for(lambda: len(platform.polls) > previous + 3, "poll after revocation")
+        wait_for(lambda: get("status")["bot"]["state"] == "station_reconnect", "pause after revocation")
         post("bot/stop", {})
         assert not platform.prompts and len(platform.sends) == 2
         page.locator('.main-nav[data-section="wechat"]').click()
@@ -106,7 +106,6 @@ def exercise(package, exe, root, browser, platform, model, output):
         station.locator("#wechat-ai-grant").click(timeout=10000)
         expect(station.locator("#wechat-ai-revoke")).to_be_visible()
         run(exe, root, platform, browser, output, exercise=first)
-        previous = len(platform.polls)
         run(exe, root, platform, browser, output, exercise=second)
         station.close()
 

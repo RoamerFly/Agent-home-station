@@ -16,7 +16,7 @@
  Object.assign(reasons,{channels_share_identity_missing:'微信未返回此作品的可验证链接；可能作品不可访问，不能据此判断具体原因。',channels_share_identity_mismatch:'微信返回的作品身份与原卡片不一致，已停止读取。',channels_share_lookup_rejected:'微信拒绝了当前作品链接查询。',channels_share_response_invalid:'微信作品链接响应格式无效。',channels_share_link_invalid:'微信未返回有效的官方作品链接。',channels_object_id_missing:'原卡片没有可查询的数字作品 ID。',channels_received_card_required:'只能查询本账号收到的视频号卡片。',persistent_task_continuation:'恢复已保存任务，结合最新上下文继续判断',persistent_checkpoint_saved:'已持久保存任务进度和下一步',durable_operation_no_replay:'操作已记录；重复调用不会重新执行',semantic_message_plan:'已生成语义消息计划，等待逐条发送',new_context_before_unsent_text:'旧版新消息触发的未发内容检查',reply_evidence_epoch_changed:'原回复依据发生变化，暂停未发文字',plan_continue:'模型决定继续旧补充',plan_cancel:'模型取消旧的未发内容',plan_replace:'模型改写未发补充',plan_delay:'模型暂缓旧补充',semantic_plan_bubble_accepted:'这条语义消息已由微信接受',short_messages_same_speaker:'同一发言者的短消息合并为一轮处理，原消息身份保留',utterance_permission_quiet_or_expired:'因当前权限或安静时段停止未发文字',pending_plan_review_invalid_or_unavailable:'复核模型暂不可用或格式无效，尚未发送旧尾部',model_requested_later_reassessment:'模型安排稍后重新判断，不保证发言',independent_conversation_wake:'按此前计划独立重新评估当前会话',new_reply_before_wake:'已收到新回复，取消等待补充',wake_permission_budget_or_context:'延时补充权限、目标预算或上下文不再满足',media_processing_failed:'附件在发送前处理失败，未自动重发',unsupported_media:'附件格式不受支持，未自动重发',media_encoder_unavailable:'媒体编码器不可用，未自动重发',voice_duration_limit:'音频超过时长限制，未自动重发',media_service_rejected:'微信拒绝了附件，未自动重发',auth_required:'微信登录需要重新验证',submission_outcome_unknown:'原生发送未取得可验证回执；结果不确定，未自动重发',receipt_wait_timeout:'等待发送回执超时；结果不确定，未自动重发',receipt_lookup_failed:'读取发送回执失败；结果不确定，未自动重发',send_outcome_unknown:'发送结果不确定，未自动重发',wechat_rejected:'微信拒绝了本次消息，未自动重发',service_rejected:'微信服务拒绝了本次消息，未自动重发',wechat_not_ready:'微信登录或发送连接未就绪',transport_unavailable:'原生发送连接不可用，未自动重发'});
  Object.assign(reasons,{background_generation:'后台生成与工具执行中，继续接收消息',new_voice_instruction:'收到新的语音或文件要求，停止旧任务',model_cancelled_superseded_task:'模型根据新上下文取消旧任务，后续请求另行处理',generation_review_unavailable:'新上下文复核两次失败，停止旧任务避免过时回复',progress_receipt_pending:'执行前回应暂未确认回执，继续核对同一发送，不重复提交'});
  Object.assign(reasons,{processed_without_reply:'本条已处理，未发送回复',reply_budget_or_quiet_hours:'回复预算或安静时段阻止发送',decision_cooldown:'旧版角色判断冷却（现已移除）',durable_inbox:'已持久化排队，等待逐条判断',message_read_pending:'正文暂时无法读取，30 秒后继续读取',media_understanding_disabled:'此类媒体理解已关闭',incoming_media_download_failed:'收到的附件下载失败',vision_provider_failed_check_model:'视觉模型调用失败，请检查模型的图片输入能力',media_analysis_ready:'已取得图片观察或视频摘要',delivery_reconciliation_pending:'已安排延迟核对回执与同步记录',delayed_retry_after_two_sync_checks:'两次同步核对未见送达，按随机退避策略继续补发',delivery_retry_limit_or_disabled:'旧版策略停止了补发（一次上限或时限）；需重新恢复该条发送',delivery_retry_disabled:'自动补发已关闭，保留未确认记录',delivery_random_backoff:'发送结果未确认，已安排随机退避核对与补发',delivery_pacing:'等待会话内两条消息的发送间隔',delivery_model_continue:'模型决定沿用原补充，重新核对回执后补发',delivery_model_replace:'模型已结合失败情况和最新对话改写补发内容',delivery_model_delay:'模型决定暂缓补发，保留待办',delivery_model_cancel:'模型判断旧补充已过时或已撤销，停止补发',delivery_review_unavailable:'补发复核暂未完成，退避后重新交给模型',delivery_confirmed_by_receipt_or_sync:'已由微信回执或同步记录确认',previous_source_delivery_failed:'切换模型前的微信发送未成功，未自动重发',interrupted_media_or_legacy_send_check_receipt:'发送期间重启，缺少可查询的原投递记录；已停止，不重复提交媒体'});
- Object.assign(events,{model_retry:'模型请求准备补试',model_recovered:'模型请求已恢复',provider_test_failed:'模型连接测试失败',model_grounding_format_repair:'回复复核格式校验中',model_grounding_format_recovered:'回复复核格式已通过',model_grounding_validation_failed:'回复复核协议校验未通过'});
+ Object.assign(events,{station_authorization_expired:'工作站连接失效，请重新核对授权和模型来源',model_retry_scheduled:'已安排模型重试',model_retry:'模型请求准备补试',model_recovered:'模型请求已恢复',provider_test_failed:'模型连接测试失败',model_grounding_format_repair:'回复复核格式校验中',model_grounding_format_recovered:'回复复核格式已通过',model_grounding_validation_failed:'回复复核协议校验未通过'});
  Object.assign(events,{model_context_prepared:'模型上下文已准备',character_model_or_memory_failed:'角色处理出现异常，原因见对应消息详情',eligible_message_received:'收到符合会话规则的消息',voice_transcribed:'微信语音转写完成'});
  Object.assign(events,{music_generation_queued:'已提交本地音乐生成并安排后续交付',music_generation_finished:'本地音乐任务已结束，准备交付结果'});
  Object.assign(events,{mcp_tool_call_succeeded:'工具调用成功',mcp_tool_call_failed:'工具调用失败',plugin_output_ready:'附件已准备好'});
@@ -200,7 +200,7 @@
   const target=window.WechatRounds.activityTarget(item);if(target){const a=node(content,target.kind==='service'?'span':'a',target.label,'round-url');if(target.href){a.href=target.href;a.target='_blank';a.rel='noreferrer noopener'}else a.title=target.detail}
 
   const receiptPaused = item.event === 'delivery_waiting' && round?.entries.some(e => e.event === 'delivery_receipt_paused' && sameReceiptTarget(item,e));
-  if(item.retry_at && !receiptPaused && !(round?.receiptDormant && item.event === 'delivery_waiting'))node(content,'p',(item.event==='conversation_wake_scheduled'?'下次评估：':'下次核对：')+time(item.retry_at),'hint');
+  if(item.retry_at && !receiptPaused && !(round?.receiptDormant && item.event === 'delivery_waiting'))node(content,'p',(item.event==='conversation_wake_scheduled'?'下次评估：':item.event==='model_retry_scheduled'?'下次重试：':'下次核对：')+time(item.retry_at),'hint');
   if(item.decision_note)node(content,'p',item.decision_note,'hint');
   const clock=node(li,'time',time(item.time),'round-step-time');clock.dateTime=item.time;
  }
@@ -319,7 +319,8 @@
   const popup=window.WechatDialogs.open({title:round.source+' · 执行过程',subtitle:time(round.time)+' · '+round.lifecycle});
   if(!round.system){
    const actions=node(popup.body,'div',undefined,'dialog-actions');
-   const status=node(actions,'span','可以重试原请求或取消本回合；已发送记录保留。','hint');
+   const linked=window.WechatAdmin.getConfig?.()?.desktop_ai?.source==='station';
+   const status=node(actions,'span',linked?'仅继续当前来源的原回合，已发送记录保留。':'可以重试原请求或取消本回合；已发送记录保留。','hint');
    const ids=[...new Set((round.batchMessages?.length?round.batchMessages:round.received).map(item=>item.message_id).filter(Boolean))];
    const payload={thread_id:round.thread_id,message_id:round.triggerMessageID,task_id:round.taskID||'',message_ids:ids};
    const controls=[];
@@ -328,6 +329,14 @@
      for(const item of controls)item.disabled=true;
      status.textContent=mode==='fresh'?'正在从原消息建立全新处理…':mode?'正在重新处理原消息…':'正在取消回合…';
      try{
+      if(mode==='resume'){
+       const result=await window.WechatAdmin.api(path,{method:'POST',json:{thread_id:payload.thread_id,message_id:payload.message_id}});
+       if(!popup.alive())return;
+       status.textContent=result.item.reason||'已核对原回合，请查看执行进度。';
+       for(const item of controls)item.disabled=false;
+       await window.WechatActivity.refresh();
+       return;
+      }
       await window.WechatAdmin.api(path,{method:'POST',json:mode?{...payload,mode}:payload});
       if(!popup.alive())return;
       if(!mode){
@@ -340,8 +349,12 @@
     });
     controls.push(control);return control;
    };
-   action('带记忆再试','/api/logs/round/retry','with_memory').className='primary';
-   action('无记忆再试','/api/logs/round/retry','fresh').className='secondary';
+   if(linked){
+    action('继续原回合','/api/logs/round/process','resume').className='primary';
+   }else{
+    action('带记忆再试','/api/logs/round/retry','with_memory').className='primary';
+    action('无记忆再试','/api/logs/round/retry','fresh').className='secondary';
+   }
    action('取消回合','/api/logs/round/cancel').className='secondary';
   }
   fillRound(popup.body,round);return popup;
@@ -357,6 +370,7 @@
   for(const sent of round.sent)if(sent.content)node(overview,'span','发送：'+sent.content,'round-preview round-sent');
   if(!round.batchSize&&round.received.length>1)node(overview,'small','本轮含 '+round.received.length+' 条消息');
   const outcome=node(summary,'span',undefined,'round-outcome');node(outcome,'span',round.system?'运行记录':round.lifecycle,'round-status');
+  if(round.status==='retrying_model')node(outcome,'small',roundStates.retrying_model);
   const usage=roundUsage(round),tools=roundTools(round);
   node(outcome,'small',[tools.calls?tools.calls+' 次工具':'',round.duration>=1000?(round.duration/1000).toFixed(round.duration<10000?1:0)+' 秒':''].filter(Boolean).join(' / '));
   node(outcome,'small',usage.reported?'Token '+tokenCount(usage.input+usage.output)+(usage.calls>usage.reported?'（部分未记录）':''):'Token 未记录');

@@ -374,6 +374,16 @@ func (a *workbenchAI) draft(ctx context.Context, l *workbenchLease, req workbenc
 		reply.Error = "工作站模型未能识别评论图片，请确认模型支持图像输入"
 	} else if req.Operation == "chat" && (err != nil || strings.TrimSpace(answer) == "") {
 		reply.Error = "工作站对话失败，请检查模型和工具支持，或缩小查询范围"
+	} else if req.Operation == "wechat-text" && (err != nil || strings.TrimSpace(answer) == "") {
+		reply.Error = "工作站模型未返回可用的微信回复"
+		// Return only the provider's safe retry metadata after rechecking the
+		// original grant, station settings, persona and account revision.
+		if d, ok := deepseek.ErrorDiagnostics(err); ok {
+			reply.WeChatFailure = &workbenchlink.WeChatModelFailure{
+				Code: d.Code, HTTPStatus: d.HTTPStatus, Retryable: d.Retryable, RetryDelayMS: d.RetryDelayMS,
+				Attempts: d.Attempts, MaxAttempts: d.MaxAttempts,
+			}
+		}
 	} else if err != nil || strings.TrimSpace(answer) == "" {
 		reply.Error = "工作站模型未返回可用回复，原草稿已保留"
 	} else {

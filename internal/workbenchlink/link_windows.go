@@ -79,8 +79,18 @@ type Request struct {
 	ExpectedStation, ExpectedPersona string
 }
 
+type WeChatModelFailure struct {
+	Code         string
+	HTTPStatus   int
+	Retryable    bool
+	RetryDelayMS int64
+	Attempts     int
+	MaxAttempts  int
+}
+
 type Reply struct {
-	AudioVersion       string `json:",omitempty"`
+	WeChatFailure      *WeChatModelFailure `json:",omitempty"`
+	AudioVersion       string              `json:",omitempty"`
 	AudioAvailable     bool
 	NoSpeech           bool
 	InterestsAvailable bool

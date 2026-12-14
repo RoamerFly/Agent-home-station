@@ -217,6 +217,10 @@ func (c *Client) request(ctx context.Context, body []byte) (string, error) {
 		// Generation requests have no external side effects. Only repeat the
 		// same generation once; never repeat an executed tool or WeChat send.
 		if !failure.Retryable || attempt == attempts || ctx.Err() != nil {
+			// The final attempt may carry a new provider-directed wait.
+			if failure.Retryable && failure.retryAfter > 0 {
+				failure.RetryDelayMS = failure.retryAfter.Milliseconds()
+			}
 			return "", failure
 		}
 		delay := time.Duration(750+rand.IntN(501)) * time.Millisecond

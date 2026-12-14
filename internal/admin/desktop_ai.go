@@ -162,28 +162,64 @@ func (m *Manager) stateDirFor(c Config, epoch string) string {
 	return filepath.Join(m.stateDir, fmt.Sprintf("ai-%x", sha256.Sum256([]byte(rev))))
 }
 
+// The history view spans source changes. A retry must stay within the
+// originating worker checkpoint, including an ownership handoff.
+func (m *Manager) desktopRoundScopeLocked() string {
+	if m.bridge == nil || m.config.AI == nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(m.stateDirFor(m.config, m.executionEpoch))))
+}
+func (m *Manager) desktopRoundScope() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.desktopRoundScopeLocked()
+}
+
+var errStationChanged = errors.New("工作站连接、模型或人格已变化。请在工作站允许微信连接，再重新保存模型来源")
+
 type stationTextModel struct {
-	m *Manager
-	c Config
+	cancel context.CancelCauseFunc
+	m      *Manager
+	c      Config
 }
 
 func (p stationTextModel) Complete(ctx context.Context, prompt string) (string, error) {
 	return p.Chat(ctx, p.c.SystemPrompt, []map[string]string{{"role": "user", "content": prompt}})
 }
 func (p stationTextModel) Chat(ctx context.Context, system string, messages []map[string]string) (string, error) {
-	return p.m.bridge.reply(ctx, p.m.dir, *p.c.AI, system, messages)
+	answer, err := p.m.bridge.reply(ctx, p.m.dir, *p.c.AI, system, messages)
+	if ctx.Err() == nil && errors.Is(err, errStationChanged) {
+		p.cancel(err)
+	}
+	return answer, err
 }
 
 // Only the live text chain is connected. No independent memory, local tools,
 // scheduled work, cross-media queues or provider keys enter this worker.
-func (m *Manager) runStationText(ctx context.Context, c Config) {
+func (m *Manager) runStationText(parent context.Context, c Config) {
+	ctx, stop := context.WithCancelCause(parent)
+	defer func() {
+		stop(context.Canceled)
+		if errors.Is(context.Cause(ctx), errStationChanged) {
+			m.setState("station_reconnect")
+			m.log("station_authorization_expired")
+		}
+	}()
 	check := func(ctx context.Context) error {
 		if err := m.checkWechatSubmission(ctx); err != nil {
 			return err
 		}
-		return m.bridge.verify(ctx, m.dir, *c.AI)
+		err := m.bridge.verify(ctx, m.dir, *c.AI)
+		if ctx.Err() == nil && errors.Is(err, errStationChanged) {
+			stop(err)
+		}
+		return err
 	}
 	if check(ctx) != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		m.setState("error")
 		m.log("station_authorization_expired")
 		return
@@ -196,7 +232,7 @@ func (m *Manager) runStationText(ctx context.Context, c Config) {
 	m.warmFriends(friendCtx)
 	cancel()
 	c.friendIDs = m.cachedFriends()
-	provider := stationTextModel{m, c}
+	provider := stationTextModel{m: m, c: c, cancel: stop}
 	var model bot.Model = provider
 	if c.Companion.Enabled {
 		store, err := companion.NewStore(filepath.Join(m.workerStateDir(c), "companion"))
@@ -221,7 +257,7 @@ func (m *Manager) runStationText(ctx context.Context, c Config) {
 		model = character
 	}
 	worker, err := bot.New(bot.Config{
-		BeforeSubmit: check, AuthorizeThread: m.authorizeConversation, Draining: m.draining,
+		ResumeDirectModel: true, BeforeSubmit: check, AuthorizeThread: m.authorizeConversation, Draining: m.draining,
 		StateDir: m.workerStateDir(c), Options: &c.Behavior, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second,
 		GroupRules: rules, Log: m.log, Record: m.record,
 	}, m.native, model, m.native)

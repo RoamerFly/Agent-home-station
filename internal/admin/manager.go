@@ -43,6 +43,7 @@ type sendingRequest = sending.TextRequest
 type sendingReceipt = sending.Receipt
 
 type LogEntry struct {
+	DesktopRoundScope      string                   `json:"desktop_round_scope,omitempty"`
 	ContentRef             string                   `json:"content_ref,omitempty"`
 	MessageTime            string                   `json:"message_time,omitempty"`
 	SenderName             string                   `json:"sender_name,omitempty"`

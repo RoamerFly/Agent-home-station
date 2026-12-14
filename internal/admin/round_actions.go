@@ -152,6 +152,14 @@ func (s *Server) retryRound(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.manager.bridge != nil {
+		s.manager.op.Lock()
+		defer s.manager.op.Unlock()
+		if s.manager.Config().linked() {
+			fail(w, http.StatusConflict, "连接工作站时请在原回合继续处理，不能转为独立模型任务")
+			return
+		}
+	}
 	if in.Mode != "with_memory" && in.Mode != "fresh" {
 		fail(w, http.StatusBadRequest, "请选择带记忆或无记忆再试")
 		return
@@ -172,6 +180,16 @@ func (s *Server) retryRound(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	scope := s.manager.desktopRoundScope()
+	if scope != "" {
+		found, err := s.manager.visitRoundHistory(func(entry LogEntry) bool {
+			return entry.ThreadID == in.ThreadID && entry.MessageID == in.MessageID && entry.DesktopRoundScope == scope && (entry.Event == "message_received" || entry.Event == "round_retry_queued" || entry.Event == "agent_task_started")
+		})
+		if err != nil || !found {
+			fail(w, http.StatusConflict, "此回合的账号或模型来源与当前设置不一致，无法重试")
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	task, err := s.retryTaskFromRound(ctx, in)
@@ -181,6 +199,7 @@ func (s *Server) retryRound(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep the new attempt dormant until the old queues and task are stopped.
 	// Otherwise a busy worker could claim it between the two durable writes.
+	task.DesktopRoundScope = scope
 	task.Next = time.Now().Add(10 * time.Minute)
 	if err := s.manager.agent.task(task); err != nil {
 		fail(w, http.StatusConflict, "重试任务未保存："+err.Error())

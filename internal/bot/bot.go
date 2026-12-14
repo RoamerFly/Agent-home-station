@@ -45,7 +45,10 @@ type Config struct {
 	NextMediaResume    func(time.Time) (*MediaResumeRequest, error)
 	MediaResumeResult  func(MediaResumeRequest, MediaResumeResult) error
 	BeforeSubmit       func(context.Context) error
-	ObservationFailed  func(companion.Input, string) error
+	// Only enable when the worker checkpoint is bound to a specific model
+	// source and its authorization is checked again on every completion.
+	ResumeDirectModel bool
+	ObservationFailed func(companion.Input, string) error
 	// PreferredGroupShare is an explicit host rule for a received group share.
 	// It is deliberately separate from free-form conversation preferences: the
 	// host owns both the authorization and the exact card shape that may cause
@@ -617,6 +620,9 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 		return
 	}
 	if err != nil {
+		if w.config.ResumeDirectModel && w.scheduleModelContinuation(companion.Input{Thread: message.ThreadID, TraceID: message.ID}, err, false) {
+			return
+		}
 		w.config.Log("model_request_failed_after_recovery")
 		w.modelFailed(message.ThreadID, message.ID, err)
 		return

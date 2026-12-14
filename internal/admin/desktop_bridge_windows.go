@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/workbenchlink"
 )
 
@@ -28,8 +29,6 @@ func scopeFor(dir string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte
 func (b windowsBridge) bind(dir, revision string) error {
 	return workbenchlink.BindWeChat(b.base, scopeFor(dir), revision)
 }
-
-var errStationChanged = errors.New("工作站连接、模型或人格已变化。请在工作站允许微信连接，再重新保存模型来源")
 
 func (b windowsBridge) read(ctx context.Context, dir string, inherit bool, revision string) (DesktopAI, error) {
 	grant, err := workbenchlink.LoadFor(b.base, "wechat")
@@ -66,10 +65,23 @@ func (b windowsBridge) reply(ctx context.Context, dir string, a DesktopAI, role 
 		return "", errStationChanged
 	}
 	response, err := grant.Call(ctx, workbenchlink.Request{Operation: "wechat-text", Revision: a.Revision, Inherit: a.Inherit, Role: role, ExpectedStation: a.Station, ExpectedPersona: a.Persona, WeChat: &workbenchlink.WeChatInput{Scope: scopeFor(dir), Messages: messages}})
-	if err != nil {
-		return "", err
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
-	if err = b.verify(ctx, dir, a); err != nil {
+	// A rejected or interrupted call cannot justify another model request
+	// unless the original account binding and station snapshot still match.
+	if verifyErr := b.verify(ctx, dir, a); verifyErr != nil {
+		return "", verifyErr
+	}
+	if err != nil {
+		if d := response.WeChatFailure; d != nil && d.Code != "" && response.Meter.StationRevision == a.Station && response.Meter.PersonaVersion == a.Persona && response.Model == a.Model {
+			return "", &deepseek.RequestError{Diagnostics: deepseek.Diagnostics{
+				Code: d.Code, Stage: "station_model", HTTPStatus: d.HTTPStatus, Retryable: d.Retryable, RetryDelayMS: d.RetryDelayMS, Attempts: d.Attempts, MaxAttempts: d.MaxAttempts,
+			}}
+		}
+		if errors.Is(err, workbenchlink.ErrOffline) {
+			return "", &deepseek.RequestError{Diagnostics: deepseek.Diagnostics{Code: "model_connection_closed", Stage: "station_model", Retryable: true}}
+		}
 		return "", err
 	}
 	return response.Text, nil

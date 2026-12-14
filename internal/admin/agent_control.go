@@ -148,6 +148,7 @@ type pluginJobState struct {
 	CancelState               string             `json:"cancel_state,omitempty"`
 }
 type agentTask struct {
+	DesktopRoundScope string `json:"desktop_round_scope,omitempty"`
 	// Console retries are new task attempts. The original native source and
 	// previous execution stay in their audit records.
 	RoundRetry             bool                          `json:"round_retry,omitempty"`
@@ -873,7 +874,11 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 		return nil, nil
 	}
 	seenProcessWatchers := map[[4]string]bool{}
+	scope := m.desktopRoundScope()
 	for _, t := range m.agent.active(m.native.Account(), "") {
+		if t.RoundRetry && t.DesktopRoundScope != scope {
+			continue
+		}
 		if t.DailyOccurrence != nil && (t.State == "pending" || t.State == "waiting") && !now.Before(t.Next) {
 			handled, err := m.reconcileDailyText(t, now)
 			if err != nil {
