@@ -23,7 +23,7 @@ APPLICATIONS = {
 TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": ("音频工坊", "Tool.exe"),
          "document-workshop": ("文档工坊", "Tool.exe"), "web-search": ("网络搜索", "Tool.exe"),
          "share-reader": ("分享内容读取", "Tool.exe"),
-         "external-tools": ("外部工具连接", "Tool.exe")}
+         "external-tools": ("外部工具连接", "Tool.exe"), "obs-preview": ("OBS 节目预览", "Tool.exe")}
 PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
                   "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4"}
 # Native preview versions are independent of the legacy adapter versions.
@@ -41,7 +41,7 @@ def plan(kind, key, wechat_runtime=None):
     return {"target": kind, "id": key, "entrypoint": entries[key][1],
             "applications": [key] if kind == "application" else [],
             "public_tools": [key] if kind == "tool" else [],
-            "station": False, "managed_python": kind == "tool", "wechat_runtime": wechat_runtime is not None,
+            "station": False, "managed_python": kind == "tool" and key != "obs-preview", "wechat_runtime": wechat_runtime is not None,
             "release_channel": CHANNEL}
 
 
@@ -705,6 +705,36 @@ def wechat_overlay(temp, runtime):
     return overlay, "\n\n## 微信原生服务许可与声明\n\n" + "\n\n".join(notices)
 
 
+def build_obs_preview(selected, output):
+    revision, modified = source_state()
+    with tempfile.TemporaryDirectory(prefix=".obs-preview-", dir=output.parent) as temp:
+        catalog = Path(temp) / "publictools"
+        stage(SOURCE / "plugins", catalog, selected="obs-preview")
+        root = catalog / "obs-preview"
+        doc = json.loads((root / "plugin.json").read_bytes())
+        entry = selected["entrypoint"]
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=true", "-ldflags=-s -w",
+                        "-o", str(root / entry), "./cmd/obs-preview"], cwd=SOURCE, check=True,
+                       env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
+        # The owner supplies OBS. Never ship the launcher for an absent engine.
+        (root / "run-obs.ps1").unlink()
+        del doc["files"]["run-obs.ps1"]
+        (root / "README.md").write_bytes((SOURCE / "cmd/obs-preview/README.md").read_bytes())
+        doc.update(version="0.1.2", release_channel=CHANNEL, source_revision=revision, source_modified=modified,
+                   standalone={"mode": "desktop", "entrypoint": entry})
+        for name in (entry, "README.md"):
+            doc["files"][name] = digest(root / name)
+        write_json(root / "plugin.json", doc)
+        report = check_component(root)
+        if not report["ok"] or report["summary"]["public_tools"] != 1:
+            raise ValueError("OBS preview verification failed: " + str(report["errors"]))
+        if source_state() != (revision, modified):
+            raise ValueError("Source revision changed while compiling")
+        root.rename(output)
+    return dict(selected, version=doc["version"], source_revision=revision, source_modified=modified,
+                executable_sha256=doc["files"][entry])
+
+
 def build_portable_tool(selected, output):
     """Add an owner CLI to a single verified MCP package, retaining its hosted interface."""
     key = selected["id"]
@@ -773,6 +803,8 @@ def build(kind, key, output, wechat_runtime=None):
     if output.exists() or any(is_link(p) for p in (output, *output.parents)):
         raise ValueError("Select a new, non-linked output directory")
     output.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "tool" and key == "obs-preview":
+        return build_obs_preview(selected, output)
     if kind == "tool" and key in PORTABLE_TOOLS:
         return build_portable_tool(selected, output)
     app = kind == "application"

@@ -189,21 +189,28 @@ def check_component(root: Path):
             row = validate_package(root, "plugin.json", set(), set(), errors)
             if row is None:
                 return report
-            if not requires_python(row) or row.get("delivery") != "standalone":
+            if row.get("delivery") != "standalone":
                 raise ValueError("expected_standalone_package")
-            inspect_python(row, errors, warnings, required=True)
-            if errors:
-                return report
             doc = load_json(root / "plugin.json", errors)
-            runtime = load_json(root / PYTHON_MARKER, errors)
-            if not doc or not runtime or doc.get("release_channel") != "development-preview" or (
+            if requires_python(row):
+                inspect_python(row, errors, warnings, required=True)
+                if errors:
+                    return report
+                runtime = load_json(root / PYTHON_MARKER, errors)
+                if not runtime or "runtime/standalone.py" not in doc["files"]:
+                    raise ValueError("missing_standalone_script")
+                extra = {PYTHON_MARKER, *("runtime/python/" + name for name in runtime["files"])}
+            elif (row["id"] == "obs-preview" and row["runtime"]["transport"] == "http-adapter"
+                  and row["runtime"]["entrypoint"] == "runtime/managed-service.json"
+                  and row["standalone"]["mode"] == "desktop"):
+                extra = set()
+            else:
+                raise ValueError("expected_standalone_package")
+            if not doc or doc.get("release_channel") != "development-preview" or (
                     not re.fullmatch("[0-9a-f]{40}", str(doc.get("source_revision", "")))
                     or type(doc.get("source_modified")) is not bool):
                 raise ValueError("invalid_preview_identity")
-            names = {"plugin.json", PYTHON_MARKER, *doc["files"]}
-            names.update("runtime/python/" + name for name in runtime["files"])
-            if "runtime/standalone.py" not in doc["files"]:
-                raise ValueError("missing_standalone_script")
+            names = {"plugin.json", *extra, *doc["files"]}
             for path in root.rglob("*"):
                 if is_link(path) or SENSITIVE_NAME.search(path.name):
                     raise ValueError("unexpected_component_member")

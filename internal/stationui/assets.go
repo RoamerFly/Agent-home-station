@@ -23,6 +23,7 @@ type asset struct {
 }
 
 var routes = map[string]asset{
+	"/assets/obs-panel.js":                    {file: "obs-panel.js", contentType: "application/javascript; charset=utf-8"},
 	"/assets/publication-review.js":           {file: "publication-review.js", contentType: "application/javascript; charset=utf-8"},
 	"/assets/publication-review.css":          {file: "publication-review.css", contentType: "text/css; charset=utf-8"},
 	"/assets/creator-workbench-generation.js": {file: "creator-workbench-generation.js", contentType: "application/javascript; charset=utf-8"},
