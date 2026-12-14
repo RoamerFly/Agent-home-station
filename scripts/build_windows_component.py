@@ -20,8 +20,9 @@ APPLICATIONS = {
     "douyin": ("抖音工作台", "Douyin.exe"),
     "wechat": ("微信工作台", "WeChat.exe"),
 }
-TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": ("音频工坊", "Tool.exe")}
-PORTABLE_TOOLS = {"audio-workshop": "0.1.3"}
+TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": ("音频工坊", "Tool.exe"),
+         "document-workshop": ("文档工坊", "Tool.exe")}
+PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15"}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
 PROJECT_VERSION = "0.1.20"
@@ -719,11 +720,21 @@ def build_portable_tool(selected, output):
                         "./cmd/portable-tool"], cwd=SOURCE, check=True,
                        env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
         (root / "runtime/standalone.py").write_bytes((wrapper / (key + ".py")).read_bytes())
+        (root / "runtime/owner_io.py").write_bytes((wrapper / "owner_io.py").read_bytes())
         guide = root / "README.md"
         guide.write_bytes((wrapper / (key + ".md")).read_bytes() + b"\n" + guide.read_bytes())
         doc.update(version=PORTABLE_TOOLS[key], release_channel=CHANNEL, source_revision=revision,
                    source_modified=modified, standalone={"mode": "cli", "entrypoint": entry})
-        for name in (entry, "runtime/standalone.py", "README.md"):
+        doc["platforms"] = [PLATFORM]
+        if key == "document-workshop":
+            caps = json.loads((root / "capabilities.json").read_bytes())
+            for item in caps["capabilities"]:
+                if item["id"] == "document.export_pdf":
+                    item.update(implementation="migration-pending", discoverable=False)
+                elif item["id"] == "document.inspect":
+                    item["description"] = "读取已授权的 DOCX、XLSX。基础包不提供 PDF 和图片识别。"
+            write_json(root / "capabilities.json", caps)
+        for name in (entry, "runtime/standalone.py", "runtime/owner_io.py", "README.md", "capabilities.json"):
             doc["files"][name] = digest(root / name)
         write_json(root / "plugin.json", doc)
         report = check_component(root)

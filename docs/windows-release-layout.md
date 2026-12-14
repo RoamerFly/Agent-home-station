@@ -22,6 +22,7 @@
 .\scripts\Build-Desktop.ps1 -Target Application -ComponentId bilibili -OutputDirectory .\temp\preview\applications\bilibili
 .\scripts\Build-Desktop.ps1 -Target Application -ComponentId douyin -OutputDirectory .\temp\preview\applications\douyin
 .\scripts\Build-Desktop.ps1 -Target Application -ComponentId wechat -OutputDirectory .\temp\preview\applications\wechat
+.\scripts\Build-Desktop.ps1 -Target Tool -ComponentId document-workshop -OutputDirectory .\temp\preview\publictools\document-workshop
 .\scripts\Build-Desktop.ps1 -Target Tool -ComponentId audio-workshop -OutputDirectory .\temp\preview\publictools\audio-workshop
 .\scripts\Build-Desktop.ps1 -Target Tool -ComponentId project-development -OutputDirectory .\temp\preview\publictools\project-development
 ~~~
@@ -32,10 +33,11 @@
 | --- | --- | --- |
 | 基础工作站 | `AgentHomeStation.exe` | 工作站服务，应用和公共工具目录为空 |
 | 单工作台 | `Bilibili.exe`、`Douyin.exe`、`WeChat.exe` 各自一包 | `--list-tools` 独立发现工具。B 站和抖音可双击打开与工作站共用界面的创作者工作台，微信沿用原有微信管理控制台。B 站也可用 `--comments`。另装并核准项目开发工具后可计算文件摘要，按应用和会话授权列目录、搜索、读取和整理文件，另授执行权后可在独立副本测试程序。B 站和抖音支持独立 AI、工作站 AI 和本机草稿，已接入账号登录，模拟账号通过，真实账号另验 |
+| 文档工坊 | `document-workshop/Tool.exe` | 双击读取 DOCX、XLSX，修改 Word 标题字号，从 UTF-8 文本生成 DOCX。基础包不含 OCR 和 PDF 转换环境 |
 | 音频工坊 | `audio-workshop/Tool.exe` | 双击选择 WAV，裁剪、混合声道并另存，支持命令行与工作站受管调用 |
 | 项目开发 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.39`，抖音为 `0.2.15`，微信离线版为 `0.2.0`、原生版为 `0.2.9`，项目开发工具为 `0.1.20`，音频工坊为 `0.1.3`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.39`，抖音为 `0.2.15`，微信离线版为 `0.2.0`、原生版为 `0.2.9`，项目开发工具为 `0.1.20`，音频工坊为 `0.1.4`，文档工坊为 `0.1.15`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 **单独使用抖音创作者工作台**　解压后保留整个 `douyin` 文件夹，双击 `Douyin.exe`。进入「角色及设置 → 管理账号与授权」，在专属 Edge 窗口完成登录，保持窗口打开，回到工作台选择「确认登录并读取公开作品」。按需打开「读取作品评论」。
 
