@@ -14,12 +14,7 @@ import (
 // The creator session's /x/v2/reply and /x/v2/reply/reply reject ps above 20.
 const biliCommentPageSize = biliplatform.PageSize
 
-func biliCommentID(row map[string]any, field string) string {
-	if value := biliString(row[field+"_str"]); value != "" {
-		return value
-	}
-	return biliString(row[field])
-}
+func biliCommentID(row map[string]any, field string) string { return biliplatform.ID(row, field) }
 
 func biliCommentAuthor(row map[string]any) string {
 	if value := biliString(row["mid"]); value != "" {
@@ -95,7 +90,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 			if childCount > 0 {
 				_, children, err = b.creatorThread(ctx, cookie, work, root)
 				var response *biliResponseError
-				if biliCommentTargetUnavailable(err) || errors.As(err, &response) && response.code == 12002 {
+				if biliCommentTargetUnavailable(err) || errors.As(err, &response) && response.Code == 12002 {
 					continue
 				}
 				if err != nil {
@@ -173,8 +168,7 @@ var (
 )
 
 func biliCommentTargetUnavailable(err error) bool {
-	var response *biliResponseError
-	return errors.Is(err, errBiliReplyTargetMissing) || errors.As(err, &response) && (response.code == 12022 || response.code == 12006)
+	return errors.Is(err, errBiliReplyTargetMissing) || biliplatform.TargetMissing(err)
 }
 
 func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string]any, children []map[string]any) (map[string]any, bool, error) {

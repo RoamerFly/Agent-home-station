@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +19,7 @@ import (
 	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbench/creatorledger"
 )
 
@@ -207,24 +207,22 @@ func (b *biliWorkbench) cookie() string {
 	return b.savedSession().Cookie
 }
 
-type biliResponseError struct {
-	code, httpStatus int
-	message          string
-}
+type biliResponseError = biliplatform.ResponseError
 
-func (e *biliResponseError) Error() string {
-	if e.httpStatus != 0 {
-		return fmt.Sprintf("B站接口 HTTP %d", e.httpStatus)
+func biliCommentsClosed(err error) bool { return biliplatform.CommentsClosed(err) }
+
+func (b *biliWorkbench) platformError(err error) error {
+	if limit := biliplatform.RateLimit(err); limit != nil {
+		return b.throttlePlatform(time.Now(), limit.HTTPStatus, limit.RetryAfter)
 	}
-	return fmt.Sprintf("B站返回 %d：%s", e.code, e.message)
-}
-
-func biliCommentsClosed(err error) bool {
-	var response *biliResponseError
-	return errors.As(err, &response) && (response.code == 12002 || response.code == 12061)
+	return err
 }
 
 func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cookie string, post bool) (map[string]any, error) {
+	return b.requestAPI(ctx, path, q, cookie, post, "")
+}
+
+func (b *biliWorkbench) requestAPI(ctx context.Context, path string, q url.Values, cookie string, post bool, mid string) (map[string]any, error) {
 	if err := b.powerCheck(); err != nil {
 		return nil, err
 	}
@@ -234,85 +232,31 @@ func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cook
 			return nil, pause
 		}
 	}
-	var body io.Reader
-	endpoint := "https://api.bilibili.com" + path
-	method := "GET"
-	if post {
-		method = "POST"
-		body = strings.NewReader(q.Encode())
-	} else {
-		endpoint += "?" + q.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+	req, err := biliplatform.NewRequest(ctx, path, q, cookie, post)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("Origin", "https://www.bilibili.com")
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
-	}
+	var data map[string]any
 	if post {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+		data, _, err = biliplatform.Submit(b.client, req, q, mid)
+	} else {
+		var raw []byte
+		raw, err = biliplatform.Raw(b.client, req)
+		if err == nil {
+			data, err = biliplatform.Decode(raw)
+		}
 	}
-	resp, err := b.client.Do(req)
 	if err != nil {
-		return nil, errors.New("B站连接失败，请检查连接后重试；若已提交互动，请先核对原操作结果")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusTooManyRequests {
-		return nil, b.throttlePlatform(time.Now(), resp.StatusCode, resp.Header.Get("Retry-After"))
-	}
-	if resp.StatusCode != 200 {
-		return nil, &biliResponseError{httpStatus: resp.StatusCode}
-	}
-	var env struct {
-		Code    *int           `json:"code"`
-		Message string         `json:"message"`
-		Data    map[string]any `json:"data"`
-	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
-	dec.UseNumber()
-	if dec.Decode(&env) != nil || env.Code == nil {
-		return nil, errors.New("B站返回格式无效")
-	}
-	if *env.Code != 0 {
-		return nil, &biliResponseError{code: *env.Code, message: env.Message}
+		return nil, b.platformError(err)
 	}
 	if comment {
 		b.clearExpiredPlatformBackoff()
 	}
-	return env.Data, nil
+	return data, nil
 }
 
-func biliString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case json.Number:
-		return string(x)
-	}
-	return ""
-}
-
-// IDs can exceed JavaScript's integer precision. Send platform numbers as strings.
-func biliWire(v any) any {
-	switch x := v.(type) {
-	case json.Number:
-		return string(x)
-	case map[string]any:
-		for k, v := range x {
-			x[k] = biliWire(v)
-		}
-	case []any:
-		for i, v := range x {
-			x[i] = biliWire(v)
-		}
-	}
-	return v
-}
+func biliString(v any) string { return biliplatform.String(v) }
+func biliWire(v any) any      { return biliplatform.Wire(v) }
 
 func (b *biliWorkbench) video(ctx context.Context, bvid, cookie string) (map[string]any, error) {
 	return b.api(ctx, "/x/web-interface/view", url.Values{"bvid": {bvid}}, cookie, false)
@@ -690,9 +634,8 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	q.Set("type", content.Type)
 	if in.Action == "delete" {
 		q.Set("rpid", target)
-		data, err := b.api(ctx, "/x/v2/reply/del", q, cookie, true)
-		var response *biliResponseError
-		if errors.As(err, &response) && (response.code == 12022 || response.code == 12006) {
+		data, err := b.api(ctx, biliplatform.ReplyDelete, q, cookie, true)
+		if biliplatform.TargetMissing(err) {
 			return map[string]any{"already_deleted": true}, nil
 		}
 		return data, err
@@ -703,13 +646,13 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		if in.Liked {
 			q.Set("action", "1")
 		}
-		return b.api(ctx, "/x/v2/reply/action", q, cookie, true)
+		return b.api(ctx, biliplatform.ReplyAction, q, cookie, true)
 	}
 	q.Set("root", in.Root)
 	q.Set("parent", target)
 	q.Set("message", strings.TrimSpace(in.Message))
 	q.Set("plat", "1")
-	result, err := b.api(ctx, "/x/v2/reply/add", q, cookie, true)
+	result, err := b.requestAPI(ctx, biliplatform.ReplyAdd, q, cookie, true, mid)
 	if err == nil && result != nil {
 		reply := biliMap(result["reply"])
 		if reply == nil && biliInteger.MatchString(biliCommentID(result, "rpid")) {

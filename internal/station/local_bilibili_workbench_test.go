@@ -130,7 +130,7 @@ func TestBiliWorkbenchDefaultVideoReplySharesReviewState(t *testing.T) {
 				t.Errorf("wrong reply destination or message: %v", r.Form)
 			}
 			posts <- r.Form.Get("parent")
-			return `{"code":0,"data":{}}`
+			return `{"code":0,"data":{"rpid":5` + r.Form.Get("parent") + `}}`
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			return ""
@@ -278,6 +278,9 @@ func TestBiliWorkbenchUncertainLikeNeverReplays(t *testing.T) {
 	b.client = &http.Client{Transport: biliWorkbenchTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
 			posts++
+			if r.URL.Path == "/x/v2/reply/add" {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{}}`))}, nil
+			}
 			return nil, context.DeadlineExceeded
 		}
 		payload := `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
@@ -302,6 +305,14 @@ func TestBiliWorkbenchUncertainLikeNeverReplays(t *testing.T) {
 	}
 	if posts != 1 {
 		t.Fatalf("post replayed %d times", posts)
+	}
+	in.Action, in.Message, in.RequestID, in.Liked = "reply", "合成回复", "missing-rpid", false
+	for range 2 {
+		b = &biliWorkbench{dir: b.dir, client: b.client}
+		out, err := b.execute(t.Context(), in)
+		if err != nil || biliMap(out)["state"] != "unknown" || posts != 2 {
+			t.Fatalf("missing reply receipt: %v %v posts=%d", out, err, posts)
+		}
 	}
 }
 

@@ -2,10 +2,8 @@ package bilidesktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -79,11 +77,11 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	if err != nil || targets.Unknown != 0 {
 		return unsent("无法确认楼层作者或回复关系")
 	}
-	endpoint := "/x/v2/reply/add"
+	endpoint := biliplatform.ReplyAdd
 	var values url.Values
 	switch in.Operation {
 	case bilibili.Like, bilibili.Unlike:
-		endpoint = "/x/v2/reply/action"
+		endpoint = biliplatform.ReplyAction
 		var target *bilibili.ReactionTarget
 		for i := range targets.Reactions {
 			t := &targets.Reactions[i]
@@ -126,17 +124,10 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 }
 
 func (l *Library) postInteraction(ctx context.Context, in bilibili.Submission, a account, endpoint string, values url.Values, reserve func() error) bilibili.Outcome {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.bilibili.com"+endpoint, strings.NewReader(values.Encode()))
+	req, err := biliplatform.NewRequest(ctx, endpoint, values, a.Cookie, true)
 	if err != nil || ctx.Err() != nil {
 		return unsent("提交已停止")
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("Origin", "https://www.bilibili.com")
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("Cookie", a.Cookie)
-	req.GetBody = nil
 	if err := reserve(); err != nil {
 		return unsent(err.Error())
 	}
@@ -147,70 +138,27 @@ func (l *Library) postInteraction(ctx context.Context, in bilibili.Submission, a
 	if endpoint == biliplatform.DanmakuLike {
 		unknown.Reason = "弹幕点赞结果待核对，不会自动重试。"
 	}
-	resp, err := l.client.Do(req)
-	if err != nil {
-		return unknown
+	_, rid, err := biliplatform.Submit(l.client, req, values, a.MID)
+	if limit := biliplatform.RateLimit(err); limit != nil {
+		return unsent(l.throttle(limit).Error())
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 412 || resp.StatusCode == 429 {
-		return unsent(l.throttle(resp).Error())
-	}
-	if resp.StatusCode != 200 {
-		return unknown
-	}
-	var env struct {
-		Code *int
-		Data map[string]any
-	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
-	dec.UseNumber()
-	if dec.Decode(&env) != nil || env.Code == nil || dec.Decode(new(any)) != io.EOF {
-		return unknown
-	}
+	var response *biliplatform.ResponseError
 	if endpoint == biliplatform.DanmakuLike {
-		if *env.Code != 0 && *env.Code != 65006 {
-			return unknown
-		}
-		for _, key := range []string{"oid", "dmid", "op"} {
-			if actual := id(env.Data, key); actual != "" && actual != values.Get(key) {
-				return unknown
-			}
-		}
-		if *env.Code == 65006 {
+		if errors.As(err, &response) && response.Code == 65006 {
 			return bilibili.Outcome{State: "matched", Reason: "平台已点赞"}
+		}
+		if err != nil {
+			return unknown
 		}
 		return bilibili.Outcome{State: "accepted", Reason: "平台已受理弹幕点赞"}
 	}
-	switch *env.Code {
-	case 12002, 12006, 12022, 12061:
+	if biliplatform.CommentsClosed(err) || biliplatform.TargetMissing(err) {
 		return unavailable("平台确认原评论失效或已关闭")
-	case 0:
-	default:
-		unknown.Reason = fmt.Sprintf("B 站返回 %d，未确认是否受理，请先核对平台记录", *env.Code)
-		return unknown
 	}
-	if in.Operation != "" {
-		for field, want := range map[string]string{"oid": in.AID, "rpid": in.ID, "action": values.Get("action")} {
-			if actual := id(env.Data, field); actual != "" && actual != want {
-				return unknown
-			}
+	if err != nil {
+		if errors.As(err, &response) && response.Code != 0 {
+			unknown.Reason = fmt.Sprintf("B 站返回 %d，未确认是否受理，请先核对平台记录", response.Code)
 		}
-		return bilibili.Outcome{State: "accepted", Reason: "平台已受理"}
-	}
-	reply := object(env.Data["reply"])
-	rid := id(reply, "rpid")
-	if rid == "" {
-		rid = id(env.Data, "rpid")
-	}
-	if !positive.MatchString(rid) || rid == in.ID || rid == in.Root {
-		return unknown
-	}
-	for field, want := range map[string]string{"root": in.Root, "parent": in.ID, "mid": a.MID, "oid": in.AID} {
-		if actual := id(reply, field); actual != "" && actual != want {
-			return unknown
-		}
-	}
-	if reported := id(env.Data, "rpid"); reported != "" && reported != rid {
 		return unknown
 	}
 	return bilibili.Outcome{State: "accepted", ReplyID: rid, Reason: "平台已受理"}

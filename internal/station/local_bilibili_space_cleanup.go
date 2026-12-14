@@ -25,7 +25,7 @@ func (b *biliWorkbench) readCleanupRelation(ctx context.Context, cookie, viewer,
 	data, err := b.cleanupRelationship(ctx, cookie, author, nav)
 	if err != nil {
 		var response *biliResponseError
-		if errors.As(err, &response) && response.code == -404 {
+		if errors.As(err, &response) && response.Code == -404 {
 			return "unknown", nil
 		}
 		return "", err

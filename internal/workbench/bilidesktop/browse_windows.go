@@ -1,15 +1,11 @@
 package bilidesktop
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,22 +19,9 @@ import (
 	"wechat-bot/internal/workbench/biliplatform"
 )
 
-func str(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case json.Number:
-		return x.String()
-	}
-	return ""
-}
-func object(x any) map[string]any { v, _ := x.(map[string]any); return v }
-func id(row map[string]any, name string) string {
-	if s := str(row[name+"_str"]); s != "" {
-		return s
-	}
-	return str(row[name])
-}
+func str(v any) string                          { return biliplatform.String(v) }
+func object(x any) map[string]any               { v, _ := x.(map[string]any); return v }
+func id(row map[string]any, name string) string { return biliplatform.ID(row, name) }
 
 var errClosed = errors.New("B 站已关闭评论区")
 var errIncomplete = errors.New("列表不完整或已变化，请稍后刷新")
@@ -50,31 +33,18 @@ func (l *Library) rawRead(ctx context.Context, cookie, path string, params url.V
 			return nil, fmt.Errorf("平台暂缓请求，请在 %s 后重试", until.Local().Format("01-02 15:04:05"))
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.bilibili.com"+path+"?"+params.Encode(), nil)
+	req, err := biliplatform.NewRequest(ctx, path, params, cookie, false)
 	if err != nil {
-		return nil, errors.New("B 站请求无效")
+		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("Origin", "https://www.bilibili.com")
-	req.Header.Set("Cookie", cookie)
-	res, err := l.client.Do(req)
-	if err != nil {
-		return nil, errors.New("无法连接 B 站")
+	raw, err := biliplatform.Raw(l.client, req)
+	if limit := biliplatform.RateLimit(err); limit != nil {
+		return nil, l.throttle(limit)
 	}
-	defer res.Body.Close()
-	if res.StatusCode == 412 || res.StatusCode == 429 {
-		return nil, l.throttle(res)
-	}
-	if res.StatusCode != 200 {
-		return nil, fmt.Errorf("B 站 HTTP %d", res.StatusCode)
-	}
-	const limit = 8 << 20
-	raw, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if e != nil || len(raw) > limit {
+	if errors.Is(err, biliplatform.ErrIncomplete) {
 		return nil, errIncomplete
 	}
-	return raw, nil
+	return raw, err
 }
 
 func (l *Library) reader(cookie string) biliplatform.Get {
@@ -83,49 +53,35 @@ func (l *Library) reader(cookie string) biliplatform.Get {
 		if err != nil {
 			return nil, err
 		}
-		var env struct {
-			Code *int
-			Data map[string]any
+		data, err := biliplatform.Decode(raw)
+		if err == nil && data != nil {
+			return data, nil
 		}
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber()
-		if dec.Decode(&env) != nil || env.Code == nil {
+		var response *biliplatform.ResponseError
+		if !errors.As(err, &response) {
 			return nil, errIncomplete
 		}
-		switch *env.Code {
-		case 0:
-			if env.Data == nil {
-				return nil, errIncomplete
-			}
-			return env.Data, nil
-		case 12002, 12061:
+		switch {
+		case biliplatform.CommentsClosed(err):
 			return nil, errClosed
-		case 12006, 12022:
-			return nil, fmt.Errorf("B 站返回 %d，%w", *env.Code, biliplatform.ErrMissing)
-		case -101:
+		case biliplatform.TargetMissing(err):
+			return nil, fmt.Errorf("B 站返回 %d，%w", response.Code, biliplatform.ErrMissing)
+		case response.Code == -101:
 			return nil, errors.New("B 站登录已过期，请重新连接")
 		default:
-			return nil, fmt.Errorf("B 站返回 %d", *env.Code)
+			return nil, fmt.Errorf("B 站返回 %d", response.Code)
 		}
 	}
 }
 
-func (l *Library) throttle(res *http.Response) error {
+func (l *Library) throttle(res *biliplatform.ResponseError) error {
 	pause := filepath.Join(l.dir, "retry-at")
 	now := time.Now()
-	until := now.Add(2 * time.Minute)
-	hint := res.Header.Get("Retry-After")
-	if seconds, e := strconv.ParseUint(hint, 10, 32); e == nil {
-		if t := now.Add(time.Duration(seconds) * time.Second); t.After(until) {
-			until = t
-		}
-	} else if t, e := http.ParseTime(hint); e == nil && t.After(until) {
-		until = t
-	}
+	until := biliplatform.RetryUntil(now, now.Add(2*time.Minute), res.RetryAfter)
 	if hostfile.WritePrivate(pause, []byte(until.Format(time.RFC3339))) != nil {
 		return errStorage
 	}
-	return fmt.Errorf("B 站 HTTP %d，请在 %s 后重试", res.StatusCode, until.Format("01-02 15:04:05"))
+	return fmt.Errorf("B 站 HTTP %d，请在 %s 后重试", res.HTTPStatus, until.Format("01-02 15:04:05"))
 }
 
 func (l *Library) profile(ctx context.Context, cookie string) (account, map[string]any, error) {

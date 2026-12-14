@@ -2,14 +2,11 @@ package bilidesktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"wechat-bot/internal/hostfile"
@@ -218,7 +215,7 @@ func (l *Library) cleanupWrite(ctx context.Context, a account, r cleanupRow, job
 		return "", errChanged
 	}
 	key := r.key()
-	path := "/x/v2/reply/del"
+	path := biliplatform.ReplyDelete
 	values := url.Values{"oid": {r.AID}, "rpid": {r.ID}, "type": {"1"}, "csrf": {csrf.Value}, "csrf_token": {csrf.Value}}
 	if block {
 		receipt := d.Receipts[key]
@@ -254,17 +251,10 @@ func (l *Library) cleanupWrite(ctx context.Context, a account, r cleanupRow, job
 	if prior := d.Receipts[key]; prior.State == "unknown" {
 		return "", errCleanupUnknown
 	}
-	req, e := http.NewRequestWithContext(ctx, "POST", "https://api.bilibili.com"+path, strings.NewReader(values.Encode()))
+	req, e := biliplatform.NewRequest(ctx, path, values, a.Cookie, true)
 	if e != nil {
 		return "", errCleanup
 	}
-	req.GetBody = nil
-	req.Header.Set("Cookie", a.Cookie)
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Origin", "https://www.bilibili.com")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	var reservation *bilicoord.Reservation
 	if !block {
 		reservation, e = lease.Reserve(r.Work, r.ID, "delete", false, 0)
@@ -327,36 +317,15 @@ func (l *Library) cleanupWrite(ctx context.Context, a account, r cleanupRow, job
 	return outcome, e
 }
 func (l *Library) sendCleanup(req *http.Request, values url.Values, block bool) (string, error) {
-	resp, e := l.client.Do(req)
-	if e != nil {
-		return "unknown", errCleanupUnknown
+	_, _, err := biliplatform.Submit(l.client, req, values, "")
+	if limit := biliplatform.RateLimit(err); limit != nil {
+		return "not_submitted", l.throttle(limit)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 429 || resp.StatusCode == 412 {
-		return "not_submitted", l.throttle(resp)
-	}
-	if resp.StatusCode != 200 {
-		return "unknown", errCleanupUnknown
-	}
-	var env struct {
-		Code *int
-		Data map[string]any
-	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
-	dec.UseNumber()
-	if dec.Decode(&env) != nil || env.Code == nil || dec.Decode(new(any)) != io.EOF {
-		return "unknown", errCleanupUnknown
-	}
-	if !block && (*env.Code == 12006 || *env.Code == 12022) {
+	if !block && biliplatform.TargetMissing(err) {
 		return "missing", nil
 	}
-	if *env.Code != 0 {
+	if err != nil {
 		return "unknown", errCleanupUnknown
-	}
-	for _, k := range []string{"oid", "rpid", "fid"} {
-		if val := id(env.Data, k); val != "" && val != values.Get(k) {
-			return "unknown", errCleanupUnknown
-		}
 	}
 	return "accepted", nil
 }

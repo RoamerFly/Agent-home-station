@@ -535,7 +535,7 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 	lane.nextWrite = time.Now().Add(time.Duration(6+rand.IntN(10)) * time.Second)
 	_, err = b.api(ctx, biliDanmakuLike, url.Values{"oid": {cid}, "dmid": {id}, "op": {"1"}, "platform": {"web_player"}, "csrf": {csrf}}, a.Cookie, true)
 	var response *biliResponseError
-	already := errors.As(err, &response) && response.code == 65006
+	already := errors.As(err, &response) && response.Code == 65006
 	if permit != nil && (err == nil || already) {
 		if e := permit.Finish("accepted"); e != nil {
 			return e

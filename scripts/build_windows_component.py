@@ -1088,7 +1088,7 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
             version = "0.2.32"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.54"
+            version = "0.2.55"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

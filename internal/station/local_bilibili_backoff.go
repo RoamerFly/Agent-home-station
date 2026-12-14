@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbench/biliplatform"
 )
 
 type biliBackoff struct {
@@ -46,11 +45,7 @@ func (b *biliWorkbench) throttlePlatform(now time.Time, status int, retryAfter s
 	count := min(max(0, b.backoff.Count)+1, 5)
 	delay := min(30*time.Minute, (2*time.Minute)<<uint(count-1))
 	until := now.Add(delay + time.Duration(rand.IntN(30))*time.Second)
-	if seconds, err := strconv.ParseUint(retryAfter, 10, 32); err == nil {
-		until = laterBiliTime(until, now.Add(time.Duration(seconds)*time.Second))
-	} else if date, err := http.ParseTime(retryAfter); err == nil {
-		until = laterBiliTime(until, date)
-	}
+	until = biliplatform.RetryUntil(now, until, retryAfter)
 	b.backoff = biliBackoff{Until: laterBiliTime(until, b.backoff.Until), Status: status, Count: count}
 	b.savePlatformBackoff()
 	return b.backoff

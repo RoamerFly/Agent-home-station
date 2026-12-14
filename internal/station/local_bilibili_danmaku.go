@@ -3,8 +3,6 @@ package station
 import (
 	"context"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"time"
 
@@ -33,33 +31,12 @@ func (b *biliWorkbench) danmakuRead(ctx context.Context, cookie, path string, qu
 		return nil, ctx.Err()
 	case <-timer.C:
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.bilibili.com"+path+"?"+query.Encode(), nil)
+	req, err := biliplatform.NewRequest(ctx, path, query, cookie, false)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Cookie", cookie)
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	resp, err := b.client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("B 站弹幕读取连接失败")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 412 || resp.StatusCode == 429 {
-		return nil, b.throttlePlatform(time.Now(), resp.StatusCode, resp.Header.Get("Retry-After"))
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &biliResponseError{httpStatus: resp.StatusCode}
-	}
-	const limit = 8 << 20
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(raw) > limit {
-		return nil, errors.New("B 站弹幕响应未完整接收")
-	}
-	return raw, nil
+	raw, err := biliplatform.Raw(b.client, req)
+	return raw, b.platformError(err)
 }
 
 func (b *biliWorkbench) collectBiliDanmaku(ctx context.Context, a creatorPlatformAccount, work, month string, from, until int64) ([]creatorComment, bool, error) {
@@ -73,7 +50,7 @@ func (b *biliWorkbench) collectBiliDanmaku(ctx context.Context, a creatorPlatfor
 	rows, limited, err := biliplatform.CollectDanmaku(ctx, read, a.ID, owned.OID, owned.Data, month, from, until)
 	var response *biliplatform.DanmakuError
 	if errors.As(err, &response) {
-		err = &biliResponseError{code: response.Code, message: "弹幕读取未成功"}
+		err = &biliResponseError{Code: response.Code, Message: "弹幕读取未成功"}
 	}
 	var events []creatorComment
 	for _, row := range rows {
