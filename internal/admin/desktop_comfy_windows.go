@@ -113,7 +113,7 @@ func (p *desktopProjects) comfyAction(ctx context.Context, q desktopApproval) (a
 	if pol.Running || old.ID != "" || q.Previous != "" || q.Action != "comfy-inspect" && q.Action != "comfy-grant" {
 		return nil, errDesktopComfy
 	}
-	info, e := comfybridge.Inspect(ctx, p.tools, q.Directory, q.Port)
+	info, e := comfybridge.InspectFor(ctx, p.tools, q.Directory, q.Port, q.Music)
 	if e != nil {
 		return nil, e
 	}
@@ -140,13 +140,19 @@ func (p *desktopProjects) comfyLedger(g desktopComfyGrant, thread string) comfyb
 	path := filepath.Join(p.m.dir, "comfy-jobs-"+agentID(g.Pin, thread)+".bin")
 	return comfybridge.PrivateLedger(path)
 }
+func (s *projectSession) comfyInput() *portablebridge.Input {
+	if !s.comfy.Approved.Music || s.grant.ID == "" || s.grant.Thread != s.trace.Thread || !s.grant.Allows("server_read") {
+		return nil
+	}
+	return &portablebridge.Input{Access: s.grant.Access("wechat"), Version: s.grant.Authorization, Root: "work"}
+}
 func (s *projectSession) comfyExport() bool {
 	return s.grant.ID != "" && s.grant.Thread == s.trace.Thread && s.grant.Allows("server_write")
 }
 func (s *projectSession) extraTools() []mcptools.Tool {
 	tools := s.publicTools()
 	if s.comfy.ID != "" {
-		t := comfybridge.Tool(s.comfyExport())
+		t := s.comfy.Approved.ModelTool(s.comfyInput() != nil, s.comfyExport())
 		t.Name = privateComfyTool
 		t.Description = "仅用于本次可信私聊，保存成品不会发送文件。" + t.Description
 		tools = append(tools, t)
@@ -171,5 +177,10 @@ func (s *projectSession) callComfy(ctx context.Context, args json.RawMessage) (s
 		}
 	}
 	key := agentID(g.Pin, s.trace.Thread, s.trace.TraceID, strconv.Itoa(ordinal))
-	return g.Approved.Invoke(ctx, p.tools, key, args, p.comfyLedger(g, s.trace.Thread), s.checkLogin, s.ValidateGenerationSources, save)
+	in := s.comfyInput()
+	check := s.checkLogin
+	if in != nil && !comfybridge.JobAction(args) {
+		check = s.check
+	}
+	return g.Approved.InvokeWithInput(ctx, p.tools, key, args, p.comfyLedger(g, s.trace.Thread), check, s.ValidateGenerationSources, save, in)
 }

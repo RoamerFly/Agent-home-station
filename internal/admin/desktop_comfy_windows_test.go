@@ -3,8 +3,10 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +17,9 @@ import (
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
-func TestDesktopComfy(t *testing.T) {
+func TestDesktopComfy(t *testing.T) { checkDesktopComfy(t, false) }
+func TestDesktopYuE(t *testing.T)   { checkDesktopComfy(t, true) }
+func checkDesktopComfy(t *testing.T, music bool) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	dir := t.TempDir()
@@ -41,11 +45,23 @@ func TestDesktopComfy(t *testing.T) {
 		t.Fatal("missing approval")
 	}
 	root := os.Getenv("AHS_COMFY_PREVIEW_ROOT")
+	if music {
+		root = os.Getenv("AHS_YUE_ROOT")
+	}
 	if root == "" {
 		t.Skip("requires ComfyUI CLI and project-development previews")
 	}
 	p.tools = filepath.Join(root, "publictools")
-	backend := comfytest.Start(t)
+	var backend *comfytest.Server
+	if music {
+		port, e := strconv.ParseUint(os.Getenv("AHS_YUE_PORT"), 10, 16)
+		if e != nil {
+			t.Fatal(e)
+		}
+		backend = &comfytest.Server{Port: uint16(port)}
+	} else {
+		backend = comfytest.Start(t)
+	}
 	for _, source := range []string{"independent", "station"} {
 		m.config.Enabled = false
 		m.config.AI = &DesktopAI{Source: source}
@@ -61,9 +77,21 @@ func TestDesktopComfy(t *testing.T) {
 			return r
 		}
 		status := req(desktopApproval{Action: "comfy-status"}).(map[string]any)
-		q = desktopApproval{Action: "comfy-inspect", Thread: "owner", Port: backend.Port, Directory: backend.Directory, Pin: status["pin"].(string)}
+		mode, field, target, run := "sample", "width", "result.png", `{"action":"run","workflow":"sample","inputs":{"width":96}}`
+		ops := []string{"create"}
+		if music {
+			field, target, mode = "duration_seconds", "result.flac", "original"
+			ref := ""
+			if source == "station" {
+				mode = "cover"
+				ops = append(ops, "read")
+				ref = `,"reference":"参考.wav"`
+			}
+			run = fmt.Sprintf(`{"action":"run","workflow":%q,"inputs":{"style":"folk","lyrics":"hello","duration_seconds":1,"seed":7}%s}`, mode, ref)
+		}
+		q = desktopApproval{Music: music, Action: "comfy-inspect", Thread: "owner", Port: backend.Port, Directory: backend.Directory, Pin: status["pin"].(string)}
 		view := req(q).(map[string]any)
-		q.Action, q.Stamp, q.Selected = "comfy-grant", view["stamp"].(string), []string{"sample"}
+		q.Action, q.Stamp, q.Selected = "comfy-grant", view["stamp"].(string), []string{mode}
 		req(q)
 		q.Thread = "other"
 		req(q)
@@ -72,9 +100,15 @@ func TestDesktopComfy(t *testing.T) {
 			t.Fatal(e)
 		}
 		project := t.TempDir()
+		if mode == "cover" {
+			b, e := os.ReadFile(os.Getenv("AHS_YUE_WAV"))
+			if e != nil || os.WriteFile(filepath.Join(project, "参考.wav"), b, 0600) != nil {
+				t.Fatal("fixture WAV")
+			}
+		}
 		if source == "station" {
 			info := req(desktopApproval{Action: "status"}).(map[string]any)
-			req(desktopApproval{Action: "grant", Thread: "owner", Directory: project, Ops: []string{"create"}, Program: info["approval"].(projectbridge.Program), Pin: q.Pin})
+			req(desktopApproval{Action: "grant", Thread: "owner", Directory: project, Ops: ops, Program: info["approval"].(projectbridge.Program), Pin: q.Pin})
 		}
 		m.config.Enabled = true
 		in := companion.Input{Channel: "wechat", Account: "test", Thread: "owner", Sender: "owner", TraceID: "trace", MessageTime: time.Now().Add(time.Second).Format(time.RFC3339Nano)}
@@ -129,11 +163,11 @@ func TestDesktopComfy(t *testing.T) {
 		if out := call(`{"action":"jobs"}`); out != "[]" {
 			t.Fatal("jobs crossed source", out)
 		}
-		if out := call(`{"action":"list"}`); !strings.Contains(out, "width") || strings.Contains(out, "registry.json") {
+		if out := call(`{"action":"list"}`); !strings.Contains(out, field) || strings.Contains(out, "registry.json") {
 			t.Fatal(out)
 		}
 		var job comfybridge.Job
-		out := call(`{"action":"run","workflow":"sample","inputs":{"width":96}}`)
+		out := call(run)
 		if json.Unmarshal([]byte(out), &job) != nil || job.ID == "" || job.State != "submitted" || strings.Contains(out, "ticket") {
 			t.Fatal(out)
 		}
@@ -150,16 +184,16 @@ func TestDesktopComfy(t *testing.T) {
 		if jobs := req(desktopApproval{Action: "comfy-jobs", Pin: q.Pin, Thread: "owner", Previous: grants["owner"].ID}).([]comfybridge.Job); len(jobs) != 1 || jobs[0].State != "completed" {
 			t.Fatal(jobs)
 		}
-		export := `{"action":"export","task_id":"` + job.ID + `","path":"result.png"}`
+		export := `{"action":"export","task_id":"` + job.ID + `","path":"` + target + `"}`
 		if source == "station" {
 			call(export)
-			if stat, e := os.Stat(filepath.Join(project, "result.png")); e != nil || stat.Size() == 0 {
+			if stat, e := os.Stat(filepath.Join(project, target)); e != nil || stat.Size() == 0 {
 				t.Fatal(e)
 			}
 		} else if _, e = caller.Call(ctx, privateComfyTool, []byte(export)); e == nil {
 			t.Fatal("unapproved export")
 		}
-		if out := call(`{"action":"cancel","task_id":"` + job.ID + `"}`); !strings.Contains(out, `"cancel_dispatched":false`) {
+		if out := call(`{"action":"cancel","task_id":"` + job.ID + `"}`); !strings.Contains(out, fmt.Sprintf(`"cancel_dispatched":%t`, music)) {
 			t.Fatal(out)
 		}
 		m.config.AI.Revision = "changed"
@@ -174,7 +208,7 @@ func TestDesktopComfy(t *testing.T) {
 			t.Fatal("revoked access")
 		}
 	}
-	if backend.Posts.Load() != 2 || backend.Cancels.Load() != 2 {
+	if !music && (backend.Posts.Load() != 2 || backend.Cancels.Load() != 2) {
 		t.Fatal("unexpected backend calls")
 	}
 }

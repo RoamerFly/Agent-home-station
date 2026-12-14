@@ -551,7 +551,7 @@
 <details id="desktop-comfy">
 <summary>可信私聊的本机 ComfyUI</summary>
 <p class="hint">先保存角色引擎、可信用户和高权限私聊范围。暂停 Agent 后，为联系人选择允许的本机工作流。启动后仅对新私聊生效。</p>
-<p class="hint">生成任务由本机服务处理。要另存 PNG 或 MP4，请在「可信私聊的项目文件」为同一联系人授权新建文件。撤销授权不会停止已提交的任务。</p>
+<p class="hint">生成任务由本机服务处理。要另存 PNG、MP4 或 FLAC，请在「可信私聊的项目文件」为同一联系人授权新建文件。撤销授权不会停止已提交的任务。</p>
 <button type="button" class="secondary" id="comfy-check">检查生成权限</button>
 <p class="hint" id="comfy-info" role="status"></p>
 <div id="comfy-grants"></div>
@@ -560,6 +560,8 @@
 <div><label for="comfy-thread">可信私聊</label><select id="comfy-thread"></select></div>
 <div><label for="comfy-port">本机端口 127.0.0.1</label><input type="text" inputmode="numeric" id="comfy-port" value="8188" autocomplete="off"></div>
 </div>
+<label class="switch-row"><span>YuE 作曲</span><input type="checkbox" id="comfy-music"><span class="switch" aria-hidden="true"></span></label>
+<p class="hint" id="comfy-music-note" hidden>翻唱需要允许同一联系人读取项目。提交时会把指定的 PCM16 WAV 复制到本机 YuE2 后端。导出 FLAC 需安装 FFmpeg。</p>
 <label for="comfy-path">工作流目录</label><input type="text" id="comfy-path" placeholder="留空使用工具内置模板" autocomplete="off">
 <button type="button" class="secondary" id="comfy-inspect">核对工作流</button>
 <div id="comfy-rights"></div>

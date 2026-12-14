@@ -305,7 +305,7 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 	}
 	input.Tools = append(input.Tools, q.grant.tools()...)
 	if q.local != nil {
-		input.Tools = append(input.Tools, comfybridge.Tool(q.grant.allows("server_write")))
+		input.Tools = append(input.Tools, q.local.approved.ModelTool(q.grant.allows("server_read"), q.grant.allows("server_write")))
 	}
 	if q.network != nil {
 		input.Tools = append(input.Tools, q.network.readers.Tools()...)

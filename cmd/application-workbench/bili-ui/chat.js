@@ -242,27 +242,30 @@ window.createWorkbenchChat = function(host,api,files) {
       }catch(e){status.textContent=e.message;}
       return;
     }
-    const port=element("input"),dir=element("input");
+    const port=element("input"),dir=element("input"),music=element("input");
+    music.type="checkbox";
+    const folder=element("label","cw-field",element("span","","工作流目录"),dir);
     port.type="number";port.min="1";port.max="65535";port.required=true;port.value="8188";
     dir.placeholder="留空使用内置模板";
     const rows=element("div","cw-shared-role");
-    body.append(element("label","cw-field",element("span","","本机端口 127.0.0.1"),port),element("label","cw-field",element("span","","工作流目录"),dir),rows);
+    body.append(element("label","cw-field",element("span","","本机端口 127.0.0.1"),port),element("div","cw-project-rights",element("label","",music,"YuE 作曲")),folder,rows);
     const selected=new Map();
     let stamp="",generation=0;
-    const options=()=>({port:Number(port.value),directory:dir.value.trim()});
+    const options=()=>({port:Number(port.value),music:music.checked,directory:music.checked?"":dir.value.trim()});
     const grant=button("允许所选工作流","primary",async()=>{
       if(!selected.size||!stamp||base!==scope)return;
-      grant.disabled=inspect.disabled=port.disabled=dir.disabled=true;
+      grant.disabled=inspect.disabled=music.disabled=port.disabled=dir.disabled=true;
       rows.querySelectorAll("input").forEach(el=>el.disabled=true);
       try{
         const result=await api("chat/comfy",query("grant",{...options(),stamp,selected:[...selected.keys()]}));
         if(!dialog.open||scope!==base){await api("chat/comfy",{action:"revoke",comfy:result.comfy});return;}
         switchComfy(result.comfy,"127.0.0.1:"+port.value+" · "+[...selected.values()].join("、"));
-      }catch(e){invalidate();status.textContent=e.message;port.disabled=dir.disabled=false;}
+      }catch(e){invalidate();status.textContent=e.message;music.disabled=port.disabled=dir.disabled=false;}
     });
     function invalidate(){
       generation++;stamp="";selected.clear();rows.replaceChildren();grant.disabled=true;inspect.disabled=false;
-      status.textContent="仅选择可信的本机服务和工作流。模型可查看参数、提交任务、查询和请求取消。"+(project?"成品仅在允许新建时可另存到项目。":"如需保存成品，请先到「项目文件」授权新建。");
+      folder.hidden=music.checked;
+      status.textContent=music.checked?"请核对本机 YuE2 进程，分别允许原创或翻唱。翻唱须先允许项目读取，提交时会复制指定的 PCM16 WAV 到本机后端。导出 FLAC 需允许新建并安装 FFmpeg。":"仅选择可信的本机服务和工作流。模型可查看参数、提交任务、查询和请求取消。"+(project?"成品仅在允许新建时可另存到项目。":"如需保存成品，请先到「项目文件」授权新建。");
     }
     const inspect=button("核对工作流","quiet",async()=>{
       if(!port.reportValidity())return;
@@ -283,12 +286,12 @@ window.createWorkbenchChat = function(host,api,files) {
           const details=element("details","readonly",element("summary","",w.id+" · 参数与指纹"),
             element("div","","ComfyUI "+w.comfyui_version+" · "+w.fingerprint));
           for(const p of w.parameters)details.append(element("div","",p.label+" ("+p.id+") · "+p.kind+(p.required?" · 必填":"")+(p.enum?.length?" · "+p.enum.join("、"):"")+(p.minimum!=null?" · 最小 "+p.minimum:"")+(p.maximum!=null?" · 最大 "+p.maximum:"")+(p.max_length?" · 最长 "+p.max_length:"")));
-          rows.append(element("div","cw-project-rights",element("label","",box,w.label+" · "+(w.output_kind==="video"?"视频":"图片"))),details);
+          rows.append(element("div","cw-project-rights",element("label","",box,w.label+" · "+(w.output_kind==="audio"?"音乐":w.output_kind==="video"?"视频":"图片"))),details);
         }
       }catch(e){if(step===generation)status.textContent=e.message;}
       finally{if(step===generation)inspect.disabled=false;}
     });
-    port.oninput=dir.oninput=invalidate;
+    music.onchange=port.oninput=dir.oninput=invalidate;
     actions.prepend(inspect,grant);
     invalidate();
   }
@@ -726,7 +729,7 @@ window.createWorkbenchChat = function(host,api,files) {
     const comfy=ui.button(comfyID?"生成任务":"ComfyUI","cw-auto-control",comfyAccess);
     comfy.setAttribute("aria-pressed",String(!!comfyID));
     comfy.disabled=!comfyID&&(!!publicID||!scope||!!active||state.busy.has("chat-history"));
-    comfy.title=publicID?"请先关闭联网":comfyID?comfyLabel+" · 查看任务或关闭授权":"核对本机 ComfyUI 工作流";
+    comfy.title=publicID?"请先关闭联网":comfyID?comfyLabel+" · 查看任务或关闭授权":"核对本机 ComfyUI 工作流或 YuE 作曲";
     if(comfyID){
       internet.disabled=projectButton.disabled=access.disabled=true;
       internet.title=projectButton.title="请先在生成任务中关闭授权";

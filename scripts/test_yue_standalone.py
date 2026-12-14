@@ -1,6 +1,8 @@
 """Exercise the independent YuE client against a loopback stub and synthetic FLAC."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +24,7 @@ def exercise(root, ffmpeg):
                          scheduler=[["sgm_uniform"], {}], denoise=number()),
     }
     submissions = []
+    uploads = []
 
     class Stub(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -50,7 +53,13 @@ def exercise(root, ffmpeg):
             self.send_error(404)
 
         def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/upload/image":
+                name = re.search(rb'filename="(station-[^"]+\.wav)"', raw).group(1).decode()
+                assert wav.read_bytes() in raw
+                uploads.append(name)
+                return self.reply(dict(name=name, subfolder="", type="input"))
+            body = json.loads(raw)
             if self.path == "/prompt":
                 submissions.append(body)
                 return self.reply(dict(prompt_id=body["prompt_id"]))
@@ -83,6 +92,10 @@ def exercise(root, ffmpeg):
             assert invoke(root, "export", "--ticket", ticket, "--output", dest, "--ffmpeg", ffmpeg)["seconds"] == 1
             assert dest.read_bytes() == flac.read_bytes()
             assert invoke(root, "cancel", "--ticket", ticket)["cancel_dispatched"]
+            if len(sys.argv) > 3:
+                env = dict(os.environ, AHS_YUE_PORT=str(server.server_port), AHS_YUE_WAV=str(wav),
+                           AHS_YUE_ROOT=str(root.parents[1]), PATH=str(ffmpeg.parent)+os.pathsep+os.environ["PATH"])
+                subprocess.run(["go", "test", "-count=1", "-v", *sys.argv[3:]], env=env, check=True)
         finally:
             server.shutdown()
 

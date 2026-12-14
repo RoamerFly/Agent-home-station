@@ -49,6 +49,7 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	Music          bool                    `json:"music,omitempty"`
 	RVC            rvcbridge.Approval      `json:"rvc,omitempty"`
 	Voice          voicebridge.Approval    `json:"voice,omitempty"`
 	Media          mediabridge.Approval    `json:"media,omitempty"`

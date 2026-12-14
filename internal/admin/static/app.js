@@ -148,6 +148,8 @@
     comfySnapshot=null;
     $('#comfy-fields').hidden=true;
     $('#comfy-path').value='';
+    $('#comfy-music').checked=false;
+    musicFields();
     $('#comfy-port').value='8188';
     $('#comfy-grants').replaceChildren();
     $('#comfy-thread').replaceChildren();
@@ -204,6 +206,13 @@
       $('#comfy-fields').hidden=!select.options.length;
     }catch(e){if(id===comfyRequest)info.textContent=e.message}
   }
+  function musicFields(){
+    const music=$('#comfy-music').checked;
+    $('#comfy-music-note').hidden=!music;
+    $('#comfy-path').hidden=music;
+    $('label[for="comfy-path"]').hidden=music;
+  }
+  $('#comfy-music').addEventListener('change',()=>{clearWorkflows();musicFields()});
   $('#comfy-check').addEventListener('click',()=>refreshComfy());
   for(const field of ['thread','port','path'])$('#comfy-'+field).addEventListener(field==='thread'?'change':'input',clearWorkflows);
   $('#comfy-inspect').addEventListener('click',async()=>{
@@ -212,7 +221,7 @@
     if(!v)return;
     const thread=$('#comfy-thread').value,port=Number($('#comfy-port').value),directory=$('#comfy-path').value.trim().replace(/^"|"$/g,'');
     if(!Number.isInteger(port)||port<1||port>65535){info.textContent='请填写有效的本机端口。';return}
-    const scope={thread,port,directory,pin:v.pin};
+    const music=$('#comfy-music').checked,scope={thread,port,music,directory:music?'':directory,pin:v.pin};
     info.textContent='正在核对本机服务和工作流…';
     try{
       const result=await comfyAPI({...scope,action:'comfy-inspect'});
@@ -223,7 +232,7 @@
       for(const w of workflows){
         const row=document.createElement('label'),label=document.createElement('span'),box=document.createElement('input'),toggle=document.createElement('span');
         row.className='switch-row';box.type='checkbox';box.value=w.id;
-        label.textContent=w.label+' · '+(w.output_kind==='video'?'视频':'图片');
+        label.textContent=w.label+' · '+(w.output_kind==='audio'?'音乐':w.output_kind==='video'?'视频':'图片');
         toggle.className='switch';toggle.setAttribute('aria-hidden','true');
         row.append(label,box,toggle);
         const details=document.createElement('details'),summary=document.createElement('summary');

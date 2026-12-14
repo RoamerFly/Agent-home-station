@@ -38,7 +38,12 @@ func Discover(directory, id, versions string, catalog pluginhost.ToolCatalog) (A
 func DiscoverNative(directory, id, versions string, catalog pluginhost.ToolCatalog) (Approval, Package) {
 	return discover(directory, id, versions, catalog, true)
 }
-func discover(directory, id, versions string, catalog pluginhost.ToolCatalog, native bool) (Approval, Package) {
+
+// DiscoverWithFiles stages only the named manifest assets alongside the native executable.
+func DiscoverWithFiles(directory, id, versions string, catalog pluginhost.ToolCatalog, assets ...string) (Approval, Package) {
+	return discover(directory, id, versions, catalog, true, assets...)
+}
+func discover(directory, id, versions string, catalog pluginhost.ToolCatalog, native bool, assets ...string) (Approval, Package) {
 	var result Approval
 	var pkg Package
 	for _, row := range catalog.Tools {
@@ -66,7 +71,14 @@ func discover(directory, id, versions string, catalog pluginhost.ToolCatalog, na
 		pkg.Directory = dir
 		if native {
 			pkg.native = true
-			pkg.Files = map[string]string{"Tool.exe": pkg.Files["Tool.exe"]}
+			files := map[string]string{"Tool.exe": pkg.Files["Tool.exe"]}
+			for _, name := range assets {
+				if pkg.Files[name] == "" || !filepath.IsLocal(name) {
+					return Approval{}, Package{}
+				}
+				files[name] = pkg.Files[name]
+			}
+			pkg.Files = files
 			result = Approval{Directory: dir, Version: row.Version, Descriptor: row.DescriptorSHA256}
 			continue
 		}

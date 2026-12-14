@@ -34,7 +34,7 @@ ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.3", "desktop", "run-obs.ps1
                  "audio-cpp": ("audio-tool", "0.1.3", "cli", "run-audio-cpp.ps1"),
                  "station-speech": ("speech-tool", "0.1.3", "cli", "run-speech.ps1"),
                  "rvc": ("rvc-tool", "0.1.3", "cli", "run-rvc.ps1"),
-                 "yue": ("yue-tool", "0.1.3", "cli", "run-service.ps1")}
+                 "yue": ("yue-tool", "0.1.4", "cli", "run-service.ps1")}
 PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.16",
                   "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4",
                   "media-understanding": "0.2.6"}
@@ -262,6 +262,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 独立微信如需登记声线合成，把 `station-speech` 0.1.3 和 `project-development` 0.1.23 放进 `publictools`。按 `station-speech/README.md` 在项目外登记你有权使用的声线。暂停 Agent，在「可信私聊的项目文件」指定联系人和项目，允许新建文件，填入登记 JSON 完整路径，点「核对登记声线」。确认本机程序可信，只勾选该联系人可用的声线，授权后恢复 Agent。只接受此后新私聊的明确请求，成品另存为项目 WAV，不自动发送。修改配置或 AI 来源后请先撤销并重新核对。
 
 独立微信如需分析项目素材，把 `project-development` 0.1.23 和 `media-understanding` 0.2.6 放进 `publictools`。按 `media-understanding/README.md` 在项目外准备服务 JSON。暂停 Agent，在「可信私聊的项目文件」选择联系人和项目，允许读取文件，填写配置路径，点「核对媒体服务」。确认地址与模型后按需勾选图片分析、音频听辨或服务端转写，授权后恢复 Agent。只处理获准私聊的新请求。指定素材与提示词将提交给所选服务，可能计费，结果交给当前 AI。只需本机转写时选 audio.cpp。更换配置或 AI 来源后请撤销旧授权并重新核对。
+
+独立微信如需作曲，将 `yue` 0.1.4 放进 `publictools` 并准备仅监听 `127.0.0.1` 的本机 YuE2 服务。按下段操作，在「可信私聊的本机 ComfyUI」选「YuE 作曲」，核对后单独授权原创或翻唱。先要求预检参数，再提交一次。翻唱需为同一联系人授权读取项目，提交会复制有权使用的 PCM16 WAV（最多 64 MiB）到本机后端。导出 FLAC 须允许项目新建，并将可信 FFmpeg 加入 Windows PATH 后重启。不会自动发送成品。作曲和图片视频工作流可撤销后切换。
 
 独立微信使用本机生成时，把 `comfyui` 0.1.5 文件夹放进 `publictools`。自备工作流所需节点与模型，启动仅监听 `127.0.0.1` 的可信 ComfyUI。保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的本机 ComfyUI」点「检查生成权限」。选择联系人，填写端口。工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，再勾选允许的工作流。每位联系人分别授权。如需在项目内保存 PNG 或 MP4，再安装 `project-development`，为同一私聊授权新建文件。
 
@@ -521,6 +523,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
 5. 独立 B 站和抖音可在「总览与聊天 → ComfyUI」使用本机工作流。把 `comfyui` 0.1.5 文件夹放进 `publictools`，自行启动只监听 `127.0.0.1` 的可信服务并备好节点和模型。要保存成品，先安装 `project-development`，在「项目文件」授权新建文件。关闭公开联网，填写端口，工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，只勾选可信工作流。试问「列出允许的工作流和必填参数」。提交后用任务编号查询或请求取消，确认完成后可让助手另存为项目内新的 PNG 或 MP4。关闭授权不会停止后端任务。在相同账号、登录、AI 设置和后端下重新授权原工作流，可到「生成任务」查看上次记录。提交结果不明时先核对原任务，避免重提。
+
+   独立 B 站和抖音如需作曲，将 `yue` 0.1.4 放进 `publictools`，启动仅监听 `127.0.0.1` 并备好 YuE2 节点和模型的 ComfyUI。在「总览与聊天 → ComfyUI」选「YuE 作曲」，核对后勾选原创或翻唱。先让助手预检歌词、风格、时长和采样参数，再明确要求提交一次。可按任务编号查进度或请求取消。翻唱须先在「项目文件」允许读取，提交时会向本机后端复制指定的 PCM16 WAV（最多 64 MiB）。仅使用有权处理的录音。导出 FLAC 须先在项目允许新建并将可信的 FFmpeg 加入 Windows PATH 后重启工作台。授权项目文件需要另装 `project-development`，原创和查询无需安装它。
 
    独立 B 站和抖音如需换声或分离音轨，将 `rvc` 0.1.3 和 `project-development` 0.1.23 放入 `publictools`。按 `rvc/README.md` 在项目目录外准备可信程序、模型和 `rvc.json`。在「总览与聊天 → 项目文件」允许读取和新建文件，填入配置路径，点「核对 RVC 资源」，分别勾选有权使用的声线和分离模型。示例请求为“用 demo 声线把人声.wav 降两个半音，另存 新人声.wav”或“用已选分离模型处理歌曲.wav，文件名前缀用 试音”。请换成自己的声线编号和文件。分离结果会按轨另存为 `试音-轨名.wav`，不会自动发送。部分保存时请核对写入记录，更换前缀并指定缺少的轨名补存，补存会重新分离。
 
@@ -1060,15 +1064,15 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.27"
+                version = "0.2.28"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.27"
+            version = "0.2.28"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.50"
+            version = "0.2.51"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

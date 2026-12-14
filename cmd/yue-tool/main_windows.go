@@ -48,9 +48,9 @@ type inputs struct {
 	Sampling      map[string]map[string]any `json:"sampling,omitempty"`
 }
 type options struct {
-	action, inputs, ticket, reference, output, ffmpeg string
-	port                                              int
-	timeout                                           time.Duration
+	action, inputs, ticket, reference, output, ffmpeg, backend string
+	port                                                       int
+	timeout                                                    time.Duration
 }
 
 var pins = map[stationyue.Mode]string{
@@ -73,6 +73,7 @@ func parse(args []string) (options, error) {
 	switch p.action {
 	case "plan", "run":
 		f.StringVar(&p.inputs, "inputs", "", "作曲参数 JSON")
+		f.StringVar(&p.backend, "expected-backend", "", "已核对的进程编号和创建时间")
 		f.IntVar(&p.port, "port", 8188, "本机 YuE2 端口")
 		f.StringVar(&p.reference, "reference", "", "翻唱参考 WAV")
 	case "status", "cancel":
@@ -149,6 +150,9 @@ func submit(ctx context.Context, p options) (result, error) {
 	t.Backend, err = comfyui.LocalListener(uint16(p.port))
 	if err != nil {
 		return nil, errors.New("请检查 127.0.0.1 上的 YuE2 服务及端口")
+	}
+	if p.backend != "" && p.backend != fmt.Sprintf("%d:%d", t.Backend.PID, t.Backend.Created) {
+		return nil, errors.New("已核对的 YuE2 进程已变化")
 	}
 	c, err := comfyui.NewOwnedClient(t.Backend.Port, t.Backend.Verify)
 	if err != nil {
@@ -249,6 +253,7 @@ func resume(ctx context.Context, p options) (result, error) {
 		if e = ownerio.Publish(p.output, audio.Data); e != nil {
 			return out, e
 		}
+		out["bytes"] = len(audio.Data)
 		out["sha256"] = audio.SHA256
 		out["seconds"] = evidence.Duration.Seconds()
 		out["sample_rate"] = evidence.SampleRate

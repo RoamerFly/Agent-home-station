@@ -55,6 +55,7 @@ func Tool(export bool) mcptools.Tool {
 }
 
 type Grant struct {
+	Music     bool                    `json:"music,omitempty"`
 	Tool      portablebridge.Approval `json:"tool"`
 	Backend   comfyui.Listener        `json:"backend"`
 	Directory string                  `json:"directory"`
@@ -152,7 +153,7 @@ type Ledger func(record *Record, create bool) ([]Record, error)
 
 func (g Grant) owns(r Record) bool {
 	for _, v := range g.Workflows {
-		if r.Backend == g.Backend && v.ID == r.Workflow && v.Fingerprint == r.Fingerprint {
+		if (r.Kind == "audio") == g.Music && r.Backend == g.Backend && v.ID == r.Workflow && v.Fingerprint == r.Fingerprint {
 			return true
 		}
 	}
@@ -171,31 +172,44 @@ func (g Grant) Jobs(store Ledger) ([]Job, error) {
 func encode(v any) (string, error) { b, e := json.Marshal(v); return string(b), e }
 
 type request struct {
+	Reference                       string
+	Resource                        string `json:"resource_version"`
 	Action, Workflow, Path, Timeout string
 	Inputs                          map[string]json.RawMessage
 	ID                              string `json:"task_id"`
 	Index                           int
 }
 type result struct {
-	OK     bool
-	State  string
-	Count  int
-	Cancel bool `json:"cancel_dispatched"`
-	Bytes  int64
-	SHA256 string
+	Effective json.RawMessage
+	OK        bool
+	State     string
+	Count     int
+	Cancel    bool `json:"cancel_dispatched"`
+	Bytes     int64
+	SHA256    string
 }
 
 func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store Ledger, validate, watch func(context.Context) error, save portablebridge.Save) (string, error) {
+	return g.InvokeWithInput(ctx, root, key, raw, store, validate, watch, save, nil)
+}
+func (g Grant) InvokeWithInput(ctx context.Context, root, key string, raw []byte, store Ledger, validate, watch func(context.Context) error, save portablebridge.Save, in *portablebridge.Input) (string, error) {
 	var q request
 	if json.Unmarshal(raw, &q) != nil || validate(ctx) != nil || g.Backend.Verify() != nil {
 		return "", ErrAccess
 	}
-	current, pkg := discover(root)
+	lookup := discover
+	if g.Music {
+		lookup = discoverMusic
+	}
+	current, pkg := lookup(root)
 	if current.Descriptor == "" || current != g.Tool {
 		return "", ErrAccess
 	}
 	switch q.Action {
 	case "list":
+		if g.Music {
+			return encode(map[string]any{"workflows": g.Workflows, "reference_read": in != nil, "export": save != nil})
+		}
 		return encode(map[string]any{"workflows": g.Workflows, "export": save != nil})
 	case "jobs":
 		jobs, e := g.Jobs(store)
@@ -203,6 +217,10 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 			return "", e
 		}
 		return encode(jobs)
+	case "plan":
+		if !g.Music {
+			return "", ErrAccess
+		}
 	case "run", "status", "cancel", "export":
 	default:
 		return "", ErrAccess
@@ -222,7 +240,7 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 	args := []string{q.Action, "--ticket", ticket, "--timeout", q.Timeout}
 	var job Record
 	var dest string
-	if q.Action == "run" {
+	if q.Action == "run" || q.Action == "plan" {
 		for _, v := range g.Workflows {
 			if v.ID == q.Workflow {
 				job = Record{Backend: g.Backend, Fingerprint: v.Fingerprint, Job: Job{Workflow: v.ID, Kind: v.OutputKind, Started: time.Now().UTC(), State: "unknown", ID: fmt.Sprintf("%x", sha256.Sum256([]byte(key)))[:24]}}
@@ -235,13 +253,23 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 			q.Inputs = map[string]json.RawMessage{}
 		}
 		inputs := filepath.Join(tmp, "inputs.json")
+		if g.Music {
+			args, e = musicArgs(ctx, q, in, tmp, inputs, ticket, g.Backend)
+			if e != nil {
+				return "", e
+			}
+		}
 		b, _ := json.Marshal(q.Inputs)
 		if e = os.WriteFile(inputs, b, 0600); e != nil {
 			return "", e
 		}
-		args = g.args(append(args, "--workflow", job.Workflow, "--inputs", inputs, "--port", strconv.Itoa(int(g.Backend.Port)), "--expected-backend", fmt.Sprintf("%d:%d", g.Backend.PID, g.Backend.Created), "--expected-fingerprint", job.Fingerprint))
-		if _, e = store(&job, true); e != nil {
-			return "", e
+		if !g.Music {
+			args = g.args(append(args, "--workflow", job.Workflow, "--inputs", inputs, "--port", strconv.Itoa(int(g.Backend.Port)), "--expected-backend", fmt.Sprintf("%d:%d", g.Backend.PID, g.Backend.Created), "--expected-fingerprint", job.Fingerprint))
+		}
+		if q.Action == "run" {
+			if _, e = store(&job, true); e != nil {
+				return "", e
+			}
 		}
 	} else {
 		rows, e := store(nil, false)
@@ -262,19 +290,38 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 		}
 		if q.Action == "export" {
 			ext := ".png"
-			if job.Kind == "video" {
+			if g.Music {
+				ext = ".flac"
+			} else if job.Kind == "video" {
 				ext = ".mp4"
 			}
-			if save == nil || !fs.ValidPath(q.Path) || !filepath.IsLocal(q.Path) || strings.ContainsAny(q.Path, "\\:") || !strings.EqualFold(filepath.Ext(q.Path), ext) || q.Index < 0 || job.Kind == "video" && q.Index != 0 {
+			if save == nil || !fs.ValidPath(q.Path) || !filepath.IsLocal(q.Path) || strings.ContainsAny(q.Path, "\\:") || !strings.EqualFold(filepath.Ext(q.Path), ext) || q.Index < 0 || (g.Music || job.Kind == "video") && q.Index != 0 {
 				return "", errors.New("请授权项目新建文件并核对成品路径、扩展名和序号")
 			}
 			dest = filepath.Join(tmp, "product"+ext)
-			args = append(args, "--output", dest, "--index", strconv.Itoa(q.Index))
+			args = append(args, "--output", dest)
+			if g.Music {
+				args, e = musicExport(args)
+				if e != nil {
+					return "", e
+				}
+			} else {
+				args = append(args, "--index", strconv.Itoa(q.Index))
+			}
 		}
 	}
 	data, fail, guard := pkg.ExecuteNative(ctx, tmp, args, validate, watch)
 	var out result
 	ok := json.Unmarshal(data, &out) == nil && out.OK && fail == nil && guard == nil
+	if q.Action == "plan" {
+		if guard != nil {
+			return "", guard
+		}
+		if !ok || out.State != "planned" {
+			return "", errors.New("YuE 预检未通过，未提交。请核对 YuE2 节点、时长、采样参数和 PCM16 参考录音")
+		}
+		return encode(map[string]any{"state": out.State, "effective": out.Effective})
+	}
 	if q.Action == "run" {
 		// Tool.exe publishes before submitting. Preserve that receipt even on
 		// cancellation, lost stdout or a revoked session, under the original owner.
@@ -295,6 +342,12 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 		}
 		if job.State == "not_started" {
 			return "", errors.New("未提交，请检查参数、工作流指纹、后端版本与端口")
+		}
+		if g.Music && ok {
+			return encode(struct {
+				Job
+				Effective json.RawMessage `json:"effective"`
+			}{job.Job, out.Effective})
 		}
 		return encode(job.Job)
 	}

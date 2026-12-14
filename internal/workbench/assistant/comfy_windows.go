@@ -21,6 +21,7 @@ type comfyGrant struct {
 	approved               comfybridge.Grant
 }
 type comfyRequest struct {
+	Music                                                                     bool
 	Action, Account, Login, Revision, Project, Scope, Comfy, Directory, Stamp string
 	Port                                                                      uint16
 	Selected                                                                  []string
@@ -65,7 +66,7 @@ func (s *Store) comfyAction(ctx context.Context, lib chatLibrary, q comfyRequest
 	if q.Comfy != "" || q.Action != "inspect" && q.Action != "grant" {
 		return nil, errConflict
 	}
-	info, e := comfybridge.Inspect(ctx, s.ProjectTools, q.Directory, q.Port)
+	info, e := comfybridge.InspectFor(ctx, s.ProjectTools, q.Directory, q.Port, q.Music)
 	if e != nil {
 		return nil, e
 	}
@@ -139,5 +140,9 @@ func (s *Store) comfyCall(ctx context.Context, q chatRequest, pin chatPin, cfg s
 		}
 	}
 	key := fmt.Sprintf("%s:%s:%d", q.local.owner, q.ID, ordinal)
-	return q.local.approved.Invoke(ctx, s.ProjectTools, key, args, s.comfyLedger(q.local.owner), validate, check, save)
+	var in *portablebridge.Input
+	if g := q.grant; q.local.approved.Music && g.ID != "" && g.allows("server_read") {
+		in = &portablebridge.Input{Access: s.projectAccess(g), Version: g.Authorization, Root: "work"}
+	}
+	return q.local.approved.InvokeWithInput(ctx, s.ProjectTools, key, args, s.comfyLedger(q.local.owner), validate, check, save, in)
 }
