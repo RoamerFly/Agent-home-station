@@ -504,6 +504,10 @@
       if (!active()) throw Error("请重新核对账号和授权。");
       const result = standalone ? await standalone.locateReceipt(item) :
         await localDouyin.interact({action:"locate",revision,work_id:item.work,comment_id:item.id});
+      return revealLocalComment(item, result, active);
+    }
+
+    async function revealLocalComment(item, result, active) {
       if (!active()) return;
       if (!interactionWorks().some(w => w.id === item.work && !w.file)) {
         if (standalone) await standalone.cachedCatalog(item.work);
@@ -512,8 +516,7 @@
       if (!active()) return;
       const work = interactionWorks().find(w => w.id === item.work && !w.file);
       if (!work || standalone && work.account !== state.account.mid) throw Error("请先在作品与发布中刷新本人作品。");
-      // Follow normal local-only page cursors. No platform fetch or submission
-      // is allowed when a receipt refers to a missing or stale comment.
+      // Use only cached pages for both pending receipts and saved drafts.
       async function reveal(root, id) {
         const key = commentListKey(work, root);
         let last = 0;
@@ -1867,11 +1870,13 @@
       const work = currentWork();
       if (!work) return;
       if (work.dynamic) void standalone.loadDynamicDetail(work);
-      if (standalone && work.account && !work.dynamic && state.page === "works" && !state.accountPage) {
-        if (work.ownerNote === undefined) void loadWorkNote(work);
-        void standalone.video.cached(work);
+      if (standalone && work.account && state.page === "works" && !state.accountPage) {
+        if (!work.dynamic) {
+          if (work.ownerNote === undefined) void loadWorkNote(work);
+          void standalone.video.cached(work);
+          void loadWorkUsage(work);
+        }
         if (!state.reviews.has(reviewKey(work)) || state.errors.get("review-progress-" + reviewKey(work))) void loadWorkReview(work);
-        void loadWorkUsage(work);
       }
       if (localDouyin && state.account?.comments_enabled) {
         void loadWorkUsage(work);
@@ -2155,7 +2160,7 @@
 
     async function fetchWorkReview(work, key, readOnly = false) {
       const result = batchReview ? await batchReview.review(work, "list") : await request(workReviewURL(work));
-      if (batchReview && !state.works.includes(work)) return result;
+      if (batchReview && !interactionWorks().includes(work)) return result;
       if (reviewKey(work) === key && (!readOnly || !state.busy.has("review-" + key) && !state.reviewPolls.has(key))) {
         setWorkReview(key, result.items);
         if (!douyin || localDouyin) {
@@ -2174,12 +2179,12 @@
       error(name);
       let failures = 0;
       try {
-        while (reviewKey(work) === key && (!batchReview || state.works.includes(work))) {
+        while (reviewKey(work) === key && (!batchReview || interactionWorks().includes(work))) {
           await new Promise((resolve) => setTimeout(resolve, failures ? 3000 : 1200));
           if (reviewKey(work) !== key) break;
           try {
             const { job } = batchReview ? await batchReview.review(work, "progress") : await request(workReviewURL(work, "review-progress"));
-            if (batchReview && !state.works.includes(work)) break;
+            if (batchReview && !interactionWorks().includes(work)) break;
             if (reviewKey(work) !== key) break;
             if (job?.state === "running") {
               state.reviewJobs.set(key, job);
@@ -2197,14 +2202,14 @@
             const result = await fetchWorkReview(work, key);
             if (reviewKey(work) !== key) break;
             if (result.job?.state === "running") continue;
-            if (batchReview && !state.works.includes(work)) break;
+            if (batchReview && !interactionWorks().includes(work)) break;
             if (!job) work.reviewFeedback = "任务已结束或工作站已重启。已读取本机保存的草稿。";
             const fill = !!result.items?.length;
             if (fill) {
               state.fullReviewLists.add(key);
               await loadWorkComments(work, { refresh: true, paint: false });
             }
-            if (currentWork()?.id === work.id && state.page === "works" && state.workTab === "public") render();
+            if (currentWork()?.id === work.id && state.page === "works" && state.workTab === (work.dynamic ? "dynamic" : "public")) render();
             void revealReviewThreads(work, fill);
             void loadWorkUsage(work);
             break;
@@ -2267,7 +2272,7 @@
 
     async function revealReviewThreads(work, all = false) {
       const key = reviewKey(work);
-      const visible = () => !state.accountPage && state.page === "works" && state.workTab === "public" &&
+      const visible = () => !state.accountPage && state.page === "works" && state.workTab === (work.dynamic ? "dynamic" : "public") &&
         currentWork()?.id === work.id && reviewKey(work) === key;
       if (!visible() || (!all && !state.reviews.get(key)?.length)) return;
       const running = state.reviewLoads.get(key);
@@ -2379,7 +2384,7 @@
           action, work_id: work.id, ...reviewAccount(), drafts,
           ...(action === "review-generate" ? { replace_drafts: replace } : {})
         });
-        if (!result || reviewKey(work) !== key || (batchReview && !state.works.includes(work))) return;
+        if (!result || reviewKey(work) !== key || (batchReview && !interactionWorks().includes(work))) return;
         if (action === "review-generate") {
           if ((!douyin || localDouyin) && result.job) {
             state.reviewJobs.set(key, result.job);
@@ -2908,7 +2913,7 @@
           return;
         }
         await loadWorkComments(work, { refresh: true, sync: true });
-        if (!work.dynamic && (localDouyin || !douyin && (!standalone || work.account))) await loadWorkReview(work);
+        if (localDouyin || !douyin && (!standalone || work.account)) await loadWorkReview(work);
         if (fullReview && !state.errors.get("comments-" + key)) await revealReviewThreads(work, true);
       });
       refresh.dataset.focusKey = "comment-refresh";
@@ -2948,14 +2953,14 @@
       let updateNavigation = () => {};
       const reviewRoots = new Map();
       const ordered = [];
-      if (!work.dynamic && (!douyin || localDouyin || work.video && (!roundAccess() || state.reviews.has(reviewKey(work))))) {
+      if (!douyin || localDouyin || work.video && (!roundAccess() || state.reviews.has(reviewKey(work)))) {
         heading.id = "cw-comment-heading-" + work.id;
         const key = reviewKey(work);
         const drafts = state.reviews.get(key) || [];
         const waiting = workReviewBusy(work);
         const ready = () => drafts.filter((row) => (!localDouyin || row.selected) && row.editor.trim() && !row.requestID);
         if (drafts.length) {
-          const publish = batchReview && button("确认发送", "quiet", () => void sendSavedReview(work, ready(), true));
+          const publish = batchReview && !work.dynamic && button("确认发送", "quiet", () => void sendSavedReview(work, ready(), true));
           const send = batchReview ? button("保存全部修改", "primary", () => void saveReviewEdits(work, drafts))
             : button("确认发送", "primary", () => void changeWorkReview(work, "review-confirm",
             ready().map((row) => ({ id: row.id, text: row.editor }))));
@@ -2964,6 +2969,7 @@
             if (batchReview) {
               const dirty = drafts.some(row => row.editor !== row.draft);
               send.disabled = waiting || !dirty;
+              if (!publish) return updateNavigation();
               publish.disabled = localDouyin && (!state.account.replies_enabled || state.reviewJobs.get(key)?.state === "changed") || waiting || dirty || !ready().length;
               publish.textContent = "确认发送（" + ready().length + "）";
               publish.title = localDouyin && !state.account.replies_enabled ? "请在账号与授权中允许发送已确认的回复" : dirty ? "请先保存全部修改" : "核对账号、作品和回复内容";
@@ -3099,9 +3105,11 @@
       controls.setAttribute("role", "group");
       controls.setAttribute("aria-label", "作品评论互动");
       const work = currentWork();
+      const dynamic = state.workTab === "dynamic";
       const busy = state.busy.has("comment-settings") || state.busy.has("settings-save");
       const stationReady = !!state.automation && connected() && (!douyin || state.account?.notice_bound && state.account?.notice_agent_enabled);
       for (const [label, key] of [["自动点赞", "likes"], ["自动回复", "replies"]]) {
+        if (dynamic) break;
         const ready = localDouyin ? localDouyin.autoReady(key) : stationReady;
         const active = !!state.automation?.[key];
         const control = button(label, "cw-auto-control", () => {
@@ -3119,6 +3127,7 @@
         controls.append(control);
       }
       for (const [label, likes, replies] of [["一键点赞", true, false], ["一键回复", false, true]]) {
+        if (dynamic && likes) continue;
         const generating = replies && work && state.reviewJobs.get(reviewKey(work))?.state === "running";
         const control = button(generating ? "正在生成…" : label, "", () => {
           state.roundFeedback = "";
@@ -3128,9 +3137,9 @@
         });
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
         if (generating) control.setAttribute("aria-busy", "true");
-        control.title = localDouyin ? (replies ? "按已同步的主评论和楼中楼生成待审草稿" : state.account?.likes_enabled ? "核对已同步的主评论和楼中楼后点赞" : "请在账号与授权中开启点赞权限") : work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
+        control.title = dynamic ? "根据本机动态评论生成待审草稿，发送前逐条确认" : localDouyin ? (replies ? "按已同步的主评论和楼中楼生成待审草稿" : state.account?.likes_enabled ? "核对已同步的主评论和楼中楼后点赞" : "请在账号与授权中开启点赞权限") : work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
         control.disabled = localDouyin ? !work || !douyinCommentsAllowed(work) || workReviewBusy(work) || likes && !state.account?.likes_enabled :
-          !(standalone ? work?.account : stationReady) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
+          !(standalone ? work?.account : stationReady) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || (!dynamic && !work?.video) || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;
@@ -3181,7 +3190,7 @@
       if (localDouyin) newWork.disabled = !localDouyin.getLogin() || state.busy.has("draft") || state.busy.has("materials");
       if (standalone) newWork.disabled = !state.account.logged_in || state.busy.has("draft") || state.busy.has("materials");
       bar.append(tabs, element("div", "cw-work-actions",
-        state.workTab === "public" ? commentControls() : null,
+        state.workTab === "public" || dynamic ? commentControls() : null,
         dynamic ? element("div", "cw-tools", search) : element("div", "cw-tools", state.workTab === "public" ? search : null, localDouyin && state.workTab === "public" ? button("账号与授权", "quiet", () => openAccount()) : standalone && state.workTab === "public" ? standalone.fileControls() : newWork)));
       content.append(bar);
       if (state.workTab === "drafts") {
@@ -3704,7 +3713,7 @@
           const key = "review-" + reviewKey(work);
           if (state.errors.get(key)?.includes("缺图或尚未识别")) state.errors.delete(key);
         },
-        currentWork, commentListKey, loadDanmaku, navButtons, panel, error, loadWorkUsage, sendSavedReview, reflectReactions, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
+        currentWork, commentListKey, revealLocalComment, loadDanmaku, navButtons, panel, error, loadWorkUsage, sendSavedReview, reflectReactions, ui: {element, button, select, field, pill, blank, prettyTime, dateKey}});
       render();
       void standalone.enter(state.page);
       return { refresh: refreshPage };

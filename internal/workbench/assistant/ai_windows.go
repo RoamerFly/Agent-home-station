@@ -230,7 +230,7 @@ func (t Target) valid() bool {
 	return scope && workID.MatchString(t.Work) && commentID.MatchString(t.ID)
 }
 
-// Dynamic drafts stay outside the video review and automatic delivery paths.
+// Dynamic targets support drafting and manual review, never video automation.
 func (t Target) dynamicDraft() bool {
 	return t.Scope == "account" && commentID.MatchString(t.Account) && bilibili.DynamicID(t.Work) != "" && commentID.MatchString(t.ID)
 }

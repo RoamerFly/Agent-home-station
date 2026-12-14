@@ -26,6 +26,30 @@ func (sampleReview) ReviewCurrent(context.Context, string, string, string, bilib
 	return true
 }
 
+func TestDynamicReviewSnapshot(t *testing.T) {
+	q := reviewRequest{Account: "101", Work: "dynamic-9007199254740993"}
+	set := bilibili.ReviewSet{Snapshot: "comments", AID: "501", AreaType: "17", Description: "post"}
+	original := q.reviewSnapshot(set)
+	if original == set.Snapshot || q.target("1").valid() {
+		t.Fatal("dynamic treated as video")
+	}
+	changed := set
+	changed.Description = "updated"
+	if original == q.reviewSnapshot(changed) {
+		t.Fatal("post changed")
+	}
+	changed = set
+	changed.AID = "502"
+	if original == q.reviewSnapshot(changed) {
+		t.Fatal("area changed")
+	}
+	changed = set
+	changed.Snapshot = "new comments"
+	if original == q.reviewSnapshot(changed) {
+		t.Fatal("comments changed")
+	}
+}
+
 func TestReviewLeaseAndSwitch(t *testing.T) {
 	dir := t.TempDir()
 	window := func() *reviewer {

@@ -113,7 +113,7 @@ func (s *Store) RegisterReview(ctx context.Context, mux *http.ServeMux, lib Revi
 	}
 	mux.HandleFunc("POST /api/review", func(w http.ResponseWriter, r *http.Request) {
 		var q reviewRequest
-		if !readRequest(r, &q) || !q.target("1").valid() || q.Login == "" {
+		if !readRequest(r, &q) || !q.target("1").validDraft() || q.Login == "" {
 			http.Error(w, "请重新选择账号和作品", 400)
 			return
 		}
@@ -209,6 +209,15 @@ func (s *reviewer) rows(q reviewRequest, set bilibili.ReviewSet, ids []string, w
 	return rows, nil
 }
 
+// Keep dynamic text out of the job record while binding confirmation and
+// resume to the same post, discussion area and displayed local snapshot.
+func (q reviewRequest) reviewSnapshot(set bilibili.ReviewSet) string {
+	if !q.target("1").dynamicDraft() {
+		return set.Snapshot
+	}
+	return videoHash(q.Work, set.Snapshot, set.CatalogAt, set.DetailAt, set.AID, set.AreaType, set.Title, set.Description)
+}
+
 func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set bilibili.ReviewSet) (reviewJob, []reviewRow, string, error) {
 	var j reviewJob
 	cfg, err := s.read()
@@ -222,7 +231,7 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 	if e != nil {
 		return j, nil, "", e
 	}
-	j.Scope = reviewScope{Snapshot: set.Snapshot, Keywords: filter.Keywords, Revision: cfg.Revision, Login: q.Login, Note: set.NoteVersion, Checked: set.Checked}
+	j.Scope = reviewScope{Snapshot: q.reviewSnapshot(set), Keywords: filter.Keywords, Revision: cfg.Revision, Login: q.Login, Note: set.NoteVersion, Checked: set.Checked}
 	words := strings.Fields(filter.Keywords)
 	if s.app == "douyin" {
 		j.Scope.FilterRevision = filter.Revision
@@ -331,7 +340,7 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 		if len(old.IDs) > 0 {
 			out.Items, err = s.rows(q, set, old.IDs, strings.Fields(filter.Keywords))
 		}
-		if old.State != "running" && (set.Snapshot != old.Scope.Snapshot || !s.sameFilter(old.Scope, filter) || old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
+		if old.State != "running" && (q.reviewSnapshot(set) != old.Scope.Snapshot || !s.sameFilter(old.Scope, filter) || old.Scope.Revision != cfg.Revision || set.Checked != old.Scope.Checked || set.NoteVersion != old.Scope.Note || q.Login != old.Scope.Login) {
 			old.State = "changed"
 			old.Notice = "过滤词、AI 设置、作品或登录已更新。请点「一键回复」重新核对，已有草稿会保留。"
 			if s.app == "douyin" {

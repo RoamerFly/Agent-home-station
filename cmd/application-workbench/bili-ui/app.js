@@ -51,6 +51,7 @@
   async function loadDynamics(sync=false,more=false,work=null){
     const view=dynamics,{state}=host;
     if(view.busy||!state.account.logged_in||more&&!view.cursor)return;
+    if(sync&&hasEdits()){host.error("dynamics","请先保存审核修改，再刷新动态。");host.render();return;}
     if(sync&&!more&&!assistant.leaveDraft())return;
     view.busy=true;
     host.error("dynamics","");
@@ -293,7 +294,7 @@
   }
   function review(work,action,extra={}){
     const {state}=host;
-    if(!state.works.includes(work)||!work.account||state.account.mid!==work.account)throw Error("账号或作品已变化。");
+    if(!currentItem(work)||!work.account||state.account.mid!==work.account)throw Error("账号或作品已变化。");
     return api("review",{action,work:work.id,account:work.account,login:state.account.revision,...extra});
   }
   async function beginReview(work,previous,resume){
@@ -305,8 +306,8 @@
     if(job.total){
       const source=job.source==="station"?"工作站 AI":"独立 AI";
       if(!confirm("将按本机快照逐条生成 "+job.total+" 条待审草稿，保留已保存的草稿。\n"+
-        source+" · "+job.model+" 将收到目标评论、主评论和已保存的号主备注"+(job.reading?"和作品解读文字":"")+"，可能产生费用。\n"+
-        (job.unseen?"跳过 "+job.unseen+" 条缺图或尚未识别的评论。\n":"")+(unknown?"跳过 "+unknown+" 个作者不明的楼层。\n":"")+"只保存到本机，不发送到平台。继续吗？"))return;
+        source+" · "+job.model+" 将收到目标评论、主评论"+(work.dynamic?"、动态正文和已有的图片描述":"和已保存的号主备注"+(job.reading?"和作品解读文字":""))+"，可能产生费用。\n"+
+        (job.unseen?"跳过 "+job.unseen+" 条缺图或尚未识别的评论。\n":"")+(unknown?"跳过 "+unknown+" 个作者不明的楼层。\n":"")+(work.dynamic?"草稿只保存到本机，发送前需逐条确认。继续吗？":"只保存到本机，不发送到平台。继续吗？")))return;
     }
     if(!assistant.leaveDraft())return;
     return review(work,"start",{...args,confirm:proof});
@@ -314,7 +315,7 @@
   async function saveReview(work,rows){
     for(const row of rows){
       if(row.editor===row.draft)continue;
-      if(!host.state.works.includes(work)||host.state.account.mid!==work.account)throw Error("账号或作品已变化。");
+      if(!currentItem(work)||host.state.account.mid!==work.account)throw Error("账号或作品已变化。");
       const target={scope:"account",account:work.account,work:work.id,id:row.id};
       const saved=await api("draft",{target,save:{text:row.editor,revision:row.version}});
       row.draft=saved.text;
@@ -333,7 +334,8 @@
     const {state}=host;
     if(!currentItem(work)||work.account!==state.account.mid||rows.some(row=>row.draft!==row.editor))throw Error("请核对账号和已保存的修改。");
     if(hasEdits()||assistant.hasDraftChanges())throw Error("请先保存全部修改。");
-    const comment=!batch&&rows.length===1&&rows[0].manual?rows[0].id:"";
+    if(work.dynamic&&(batch||rows.length!==1))throw Error("动态回复请逐条确认发送。");
+    const comment=!batch&&rows.length===1&&(rows[0].manual||work.dynamic)?rows[0].id:"";
     return approve(work,{work:work.id,batch,comment,drafts:rows.map(({id,version})=>({id,version}))});
   }
   async function approve(work,args){
@@ -442,6 +444,23 @@
   let shelf=null,roundCount=20,taskCount=20;
   function resetHistory(){
     roundCount=taskCount=20;
+  }
+  async function locateSaved(target){
+    const page=shelf,epoch=accountEpoch,{state}=host;
+    const active=()=>shelf===page&&epoch===accountEpoch&&state.page==="rounds"&&!state.accountPage&&
+      state.account.logged_in&&target.account===state.account.mid;
+    if(!page||page.busy||!active())return;
+    page.busy=true;
+    page.error="";
+    host.render();
+    try{
+      const result=await api("saved-replies",{account:target.account,login:state.account.revision,locate:target});
+      await host.revealLocalComment(target,result,active);
+    }catch(e){page.error=e.message;}
+    finally{
+      page.busy=false;
+      if(active())host.render();
+    }
   }
   async function showSaved(more=false){
     const {account}=host.state, epoch=accountEpoch;
@@ -777,11 +796,13 @@
       for(const {target,text,updated} of shelf.items){
         const title=(target.work.startsWith("dynamic-")?dynamics.items:host.state.works).find(w=>w.id===target.work)?.title;
         const owner=target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件";
+        const locate=target.scope==="account"?button("定位原评论","quiet",()=>void locateSaved(target)):null;
+        if(locate)locate.disabled=shelf.busy;
         rows.append(element("article","cw-comment",
           element("strong","",title?title+" · "+target.work:target.work),
           element("time","",prettyTime(updated)),
           element("div","muted",owner+" · 评论 "+target.id),
-          element("p","cw-message-body",text)));
+          element("p","cw-message-body",text),locate));
       }
       if(shelf.error||shelf.busy||!shelf.items.length)rows.append(blank(shelf.error||(shelf.busy?"正在读取草稿…":"当前账号没有可读取的回复草稿。")));
       if(shelf.next&&!shelf.busy)rows.append(button("更多草稿","quiet",()=>void showSaved(true)));

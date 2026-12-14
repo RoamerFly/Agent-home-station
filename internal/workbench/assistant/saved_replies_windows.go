@@ -47,10 +47,34 @@ func (s *Store) rememberDraft(target Target) error {
 func (s *reviewer) registerSavedDrafts(mux *http.ServeMux, lib draftLibrary) {
 	mux.HandleFunc("POST /api/saved-replies", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		var q struct{ Account, Login, After string }
+		var q struct {
+			Account, Login, After string
+			Locate                *Target
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if !readRequest(r, &q) || q.After != "" && !sessionDigest.MatchString(q.After) {
 			respond(w, nil, errConflict)
+			return
+		}
+		if q.Locate != nil {
+			t := *q.Locate
+			source, ok := lib.(interface {
+				CommentRoot(context.Context, string, string, string, string) (string, error)
+			})
+			if !ok || q.After != "" || t.Scope != "account" || !t.validDraft() || t.Account != q.Account || !lib.ChatAccount(q.Account, q.Login) {
+				respond(w, nil, errChatChanged)
+				return
+			}
+			draft, err := s.draft(t, nil)
+			if err != nil || strings.TrimSpace(draft.Text) == "" {
+				respond(w, nil, errConflict)
+				return
+			}
+			root, err := source.CommentRoot(r.Context(), q.Account, q.Login, t.Work, t.ID)
+			if !lib.ChatAccount(q.Account, q.Login) {
+				err = errChatChanged
+			}
+			respond(w, map[string]string{"root": root}, err)
 			return
 		}
 		out, e := s.savedDrafts(r.Context(), lib, q.Account, q.Login, q.After)

@@ -24,7 +24,7 @@ type replyReading struct{ proof, text string }
 
 func (s *reviewer) reading(q reviewRequest, set bilibili.ReviewSet, pin interaction) (replyReading, error) {
 	var empty replyReading
-	if !pin.UseReading || set.AID == "" || pin.Config == "" {
+	if q.target("1").dynamicDraft() || !pin.UseReading || set.AID == "" || pin.Config == "" {
 		return empty, nil
 	}
 	base := observationKey(q.Account, q.Login, q.Work, set.AID, set.Title, set.Description, pin.Config, pin.Station)
@@ -57,7 +57,11 @@ func (s *reviewer) checkReading(q reviewRequest, set bilibili.ReviewSet, pin int
 func (s *reviewer) replyDraft(ctx context.Context, q reviewRequest, set bilibili.ReviewSet, t bilibili.ReviewTarget, pin interaction, reading replyReading) (suggestion, error) {
 	input := generateRequest{Target: q.target(t.ID), Revision: pin.Config, expectedStation: pin.Station, expectedPersona: pin.Persona,
 		Comment: prompt{Author: t.Author, Message: t.Text, Root: t.RootText, OwnerNote: set.Note, Observation: t.Observation, Understanding: reading.text}}
-	if reading.proof != "" || s.app == "douyin" {
+	if input.Target.dynamicDraft() {
+		input.Comment.DynamicText = set.Description
+		input.Comment.OwnerNote, input.Comment.Understanding = "", ""
+	}
+	if input.Target.dynamicDraft() || reading.proof != "" || s.app == "douyin" {
 		input.guard = func(ctx context.Context) error {
 			if !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
 				return errReviewStale

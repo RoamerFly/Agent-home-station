@@ -271,6 +271,9 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if q.Get("oid") == "9007199254740997" && q.Get("type") == "17" {
 			raw = `{"code":0,"data":{"page":{"count":1},"replies":[{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":2,"member":{"uname":"访客"},"content":{"message":"动态主评论"}}]}}`
 			raw = strings.Replace(raw, `"mid":303`, fmt.Sprintf(`"mid":303,"action":%d`, dynamicLike.Load()), 1)
+			if mid == "202" {
+				raw = strings.Replace(raw, `"count":1},"replies":[`, `"count":2},"replies":[{"oid":9007199254740997,"type":17,"rpid":201,"mid":202,"root":0,"rcount":1,"member":{"uname":"号主"},"content":{"message":"号主主评"}},`, 1)
+			}
 			break
 		}
 		if q.Get("oid") != "777" {
@@ -292,6 +295,10 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			raw = strings.ReplaceAll(raw, `"rcount":0`, fmt.Sprintf(`"ctime":%d,"rcount":0`, time.Now().Unix()-2))
 		}
 	case "/x/v2/reply/reply":
+		if mid == "202" && q.Get("oid") == "9007199254740997" && q.Get("type") == "17" && q.Get("root") == "201" {
+			raw = `{"code":0,"data":{"root":{"oid":9007199254740997,"type":17,"rpid":201,"mid":202,"root":0,"rcount":1,"content":{"message":"号主主评"}},"page":{"count":1},"replies":[{"oid":9007199254740997,"type":17,"rpid":202,"mid":406,"root":201,"parent":201,"member":{"uname":"访客丁"},"content":{"message":"回复号主"}}]}}`
+			break
+		}
 		if q.Get("oid") == "9007199254740997" && q.Get("type") == "17" && q.Get("root") == "101" {
 			raw = `{"code":0,"data":{"root":{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":2,"content":{"message":"动态主评论"}},"page":{"count":2},"replies":[{"oid":9007199254740997,"type":17,"rpid":102,"mid":404,"root":101,"parent":101,"member":{"uname":"访客乙"},"content":{"message":"动态楼中楼"}},{"oid":9007199254740997,"type":17,"rpid":103,"mid":405,"root":101,"parent":101,"member":{"uname":"访客丙"},"content":{"message":"请看配图","pictures":[{"img_src":"https://cover.hdslb.com/bfs/comment.png"}]}}]}}`
 			raw = strings.Replace(raw, `"mid":303`, fmt.Sprintf(`"mid":303,"action":%d`, dynamicLike.Load()), 1)
