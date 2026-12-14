@@ -91,11 +91,8 @@ func (b *biliWorkbench) interactionRoutes(auth *websession.Store, mux *http.Serv
 		defer b.mu.Unlock()
 		owner, err := h.applicationOwner()
 		a := b.savedSession()
-		mid := a.MID
-		if mid == "" {
-			mid = biliCookieValue(a.Cookie, "DedeUserID")
-		}
-		if err != nil || a.Cookie == "" || mid != in.MID || !biliInteger.MatchString(mid) || b.powerCheck() != nil {
+		mid := savedBiliMID(a)
+		if err != nil || mid == "" || mid != in.MID || b.powerCheck() != nil {
 			websession.Fail(w, 409, "请核对当前主人身份和 B 站账号")
 			return
 		}

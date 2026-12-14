@@ -16,12 +16,9 @@ func (l *Library) Danmaku(ctx context.Context, mid, login, work, month string, f
 	if e != nil || mid == "" || a.MID != mid || a.Revision != login {
 		return "", nil, false, errChanged
 	}
-	profile, _, e := l.profile(ctx, a.Cookie)
+	_, _, e = l.profile(ctx, a)
 	if e != nil {
 		return "", nil, false, e
-	}
-	if profile.MID != mid {
-		return "", nil, false, errChanged
 	}
 	video, e := biliplatform.OwnedVideo(ctx, l.reader(a.Cookie), mid, work, "")
 	if e != nil {

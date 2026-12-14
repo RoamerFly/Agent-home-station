@@ -185,22 +185,14 @@ type biliWorkbenchInput struct {
 	afterHumanWrite func(mid string) error
 }
 
-func biliCookieValue(cookie, name string) string {
-	for _, item := range strings.Split(cookie, ";") {
-		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
-		if ok && k == name {
-			return v
-		}
-	}
-	return ""
-}
-
 type biliSavedSession struct{ Cookie, MID string }
 
 func (b *biliWorkbench) savedSession() biliSavedSession {
 	raw, _ := os.ReadFile(filepath.Join(b.dir, "session.json"))
 	var v biliSavedSession
-	_ = json.Unmarshal(raw, &v)
+	if json.Unmarshal(raw, &v) != nil {
+		return biliSavedSession{}
+	}
 	return v
 }
 
@@ -266,7 +258,8 @@ func (b *biliWorkbench) platformReader(cookie string) biliplatform.Get {
 }
 
 func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any, error) {
-	cookie := b.cookie()
+	session := b.savedSession()
+	cookie := session.Cookie
 	if in.Action != "logout" {
 		if err := b.powerCheck(); err != nil {
 			if in.Action == "status" && errors.Is(err, errBiliAppPaused) {
@@ -277,33 +270,42 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	}
 	switch in.Action {
 	case "status", "login":
+		expected := session.MID
 		if in.Action == "login" {
-			cookie = strings.TrimSpace(in.Cookie)
-			if len(cookie) > 16000 || strings.ContainsAny(cookie, "\r\n") || biliCookieValue(cookie, "SESSDATA") == "" || biliCookieValue(cookie, "bili_jct") == "" {
-				return nil, errors.New("请填写含 SESSDATA 和 bili_jct 的 B站 Cookie")
+			var err error
+			cookie, err = biliplatform.LoginCookie(in.Cookie)
+			if err != nil {
+				return nil, err
 			}
+			expected = ""
 		}
 		if cookie == "" {
 			return map[string]any{"logged_in": false}, nil
 		}
-		nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+		profile, err := biliplatform.FetchProfile(ctx, b.platformReader(cookie), cookie, expected)
+		if errors.Is(err, biliplatform.ErrSignedOut) {
+			return map[string]any{"logged_in": false}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
-		if nav["isLogin"] != true {
-			return map[string]any{"logged_in": false}, nil
-		}
-		if in.Action == "login" {
+		// A successful online check also restores offline access for older logins.
+		if in.Action == "login" || session.MID == "" {
 			if err := os.MkdirAll(b.dir, 0700); err != nil {
 				return nil, err
 			}
-			raw, _ := json.Marshal(biliSavedSession{Cookie: cookie, MID: biliString(nav["mid"])})
+			raw, _ := json.Marshal(biliSavedSession{Cookie: cookie, MID: profile.MID})
 			if err := hostfile.WritePrivate(filepath.Join(b.dir, "session.json"), raw); err != nil {
 				return nil, err
 			}
-			b.qr = nil
 		}
-		return map[string]any{"logged_in": true, "name": nav["uname"], "mid": biliString(nav["mid"]), "avatar": biliCreatorAvatarPath(biliString(nav["face"]))}, nil
+		if in.Action == "login" {
+			b.qr = nil
+			b.publicWorksMu.Lock()
+			b.publicWorks = nil
+			b.publicWorksMu.Unlock()
+		}
+		return map[string]any{"logged_in": true, "name": profile.Name, "mid": profile.MID, "avatar": biliCreatorAvatarPath(profile.Avatar)}, nil
 	case "logout":
 		b.qr = nil
 		b.publicWorksMu.Lock()
@@ -320,14 +322,11 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if cookie == "" {
 		return nil, errors.New("请先连接B站账号，读取我的作品")
 	}
-	nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+	profile, err := biliplatform.FetchProfile(ctx, b.platformReader(cookie), cookie, session.MID)
 	if err != nil {
 		return nil, err
 	}
-	mid := biliString(nav["mid"])
-	if nav["isLogin"] != true || !biliInteger.MatchString(mid) {
-		return nil, errors.New("B站登录已失效，请重新连接账号")
-	}
+	mid, nav := profile.MID, profile.Nav
 	if in.expectedMID != "" && in.expectedMID != mid || in.AccountMID != "" && in.AccountMID != mid {
 		return nil, errors.New("B 站账号已变化")
 	}
@@ -619,7 +618,7 @@ func (b *biliWorkbench) operationReceiptPath(requestID string) string {
 }
 
 func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, content biliOwnContent, cookie, mid string) (map[string]any, error) {
-	csrf := biliCookieValue(cookie, "bili_jct")
+	csrf := biliplatform.CSRF(cookie)
 	if csrf == "" {
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
 	}

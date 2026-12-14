@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -106,6 +105,13 @@ func (l *Library) session() (account, error) {
 	raw, err := workbenchlink.Protect(filepath.Join(l.dir, name), enc, false)
 	if err != nil || json.Unmarshal(raw, &a) != nil || a.Revision == "" || (a.Cookie != "" && !positive.MatchString(a.MID)) {
 		return account{}, errStorage
+	}
+	if a.MID != "" {
+		if _, err := biliplatform.SavedMID(a.Cookie, a.MID); err != nil {
+			// Keep only the revision for explicit re-login or logout. Never
+			// expose the conflicting account's credentials or cached data.
+			return account{Revision: a.Revision}, nil
+		}
 	}
 	return a, nil
 }
@@ -243,15 +249,11 @@ func (l *Library) execute(ctx context.Context, q query) (any, error) {
 		return nil, errChanged
 	}
 	login := func(cookie string) (any, error) {
-		cookie = strings.TrimSpace(cookie)
-		req := http.Request{Header: http.Header{"Cookie": []string{cookie}}}
-		for _, name := range []string{"SESSDATA", "bili_jct"} {
-			v, e := req.Cookie(name)
-			if len(cookie) > 16000 || strings.ContainsAny(cookie, "\r\n") || e != nil || v.Value == "" {
-				return nil, errors.New("请使用有效的 B 站登录凭据")
-			}
+		cookie, e := biliplatform.LoginCookie(cookie)
+		if e != nil {
+			return nil, e
 		}
-		next, _, e := l.profile(ctx, cookie)
+		next, _, e := l.profile(ctx, account{Cookie: cookie})
 		if e != nil {
 			return nil, e
 		}
@@ -284,14 +286,10 @@ func (l *Library) execute(ctx context.Context, q query) (any, error) {
 		if a.MID == "" {
 			return a.public(), nil
 		}
-		next, _, e := l.profile(ctx, a.Cookie)
+		next, _, e := l.profile(ctx, a)
 		if e != nil {
 			return nil, e
 		}
-		if next.MID != a.MID {
-			return nil, errChanged
-		}
-		next.Revision = a.Revision
 		return next.public(), nil
 	case "login":
 		return login(q.Cookie)

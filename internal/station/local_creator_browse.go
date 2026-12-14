@@ -69,16 +69,8 @@ func saveBiliBrowseComments(ctx context.Context, db *sql.DB, scope, work string,
 }
 
 func savedBiliMID(session biliSavedSession) string {
-	if session.Cookie == "" {
-		return ""
-	}
-	if biliInteger.MatchString(session.MID) {
-		return session.MID
-	}
-	if mid := biliCookieValue(session.Cookie, "DedeUserID"); biliInteger.MatchString(mid) {
-		return mid
-	}
-	return ""
+	mid, _ := biliplatform.SavedMID(session.Cookie, session.MID)
+	return mid
 }
 
 func (b *biliWorkbench) localBrowseAccount(h *localHomeService) (creatorPlatformAccount, error) {
@@ -122,7 +114,7 @@ func (b *biliWorkbench) browse(w http.ResponseWriter, r *http.Request, h *localH
 	mid := savedBiliMID(saved)
 	if mid == "" {
 		if in.Action == "status" {
-			websession.Respond(w, 200, map[string]bool{"logged_in": false})
+			websession.Respond(w, 200, map[string]bool{"logged_in": false, "login_saved": saved.Cookie != ""})
 		} else {
 			websession.Fail(w, 409, "请先连接 B 站账号")
 		}

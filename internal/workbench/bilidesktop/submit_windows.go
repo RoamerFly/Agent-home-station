@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -61,17 +60,13 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	if err != nil || a.MID == "" || a.MID != in.MID || a.Revision != in.Login {
 		return unsent("账号已变化")
 	}
-	auth := http.Request{Header: http.Header{"Cookie": []string{a.Cookie}}}
-	csrf, err := auth.Cookie("bili_jct")
-	if err != nil || csrf.Value == "" {
+	csrf := biliplatform.CSRF(a.Cookie)
+	if csrf == "" {
 		return unsent("请重新连接 B 站账号")
 	}
-	profile, _, err := l.profile(ctx, a.Cookie)
+	_, _, err = l.profile(ctx, a)
 	if err != nil {
 		return unsent(err.Error())
-	}
-	if profile.MID != a.MID {
-		return unsent("账号核验不符")
 	}
 	get := l.reader(a.Cookie)
 	if !positive.MatchString(in.AID) {
@@ -85,7 +80,7 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 		return unsent(err.Error())
 	}
 	if strings.HasPrefix(in.ID, "dm:") {
-		return l.submitDanmaku(ctx, in, area.Data, a, csrf.Value, reserve)
+		return l.submitDanmaku(ctx, in, area.Data, a, csrf, reserve)
 	}
 	root, children, err := biliplatform.Thread(ctx, get, area.OID, area.Type, in.Root)
 	if errors.Is(err, biliplatform.ErrMissing) || errors.Is(err, errClosed) {
@@ -147,7 +142,7 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	default:
 		return unsent("未知的评论操作")
 	}
-	endpoint, values, err := write.Form(csrf.Value)
+	endpoint, values, err := write.Form(csrf)
 	if err != nil {
 		return unsent(err.Error())
 	}

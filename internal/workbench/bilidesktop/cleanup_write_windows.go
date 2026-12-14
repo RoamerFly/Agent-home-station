@@ -209,9 +209,8 @@ func (l *Library) cleanupWrite(ctx context.Context, a account, r cleanupRow, job
 	if e != nil {
 		return "", e
 	}
-	auth := http.Request{Header: http.Header{"Cookie": []string{a.Cookie}}}
-	csrf, e := auth.Cookie("bili_jct")
-	if e != nil || csrf.Value == "" {
+	csrf := biliplatform.CSRF(a.Cookie)
+	if csrf == "" {
 		return "", errChanged
 	}
 	key := r.key()
@@ -224,10 +223,10 @@ func (l *Library) cleanupWrite(ctx context.Context, a account, r cleanupRow, job
 		}
 		key = "block/" + r.UID
 		path = biliplatform.CleanupBlockPath
-		values = biliplatform.CleanupBlockForm(r.UID, csrf.Value)
+		values = biliplatform.CleanupBlockForm(r.UID, csrf)
 	} else {
 		write := biliplatform.CommentWrite{Action: "delete", OID: r.AID, Type: "1", Root: r.Root, Target: r.ID}
-		path, values, e = write.Form(csrf.Value)
+		path, values, e = write.Form(csrf)
 		if e != nil {
 			return "", e
 		}

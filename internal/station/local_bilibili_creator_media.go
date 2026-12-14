@@ -45,11 +45,12 @@ func (b *biliWorkbench) creatorAccount(ctx context.Context, cookie string) (map[
 	if cookie == "" {
 		return nil, errors.New("请先连接 B 站账号")
 	}
-	nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
-	if err != nil || nav["isLogin"] != true || !biliInteger.MatchString(biliString(nav["mid"])) {
-		return nil, errors.New("B 站登录已失效")
+	saved := b.savedSession()
+	if saved.Cookie != cookie {
+		return nil, errors.New("B 站账号已变化")
 	}
-	return nav, nil
+	profile, err := biliplatform.FetchProfile(ctx, b.platformReader(cookie), cookie, saved.MID)
+	return profile.Nav, err
 }
 
 func (b *biliWorkbench) verifiedVideoSources(ctx context.Context, id, cookie string, work biliOwnContent) ([]*url.URL, error) {

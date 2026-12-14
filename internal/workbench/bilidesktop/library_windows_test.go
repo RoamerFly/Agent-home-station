@@ -112,6 +112,12 @@ func TestAccountLibrary(t *testing.T) {
 		t.Fatalf("lost cached thread: %v", out)
 	}
 	q.Cache = "local"
+	if _, err := l.execute(t.Context(), query{Action: "login", Cookie: "SESSDATA=fixture-second; bili_jct=fixture-csrf; DedeUserID=101", Revision: rev}); err == nil {
+		t.Fatal("accepted wrong account")
+	}
+	if a, err := l.session(); err != nil || a.Revision != rev || a.MID != "101" {
+		t.Fatal("failed login replaced the active account")
+	}
 	second := run(query{Action: "login", Cookie: "SESSDATA=fixture-second; bili_jct=fixture-csrf", Revision: rev})
 	media(prefix, "cover", "same-origin", 403)
 	media(prefix, "video", "same-origin", 403)

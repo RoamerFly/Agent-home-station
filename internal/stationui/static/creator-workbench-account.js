@@ -133,8 +133,14 @@
         const login = await request(loginURL);
         updateAccount(login);
       } else {
-        const results = await Promise.allSettled([bili("status"), request(grantURL)]);
-        if (results[0].status === "fulfilled") updateAccount(results[0].value);
+        if (!qr) loginNotice = "";
+        const results = await Promise.allSettled([bili("status", check ? {} : { cache_mode: "local" }), request(grantURL)]);
+        if (results[0].status === "fulfilled") {
+          const current = results[0].value;
+          updateAccount({ ...current, savedOnly: !check });
+          if (!qr && check) loginNotice = current.logged_in ? "账号已验证。" : "当前登录无效，请重新扫码。";
+          if (!qr && !check && current.login_saved) loginNotice = "已保存旧登录，请点击「刷新账号状态」核对身份。";
+        }
         if (results[1].status === "fulfilled") grant = results[1].value;
         const failed = results.find((result) => result.status === "rejected");
         if (failed) throw failed.reason;
@@ -367,7 +373,8 @@
     }
     function biliPanels(account) {
       const linked = account?.logged_in === true;
-      login.append(pill(linked ? (standalone ? "本机已保存" : "已连接") : "未登录", linked ? "green" : "neutral"));
+      const savedOnly = standalone || account?.savedOnly;
+      login.append(pill(linked ? (savedOnly ? "本机已保存" : "已连接") : "未登录", linked ? "green" : "neutral"));
       if (linked) login.append(element("p", "", account.name || "哔哩哔哩账号", account.mid ? " · UID " + account.mid : ""));
       if (qr) {
         const image = element("img", "cw-login-qr");
@@ -376,7 +383,7 @@
         image.width = image.height = 192;
         login.append(image);
       }
-      const hint = element("p", "muted", loginNotice || (standalone && linked
+      const hint = element("p", "muted", loginNotice || (savedOnly && linked
         ? "点击「刷新账号状态」检查登录是否有效。断开账号后，已同步的作品、评论和已保存草稿仍保留在本机。"
         : "使用哔哩哔哩 App 扫码并在手机确认。"));
       hint.dataset.qrStatus = "";
@@ -401,7 +408,7 @@
           loginNotice = "已取消扫码。";
         }, "quiet") : null,
         action("刷新账号状态", () => refreshState(true), "quiet"),
-        linked ? action("断开账号", async () => {
+        linked || account?.login_saved ? action("断开账号", async () => {
           stopPoll();
           qr = null;
           await accountAndGrant(await bili("logout"), true);

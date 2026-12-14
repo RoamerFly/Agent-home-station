@@ -46,15 +46,15 @@ func (b *biliWorkbench) blockCleanedAuthor(ctx context.Context, dataDir, fish, o
 		return nil, errors.New("需要当前 B 站账号及成功删除的清理回执")
 	}
 	cookie := b.cookie()
-	csrf := biliCookieValue(cookie, "bili_jct")
+	csrf := biliplatform.CSRF(cookie)
 	if csrf == "" {
 		return nil, errors.New("请先连接 B 站账号")
 	}
-	nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+	nav, err := b.creatorAccount(ctx, cookie)
 	if err != nil {
 		return nil, err
 	}
-	if nav["isLogin"] != true || biliString(nav["mid"]) != in.AccountMID {
+	if biliString(nav["mid"]) != in.AccountMID {
 		return nil, errors.New("B 站账号已变化")
 	}
 	var receipt struct {

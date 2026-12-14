@@ -31,6 +31,35 @@ func ownBiliFixture(t *testing.T, route func(*http.Request) string) *biliWorkben
 	return b
 }
 
+func TestBiliWorkbenchSessionRecovery(t *testing.T) {
+	b := ownBiliFixture(t, func(*http.Request) string { t.Fatal("unexpected business request"); return "" })
+	status := biliWorkbenchInput{Action: "status"}
+	if _, err := b.execute(t.Context(), status); err != nil {
+		t.Fatal(err)
+	}
+	saved := b.savedSession()
+	if saved.MID != "123" || savedBiliMID(saved) != "123" {
+		t.Fatal("online check did not restore legacy account")
+	}
+	if _, err := b.execute(t.Context(), biliWorkbenchInput{Action: "login", Cookie: saved.Cookie + "; DedeUserID=456"}); err == nil || b.savedSession() != saved {
+		t.Fatal("mismatched import replaced the previous account")
+	}
+	b.client.Transport = biliWorkbenchTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/x/web-interface/nav" {
+			t.Fatal("foreign business request")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"code":0,"data":{"isLogin":true,"mid":456}}`))}, nil
+	})
+	for _, action := range []string{"status", "works"} {
+		if _, err := b.execute(t.Context(), biliWorkbenchInput{Action: action}); err == nil || b.savedSession() != saved {
+			t.Fatal("account changed without explicit login")
+		}
+	}
+	if _, err := b.execute(t.Context(), biliWorkbenchInput{Action: "login", Cookie: saved.Cookie + "; DedeUserID=456"}); err != nil || b.savedSession().MID != "456" {
+		t.Fatal("explicit switch failed")
+	}
+}
+
 func TestBiliWorkbenchOwnListsAndContinuation(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {

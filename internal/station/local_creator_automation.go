@@ -99,11 +99,8 @@ func (c *creatorAutomation) localBiliRoundAccount(ctx context.Context) (creatorP
 	b := c.chat.home.biliWorkbench
 	if b != nil {
 		session := b.savedSession()
-		id := session.MID
-		if id == "" {
-			id = biliCookieValue(session.Cookie, "DedeUserID")
-		}
-		if session.Cookie != "" && biliInteger.MatchString(id) {
+		id := savedBiliMID(session)
+		if id != "" {
 			owner, err := c.chat.home.applicationOwner()
 			if err != nil {
 				return creatorPlatformAccount{}, err

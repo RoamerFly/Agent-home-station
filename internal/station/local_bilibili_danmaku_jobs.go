@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbench/creatorledger"
 )
 
@@ -520,7 +521,7 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 	if liked {
 		return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
 	}
-	csrf := biliCookieValue(a.Cookie, "bili_jct")
+	csrf := biliplatform.CSRF(a.Cookie)
 	if csrf == "" {
 		return errors.New("B 站账号缺少互动授权，请重新登录")
 	}

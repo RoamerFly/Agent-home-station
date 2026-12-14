@@ -83,16 +83,16 @@ func (l *Library) throttle(res *biliplatform.ResponseError) error {
 	return fmt.Errorf("B 站 HTTP %d，请在 %s 后重试", res.HTTPStatus, until.Format("01-02 15:04:05"))
 }
 
-func (l *Library) profile(ctx context.Context, cookie string) (account, map[string]any, error) {
-	data, err := l.reader(cookie)(ctx, "/x/web-interface/nav", nil)
+func (l *Library) profile(ctx context.Context, a account) (account, map[string]any, error) {
+	p, err := biliplatform.FetchProfile(ctx, l.reader(a.Cookie), a.Cookie, a.MID)
+	if errors.Is(err, biliplatform.ErrIdentity) && a.MID != "" {
+		return account{}, nil, errChanged
+	}
 	if err != nil {
 		return account{}, nil, err
 	}
-	mid := str(data["mid"])
-	if data["isLogin"] != true || !positive.MatchString(mid) {
-		return account{}, nil, errors.New("B 站登录状态无效，请重新连接")
-	}
-	return account{Cookie: cookie, MID: mid, Name: str(data["uname"])}, data, nil
+	a.MID, a.Name = p.MID, p.Name
+	return a, p.Nav, nil
 }
 
 type work struct {
@@ -246,12 +246,9 @@ func (l *Library) note(ctx context.Context, db *sql.DB, mid, id string, save *ow
 }
 
 func (l *Library) refresh(ctx context.Context, a account, fetch func(biliplatform.Get, map[string]any) error) error {
-	profile, nav, err := l.profile(ctx, a.Cookie)
+	_, nav, err := l.profile(ctx, a)
 	if err != nil {
 		return err
-	}
-	if profile.MID != a.MID {
-		return errChanged
 	}
 	return fetch(l.reader(a.Cookie), nav)
 }

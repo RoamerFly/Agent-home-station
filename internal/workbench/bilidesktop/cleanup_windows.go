@@ -223,14 +223,8 @@ func (l *Library) cleanupLogin(ctx context.Context, a account) (map[string]any, 
 	if !l.CurrentLogin(a.MID, a.Revision) {
 		return nil, errChanged
 	}
-	p, nav, e := l.profile(ctx, a.Cookie)
-	if e != nil {
-		return nil, e
-	}
-	if p.MID != a.MID {
-		return nil, errChanged
-	}
-	return nav, nil
+	_, nav, e := l.profile(ctx, a)
+	return nav, e
 }
 func (l *Library) cleanupRelation(ctx context.Context, a account, uid string, nav map[string]any) (string, bool, error) {
 	if uid == a.MID || !positive.MatchString(uid) || len(uid) > 20 {

@@ -269,6 +269,15 @@
       updateAccount(value, refresh = false) {
         if (localDouyin) { applyDesktopAccount(value); return; }
         if (standalone) { standalone.account(value); return; }
+        if (!douyin) {
+          const changed = applyStationBiliAccount(value);
+          if (changed && connected()) {
+            if (!state.busy.has("works")) void loadCatalog();
+            void loadRounds({ fresh: true });
+          }
+          if (refresh || changed) void loadPublications();
+          return;
+        }
         const wasConnected = connected();
         state.account = value;
         if (refresh) {
@@ -407,6 +416,27 @@
       state.publicPlayer?.dispose();
       state.publicPlayer = null;
       for (const work of state.works) work.gallery?.dispose();
+    }
+    function applyStationBiliAccount(value) {
+      const previous = state.account?.mid;
+      state.account = value;
+      if (previous === value?.mid) return false;
+      state.publicPlayer?.dispose();
+      state.publicPlayer = null;
+      state.works = [];
+      state.workLoaded = state.workComplete = state.roundsLoaded = false;
+      state.workSyncedAt = 0;
+      state.workID = state.query = state.workFilter = state.statusFilter = state.expanded = "";
+      state.workComments.clear();
+      state.commentStatus.clear();
+      state.workMedia.clear();
+      state.reviews.clear();
+      state.reviewJobs.clear();
+      state.reviewSelection.clear();
+      state.fullReviewLists.clear();
+      state.groups = [];
+      state.editor = state.automation = state.interestReport = state.danmaku = null;
+      return true;
     }
     function applyDesktopAccount(value) {
       const changed = state.account?.revision !== value.revision || state.account?.attempt_id !== value.attempt_id;
@@ -744,14 +774,15 @@
       const previous = state.account?.mid;
       await run("account", async () => {
         if (localDouyin) { applyDesktopAccount(await request(loginURL)); return; }
-        state.account = await (douyin ? request(loginURL) : bili("status", { cache_mode: sync ? "sync" : "local" }));
+        if (douyin) state.account = await request(loginURL);
+        else {
+          const current = await bili("status", { cache_mode: sync ? "sync" : "local" });
+          if (previous !== state.account?.mid) return;
+          applyStationBiliAccount({ ...current, savedOnly: !sync || !!current.sync_warning });
+        }
         if (state.account?.sync_warning) error("account", state.account.sync_warning);
       });
       if (!douyin && previous !== state.account?.mid) {
-        state.works = [];
-        state.workLoaded = state.workComplete = false;
-        state.workID = "";
-        state.danmaku = null;
         if (state.page === "settings" && !state.accountPage) void loadDanmaku();
       }
     }
@@ -909,6 +940,7 @@
     }
     async function loadCatalog(sync = false, next = false, remaining = false) {
       if (state.busy.has("works") || (dyAssistant && sync && !dyAssistant.leaveDraft())) return;
+      const mid = state.account?.mid;
       await run("works", async () => {
         let items;
         if (localDouyin) {
@@ -936,7 +968,8 @@
           state.workComplete = catalog.coverage?.state === "complete";
         } else {
           if (!connected()) return;
-          const result = await bili("works", { kind: "video", cache_mode: sync ? "sync" : "local" });
+          const result = await bili("works", { kind: "video", account_mid: mid, cache_mode: sync ? "sync" : "local" });
+          if (mid !== state.account?.mid) return;
           items = result.items ?? [];
           state.workComplete = !result.not_synced;
           state.workSyncedAt = result.synced_at;
@@ -944,6 +977,11 @@
         }
         showCatalog(items, sync);
       });
+      if (!douyin && mid !== state.account?.mid) {
+        error("works");
+        if (connected()) return loadCatalog();
+        return;
+      }
       if (state.page === "works" && state.workTab === "public") void loadSelectedWork();
     }
     async function loadPublications() {
@@ -3092,7 +3130,7 @@
         if (generating) control.setAttribute("aria-busy", "true");
         control.title = localDouyin ? (replies ? "按已同步的主评论和楼中楼生成待审草稿" : state.account?.likes_enabled ? "核对已同步的主评论和楼中楼后点赞" : "请在账号与授权中开启点赞权限") : work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
         control.disabled = localDouyin ? !work || !douyinCommentsAllowed(work) || workReviewBusy(work) || likes && !state.account?.likes_enabled :
-          !(standalone ? work?.account : ready) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
+          !(standalone ? work?.account : stationReady) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || !work?.video || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);
       }
       return controls;
@@ -3307,7 +3345,9 @@
         return;
       }
       await run("automation", async () => {
+        const mid = state.account?.mid;
         const settings = await request(appURL + "/creator-rounds?view=settings");
+        if (!douyin && mid !== state.account?.mid) return;
         if (!state.automation || settings.revision >= state.automation.revision) state.automation = settings;
       });
     }

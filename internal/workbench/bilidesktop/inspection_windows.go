@@ -25,12 +25,9 @@ func (l *Library) InspectInteraction(ctx context.Context, in bilibili.Submission
 	if err != nil || in.MID == "" || in.MID != a.MID || in.Login != a.Revision {
 		return "", errChanged
 	}
-	profile, _, err := l.profile(ctx, a.Cookie)
+	_, _, err = l.profile(ctx, a)
 	if err != nil {
 		return "", err
-	}
-	if profile.MID != a.MID {
-		return "", errChanged
 	}
 	get := l.reader(a.Cookie)
 	area, err := interactionArea(ctx, get, in)
