@@ -54,7 +54,7 @@ func (w *Worker) ownerModelReview(id string) bool {
 }
 
 type runtimeState struct {
-	ReceiptChecks []textReceiptCheck   `json:"receipt_checks,omitempty"`
+	ReceiptChecks []receiptCheck       `json:"receipt_checks,omitempty"`
 	SendGates     map[string]time.Time `json:"send_gates,omitempty"`
 	ClosedRounds  map[string]bool      `json:"closed_rounds,omitempty"`
 	Recalls       []*recallIntent      `json:"recalls,omitempty"`

@@ -76,12 +76,21 @@ func TestCaptionReviewSeesAcceptedVideoAndKeepsTextForDelivery(t *testing.T) {
 	in.Mode = "proactive"
 	w.config.SurfAllowed = func(string) bool { return true }
 	w.runtime.Media = append(w.runtime.Media, &mediaDelivery{Trace: in.TraceID, Input: in, Kind: "video", Title: "合成视频", State: "accepted"})
-	w.queueUtteranceFrom(c, in, companion.Decision{Messages: []string{"这段视频的介绍"}}, 0, true, []companion.ConversationEvent{{MessageID: "new", Text: "普通互聊"}})
+	w.queueUtteranceFrom(c, in, companion.Decision{Messages: []string{"这段视频的介绍"}}, 0, true, []companion.ConversationEvent{
+		{MessageID: "new", Sender: in.Sender, Text: "普通互聊"},
+		{MessageID: "correction", Sender: in.Sender, Text: "刚才的介绍改成只写一句"},
+	})
+	if len(w.runtime.Plans) != 1 || len(w.runtime.Plans[0].Updates) != 1 || w.runtime.Plans[0].Updates[0].MessageID != "correction" {
+		t.Fatal("only explicit corrections should trigger caption review")
+	}
 	readyPlans(w)
 	w.reconcileUtterancePlans(context.Background())
 	var data struct {
 		Kind  string
 		Media []companion.DeliveredAttachment `json:"delivered_attachments"`
+	}
+	if len(m.turns) == 0 {
+		t.Fatal("missing caption review")
 	}
 	json.Unmarshal([]byte(m.turns[0]["content"]), &data)
 	if data.Kind != "review_delivered_media_caption" || len(data.Media) != 1 || data.Media[0].State != "accepted" {

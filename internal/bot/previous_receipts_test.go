@@ -34,13 +34,13 @@ func TestPreviousTextReceiptAcrossSources(t *testing.T) {
 	if err := w.saveRuntime(); err != nil {
 		t.Fatal(err)
 	}
-	if err := CarryTextReceiptChecks(old, next, "other"); err == nil {
+	if err := CarryReceiptChecks(old, next, "other"); err == nil {
 		t.Fatal("foreign account")
 	}
-	if err := CarryTextReceiptChecks(old, next, "test"); err != nil {
+	if err := CarryReceiptChecks(old, next, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := CarryTextReceiptChecks(old, next, "test"); err == nil {
+	if err := CarryReceiptChecks(old, next, "test"); err == nil {
 		t.Fatal("existing directory overwritten")
 	}
 	data, err := os.ReadFile(filepath.Join(next, "messages-v2.json"))
@@ -108,6 +108,126 @@ func TestPreviousTextReceiptAcrossSources(t *testing.T) {
 	w.checkPreviousReceipts(t.Context())
 	if probe.reads != 6 || len(records) != 1 {
 		t.Fatal("replayed terminal check")
+	}
+}
+
+func TestPreviousReceiptBubblesAndPreparedRetry(t *testing.T) {
+	w, _, _, in := planWorker(t, &planReviewModel{})
+	w.runtime.Deliveries = []*delivery{
+		{Thread: in.Thread, Trace: in.TraceID, Input: in, State: "prepared", Key: "never-entered", PreviousKeys: []string{"early"}, PreviousTexts: []string{"private first"}},
+		{Thread: in.Thread, Trace: in.TraceID, Input: in, State: "waiting", Key: "second", Bubble: 1, SubmittedText: "private second", PreviousKeys: []string{"failed"}},
+	}
+	if err := w.saveRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	next := filepath.Join(t.TempDir(), "next")
+	if err := CarryReceiptChecks(w.config.StateDir, next, "test"); err != nil {
+		t.Fatal(err)
+	}
+	w.config.StateDir = next
+	if err := w.loadRuntime("server-1"); err != nil {
+		t.Fatal(err)
+	}
+	probe := &receiptProbe{}
+	probe.intents = map[string]linuxnative.ToolStatus{}
+	for _, k := range []string{"early", "second", "failed"} {
+		s := linuxnative.ToolStatus{AccountID: "test", ThreadID: in.Thread, ID: k, State: "accepted", Kind: "text", ServerID: "71"}
+		if k == "failed" {
+			s.State, s.ServerID = "failed", ""
+		}
+		probe.intents[k] = s
+	}
+	w.sender = probe
+	var records []Record
+	w.config.Record = func(r Record) { records = append(records, r) }
+	for range 5 {
+		w.checkPreviousReceipts(t.Context())
+	}
+	if len(w.runtime.ReceiptChecks) != 3 || probe.reads != 3 || len(probe.submissions) != 0 || len(records) != 3 ||
+		records[0].SendID != "early" || records[1].Event != "delivery_attempt_ended" || records[2].SendID != "second" {
+		t.Fatal("independent attempt evidence", records, w.runtime.ReceiptChecks)
+	}
+}
+
+func TestPreviousVoiceReceiptAcrossRestart(t *testing.T) {
+	w, _, _, in := planWorker(t, &planReviewModel{})
+	root := t.TempDir()
+	d := &mediaDelivery{Key: "voice-key", Trace: in.TraceID, Input: in, Kind: "voice", ID: "voice-id", State: "cancelling",
+		SourceID: "private-source", UserCancelled: true, Title: "private title", SynthesisText: "private speech", URL: "private URL", AssetID: "private asset"}
+	d.Status.VoiceChunks = []linuxnative.VoiceChunkStatus{{Index: 0}, {Index: 1}}
+	w.runtime.Media = []*mediaDelivery{d,
+		{Key: "prepared", State: "prepared", Kind: "file", SourceID: "private-source", Input: in, Trace: in.TraceID},
+		{Key: "done", State: "accepted", Kind: "file", ID: "done", Input: in, Trace: in.TraceID},
+		{Key: "paused", Paused: true, State: "checking_receipt", Kind: "image", ID: "paused", Input: in, Trace: in.TraceID},
+	}
+	if err := w.saveRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	move := func(name string) {
+		t.Helper()
+		next := filepath.Join(root, name)
+		if err := CarryReceiptChecks(w.config.StateDir, next, "test"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(filepath.Join(next, "messages-v2.json"))
+		if err != nil || strings.Contains(string(raw), "private") {
+			t.Fatal("private source leaked", err)
+		}
+		w.config.StateDir = next
+		if err := w.loadRuntime("server-1"); err != nil {
+			t.Fatal(err)
+		}
+		if len(w.runtime.ReceiptChecks) != 1 || len(w.runtime.Media) != 0 || !w.runtime.ReceiptChecks[0].Cancelled {
+			t.Fatal("wrong pending work")
+		}
+	}
+	move("station")
+	probe := &receiptProbe{}
+	w.sender = probe
+	var records []Record
+	w.config.Record = func(r Record) { records = append(records, r) }
+	s := linuxnative.ToolStatus{AccountID: "test", ThreadID: in.Thread, ID: d.ID, Kind: "send", SourceID: d.SourceID, State: "accepted", ServerID: "82",
+		VoiceChunks: []linuxnative.VoiceChunkStatus{{Index: 0, State: "accepted", HasReceipt: true, ServerID: "81"}, {Index: 1, State: "accepted", HasReceipt: true, ServerID: "82"}}}
+	check := func(status linuxnative.ToolStatus) {
+		t.Helper()
+		w.runtime.ReceiptChecks[0].Next = time.Time{}
+		probe.intents = map[string]linuxnative.ToolStatus{d.Key: status}
+		w.checkPreviousReceipts(t.Context())
+		if w.persistErr != nil || len(probe.submissions) != 0 {
+			t.Fatal("unexpected send or write failure")
+		}
+	}
+	for _, bad := range []func(*linuxnative.ToolStatus){
+		func(v *linuxnative.ToolStatus) { v.AccountID = "other" },
+		func(v *linuxnative.ToolStatus) { v.SourceID = "other" },
+		func(v *linuxnative.ToolStatus) { v.VoiceChunks = v.VoiceChunks[:1] },
+		func(v *linuxnative.ToolStatus) { v.VoiceChunks[1].HasReceipt = false },
+		func(v *linuxnative.ToolStatus) { v.VoiceChunks[1].Index = 0 },
+	} {
+		v := s
+		v.VoiceChunks = append([]linuxnative.VoiceChunkStatus(nil), s.VoiceChunks...)
+		bad(&v)
+		check(v)
+		if len(records) != 0 || w.runtime.ReceiptChecks[0].State != "waiting" {
+			t.Fatal("unproven voice", v)
+		}
+	}
+	move("independent")
+	check(s)
+	if len(records) != 1 || records[0].Reason != "previous_voice_receipt_confirmed" || records[0].Content != "" {
+		t.Fatal(records)
+	}
+	page, err := ReadDeliveryEvidence(w.config.StateDir, "test", []string{d.Key})
+	got := page[d.Key].Status
+	if err != nil || got.Kind != "voice" || got.ServerID != "82" || !got.CancelRequested || len(got.VoiceChunks) != 2 || got.VoiceChunks[0].ServerID != "81" {
+		t.Fatal("lost proof", err, got)
+	}
+	if err := w.loadRuntime("server-1"); err != nil {
+		t.Fatal(err)
+	}
+	w.checkPreviousReceipts(t.Context())
+	if len(records) != 1 || probe.reads != 6 {
+		t.Fatal("terminal receipt replayed")
 	}
 }
 

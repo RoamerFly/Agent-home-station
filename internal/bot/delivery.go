@@ -339,7 +339,7 @@ func (w *Worker) pauseReceiptLookup(d *delivery) {
 	d.Next = time.Time{}
 	w.persistErr = w.saveRuntime()
 	if w.persistErr == nil {
-		w.activity(Record{Event: "delivery_receipt_paused", Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: d.Reason, Status: "waiting"})
+		w.activity(Record{Event: "delivery_receipt_paused", ReceiptRef: messageHash(d.Key), Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: d.Reason, Status: "waiting"})
 	}
 }
 
@@ -420,7 +420,7 @@ func (w *Worker) recordDeliveryWait(d *delivery, reason string) {
 		// A late acknowledgement for progress does not reopen the parent turn.
 		event = "tool_progress_receipt_waiting"
 	}
-	w.activity(Record{Event: event, Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: reason, Status: "waiting", RetryAttempts: d.Attempts, RetryAt: d.Next.Format(time.RFC3339)})
+	w.activity(Record{Event: event, ReceiptRef: messageHash(d.Key), Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: reason, Status: "waiting", RetryAttempts: d.Attempts, RetryAt: d.Next.Format(time.RFC3339)})
 }
 
 // Prefer the known native job. A missing job can still be resolved by the
@@ -772,7 +772,7 @@ func (w *Worker) acceptReconciled(d *delivery) {
 	if d.Bubble < 0 {
 		event = "message_progress"
 	}
-	w.activity(Record{Event: event, Category: "sent", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, Reason: "delivery_confirmed_by_receipt_or_sync", Status: "accepted", SendID: d.ID, Origin: "bot"})
+	w.activity(Record{Event: event, ReceiptRef: messageHash(d.Key), Category: "sent", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, Reason: "delivery_confirmed_by_receipt_or_sync", Status: "accepted", SendID: d.ID, Origin: "bot"})
 	for _, p := range w.runtime.Plans {
 		if d.Bubble >= 0 && p.Input.Thread == d.Thread && p.Input.TraceID == d.Trace && p.StopReason == "correction_receipt_awaiting_evidence" {
 			w.resumeCorrectionAfterReceipt(p, d)

@@ -60,7 +60,7 @@ func (m *Manager) bindWechatExecution(dir, digest string) error {
 		m.mu.Unlock()
 		old := m.stateDirFor(c, b.Epoch)
 		b.Epoch = rand.Text()
-		if err := bot.CarryTextReceiptChecks(old, m.stateDirFor(c, b.Epoch), m.native.Account()); err != nil {
+		if err := bot.CarryReceiptChecks(old, m.stateDirFor(c, b.Epoch), m.native.Account()); err != nil {
 			return err
 		}
 	}

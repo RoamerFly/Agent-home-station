@@ -28,7 +28,7 @@ type Record struct {
 	Tool, ToolArgs, TargetURL, Query, Effect                                                                        string
 	DurationMS, Bytes                                                                                               int64
 	MediaCount                                                                                                      int
-	Event, Category, ThreadID, Sender, Content, Reason, Status, MessageID, Origin, SendID                           string
+	Event, Category, ThreadID, Sender, Content, Reason, Status, MessageID, Origin, SendID, ReceiptRef               string
 	ReviewFailure                                                                                                   *companion.ReviewFailure
 	UsageModel, UsagePurpose, UsagePriceSource                                                                      string
 	UsageReported, UsagePriced, CacheHitReported                                                                    bool

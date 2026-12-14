@@ -156,10 +156,10 @@ func LegacyDeliveryEvidence(raw, cursor []byte, account string) (server string, 
 func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *string) (map[string]DeliveryEvidence, error) {
 	out := make(map[string]DeliveryEvidence, len(keys))
 	var snapshot struct {
-		ReceiptChecks []textReceiptCheck `json:"receipt_checks"`
-		Version       int                `json:"version"`
-		Account       string             `json:"account"`
-		Server        string             `json:"server"`
+		ReceiptChecks []receiptCheck `json:"receipt_checks"`
+		Version       int            `json:"version"`
+		Account       string         `json:"account"`
+		Server        string         `json:"server"`
 		Deliveries    []*struct {
 			deliveryCheckpointIdentity
 			Thread        string   `json:"thread"`
@@ -203,7 +203,15 @@ func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *s
 		if !hasKey(r.Key) {
 			continue
 		}
-		status := linuxnative.ToolStatus{Kind: "text", ID: r.ID, ThreadID: r.Thread, State: r.State, ServerID: r.ServerID}
+		status := linuxnative.ToolStatus{Kind: r.kind(), ID: r.ID, ThreadID: r.Thread, State: r.State, ServerID: r.ServerID, CancelRequested: r.Cancelled}
+		if status.Kind == "voice" && status.State == "accepted" {
+			for i, id := range r.PartIDs {
+				status.VoiceChunks = append(status.VoiceChunks, linuxnative.VoiceChunkStatus{Index: r.FirstPart + i, ServerID: id, State: "accepted", HasReceipt: id != ""})
+			}
+			if len(r.PartIDs) != r.Parts || !mediaStatusConfirmed(status, "voice") {
+				return nil, errors.New("invalid voice receipt checkpoint")
+			}
+		}
 		if err := add(r.Key, DeliveryEvidence{Trace: r.Trace, Status: status}); err != nil {
 			return nil, err
 		}

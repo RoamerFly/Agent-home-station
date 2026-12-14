@@ -89,6 +89,7 @@ type LogEntry struct {
 	Bytes                  int64                    `json:"bytes,omitempty"`
 	MediaCount             int                      `json:"media_count,omitempty"`
 	SendID                 string                   `json:"send_id,omitempty"`
+	ReceiptRef             string                   `json:"receipt_ref,omitempty"`
 	SchemaVersion          int                      `json:"schema_version,omitempty"`
 	ID                     string                   `json:"id,omitempty"`
 	Time                   string                   `json:"time"`

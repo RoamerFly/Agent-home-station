@@ -102,6 +102,7 @@ func (m *Manager) record(r bot.Record) {
 		entry.Origin = "surf"
 	}
 	entry.SendID = logText(r.SendID, 128)
+	entry.ReceiptRef = logText(r.ReceiptRef, 64)
 	entry.RelatedMessageID = logText(r.RelatedMessageID, 512)
 	entry.DecisionNote = logText(r.DecisionNote, 512)
 	entry.CallID = logText(r.CallID, 128)

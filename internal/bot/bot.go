@@ -655,7 +655,7 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 		w.activity(Record{Event: "send_failed", Category: "error", ThreadID: message.ThreadID, MessageID: message.ID, Content: text, Origin: "bot", Status: status, Reason: sending.FailureReason(err), SendID: sending.IntentID(err)})
 		if errors.Is(err, sending.ErrOutcomeUnknown) {
 			w.queuePhase(message.ID, "delivery_waiting")
-			w.activity(Record{Event: "delivery_waiting", Category: "decision", ThreadID: message.ThreadID, MessageID: message.ID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
+			w.activity(Record{Event: "delivery_waiting", ReceiptRef: messageHash(textDeliveryKey(w.source.Account(), message.ThreadID, message.ID, 0)), Category: "decision", ThreadID: message.ThreadID, MessageID: message.ID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
 			w.config.Log("reply_outcome_unknown_queued_for_reconciliation")
 		} else {
 			w.config.Log("reply_failed_not_retried")
@@ -1003,7 +1003,7 @@ func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engin
 			w.activity(Record{Event: "send_failed", Category: "error", ThreadID: input.Thread, MessageID: input.TraceID, Content: text, Origin: "bot", Status: status, Reason: sending.FailureReason(err), SendID: sending.IntentID(err)})
 			if errors.Is(err, sending.ErrOutcomeUnknown) {
 				w.queuePhase(input.TraceID, "delivery_waiting")
-				w.activity(Record{Event: "delivery_waiting", Category: "decision", ThreadID: input.Thread, MessageID: input.TraceID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
+				w.activity(Record{Event: "delivery_waiting", ReceiptRef: messageHash(textDeliveryKey(w.source.Account(), input.Thread, input.TraceID, bubble)), Category: "decision", ThreadID: input.Thread, MessageID: input.TraceID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
 				w.config.Log("reply_outcome_unknown_queued_for_reconciliation")
 			} else {
 				w.config.Log("reply_failed_not_retried")
