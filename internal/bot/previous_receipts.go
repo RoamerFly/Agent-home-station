@@ -14,6 +14,8 @@ import (
 // A source change must leave the old context behind. This projection has
 // neither content nor a submit path. It can only look up an existing key.
 type receiptCheck struct {
+	Manual     bool      `json:"manual,omitempty"` // dormant across source changes, never polled
+	Paused     bool      `json:"paused,omitempty"`
 	Kind       string    `json:"kind,omitempty"` // absent on 0.2.4-0.2.7 text checks
 	SourceHash string    `json:"source_hash,omitempty"`
 	Parts      int       `json:"parts,omitempty"`
@@ -62,7 +64,8 @@ func CarryReceiptChecks(oldDir, newDir, account string) error {
 		return nil
 	}
 	for _, r := range old.ReceiptChecks {
-		if r.State == "waiting" {
+		if r.State == "waiting" || r.State == "awaiting_evidence" {
+			r.Manual = r.Manual || r.State == "awaiting_evidence"
 			if err := add(r); err != nil {
 				return err
 			}
@@ -72,7 +75,7 @@ func CarryReceiptChecks(oldDir, newDir, account string) error {
 		if d == nil {
 			return invalid
 		}
-		if d.State == "accepted" || d.State == "stopped" || d.State == "awaiting_evidence" || d.Bubble < 0 {
+		if d.State == "accepted" || d.State == "stopped" || d.Bubble < 0 {
 			continue
 		}
 		if len(d.PreviousKeys) == 0 && d.SubmittedText == "" && d.ID == "" {
@@ -82,6 +85,9 @@ func CarryReceiptChecks(oldDir, newDir, account string) error {
 			return invalid
 		}
 		r := receiptCheck{Thread: d.Thread, Trace: d.Trace, State: "waiting", Next: d.Next, Checks: d.UncertainRounds, Cancelled: d.Cancelled, Multiple: len(d.PreviousKeys) > 0}
+		if d.State == "awaiting_evidence" {
+			r.Manual, r.State = true, "awaiting_evidence"
+		}
 		// A crash can leave the replacement prepared but not submitted.
 		// Each earlier key still names a separate native attempt.
 		for _, key := range d.PreviousKeys {
@@ -102,7 +108,7 @@ func CarryReceiptChecks(oldDir, newDir, account string) error {
 		if d == nil {
 			return invalid
 		}
-		if d.terminal() || d.Paused || d.CrossRequester != "" || d.CrossTask != "" {
+		if d.terminal() && d.State != "needs_review" || d.CrossRequester != "" || d.CrossTask != "" {
 			continue
 		}
 		// A key is allocated on preparation, before a native request exists.
@@ -113,11 +119,17 @@ func CarryReceiptChecks(oldDir, newDir, account string) error {
 			d.Status.ID != "" && d.Status.ID != d.ID || d.Status.SourceID != "" && d.Status.SourceID != d.SourceID {
 			return invalid
 		}
-		if d.SourceID == "" || !receiptMediaKind(d.Kind) {
+		if !receiptMediaKind(d.Kind) {
 			continue
 		}
 		r := receiptCheck{Kind: d.Kind, Key: d.Key, ID: d.ID, SourceHash: messageHash(d.SourceID), Thread: d.Input.Thread,
 			Trace: d.Trace, State: "waiting", Next: d.Next, Cancelled: d.UserCancelled || d.Status.CancelRequested}
+		if d.SourceID == "" {
+			r.SourceHash = ""
+		}
+		if d.Paused || d.State == "needs_review" || r.SourceHash == "" {
+			r.Manual, r.Paused, r.State = true, d.Paused, "awaiting_evidence"
+		}
 		if d.Kind == "voice" {
 			r.Parts = len(d.Status.VoiceChunks)
 		}
@@ -188,7 +200,7 @@ func (w *Worker) checkPreviousReceipts(ctx context.Context) {
 	}
 	for i := range w.runtime.ReceiptChecks {
 		r := &w.runtime.ReceiptChecks[i]
-		if r.State != "waiting" || time.Now().Before(r.Next) || ctx.Err() != nil {
+		if r.Manual || r.State != "waiting" || time.Now().Before(r.Next) || ctx.Err() != nil {
 			continue
 		}
 		if !w.allowed[r.Thread] {

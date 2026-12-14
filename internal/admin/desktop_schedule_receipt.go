@@ -35,11 +35,10 @@ func (t scheduledText) lookupReceipt(ctx context.Context, native scheduledReceip
 
 // A paused Agent has no worker lease. A read can still use the login binding
 // from the original queue, without claiming a new execution epoch.
-func (s *stationSchedule) receiptLogin(ctx context.Context) bool {
-	if !s.current() || s.m.connectionPaused() || ctx.Err() != nil {
+func (m *Manager) receiptLogin(ctx context.Context) bool {
+	if m.connectionPaused() || ctx.Err() != nil {
 		return false
 	}
-	m := s.m
 	m.mu.Lock()
 	lease, epoch := m.execution, m.executionEpoch
 	m.mu.Unlock()
@@ -83,11 +82,11 @@ func (s *stationSchedule) checkReceipt(ctx context.Context, c scheduleChange, ac
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	loginErr := errors.New("请恢复原微信登录和连接后再核对回执，未重新发送")
-	if !s.receiptLogin(ctx) {
+	if !s.current() || !s.m.receiptLogin(ctx) {
 		return empty, loginErr
 	}
 	status, readErr := t.lookupReceipt(ctx, native)
-	if !s.receiptLogin(ctx) {
+	if !s.current() || !s.m.receiptLogin(ctx) {
 		return empty, loginErr
 	}
 	if err = s.applyReceipt(&t, t.deliveryRequest(), status, readErr); err != nil {

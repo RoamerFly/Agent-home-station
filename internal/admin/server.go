@@ -147,6 +147,7 @@ func newConsoleHandler(manager *Manager, auth *websession.Store, root, standalon
 	}))
 	mux.HandleFunc("POST /api/logs/round/manual-complete", s.protected(s.manualRoundCompletion))
 	mux.HandleFunc("POST /api/logs/round/close", s.protected(s.manualRoundClose))
+	mux.HandleFunc("POST /api/logs/round/receipts", s.protected(s.roundReceipts))
 	mux.HandleFunc("POST /api/logs/round/process", s.protected(s.manualRoundProcess))
 	mux.HandleFunc("POST /api/logs/round/retry", s.protected(s.retryRound))
 	mux.HandleFunc("POST /api/logs/round/cancel", s.protected(s.cancelRound))

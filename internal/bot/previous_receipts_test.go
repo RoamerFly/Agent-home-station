@@ -177,7 +177,8 @@ func TestPreviousVoiceReceiptAcrossRestart(t *testing.T) {
 		if err := w.loadRuntime("server-1"); err != nil {
 			t.Fatal(err)
 		}
-		if len(w.runtime.ReceiptChecks) != 1 || len(w.runtime.Media) != 0 || !w.runtime.ReceiptChecks[0].Cancelled {
+		if len(w.runtime.ReceiptChecks) != 2 || len(w.runtime.Media) != 0 || !w.runtime.ReceiptChecks[0].Cancelled ||
+			!w.runtime.ReceiptChecks[1].Manual || !w.runtime.ReceiptChecks[1].Paused || w.runtime.ReceiptChecks[1].SourceHash != "" {
 			t.Fatal("wrong pending work")
 		}
 	}

@@ -315,6 +315,48 @@
   if(round.timeline.length===0)node(body,'p','正在准备处理。','hint');
   if(!round.system)appendReplyEvidence(body,round.thread_id,round.triggerMessageID);
  }
+ function roundReceipts(popup,actions,round){
+  const thread_id=round.thread_id,message_id=round.triggerMessageID;
+  if(!thread_id||!message_id||!window.WechatAdmin.getConfig?.()?.desktop_ai)return;
+  const account=window.WechatAccountContext?.id;
+  const alive=()=>popup.alive()&&account===window.WechatAccountContext?.id;
+  const panel=node(popup.body,'section');
+  panel.hidden=true;
+  const query=extra=>window.WechatAdmin.api('/api/logs/round/receipts',{method:'POST',json:{thread_id,message_id,...extra}});
+  const kinds={image:'图片',voice:'语音',video:'视频',text:'文字',file:'文件'};
+  const labels={accepted:'微信服务已受理',pending:'等待受理',unconfirmed:'尚无可验证回执',prepared:'尚未提交',failed:'发送失败',cancelled:'已取消',rejected:'未获受理',no_checkpoint:'没有可核对的本机发送队列',missing_source:'缺少原附件来源编号，无法核对，请查看原会话'};
+  function paint(line,item,scope,live=false){
+   line.replaceChildren();
+   const route=item.destination?'跨会话 · '+window.WechatNames.display(item.destination)+' · '+item.part+' / '+item.total:'';
+   const label=[kinds[item.kind]||'消息',route,item.kind==='voice'&&item.parts?'语音分片 '+item.parts+' 段':'',item.previous?'切换前的记录':'',item.paused?'原任务已暂停':'',live?'本次查询':'本机记录',labels[item.state]||'结果待核对'].filter(Boolean).join(' · ');
+   node(line,'span',label);
+   if(item.job)node(line,'p','任务编号 '+item.job+(item.server_id?' · 受理编号 '+item.server_id:''),'hint');
+   else if(item.server_id)node(line,'p','受理编号 '+item.server_id,'hint');
+   if(!item.can_check)return;
+   const check=button(line,'核对原回执',async()=>{
+    if(!alive())return;
+    check.disabled=true;check.textContent='核对中…';
+    try{
+     const result=await query({scope,ref:item.ref});
+     if(alive())paint(line,result.item,scope,true);
+    }catch(e){if(alive()){check.disabled=false;check.textContent='核对原回执';notice.textContent=e.message}}
+   });
+   const notice=node(line,'span','','hint');
+  }
+  const list=button(actions,'查看投递记录',async()=>{
+   if(!alive())return;
+   if(!panel.hidden){panel.hidden=true;list.textContent='查看投递记录';return}
+   panel.hidden=false;panel.replaceChildren();list.disabled=true;list.textContent='正在读取…';
+   try{
+    const data=await query({});
+    if(!alive())return;
+    if(!data.items.length)node(panel,'p','当前账号没有可关联的聊天投递记录。定时发送请到「提醒任务」核对。','hint');
+    else node(panel,'p','仅查询原发送记录，不会重试或恢复发送。受理结果不代表对方已查看。','hint');
+    for(const item of data.items)paint(node(panel,'div',undefined,'round-step-content'),item,data.scope);
+   }catch(e){if(alive())node(panel,'p',e.message,'hint')}
+   finally{if(alive()){list.disabled=false;list.textContent='收起投递记录'}}
+  });
+ }
  function openRound(round){
   const popup=window.WechatDialogs.open({title:round.source+' · 执行过程',subtitle:time(round.time)+' · '+round.lifecycle});
   if(!round.system){
@@ -356,6 +398,7 @@
     action('无记忆再试','/api/logs/round/retry','fresh').className='secondary';
    }
    action('取消回合','/api/logs/round/cancel').className='secondary';
+   roundReceipts(popup,actions,round);
   }
   fillRound(popup.body,round);return popup;
  }
