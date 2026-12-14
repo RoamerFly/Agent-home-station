@@ -35,7 +35,7 @@ ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.3", "desktop", "run-obs.ps1
                  "station-speech": ("speech-tool", "0.1.3", "cli", "run-speech.ps1"),
                  "rvc": ("rvc-tool", "0.1.3", "cli", "run-rvc.ps1"),
                  "yue": ("yue-tool", "0.1.3", "cli", "run-service.ps1")}
-PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
+PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.16",
                   "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4",
                   "media-understanding": "0.2.6"}
 # Native preview versions are independent of the legacy adapter versions.
@@ -59,7 +59,9 @@ LEGACY_TOOLS = {
 }
 
 
-def plan(kind, key, wechat_runtime=None):
+def plan(kind, key, wechat_runtime=None, document_runtime=None):
+    if document_runtime is not None and (kind, key) != ("tool", "document-workshop"):
+        raise ValueError("Only document-workshop accepts a document runtime")
     if wechat_runtime is not None and (kind, key) != ("application", "wechat"):
         raise ValueError("Only the independent WeChat app accepts a native runtime")
     entries = {"application": APPLICATIONS, "tool": TOOLS}.get(kind, {})
@@ -69,7 +71,8 @@ def plan(kind, key, wechat_runtime=None):
         raise ValueError(f"{key} 不单独出包。请按用途选择 {choices}。{migration['note']}")
     if key not in entries:
         raise ValueError("This component has no independent Windows build target")
-    return {"target": kind, "id": key, "entrypoint": entries[key][1],
+    return {**({"document_pdf": True} if document_runtime is not None else {}),
+            "target": kind, "id": key, "entrypoint": entries[key][1],
             "applications": [key] if kind == "application" else [],
             "public_tools": [key] if kind == "tool" else [],
             "station": False, "managed_python": kind == "tool" and key not in ADAPTER_TOOLS, "wechat_runtime": wechat_runtime is not None,
@@ -832,7 +835,45 @@ def build_adapter_tool(selected, output):
                 executable_sha256=doc["files"][entry])
 
 
-def build_portable_tool(selected, output):
+def stage_document_pdf(source, root):
+    """Select only the reviewed offline Python modules, notices and OFL font."""
+    from prepare_document_runtime import verify_runtime
+    source = source.absolute()
+    manifest = verify_runtime(source)
+    notices = {"python-packages/reportlab-4.4.9.dist-info/licenses/LICENSE",
+               "python-packages/pypdf-6.21.4.dist-info/licenses/LICENSE",
+               "python-packages/charset_normalizer-3.5.2.dist-info/licenses/LICENSE"}
+    font = "fonts/NotoSansSC-VariableFont_wght.ttf"
+    packages = ("python-packages/reportlab/", "python-packages/pypdf/", "python-packages/charset_normalizer/")
+    files = {name: sha for name, sha in manifest["files"].items()
+             if name.startswith(packages) and name.endswith(".py") or
+             name in notices or name in (font, "fonts/OFL-1.1.txt")}
+    signature = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    if signature != "cf7a6efcbc7f7be81ee838cb1a1d1adadeba2dc1e3a776c05bd82256deaff6a0":
+        raise ValueError("Unexpected PDF modules, notices or font")
+    # Let zipimport open a single read-only module collection. Keep notices
+    # and the font on disk so readers and the font renderer can open them.
+    modules = "runtime/pdf/modules.zip"
+    added = [modules]
+    (root / modules).parent.mkdir()
+    with zipfile.ZipFile(root / modules, "x") as archive:
+        for name, sha in sorted(files.items()):
+            relative = name.removeprefix("python-packages/")
+            data = (source / name).read_bytes()
+            if hashlib.sha256(data).hexdigest() != sha:
+                raise ValueError("PDF dependency changed during packaging")
+            if relative.endswith(".py"):
+                archive.writestr(zipfile.ZipInfo(relative), data, compress_type=zipfile.ZIP_DEFLATED)
+            else:
+                dest = "runtime/pdf/" + relative
+                target = root / dest
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                added.append(dest)
+    return added
+
+
+def build_portable_tool(selected, output, document_runtime=None):
     """Add an owner CLI to a single verified MCP package, retaining its hosted interface."""
     key = selected["id"]
     revision, modified = source_state()
@@ -872,6 +913,15 @@ def build_portable_tool(selected, output):
                    source_modified=modified, standalone={"mode": "cli", "entrypoint": entry})
         doc["platforms"] = [PLATFORM]
         if key == "document-workshop":
+            (root / "runtime/portable_pdf.py").write_bytes((wrapper / "portable_pdf.py").read_bytes())
+            extra.append("runtime/portable_pdf.py")
+            if document_runtime is not None:
+                extra.extend(stage_document_pdf(document_runtime, root))
+                doc["version"] = "0.1.17"
+                guide.write_text(guide.read_text(encoding="utf8").replace(
+                    "Windows x64 独立版", "Windows x64 独立版（含 PDF 文字提取与 DOCX 导出）", 1), encoding="utf8")
+            # The MCP transport still requires the host's approved converter.
+            # Do not advertise the local owner's CLI as a host permission.
             caps = json.loads((root / "capabilities.json").read_bytes())
             for item in caps["capabilities"]:
                 if item["id"] == "document.export_pdf":
@@ -892,8 +942,8 @@ def build_portable_tool(selected, output):
                 executable_sha256=doc["files"][entry])
 
 
-def build(kind, key, output, wechat_runtime=None):
-    selected = plan(kind, key, wechat_runtime)
+def build(kind, key, output, wechat_runtime=None, document_runtime=None):
+    selected = plan(kind, key, wechat_runtime, document_runtime)
     if os.name != "nt":
         raise ValueError("This build requires Windows")
     output = Path(os.path.abspath(output))
@@ -903,7 +953,7 @@ def build(kind, key, output, wechat_runtime=None):
     if kind == "tool" and key in ADAPTER_TOOLS:
         return build_adapter_tool(selected, output)
     if kind == "tool" and key in PORTABLE_TOOLS:
-        return build_portable_tool(selected, output)
+        return build_portable_tool(selected, output, document_runtime)
     app = kind == "application"
     name, exe = (APPLICATIONS if app else TOOLS)[key]
     revision, modified = source_state()
@@ -970,12 +1020,13 @@ def main():
     parser.add_argument("--id", required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--wechat-runtime", type=Path)
+    parser.add_argument("--document-runtime", type=Path, help="已审查的离线 PDF 依赖目录")
     parser.add_argument("--plan", action="store_true")
     args = parser.parse_args()
     if not args.plan and not args.output:
         parser.error("Specify a new --output directory")
     try:
-        result = plan(args.kind, args.id, args.wechat_runtime) if args.plan else build(args.kind, args.id, args.output, args.wechat_runtime)
+        result = plan(args.kind, args.id, args.wechat_runtime, args.document_runtime) if args.plan else build(args.kind, args.id, args.output, args.wechat_runtime, args.document_runtime)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print(json.dumps(result))

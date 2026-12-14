@@ -1,4 +1,4 @@
-# 文档工坊 · Windows x64 基础包
+# 文档工坊 · Windows x64 独立版
 
 解压后双击 **Tool.exe**，选择一个本地文件。
 
@@ -6,7 +6,22 @@
 - 打开 Excel 的 XLSX 可以阅读已保存的内容。公式使用文件中的缓存结果，不重新计算。
 - 打开 UTF-8 文本可以输入标题，并将各行写成可编辑的 Word 段落。输出文件须为新的 DOCX。
 
-移动时保留整个 `document-workshop` 文件夹。可单独运行，也可放入工作站的 `publictools` 目录。基础包自带解释器。PDF 转换、OCR 和页面渲染另需相应环境，本包未附带。文档内容来自输入文件，请自行判断其中的信息。
+移动时保留整个 `document-workshop` 文件夹。可单独运行，也可放入工作站的 `publictools` 目录。随包自带解释器。基础版只含上述功能。带 PDF 的版本可在选择文件时看到 PDF 选项。文档内容来自输入文件，请自行判断其中的信息。
+
+## 带 PDF 的版本
+
+- 选择 DOCX，预览结束后输入 `P`，另选新文件名导出 PDF。支持正文、标题、简单表格及部分嵌入图片。保存前会回读 PDF 并比对归一化的文字。请自行检查分页、字体、图片和表格位置。复杂排版可能无法转换。
+- 选择 PDF，回车可从指定页阅读，输入 `T` 可选页并另存为 UTF-8 文本。只处理已有的文字层。没有可提取文字的页会单独标出。扫描件 OCR、加密 PDF 和页面渲染未包含。
+- 在 PowerShell 中也可以使用以下命令。页码从 1 开始，未填页数时读到末页。`next_page` 给出下一组页码，`next_text_offset` 用于继续读取同一组页面。
+
+```powershell
+.\Tool.exe export-pdf --input "记录.docx" --output "打印版.pdf"
+.\Tool.exe inspect --input "打印版.pdf" --start-page 1 --page-limit 2 --limit 2000
+.\Tool.exe extract-text --input "打印版.pdf" --output "提取内容.txt"
+.\Tool.exe verify --input "打印版.pdf" --expect "会议记录"
+```
+
+PDF 版使用随包的离线 ReportLab、pypdf、charset_normalizer 和 Noto Sans SC，许可文件位于 `runtime/pdf` 的各组件目录。工作站受管接口仍按宿主授权和运行环境提供功能。
 
 ## 命令行
 

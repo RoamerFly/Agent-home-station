@@ -80,9 +80,12 @@ def build_base(work, output, revision):
     return row
 
 
-def build_one(work, output, revision, kind, key, label, runtime):
+def build_one(work, output, revision, kind, key, label, runtime, document_runtime=None):
     root = work / key
-    meta = build(kind, key, root, runtime if key == "wechat" else None)
+    pdf = document_runtime if key == "document-workshop" else None
+    if pdf is not None:
+        label = "文档工坊（DOCX、XLSX、PDF）"
+    meta = build(kind, key, root, runtime if key == "wechat" else None, pdf)
     app = kind == "application"
     descriptor = "app.json" if app else "plugin.json"
     doc = json.loads((root / descriptor).read_bytes())
@@ -114,6 +117,9 @@ def migration_index(rows):
 
 
 def guide(rows, revision):
+    docs = ("文档工坊含独立 PDF 文字提取和 DOCX 导出，扫描件 OCR 另需环境。" if
+            any(r["id"] == "document-workshop" and "PDF" in r["name"] for r in rows)
+            else "文档基础包不含 OCR、PDF 转换或字体资源。")
     old_names = []
     for item in migration_index(rows):
         choices = "<br>".join(f"{r['purpose']} `{r['archive']}`" for r in item["replacements"])
@@ -219,7 +225,7 @@ def guide(rows, revision):
 ## 当前范围
 
 - 微信包带有核验过的 Windows 运行组件，未带账号。请勿让两个实例同时接管同一账号。
-- 音频工坊处理 WAV。文档基础包不含 OCR、PDF 转换或字体资源。视频号账号读取需要微信工作台。
+- 音频工坊处理 WAV。{docs}视频号账号读取需要微信工作台。
 - 外部工具需自行登记服务。OBS 只读本机预览。不要把个人密钥、登录文件或模型放入共享压缩包。
 - 此目录仅提供本地预览，未完成正式发布、全新电脑和所有组合的验收。
 """
@@ -237,7 +243,7 @@ def build_installer(directory):
                    env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
 
 
-def assemble(output, runtime):
+def assemble(output, runtime, document_runtime=None):
     revision, modified = source_state()
     if os.name != "nt" or modified:
         raise ValueError("Use clean Windows sources")
@@ -253,7 +259,7 @@ def assemble(output, runtime):
         for kind, components in (("application", APPS), ("tool", TOOLS)):
             for key, label in components.items():
                 print("Building", key, flush=True)
-                rows.append(build_one(work, candidate, revision, kind, key, label, runtime))
+                rows.append(build_one(work, candidate, revision, kind, key, label, runtime, document_runtime))
         write_json(candidate / "组件兼容性.json", dict(source_revision=revision, platform="windows-amd64",
                                                   channel="development-preview", components=rows,
                                                   legacy_tools=migration_index(rows)))
@@ -271,5 +277,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="构建本地 Windows 独立预览包及安装说明")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--wechat-runtime", type=Path, required=True)
+    parser.add_argument("--document-runtime", type=Path)
     options = parser.parse_args()
-    assemble(options.output, options.wechat_runtime)
+    assemble(options.output, options.wechat_runtime, options.document_runtime)
