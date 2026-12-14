@@ -72,12 +72,36 @@ func (t *stationAttachmentTools) wechatProjectGrant(ctx context.Context) (*wecha
 // conversation policy and a live home grant. Only the legacy one needs Python.
 func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independent bool) (*wechatProjectGrant, error) {
 	s, in := t.projectScope, t.trace
-	if s == nil || s.worker == nil || s.grants == nil || t.store == nil || t.native == nil || t.blocked == nil || t.projects == nil ||
+	if s == nil || s.grants == nil || t.native == nil || t.blocked == nil || !t.scopeAllowed(in, s.read) {
+		return nil, errWechatProject
+	}
+	proof, err := t.ownerMessage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	grants, err := s.grants.load()
+	if err != nil || !grants.Files {
+		return nil, errWechatProject
+	}
+	return t.projectFromOwner(ctx, independent, proof, grants)
+}
+
+type ownerMessageProof struct {
+	state         stationWechatOwnerState
+	stamp         time.Time
+	event         string
+	revision      uint64
+	eventRevision int
+}
+
+func (t *stationAttachmentTools) ownerMessage(ctx context.Context) (*ownerMessageProof, error) {
+	s, in := t.projectScope, t.trace
+	if s == nil || s.worker == nil || t.store == nil || t.native == nil || t.blocked == nil || t.projects == nil ||
 		in.Channel != "wechat" || in.Mode != "direct" || !in.Directed || in.HistoricalReview || in.BackgroundResult || in.ConversationDelivery ||
 		in.SourceOnlyContext || in.OriginTraceID != "" || in.TaskID != "" || in.PrivateQuote != "" || t.cross != nil || in.TraceID == "" || in.Sender == "" ||
 		in.IsGroup != wechatapp.ValidGroup(in.Thread) || (!in.IsGroup && in.Thread != in.Sender) ||
 		t.crossConnection != s.worker.connectionID || t.crossConnection != wechatapp.ConnectionID(in.Account) ||
-		!t.scopeAllowed(in, s.reply) || !t.scopeAllowed(in, s.read) || ctx.Err() != nil {
+		!t.scopeAllowed(in, s.reply) || ctx.Err() != nil {
 		return nil, errWechatProject
 	}
 	source, ok := t.store.SourceForInput(in)
@@ -104,10 +128,13 @@ func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independen
 	if err != nil || record.LocalOwner == nil || !record.LocalOwner.HomeAccess || record.LocalOwner.ID != b.Owner || record.FishID != b.Fish {
 		return nil, errWechatProject
 	}
-	grants, err := s.grants.load()
-	if err != nil || !grants.Files {
-		return nil, errWechatProject
-	}
+	return &ownerMessageProof{state: state, stamp: stamp, event: localCheckpointKey(source.EventID, event.Hash), revision: record.LocalOwner.Revision, eventRevision: event.Revision}, nil
+}
+
+func (t *stationAttachmentTools) projectFromOwner(ctx context.Context, independent bool, proof *ownerMessageProof, grants localToolGrants) (*wechatProjectGrant, error) {
+	s, in := t.projectScope, t.trace
+	state, stamp := proof.state, proof.stamp
+	b := state.Binding
 	account := localCheckpointKey("wechat-project-account", b.Fish, b.Owner, t.crossConnection, in.Account)
 	root := filepath.Join(t.projects.home.root, "WeChat Projects", account[:32], "conversations")
 	if rel, e := filepath.Rel(root, t.projects.home.dataDir); e == nil && (rel == "." || filepath.IsLocal(rel)) {
@@ -115,17 +142,17 @@ func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independen
 	}
 	directory := filepath.Join(root, localCheckpointKey(account, in.Thread)[:32])
 	g := &wechatProjectGrant{global: !in.IsGroup && t.scopeAllowed(in, s.account), grantsRevision: grants.Revision, ownerRevision: state.Revision, accountRoot: root,
-		event: localCheckpointKey(source.EventID, event.Hash), eventRevision: event.Revision,
-		home: localWorkspaceGrant{FishID: b.Fish, OwnerID: b.Owner, Revision: record.LocalOwner.Revision, Directory: directory}}
+		event: proof.event, eventRevision: proof.eventRevision,
+		home: localWorkspaceGrant{FishID: b.Fish, OwnerID: b.Owner, Revision: proof.revision, Directory: directory}}
 	if independent {
-		g.version = localCheckpointKey("wechat-native-files-v1", directory, state.Revision, b.Sender, record.LocalOwner.Revision, grants.Revision, s.reply[in.Thread], s.read[in.Thread], s.write[in.Thread])
+		g.version = localCheckpointKey("wechat-native-files-v1", directory, state.Revision, b.Sender, proof.revision, grants.Revision, s.reply[in.Thread], s.read[in.Thread], s.write[in.Thread])
 		g.loadWechatSources(ctx, t, grants, state, stamp, t.scopeAllowed(in, s.write))
 		return g, nil
 	}
 	if !t.projects.runtimeReady() {
 		return nil, errWechatProject
 	}
-	host, err := t.projects.forFish(record.FishID)
+	host, err := t.projects.forFish(b.Fish)
 	if err != nil {
 		return nil, errWechatProject
 	}
@@ -149,7 +176,7 @@ func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independen
 	if !slices.ContainsFunc(g.tools, func(row projectplugin.Tool) bool { return row.Name == "server_status" }) {
 		return nil, errWechatProject
 	}
-	g.version = localCheckpointKey("wechat-files-v1", directory, state.Revision, b.Sender, record.LocalOwner.Revision, grants.Revision,
+	g.version = localCheckpointKey("wechat-files-v1", directory, state.Revision, b.Sender, proof.revision, grants.Revision,
 		s.reply[in.Thread], s.read[in.Thread], s.write[in.Thread], s.account[in.Thread], g.global, g.tools, installed.Digest, installed.Revision, cfg.Revision)
 	g.loadWechatSources(ctx, t, grants, state, stamp, slices.ContainsFunc(g.tools, func(tool projectplugin.Tool) bool { return tool.Name == "server_write" }))
 	return g, nil
@@ -164,6 +191,9 @@ func (g *wechatProjectGrant) check(ctx context.Context, t *stationAttachmentTool
 }
 
 func (t *stationAttachmentTools) ValidateGenerationSources(ctx context.Context) error {
+	if err := t.readers.validate(ctx); err != nil {
+		return err
+	}
 	if err := t.checkCrossResults(ctx); err != nil {
 		return err
 	}

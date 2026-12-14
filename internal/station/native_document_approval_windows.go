@@ -99,10 +99,23 @@ func (s *localProjectTools) readWorkshopApproval(kind workshop, caller string) (
 }
 
 func validWorkshop(kind workshop, p discoveredToolPackage) bool {
+	if kind.reader() && p.Files["runtime/ReadPublic.exe"] == "" {
+		return false
+	}
 	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && p.Files["runtime/standalone.py"] != "" && pluginhost.DependencyCompatible(kind.versions, p.Version)
 }
 
 func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop) map[string]string {
+	// Public readers bind the live owner and package, with no project rights.
+	if kind.reader() {
+		keys := map[string]string{}
+		if key := s.readerOwnerKey(kind); key != "" {
+			for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
+				keys[caller] = key
+			}
+		}
+		return keys
+	}
 	a, err := s.readProjectApproval()
 	if err != nil || len(a.Targets) == 0 {
 		return nil
@@ -160,7 +173,7 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 				v.Native.StationAuthorized = true
 				if !v.Installed {
 					v.BusinessState = "native_read_only"
-					if kind != documentWorkshop {
+					if kind != documentWorkshop && !kind.reader() {
 						v.BusinessState = "native_file_access"
 					}
 				}
@@ -180,6 +193,10 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 			v.NativeDocumentOutput = r
 		case audioWorkshop:
 			v.NativeAudio = r
+		default:
+			if kind.reader() {
+				v.NativeReader = r
+			}
 		}
 	}
 }
@@ -228,7 +245,7 @@ func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
-		if d.Caller == "wechat" {
+		if d.Caller == "wechat" || kind.reader() {
 			next.Since = time.Now().UTC().Format(time.RFC3339Nano)
 		}
 	case "disable":
@@ -253,7 +270,11 @@ func (s *localProjectTools) workshopApprovalRoute(kind workshop, route string, o
 		}
 		active := func() bool { _, _, ok := owner.Lookup(r); return ok && r.Context().Err() == nil }
 		if s.decideWorkshop(r.Context(), kind, d, active) != nil {
-			websession.Fail(w, 409, "未保存。请刷新并核对"+kind.label+"版本及当前入口的项目授权。")
+			message := "未保存。请刷新并核对" + kind.label + "版本及当前入口的项目授权。"
+			if kind.reader() {
+				message = "请刷新并核对当前主人、" + kind.label + "版本和联网授权。"
+			}
+			websession.Fail(w, 409, message)
 			return
 		}
 		websession.Respond(w, 200, map[string]bool{"saved": true})

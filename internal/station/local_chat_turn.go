@@ -87,6 +87,9 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 	tools := h.tools(store, in)
 	tools.run = run
 	tools.bindNativeProject(active)
+	if continuationID == "" && in.TaskID == "" && !in.HistoricalReview && !in.BackgroundResult && in.OriginThread == "" && !in.SilentExecution && in.RecoveryPrivacy == nil && in.ReplayNonce == "" {
+		tools.bindReaders(active)
+	}
 	defer tools.closeExternalMCP()
 	if err := tools.restoreMemoryEvidence(ctx); err != nil {
 		return fail(409, "原请求的跨来源资料或授权已变化，未调用模型")

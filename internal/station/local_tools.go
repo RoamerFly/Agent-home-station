@@ -20,6 +20,8 @@ import (
 )
 
 const (
+	nativeWebName            = "public_web"
+	nativeShareName          = "public_share"
 	nativeDocumentOutputName = "project_workspace_document_output"
 	nativeAudioName          = "project_workspace_audio"
 	nativeDocumentName       = "project_workspace_document"
@@ -78,6 +80,7 @@ type localToolSet struct {
 	homeRevision    uint64
 	fileEvidence    *localWorkspaceGrant
 	mediaChecks     map[string]func(context.Context) error
+	readers         *readerTurn
 	audioEvidence   []localAudioProof
 	sourceEvidence  []localSourceGrant
 	comfySharedOnly bool
@@ -184,6 +187,9 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := t.readers.validate(ctx); err != nil {
+		return err
+	}
 	for _, proof := range t.audioEvidence {
 		if !proof.current(ctx, t) {
 			return errAudioAccess
@@ -263,6 +269,7 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	if t.projectTools != nil && !t.inspectOnly {
 		all = append(all, stationLifecycleTools()...)
 	}
+	all = append(all, t.readers.tools(ctx)...)
 	all = append(all, t.localExternalHTTPTools(ctx)...)
 	all = append(all, t.localExternalTaskTools(ctx)...)
 	all = append(all, t.localExternalMCPTools(ctx)...)
@@ -363,6 +370,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		default:
 			return "", apphost.ErrObservationForbidden
 		}
+	}
+	if name == nativeWebName || name == nativeShareName {
+		return t.readers.call(ctx, name, raw)
 	}
 	if name == nativeChangeName || name == nativeTaskName || name == nativeRunName {
 		return t.callNativeChange(ctx, name, raw)

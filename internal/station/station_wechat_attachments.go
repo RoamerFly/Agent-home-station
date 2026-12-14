@@ -277,6 +277,7 @@ type stationAttachmentTools struct {
 	projectOwnerAllowed func(companion.Input) bool
 	projectScope        *wechatProjectScope
 	projectUsed         *wechatProjectGrant
+	readers             *readerTurn
 	fileTurn            wechatFileTurn
 	audioUsed           []wechatAudioEvidence
 	speechMu            *sync.Mutex
@@ -298,6 +299,7 @@ func (t *stationAttachmentTools) ForkTools() companion.ToolAccess {
 	copy.legacyReadCursors = nil
 	copy.cross = nil
 	copy.projectUsed = nil
+	copy.readers = nil
 	copy.fileTurn = wechatFileTurn{}
 	copy.audioUsed = nil
 	return &copy
@@ -307,6 +309,7 @@ func (t *stationAttachmentTools) SetTrace(in companion.Input) {
 	t.trace, t.prepared, t.readCursors, t.legacyReadCursors = in, nil, wechatapp.HistoryCursors{}, nil
 	t.cross = nil
 	t.projectUsed = nil
+	t.readers = nil
 	t.fileTurn = wechatFileTurn{}
 	t.audioUsed = nil
 }
@@ -365,6 +368,10 @@ func (t *stationAttachmentTools) List(ctx context.Context) ([]mcptools.Tool, err
 	tools = append(tools, t.publicYuETools(ctx)...)
 	tools = append(tools, t.publicRVCTools(ctx)...)
 	tools = append(tools, t.publicExternalCatalogTools(ctx)...)
+	if t.readers == nil {
+		t.bindReaders(ctx)
+	}
+	tools = append(tools, t.readers.tools(ctx)...)
 	tools = append(tools, t.wechatProjectTools(ctx)...)
 	tools = append(tools, t.listWechatFiles(ctx)...)
 	tools = append(tools, t.publicAudioCppTools(ctx)...)
@@ -436,6 +443,9 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	}
 	if t.trace.PrivateQuote != "" || t.cross != nil && t.cross.Required {
 		return "", errors.New("跨会话查询结果仅供本轮私聊答复，其他工具请另起请求")
+	}
+	if name == nativeWebName || name == nativeShareName {
+		return t.readers.call(ctx, name, raw)
 	}
 	if strings.HasPrefix(name, wechatFilePrefix) {
 		return t.callWechatFile(ctx, name, raw)
