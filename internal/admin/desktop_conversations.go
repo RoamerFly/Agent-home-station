@@ -140,7 +140,7 @@ func (a *stationConversationAccess) checkHistory(ctx context.Context) error {
 }
 func (a *stationConversationAccess) RequestScopedMemory() bool { return a.read }
 func (a *stationConversationAccess) EphemeralToolResult(name string) bool {
-	return name == privateAudioTool || name == privateDocumentTool || a.historyOperation(name)
+	return name == privateDocumentOutputTool || name == privateAudioTool || name == privateDocumentTool || a.historyOperation(name)
 }
 func (a *stationConversationAccess) historyOperation(name string) bool {
 	return name == "wechat_conversations" || name == "wechat_read" || name == "wechat_message_read" || name == "tool_output_read" || name == "wechat_file_read" || name == "wechat_forward_file" || name == "agent_reminder" || name == "agent_clock"

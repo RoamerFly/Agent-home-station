@@ -31,22 +31,24 @@ type desktopProjects struct {
 	mu          sync.Mutex
 }
 type desktopGrant struct {
-	Audio    portablebridge.Approval
-	Document documentbridge.Approval
+	DocumentOutput documentbridge.Approval
+	Audio          portablebridge.Approval
+	Document       documentbridge.Approval
 	projectbridge.Chat
 	Thread, Directory, Pin string
 	Since                  time.Time
 }
 type desktopApproval struct {
-	Audio     portablebridge.Approval `json:"audio,omitempty"`
-	Document  documentbridge.Approval `json:"document,omitempty"`
-	Action    string                  `json:"action"`
-	Previous  string                  `json:"previous"`
-	Pin       string                  `json:"pin"`
-	Thread    string                  `json:"thread"`
-	Directory string                  `json:"directory"`
-	Ops       []string                `json:"operations"`
-	Program   projectbridge.Program   `json:"approval"`
+	DocumentOutput documentbridge.Approval `json:"document_output,omitempty"`
+	Audio          portablebridge.Approval `json:"audio,omitempty"`
+	Document       documentbridge.Approval `json:"document,omitempty"`
+	Action         string                  `json:"action"`
+	Previous       string                  `json:"previous"`
+	Pin            string                  `json:"pin"`
+	Thread         string                  `json:"thread"`
+	Directory      string                  `json:"directory"`
+	Ops            []string                `json:"operations"`
+	Program        projectbridge.Program   `json:"approval"`
 }
 
 func (b windowsBridge) projects(m *Manager) desktopProjectHost {
@@ -186,6 +188,10 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		if doc.Descriptor != "" {
 			out["document"] = doc
 		}
+		if old.DocumentOutput.Descriptor != "" {
+			out["document_output_enabled"] = true
+			out["document_output_ready"] = pol.Write && old.outputAllowed() && old.DocumentOutput == doc
+		}
 		if old.Document.Descriptor != "" {
 			out["document_enabled"] = true
 			out["document_ready"] = old.documentAllowed() && old.Document == doc
@@ -218,6 +224,11 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 			return nil, audiobridge.ErrAccess
 		}
 	}
+	if q.DocumentOutput != (documentbridge.Approval{}) {
+		if doc.Descriptor == "" || q.DocumentOutput != doc || !slices.Contains(q.Ops, "read") || !slices.Contains(q.Ops, "create") || !projectbridge.SeparateDirectory(dir, doc.Directory) {
+			return nil, documentbridge.ErrAccess
+		}
+	}
 	if q.Document != (documentbridge.Approval{}) {
 		if doc.Descriptor == "" || q.Document != doc || !slices.Contains(q.Ops, "read") || !projectbridge.SeparateDirectory(dir, doc.Directory) {
 			return nil, documentbridge.ErrAccess
@@ -232,7 +243,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		}
 	}
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
-	g := desktopGrant{Audio: q.Audio, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	g := desktopGrant{Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
 	owner := projecttask.Access{Caller: "local-owner", State: g.State}
 	access := g.Access("wechat")
 	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {

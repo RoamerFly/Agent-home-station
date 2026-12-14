@@ -74,6 +74,8 @@
   function resetProject(){
     projectRequest++;projectSnapshot=null;
     $('#project-info').textContent='';
+    $('#project-document-output').hidden=true;
+    $('#project-document-output-enable').checked=false;
     $('#project-audio').hidden=true;
     $('#project-audio-enable').checked=false;
     $('#project-audio-version').textContent=$('#project-audio-hashes').textContent='';
@@ -94,6 +96,11 @@
         body.operations=Array.from(document.querySelectorAll('#project-rights input:checked'),el=>el.value);
         if(!body.directory||!body.operations.length){info.textContent='请输入项目目录并选择权限。';return}
         const permissions=body.operations.map(op=>projectLabels[op]);
+        if($('#project-document-output-enable').checked){
+          if(!previous.document||!body.operations.includes('read')||!body.operations.includes('create')){info.textContent='请核对文档工坊并允许读取和新建文件。';return}
+          body.document_output=previous.document;
+          permissions.push('文档另存（在本机项目内创建新文件）');
+        }
         if($('#project-audio-enable').checked){
           if(!previous.audio||!body.operations.includes('read')||!body.operations.includes('create')){info.textContent='请核对音频工坊并允许读取和新建文件。';return}
           body.audio=previous.audio;
@@ -130,7 +137,7 @@
       const source=v.source==='station'?'工作站 AI':'独立 AI';
       $('#project-revoke').hidden=!v.previous;
       if(v.previous){
-        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
+        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
         return;
       }
       if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}
@@ -165,6 +172,15 @@
         read.addEventListener('change',sync);
         sync();
         $('#project-document').hidden=false;
+        if(v.write){
+          const create=$('#project-rights input[value="create"]'),output=$('#project-document-output-enable');
+          const refresh=()=>{output.disabled=!read.checked||!create.checked;if(output.disabled)output.checked=false;};
+          read.addEventListener('change',refresh);
+          create.addEventListener('change',refresh);
+          refresh();
+          $('#project-document-output-scope').textContent='需允许读取和新建文件。可从文本生成 Word、另存标题字号修改版'+(doc.pdf?'、导出 PDF 和提取文字':'')+(doc.ocr?'、另存识别文字':'')+'。文件只保存在本机项目。';
+          $('#project-document-output').hidden=false;
+        }
       }
       $('#project-fields').hidden=false;
     }catch(e){if(id===projectRequest)info.textContent=e.message}
@@ -173,7 +189,7 @@
     $('#project-'+key).addEventListener('click',()=>projectAction(action));
   }
   for(const field of ['project-thread','project-path']){
-    $('#'+field).addEventListener('input',()=>{$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
+    $('#'+field).addEventListener('input',()=>{$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
   }
   window.addEventListener('wechat-admin:logout',resetProject);
   let sourceCheck=0;

@@ -376,7 +376,7 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 				}
 			}
 			if workbenchlink.IsProjectTool(d.Tool) {
-				label = map[string]string{"project_workspace_audio": "裁剪音频", "project_workspace_document": "查读文档", "server_status": "项目权限", "server_list": "目录列表", "server_search": "项目搜索", "server_read": "读取文件", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "编辑文件", "server_delete": "回收文件", "server_restore": "恢复文件", "server_move": "移动文件", "server_rename": "重命名", "server_copy": "复制文件"}[d.Tool]
+				label = map[string]string{"project_workspace_document_output": "另存文档", "project_workspace_audio": "裁剪音频", "project_workspace_document": "查读文档", "server_status": "项目权限", "server_list": "目录列表", "server_search": "项目搜索", "server_read": "读取文件", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "编辑文件", "server_delete": "回收文件", "server_restore": "恢复文件", "server_move": "移动文件", "server_rename": "重命名", "server_copy": "复制文件"}[d.Tool]
 			}
 			reads = append(reads, label)
 			payload, _ := json.Marshal(map[string]string{"source": "untrusted_tool_result", "tool": d.Tool, "result": result})

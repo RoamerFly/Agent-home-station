@@ -268,7 +268,7 @@ window.createWorkbenchChat = function(host,api,files) {
       const options=element("div","cw-project-rights");
       const rights=[["list","列出目录"],["read","读取文件"],["search","搜索"],["mkdir","新建目录"],
         ["create","新建文件"],["edit","编辑文件"],["copy_file","复制文件"],["rename_file","重命名"],["move_file","移动文件"],["delete_file","回收文件"],["restore_file","恢复文件"]];
-      const summary=(directory,ops,docs,audio)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[]).join("、");
+      const summary=(directory,ops,docs,audio,output)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[],output?["文档另存"]:[]).join("、");
       const selected=()=>Array.from(options.querySelectorAll("input:checked"),i=>i.value);
       for(const [key,label] of rights){
         const box=element("input");
@@ -301,6 +301,20 @@ window.createWorkbenchChat = function(host,api,files) {
       };
       const kinds=["DOCX","XLSX",...(doc?.pdf?["PDF"]:[]),...(doc?.ocr?["图片与扫描件 OCR"]:[])];
       const enableDoc=extra(doc,"文档工坊","文档查读",["read"],"需允许读取文件。仅处理本目录文件副本，提取的文字会返回当前模型。支持 "+kinds.join("、")+"。");
+      const enableOutput=element("input");
+      if(doc){
+        enableOutput.type="checkbox";
+        const sync=()=>{
+          const ops=selected();
+          enableOutput.disabled=!ops.includes("read")||!ops.includes("create");
+          if(enableOutput.disabled)enableOutput.checked=false;
+        };
+        sync();
+        options.addEventListener("change",sync);
+        path.addEventListener("input",()=>{enableOutput.checked=false;sync();});
+        body.append(field("文档另存",element("div","cw-project-rights",element("label","",enableOutput,"信任此版本的文档工坊，允许另存新文件"))),
+          element("p","muted","需允许读取和新建文件。可从文本生成 Word、另存标题字号修改版"+(doc.pdf?"、导出 PDF 和提取文字":"")+(doc.ocr?"、另存识别文字":"")+"。"));
+      }
       const enableAudio=extra(audio,"音频工坊","音频剪辑",["read","create"],"需允许读取和新建文件。可裁剪 PCM WAV 或转为单声道，另存为新 WAV。剪辑操作只向模型返回成品信息。");
       const changed=info.document_changed||info.audio_changed;
       status.textContent=changed?"上次授权的工坊已变化或不可用。请核对后重新授权，也可只使用项目开发工具。":"请核对目录与工具来源。新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
@@ -308,12 +322,13 @@ window.createWorkbenchChat = function(host,api,files) {
         const directory=path.value.trim().replace(/^"|"$/g,""),operations=selected();
         if(!directory||!operations.length)throw Error("请填入项目目录并选择权限。");
         const useDocument=!!enableDoc?.checked&&operations.includes("read");
+        const useOutput=!!doc&&enableOutput.checked&&operations.includes("read")&&operations.includes("create");
         const useAudio=!!enableAudio?.checked&&operations.includes("read")&&operations.includes("create");
-        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
-        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio));
+        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
+        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput));
       }));
       if(info.previous){
-        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled)));
+        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled,info.document_output_enabled)));
         body.addEventListener("input",()=>resume.remove());
         path.addEventListener("input",()=>{
           for(const box of options.querySelectorAll("input"))box.checked=["list","read","search"].includes(box.value);

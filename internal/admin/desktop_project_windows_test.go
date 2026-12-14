@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -131,6 +130,7 @@ func TestDesktopProjectSession(t *testing.T) {
 				t.Fatal("document package missing")
 			}
 			q.Document = doc
+			q.DocumentOutput = doc
 			bad := q
 			bad.Ops = []string{"list"}
 			if _, e := p.action(ctx, bad); e == nil {
@@ -198,8 +198,9 @@ func TestDesktopProjectSession(t *testing.T) {
 				t.Fatal("document result reusable on retry")
 			}
 			filename := source + ".docx"
-			if b, e := exec.Command(filepath.Join(q.Document.Directory, "Tool.exe"), "create", "--input", filepath.Join(root, file), "--output", filepath.Join(root, filename)).CombinedOutput(); e != nil {
-				t.Fatal(e, string(b))
+			makeDoc, _ := json.Marshal(map[string]string{"operation": "create", "path": file, "output": filename, "title": "Report"})
+			if got, err := s.Call(ctx, privateDocumentOutputTool, makeDoc); err != nil || !strings.Contains(got, "task_id") || strings.Contains(got, "synthetic-text") {
+				t.Fatal(err, got)
 			}
 			args, _ := json.Marshal(map[string]string{"operation": "inspect", "path": filename})
 			current := p.session()
@@ -258,7 +259,10 @@ func TestDesktopProjectSession(t *testing.T) {
 	rows, e := p.records()
 	expected := 2
 	if audio {
-		expected = 4
+		expected += 2
+	}
+	if docs != "" {
+		expected += 2
 	}
 	if e != nil || len(rows) != expected || rows[expected-1].State != "completed" {
 		t.Fatal(e, rows)

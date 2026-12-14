@@ -4,17 +4,13 @@ package audiobridge
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"wechat-bot/internal/localinput"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/portablebridge"
@@ -63,7 +59,7 @@ type coverage struct {
 	EOF       bool     `json:"eof"`
 }
 
-type Save func(path string, source io.Reader, size int64, digest string) (string, error)
+type Save = portablebridge.Save
 
 func Invoke(ctx context.Context, p portablebridge.Package, in portablebridge.Input, raw json.RawMessage, save Save) (string, error) {
 	var q request
@@ -104,16 +100,7 @@ func Invoke(ctx context.Context, p portablebridge.Package, in portablebridge.Inp
 		if v.Format != "wav" || v.Bits != 16 || v.Rate < 1 || v.Rate > 384000 || v.Channels < 1 || v.Channels > 8 || q.Channels == "mono" && v.Channels != 1 || v.Frames < 1 || v.Frames > 1_000_000_000 || v.Frames != r.Coverage.Frames || o.Size > 512<<20 || o.Size != 44+2*v.Frames*int64(v.Channels) {
 			return "", tooltask.ErrChanged
 		}
-		file, e := localinput.Open(filepath.Join(tmp, "result.wav"))
-		if e != nil {
-			return "", tooltask.ErrChanged
-		}
-		defer file.Close()
-		h := sha256.New()
-		if n, e := io.Copy(h, io.NewSectionReader(file, 0, file.Size)); e != nil || n != o.Size || fmt.Sprintf("%x", h.Sum(nil)) != o.Digest {
-			return "", tooltask.ErrChanged
-		}
-		task, e := save(q.Output, file, o.Size, o.Digest)
+		task, e := save.Verified(filepath.Join(tmp, "result.wav"), q.Output, o.Size, o.Digest)
 		if e != nil {
 			return "", e
 		}

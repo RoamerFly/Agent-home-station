@@ -34,6 +34,7 @@ type desktopProjectHost interface {
 }
 
 // Document results must be obtained anew from the active private grant.
+const privateDocumentOutputTool = "desktop_project_document_output"
 const privateAudioTool = "desktop_project_audio"
 const privateDocumentTool = "desktop_project_document"
 

@@ -29,6 +29,7 @@ var errProjectTool = projectbridge.ErrTool
 
 type projectProgram = projectbridge.Program
 type projectGrant struct {
+	DocumentOutput          documentbridge.Approval
 	Audio                   portablebridge.Approval
 	Document                documentbridge.Approval
 	Program                 projectProgram
@@ -40,19 +41,20 @@ type projectGrant struct {
 	Ops                     []string
 }
 type projectRequest struct {
-	Audio     portablebridge.Approval `json:"audio,omitempty"`
-	Document  documentbridge.Approval `json:"document,omitempty"`
-	Action    string                  `json:"action"`
-	Account   string                  `json:"account"`
-	Login     string                  `json:"login"`
-	Revision  string                  `json:"revision"`
-	ReadCache bool                    `json:"read_cache"`
-	Scope     string                  `json:"scope"`
-	Project   string                  `json:"project"`
-	Directory string                  `json:"directory"`
-	Ops       []string                `json:"operations"`
-	Program   projectProgram          `json:"approval"`
-	Before    string                  `json:"before"`
+	DocumentOutput documentbridge.Approval `json:"document_output,omitempty"`
+	Audio          portablebridge.Approval `json:"audio,omitempty"`
+	Document       documentbridge.Approval `json:"document,omitempty"`
+	Action         string                  `json:"action"`
+	Account        string                  `json:"account"`
+	Login          string                  `json:"login"`
+	Revision       string                  `json:"revision"`
+	ReadCache      bool                    `json:"read_cache"`
+	Scope          string                  `json:"scope"`
+	Project        string                  `json:"project"`
+	Directory      string                  `json:"directory"`
+	Ops            []string                `json:"operations"`
+	Program        projectProgram          `json:"approval"`
+	Before         string                  `json:"before"`
 }
 
 func (s *Store) projectProgram() (projectProgram, pluginhost.ToolCatalog, error) {
@@ -74,7 +76,7 @@ func (s *Store) projectVersion(ctx context.Context, g projectGrant) (string, err
 
 func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
 	var live projectGrant
-	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Audio != g.Audio || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
+	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
 		return errProjectChanged
 	}
 	v, e := s.projectVersion(ctx, g)
@@ -100,6 +102,12 @@ func (s *Store) projectSession(ctx context.Context, base, token string) (project
 		audio, _ := audiobridge.Discover(s.ProjectTools, catalog)
 		if !g.allows(audiobridge.Name) || audio != g.Audio {
 			return projectGrant{}, "", audiobridge.ErrAccess
+		}
+	}
+	if g.DocumentOutput.Descriptor != "" {
+		doc, _ := documentbridge.Discover(s.ProjectTools, catalog)
+		if !g.allows(documentbridge.OutputName) || doc != g.DocumentOutput {
+			return projectGrant{}, "", documentbridge.ErrAccess
 		}
 	}
 	if g.Document.Descriptor != "" {
@@ -186,7 +194,8 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 			out["audio_enabled"] = live.Audio.Descriptor != ""
 			out["audio_changed"] = live.Audio.Descriptor != "" && live.Audio != audio
 			out["document_enabled"] = live.Document.Descriptor != ""
-			out["document_changed"] = live.Document.Descriptor != "" && live.Document != doc
+			out["document_output_enabled"] = live.DocumentOutput.Descriptor != ""
+			out["document_changed"] = live.DocumentOutput.Descriptor != "" && live.DocumentOutput != doc || live.Document.Descriptor != "" && live.Document != doc
 			out["previous"] = live.ID
 			out["directory"] = live.Directory
 			out["operations"] = live.Ops
@@ -202,6 +211,11 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 			return nil, audiobridge.ErrAccess
 		}
 	}
+	if q.DocumentOutput != (documentbridge.Approval{}) {
+		if doc.Descriptor == "" || q.DocumentOutput != doc || !slices.Contains(q.Ops, "read") || !slices.Contains(q.Ops, "create") || !projectbridge.SeparateDirectory(dir, doc.Directory) {
+			return nil, documentbridge.ErrAccess
+		}
+	}
 	if q.Document != (documentbridge.Approval{}) {
 		if doc.Descriptor == "" || q.Document != doc || !slices.Contains(q.Ops, "read") || !projectbridge.SeparateDirectory(dir, doc.Directory) {
 			return nil, documentbridge.ErrAccess
@@ -213,7 +227,7 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if !lib.ChatAccount(owner, q.Login) {
 		return nil, errChatChanged
 	}
-	g := projectGrant{Program: p, Audio: q.Audio, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
+	g := projectGrant{Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
 	access := s.projectAccess(g)
 	local := projecttask.Access{Caller: "local-owner", State: access.State}
 	if local.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {
@@ -259,9 +273,9 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 				return audiobridge.ErrAccess
 			}
 		}
-		if op == documentbridge.Name {
+		if op == documentbridge.Name || op == documentbridge.OutputName {
 			doc, _ := documentbridge.Discover(s.ProjectTools, current)
-			if doc != g.Document {
+			if op == documentbridge.Name && doc != g.Document || op == documentbridge.OutputName && doc != g.DocumentOutput {
 				return documentbridge.ErrAccess
 			}
 		}
@@ -288,15 +302,24 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 	log := func(req tooltask.Request, receipt *tooltask.Receipt) error {
 		return s.logProjectChange(g, req, receipt)
 	}
+	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
+		return chat.CreateProduct(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, path, src, size, digest, validate, log)
+	}
+	if op == documentbridge.OutputName {
+		doc, pkg := documentbridge.Discover(s.ProjectTools, catalog)
+		if doc != g.DocumentOutput {
+			return "", documentbridge.ErrAccess
+		}
+		in := portablebridge.Input{Access: s.projectAccess(g), Version: g.Authorization, Root: "work", Python: doc.Python, Validate: validate, Watch: check}
+		return pkg.Output(ctx, in, params, save)
+	}
 	if op == audiobridge.Name {
 		audio, pkg := audiobridge.Discover(s.ProjectTools, catalog)
 		if audio != g.Audio {
 			return "", audiobridge.ErrAccess
 		}
 		in := portablebridge.Input{Access: s.projectAccess(g), Version: g.Authorization, Root: "work", Python: audio.Python, Validate: validate, Watch: check}
-		return audiobridge.Invoke(ctx, pkg, in, params, func(path string, src io.Reader, size int64, digest string) (string, error) {
-			return chat.CreateProduct(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, path, src, size, digest, validate, log)
-		})
+		return audiobridge.Invoke(ctx, pkg, in, params, save)
 	}
 	return chat.Invoke(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, op, params, validate, log)
 }

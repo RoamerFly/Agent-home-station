@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -49,7 +48,19 @@ func testIndependentWorkshop(t *testing.T, audio bool) {
 					t.Error("missing tool")
 				}
 				w.Header().Set("Content-Type", "application/json")
-				if calls.Add(1) == 1 {
+				step := calls.Add(1)
+				if !audio && step == 1 {
+					if !strings.Contains(string(raw), documentbridge.OutputName) {
+						t.Error("missing document output tool")
+					}
+					io.WriteString(w, `{"choices":[{"message":{"tool_calls":[{"id":"create","type":"function","function":{"name":"project_workspace_document_output","arguments":"{\"operation\":\"create\",\"path\":\"sample.txt\",\"output\":\"report.docx\",\"title\":\"Report\"}"}}]},"finish_reason":"tool_calls"}]}`)
+					return
+				}
+				if step == 1 || !audio && step == 2 {
+					if !audio && (!strings.Contains(string(raw), "task_id") || strings.Contains(string(raw), token)) {
+						t.Error("missing output receipt or leaked content")
+					}
+
 					if audio {
 						io.WriteString(w, `{"choices":[{"message":{"tool_calls":[{"id":"audio-call","type":"function","function":{"name":"project_workspace_audio","arguments":"{\"path\":\"sample.wav\",\"output\":\"cut.wav\",\"start_seconds\":0.25,\"duration_seconds\":0.5,\"channels\":\"mono\"}"}}]},"finish_reason":"tool_calls"}]}`)
 						return
@@ -128,12 +139,14 @@ func testIndependentWorkshop(t *testing.T, audio bool) {
 					t.Fatal("wrong runtime")
 				}
 				req.Document = doc
-				in := filepath.Join(t.TempDir(), "sample.txt")
+				req.DocumentOutput = doc
+				if _, e = s.projectAction(ctx, chatFixture{}, req); e == nil {
+					t.Fatal("approved output without create")
+				}
+				req.Ops = []string{"read", "create"}
+				in := filepath.Join(req.Directory, "sample.txt")
 				if e = os.WriteFile(in, []byte(token), 0600); e != nil {
 					t.Fatal(e)
-				}
-				if b, e := exec.Command(filepath.Join(doc.Directory, "Tool.exe"), "create", "--input", in, "--output", filepath.Join(req.Directory, "report.docx")).CombinedOutput(); e != nil {
-					t.Fatal(e, string(b))
 				}
 			}
 			data, e := s.projectAction(ctx, chatFixture{}, req)
@@ -150,13 +163,36 @@ func testIndependentWorkshop(t *testing.T, audio bool) {
 			if audio {
 				q.Text, q.ID = "cut audio", "cut-audio"
 			}
+			want := int32(2)
+			if !audio {
+				want = 3
+			}
 			result, e := s.chat(ctx, chatFixture{}, q)
-			if e != nil || calls.Load() != 2 {
+			if e != nil || calls.Load() != want {
 				t.Fatal(e, calls.Load())
 			}
 			encoded, _ := json.Marshal(result)
 			if !strings.Contains(string(encoded), "checked") || !strings.Contains(string(encoded), label) {
 				t.Fatal(string(encoded))
+			}
+			if !audio && app == "bilibili" {
+				var g projectGrant
+				if e := s.record(projectRecord, &g, nil); e != nil {
+					t.Fatal(e)
+				}
+				for i, raw := range []string{
+					`{"operation":"revise-title","path":"report.docx","output":"large.docx","title_size_pt":20}`,
+					`{"operation":"export-pdf","path":"large.docx","output":"report.pdf"}`,
+					`{"operation":"extract-text","path":"report.pdf","output":"text.txt","start_page":1,"page_limit":1}`,
+				} {
+					result, e := s.projectCall(ctx, g, "export", i, documentbridge.OutputName, json.RawMessage(raw), func(c context.Context) error { return s.projectCurrent(c, g) })
+					if e != nil || !strings.Contains(result, "task_id") || strings.Contains(result, token) {
+						t.Fatal(i, e, result)
+					}
+				}
+				if b, e := os.ReadFile(filepath.Join(req.Directory, "text.txt")); e != nil || !strings.Contains(string(b), token) {
+					t.Fatal("extracted text", string(b), e)
+				}
 			}
 			if audio {
 				data, e := os.ReadFile(filepath.Join(req.Directory, "cut.wav"))
@@ -188,7 +224,7 @@ func testIndependentWorkshop(t *testing.T, audio bool) {
 				t.Fatal(e)
 			}
 			q.ID = "after"
-			if _, e = s.chat(ctx, chatFixture{}, q); e == nil || calls.Load() != 2 {
+			if _, e = s.chat(ctx, chatFixture{}, q); e == nil || calls.Load() != want {
 				t.Fatal("revocation failed")
 			}
 		})
