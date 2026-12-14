@@ -25,30 +25,61 @@ const nativeDocumentRoute = "/api/local/project-tools/document-workshop/native"
 // Document permission is narrower than project access and has its own
 // revision. Changing it must not retire in-flight project write tasks.
 type documentApproval struct {
+	Caller   string `json:"caller,omitempty"`
 	Python   string `json:"python_sha256"`
 	Revision string `json:"revision"`
 	Project  string `json:"project"`
 	Manifest string `json:"manifest"`
 }
+
+// Keep the original station fields at the top level for older owner UIs.
 type documentReview struct {
-	Python   string `json:"python_sha256,omitempty"`
-	Revision string `json:"revision"`
-	Review   string `json:"review,omitempty"`
-	Manifest string `json:"manifest,omitempty"`
-	Approved string `json:"approved,omitempty"`
-	Active   bool   `json:"active"`
+	documentScope
+	Python   string          `json:"python_sha256,omitempty"`
+	Manifest string          `json:"manifest,omitempty"`
+	Apps     []documentScope `json:"apps"`
 }
 
-func (s *localProjectTools) documentApprovalPath() string {
-	return filepath.Join(stationAuthorityDir(s.home.dataDir), "native-document.json")
+type documentScope struct {
+	Caller      string `json:"caller"`
+	Revision    string `json:"revision"`
+	Review      string `json:"review,omitempty"`
+	Approved    string `json:"approved,omitempty"`
+	Active      bool   `json:"active"`
+	Unavailable bool   `json:"unavailable,omitempty"`
 }
-func (s *localProjectTools) readDocumentApproval() (documentApproval, error) {
+
+func (s *localProjectTools) documentApprovalPath(caller string) string {
+	var name string
+	switch caller {
+	case "station":
+		name = "native-document.json"
+	case "bilibili", "douyin":
+		name = "native-document-" + caller + ".json"
+	default:
+		return ""
+	}
+	return filepath.Join(stationAuthorityDir(s.home.dataDir), name)
+}
+
+func (s *localProjectTools) readDocumentApproval(caller string) (documentApproval, error) {
 	var a documentApproval
-	b, err := os.ReadFile(s.documentApprovalPath())
+	path := s.documentApprovalPath(caller)
+	if path == "" {
+		return a, errDirectoryDenied
+	}
+	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return a, nil
 	}
 	if err != nil || tooltask.Decode(b, &a) != nil || len(a.Revision) != 64 {
+		return documentApproval{}, errDirectoryDenied
+	}
+	// A record saved before per-app approval belongs only to main chat.
+	if a.Caller == "" {
+		a.Caller = "station"
+	}
+	if a.Caller != caller {
 		return documentApproval{}, errDirectoryDenied
 	}
 	return a, nil
@@ -82,71 +113,94 @@ func validDocument(p discoveredToolPackage) bool {
 	return p.ID == documentPackage && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && p.Files["runtime/standalone.py"] != "" && pluginhost.DependencyCompatible(">=0.1.16 <0.2.0", p.Version)
 }
 
-func (s *localProjectTools) documentProject(ctx context.Context) string {
+func (s *localProjectTools) documentProjects(ctx context.Context) map[string]string {
 	a, err := s.readProjectApproval()
-	if err != nil || a.Targets["station"] == "" {
-		return ""
+	if err != nil || len(a.Targets) == 0 {
+		return nil
 	}
 	_, key := s.projectOwner()
 	current, _ := s.currentProjectBuild()
-	if key == "" || a.Owner != key || current == nil || *current != a.Build || projectProbe(ctx, s.projectAccess(a, "station"), a.Targets["station"]) != a.Targets["station"] {
-		return ""
+	if key == "" || a.Owner != key || current == nil || *current != a.Build {
+		return nil
 	}
-	return a.Revision
+	projects := map[string]string{}
+	for caller, version := range a.Targets {
+		if s.documentApprovalPath(caller) != "" && version != "" && projectProbe(ctx, s.projectAccess(a, caller), version) == version {
+			projects[caller] = a.Revision
+		}
+	}
+	return projects
 }
+
+func documentReviewKey(caller, project, revision, manifest, python string) string {
+	return localCheckpointKey("document-read", caller, project, revision, manifest, python)
+}
+
 func (s *localProjectTools) reviewDocument(ctx context.Context, v *localProjectToolView, p discoveredToolPackage) {
-	a, err := s.readDocumentApproval()
-	if err != nil {
-		v.Reason = "文档工坊授权记录无法读取，已拒绝接入。"
-		return
+	r := &documentReview{}
+	var projects map[string]string
+	if v.CatalogState != "duplicate" && validDocument(p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
+		r.Python, _ = documentRuntime(p)
+		if r.Python != "" {
+			r.Manifest = p.digest
+			projects = s.documentProjects(ctx)
+			v.NativeDocument = r
+		}
 	}
-	r := &documentReview{Revision: a.Revision, Approved: a.Manifest}
-	if a.Manifest != "" {
-		v.NativeDocument = r
-	}
-	if v.CatalogState == "duplicate" || !validDocument(p) || v.Native == nil || !v.Native.Verified || !v.Native.DependenciesReady {
-		return
-	}
-	v.NativeDocument = r
-	r.Python, _ = documentRuntime(p)
-	if r.Python == "" {
-		return
-	}
-	r.Manifest = p.digest
-	if project := s.documentProject(ctx); project != "" {
-		r.Review = localCheckpointKey("document-read", project, a.Revision, p.digest, r.Python)
-		r.Active = a.Project == project && a.Manifest == p.digest && a.Python == r.Python
-		if r.Active {
-			v.Native.StationAuthorized = true
-			if !v.Installed {
-				v.BusinessState = "native_read_only"
+	for _, caller := range []string{"station", "bilibili", "douyin"} {
+		a, err := s.readDocumentApproval(caller)
+		scope := documentScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
+		if a.Manifest != "" || err != nil {
+			v.NativeDocument = r
+		}
+		if project := projects[caller]; project != "" && err == nil {
+			scope.Review = documentReviewKey(caller, project, a.Revision, p.digest, r.Python)
+			scope.Active = a.Project == project && a.Manifest == p.digest && a.Python == r.Python
+			if scope.Active {
+				v.Native.StationAuthorized = true
+				if !v.Installed {
+					v.BusinessState = "native_read_only"
+				}
 			}
+		}
+		if caller == "station" {
+			r.documentScope = scope
+		} else {
+			r.Apps = append(r.Apps, scope)
 		}
 	}
 }
 
 type documentDecision struct {
+	Caller   string `json:"caller,omitempty"`
 	Revision string `json:"revision"`
 	Action   string `json:"action"`
 	Review   string `json:"review,omitempty"`
 }
 
 func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecision, active func() bool) error {
-	root, err := workspacefs.EnsurePath(filepath.Dir(s.documentApprovalPath()))
+	if d.Caller == "" {
+		d.Caller = "station"
+	}
+	path := s.documentApprovalPath(d.Caller)
+	if path == "" {
+		return errDirectoryDenied
+	}
+	root, err := workspacefs.EnsurePath(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	unlock, err := hostfile.Lock(s.documentApprovalPath() + ".lock")
+	unlock, err := hostfile.Lock(path + ".lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	a, err := s.readDocumentApproval()
+	a, err := s.readDocumentApproval(d.Caller)
 	if err != nil || d.Revision != a.Revision || !active() {
 		return errDirectoryDenied
 	}
-	next := documentApproval{Revision: localCheckpointKey(rand.Text())}
+	next := documentApproval{Caller: d.Caller, Revision: localCheckpointKey(rand.Text())}
 	switch d.Action {
 	case "approve":
 		scan := scanToolDirectory(s.options.CatalogDirectory)
@@ -155,9 +209,9 @@ func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecisi
 			return errDirectoryDenied
 		}
 		v := nativePreview(p, "plugin.json")
-		project := s.documentProject(ctx)
+		project := s.documentProjects(ctx)[d.Caller]
 		next.Python, _ = documentRuntime(p)
-		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || next.Python == "" || d.Review != localCheckpointKey("document-read", project, a.Revision, p.digest, next.Python) {
+		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || next.Python == "" || d.Review != documentReviewKey(d.Caller, project, a.Revision, p.digest, next.Python) {
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
@@ -172,7 +226,7 @@ func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecisi
 	if err != nil || ctx.Err() != nil || !active() {
 		return errDirectoryDenied
 	}
-	return hostfile.WritePrivate(s.documentApprovalPath(), raw)
+	return hostfile.WritePrivate(path, raw)
 }
 
 func (s *localProjectTools) documentApprovalRoute(owner *websession.Store, mux *http.ServeMux) {
@@ -183,7 +237,7 @@ func (s *localProjectTools) documentApprovalRoute(owner *websession.Store, mux *
 		}
 		active := func() bool { _, _, ok := owner.Lookup(r); return ok && r.Context().Err() == nil }
 		if s.decideDocument(r.Context(), d, active) != nil {
-			websession.Fail(w, 409, "未保存。请刷新并核对文档工坊版本及主聊天项目授权。")
+			websession.Fail(w, 409, "未保存。请刷新并核对文档工坊版本及当前入口的项目授权。")
 			return
 		}
 		websession.Respond(w, 200, map[string]bool{"saved": true})
@@ -193,10 +247,10 @@ func (s *localProjectTools) documentApprovalRoute(owner *websession.Store, mux *
 func (t *localToolSet) documentPackage(verify bool) (discoveredToolPackage, error) {
 	var empty discoveredToolPackage
 	n := t.native
-	if n == nil || n.caller != "station" || t.creatorApp != "" || t.inspectOnly || t.publicUseOnly || n.document.Project == "" || n.document.Project != n.approval.Revision || !n.live() || t.projectPaused() {
+	if n == nil || n.caller != projectCaller(t.creatorApp) || n.document.Caller != n.caller || t.inspectOnly || t.publicUseOnly || n.document.Project == "" || n.document.Project != n.approval.Revision || !n.live() || t.projectPaused() {
 		return empty, errDirectoryDenied
 	}
-	a, err := t.projectTools.readDocumentApproval()
+	a, err := t.projectTools.readDocumentApproval(n.caller)
 	if err != nil || a != n.document {
 		return empty, errDirectoryDenied
 	}

@@ -36,7 +36,7 @@ func TestWorkspaceDocument(t *testing.T) {
 		t.Fatal("no project approval")
 	}
 	p := localProjectToolByID(t, f, "project-development")["native_project"].(map[string]any)
-	if code, b := f.request("PUT", nativeProjectRoute, projectDecision{Action: "approve", Review: p["review"].(string), Targets: []string{"station", "bilibili"}}, true); code != 200 {
+	if code, b := f.request("PUT", nativeProjectRoute, projectDecision{Action: "approve", Review: p["review"].(string), Targets: []string{"station", "bilibili", "douyin"}}, true); code != 200 {
 		t.Fatal(code, b)
 	}
 	old := turn("old")
@@ -122,6 +122,79 @@ func TestWorkspaceDocument(t *testing.T) {
 	if !strings.Contains(got, "2026") || !strings.Contains(got, "needs_review") {
 		t.Fatal(got)
 	}
+	// A live station grant cannot be reused to approve a creator. Neither
+	// changing an app scope nor reloading the card can revive an old turn.
+	decide := func(d documentDecision, want int) {
+		t.Helper()
+		if code, b := f.request("PUT", nativeDocumentRoute, d, true); code != want {
+			t.Fatal(d.Caller, code, b)
+		}
+	}
+	if len(active.Apps) != 2 || active.Apps[0].Caller != "bilibili" || active.Apps[1].Caller != "douyin" {
+		t.Fatal(active)
+	}
+	decide(documentDecision{Caller: "wechat", Action: "approve", Review: active.Review}, 409)
+	decide(documentDecision{Caller: "douyin", Action: "approve", Review: active.Apps[0].Review}, 409)
+	for _, scope := range active.Apps {
+		if scope.Active || scope.Review == "" {
+			t.Fatal(scope)
+		}
+		decide(documentDecision{Caller: scope.Caller, Action: "approve", Review: scope.Review}, 200)
+	}
+	apps := view()
+	if !apps.Active || !apps.Apps[0].Active || !apps.Apps[1].Active {
+		t.Fatal(apps)
+	}
+	denyDirectoryCall(t, bili, nativeDocumentName, read)
+	sessions := map[string]*localToolSet{}
+	for _, app := range []string{"bilibili", "douyin"} {
+		tools := creatorDirectoryTools(t, f, app, app+"-document")
+		tools.bindNativeProject(func() bool { return true })
+		sessions[app] = tools
+		list, err := tools.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible := false
+		for _, item := range list {
+			if item.Name == nativeDocumentName {
+				visible = true
+			}
+		}
+		if !visible {
+			t.Fatal(app, "missing document tool")
+		}
+		scope, e := tools.fileGrant(t.Context())
+		if e != nil || scope.Directory == grant.Directory {
+			t.Fatal(app, "project isolation", e)
+		}
+		target := filepath.Join(scope.Directory, "projects", "资料.docx")
+		token := "ONLY-" + app
+		if e = os.WriteFile(txt, []byte(token), 0600); e != nil {
+			t.Fatal(e)
+		}
+		if b, e := exec.Command(exe, "create", "--input", txt, "--output", target).CombinedOutput(); e != nil {
+			t.Fatal(e, string(b))
+		}
+		denyDirectoryCall(t, tools, nativeDocumentName, read)
+		got = localWorkspaceToolCall(t, tools, nativeDocumentName, map[string]string{"operation": "inspect", "path": "资料.docx"})
+		if !strings.Contains(got, token) || strings.Contains(got, "Offline") || strings.Contains(got, dir) {
+			t.Fatal(app, got)
+		}
+	}
+	bscope := apps.Apps[0]
+	decide(documentDecision{Caller: "bilibili", Revision: bscope.Revision, Action: "disable"}, 200)
+	after := view()
+	if !after.Active || after.Apps[0].Active || !after.Apps[1].Active {
+		t.Fatal(after)
+	}
+	if sessions["bilibili"].ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("Bilibili source retained")
+	}
+	if x.ValidateGenerationSources(t.Context()) != nil || sessions["douyin"].ValidateGenerationSources(t.Context()) != nil {
+		t.Fatal("unrelated document grant lost")
+	}
+	denyDirectoryCall(t, sessions["bilibili"], nativeDocumentName, map[string]string{"operation": "inspect", "path": "资料.docx"})
 	if code, b := f.request("PUT", nativeDocumentRoute, documentDecision{Action: "disable", Revision: active.Revision}, true); code != 200 {
 		t.Fatal(code, b)
 	}
