@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/comfybridge"
-	"wechat-bot/internal/hostfile"
+
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/workbench/projectbridge"
@@ -138,35 +138,7 @@ func (p *desktopProjects) comfyAction(ctx context.Context, q desktopApproval) (a
 // only the encrypted receipt update, never the backend or project call.
 func (p *desktopProjects) comfyLedger(g desktopComfyGrant, thread string) comfybridge.Ledger {
 	path := filepath.Join(p.m.dir, "comfy-jobs-"+agentID(g.Pin, thread)+".bin")
-	return func(r *comfybridge.Record, create bool) ([]comfybridge.Record, error) {
-		unlock, e := hostfile.Lock(path + ".lock")
-		if e != nil {
-			return nil, errComfyStorage
-		}
-		defer unlock()
-		var rows []comfybridge.Record
-		if e = p.readComfy(path, &rows); e != nil {
-			return nil, e
-		}
-		if r == nil {
-			return rows, nil
-		}
-		for i, v := range rows {
-			if v.ID != r.ID {
-				continue
-			}
-			if create {
-				return nil, errors.New("本次提交已登记，请用 jobs 核对原任务，勿重复提交")
-			}
-			rows[i] = *r
-			return rows, p.writeComfy(path, rows)
-		}
-		if !create {
-			return nil, errComfyStorage
-		}
-		rows = append(rows, *r)
-		return rows, p.writeComfy(path, rows)
-	}
+	return comfybridge.PrivateLedger(path)
 }
 func (s *projectSession) comfyExport() bool {
 	return s.grant.ID != "" && s.grant.Thread == s.trace.Thread && s.grant.Allows("server_write")

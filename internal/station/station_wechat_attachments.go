@@ -371,9 +371,9 @@ func (t *stationAttachmentTools) List(ctx context.Context) ([]mcptools.Tool, err
 	if t.readers == nil {
 		t.bindReaders(ctx)
 	}
-	tools = append(tools, t.readers.tools(ctx)...)
 	tools = append(tools, t.wechatProjectTools(ctx)...)
 	tools = append(tools, t.listWechatFiles(ctx)...)
+	tools = append(tools, t.readers.tools(ctx)...)
 	tools = append(tools, t.publicAudioCppTools(ctx)...)
 	if tool, ok := t.publicAudioPrepareTool(ctx); ok {
 		tools = append(tools, tool)
@@ -444,7 +444,7 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	if t.trace.PrivateQuote != "" || t.cross != nil && t.cross.Required {
 		return "", errors.New("跨会话查询结果仅供本轮私聊答复，其他工具请另起请求")
 	}
-	if name == nativeWebName || name == nativeShareName {
+	if name == nativeComfyName || name == nativeWebName || name == nativeShareName {
 		return t.readers.call(ctx, name, raw)
 	}
 	if strings.HasPrefix(name, wechatFilePrefix) {

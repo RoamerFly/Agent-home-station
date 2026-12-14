@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	nativeComfyName          = "local_comfy"
 	nativeWebName            = "public_web"
 	nativeShareName          = "public_share"
 	nativeSpeechName         = "project_workspace_synthesize"
@@ -373,7 +374,7 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 			return "", apphost.ErrObservationForbidden
 		}
 	}
-	if name == nativeWebName || name == nativeShareName {
+	if name == nativeComfyName || name == nativeWebName || name == nativeShareName {
 		return t.readers.call(ctx, name, raw)
 	}
 	if name == nativeChangeName || name == nativeTaskName || name == nativeRunName {

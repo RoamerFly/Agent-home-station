@@ -27,6 +27,15 @@ const Name = "local_comfy"
 var ErrAccess = errors.New("请核对本机 ComfyUI 进程、已选工作流和工具版本，重新开启授权")
 var errJob = errors.New("未找到当前授权下可用的任务回执，请先用 jobs 核对任务，在原后端确认结果，勿重复提交")
 
+// JobsTool is the restricted surface when a station owner has disabled
+// media generation but still needs to check or stop a submitted task.
+func JobsTool() mcptools.Tool {
+	return mcptools.Tool{Name: Name, Description: "本机媒体生成已关闭。仅可查本人原任务或请求定向取消，随后再查状态。", InputSchema: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["jobs","status","cancel"]},"task_id":{"type":"string"},"timeout":{"type":"string"}},"required":["action"],"additionalProperties":false}`)}
+}
+func JobAction(raw []byte) bool {
+	var q request
+	return json.Unmarshal(raw, &q) == nil && (q.Action == "jobs" || q.Action == "status" || q.Action == "cancel")
+}
 func Tool(export bool) mcptools.Tool {
 	actions := []string{"list", "run", "jobs", "status", "cancel"}
 	props := map[string]any{

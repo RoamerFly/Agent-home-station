@@ -7603,12 +7603,12 @@
     return section;
   }
   function workshopScopes(tool, output = false) {
-    const setting = output ? (tool?.native_tts || tool?.native_document_output) : tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document;
+    const setting = output ? (tool?.native_tts || tool?.native_document_output) : tool?.native_comfy || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document;
     return setting ? [setting, ...(setting.apps || [])] : [];
   }
   function projectToolStatus(tool) {
     if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
-    if (!tool?.installed && (tool?.native_tts || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
+    if (!tool?.installed && (tool?.native_comfy || tool?.native_tts || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
       const scopes = [...workshopScopes(tool), ...workshopScopes(tool, true)];
       const count = new Set(scopes.filter(scope => scope.active).map(scope => scope.caller)).size;
       if (scopes.some((scope) => scope.unavailable || (scope.approved && !scope.active))) return ["有授权待复核", componentPreviewNote(tool) || "请核对已批准的独立包。"];
@@ -8923,7 +8923,7 @@
     renderProjectTools();
     try {
       const route = output && tool.native_tts ? "/api/local/project-tools/audio-cpp/native/synthesize"
-        : tool.native_reader || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
+        : tool.native_comfy || tool.native_reader || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
         : output ? "/api/local/project-tools/document-workshop/output"
         : tool.id === "audio-workshop" ? "/api/local/project-tools/audio-workshop/native"
         : tool.id === "document-workshop" ? "/api/local/project-tools/document-workshop/native" : "";
@@ -9094,6 +9094,95 @@
     const more = appElement("div", "");
     container.append(button(label + (retired ? " · 查看旧任务" : includesRuns ? " · 查看项目任务" : " · 查看写入任务"), () => load("")), notice, rows, more);
     return container;
+  }
+  function nativeComfySettings(tool, current) {
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const busy = current.loading || Boolean(current.applying);
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
+    box.append(appElement("strong", "独立 ComfyUI · 按入口授权"),
+      appElement("span", "仅允许可信的本机服务和工作流。媒体权限开启后，新请求可提交任务。用任务编号查进度或请求取消。停用授权不会停止已提交的任务。"),
+      appElement("span", "另存 PNG 或 MP4 需在「项目开发」为同一入口授权新建文件。微信还需绑定本人并允许该私聊回复，另存时须允许私聊项目读写。"));
+    const choices = appElement("div", "", "native-project-choices");
+    for (const scope of workshopScopes(tool)) {
+      const { caller, approved, active, review } = scope, name = labels[caller];
+      const row = appElement("div", "", "native-project-scope");
+      row.append(appElement("strong", name));
+      if (scope.unavailable) row.append(appElement("span", "授权记录无法读取，请核对本机数据目录。"));
+      else if (active) row.append(appElement("span", "已批准 · " + scope.resources));
+      else if (approved) row.append(appElement("span", "请停用后重新核对本机进程和工具版本。"));
+      if (approved) {
+        const stop = appElement("button", "停用" + name + "生成授权", "button compact secondary");
+        stop.type = "button";
+        stop.disabled = busy;
+        stop.onclick = () => void saveNativeProject(tool, { action: "disable", caller });
+        row.append(stop);
+      } else if (review) {
+        const port = appElement("input", ""), dir = appElement("input", "");
+        port.type = "number"; port.min = "1"; port.max = "65535"; port.required = true; port.value = "8188";
+        port.setAttribute("aria-label", name + "本机端口");
+        dir.type = "text"; dir.placeholder = "工作流目录，留空使用内置模板";
+        dir.setAttribute("aria-label", name + "工作流目录");
+        const check = appElement("button", "核对工作流", "button compact secondary");
+        const allow = appElement("button", "批准" + name + "生成", "button compact primary");
+        const status = appElement("span", ""), list = appElement("div", "", "native-project-output");
+        status.setAttribute("role", "status");
+        check.type = allow.type = "button";
+        port.disabled = dir.disabled = check.disabled = busy;
+        allow.disabled = true;
+        const selected = new Set();
+        let verified;
+        function clear() {
+          verified = null;
+          allow.disabled = true;
+          selected.clear();
+          list.replaceChildren();
+          status.textContent = "";
+        }
+        dir.addEventListener("input", clear);
+        port.addEventListener("input", clear);
+        check.addEventListener("click", async () => {
+          clear();
+          if (!port.reportValidity()) return;
+          const options = { port: Number(port.value), directory: dir.value.trim().replace(/^"|"$/g, "") };
+          check.disabled = port.disabled = dir.disabled = true;
+          status.textContent = "正在核对本机服务…";
+          try {
+            const data = await request("/api/local/project-tools/comfyui/native/inspect", { method: "POST", body: JSON.stringify(options) });
+            if (current !== projectTools || !row.isConnected) return;
+            const { tool: pkg, backend, workflows } = data.info;
+            if (pkg.descriptor !== tool.native_comfy.manifest) throw new Error("工具版本已变化，请刷新。");
+            verified = { ...options, stamp: data.stamp };
+            status.textContent = "127.0.0.1:" + options.port + " · 进程 " + backend.PID + " · " + pkg.directory + " · 清单 SHA-256 " + pkg.descriptor;
+            for (const w of workflows) {
+              const label = appElement("label", ""), box = appElement("input", "");
+              box.type = "checkbox";
+              box.onchange = () => {
+                if (box.checked) selected.add(w.id); else selected.delete(w.id);
+                allow.disabled = !selected.size;
+              };
+              label.append(box, document.createTextNode(" " + w.label + " · " + (w.output_kind === "video" ? "视频" : "图片")));
+              const detail = appElement("details", "");
+              detail.append(appElement("summary", w.id + " · 参数和指纹"),
+                appElement("span", "ComfyUI " + w.comfyui_version + " · " + w.fingerprint));
+              for (const p of w.parameters) {
+                const line = [p.label + " (" + p.id + ")", p.kind, p.required ? "必填" : "", p.enum?.join("、"),
+                  p.minimum != null ? "最小 " + p.minimum : "", p.maximum != null ? "最大 " + p.maximum : "", p.max_length ? "最长 " + p.max_length : ""];
+                detail.append(appElement("div", line.filter(Boolean).join(" · ")));
+              }
+              list.append(label, detail);
+            }
+          } catch (err) { status.textContent = err.message; }
+          finally { check.disabled = port.disabled = dir.disabled = false; }
+        });
+        allow.addEventListener("click", () => {
+          if (verified && selected.size) void saveNativeProject(tool, { ...verified, action: "approve", caller, review, selected: [...selected] });
+        });
+        row.append(port, dir, check, status, list, allow);
+      }
+      choices.append(row);
+    }
+    box.append(choices);
+    return box;
   }
   function nativeWorkshopSettings(tool, current) {
     const reader = Boolean(tool.native_reader), asr = Boolean(tool.native_asr || tool.native_tts);
@@ -9365,8 +9454,9 @@
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
       if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
+      if (tool.native_comfy) detail.append(nativeComfySettings(tool, current));
       if (tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));
-      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output)) {
+      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_comfy || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output)) {
         card.append(detail);
         return card;
       }
@@ -9470,7 +9560,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_comfy || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
       }

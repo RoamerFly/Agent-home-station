@@ -67,6 +67,7 @@ type localProjectToolHost struct {
 }
 
 type localProjectToolView struct {
+	NativeComfy          *workshopReview              `json:"native_comfy,omitempty"`
 	NativeDocumentOutput *workshopReview              `json:"native_document_output,omitempty"`
 	NativeTTS            *workshopReview              `json:"native_tts,omitempty"`
 	NativeASR            *workshopReview              `json:"native_asr,omitempty"`
