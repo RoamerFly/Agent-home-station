@@ -37,7 +37,7 @@
 | 音频工坊 | `audio-workshop/Tool.exe` | 双击选择 WAV，裁剪、混合声道并另存，支持命令行与工作站受管调用 |
 | 项目开发 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.47`，抖音为 `0.2.24`，ComfyUI 工具为 `0.1.5`，微信离线版为 `0.2.0`、原生版为 `0.2.23`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.47`，抖音为 `0.2.24`，ComfyUI 工具为 `0.1.5`，微信离线版为 `0.2.0`、原生版为 `0.2.24`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 构建文档工坊时，单包和整批脚本均可传入 `--document-runtime <已核验的文档环境目录> --document-ocr`。打包脚本会核对离线依赖清单与摘要，只复制清单允许的文件。只传环境目录时生成 PDF 版，两项都省略时生成基础版。使用者直接解压相应的 ZIP，无需配置这些参数。
 
@@ -312,6 +312,10 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 独立微信公开联网时，将 `web-search` 或 `share-reader` 整个目录放进 `publictools`。无需安装项目开发或开放工作区。登录原生微信，保存 AI 来源、微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的公开联网」检查权限，按联系人选择工具并核对路径和摘要，确认后启动 Agent。只有新私聊能使用这些权限。检索词或网址会发往公网，结果交给当前 AI。可逐人撤销，切换 AI 来源或更换工具后请重新授权。
 
 微信工作台也支持独立授权「允许另存新文件」。请同时允许工作区写入、项目读取和新建文件。只在本机项目保存成品，不自动发送。
+
+独立微信使用本机生成时，把 `comfyui` 0.1.5 文件夹放进 `publictools`。自备工作流所需节点与模型，启动仅监听 `127.0.0.1` 的可信 ComfyUI。保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的本机 ComfyUI」点「检查生成权限」。选择联系人，填写端口。工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，再勾选允许的工作流。每位联系人分别授权。如需在项目内保存 PNG 或 MP4，再安装 `project-development`，为同一私聊授权新建文件。
+
+启动 Agent 后，在该私聊中询问「列出允许的工作流和参数」。提交后按任务编号查询或请求取消。可在「检查生成权限 → 任务记录」核对上次状态。提交结果不明时先查原编号。取消请求需再查结果，撤权不会停止已提交任务，保存成品不会自动发送。更换账号、AI 配置或后端后，请重新核对授权。
 
 独立微信合成语音时，允许工作区写入，暂停 Agent 后在「模型与语音 → 可信私聊的项目文件」选择联系人。将 `project-development` 和 `audio-cpp` 放入 `publictools`。在合成资源栏填写资源目录或 `audio.json` 的路径。需自备 `runtime/engine` 中的 audio.cpp 引擎、`runtime/phonemizer` 中的 eSpeak NG 和 `models` 下的 Kokoro GGUF。路径不同可在配置中设置 `engine`、`phonemizer`、`models` 和 `tts_model`。资源放在项目外。只须允许新建文件，点击「核对本机合成资源」，核对来源和摘要后勾选「合成语音」并确认。试问「把『你好，今天是星期一。』以 1.1 倍语速合成为 问候.wav」。合成只在项目内新建 WAV，不覆盖同名文件或自动发送。长文本可分段另存。 已有项目授权请先撤销再选择。启动后只处理该联系人新发来的私聊。
 

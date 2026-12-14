@@ -548,6 +548,24 @@
 <button type="button" id="public-grant">确认联网授权</button>
 </div>
 </details>
+<details id="desktop-comfy">
+<summary>可信私聊的本机 ComfyUI</summary>
+<p class="hint">先保存角色引擎、可信用户和高权限私聊范围。暂停 Agent 后，为联系人选择允许的本机工作流。启动后仅对新私聊生效。</p>
+<p class="hint">生成任务由本机服务处理。要另存 PNG 或 MP4，请在「可信私聊的项目文件」为同一联系人授权新建文件。撤销授权不会停止已提交的任务。</p>
+<button type="button" class="secondary" id="comfy-check">检查生成权限</button>
+<p class="hint" id="comfy-info" role="status"></p>
+<div id="comfy-grants"></div>
+<div id="comfy-fields" hidden>
+<div class="field-grid">
+<div><label for="comfy-thread">可信私聊</label><select id="comfy-thread"></select></div>
+<div><label for="comfy-port">本机端口 127.0.0.1</label><input type="text" inputmode="numeric" id="comfy-port" value="8188" autocomplete="off"></div>
+</div>
+<label for="comfy-path">工作流目录</label><input type="text" id="comfy-path" placeholder="留空使用工具内置模板" autocomplete="off">
+<button type="button" class="secondary" id="comfy-inspect">核对工作流</button>
+<div id="comfy-rights"></div>
+<button type="button" id="comfy-grant" hidden>允许所选工作流</button>
+</div>
+</details>
 <details id="desktop-project">
 <summary>可信私聊的项目文件</summary>
 <p class="hint">先保存角色引擎和私聊回复范围，在 Agent 设置中指定可信用户、允许高权限的会话和工作区权限。暂停 Agent 后，只为一个私聊授权。群聊、后台任务不能使用此授权。</p>

@@ -27,6 +27,7 @@ type projectSession struct {
 	host    *desktopProjects
 	grant   desktopGrant
 	public  desktopPublicGrant
+	comfy   desktopComfyGrant
 	trace   companion.Input
 	ordinal int
 }
@@ -51,7 +52,10 @@ func (s *projectSession) SetTrace(in companion.Input) {
 	grants, _ := p.publicGrants()
 	pub := grants[in.Thread]
 	online := pub.ID != "" && in.PrivateQuote == "" && sent.After(pub.Since)
-	if !files && !online {
+	local, _ := p.comfyGrants()
+	generation := local[in.Thread]
+	canGenerate := generation.ID != "" && in.PrivateQuote == "" && sent.After(generation.Since)
+	if !files && !online && !canGenerate {
 		return
 	}
 	m.mu.Lock()
@@ -65,6 +69,9 @@ func (s *projectSession) SetTrace(in companion.Input) {
 		return
 	}
 	pin := p.binding(pol.Pin)
+	if canGenerate && slices.Contains(pol.PublicOwners, in.Thread) && pin == generation.Pin {
+		s.comfy = generation
+	}
 	if online && slices.Contains(pol.PublicOwners, in.Thread) && pin == pub.Pin {
 		s.public = pub
 	}
@@ -73,6 +80,9 @@ func (s *projectSession) SetTrace(in companion.Input) {
 	}
 }
 func (s *projectSession) MemoryResultAuthorization() string {
+	if s.comfy.ID != "" {
+		return agentID("desktop-comfy", s.comfy.ID, s.public.ID, s.grant.ID)
+	}
 	if s.public.ID != "" {
 		return agentID("desktop-public", s.public.ID, s.grant.ID)
 	}
@@ -82,7 +92,7 @@ func (s *projectSession) MemoryResultAuthorized(stamp string) bool {
 	return stamp != "" && stamp == s.MemoryResultAuthorization() && s.ValidateGenerationSources(context.Background()) == nil
 }
 func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
-	if s.grant.ID == "" && s.public.ID == "" {
+	if s.grant.ID == "" && s.public.ID == "" && s.comfy.ID == "" {
 		return nil
 	}
 	p := s.host
@@ -97,6 +107,12 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 	pin := p.binding(pol.Pin)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if s.comfy.ID != "" {
+		grants, e := p.comfyGrants()
+		if e != nil || !pol.Running || !slices.Contains(pol.PublicOwners, s.trace.Thread) || pin != s.comfy.Pin || grants[s.trace.Thread].ID != s.comfy.ID {
+			return errDesktopComfy
+		}
+	}
 	if s.public.ID != "" {
 		grants, e := p.publicGrants()
 		if e != nil || !pol.Running || !slices.Contains(pol.PublicOwners, s.trace.Thread) || pin != s.public.Pin || grants[s.trace.Thread] != s.public {
@@ -295,7 +311,7 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		return nil, err
 	}
 	if s.grant.ID == "" {
-		return s.publicTools(), nil
+		return s.extraTools(), nil
 	}
 	tools := s.grant.Tools()
 	for i := range tools {
@@ -341,11 +357,14 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		doc.Description = "仅限当前可信私聊的授权项目，提取结果仅用于回复本私聊。" + doc.Description
 		tools = append(tools, doc)
 	}
-	return append(tools, s.publicTools()...), nil
+	return append(tools, s.extraTools()...), nil
 }
 func (s *projectSession) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	if name == privateASRTool {
 		return s.transcribe(ctx, args)
+	}
+	if name == privateComfyTool {
+		return s.callComfy(ctx, args)
 	}
 	if desktopReader(name) {
 		return s.callPublic(ctx, name, args)

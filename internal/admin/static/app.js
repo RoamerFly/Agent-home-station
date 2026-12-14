@@ -134,6 +134,117 @@
     for(const el of document.querySelectorAll('#public-rights input'))el.checked=false;
   });
   window.addEventListener('wechat-admin:logout',resetPublic);
+  let comfyRequest=0,comfySnapshot=null;
+  const comfyAPI=json=>api('/api/desktop-project',{method:'POST',json});
+  function clearWorkflows(){
+    ++comfyRequest;
+    $('#comfy-rights').replaceChildren();
+    $('#comfy-grant').hidden=true;
+    $('#comfy-grant').onclick=null;
+    $('#comfy-info').textContent='';
+  }
+  function resetComfy(){
+    clearWorkflows();
+    comfySnapshot=null;
+    $('#comfy-fields').hidden=true;
+    $('#comfy-path').value='';
+    $('#comfy-port').value='8188';
+    $('#comfy-grants').replaceChildren();
+    $('#comfy-thread').replaceChildren();
+  }
+  function comfyNote(parent,value){
+    const p=document.createElement('p');
+    p.className='hint';p.style.overflowWrap='anywhere';p.textContent=value;parent.append(p);
+  }
+  async function refreshComfy(change){
+    resetComfy();
+    const id=comfyRequest,info=$('#comfy-info');
+    info.textContent='正在核对…';
+    try{
+      if(change){
+        await comfyAPI(change);
+        if(id!==comfyRequest)return;
+        notice(change.action==='comfy-grant'?'已保存工作流权限，启动 Agent 后生效。':'已撤销生成权限，后端任务仍可继续执行。');
+      }
+      const v=await comfyAPI({action:'comfy-status'});
+      if(id!==comfyRequest)return;
+      comfySnapshot=v;
+      const source=v.source==='station'?'工作站 AI':'独立 AI';
+      info.textContent=[source,v.warning].filter(Boolean).join(' · ');
+      for(const [thread,g] of Object.entries(v.grants)){
+        const group=document.createElement('div'),row=document.createElement('div'),history=document.createElement('div');
+        row.className='inline-actions';
+        comfyNote(group,[thread,'127.0.0.1:'+g.port,...g.labels,g.live?'已授权':g.bound?'后端已变化，请重新授权':'授权已失效'].join(' · '));
+        const revoke=document.createElement('button');
+        revoke.type='button';revoke.className='secondary';revoke.textContent='撤销生成权限';
+        revoke.onclick=()=>refreshComfy({action:'comfy-revoke',thread,previous:g.id});
+        row.append(revoke);
+        if(g.bound){
+          const show=document.createElement('button');
+          show.type='button';show.className='secondary';show.textContent='任务记录';
+          show.onclick=async()=>{
+            show.disabled=true;
+            history.replaceChildren();
+            try{
+              const jobs=await comfyAPI({action:'comfy-jobs',thread,previous:g.id,pin:v.pin});
+              if(comfySnapshot!==v)return;
+              const labels={submitted:'已提交',unknown:'待核对',not_started:'未提交',not_accepted:'未受理',in_progress:'运行中',pending:'排队中',completed:'已完成',cancelled:'已取消',failed:'失败'};
+              comfyNote(history,jobs.length?'显示上次记录。请在原私聊中按编号查询进度或请求取消。':'暂无任务。');
+              for(const job of jobs)comfyNote(history,[new Date(job.started).toLocaleString(),job.workflow,labels[job.state]||job.state,job.task_id].join(' · '));
+            }catch(e){comfyNote(history,e.message)}
+            finally{show.disabled=false}
+          };
+          row.prepend(show);
+        }
+        group.append(row,history);$('#comfy-grants').append(group);
+      }
+      if(v.warning)return;
+      const select=$('#comfy-thread');
+      for(const thread of v.owners)if(!Object.hasOwn(v.grants,thread))select.add(new Option(thread,thread));
+      $('#comfy-fields').hidden=!select.options.length;
+    }catch(e){if(id===comfyRequest)info.textContent=e.message}
+  }
+  $('#comfy-check').addEventListener('click',()=>refreshComfy());
+  for(const field of ['thread','port','path'])$('#comfy-'+field).addEventListener(field==='thread'?'change':'input',clearWorkflows);
+  $('#comfy-inspect').addEventListener('click',async()=>{
+    clearWorkflows();
+    const v=comfySnapshot,id=comfyRequest,info=$('#comfy-info'),rights=$('#comfy-rights'),grant=$('#comfy-grant');
+    if(!v)return;
+    const thread=$('#comfy-thread').value,port=Number($('#comfy-port').value),directory=$('#comfy-path').value.trim().replace(/^"|"$/g,'');
+    if(!Number.isInteger(port)||port<1||port>65535){info.textContent='请填写有效的本机端口。';return}
+    const scope={thread,port,directory,pin:v.pin};
+    info.textContent='正在核对本机服务和工作流…';
+    try{
+      const result=await comfyAPI({...scope,action:'comfy-inspect'});
+      if(id!==comfyRequest)return;
+      const {tool,backend,workflows}=result.info;
+      info.textContent='请核对可信进程 '+backend.PID+' 和工具版本 '+tool.version+'，仅允许可信工作流。';
+      comfyNote(rights,tool.directory+' · 清单 SHA-256 '+tool.descriptor);
+      for(const w of workflows){
+        const row=document.createElement('label'),label=document.createElement('span'),box=document.createElement('input'),toggle=document.createElement('span');
+        row.className='switch-row';box.type='checkbox';box.value=w.id;
+        label.textContent=w.label+' · '+(w.output_kind==='video'?'视频':'图片');
+        toggle.className='switch';toggle.setAttribute('aria-hidden','true');
+        row.append(label,box,toggle);
+        const details=document.createElement('details'),summary=document.createElement('summary');
+        summary.textContent=w.id+' · 参数和指纹';details.append(summary);
+        comfyNote(details,'ComfyUI '+w.comfyui_version+' · '+w.fingerprint);
+        for(const p of w.parameters)comfyNote(details,[p.label+' ('+p.id+')',p.kind,p.required?'必填':'',p.enum?.join('、'),p.minimum!=null?'最小 '+p.minimum:'',p.maximum!=null?'最大 '+p.maximum:'',p.max_length?'最长 '+p.max_length:''].filter(Boolean).join(' · '));
+        rights.append(row,details);
+      }
+      grant.hidden=false;
+      grant.onclick=()=>{
+        if(comfyRequest!==id)return;
+        const selected=Array.from(rights.querySelectorAll('input:checked'),el=>el.value);
+        if(!selected.length){info.textContent='请先选择允许的工作流。';return}
+        const source=v.source==='station'?'工作站 AI':'独立 AI';
+        if(window.confirm('允许 '+thread+' 的新私聊通过'+source+' 在本机端口 '+port+' 提交、查询和请求取消以下任务？\n'+selected.join('、'))){
+          refreshComfy({...scope,action:'comfy-grant',selected,stamp:result.stamp});
+        }
+      };
+    }catch(e){if(id===comfyRequest)info.textContent=e.message}
+  });
+  window.addEventListener('wechat-admin:logout',resetComfy);
   const projectLabels={list:'浏览目录',read:'读取文件',search:'搜索',mkdir:'创建目录',create:'新建文件',edit:'编辑文件',copy_file:'复制',move_file:'移动',rename_file:'改名',delete_file:'回收',restore_file:'恢复'};
   let projectSnapshot=null,projectRequest=0;
   function speechPermission(key,right){
@@ -312,6 +423,7 @@
   function showDesktopSource(c){
     ++sourceCheck;
     resetPublic();
+    resetComfy();
     resetProject();
     $('#desktop-ai-result').textContent='';
     const settings=$('#desktop-ai-settings'),source=$('#desktop-ai-source'),inherit=$('#desktop-ai-inherit');
@@ -473,7 +585,7 @@
   function startRefresh(){if(state.refreshTimer)clearInterval(state.refreshTimer);state.refreshTimer=setInterval(()=>{if(document.hidden)return;refreshStatus();refreshStartupDiagnostics();if(['logs','workbench','overview'].some(id=>$('#'+id).classList.contains('active-page')))refreshLogs();if($('#memory').classList.contains('active-page'))refreshCompanionState()},5000)}
   async function restoreSession(){if(state.recovering)return;state.recovering=true;try{await bootstrap()}finally{state.recovering=false}}
   async function bootstrap(){try{const r=await api('/api/session');state.csrf=r.csrf||'';$('#app-view').hidden=false;await window.WechatAccounts?.load();await Promise.all([refreshConfig(),refreshStatus(),refreshCompanionState(),refreshPersonaDocument()]);startRefresh();nav(routeFromHash(),null,true)}catch(err){showSessionError('本机控制台未建立会话，请重新打开工作站。')}}
-  document.querySelectorAll('.nav-link').forEach(b=>b.addEventListener('click',()=>nav(b.dataset.section,b.dataset.anchor)));document.querySelectorAll('[data-section-link]').forEach(link=>link.addEventListener('click',e=>{e.preventDefault();nav(link.dataset.sectionLink)}));$('#menu-toggle').setAttribute('aria-expanded','false');$('#menu-toggle').addEventListener('click',()=>{const open=$('.sidebar').classList.toggle('open');$('#menu-toggle').setAttribute('aria-expanded',String(open))});document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('.sidebar').classList.remove('open');$('#menu-toggle').setAttribute('aria-expanded','false')}});document.addEventListener('click',e=>{const side=$('.sidebar'),menu=$('#menu-toggle');if(side.classList.contains('open')&&!side.contains(e.target)&&!menu.contains(e.target)){side.classList.remove('open');menu.setAttribute('aria-expanded','false')}});window.WechatRefresh.bind($('#refresh-status'),refreshStatus);$('#bot-toggle').addEventListener('click',changeBot);$('#save-config').addEventListener('click',saveConfig);$('#save-rules').addEventListener('click',saveConfig);$('#save-companion').addEventListener('click',savePersonaDocument);$('#save-permissions').addEventListener('click',saveConfig);$('#save-floating').addEventListener('click',saveConfig);$('#clear-key').addEventListener('click',clearKey);$('#model-test').addEventListener('click',modelTest);$('#model-refresh').addEventListener('click',refreshModels);$('#companion-preview').addEventListener('click',previewCompanion);$('#search-groups').addEventListener('click',searchGroups);$('#group-search').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();searchGroups()}});$('#add-manual-group').addEventListener('click',()=>{const e=$('#manual-group-id');addGroup({id:e.value.trim(),name:e.value.trim()});e.value=''});$('#start-login').addEventListener('click',startLogin);$('#provider-select').addEventListener('change',e=>{if(e.target.value==='deepseek'){$('#base-url').value='https://api.deepseek.com';setModelValue('deepseek-flash')}else{$('#base-url').value='';$('#model').value=''}markDirty()});document.querySelectorAll('#config-form input,#config-form textarea,#rules input,#rules textarea,#rules select,#companion input,#companion textarea,#companion select,#agent input,#permissions input').forEach(e=>{if(e.id.startsWith('agent-')||e.id.startsWith('speech-')||e.id.startsWith('channels-')||['preview-mode','preview-text','memory-note','proactive-search','companion-persona-document'].includes(e.id))return;e.addEventListener('input',()=>markDirty())});$('#companion-persona-document').addEventListener('input',markPersonaDirty);bootstrap();
+  document.querySelectorAll('.nav-link').forEach(b=>b.addEventListener('click',()=>nav(b.dataset.section,b.dataset.anchor)));document.querySelectorAll('[data-section-link]').forEach(link=>link.addEventListener('click',e=>{e.preventDefault();nav(link.dataset.sectionLink)}));$('#menu-toggle').setAttribute('aria-expanded','false');$('#menu-toggle').addEventListener('click',()=>{const open=$('.sidebar').classList.toggle('open');$('#menu-toggle').setAttribute('aria-expanded',String(open))});document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('.sidebar').classList.remove('open');$('#menu-toggle').setAttribute('aria-expanded','false')}});document.addEventListener('click',e=>{const side=$('.sidebar'),menu=$('#menu-toggle');if(side.classList.contains('open')&&!side.contains(e.target)&&!menu.contains(e.target)){side.classList.remove('open');menu.setAttribute('aria-expanded','false')}});window.WechatRefresh.bind($('#refresh-status'),refreshStatus);$('#bot-toggle').addEventListener('click',changeBot);$('#save-config').addEventListener('click',saveConfig);$('#save-rules').addEventListener('click',saveConfig);$('#save-companion').addEventListener('click',savePersonaDocument);$('#save-permissions').addEventListener('click',saveConfig);$('#save-floating').addEventListener('click',saveConfig);$('#clear-key').addEventListener('click',clearKey);$('#model-test').addEventListener('click',modelTest);$('#model-refresh').addEventListener('click',refreshModels);$('#companion-preview').addEventListener('click',previewCompanion);$('#search-groups').addEventListener('click',searchGroups);$('#group-search').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();searchGroups()}});$('#add-manual-group').addEventListener('click',()=>{const e=$('#manual-group-id');addGroup({id:e.value.trim(),name:e.value.trim()});e.value=''});$('#start-login').addEventListener('click',startLogin);$('#provider-select').addEventListener('change',e=>{if(e.target.value==='deepseek'){$('#base-url').value='https://api.deepseek.com';setModelValue('deepseek-flash')}else{$('#base-url').value='';$('#model').value=''}markDirty()});document.querySelectorAll('#config-form input,#config-form textarea,#rules input,#rules textarea,#rules select,#companion input,#companion textarea,#companion select,#agent input,#permissions input').forEach(e=>{if(e.id.startsWith('agent-')||e.id.startsWith('speech-')||e.id.startsWith('channels-')||['preview-mode','comfy-port','comfy-path','preview-text','memory-note','proactive-search','companion-persona-document'].includes(e.id))return;e.addEventListener('input',()=>markDirty())});$('#companion-persona-document').addEventListener('input',markPersonaDirty);bootstrap();
 window.WechatAdmin={api,notice,nav,openDeviceArchive,refreshStatus,renderMemoryMessage:memoryMessage,markDirty,markSaved,saveConfig,getMemoryScope:()=>window.WechatConversations?.getScope(),reloadMemory:()=>window.WechatConversations?.reload(),getScopes:()=>state.scopes||[],refreshScopes:refreshCompanionState,getConfig:()=>state.config,getStatus:()=>state.status,isAuthenticated:()=>Boolean(state.csrf)};
 })();
 

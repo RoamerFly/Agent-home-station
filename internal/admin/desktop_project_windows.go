@@ -43,6 +43,9 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	Port           uint16                  `json:"port,omitempty"`
+	Stamp          string                  `json:"stamp,omitempty"`
+	Selected       []string                `json:"selected,omitempty"`
 	TTS            asrbridge.Approval      `json:"tts,omitempty"`
 	ASR            asrbridge.Approval      `json:"asr,omitempty"`
 	Resources      string                  `json:"resources,omitempty"`
@@ -160,6 +163,9 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	defer m.op.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if strings.HasPrefix(q.Action, "comfy-") {
+		return p.comfyAction(ctx, q)
+	}
 	if strings.HasPrefix(q.Action, "public-") {
 		return p.publicAction(ctx, q)
 	}

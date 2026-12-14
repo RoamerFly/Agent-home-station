@@ -2,13 +2,8 @@ package assistant
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
-	"image"
-	"image/png"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +13,7 @@ import (
 	"testing"
 
 	"wechat-bot/internal/comfybridge"
+	"wechat-bot/internal/comfybridge/comfytest"
 )
 
 func TestComfyPrivateLedger(t *testing.T) {
@@ -49,48 +45,10 @@ func TestComfyCreatorChat(t *testing.T) {
 		t.Skip("requires the local ComfyUI and project-development CLI previews")
 	}
 	ctx := t.Context()
-	dir := t.TempDir()
-	graph := []byte(`{"1":{"class_type":"EmptyImage","inputs":{"width":64,"height":64,"batch_size":1,"color":0}},"9":{"class_type":"SaveImage","inputs":{"images":["1",0],"filename_prefix":"test"}}}`)
-	reg := fmt.Sprintf(`{"schema_version":1,"comfyui_version":"0.37.2","workflows":[{"id":"sample","label":"Sample","graph":"sample.json","save_node":"9","sha256":"%x","parameters":[{"id":"width","label":"Width","kind":"integer","minimum":16,"maximum":256,"node":"1","input":"width","required":true}]}]}`, sha256.Sum256(graph))
-	for name, b := range map[string][]byte{"sample.json": graph, "registry.json": []byte(reg)} {
-		if e := os.WriteFile(filepath.Join(dir, name), b, 0600); e != nil {
-			t.Fatal(e)
-		}
-	}
 	for _, app := range []string{"bilibili", "douyin"} {
 		t.Run(app, func(t *testing.T) {
-			var prompt atomic.Value
-			var posts, cancels, calls atomic.Int32
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				id, _ := prompt.Load().(string)
-				switch r.Method + " " + r.URL.Path {
-				case "GET /system_stats":
-					fmt.Fprint(w, `{"system":{"comfyui_version":"0.37.2"}}`)
-				case "POST /prompt":
-					var p struct {
-						ID string `json:"prompt_id"`
-					}
-					if json.NewDecoder(r.Body).Decode(&p) != nil || p.ID == "" {
-						t.Error("missing prompt id")
-					}
-					posts.Add(1)
-					prompt.Store(p.ID)
-					fmt.Fprintf(w, `{"prompt_id":%q}`, p.ID)
-				case "GET /api/jobs/" + id:
-					fmt.Fprintf(w, `{"id":%q,"status":"in_progress"}`, id)
-				case "GET /history/" + id:
-					fmt.Fprintf(w, `{%q:{"status":{"status_str":"success","completed":true},"outputs":{"9":{"images":[{"filename":"image_00001_.png","subfolder":%q,"type":"output"}]}}}}`, id, "station-"+id)
-				case "POST /api/jobs/" + id + "/cancel":
-					cancels.Add(1)
-					fmt.Fprint(w, `{"cancelled":false}`)
-				case "GET /view":
-					w.Header().Set("Content-Type", "image/png")
-					_ = png.Encode(w, image.NewRGBA(image.Rect(0, 0, 96, 64)))
-				default:
-					http.NotFound(w, r)
-				}
-			}))
-			defer backend.Close()
+			server := comfytest.Start(t)
+			var calls atomic.Int32
 			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, _ := io.ReadAll(r.Body)
 				if !strings.Contains(string(raw), "local_comfy") || strings.Contains(string(raw), "ticket.json") || strings.Contains(string(raw), "registry.json") {
@@ -134,7 +92,7 @@ func TestComfyCreatorChat(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			cr := comfyRequest{Action: "inspect", Account: q.Account, Login: q.Login, Revision: q.Revision, Scope: page.Scope, Project: q.Project, Directory: dir, Port: uint16(backend.Listener.Addr().(*net.TCPAddr).Port)}
+			cr := comfyRequest{Action: "inspect", Account: q.Account, Login: q.Login, Revision: q.Revision, Scope: page.Scope, Project: q.Project, Directory: server.Directory, Port: server.Port}
 			result, e := s.comfyAction(ctx, chatFixture{}, cr)
 			if e != nil {
 				t.Fatal(e)
@@ -163,7 +121,7 @@ func TestComfyCreatorChat(t *testing.T) {
 				t.Fatal(e)
 			}
 			jobs := result.([]comfybridge.Job)
-			if len(jobs) != 1 || posts.Load() != 1 {
+			if len(jobs) != 1 || server.Posts.Load() != 1 {
 				t.Fatal(jobs)
 			}
 			q.local = s.comfy.Load()
@@ -178,7 +136,7 @@ func TestComfyCreatorChat(t *testing.T) {
 					t.Fatal(action, out, e)
 				}
 			}
-			if _, e = os.Stat(filepath.Join(req.Directory, "result.png")); e != nil || cancels.Load() != 1 {
+			if _, e = os.Stat(filepath.Join(req.Directory, "result.png")); e != nil || server.Cancels.Load() != 1 {
 				t.Fatal(e)
 			}
 			cr.Action = "revoke"
