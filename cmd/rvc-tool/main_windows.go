@@ -20,7 +20,10 @@ import (
 	"golang.org/x/sys/windows"
 	"wechat-bot/internal/mediaspec"
 	"wechat-bot/internal/ownerjob"
+	"wechat-bot/internal/rvcregistry"
 )
+
+type result map[string]any
 
 type options struct {
 	action, config, input, output, id, version, model, device, method, job string
@@ -115,8 +118,8 @@ sys.path.insert(0, os.getcwd())
 runpy.run_module("infer.cli", run_name="__main__")
 `
 
-func (o options) arguments(c settings, target string) ([]string, voice, string, error) {
-	var v voice
+func (o options) arguments(c rvcregistry.Settings, target string) ([]string, rvcregistry.Voice, string, error) {
+	var v rvcregistry.Voice
 	args := []string{"-I", "-B", "-X", "utf8", "-c"}
 	if o.action == "separate" {
 		if o.model == "" || !filepath.IsLocal(o.model) || filepath.Base(o.model) != o.model || strings.HasPrefix(o.model, "-") || strings.Contains(o.model, ":") || c.Separation == "" {
@@ -149,7 +152,7 @@ func (o options) arguments(c settings, target string) ([]string, voice, string, 
 	if !(o.rate >= 0 && o.rate <= 1 && o.rms >= 0 && o.rms <= 1 && o.protect >= 0 && o.protect <= 0.5) || o.resample != 0 && o.resample < 16000 || o.method != "pm" && o.method != "rmvpe" {
 		return nil, v, "", errors.New("请检查索引、响度、保护、重采样或音高参数")
 	}
-	version, err := v.version()
+	version, err := v.Version()
 	if err != nil {
 		return nil, v, "", err
 	}
@@ -169,14 +172,14 @@ func run(o options) (result, error) {
 		s, err := ownerjob.Control(root, o.job, o.action == "cancel")
 		return result{"job": s}, err
 	}
-	c, raw, err := load(o.config)
+	c, raw, err := rvcregistry.Load(o.config)
 	if err != nil {
 		return nil, err
 	}
 	if o.action == "voices" {
 		rows := []result{}
 		for _, v := range c.Profiles {
-			ver, err := v.version()
+			ver, err := v.Version()
 			if err != nil {
 				return nil, err
 			}
@@ -187,7 +190,7 @@ func run(o options) (result, error) {
 	if _, err = os.Lstat(o.output); !os.IsNotExist(err) {
 		return nil, errors.New("输出位置已存在或不可用")
 	}
-	input, err := fileHash(o.input)
+	input, err := rvcregistry.FileHash(o.input)
 	if err != nil {
 		return nil, errors.New("请选择可读取的音频文件")
 	}
@@ -243,11 +246,11 @@ func run(o options) (result, error) {
 		outputs, err = inspect(target, filepath.Base(o.output), o.action == "separate")
 	}
 	if err == nil {
-		if now, e := fileHash(o.input); e != nil || now != input {
+		if now, e := rvcregistry.FileHash(o.input); e != nil || now != input {
 			err = errors.New("输入文件已变化")
 		}
 		if v.ID != "" {
-			if now, e := v.version(); e != nil || now != version {
+			if now, e := v.Version(); e != nil || now != version {
 				err = errors.New("声线版本已变化")
 			}
 		}

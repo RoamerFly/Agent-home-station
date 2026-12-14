@@ -7,13 +7,10 @@ import tempfile
 import wave
 
 
-def exercise(package):
-    exe = package.resolve() / "Tool.exe"
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp) / "模型 目录"
-        (root / "infer").mkdir(parents=True)
-        (root / "tools/pymss").mkdir(parents=True)
-        backend = """
+def prepare_fixture(root):
+    (root / "infer").mkdir(parents=True)
+    (root / "tools/pymss").mkdir(parents=True)
+    backend = """
 import sys, shutil
 from pathlib import Path
 def get(flag):
@@ -21,12 +18,12 @@ def get(flag):
 source = Path(get("--input"))
 target = Path(get("--output"))
 """
-        (root / "infer/cli.py").write_text(backend + """
+    (root / "infer/cli.py").write_text(backend + """
 assert get("--model").endswith("a.pth") and get("--pitch") == "-2"
 assert get("--index").endswith("added.index") and get("--speaker-id") == "3"
 shutil.copyfile(source, target)
 """, "utf8")
-        (root / "tools/pymss/cli.py").write_text(backend + """
+    (root / "tools/pymss/cli.py").write_text(backend + """
 def download_model():
     Path("download-attempt").touch()
 def main():
@@ -37,14 +34,24 @@ def main():
     for name in ("vocals.wav", "music.wav"):
         shutil.copyfile(source, target/name)
 """, "utf8")
-        row = dict(id="demo", model="a.pth", index="added.index", speaker_id=3)
-        config = dict(python=sys.executable, project=".", profiles=[row], separation_models=".")
-        (root / "rvc.json").write_text(json.dumps(config), "utf8")
-        for name in ("a.pth", "added.index"):
-            (root / name).write_bytes(b"synthetic")
-        with wave.open(str(root / "input.wav"), "wb") as f:
-            f.setparams((1, 2, 16000, 0, "NONE", ""))
-            f.writeframes(bytes(3200))
+    row = dict(id="demo", model="a.pth", index="added.index", speaker_id=3)
+    config = dict(python=sys.executable, project=".", profiles=[row, dict(row, id="private-voice")], separation_models="separation")
+    (root / "rvc.json").write_text(json.dumps(config), "utf8")
+    for name in ("a.pth", "added.index"):
+        (root / name).write_bytes(b"synthetic")
+    with wave.open(str(root / "input.wav"), "wb") as f:
+        f.setparams((1, 2, 16000, 0, "NONE", ""))
+        f.writeframes(bytes(3200))
+
+    (root / "separation").mkdir()
+    (root / "separation/MGM_MAIN_v4.pth").write_bytes(b"synthetic separator")
+
+
+def exercise(package):
+    exe = package.resolve() / "Tool.exe"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "模型 目录"
+        prepare_fixture(root)
 
         def call(*args, ok=True):
             p = subprocess.run([exe, *args, "--config", "rvc.json"], cwd=root, capture_output=True, timeout=15)

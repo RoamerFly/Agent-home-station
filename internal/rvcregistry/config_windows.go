@@ -1,4 +1,5 @@
-package main
+// Package rvcregistry shares RVC configuration and Voice Version checks between the CLI and project hosts.
+package rvcregistry
 
 import (
 	"bytes"
@@ -16,21 +17,20 @@ import (
 	"wechat-bot/internal/strictjson"
 )
 
-type settings struct {
+type Settings struct {
 	Python     string  `json:"python"`
 	Project    string  `json:"project"`
 	Separation string  `json:"separation_models,omitempty"`
-	Profiles   []voice `json:"profiles,omitempty"`
+	Profiles   []Voice `json:"profiles,omitempty"`
 }
-type voice struct {
+type Voice struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Index   string `json:"index,omitempty"`
 	Speaker int    `json:"speaker_id"`
 }
-type result map[string]any
 
-func fileHash(path string) (string, error) {
+func FileHash(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", errors.New("资源无法读取")
@@ -46,22 +46,22 @@ func fileHash(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
-func (v voice) version() (string, error) {
-	model, err := fileHash(v.Model)
+func (v Voice) Version() (string, error) {
+	model, err := FileHash(v.Model)
 	if err != nil {
 		return "", fmt.Errorf("%s 模型无法读取", v.ID)
 	}
 	var index string
 	if v.Index != "" {
-		index, err = fileHash(v.Index)
+		index, err = FileHash(v.Index)
 		if err != nil {
 			return "", fmt.Errorf("%s 索引无法读取", v.ID)
 		}
 	}
 	return mediaspec.SpeechSHA256([]byte(fmt.Sprintf("%s:%s:%d", model, index, v.Speaker))), nil
 }
-func load(path string) (settings, []byte, error) {
-	var c settings
+func Load(path string) (Settings, []byte, error) {
+	var c Settings
 	b, err := os.ReadFile(path)
 	if err != nil || strictjson.DecodeKnownFields(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &c) != nil || c.Python == "" || c.Project == "" {
 		return c, nil, errors.New("请检查 RVC 配置和专用 Python 路径")

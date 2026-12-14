@@ -20,6 +20,7 @@ import (
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/projecttask"
+	"wechat-bot/internal/rvcbridge"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
@@ -32,6 +33,7 @@ var errProjectTool = projectbridge.ErrTool
 
 type projectProgram = projectbridge.Program
 type projectGrant struct {
+	RVC                     rvcbridge.Approval
 	Voice                   voicebridge.Approval
 	Media                   mediabridge.Approval
 	TTS                     asrbridge.Approval
@@ -48,6 +50,7 @@ type projectGrant struct {
 	Ops                     []string
 }
 type projectRequest struct {
+	RVC            rvcbridge.Approval      `json:"rvc,omitempty"`
 	Voice          voicebridge.Approval    `json:"voice,omitempty"`
 	Media          mediabridge.Approval    `json:"media,omitempty"`
 	TTS            asrbridge.Approval      `json:"tts,omitempty"`
@@ -88,7 +91,7 @@ func (s *Store) projectVersion(ctx context.Context, g projectGrant) (string, err
 
 func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
 	var live projectGrant
-	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Voice != g.Voice || live.Media != g.Media || live.TTS != g.TTS || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
+	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.RVC != g.RVC || live.Voice != g.Voice || live.Media != g.Media || live.TTS != g.TTS || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
 		return errProjectChanged
 	}
 	v, e := s.projectVersion(ctx, g)
@@ -109,6 +112,12 @@ func (s *Store) projectSession(ctx context.Context, base, token string) (project
 	p, catalog, e := s.projectProgram()
 	if e != nil || p != g.Program {
 		return projectGrant{}, "", errProjectTool
+	}
+	if g.RVC.Tool.Descriptor != "" {
+		tool, _ := rvcbridge.Discover(s.ProjectTools, catalog)
+		if e := g.RVC.Confirm(tool, g.Directory, g.allows(rvcbridge.Name), false); e != nil {
+			return projectGrant{}, "", e
+		}
 	}
 	if g.Voice.Tool.Descriptor != "" {
 		tool, _ := voicebridge.Discover(s.ProjectTools, catalog)
@@ -216,6 +225,10 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	asr, _ := asrbridge.Discover(s.ProjectTools, catalog)
 	media, _ := mediabridge.Discover(s.ProjectTools, catalog)
 	voice, _ := voicebridge.Discover(s.ProjectTools, catalog)
+	rvc, _ := rvcbridge.Discover(s.ProjectTools, catalog)
+	if q.Action == "inspect-rvc" {
+		return rvcbridge.Inspect(ctx, rvc, q.Resources)
+	}
 	if q.Action == "inspect-voice" {
 		return voicebridge.Inspect(ctx, voice, q.Resources)
 	}
@@ -232,6 +245,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	audio, _ := audiobridge.Discover(s.ProjectTools, catalog)
 	if q.Action == "inspect" {
 		out := map[string]any{"approval": p}
+		if rvc.Descriptor != "" {
+			out["rvc"] = rvc
+		}
 		if voice.Descriptor != "" {
 			out["voice"] = voice
 		}
@@ -251,6 +267,10 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 			return nil, e
 		}
 		if live.ID != "" && live.Base == base && live.Program == p && s.projectCurrent(ctx, live) == nil {
+			if live.RVC.Tool.Descriptor != "" {
+				out["rvc_previous"] = live.RVC
+				out["rvc_changed"] = live.RVC.Confirm(rvc, live.Directory, live.allows(rvcbridge.Name), false) != nil
+			}
 			if live.Voice.Tool.Descriptor != "" {
 				out["voice_previous"] = live.Voice
 				out["voice_changed"] = live.Voice.Confirm(voice, live.Directory, live.allows(voicebridge.Name)) != nil
@@ -280,6 +300,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errProjectChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if err := q.RVC.Confirm(rvc, dir, slices.Contains(q.Ops, "read") && slices.Contains(q.Ops, "create"), true); err != nil {
+		return nil, err
+	}
 	if err := q.Voice.Confirm(voice, dir, slices.Contains(q.Ops, "create")); err != nil {
 		return nil, err
 	}
@@ -318,7 +341,7 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if !lib.ChatAccount(owner, q.Login) {
 		return nil, errChatChanged
 	}
-	g := projectGrant{Voice: q.Voice, Media: q.Media, TTS: q.TTS, ASR: q.ASR, Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
+	g := projectGrant{RVC: q.RVC, Voice: q.Voice, Media: q.Media, TTS: q.TTS, ASR: q.ASR, Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
 	access := s.projectAccess(g)
 	local := projecttask.Access{Caller: "local-owner", State: access.State}
 	if local.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {
@@ -361,6 +384,12 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		if op == mediabridge.Name {
 			if a, _ := mediabridge.Discover(s.ProjectTools, current); a != g.Media.Tool {
 				return mediabridge.ErrAccess
+			}
+		}
+		if op == rvcbridge.Name {
+			a, _ := rvcbridge.Discover(s.ProjectTools, current)
+			if a != g.RVC.Tool {
+				return rvcbridge.ErrAccess
 			}
 		}
 		if op == voicebridge.Name {
@@ -431,7 +460,20 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		return s.logProjectChange(g, req, receipt)
 	}
 	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
-		return chat.CreateProduct(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, path, src, size, digest, validate, log)
+		productTurn := turn
+		// Multiple stems from a single call must never share a write task or upload.
+		if op == rvcbridge.Name {
+			productTurn += "/rvc/" + path
+		}
+		return chat.CreateProduct(ctx, s.app, s.ProjectTools, catalog, productTurn, ordinal, path, src, size, digest, validate, log)
+	}
+	if op == rvcbridge.Name {
+		a, pkg := rvcbridge.Discover(s.ProjectTools, catalog)
+		if a != g.RVC.Tool {
+			return "", rvcbridge.ErrAccess
+		}
+		in := portablebridge.Input{Access: s.projectAccess(g), Version: g.Authorization, Root: "work", Validate: validate, Watch: check}
+		return rvcbridge.Invoke(ctx, g.RVC, g.Directory, pkg, in, params, save)
 	}
 	if op == voicebridge.Name {
 		a, pkg := voicebridge.Discover(s.ProjectTools, catalog)

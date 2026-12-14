@@ -37,7 +37,7 @@
 | 音频工坊 | `audio-workshop/Tool.exe` | 双击选择 WAV，裁剪、混合声道并另存，支持命令行与工作站受管调用 |
 | 项目开发 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.49`，抖音为 `0.2.26`，ComfyUI 工具为 `0.1.5`，微信离线版为 `0.2.0`、原生版为 `0.2.26`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.50`，抖音为 `0.2.27`，ComfyUI 工具为 `0.1.5`，微信离线版为 `0.2.0`、原生版为 `0.2.26`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 构建文档工坊时，单包和整批脚本均可传入 `--document-runtime <已核验的文档环境目录> --document-ocr`。打包脚本会核对离线依赖清单与摘要，只复制清单允许的文件。只传环境目录时生成 PDF 版，两项都省略时生成基础版。使用者直接解压相应的 ZIP，无需配置这些参数。
 
@@ -298,6 +298,8 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
 
 独立 B 站和抖音可在「总览与聊天 → ComfyUI」使用本机工作流。把 `comfyui` 0.1.5 文件夹放进 `publictools`，自行启动只监听 `127.0.0.1` 的可信服务并备好节点和模型。要保存成品，先安装 `project-development`，在「项目文件」授权新建文件。关闭公开联网，填写端口，工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，只勾选可信工作流。试问「列出允许的工作流和必填参数」。提交后用任务编号查询或请求取消，确认完成后可让助手另存为项目内新的 PNG 或 MP4。关闭授权不会停止后端任务。在相同账号、登录、AI 设置和后端下重新授权原工作流，可到「生成任务」查看上次记录。提交结果不明时先核对原任务，避免重提。
+
+独立 B 站和抖音如需换声或分离音轨，将 `rvc` 0.1.3 和 `project-development` 0.1.23 放入 `publictools`。按 `rvc/README.md` 在项目目录外准备可信程序、模型和 `rvc.json`。在「总览与聊天 → 项目文件」允许读取和新建文件，填入配置路径，点「核对 RVC 资源」，分别勾选有权使用的声线和分离模型。示例请求为“用 demo 声线把人声.wav 降两个半音，另存 新人声.wav”或“用已选分离模型处理歌曲.wav，文件名前缀用 试音”。请换成自己的声线编号和文件。分离结果会按轨另存为 `试音-轨名.wav`，不会自动发送。部分保存时请核对写入记录，更换前缀并指定缺少的轨名补存，补存会重新分离。
 
 独立 B 站和抖音如需使用本机 GPT-SoVITS 声线，将 `station-speech` 0.1.3 和 `project-development` 0.1.23 放到 `publictools`。按 `station-speech/README.md` 在项目目录外登记你有权使用的声线。打开「总览与聊天 → 项目文件」，允许「新建文件」，在「登记声线合成」填写已登记的 JSON 路径。点「核对登记声线」，确认程序和资源可信，勾选允许的声线并确认授权。可在新会话中要求“请用登记声线 demo 合成一段开场白，语速 1.2，另存 开场.wav”，将 demo 和语速替换为实际登记值。成品只保存到本机，不自动发送。audio.cpp 仍可单独选择。
 

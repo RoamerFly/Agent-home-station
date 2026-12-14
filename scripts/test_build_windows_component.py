@@ -31,7 +31,7 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.49")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.50")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
         instructions = (self.out / "README.md").read_text("utf8")
@@ -39,18 +39,20 @@ class SingleComponentTests(unittest.TestCase):
         self.assertIn("刷新作品", instructions)
         self.assertIn("勾选文档查读", instructions)
         self.assertIn("核对登记声线", instructions)
+        self.assertIn("核对 RVC 资源", instructions)
         self.assertIn("项目文件", instructions)
         self.assertIn("--inspect-trash", instructions)
         self.assertNotIn("图形界面和 AI 设置尚未接入", instructions)
 
     def test_douyin_desktop(self):
-        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.26")
+        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.27")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
         guide = (self.out / "README.md").read_text("utf8")
         self.assertIn("双击 Douyin.exe", guide)
         self.assertIn("勾选文档查读", guide)
         self.assertIn("核对登记声线", guide)
+        self.assertIn("核对 RVC 资源", guide)
         self.assertIn("读取公开作品", guide)
         self.assertIn("核对点赞", guide)
         self.assertIn("加入本批", guide)
