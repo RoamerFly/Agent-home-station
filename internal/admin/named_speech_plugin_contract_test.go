@@ -144,7 +144,8 @@ func legacySpeechPackageFixture(t *testing.T) string {
 			t.Fatal("invalid speech package path")
 		}
 		from := "../../plugins/speech"
-		if name == "capabilities.json" {
+		switch name {
+		case "capabilities.json", "README.md", "MIGRATION.md", "PERMISSIONS.md", "CHANGELOG.md", "runtime/main.py":
 			from = root
 		}
 		raw, err := os.ReadFile(filepath.Join(from, name))
