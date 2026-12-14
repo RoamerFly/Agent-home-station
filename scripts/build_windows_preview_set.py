@@ -118,6 +118,13 @@ def guide(rows, revision):
 
 这是开发预览版，源码版本 `{revision[:8]}`。请解压到新目录试用，保留正在使用的版本和数据。
 
+## 自动放到对应目录
+
+1. 从可信来源取得同一批的 `安装组件.exe`、`组件兼容性.json` 和下表中需要的 ZIP，放在一起。其余 ZIP 可以不下载。只用一个程序也可跳过助手，按下节手动解压。
+2. 双击 `安装组件.exe`，按回车新装，按提示输入所需编号。要同时装工作站、B 站和工具，请把三者的编号都选上。填写新文件夹的完整路径，例如 `D:\\我的工作站`。父目录要已存在。
+3. 核对显示的入口和额外依赖，输入 Y 确认。助手检查清单与压缩包，解压到临时位置后再放入目标目录。只安装程序，不打开应用、不申请账号权限、不下载模型。
+4. 以后增加组件，选择补装，一次选一个。指定包含 `applications` 或 `publictools` 的根目录。已有同名目录不会被覆盖，升级请按下文操作。
+
 ## 只用一个工作台或工具
 
 只选表中对应的一个 ZIP。右键选「全部解压」，打开里面以组件 ID 命名的文件夹。双击下表最后一级的 EXE 即可打开。项目开发工具从 PowerShell 运行，授权和命令示例见同目录的 `README.md`。保留整个文件夹和随附环境。
@@ -158,6 +165,18 @@ def guide(rows, revision):
 """
 
 
+def build_installer(directory):
+    """Bind the helper to this batch without putting any archive inside it."""
+    index = directory / "组件兼容性.json"
+    target = directory / "安装组件.exe"
+    if target.exists():
+        raise FileExistsError(target)
+    subprocess.run(["go", "build", "-trimpath", "-buildvcs=true",
+                    "-ldflags=-s -w -X main.indexSHA256=" + digest(index),
+                    "-o", str(target), "./cmd/component-installer"], cwd=SOURCE, check=True,
+                   env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
+
+
 def assemble(output, runtime):
     revision, modified = source_state()
     if os.name != "nt" or modified:
@@ -179,6 +198,7 @@ def assemble(output, runtime):
                                                   channel="development-preview", components=rows,
                                                   legacy_tools=migration_index(rows)))
         (candidate / "安装说明.md").write_text(guide(rows, revision), encoding="utf-8-sig")
+        build_installer(candidate)
         checks = "".join(f"{digest(path)}  {path.name}\n" for path in sorted(candidate.iterdir()))
         (candidate / "SHA256SUMS.txt").write_text(checks, encoding="utf8")
         if source_state() != (revision, False):
