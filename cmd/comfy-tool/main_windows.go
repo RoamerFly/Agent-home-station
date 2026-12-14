@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/windows"
+	"wechat-bot/internal/comfyui/ownerio"
 
 	"wechat-bot/internal/comfyui"
 	"wechat-bot/internal/comfyui/workflow"
@@ -78,18 +78,6 @@ func parse(args []string) (options, error) {
 	return p, nil
 }
 
-func loadJSON(path string, target any) error {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	raw, err := workflow.ReadRegular(path, workflow.MaxJSON)
-	if err != nil {
-		return err
-	}
-	return workflow.StrictDecode([]byte(strings.TrimPrefix(string(raw), "\ufeff")), target)
-}
-
 func catalog(dir string) ([]workflow.Workflow, error) {
 	if dir == "" {
 		return workflow.LoadEmbedded(starters.Files)
@@ -101,44 +89,10 @@ func catalog(dir string) ([]workflow.Workflow, error) {
 	return workflow.Load(dir)
 }
 
-// Publish without replacement. Callers must never partially overwrite a
-// receipt or output, including when two submissions use the same ticket.
-func publish(path string, data []byte) error {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".comfy-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	src, err := windows.UTF16PtrFromString(f.Name())
-	if err != nil {
-		return err
-	}
-	dest, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	return windows.MoveFile(src, dest)
-}
-
 func submit(ctx context.Context, p options, w workflow.Workflow) (result, error) {
 	inputs := map[string]json.RawMessage{}
 	if p.inputs != "" {
-		if err := loadJSON(p.inputs, &inputs); err != nil || inputs == nil {
+		if err := ownerio.LoadJSON(p.inputs, &inputs); err != nil || inputs == nil {
 			return nil, errors.New("参数文件必须是 JSON 对象")
 		}
 	}
@@ -186,7 +140,7 @@ func submit(ctx context.Context, p options, w workflow.Workflow) (result, error)
 	if err != nil {
 		return nil, err
 	}
-	if err = publish(p.ticket, raw); err != nil {
+	if err = ownerio.Publish(p.ticket, raw); err != nil {
 		return nil, fmt.Errorf("无法新建任务文件，未提交。若文件已存在，请查询原任务。%w", err)
 	}
 	out := result{"job_id": t.Ref.ID, "workflow_id": w.ID, "output_kind": w.OutputKind, "ticket": p.ticket}
@@ -205,7 +159,7 @@ func submit(ctx context.Context, p options, w workflow.Workflow) (result, error)
 
 func resume(ctx context.Context, p options) (result, error) {
 	var t receipt
-	if err := loadJSON(p.ticket, &t); err != nil {
+	if err := ownerio.LoadJSON(p.ticket, &t); err != nil {
 		return nil, errors.New("任务文件无效")
 	}
 	ref, err := comfyui.NewJobRef(t.Key, t.Ref.SaveNode)
@@ -264,7 +218,7 @@ func resume(ctx context.Context, p options) (result, error) {
 		data = image.Data
 		out["width"], out["height"] = image.Width, image.Height
 	}
-	if err := publish(p.out, data); err != nil {
+	if err := ownerio.Publish(p.out, data); err != nil {
 		return out, err
 	}
 	out["file"], out["bytes"], out["sha256"], out["index"] = p.out, len(data), workflow.Digest(data), p.index

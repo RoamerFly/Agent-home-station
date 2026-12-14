@@ -27,12 +27,14 @@ TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": 
          "comfyui": ("ComfyUI 图像与视频生成", "Tool.exe"),
          "media-understanding": ("媒体理解", "Tool.exe"),
          "audio-cpp": ("audio.cpp 语音引擎", "Tool.exe"),
-         "station-speech": ("本机语音", "Tool.exe"), "rvc": ("RVC 换声与分离", "Tool.exe")}
+         "station-speech": ("本机语音", "Tool.exe"), "rvc": ("RVC 换声与分离", "Tool.exe"),
+         "yue": ("YuE 作曲", "Tool.exe")}
 ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.2", "desktop", "run-obs.ps1"),
                  "comfyui": ("comfy-tool", "0.1.4", "cli", "run-service.ps1"),
                  "audio-cpp": ("audio-tool", "0.1.3", "cli", "run-audio-cpp.ps1"),
                  "station-speech": ("speech-tool", "0.1.3", "cli", "run-speech.ps1"),
-                 "rvc": ("rvc-tool", "0.1.3", "cli", "run-rvc.ps1")}
+                 "rvc": ("rvc-tool", "0.1.3", "cli", "run-rvc.ps1"),
+                 "yue": ("yue-tool", "0.1.2", "cli", "run-service.ps1")}
 PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
                   "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4",
                   "media-understanding": "0.2.6"}
@@ -735,6 +737,12 @@ def build_adapter_tool(selected, output):
         for script in launchers:
             (root / script).unlink()
             del doc["files"][script]
+        if key == "yue":
+            (root / "workflows").mkdir()
+            for name in ("audio_yue2_music_cover.json", "audio_yue2_text_to_music.json"):
+                rel = "workflows/" + name
+                (root / rel).write_bytes((SOURCE / "components/yue2/app/workflows_api" / name).read_bytes())
+                doc["files"][rel] = digest(root / rel)
         if key == "station-speech":
             runner = "runtime/control/gpt_sovits.py"
             (root / runner).parent.mkdir()
