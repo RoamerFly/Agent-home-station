@@ -36,6 +36,7 @@ type fixtureTransport struct {
 }
 
 var reviewFixture, deliveryFixture, pictureFixture bool
+var dynamicLike atomic.Int32
 var rootLike atomic.Int32
 var missedReceipt atomic.Bool
 var fixtureMP4 = []byte("test-only-video")
@@ -79,6 +80,40 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			_ = png.Encode(rr, img)
 		}
 		return rr.Result(), nil
+	}
+	if deliveryFixture && r.Method == "POST" && r.URL.Host == "api.bilibili.com" && r.ParseForm() == nil && r.PostForm.Get("type") == "17" {
+		if r.PostForm.Get("csrf") != "fixture-csrf" || r.PostForm.Get("oid") != "9007199254740997" || !strings.Contains(r.Header.Get("Cookie"), "fixture-first") {
+			return nil, fmt.Errorf("wrong dynamic wrapper")
+		}
+		result := `{"code":0,"data":{}}`
+		switch r.URL.Path {
+		case "/x/v2/reply/action":
+			if r.PostForm.Get("rpid") != "101" {
+				return nil, fmt.Errorf("wrong dynamic reaction")
+			}
+			action := r.PostForm.Get("action")
+			if action == "1" {
+				dynamicLike.Store(1)
+			} else if action == "0" {
+				dynamicLike.Store(0)
+			} else {
+				return nil, fmt.Errorf("bad dynamic action")
+			}
+			f.Record("DYNAMIC LIKE " + action)
+		case "/x/v2/reply/add":
+			if r.PostForm.Get("root") != "101" {
+				return nil, fmt.Errorf("wrong dynamic root")
+			}
+			parent := r.PostForm.Get("parent")
+			f.Record("DYNAMIC POST " + parent + " " + r.PostForm.Get("message"))
+			if parent == "101" {
+				return nil, io.ErrUnexpectedEOF
+			}
+			result = `{"code":0,"data":{"rpid":888,"reply":{"parent":102,"root":101,"oid":9007199254740997,"type":17,"mid":101}}}`
+		default:
+			return nil, fmt.Errorf("unexpected dynamic write")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(result))}, nil
 	}
 	if deliveryFixture && r.Method == "POST" && r.URL.String() == "https://api.bilibili.com/x/v2/reply/action" {
 		if r.ParseForm() != nil || r.PostForm.Get("csrf") != "fixture-csrf" || r.PostForm.Get("oid") != "777" || r.PostForm.Get("type") != "1" || !strings.Contains(r.Header.Get("Cookie"), "fixture-first") {
@@ -234,7 +269,8 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		raw = `{"code":0,"data":{"durl":[{"url":"https://test.bilivideo.com/test.mp4"}]}}`
 	case "/x/v2/reply":
 		if q.Get("oid") == "9007199254740997" && q.Get("type") == "17" {
-			raw = `{"code":0,"data":{"page":{"count":1},"replies":[{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":1,"member":{"uname":"访客"},"content":{"message":"动态主评论"}}]}}`
+			raw = `{"code":0,"data":{"page":{"count":1},"replies":[{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":2,"member":{"uname":"访客"},"content":{"message":"动态主评论"}}]}}`
+			raw = strings.Replace(raw, `"mid":303`, fmt.Sprintf(`"mid":303,"action":%d`, dynamicLike.Load()), 1)
 			break
 		}
 		if q.Get("oid") != "777" {
@@ -257,7 +293,8 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	case "/x/v2/reply/reply":
 		if q.Get("oid") == "9007199254740997" && q.Get("type") == "17" && q.Get("root") == "101" {
-			raw = `{"code":0,"data":{"root":{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":1,"content":{"message":"动态主评论"}},"page":{"count":1},"replies":[{"oid":9007199254740997,"type":17,"rpid":102,"mid":404,"root":101,"parent":101,"member":{"uname":"访客乙"},"content":{"message":"动态楼中楼"}}]}}`
+			raw = `{"code":0,"data":{"root":{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":2,"content":{"message":"动态主评论"}},"page":{"count":2},"replies":[{"oid":9007199254740997,"type":17,"rpid":102,"mid":404,"root":101,"parent":101,"member":{"uname":"访客乙"},"content":{"message":"动态楼中楼"}},{"oid":9007199254740997,"type":17,"rpid":103,"mid":405,"root":101,"parent":101,"member":{"uname":"访客丙"},"content":{"message":"请看配图","pictures":[{"img_src":"https://cover.hdslb.com/bfs/comment.png"}]}}]}}`
+			raw = strings.Replace(raw, `"mid":303`, fmt.Sprintf(`"mid":303,"action":%d`, dynamicLike.Load()), 1)
 			break
 		}
 		if reviewFixture {

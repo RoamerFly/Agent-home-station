@@ -4,14 +4,14 @@ package reviewdata
 // ReviewSet is an immutable local input for one work. Missing author IDs in
 // older browser snapshots cannot establish that a target is eligible.
 type ReviewSet struct {
-	Snapshot                   string
-	Targets                    map[string]ReviewTarget
-	Checked, CatalogAt, NoteAt int64
-	Note, NoteVersion, AID     string
-	Title, Description         string
-	Items                      []ReviewTarget
-	Reactions                  []ReactionTarget
-	Unknown                    int
+	Snapshot                             string
+	Targets                              map[string]ReviewTarget
+	Checked, CatalogAt, NoteAt, DetailAt int64
+	Note, NoteVersion, AID, AreaType     string
+	Title, Description                   string
+	Items                                []ReviewTarget
+	Reactions                            []ReactionTarget
+	Unknown                              int
 }
 
 type ReactionTarget struct {

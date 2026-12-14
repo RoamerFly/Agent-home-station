@@ -326,9 +326,12 @@
     const {account}=host.state;
     return api("delivery",{account:account.mid,login:account.revision,action,...extra});
   }
+  function currentItem(work){
+    return (work.dynamic?dynamics.items:host.state.works).includes(work);
+  }
   async function sendReview(work,rows,batch){
     const {state}=host;
-    if(!state.works.includes(work)||work.account!==state.account.mid||rows.some(row=>row.draft!==row.editor))throw Error("请核对账号和已保存的修改。");
+    if(!currentItem(work)||work.account!==state.account.mid||rows.some(row=>row.draft!==row.editor))throw Error("请核对账号和已保存的修改。");
     if(hasEdits()||assistant.hasDraftChanges())throw Error("请先保存全部修改。");
     const comment=!batch&&rows.length===1&&rows[0].manual?rows[0].id:"";
     return approve(work,{work:work.id,batch,comment,drafts:rows.map(({id,version})=>({id,version}))});
@@ -336,10 +339,10 @@
   async function approve(work,args){
     const {state}=host;
     const ticket=accountEpoch;
-    if(!state.works.includes(work)||!work.account||work.account!==state.account.mid)throw Error("请重新选择本人作品。");
+    if(!currentItem(work)||!work.account||work.account!==state.account.mid)throw Error("请重新选择本人作品。");
     const {proof,round}=await delivery("preview",args);
     const reaction=round.operation==="like"?"点赞":round.operation==="unlike"?"取消点赞":"";
-    if(ticket!==accountEpoch||!state.works.includes(work))return;
+    if(ticket!==accountEpoch||!currentItem(work))return;
     const {element,button}=ui;
     const dialog=element("dialog","cw-cleanup cw-cleanup-confirm");
     dialog.setAttribute("aria-label",reaction?"核对点赞操作":"核对发送内容");
@@ -351,7 +354,7 @@
         element("p","",(row.text||"无文字评论")+(row.pictures?" · 含 "+row.pictures+" 张附件，请核对原评论":"")),reaction?null:element("p","cw-message-body","回复 · "+row.draft)));
     }
     dialog.append(element("h3","",reaction?"在 B 站为 "+round.items.length+" 条评论"+reaction+"？":"向 B 站发送 "+round.items.length+" 条公开回复？"),
-      element("p","","UID "+work.account+" · "+work.title+" · "+work.id),items,
+      element("p","","UID "+work.account+" · "+work.title+" · "+(work.dynamic?"动态 "+work.dynamic:work.id)),items,
       element("p","muted",reaction?(args.comment?"提交前会复核原评论及点赞状态。":"包含本作品已同步的主评论和楼中楼。跳过含图、本人、已点赞、手动取消和状态不明的评论。"):round.direct?"只回复上面选中的评论。发送前会复核楼层，已有相同回复时跳过。":"发送前会复核原评论。取消回合只能停止尚未提交的回复。"),
       element("div","cw-tools",back,button(reaction?"确认"+reaction:"确认发送到 B 站","primary",()=>dialog.close("approve"))));
     root.append(dialog);
@@ -359,7 +362,7 @@
     dialog.showModal();
     const result=await decision;
     dialog.remove();
-    if(result!=="approve"||ticket!==accountEpoch||!state.works.includes(work))return;
+    if(result!=="approve"||ticket!==accountEpoch||!currentItem(work))return;
     const reply=await delivery("confirm",{...args,confirm:proof});
     if(ticket===accountEpoch)return reply.round;
   }
@@ -644,7 +647,7 @@
     account,review,beginReview,saveReview,sendReview,react,
     interactionSummary:()=>delivery("summary"),
     locateReceipt:item=>delivery("locate",{work:item.work,comment:item.id}),
-    cachedCatalog:()=>loadLibrary(false),
+    cachedCatalog:id=>id.startsWith("dynamic-")?loadDynamics():loadLibrary(false),
     cancelRound:id=>delivery("cancel",{previous:id}),
     canOpenAccount(){
       if(!hasEdits()){report();return true;}
@@ -694,7 +697,7 @@
         await Promise.all([assistant.loadSettings(),host.loadDanmaku()]);
         if(host.state.page==="settings" && host.state.account.logged_in)await host.readInterests();
       }
-      else if(page==="rounds")await Promise.all([loadLibrary(false),loadRounds()]);
+      else if(page==="rounds")await Promise.all([loadLibrary(false),loadDynamics(),loadRounds()]);
       else if(page==="works"){
         if(host.state.workTab==="dynamic"){await loadDynamics();return true;}
         if(host.state.workTab==="drafts"){

@@ -1,4 +1,4 @@
-// Package bilicoord coordinates Bilibili video-comment and danmaku writes on this PC.
+// Package bilicoord coordinates Bilibili video, dynamic post and danmaku writes on this PC.
 // Only identifiers and submission states cross application boundaries.
 package bilicoord
 
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbenchlink"
 	"wechat-bot/internal/workspacefs"
 )
@@ -60,7 +61,11 @@ func (h *History) Import(work, id string, v State) bool {
 	if danmaku.MatchString(id) {
 		v.Reply = ""
 	}
-	if !video.MatchString(work) || !(number.MatchString(id) || danmaku.MatchString(id)) {
+	if bilibili.DynamicID(work) != "" {
+		if !number.MatchString(id) {
+			return false
+		}
+	} else if !video.MatchString(work) || !(number.MatchString(id) || danmaku.MatchString(id)) {
 		return false
 	}
 	old := h.Get(work, id)
@@ -161,7 +166,11 @@ type Reservation struct {
 }
 
 func (l *Lease) Reserve(work, id, kind string, batch bool, checked int64) (*Reservation, error) {
-	if !video.MatchString(work) || !(number.MatchString(id) || kind == "like" && batch && danmaku.MatchString(id)) {
+	if bilibili.DynamicID(work) != "" {
+		if batch || kind == "delete" || !number.MatchString(id) {
+			return nil, errStorage
+		}
+	} else if !video.MatchString(work) || !(number.MatchString(id) || kind == "like" && batch && danmaku.MatchString(id)) {
 		return nil, errStorage
 	}
 	old := l.Get(work, id)

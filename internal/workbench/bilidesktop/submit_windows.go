@@ -30,6 +30,25 @@ func interactionSnapshot(rootID string, root map[string]any, children []map[stri
 	return live
 }
 
+// Resolve the wrapper again on every submission and read-only receipt check.
+// Never redirect an approved action to a repost's embedded video.
+func interactionArea(ctx context.Context, get biliplatform.Get, in bilibili.Submission) (biliplatform.OwnedContent, error) {
+	if id := bilibili.DynamicID(in.Work); id != "" {
+		if !positive.MatchString(in.AID) || !positive.MatchString(in.AreaType) || !positive.MatchString(in.Root) || !positive.MatchString(in.ID) {
+			return biliplatform.OwnedContent{}, errChanged
+		}
+		post, err := biliplatform.OwnedDynamic(ctx, get, in.MID, id)
+		if err != nil {
+			return biliplatform.OwnedContent{}, err
+		}
+		if post.OID != in.AID || post.Type != in.AreaType {
+			return biliplatform.OwnedContent{}, errors.New("动态评论区已变化，请重新同步评论并确认")
+		}
+		return post, nil
+	}
+	return biliplatform.OwnedVideo(ctx, get, in.MID, in.Work, in.AID)
+}
+
 // Submit rechecks ownership and the whole live thread under the same lock
 // used by login and refresh. The caller must durably reserve before POST.
 func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve func() error) bilibili.Outcome {
@@ -58,14 +77,17 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	if !positive.MatchString(in.AID) {
 		return unsent("作品编号无效，请刷新作品")
 	}
-	video, err := biliplatform.OwnedVideo(ctx, get, a.MID, in.Work, in.AID)
+	if bilibili.DynamicID(in.Work) != "" && !in.Manual {
+		return unsent("动态仅支持单条确认互动")
+	}
+	area, err := interactionArea(ctx, get, in)
 	if err != nil {
 		return unsent(err.Error())
 	}
 	if strings.HasPrefix(in.ID, "dm:") {
-		return l.submitDanmaku(ctx, in, video.Data, a, csrf.Value, reserve)
+		return l.submitDanmaku(ctx, in, area.Data, a, csrf.Value, reserve)
 	}
-	root, children, err := biliplatform.VerifiedThread(ctx, get, in.AID, in.Root)
+	root, children, err := biliplatform.Thread(ctx, get, area.OID, area.Type, in.Root)
 	if errors.Is(err, biliplatform.ErrMissing) || errors.Is(err, errClosed) {
 		return unavailable("原评论已失效或评论区已关闭")
 	}
@@ -77,7 +99,7 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	if err != nil || targets.Unknown != 0 {
 		return unsent("无法确认楼层作者或回复关系")
 	}
-	write := biliplatform.CommentWrite{OID: in.AID, Type: "1", Root: in.Root, Target: in.ID}
+	write := biliplatform.CommentWrite{OID: area.OID, Type: area.Type, Root: in.Root, Target: in.ID}
 	switch in.Operation {
 	case bilibili.Like, bilibili.Unlike:
 		write.Action, write.Liked = "like", in.Operation == bilibili.Like

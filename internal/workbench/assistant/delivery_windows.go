@@ -41,6 +41,8 @@ type deliveryItem struct {
 	bilibili.Outcome
 }
 type deliveryRound struct {
+	AreaID    string         `json:"area_id,omitempty"`
+	AreaType  string         `json:"area_type,omitempty"`
 	Direct    bool           `json:"direct,omitempty"`
 	Danmaku   bool           `json:"danmaku,omitempty"`
 	DMBatch   string         `json:"dm_batch,omitempty"`
@@ -224,7 +226,14 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 			return nil
 		})
 	case "preview", "confirm":
-		if !q.target("1").valid() || in.Operation == "" && len(in.Drafts) == 0 {
+		if q.target("1").dynamicDraft() {
+			if in.Batch || !commentID.MatchString(in.Comment) {
+				return out, errApproval
+			}
+		} else if !q.target("1").valid() {
+			return out, errApproval
+		}
+		if in.Operation == "" && len(in.Drafts) == 0 {
 			return out, errApproval
 		}
 		// Only the inline editor names one explicit reply target. A batch
@@ -247,6 +256,12 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		return out, err
 	}
 	r := deliveryRound{Work: q.Work, Direct: in.Operation == "" && in.Comment != "", Batch: in.Operation != "" && in.Comment == "" || in.Operation == "" && (in.Batch || len(in.Drafts) > 1), Operation: in.Operation, State: "running", Checked: set.Checked}
+	if q.target("1").dynamicDraft() {
+		if r.Batch || !commentID.MatchString(set.AID) || !commentID.MatchString(set.AreaType) {
+			return out, errApproval
+		}
+		r.AreaID, r.AreaType = set.AID, set.AreaType
+	}
 	var guard func() error
 	if r.Batch {
 		v, e := s.interaction(q)
@@ -309,7 +324,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 			if t.Missing {
 				return out, errPictureMissing
 			}
-			if t.Identity == "" || !q.target(t.ID).valid() {
+			if t.Identity == "" || !q.target(t.ID).validDraft() {
 				return out, errApproval
 			}
 			delete(rows, sel.ID)
@@ -323,7 +338,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 			r.Items = append(r.Items, deliveryItem{reviewRow: reviewRow{t, d.Text, d.Revision}, Outcome: bilibili.Outcome{State: "queued"}})
 		}
 	}
-	raw, _ := json.Marshal([]any{q.Account, q.Login, in.Comment, set.AID, set.Checked, set.CatalogAt, set.NoteAt, cfg.Revision, b.shared.Revision, b.latest(), r})
+	raw, _ := json.Marshal([]any{q.Account, q.Login, in.Comment, set.AID, set.Checked, set.CatalogAt, set.NoteAt, set.DetailAt, cfg.Revision, b.shared.Revision, b.latest(), r})
 	proof := fmt.Sprintf("%x", sha256.Sum256(raw))
 	if q.Action == "preview" {
 		return deliveryResult{Proof: proof, Round: &r}, nil
@@ -449,7 +464,7 @@ func (s *reviewer) dispatch(ctx context.Context, lib deliveryLibrary, q reviewRe
 			finish("failed", err.Error())
 			return
 		}
-		input := bilibili.Submission{Manual: r.Direct, Operation: r.Operation, MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
+		input := bilibili.Submission{AreaType: r.AreaType, Manual: r.Direct || r.AreaType != "", Operation: r.Operation, MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
 		var claim *bilicoord.Reservation
 		result := lib.Submit(ctx, input, func() error {
 			if err := check(); err != nil {

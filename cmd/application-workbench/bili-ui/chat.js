@@ -774,11 +774,11 @@ window.createWorkbenchChat = function(host,api,files) {
     const linked=douyin?state.account?.state==="saved"&&!state.account.attempt_id:state.account.logged_in;
     if(!douyin)header.querySelector("button").disabled=!linked;
     const withComments=!douyin||state.account?.comments_enabled;
-    const resources=withComments?"本机作品和评论":"本机作品";
+    const resources=!douyin?"本机视频、动态和评论":withComments?"本机作品和评论":"本机作品";
     header.querySelector("p").textContent=readCache?(douyin?resources:"按需查询"+resources):"创作协作 · 仅对话";
     const access=ui.button("读取本机作品","cw-auto-control",async()=>{
       const owner=douyin?"当前抖音账号":" UID "+state.account.mid+" ";
-      const fields=withComments?"标题、简介、昵称和评论正文":"标题和简介";
+      const fields=!douyin?"标题、简介、动态正文、昵称和评论正文":withComments?"标题、简介、昵称和评论正文":"标题和简介";
       if(!readCache&&!confirm("允许当前会话查询"+owner+"的"+resources+"？\n相关"+fields+"会交给当前模型。仅查询本机快照，不会访问平台或执行写入。切换后使用单独的聊天记录。"))return;
       const draft=state.chatDraft;
       reset();

@@ -277,7 +277,7 @@ async function editComment(work,item,root,ai){
   const parent=host.state.workComments.get(host.commentListKey(work))?.rows.find(row=>row.id===root);
   const entry={target,item,parent,work};
   editing=entry;
-  $("sendDraft").hidden=dy ? !(host.state.account.replies_enabled && item.proof) : !work.account || !!work.dynamic;
+  $("sendDraft").hidden=dy ? !(host.state.account.replies_enabled && item.proof) : !work.account;
   $("sendDraft").disabled=true;
   host.render();
   $("editor").hidden=false;
@@ -307,7 +307,7 @@ $("draft").oninput=()=>{
 };
 $("sendDraft").onclick=async()=>{
   const entry=editing;
-  if(!entry || entry.work.dynamic || !dy&&!entry.work.account || dirty() || entry.saving)return;
+  if(!entry || !dy&&!entry.work.account || dirty() || entry.saving)return;
   const {text,revision}=entry.saved;
   const fields=editor.querySelectorAll("button,textarea");
   fields.forEach(field=>field.disabled=true);
@@ -350,7 +350,6 @@ $("generate").onclick=async()=>{
   const {item,target,work}=editing;
   const comment={author:item.author,message:item.text};
   if(work.dynamic){
-    if(hasPictures(item)){statusText("动态含图评论请手动起草，当前只支持文字建议。");return;}
     if(work.desc)comment.dynamic_text=work.desc;
   }else if(editing.work.account){
     if(editing.work.ownerNote===undefined){statusText("请先读取号主备注。");return;}
@@ -408,7 +407,7 @@ function clearPictures(){
 }
 function hasPictures(row){return row.images?.length||row.rootImage||row.missingImage;}
 function picture(work,row,action,signal,extra={}){
-  if(!host.state.works.includes(work)||work.account!==host.state.account.mid)throw Error("账号或作品已变化。");
+  if((work.dynamic?host.currentWork()!==work:!host.state.works.includes(work))||work.account!==host.state.account.mid)throw Error("账号或作品已变化。");
   return request("picture",{action,work:work.id,comment:row.id,account:work.account,login:host.state.account.revision,
     checked:row.pictureChecked,...extra},signal);
 }
@@ -460,8 +459,7 @@ return {
   independent:()=>config?.source!=="station",
   source:()=>$("providerLabel").textContent,
   replyButtons(actions,work,row,root){
-    if(!row.placeholder && work.dynamic && (!row.text || hasPictures(row))) actions.append(button("回复","quiet",()=>editComment(work,row,root,false)));
-    else if(!row.placeholder) actions.append(
+    if(!row.placeholder) actions.append(
       button("回复","quiet",()=>editComment(work,row,root,false)),
       button("AI 回复","quiet",()=>editComment(work,row,root,true),"spark"));
   },

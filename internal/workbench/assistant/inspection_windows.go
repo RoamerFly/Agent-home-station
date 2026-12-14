@@ -71,7 +71,7 @@ func (q inspectionRequest) find(b *deliveryBook) (*deliveryRound, *deliveryItem,
 // journal lock during platform reads. Recheck the login and version on save.
 func (s *reviewer) inspectInteraction(ctx context.Context, lib interactionReader, q inspectionRequest) (interactionCheck, error) {
 	var result interactionCheck
-	if !commentID.MatchString(q.Account) || q.Login == "" || q.Round == "" || q.ID == "" || !workID.MatchString(q.Work) || !lib.CurrentLogin(q.Account, q.Login) {
+	if !commentID.MatchString(q.Account) || q.Login == "" || q.Round == "" || q.ID == "" || (!workID.MatchString(q.Work) && bilibili.DynamicID(q.Work) == "") || !lib.CurrentLogin(q.Account, q.Login) {
 		return result, errApproval
 	}
 	journal := (reviewRequest{Account: q.Account}).journal()
@@ -90,7 +90,7 @@ func (s *reviewer) inspectInteraction(ctx context.Context, lib interactionReader
 		}
 		result.Source = "platform"
 		result.Text, err = lib.InspectInteraction(ctx, bilibili.Submission{
-			MID: q.Account, Login: q.Login, Work: r.Work, Operation: r.Operation,
+			MID: q.Account, Login: q.Login, Work: r.Work, Operation: r.Operation, AID: r.AreaID, AreaType: r.AreaType,
 			ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft,
 		})
 		if err != nil {

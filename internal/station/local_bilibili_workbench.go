@@ -19,6 +19,7 @@ import (
 	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbench/creatorledger"
 )
@@ -395,7 +396,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		if !biliRequestID.MatchString(in.RequestID) {
 			return nil, errors.New("写操作需要稳定请求编号")
 		}
-		if !biliInteger.MatchString(in.Root) || in.Target != "" && (!biliInteger.MatchString(in.Target) || in.Kind != "video") {
+		if !biliInteger.MatchString(in.Root) || in.Target != "" && !biliInteger.MatchString(in.Target) {
 			return nil, errors.New("请选择自己作品下的主评论")
 		}
 		if in.Action == "reply" && (strings.TrimSpace(in.Message) == "" || len(in.Message) > 12000) {
@@ -434,8 +435,12 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		}
 		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "target": in.Target, "account_mid": mid, "action": in.Action}
 		var permit videoPermit
-		if in.Kind == "video" && b.coordinate != nil {
-			permit, err = b.coordinate(mid, bvid, in)
+		if b.coordinate != nil {
+			work := bvid
+			if in.Kind == "dynamic" {
+				work = bilibili.DynamicWork(in.DynamicID)
+			}
+			permit, err = b.coordinate(mid, work, in)
 			if err != nil {
 				return nil, err
 			}

@@ -63,7 +63,7 @@ func (s *reviewer) includePicture(q reviewRequest, t *bilibili.ReviewTarget, rev
 func (s *reviewer) registerPictures(mux *http.ServeMux, lib pictureLibrary) {
 	mux.HandleFunc("POST /api/picture", func(w http.ResponseWriter, r *http.Request) {
 		var in pictureRequest
-		if !readRequest(r, &in) || in.Login == "" || !in.target(in.Comment).valid() || !s.allowed(in.target(in.Comment)) {
+		if !readRequest(r, &in) || in.Login == "" || !in.target(in.Comment).validDraft() || !s.allowed(in.target(in.Comment)) {
 			respond(w, nil, errPictureStale)
 			return
 		}
@@ -139,7 +139,11 @@ func (s *reviewer) pictureAction(ctx context.Context, lib pictureLibrary, in pic
 		if out.Text == "" {
 			return nil, errPicturePending
 		}
-		answer, e := s.generate(ctx, generateRequest{Target: q.target(t.ID), Revision: cfg.Revision, expectedStation: station, expectedPersona: persona, Comment: prompt{Author: t.Author, Message: t.Text, Root: t.RootText, OwnerNote: set.Note, Observation: out.Text}})
+		comment := prompt{Author: t.Author, Message: t.Text, Root: t.RootText, OwnerNote: set.Note, Observation: out.Text}
+		if q.target(t.ID).dynamicDraft() {
+			comment.DynamicText = set.Description
+		}
+		answer, e := s.generate(ctx, generateRequest{Target: q.target(t.ID), Revision: cfg.Revision, expectedStation: station, expectedPersona: persona, Comment: comment, guard: check})
 		if e != nil {
 			return nil, e
 		}

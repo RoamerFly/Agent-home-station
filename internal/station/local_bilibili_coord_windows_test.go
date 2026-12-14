@@ -109,6 +109,75 @@ func TestBiliShareLegacyInteractions(t *testing.T) {
 	}
 }
 
+func TestBiliCoordinateDynamicWrite(t *testing.T) {
+	base := t.TempDir()
+	const mid, work = "123", "dynamic-9007199254740993"
+	posts := 0
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/polymer/web-dynamic/v1/detail":
+			return `{"code":0,"data":{"item":{"id_str":"9007199254740993","modules":{"module_author":{"mid":123}},"basic":{"comment_id_str":"700","comment_type":17}}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":101,"oid":700,"type":17,"root":0,"mid":201},"replies":[{"rpid":102,"oid":700,"type":17,"mid":202,"root":101,"parent":101}]}}`
+		case "/x/v2/reply/add":
+			if r.ParseForm() != nil || r.PostForm.Get("oid") != "700" || r.PostForm.Get("type") != "17" || r.PostForm.Get("parent") != "102" {
+				t.Fatal("target mismatch")
+			}
+			h, e := bilicoord.Read(base, mid)
+			if e != nil || h.Get(work, "102").Reply != "uncertain" {
+				t.Fatal(h, e)
+			}
+			posts++
+			return `{"code":0,"data":{"rpid":888}}`
+		}
+		t.Fatal(r.URL.Path)
+		return ""
+	})
+	b.coordinate = videoCoordinator(base)
+	in := biliWorkbenchInput{Kind: "dynamic", DynamicID: "9007199254740993", Root: "101", Target: "102", Action: "reply", AccountMID: mid, Message: "synthetic", RequestID: "first"}
+	desktop, err := bilicoord.Acquire(base, mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.execute(t.Context(), in); !errors.Is(err, bilicoord.ErrBusy) {
+		t.Fatal("station ignored desktop lock", err)
+	}
+	desktop.Close()
+	out, err := b.execute(t.Context(), in)
+	if err != nil || biliMap(out)["state"] != "accepted" || posts != 1 {
+		t.Fatal(out, err, posts)
+	}
+	check := func(dir string) {
+		t.Helper()
+		lease, e := bilicoord.Acquire(dir, mid)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer lease.Close()
+		if lease.Get(work, "102").Reply != "accepted" || lease.Get("BV1DEMO00001", "102").Reply != "" || lease.Get(work, "101").Reply != "" {
+			t.Fatal(lease.History)
+		}
+		if _, e = lease.Reserve(work, "102", "reply", false, 0); e == nil {
+			t.Fatal("duplicate reply")
+		}
+		if _, e = lease.Reserve(work, "101", "like", true, 0); e == nil {
+			t.Fatal("dynamic batch")
+		}
+	}
+	check(base)
+	archive := b.receiptArchive(t.TempDir(), "scope", mid)
+	imported := t.TempDir()
+	live := func() bool { return true }
+	preview, e := archive.Merge(t.Context(), imported, "", live)
+	if e != nil || preview.Changes != 1 {
+		t.Fatal(preview, e)
+	}
+	if _, e = archive.Merge(t.Context(), imported, preview.Version, live); e != nil {
+		t.Fatal(e)
+	}
+	check(imported)
+}
+
 func TestBiliCoordinateVideoWrite(t *testing.T) {
 	base := t.TempDir()
 	const mid, work = "123", "BV1DEMO00001"

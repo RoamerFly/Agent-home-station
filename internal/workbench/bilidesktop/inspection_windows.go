@@ -33,11 +33,11 @@ func (l *Library) InspectInteraction(ctx context.Context, in bilibili.Submission
 		return "", errChanged
 	}
 	get := l.reader(a.Cookie)
-	video, err := biliplatform.OwnedVideo(ctx, get, a.MID, in.Work, in.AID)
+	area, err := interactionArea(ctx, get, in)
 	if err != nil {
 		return "", err
 	}
-	aid, view := video.OID, video.Data
+	aid, view := area.OID, area.Data
 	if strings.HasPrefix(in.ID, "dm:") {
 		cid, id, ok := biliplatform.DanmakuTarget(in.ID)
 		if !ok || in.Operation != bilibili.Like || !biliplatform.HasDanmakuPart(aid, view, cid) {
@@ -56,7 +56,7 @@ func (l *Library) InspectInteraction(ctx context.Context, in bilibili.Submission
 		}
 		return "当前账号未点赞这条弹幕", nil
 	}
-	root, children, err := biliplatform.VerifiedThread(ctx, get, aid, in.Root)
+	root, children, err := biliplatform.Thread(ctx, get, aid, area.Type, in.Root)
 	if errors.Is(err, biliplatform.ErrMissing) || errors.Is(err, errClosed) {
 		return "原评论不可见或评论区已关闭，无法判定", nil
 	}

@@ -79,7 +79,7 @@
   }
   function biliCommentImages(urls) {
     return Array.isArray(urls) ? urls.filter((url) => typeof url === "string" &&
-      (url.startsWith("/api/local/apps/bilibili/workbench/comment-image?") || /^\/api\/local\/media\/[a-f0-9]{64}\/BV[A-Za-z0-9]{10}\/picture-\d+-[a-f0-9]{64}$/.test(url))) : [];
+      (url.startsWith("/api/local/apps/bilibili/workbench/comment-image?") || /^\/api\/local\/media\/[a-f0-9]{64}\/(?:BV[A-Za-z0-9]{10}|dynamic-[1-9]\d*)\/picture-\d+-[a-f0-9]{64}$/.test(url))) : [];
   }
 
   function optionalText(value) {
@@ -475,19 +475,19 @@
       const result = standalone ? await standalone.locateReceipt(item) :
         await localDouyin.interact({action:"locate",revision,work_id:item.work,comment_id:item.id});
       if (!active()) return;
-      if (!state.works.some(w => w.id === item.work && !w.file)) {
-        if (standalone) await standalone.cachedCatalog();
+      if (!interactionWorks().some(w => w.id === item.work && !w.file)) {
+        if (standalone) await standalone.cachedCatalog(item.work);
         else await loadCatalog();
       }
       if (!active()) return;
-      const work = state.works.find(w => w.id === item.work && !w.file);
+      const work = interactionWorks().find(w => w.id === item.work && !w.file);
       if (!work || standalone && work.account !== state.account.mid) throw Error("请先在作品与发布中刷新本人作品。");
       // Follow normal local-only page cursors. No platform fetch or submission
       // is allowed when a receipt refers to a missing or stale comment.
       async function reveal(root, id) {
         const key = commentListKey(work, root);
         let last = 0;
-        while (active() && state.works.includes(work)) {
+        while (active() && interactionWorks().includes(work)) {
           await loadWorkComments(work, {root, refresh: !last, paint:false});
           const entry = state.workComments.get(key);
           if (!entry || state.errors.get("comments-" + key) || entry.notSynced || entry.needNextSync || entry.closed) break;
@@ -502,7 +502,7 @@
       }
       await reveal("",result.root);
       if (item.id !== result.root) await reveal(result.root,item.id);
-      if (!active() || !state.works.includes(work)) return;
+      if (!active() || !interactionWorks().includes(work)) return;
       state.query = "";
       openWork(work.id);
       if (state.accountPage || currentWork() !== work) return;
@@ -510,7 +510,17 @@
       node?.focus({preventScroll:true});
       node?.scrollIntoView({block:"center"});
     }
+    function interactionWorks() {
+      return standalone ? [...state.works, ...standalone.dynamics.items] : state.works;
+    }
     function openWork(id) {
+      if (standalone && standalone.dynamics.items.some(item => item.id === id)) {
+        if (currentWork()?.id !== id && !standalone.leaveDraft()) return;
+        standalone.dynamics.selected = id;
+        state.workTab = "dynamic";
+        showPage("works");
+        return;
+      }
       if (dyAssistant && state.workID !== id && !dyAssistant.leaveDraft()) return;
       if (state.workID !== id) currentWork()?.gallery?.pause();
       state.workID = id;
@@ -1210,7 +1220,7 @@
           }
         }
       }
-      for (const work of state.works) {
+      for (const work of interactionWorks()) {
         const changes = byWork.get(work.id);
         if (!work.account || work.account !== state.account.mid || !changes) continue;
         let updated = false;
@@ -1218,7 +1228,7 @@
           if (!key.startsWith(commentKey(work))) continue;
           for (const row of entry.rows) {
             const change = changes.get(row.id);
-            if (!change || change.checked !== entry.syncedAt || row.liked === change.liked) continue;
+            if (!change || change.checked !== (entry.snapshotRevision || entry.syncedAt) || row.liked === change.liked) continue;
             row.liked = change.liked;
             row.likes = Math.max(0, row.likes + (change.liked ? 1 : -1));
             updated = true;
@@ -1333,6 +1343,10 @@
         if (replies && !state.workFilter) node.title = "先选择要审核评论的作品";
         node.disabled = standalone && likes ? state.busy.has("round-action") ||
           !state.works.some(work => work.id === state.workFilter && work.account && work.account === state.account.mid) : blocked || replies && (!state.workFilter || douyin && !state.account?.replies_enabled);
+        if (standalone && state.workFilter.startsWith("dynamic-")) {
+          node.disabled = true;
+          node.title = "动态请在评论区单条确认";
+        }
         return node;
       });
       if (standalone) buttons.push(button("已保存草稿", "quiet", () => void standalone.showSaved()));
@@ -1349,7 +1363,7 @@
         if (localDouyin) render();
         else void loadRounds();
       });
-      const byWork = select([["", "全部作品"], ...state.works.map((work) => [work.id, work.title])], state.workFilter, (value) => {
+      const byWork = select([["", "全部作品"], ...interactionWorks().map((work) => [work.id, work.dynamic ? "动态 · " + work.title : work.title])], state.workFilter, (value) => {
         state.workFilter = value;
         standalone?.resetHistory();
         render();
@@ -1384,7 +1398,7 @@
       const groups = source.filter((group) => (!standalone || standalone.filterDay(group)) && (!state.workFilter || group.workID === state.workFilter ||
         group.manual && group.comments.some((row) => row.workID === state.workFilter)) && (!state.statusFilter || roundState(group) === state.statusFilter));
       for (const group of standalone ? standalone.visibleRounds(groups) : groups) {
-        const work = state.works.find((item) => item.id === group.workID);
+        const work = interactionWorks().find((item) => item.id === group.workID);
         const expanded = state.expanded === group.id;
         const status = roundState(group);
         const name = work?.title || (group.danmaku || standalone && group.workID ? "作品 " + group.workID : group.manual ? "手动处理未回复评论" : group.workID ? "作品 " + group.workID : "作品待识别");
@@ -1460,6 +1474,7 @@
         element("ol", "", element("li", "", "作品内容 · " + (work?.cached ? "已缓存" : work ? "已匹配" : "待识别")),
           standalone ? null : element("li", "", "已点赞 " + likes + " 条"),
           element("li", "", standalone ? "平台已受理 " + (group.operation ? likes : replies) + " 条" : "已回复 " + replies + " 条")));
+      if (standalone && work?.dynamic) context.append(button("查看动态评论", "quiet", () => openWork(work.id)));
       if (standalone && group.operation) {
         const matched = group.comments.filter(item => item.like === "matched").length;
         if (matched) context.append(blank("已有 " + matched + " 条符合目标状态，未重复提交。"));
@@ -1956,6 +1971,7 @@
           const currentRoot = biliComment(result.root);
           for (const [listKey, list] of state.workComments) {
             if (!listKey.startsWith(commentKey(work)) || listKey === key) continue;
+            list.snapshotRevision = result.snapshot_revision;
             for (const row of list.rows || []) {
               if (row.id === root) Object.assign(row, currentRoot);
               else {
@@ -1970,6 +1986,7 @@
         entry.notSynced = result.not_synced === true && page === 1;
         entry.needNextSync = douyin && result.not_synced === true && page > 1;
         entry.syncedAt = result.synced_at || entry.syncedAt;
+        entry.snapshotRevision = result.snapshot_revision;
         if (entry.needNextSync) {
           state.workComments.set(key, entry);
           return;
@@ -2277,7 +2294,7 @@
       work.reviewAction = likes ? "review-likes" : "review-confirm";
       const task = run("review-" + key, async () => {
         const round = likes ? await localDouyin.batchLikes(work) : await batchReview.sendReview(work, rows, batch);
-        if (!round || !state.works.includes(work)) return;
+        if (!round || !interactionWorks().includes(work)) return;
         if (!likes) state.reviews.delete(key);
         if (localDouyin) {
           state.workComments.clear();
@@ -2507,7 +2524,7 @@
         if (standalone && !editor) {
           state.commentStatus.delete(key);
           const round = await standalone.react(work, row);
-          if (!round || !state.works.includes(work)) return;
+          if (!round || !interactionWorks().includes(work)) return;
           const item = round.items[0];
           const verb = round.operation === "like" ? "点赞" : "取消点赞";
           state.commentStatus.set(key, verb + " · " + (item.reason || round.reason || "请查看执行回合"));
@@ -2711,7 +2728,7 @@
       const actions = element("div", "cw-comment-actions", row.time ? element("time", "", prettyTime(row.time)) : null);
       if (row.localReceipt) actions.append(element("small", "", "发送已受理 · 等待平台列表同步"));
       if (localDouyin && !row.placeholder) douyinControls(actions, work, row, root, key);
-      const interactive = !standalone || !work.dynamic && work.account && work.account === state.account?.mid;
+      const interactive = !standalone || work.account && work.account === state.account?.mid;
       if (!localDouyin && !row.localReceipt && !row.placeholder && interactive && connected() && (!douyin || work.video) && /^[1-9]\d*$/.test(row.id)) {
         const like = button(douyin ? (row.liked ? "已点赞" : "点赞") : String(row.likes || 0), "quiet", () => void mutateComment(work, root, row), "like");
         like.setAttribute("aria-label", row.liked ? (douyin ? "已点赞" : "取消点赞") : "点赞");
@@ -2753,7 +2770,7 @@
           actions.append(more);
         }
       } else if (row.likes) actions.append(element("small", "", row.likes + " 赞"));
-      if (standalone && !work.dynamic && work.account && (row.images?.length || row.missingImage || row.rootImage)) {
+      if (standalone && work.account && (row.images?.length || row.missingImage || row.rootImage)) {
         standalone.pictureControl(actions, content, work, row);
       }
       if (!review) (standalone || dyAssistant)?.replyButtons(actions, work, row, root);

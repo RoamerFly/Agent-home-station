@@ -6,7 +6,7 @@ import threading
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
-from test_bilibili_desktop import Model
+from test_bilibili_pictures import Vision
 from test_bilibili_library import account, click, connect, fixture_build, launch
 
 
@@ -30,9 +30,9 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-comment")).to_contain_text("动态主评论")
         page.locator(".cw-thread-actions button").click()
         expect(page.locator(".cw-public-replies")).to_contain_text("动态楼中楼")
-        page.locator(".cw-public-replies").get_by_role("button", name="回复", exact=True).click()
+        page.locator('[data-receipt-id="102"]').get_by_role("button", name="回复", exact=True).click()
         expect(page.locator("#draft")).to_be_enabled()
-        expect(page.locator("#sendDraft")).to_be_hidden()
+        expect(page.locator("#sendDraft")).to_be_disabled()
         click(page, "角色及设置")
         page.locator("#endpoint").fill(f"http://127.0.0.1:{model.server_port}/v1")
         page.locator("#model").fill("test-model")
@@ -41,12 +41,24 @@ def exercise(browser, root, exe, model):
         expect(page.locator("#providerLabel")).to_contain_text("test-model")
         click(page, "生成建议")
         expect(page.locator("#suggestion")).to_have_text("模拟草稿")
-        data = json.loads(model.calls[-1]["messages"][-1]["content"])
+        data = json.loads(model.calls[-1][1]["messages"][-1]["content"])
         assert data["dynamic_text"] == "动态完整内容101" and data["root"] == "动态主评论"
         assert data["message"] == "动态楼中楼" and "owner_note" not in data
         page.locator("#draft").fill("动态草稿甲")
         click(page, "保存草稿")
         expect(page.locator("#draftStatus")).to_contain_text("已保存到本机")
+        pictured = page.locator('[data-receipt-id="103"]')
+        expect(pictured.locator(".cw-comment-images img")).to_have_js_property("naturalWidth", 80)
+        prompts = []
+        page.once("dialog", lambda d: (prompts.append(d.message), d.accept()))
+        click(pictured, "识别图片")
+        expect(pictured).to_contain_text("合成识别结果")
+        assert len(prompts) == 1 and "1 张附件" in prompts[0]
+        click(pictured, "AI 回复")
+        expect(pictured.locator("#proposal")).to_be_visible()
+        data = json.loads(model.calls[-1][1]["messages"][-1]["content"])
+        assert "合成识别结果" in data["image_observation"] and data["dynamic_text"] == "动态完整内容101"
+        assert data["message"] == "请看配图" and len(model.calls) == 3
         click(page, "公开作品")
         expect(page.locator(".cw-work-row")).to_contain_text("本机作品101")
         expect(page.locator(".cw-comment")).to_have_count(0)
@@ -58,9 +70,35 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-public-work-description")).to_have_text("动态完整内容101")
         expect(page.locator(".cw-gallery img")).to_have_js_property("naturalWidth", 80)
         page.locator(".cw-thread-actions button").click()
-        page.locator(".cw-public-replies").get_by_role("button", name="回复", exact=True).click()
+        page.locator('[data-receipt-id="102"]').get_by_role("button", name="回复", exact=True).click()
         expect(page.locator("#draft")).to_have_value("动态草稿甲")
         assert log.read_bytes() == before
+        page.set_default_timeout(12000)
+        page.locator("#sendDraft").click()
+        click(page, "返回修改")
+        assert log.read_bytes() == before
+        page.locator("#sendDraft").click()
+        click(page, "确认发送到 B 站")
+        expect(page.locator(".cw-round-details")).to_contain_text("回复编号 888", timeout=12000)
+        click(page, "查看动态评论")
+        page.locator('button[aria-label="点赞"]:enabled').click()
+        click(page, "确认点赞")
+        expect(page.get_by_role("button", name="取消点赞", exact=True)).to_be_enabled(timeout=12000)
+        click(page, "取消点赞")
+        click(page, "确认取消点赞")
+        expect(page.locator('button[aria-label="点赞"]:enabled')).to_be_enabled(timeout=12000)
+        page.locator(".cw-comment").get_by_role("button", name="回复", exact=True).first.click()
+        page.locator("#draft").fill("动态回执待核对")
+        click(page, "保存草稿")
+        expect(page.locator("#draftStatus")).to_contain_text("已保存到本机")
+        page.locator("#sendDraft").click()
+        click(page, "确认发送到 B 站")
+        click(page, "查询 B 站现状")
+        expect(page.locator(".cw-round-details")).to_contain_text("无法判定是否送达")
+        writes = [s for s in log.read_text("utf8").splitlines() if s.startswith("DYNAMIC ")]
+        assert writes == ["DYNAMIC POST 102 动态草稿甲", "DYNAMIC LIKE 1", "DYNAMIC LIKE 0",
+                          "DYNAMIC POST 101 动态回执待核对"], writes
+        click(page, "查看动态评论")
         (root / "interrupt").touch()
         click(page, "继续读取动态")
         expect(page.locator("body")).to_contain_text("已保留上次同步的数据")
@@ -80,15 +118,15 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-work-row")).to_have_count(0)
         click(page, "刷新动态")
         expect(page.locator(".cw-work-row")).to_contain_text("动态摘要202")
-    print("Dynamic catalog, gallery, draft context, nested comments, offline restart, continuation and account switch OK")
+    print("Dynamic catalog, gallery, draft context, direct reply, reactions, uncertain receipt, nested comments, offline restart, continuation and account switch OK")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ahs-dynamics-") as base, sync_playwright() as pw:
         root = Path(base)
-        exe = fixture_build(root)
+        exe = fixture_build(root, delivery=True)
         browser = pw.chromium.launch(channel="msedge", headless=True)
-        model = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        model = ThreadingHTTPServer(("127.0.0.1", 0), Vision)
         model.calls = []
         worker = threading.Thread(target=model.serve_forever, daemon=True)
         worker.start()

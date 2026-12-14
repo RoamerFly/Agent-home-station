@@ -2,10 +2,31 @@ package bilidesktop
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"wechat-bot/internal/workbench/bilibili"
 )
+
+func (l *Library) reviewCatalog(ctx context.Context, db *sql.DB, mid, id string) ([]work, int64, error) {
+	if dynamic := bilibili.DynamicID(id); dynamic != "" {
+		var catalog dynamicCatalog
+		at, err := l.cache(ctx, db, mid, "dynamics", "", &catalog, false)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, item := range catalog.Items {
+			if item.DynamicID == dynamic {
+				item.ID = id
+				return []work{{WorkItem: item}}, at, nil
+			}
+		}
+		return nil, at, nil
+	}
+	var works []work
+	at, err := l.cache(ctx, db, mid, "works", "", &works, false)
+	return works, at, err
+}
 
 func (l *Library) CommentRoot(ctx context.Context, mid, login, workID, target string) (string, error) {
 	if !l.CurrentLogin(mid, login) {
@@ -16,8 +37,8 @@ func (l *Library) CommentRoot(ctx context.Context, mid, login, workID, target st
 		return "", err
 	}
 	defer db.Close()
-	var catalog []work
-	if _, err = l.cache(ctx, db, mid, "works", "", &catalog, false); err != nil {
+	catalog, _, err := l.reviewCatalog(ctx, db, mid, workID)
+	if err != nil {
 		return "", err
 	}
 	for _, w := range catalog {
@@ -49,8 +70,7 @@ func (l *Library) Review(ctx context.Context, mid, revision, id string) (bilibil
 		return empty, err
 	}
 	defer db.Close()
-	var works []work
-	catalogAt, err := l.cache(ctx, db, mid, "works", "", &works, false)
+	works, catalogAt, err := l.reviewCatalog(ctx, db, mid, id)
 	if err != nil {
 		return empty, err
 	}
@@ -58,8 +78,9 @@ func (l *Library) Review(ctx context.Context, mid, revision, id string) (bilibil
 		if w.ID != id {
 			continue
 		}
-		var snap bilibili.Snapshot
-		at, err := l.cache(ctx, db, mid, "comments", id, &snap, false)
+		var cache commentCache
+		at, err := l.cache(ctx, db, mid, "comments", id, &cache, false)
+		snap := cache.Snapshot
 		if err != nil {
 			return empty, err
 		}
@@ -71,9 +92,27 @@ func (l *Library) Review(ctx context.Context, mid, revision, id string) (bilibil
 		if err != nil {
 			return empty, err
 		}
-		var note ownerNote
 		set.CatalogAt = catalogAt
 		set.AID, set.Title, set.Description = w.AID, w.Title, w.Text
+		if w.DynamicID != "" {
+			if !positive.MatchString(cache.AreaID) || !positive.MatchString(cache.AreaType) || !l.CurrentLogin(mid, revision) {
+				return empty, errors.New("请重新同步本人动态评论")
+			}
+			var detail dynamicDetail
+			set.DetailAt, err = l.cache(ctx, db, mid, "dynamic-detail", "post-"+w.DynamicID, &detail, false)
+			if err != nil {
+				return empty, err
+			}
+			if set.DetailAt != 0 {
+				if detail.Item.DynamicID != w.DynamicID || !l.CurrentLogin(mid, revision) {
+					return empty, errChanged
+				}
+				set.Description = detail.Item.Text
+			}
+			set.AID, set.AreaType = cache.AreaID, cache.AreaType
+			return set, nil
+		}
+		var note ownerNote
 		set.NoteAt, err = l.cache(ctx, db, mid, "note", id, &note, false)
 		if err != nil {
 			return empty, err
@@ -103,6 +142,9 @@ func (l *Library) ReviewCurrent(ctx context.Context, mid, revision, id string, s
 		var got int64
 		err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(checked),0) FROM creator_browse WHERE scope=? AND kind=? AND work=? AND page=''`, mid, kind, work).Scan(&got)
 		return err == nil && got == want
+	}
+	if dynamic := bilibili.DynamicID(id); dynamic != "" {
+		return checked("dynamics", "", set.CatalogAt) && checked("comments", id, set.Checked) && checked("dynamic-detail", "post-"+dynamic, set.DetailAt)
 	}
 	return checked("works", "", set.CatalogAt) && checked("comments", id, set.Checked) && checked("note", id, set.NoteAt)
 }

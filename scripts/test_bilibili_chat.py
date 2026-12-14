@@ -97,7 +97,7 @@ def check_cache(page, root, model, source):
         assert ("工作站合成角色" in data["messages"][0]["content"]) == (source == "station")
         assert "应用合成角色" in data["messages"][0]["content"]
         assert "普通对话完成" not in str(data) and "独立历史" not in str(data)
-        assert {t["function"]["name"] for t in data["tools"]} == {"bilibili_videos", "bilibili_comments"}
+        assert {t["function"]["name"] for t in data["tools"]} == {"bilibili_videos", "bilibili_comments", "bilibili_dynamics", "bilibili_dynamic_comments"}
         assert all(v not in str(data) for v in ["fixture-first", "fixture-csrf", "media/", "synthetic-station-value"])
     send(page, "接着聊", "普通对话完成")
     expect(page.locator(".cw-usage-table")).to_contain_text(

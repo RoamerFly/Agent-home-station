@@ -424,7 +424,10 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			if d.Tool == "douyin_works" {
 				label = "本人作品"
 			}
-			if d.Tool == "bilibili_comments" || d.Tool == "douyin_comments" {
+			if d.Tool == "bilibili_dynamics" {
+				label = "本人动态"
+			}
+			if d.Tool == "bilibili_comments" || d.Tool == "bilibili_dynamic_comments" || d.Tool == "douyin_comments" {
 				label = "主评论"
 				var args struct{ Root string }
 				if json.Unmarshal(d.Arguments, &args) == nil && args.Root != "" {

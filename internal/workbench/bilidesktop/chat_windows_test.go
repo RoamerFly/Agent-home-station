@@ -9,6 +9,64 @@ import (
 	"wechat-bot/internal/workbench/biliplatform"
 )
 
+func TestChatDynamicCache(t *testing.T) {
+	l := New(t.TempDir(), func() error { return nil })
+	defer l.Close()
+	if _, err := l.session(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.replace(account{MID: "101", Cookie: "SESSDATA=fixture-first; bili_jct=fixture-csrf"}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := l.session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	l.client.Transport = fixtureTransport{func(string) {}, func() bool { return false }}
+	const id = "9007199254740993"
+	for _, action := range []string{"works", "detail", "comments"} {
+		q := query{Action: action, Kind: "dynamic", MID: a.MID, Revision: a.Revision, Cache: "sync", Page: 1, Size: 20}
+		if action != "works" {
+			q.DynamicID = id
+		}
+		if _, err = l.execute(ctx, q); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	l.client.Transport = fixtureTransport{func(string) { t.Fatal("chat reached platform") }, func() bool { return true }}
+	read := func(name, raw string, want ...string) {
+		t.Helper()
+		text, e := l.ChatRead(ctx, a.MID, a.Revision, name, json.RawMessage(raw))
+		if e != nil || !json.Valid([]byte(text)) {
+			t.Fatal(text, e)
+		}
+		for _, s := range want {
+			if !strings.Contains(text, s) {
+				t.Fatal(s, text)
+			}
+		}
+		for _, s := range []string{"fixture-first", "fixture-csrf", "offset", "cursor", "image_keys", "media/", "https:"} {
+			if strings.Contains(text, s) {
+				t.Fatal("private field", s)
+			}
+		}
+	}
+	read("bilibili_dynamics", `{"page_size":7}`, "动态摘要101", `"more_on_platform":true`, `"page_size":7`)
+	read("bilibili_dynamics", `{"dynamic_id":"9007199254740993"}`, "动态完整内容101", `"pictures":2`)
+	read("bilibili_dynamic_comments", `{"dynamic_id":"9007199254740993"}`, "动态主评论")
+	read("bilibili_dynamic_comments", `{"dynamic_id":"9007199254740993","root":"101","page_size":1}`, `"next_page":2`, `"returned":1`)
+	read("bilibili_dynamic_comments", `{"dynamic_id":"9007199254740993","root":"101"}`, "动态楼中楼", "请看配图", `"has_image":true`)
+	for _, raw := range []string{`{}`, `{"dynamic_id":"9007199254740993","cache_mode":"sync"}`, `{"dynamic_id":"9007199254740993","bvid":"BV1DEMO00001"}`, `{"dynamic_id":"9007199254740994"}`} {
+		if _, e := l.ChatRead(ctx, a.MID, a.Revision, "bilibili_dynamic_comments", json.RawMessage(raw)); e == nil {
+			t.Fatal(raw)
+		}
+	}
+	if _, e := l.ChatRead(ctx, "202", a.Revision, "bilibili_dynamics", json.RawMessage(`{}`)); e == nil {
+		t.Fatal("wrong account")
+	}
+}
+
 func TestChatCacheScopeAndContinuation(t *testing.T) {
 	l := New(t.TempDir(), func() error { return nil })
 	defer l.Close()

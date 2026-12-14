@@ -394,18 +394,18 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 		}
 	}
 	snap := cached.Snapshot
-	snap.Checked = cached.syncedAt(view.Root, checked)
-	if item.DynamicID == "" {
-		if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
-			return nil, err
-		}
+	snap.Checked = checked
+	if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
+		return nil, err
 	}
+	snap.Checked = cached.syncedAt(view.Root, checked)
 	page, err := snap.Page(view, nil)
 	if err == nil {
 		if sync && view.Root != "" && (notice == "" || pictureWarning) {
 			page["picture_revision"] = checked
 			page["picture_links"] = l.renewPictures(a, item.ID, checked, snap, view.Root)
 		}
+		page["snapshot_revision"] = checked
 		l.pictureURLs(a, item.ID, checked, page)
 	}
 	if err != nil {

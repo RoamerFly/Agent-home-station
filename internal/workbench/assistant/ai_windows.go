@@ -15,6 +15,7 @@ import (
 
 	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/obslaunch"
+	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbenchlink"
 )
 
@@ -228,10 +229,9 @@ func (t Target) valid() bool {
 	return scope && workID.MatchString(t.Work) && commentID.MatchString(t.ID)
 }
 
-// Draft-only targets never satisfy the video review or delivery predicates.
+// Dynamic drafts stay outside the video review and automatic delivery paths.
 func (t Target) dynamicDraft() bool {
-	id, ok := strings.CutPrefix(t.Work, "dynamic-")
-	return ok && t.Scope == "account" && commentID.MatchString(t.Account) && commentID.MatchString(id) && commentID.MatchString(t.ID)
+	return t.Scope == "account" && commentID.MatchString(t.Account) && bilibili.DynamicID(t.Work) != "" && commentID.MatchString(t.ID)
 }
 
 func (t Target) validDraft() bool { return t.valid() || t.dynamicDraft() }

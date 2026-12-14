@@ -102,7 +102,7 @@ func (l *Library) browseDynamics(ctx context.Context, db *sql.DB, a account, q q
 			if view.Validate() != nil || (q.Action == "thread") != (q.Root != "") {
 				return nil, errors.New("请选择有效的评论页")
 			}
-			item.ID = "dynamic-" + item.DynamicID
+			item.ID = bilibili.DynamicWork(item.DynamicID)
 			return l.comments(ctx, db, a, work{WorkItem: item}, view, q.Cache == "sync")
 		}
 		break

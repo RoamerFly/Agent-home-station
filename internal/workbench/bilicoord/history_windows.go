@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/creatorledger"
 	"wechat-bot/internal/workspacefs"
 )
@@ -92,19 +93,37 @@ func readOperationHistory(ctx context.Context, ops, mid string, history *History
 		}
 		var r struct {
 			MID                                     string `json:"account_mid"`
+			DynamicID                               string `json:"dynamic_id"`
 			Kind, Action, State, Root, Target, BVID string
 			Liked                                   *bool
 		}
 		if json.Unmarshal(raw, &r) != nil {
 			return errHistory
 		}
-		if r.MID != mid || r.Kind != "video" || r.State != "accepted" && r.State != "unknown" && r.State != "uncertain" {
+		if r.MID != mid || r.State != "accepted" && r.State != "unknown" && r.State != "uncertain" {
 			continue
 		}
 		if r.Target == "" {
 			r.Target = r.Root
 		}
-		existing := history.Get(r.BVID, r.Target)
+		work := r.BVID
+		switch r.Kind {
+		case "video":
+			if !video.MatchString(work) {
+				continue
+			}
+		case "dynamic":
+			work = bilibili.DynamicWork(r.DynamicID)
+			if work == "" {
+				continue
+			}
+		default:
+			continue
+		}
+		if !number.MatchString(r.Target) {
+			continue
+		}
+		existing := history.Get(work, r.Target)
 		switch r.Action {
 		case "reply":
 			if r.State == "accepted" || existing.Reply == "" {
@@ -118,7 +137,7 @@ func readOperationHistory(ctx context.Context, ops, mid string, history *History
 			// Older files omitted the direction. A human-action row knows it.
 			// Never guess that a manually removed like was a positive one.
 			at := st.ModTime().UnixMilli()
-			if existing.Like == "manual_unliked" || existing.LikeAt >= at {
+			if r.Kind == "video" && existing.Like == "manual_unliked" || existing.LikeAt >= at {
 				continue
 			}
 			if r.State != "accepted" {
@@ -137,9 +156,7 @@ func readOperationHistory(ctx context.Context, ops, mid string, history *History
 		default:
 			continue
 		}
-		if video.MatchString(r.BVID) && number.MatchString(r.Target) {
-			history.put(r.BVID, r.Target, existing)
-		}
+		history.put(work, r.Target, existing)
 	}
 	return nil
 }
