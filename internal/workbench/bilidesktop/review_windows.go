@@ -7,6 +7,35 @@ import (
 	"wechat-bot/internal/workbench/bilibili"
 )
 
+func (l *Library) CommentRoot(ctx context.Context, mid, login, workID, target string) (string, error) {
+	if !l.CurrentLogin(mid, login) {
+		return "", errChanged
+	}
+	db, err := l.open(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	var catalog []work
+	if _, err = l.cache(ctx, db, mid, "works", "", &catalog, false); err != nil {
+		return "", err
+	}
+	for _, w := range catalog {
+		if w.ID != workID {
+			continue
+		}
+		var snap bilibili.Snapshot
+		if _, err = l.cache(ctx, db, mid, "comments", workID, &snap, false); err != nil {
+			return "", err
+		}
+		if root := snap.CommentRoot(target); root != "" {
+			return root, nil
+		}
+		break
+	}
+	return "", errors.New("本机未找到这条评论，请先刷新作品和评论，或到平台核对")
+}
+
 // Review is intentionally read-only and uses the same complete snapshot as
 // the page. No platform traffic is triggered by generating or editing drafts.
 func (l *Library) Review(ctx context.Context, mid, revision, id string) (bilibili.ReviewSet, error) {

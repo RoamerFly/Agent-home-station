@@ -140,7 +140,11 @@ def exercise(browser, root, exe, original, output, old_writer=False):
         click(area, "核对历史互动记录")
         expect(area).to_contain_text("保留现有记录 3 条")
         assert len(previews) == 2
-        click(page, "作品与发布")
+        click(area, "查看待核对记录")
+        expect(area).to_contain_text("回复待核对")
+        click(area, "定位原评论")
+        expect(page.locator(".cw-public-comments .cw-comment-entry").first).to_be_focused()
+        assert log.read_bytes() == before
         body = page.locator(".cw-public-comment-body").first
         expect(body).to_contain_text("回复待核对")
         click(page, "查看回复")

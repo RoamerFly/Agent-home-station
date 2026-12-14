@@ -32,6 +32,28 @@ func (s Snapshot) VisitCommentIDs(add func(string)) {
 	}
 }
 
+// CommentRoot resolves only visible rows still reachable from the current snapshot.
+func (s Snapshot) CommentRoot(target string) string {
+	if s.Closed || !positiveID.MatchString(target) || s.Deleted[target] {
+		return ""
+	}
+	for _, r := range s.Roots {
+		root := id(r, "rpid")
+		if !positiveID.MatchString(root) || s.Deleted[root] {
+			continue
+		}
+		if root == target {
+			return root
+		}
+		for _, child := range s.Threads[root] {
+			if id(child, "rpid") == target && id(child, "root") == root {
+				return root
+			}
+		}
+	}
+	return ""
+}
+
 type Query struct {
 	Root, Sort     string
 	Page, PageSize int

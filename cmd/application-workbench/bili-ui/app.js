@@ -537,6 +537,8 @@
     loadInteraction,saveInteraction,
     account,review,beginReview,saveReview,sendReview,react,
     interactionSummary:()=>delivery("summary"),
+    locateReceipt:item=>delivery("locate",{work:item.work,comment:item.id}),
+    cachedCatalog:()=>loadLibrary(false),
     cancelRound:id=>delivery("cancel",{previous:id}),
     canOpenAccount(){
       if(!hasEdits()){report();return true;}

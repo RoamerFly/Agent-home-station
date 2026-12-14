@@ -509,6 +509,12 @@ def instructions(name, exe, key, app, version, *, native=False):
     if app:
         if key in ("bilibili", "douyin"):
             text += r"""
+### 核对未收到结果的评论操作
+
+在独立 B 站或抖音工作台打开「角色及设置 → 管理账号与授权 → 本机互动记录」。B 站点「核对互动记录」，抖音点「查看待核对记录」。按作品和评论编号查看哪些操作还没有明确结果，点「定位原评论」会打开作品，展开对应楼层并聚焦评论。此操作不会重新发送。
+
+抖音需要开启本人作品和评论读取，只检查已同步作品。缺少缓存时，请手动刷新作品、评论或对应楼层。弹幕请在执行回合或平台核对。定位到的内容来自本机，平台是否受理仍以实际回执为准。
+
 ### 打开独立 OBS 节目预览
 
 将 `obs-preview` 0.1.4 完整目录放入 `publictools`。可以双击其中的 `Tool.exe`，也可以在工作站「工具管理 → OBS 节目预览」或独立 B 站、抖音的「角色及设置 → OBS 节目预览」点「打开独立预览」。从这些入口打开时，先核对版本、路径和程序摘要，再确认。
@@ -1079,10 +1085,10 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.30"
+            version = "0.2.31"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.53"
+            version = "0.2.54"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

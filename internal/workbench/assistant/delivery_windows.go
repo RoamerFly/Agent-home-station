@@ -15,6 +15,7 @@ import (
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/bilicoord"
+	"wechat-bot/internal/workbench/reviewdata"
 )
 
 type deliveryLibrary interface {
@@ -60,11 +61,13 @@ type deliveryBook struct {
 	Next   time.Time       `json:"next"`
 }
 type deliveryResult struct {
-	Targets int             `json:"targets"`
-	Pending int             `json:"pending"`
-	Proof   string          `json:"proof,omitempty"`
-	Round   *deliveryRound  `json:"round,omitempty"`
-	Rounds  []deliveryRound `json:"rounds,omitempty"`
+	Root    string                      `json:"root,omitempty"`
+	Details []reviewdata.PendingReceipt `json:"details,omitempty"`
+	Targets int                         `json:"targets"`
+	Pending int                         `json:"pending"`
+	Proof   string                      `json:"proof,omitempty"`
+	Round   *deliveryRound              `json:"round,omitempty"`
+	Rounds  []deliveryRound             `json:"rounds,omitempty"`
 }
 
 var errDispatch = errors.New("已有发送任务，请在「执行回合」查看")
@@ -181,15 +184,35 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		return out, err
 	}
 	switch q.Action {
-	case "summary":
-		for _, items := range b.shared.Works {
-			for _, v := range items {
+	case "summary", "locate":
+		for work, items := range b.shared.Works {
+			for id, v := range items {
 				out.Targets++
-				if v.Like == "uncertain" || v.Reply == "uncertain" {
-					out.Pending++
+				p := reviewdata.PendingReceipt{Work: work, ID: id, Like: v.Like == "uncertain", Reply: v.Reply == "uncertain", Delete: v.Delete == "uncertain"}
+				if !p.Unresolved() {
+					continue
 				}
+				if q.Action == "summary" {
+					out.Details = append(out.Details, p)
+					continue
+				}
+				if work != q.Work || id != in.Comment {
+					continue
+				}
+				source, ok := lib.(interface {
+					CommentRoot(context.Context, string, string, string, string) (string, error)
+				})
+				if !ok || !commentID.MatchString(id) {
+					return out, errApproval
+				}
+				out.Root, err = source.CommentRoot(ctx, q.Account, q.Login, work, id)
+				return out, err
 			}
 		}
+		if q.Action == "locate" {
+			return out, errors.New("记录已变化，请重新核对本机互动记录")
+		}
+		out.Pending = len(out.Details)
 		return out, nil
 	case "list":
 		return deliveryResult{Rounds: b.Rounds}, nil

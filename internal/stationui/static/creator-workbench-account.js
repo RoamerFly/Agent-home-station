@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  window.createCreatorWorkbenchAccount = function ({ douyin, standalone, localDouyin, request, send, getAccount, updateAccount, isActive, refreshInteractions, openWorks, back, ui }) {
+  window.createCreatorWorkbenchAccount = function ({ douyin, standalone, localDouyin, request, send, getAccount, updateAccount, isActive, refreshInteractions, openReceipt, openWorks, back, ui }) {
     const { element, button, pill } = ui;
     const loginURL = "/api/local/apps/douyin/web-login";
     const noticeURL = "/api/local/apps/douyin/web-notice";
@@ -160,7 +160,36 @@
       control.addEventListener("change", () => void perform(() => apply(control.checked)));
       return element("label", "cw-switch", control, element("span", "", label));
     }
-    let historyResult;
+    let historyResult, receiptPage;
+    function rememberReceipts(account, result) {
+      if (!isActive() || account.revision !== getAccount()?.revision) return;
+      const rows = (result.details || []).sort((a,b) => a.work.localeCompare(b.work) || a.id.localeCompare(b.id));
+      receiptPage = { revision: account.revision, rows, index: 0, partial: result.partial_catalog, unreadable: result.unreadable };
+      keepOpen.add(douyin ? "douyin-history" : "bili-interactions");
+    }
+    function pendingPanel(account) {
+      const info = receiptPage;
+      if (!info || info.revision !== account.revision) return null;
+      const size = 8, start = info.index * size, total = info.rows.length;
+      const panel = element("div", "cw-account-content",
+        element("p", "cw-status", total ? "待核对 " + total + " 条。定位只读取本机缓存，不会重发。" : "已读取的记录中没有待核对项。"));
+      if (info.partial) panel.append(element("p", "muted", "仅列出已同步的作品，可继续同步作品后查看。"));
+      if (info.unreadable) panel.append(element("p", "cw-status", info.unreadable + " 份作品记录无法读取，未计入本页。"));
+      for (const item of info.rows.slice(start, start + size)) {
+        const dm = item.id.startsWith("dm:");
+        const label = [item.like && "点赞或取消", item.reply && "回复", item.delete && "删除"].filter(Boolean).join("、");
+        panel.append(element("div", "cw-account-review",
+          element("strong", "", label + "待核对"),
+          element("p", "muted", "作品 " + item.work + " · " + (dm ? "弹幕 " : "评论 ") + item.id),
+          dm ? element("small", "", "请在执行回合或平台核对弹幕。") :
+            action("定位原评论", () => openReceipt(item, info.revision), "quiet")));
+      }
+      if (total > size) panel.append(element("div", "cw-tools",
+        action("上一页", () => { info.index--; }, "quiet", !start),
+        element("small", "", (info.index + 1) + " / " + Math.ceil(total / size)),
+        action("下一页", () => { info.index++; }, "quiet", start + size >= total)));
+      return panel;
+    }
     function douyinHistory(account) {
       const source = localDouyin ? "独立工作台" : "工作站";
       const allowed = account.works_enabled && account.comments_enabled;
@@ -184,6 +213,7 @@
           const input = { action: "history", revision: account.revision };
           const url = "/api/local/apps/douyin/workbench/history";
           historyResult = null;
+          receiptPage = null;
           const first = await send(url, input);
           if (!isActive() || getAccount()?.revision !== input.revision) return;
           const preview = summary(first, false);
@@ -196,7 +226,12 @@
           }
           historyResult = { revision: input.revision, text };
           keepOpen.add("douyin-history");
-        }, "quiet", !allowed), notice);
+        }, "quiet", !allowed), notice,
+        allowed && localDouyin ? action("查看待核对记录", async () => {
+          receiptPage = null;
+          rememberReceipts(account, await localDouyin.interact({action:"pending", revision:account.revision}));
+        }, "quiet") : null,
+        allowed && localDouyin ? pendingPanel(account) : null);
     }
     function douyinPanels(account) {
       if (!account) {
@@ -348,7 +383,9 @@
           ? "与配套工作站按 UID 核对本机点赞和回复状态。旧记录请先在工作站的同一账号下同步。"
           : "将旧回合和操作回执中的作品、评论编号和处理状态同步到本机。不会复制登录信息、正文或草稿，也不会启动旧任务。";
         const control = standalone ? action("核对互动记录", async () => {
+          receiptPage = null;
           const value = await standalone.interactionSummary();
+          rememberReceipts(account, value);
           if (getAccount()?.revision === account.revision) {
             loginNotice = "本机已登记 " + value.targets + " 条评论，其中 " + value.pending + " 条操作结果待核对。";
           }
@@ -366,7 +403,7 @@
           if (value.account_mid !== mid || String(getAccount()?.mid) !== mid || value.added !== preview.changes) throw Error("请重新核对当前账号的同步结果。");
           loginNotice = "已同步，新增或补齐 " + value.added + " 条评论的处理状态。";
         });
-        login.append(disclosure("bili-interactions", "本机互动记录", element("p", "muted", explain), control));
+        login.append(disclosure("bili-interactions", "本机互动记录", element("p", "muted", explain), control, standalone ? pendingPanel(account) : null));
       }
       const [cookieField, cookie] = input("B 站 Cookie", "password");
       login.append(disclosure("bili-cookie", "导入 Cookie",
@@ -429,6 +466,7 @@
     }
     function render() {
       const account = getAccount();
+      if (!account || account.revision !== receiptPage?.revision || (douyin ? !account.comments_enabled || !account.works_enabled : !account.logged_in)) receiptPage = null;
       login.replaceChildren();
       publishing.replaceChildren();
       if (douyin) douyinPanels(account);
@@ -443,6 +481,6 @@
     return { node: page, enter(section) {
       if (section === "douyin-notices" || section === "douyin-login" || section === "douyin-comment-workbench") keepOpen.add(section);
       return perform(refreshState);
-    }, leave: stopPoll };
+    }, leave() { receiptPage = null; stopPoll(); } };
   };
 })();

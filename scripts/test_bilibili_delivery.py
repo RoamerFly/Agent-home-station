@@ -105,6 +105,14 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-inline-review")).to_have_count(1)
         assert log.read_bytes() == after and len(model.calls) == 3
         account(page)
+        area = page.locator("details").filter(has_text="本机互动记录")
+        area.locator("summary").click()
+        click(page, "核对互动记录")
+        expect(area).to_contain_text("评论 106")
+        click(page, "定位原评论")
+        expect(page.locator('.cw-public-replies [data-receipt-id="106"]')).to_be_focused()
+        assert log.read_bytes() == after and len(model.calls) == 3
+        account(page)
         connect(page, "second", "202")
         click(page, "执行回合")
         expect(page.locator(".cw-round-row")).to_have_count(0)

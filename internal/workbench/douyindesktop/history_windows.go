@@ -6,7 +6,104 @@ import (
 	"errors"
 
 	"wechat-bot/internal/workbench/douyincoord"
+	"wechat-bot/internal/workbench/reviewdata"
 )
+
+// The creator identity and reachable works come only from the active profile.
+// Never enumerate other accounts' hashed cache filenames.
+func (l *Library) pendingReceipts(ctx context.Context, q request) (any, error) {
+	owner, err := l.active()
+	if err != nil {
+		return nil, err
+	}
+	var c catalog
+	if err := l.read(cacheName(owner), &c); err != nil {
+		return nil, err
+	}
+	if len(c.Keys) == 0 {
+		return nil, errors.New("请先同步本人作品，再查看待核对记录")
+	}
+	var details []reviewdata.PendingReceipt
+	unreadable := 0
+	for _, w := range c.Works {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !numeric.MatchString(w.ID) || q.Action == "locate" && w.ID != q.Work {
+			continue
+		}
+		_, book, e := l.interactions(w.ID)
+		if e != nil {
+			if q.Action == "locate" {
+				return nil, e
+			}
+			unreadable++
+			continue
+		}
+		for id, r := range book {
+			p := reviewdata.PendingReceipt{Work: w.ID, ID: id, Like: r.Current.Like == "uncertain", Reply: r.Current.Reply == "uncertain"}
+			if !p.Unresolved() || !numeric.MatchString(id) {
+				continue
+			}
+			if q.Action == "pending" {
+				details = append(details, p)
+				continue
+			}
+			if id != q.Comment {
+				continue
+			}
+			if w.Kind == "unknown" {
+				return nil, errTarget
+			}
+			root, e := l.locateComment(ctx, w.ID, id)
+			if e != nil {
+				return nil, e
+			}
+			return map[string]string{"root": root}, nil
+		}
+	}
+	if q.Action == "locate" {
+		return nil, errTarget
+	}
+	return map[string]any{"details": details, "pending": len(details), "partial_catalog": !c.Complete, "unreadable": unreadable}, nil
+}
+
+func (l *Library) locateComment(ctx context.Context, workID, target string) (string, error) {
+	var main thread
+	if err := l.read(l.threadName(workID, ""), &main); err != nil {
+		return "", err
+	}
+	var roots []string
+	for key, n := "", 0; n < len(main.Pages); n++ {
+		page, ok := main.Pages[key]
+		if !ok {
+			break
+		}
+		for _, row := range page.Items {
+			if row.ID == target {
+				return target, nil
+			}
+			if row.HasReplies && numeric.MatchString(row.ID) {
+				roots = append(roots, row.ID)
+			}
+		}
+		if page.Complete || page.Next == "" {
+			break
+		}
+		key = page.Next
+	}
+	for _, root := range roots {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if _, err := l.cachedComment(workID, root, target); err == nil {
+			return root, nil
+		} else if !errors.Is(err, errPage) {
+			return "", err
+		}
+	}
+	return "", errors.New("本机未找到这条评论，请先刷新作品、评论和对应楼层，或到平台核对")
+}
 
 // Older books were named by a one-way digest of account/work. Only
 // discover them via this account's catalog, never by opening other profiles.

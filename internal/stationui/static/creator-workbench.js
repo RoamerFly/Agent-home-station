@@ -290,6 +290,7 @@
         state.workComments.clear();
         state.commentStatus.clear();
       },
+      openReceipt,
       openWorks: () => { state.workTab = "drafts"; showPage("works"); },
       back: () => showPage("settings"),
       ui: { element, button, pill }
@@ -457,6 +458,48 @@
       node.target = "_blank";
       node.rel = "noopener noreferrer";
       return node;
+    }
+    async function openReceipt(item, revision) {
+      const active = () => state.accountPage && state.account?.revision === revision &&
+        (standalone ? state.account.logged_in : localDouyin && state.account.comments_enabled && state.account.works_enabled);
+      if (!active()) throw Error("请重新核对账号和授权。");
+      const result = standalone ? await standalone.locateReceipt(item) :
+        await localDouyin.interact({action:"locate",revision,work_id:item.work,comment_id:item.id});
+      if (!active()) return;
+      if (!state.works.some(w => w.id === item.work && !w.file)) {
+        if (standalone) await standalone.cachedCatalog();
+        else await loadCatalog();
+      }
+      if (!active()) return;
+      const work = state.works.find(w => w.id === item.work && !w.file);
+      if (!work || standalone && work.account !== state.account.mid) throw Error("请先在作品与发布中刷新本人作品。");
+      // Follow normal local-only page cursors. No platform fetch or submission
+      // is allowed when a receipt refers to a missing or stale comment.
+      async function reveal(root, id) {
+        const key = commentListKey(work, root);
+        let last = 0;
+        while (active() && state.works.includes(work)) {
+          await loadWorkComments(work, {root, refresh: !last, paint:false});
+          const entry = state.workComments.get(key);
+          if (!entry || state.errors.get("comments-" + key) || entry.notSynced || entry.needNextSync || entry.closed) break;
+          if (entry.rows.some(row => row.id === id)) {
+            if (root) entry.collapsed = false;
+            return;
+          }
+          if (!entry.more || entry.page <= last) break;
+          last = entry.page;
+        }
+        throw Error("本机评论列表已变化，请刷新评论和对应楼层后再核对。");
+      }
+      await reveal("",result.root);
+      if (item.id !== result.root) await reveal(result.root,item.id);
+      if (!active() || !state.works.includes(work)) return;
+      state.query = "";
+      openWork(work.id);
+      if (state.accountPage || currentWork() !== work) return;
+      const node = panel.querySelector('.cw-public-comments [data-receipt-id="' + CSS.escape(item.id) + '"]');
+      node?.focus({preventScroll:true});
+      node?.scrollIntoView({block:"center"});
     }
     function openWork(id) {
       if (dyAssistant && state.workID !== id && !dyAssistant.leaveDraft()) return;
@@ -2622,7 +2665,13 @@
       if (!review) (standalone || dyAssistant)?.attachEditor(content, work, row);
       if (review) content.append(reviewDraftForm(work, root, row, review.row, review.busy, review.updateConfirm));
       else if (state.editor?.key === key) content.append(commentForm(work, root, row, state.editor, key));
-      return element("div", "cw-comment-entry", avatar(author, row.avatar), content);
+      const entry = element("div", "cw-comment-entry", avatar(author, row.avatar), content);
+      if (standalone || localDouyin) {
+        entry.dataset.receiptId = row.id;
+        entry.dataset.focusKey = "comment-row-" + key;
+        entry.tabIndex = -1;
+      }
+      return entry;
     }
 
     function reviewNavigation(work, ordered, list, heading) {
