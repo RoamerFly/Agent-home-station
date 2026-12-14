@@ -32,7 +32,7 @@ func run(args []string, reader *bufio.Reader) error {
 	dest := f.String("to", "", "新目录完整路径，补装时为已有工作站或组合根目录")
 	add := f.Bool("add", false, "补装一个未安装的工作台或工具")
 	list := f.Bool("list", false, "仅列出组件")
-	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序")
+	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用")
 	inspect := f.String("inspect", "", "检查根目录中的安装位置和版本")
 	from := f.String("from", "", "同批 ZIP 或已解压的组件文件夹")
 	if err = f.Parse(args); err != nil {
@@ -43,7 +43,7 @@ func run(args []string, reader *bufio.Reader) error {
 	}
 	fmt.Printf("Windows 组件安装  %s\n", c.Revision[:8])
 	interactive := len(args) == 0
-	if *action != "" && (*inspect != "" || *list || *add || *from != "") {
+	if *action != "" && (*inspect != "" || *list || *add || *from != "" && *action != "register") {
 		return errors.New("切换时请用 --action、--pick 和 --to")
 	}
 	if *inspect != "" {
@@ -70,7 +70,7 @@ func run(args []string, reader *bufio.Reader) error {
 		return strings.Trim(strings.TrimSpace(v), "\"")
 	}
 	if interactive {
-		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序 ") {
+		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序\n10 原位登记，11 解除登记，12 停用，13 启用 ") {
 		case "":
 		case "2":
 			*add = true
@@ -86,6 +86,18 @@ func run(args []string, reader *bufio.Reader) error {
 			*action = "remove"
 		case "9":
 			*action = "restore"
+		case "10":
+			*action = "register"
+			*from = ask("拖入同批独立组件目录（保留原位置） ")
+			if *from == "" {
+				return errors.New("未选择来源")
+			}
+		case "11":
+			*action = "unregister"
+		case "12":
+			*action = "disable"
+		case "13":
+			*action = "enable"
 		case "4":
 			*from = ask("拖入同批 ZIP 或含清单的程序目录 ")
 			if *from == "" {
@@ -135,7 +147,7 @@ func run(args []string, reader *bufio.Reader) error {
 		defer src.Close()
 		source = src
 		rows = []component{row}
-		if row.input != nil {
+		if row.input != nil && *action != "register" {
 			fmt.Println("只复制同批清单中的程序文件，保留原目录，不复制个人数据。")
 		}
 	}
@@ -145,6 +157,27 @@ func run(args []string, reader *bufio.Reader) error {
 	root, err := filepath.Abs(*dest)
 	if err != nil {
 		return err
+	}
+	if label, ok := map[string]string{"register": "原位登记", "unregister": "解除登记", "disable": "停用", "enable": "启用"}[*action]; ok {
+		if len(rows) != 1 || rows[0].Kind == "station" {
+			return errors.New("请选择一个独立工作台或工具")
+		}
+		if *action == "register" && rows[0].input == nil {
+			return errors.New("原位登记需要 --from 已解压组件目录")
+		}
+		fmt.Printf("%s %s，组合目录 %s\n", label, rows[0].Name, root)
+		if rows[0].input != nil {
+			fmt.Println("原程序位置", filepath.Clean(rows[0].input.Name()))
+		}
+		fmt.Println("只改变当前组合的发现和接入状态，不移动原程序或数据，不授予执行权限，不停止已有进程。")
+		if interactive && !strings.EqualFold(ask("输入 Y 确认 "), "y") {
+			return errors.New("已取消")
+		}
+		if err = manage(root, rows[0], *action); err != nil {
+			return err
+		}
+		fmt.Println("已完成，请重新扫描或重新打开工作台。")
+		return nil
 	}
 	if *action != "" {
 		if len(rows) != 1 {

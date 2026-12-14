@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/workspacefs"
 )
@@ -34,6 +36,8 @@ func catalogPackageDir(root, id string) (string, error) {
 // Discovery reads only the manifest. Installation snapshots and verifies the
 // exact digest displayed to the administrator before accepting any code.
 type discoveredToolPackage struct {
+	external   bool
+	standalone bool
 	pluginhost.Package
 	directory string
 	digest    string
@@ -66,6 +70,10 @@ func scanToolDirectory(directory string) toolDirectoryScan {
 }
 
 func scanComponentDirectory(directory, descriptor string) toolDirectoryScan {
+	return scanCatalog(directory, descriptor, false)
+}
+
+func scanCatalog(directory, descriptor string, taskControl bool) toolDirectoryScan {
 	scan := toolDirectoryScan{make(map[string]discoveredToolPackage), make(map[string]bool)}
 	packages := scan.packages
 	if directory == "" {
@@ -105,7 +113,10 @@ func scanComponentDirectory(directory, descriptor string) toolDirectoryScan {
 		}
 		raw, err := io.ReadAll(io.LimitReader(manifest, (1<<20)+1))
 		manifest.Close()
-		var p pluginhost.Package
+		var p struct {
+			pluginhost.Package
+			Standalone json.RawMessage `json:"standalone"`
+		}
 		if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &p) != nil || !discoveredToolID.MatchString(p.ID) || strings.TrimSpace(p.Name) == "" {
 			continue
 		}
@@ -113,7 +124,42 @@ func scanComponentDirectory(directory, descriptor string) toolDirectoryScan {
 			scan.conflicts[p.ID] = true
 		}
 		digest := sha256.Sum256(raw)
-		packages[p.ID] = discoveredToolPackage{Package: p, directory: filepath.Join(directory, entry.Name()), digest: hex.EncodeToString(digest[:])}
+		packages[p.ID] = discoveredToolPackage{Package: p.Package, standalone: len(p.Standalone) > 0, directory: filepath.Join(directory, entry.Name()), digest: hex.EncodeToString(digest[:])}
+	}
+	refs, err := componentrefs.Load(root)
+	if err != nil {
+		return toolDirectoryScan{make(map[string]discoveredToolPackage), make(map[string]bool)}
+	}
+	for id, ref := range refs {
+		if ref.Directory != "" {
+			if _, exists := packages[id]; exists {
+				scan.conflicts[id] = true
+				continue
+			}
+			child, e := ref.Open(descriptor)
+			if e != nil {
+				continue
+			}
+			f, e := workspacefs.OpenRegular(child, descriptor)
+			child.Close()
+			if e != nil {
+				continue
+			}
+			raw, e := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+			f.Close()
+			var p struct {
+				pluginhost.Package
+				Standalone json.RawMessage `json:"standalone"`
+			}
+			digest := fmt.Sprintf("%x", sha256.Sum256(raw))
+			if e != nil || len(raw) > 1<<20 || digest != ref.Manifest || json.Unmarshal(raw, &p) != nil || p.ID != id || strings.TrimSpace(p.Name) == "" {
+				continue
+			}
+			packages[id] = discoveredToolPackage{Package: p.Package, standalone: len(p.Standalone) > 0, directory: ref.Directory, digest: digest, external: true}
+		}
+		if ref.Disabled && !(taskControl && descriptor == "plugin.json" && id == "project-development") {
+			delete(packages, id)
+		}
 	}
 	for id := range scan.conflicts {
 		delete(packages, id)
@@ -130,7 +176,7 @@ func (p discoveredToolPackage) compatible() bool {
 }
 
 func (p discoveredToolPackage) hostCompatible() bool {
-	return p.Runtime.Transport != "native-cli" && p.SchemaVersion == 1 && p.HostProtocol == pluginhost.Protocol && p.Status == "ready" &&
+	return !p.external && !p.standalone && p.Runtime.Transport != "native-cli" && p.SchemaVersion == 1 && p.HostProtocol == pluginhost.Protocol && p.Status == "ready" &&
 		p.Runtime.Entrypoint != "" && p.Files[p.Runtime.Entrypoint] != "" &&
 		(slices.Contains(p.Platforms, runtime.GOOS) || slices.Contains(p.Platforms, runtime.GOOS+"-"+runtime.GOARCH))
 }

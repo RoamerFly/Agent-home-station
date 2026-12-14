@@ -11,7 +11,11 @@ func inspectNativePreview(source discoveredToolPackage, descriptor string) *nati
 		return &nativeComponentStatus{Issue: "unreadable_directory"}
 	}
 	defer root.Close()
-	row, issue := pluginhost.InspectNative(root, descriptor, source.digest)
+	inspect := pluginhost.InspectNative
+	if source.standalone && source.Runtime.Transport != "native-cli" {
+		inspect = pluginhost.InspectStandalone
+	}
+	row, issue := inspect(root, descriptor, source.digest)
 	if issue != "" {
 		return &nativeComponentStatus{Issue: issue}
 	}

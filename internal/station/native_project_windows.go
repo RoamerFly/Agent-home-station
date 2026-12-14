@@ -144,7 +144,11 @@ func (b projectBuild) permits(op string) bool {
 }
 
 func (s *localProjectTools) currentProjectBuild() (*projectBuild, string) {
-	scan := scanToolDirectory(s.options.CatalogDirectory)
+	return s.findProjectBuild(false)
+}
+
+func (s *localProjectTools) findProjectBuild(control bool) (*projectBuild, string) {
+	scan := scanCatalog(s.options.CatalogDirectory, "plugin.json", control)
 	p, ok := scan.packages[projecttask.ID]
 	if !ok || scan.conflicts[projecttask.ID] {
 		return nil, ""

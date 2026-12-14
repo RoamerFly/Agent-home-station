@@ -1,0 +1,148 @@
+package componentrefs
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+
+	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/strictjson"
+	"wechat-bot/internal/winprivate"
+	"wechat-bot/internal/workspacefs"
+)
+
+const filename = ".component-links.dat"
+
+var invalid = errors.New("组件登记不可读，请用原 Windows 账号在原目录检查登记")
+var identifier = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
+var digest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func valid(entries Entries) bool {
+	if entries == nil {
+		return false
+	}
+	for id, e := range entries {
+		if !identifier.MatchString(id) {
+			return false
+		}
+		if e.Directory == "" {
+			if !e.Disabled || e.Manifest != "" || e.Python != "" {
+				return false
+			}
+			continue
+		}
+		if !filepath.IsAbs(e.Directory) || filepath.Clean(e.Directory) != e.Directory || len(filepath.VolumeName(e.Directory)) != 2 || !digest.MatchString(e.Manifest) || (e.Python != "" && !digest.MatchString(e.Python)) {
+			return false
+		}
+	}
+	return true
+}
+
+func purpose(root *os.Root) string {
+	return "component-links/v1/" + strings.ToLower(filepath.Clean(root.Name()))
+}
+func read(root *os.Root, name string) ([]byte, error) {
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	attrs, ok := info.Sys().(*syscall.Win32FileAttributeData)
+	if !info.Mode().IsRegular() || !ok || attrs.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return nil, invalid
+	}
+	f, err := workspacefs.OpenRegular(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+	if err != nil || len(b) > 4<<20 {
+		return nil, invalid
+	}
+	return b, nil
+}
+func Load(root *os.Root) (Entries, error) {
+	b, err := read(root, filename)
+	if os.IsNotExist(err) {
+		return Entries{}, nil
+	}
+	if err != nil {
+		return nil, invalid
+	}
+	raw, err := winprivate.Protect(purpose(root), b, false)
+	var entries Entries
+	if err != nil || strictjson.DecodeKnownFields(raw, &entries) != nil || !valid(entries) {
+		return nil, invalid
+	}
+	return entries, nil
+}
+func Edit(root *os.Root, fn func(Entries) error) error {
+	unlock, err := hostfile.TryLock(filepath.Join(root.Name(), filename+".lock"))
+	if err != nil {
+		return errors.New("组件登记正在使用或不可写")
+	}
+	defer unlock()
+	entries, err := Load(root)
+	if err != nil {
+		return err
+	}
+	if err = fn(entries); err != nil {
+		return err
+	}
+	if !valid(entries) {
+		return errors.New("组件登记无效，请使用本机同批程序目录")
+	}
+	if len(entries) == 0 {
+		if err = root.Remove(filename); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+	sealed, err := winprivate.Protect(purpose(root), raw, true)
+	if err != nil {
+		return err
+	}
+	return hostfile.WritePrivate(filepath.Join(root.Name(), filename), sealed)
+}
+
+// Open checks both indexes before consumers verify the individual program
+// files. A moved, replaced or unmounted folder must never fall back by name.
+func (e Entry) Open(descriptor string) (*os.Root, error) {
+	if e.Directory == "" || (descriptor != "plugin.json" && descriptor != "app.json") {
+		return nil, invalid
+	}
+	root, err := workspacefs.OpenPath(e.Directory)
+	if err != nil {
+		return nil, invalid
+	}
+	b, err := read(root, descriptor)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != e.Manifest {
+		root.Close()
+		return nil, invalid
+	}
+	if e.Python != "" {
+		py, err := workspacefs.OpenExistingDirectory(root, filepath.Join("runtime", "python"))
+		if err != nil {
+			root.Close()
+			return nil, invalid
+		}
+		b, err = read(py, "runtime-manifest.json")
+		py.Close()
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(b)) != e.Python {
+			root.Close()
+			return nil, invalid
+		}
+	}
+	return root, nil
+}

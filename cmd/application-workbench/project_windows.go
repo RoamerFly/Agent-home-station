@@ -41,13 +41,7 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 	if o.state == "" || len(o.approved) != 64 {
 		return tooltask.ErrDenied
 	}
-	var tool pluginhost.CatalogTool
-	for _, t := range catalog.Tools {
-		if t.ID == "project-development" {
-			tool = t
-			break
-		}
-	}
+	tool, paused := catalog.ProjectForTask()
 	digestDeclared := slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
 		return c.ID == "project.digest" && c.Discoverable && c.Implementation == "ready"
 	})
@@ -62,7 +56,14 @@ func (o projectOptions) invoke(id, directory string, catalog pluginhost.ToolCata
 		req.Tool != tool.ID || req.Caller != id || req.Action == "submit" && o.input != "" && req.Operation != "project.digest" {
 		return tooltask.ErrInvalid
 	}
-	name, err := filepath.Abs(filepath.Join(directory, tool.Directory, filepath.FromSlash(tool.Standalone.Entrypoint)))
+	if paused && req.Action != "status" && req.Action != "cancel" {
+		return errors.New("项目开发工具已停用，只能查询或取消原任务")
+	}
+	folder := tool.ProgramDirectory(directory)
+	if folder == "" {
+		return tooltask.ErrDenied
+	}
+	name, err := filepath.Abs(filepath.Join(folder, filepath.FromSlash(tool.Standalone.Entrypoint)))
 	if err != nil {
 		return tooltask.ErrDenied
 	}

@@ -97,14 +97,14 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	if t.canControlProject() {
 		actions = append(actions, "cancel")
 		description += " cancel 请求取消在途任务，须继续查询直至确认，已完成的操作不会撤回。"
-		if !t.inspectOnly {
+		if !t.inspectOnly && !t.projectPaused() {
 			actions = append(actions, "recover")
 			description += " 仅在原工具进程已退出且状态仍不明时，用 recover 核对原操作是否提交。可能恢复原件或核实已提交的结果，不会重新删除。无法核实时保留现场，禁止重复提交。"
 		}
 	}
 	enum, _ := json.Marshal(actions)
 	tools := []mcptools.Tool{mcptools.NewTool(nativeTaskName, description, `{"type":"object","additionalProperties":false,"required":["task_id"],"properties":{"task_id":{"type":"string"},"action":{"type":"string","enum":`+string(enum)+`}}}`)}
-	if t.inspectOnly {
+	if t.inspectOnly || t.projectPaused() {
 		return tools
 	}
 	allowed := t.native.approval.Writes[t.native.caller]
@@ -226,7 +226,7 @@ func (t *localToolSet) nativeCheckpoint(op companion.LocalToolCheckpoint) map[st
 }
 
 func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	if !t.nativeWritable() || t.traceID == "" {
+	if !t.nativeWritable() || t.traceID == "" || name != nativeTaskName && t.projectPaused() {
 		return "", errDirectoryDenied
 	}
 	access, exe, err := t.nativeAccess(ctx)
@@ -250,7 +250,7 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 		switch status.Action {
 		case "status":
 		case "cancel", "recover":
-			if !t.canControlProject() || t.inspectOnly && status.Action == "recover" {
+			if !t.canControlProject() || (t.inspectOnly || t.projectPaused()) && status.Action == "recover" {
 				return "", errDirectoryDenied
 			}
 		default:

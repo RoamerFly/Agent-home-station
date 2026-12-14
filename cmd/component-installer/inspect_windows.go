@@ -224,6 +224,9 @@ func (c catalog) inspect(dest string) error {
 	if strings.EqualFold(filepath.Base(path), "applications") || strings.EqualFold(filepath.Base(path), "publictools") {
 		return errors.New("请选上一级目录")
 	}
+	if err = c.inspectLinks(base); err != nil {
+		return err
+	}
 	rows, err := inventory(base)
 	if err != nil {
 		return err
@@ -265,7 +268,7 @@ func (c catalog) inspect(dest string) error {
 		}
 	}
 	if len(rows) == 0 {
-		fmt.Println("未发现工作台或工具，请确认根目录内有 applications 或 publictools")
+		fmt.Println("本地程序目录未发现组件，外部登记单独显示")
 	}
 	seen := map[string]bool{}
 	for _, item := range rows {

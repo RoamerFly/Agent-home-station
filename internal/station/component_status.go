@@ -20,7 +20,7 @@ func (v *nativeComponentStatus) catalogState() string {
 }
 
 func nativePreview(source discoveredToolPackage, descriptor string) *nativeComponentStatus {
-	if source.Runtime.Transport != "native-cli" {
+	if source.Runtime.Transport != "native-cli" && !source.standalone {
 		return nil
 	}
 	return inspectNativePreview(source, descriptor)

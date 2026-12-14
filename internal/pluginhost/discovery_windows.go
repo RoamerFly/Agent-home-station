@@ -14,11 +14,14 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"wechat-bot/internal/componentrefs"
 )
 
 // CatalogTool is an integrity-checked declaration, never an execution grant.
 // Do not expose arbitrary manifest fields, host routes or local configuration.
 type CatalogTool struct {
+	External         bool `json:"external,omitempty"`
+	programDir       string
 	ID               string              `json:"id"`
 	Directory        string              `json:"directory"`
 	Version          string              `json:"version"`
@@ -56,14 +59,38 @@ type CatalogIssue struct {
 	Optional   bool   `json:"optional,omitempty"`
 }
 
+// ProgramDirectory resolves an in-memory discovery result. External paths
+// must not be serialized in the public tool list.
+func (t CatalogTool) ProgramDirectory(group string) string {
+	if t.External {
+		return t.programDir
+	}
+	return filepath.Join(group, t.Directory)
+}
+
 type ToolCatalog struct {
-	Tools  []CatalogTool  `json:"tools"`
-	Issues []CatalogIssue `json:"issues"`
+	pausedProject *CatalogTool
+	Tools         []CatalogTool  `json:"tools"`
+	Issues        []CatalogIssue `json:"issues"`
 }
 
 func catalogLink(st os.FileInfo) bool {
 	data, ok := st.Sys().(*syscall.Win32FileAttributeData)
 	return st.Mode()&os.ModeSymlink != 0 || ok && data.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+// ProjectForTask keeps a disabled tool out of discovery while preserving
+// access to its original receipt and cancellation protocol.
+func (c ToolCatalog) ProjectForTask() (CatalogTool, bool) {
+	for _, t := range c.Tools {
+		if t.ID == "project-development" {
+			return t, false
+		}
+	}
+	if c.pausedProject != nil {
+		return *c.pausedProject, true
+	}
+	return CatalogTool{}, false
 }
 
 // DiscoverTools reads only descriptors and indexed members within the selected
@@ -126,9 +153,41 @@ func DiscoverTools(directory string) (ToolCatalog, error) {
 			rows = append(rows, tool)
 		}
 	}
+	refs, err := componentrefs.Load(root)
+	if err != nil {
+		return result, err
+	}
+	for id, ref := range refs {
+		if ref.Directory == "" {
+			continue
+		}
+		counts[id]++
+		external, e := ref.Open("plugin.json")
+		if e != nil {
+			result.Issues = append(result.Issues, CatalogIssue{Directory: id, ID: id, Code: "external_unavailable"})
+			continue
+		}
+		tool, code := inspectCatalogEntry(external, id, "plugin.json")
+		external.Close()
+		if code != "" || tool.ID != id || tool.DescriptorSHA256 != ref.Manifest || tool.Delivery != "standalone" {
+			result.Issues = append(result.Issues, CatalogIssue{Directory: id, ID: id, Code: "external_changed"})
+			continue
+		}
+		tool.programDir = ref.Directory
+		tool.External = true
+		rows = append(rows, tool)
+	}
+	slices.SortStableFunc(rows, func(a, b CatalogTool) int { return strings.Compare(a.Directory, b.Directory) })
 	for _, row := range rows {
 		if counts[row.ID] != 1 {
 			result.Issues = append(result.Issues, CatalogIssue{Directory: row.Directory, ID: row.ID, Code: "duplicate_id"})
+			continue
+		}
+		if refs[row.ID].Disabled {
+			if row.ID == "project-development" && len(row.Dependencies) == 0 {
+				result.pausedProject = &row
+			}
+			result.Issues = append(result.Issues, CatalogIssue{Directory: row.Directory, ID: row.ID, Code: "disabled"})
 			continue
 		}
 		result.Tools = append(result.Tools, row)
@@ -259,6 +318,19 @@ func inspectTool(parent *os.Root, name string) (CatalogTool, string) {
 	}
 	defer root.Close()
 	return inspectCatalogEntry(root, name, "plugin.json")
+}
+
+// InspectStandalone also covers packages that retain a managed adapter
+// alongside their independently launchable entry point.
+func InspectStandalone(root *os.Root, descriptor, digest string) (CatalogTool, string) {
+	if descriptor != "plugin.json" && descriptor != "app.json" {
+		return CatalogTool{}, "invalid_descriptor"
+	}
+	row, issue := inspectCatalogEntry(root, "", descriptor)
+	if issue == "" && (row.DescriptorSHA256 != digest || row.Delivery != "standalone") {
+		return CatalogTool{}, "descriptor_changed"
+	}
+	return row, issue
 }
 
 // InspectNative checks a pinned directory without opening a store or granting execution.

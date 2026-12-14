@@ -286,7 +286,7 @@ func (s *localProjectTools) projectViewFor(ctx context.Context, host *localProje
 	contract, contractErr := catalog.ContractFor(id)
 	if source, ok := sources[id]; ok {
 		switch {
-		case source.Runtime.Transport == "native-cli":
+		case source.Runtime.Transport == "native-cli" || source.standalone:
 			view.Native = nativePreview(source, "plugin.json")
 			view.CatalogState = view.Native.catalogState()
 		case contractErr == nil && source.digest != contract.ManifestSHA256:
@@ -681,7 +681,7 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 	current, err := host.store.Installed(ctx, id)
 	if in.Action == "install" || in.Action == "upgrade" {
 		scan := scanToolDirectory(s.options.CatalogDirectory)
-		if scan.conflicts[id] || scan.packages[id].Runtime.Transport == "native-cli" {
+		if scan.conflicts[id] || scan.packages[id].standalone || scan.packages[id].Runtime.Transport == "native-cli" {
 			websession.Fail(w, 409, "独立程序或重复目录不能用于安装或更新宿主工具")
 			return
 		}

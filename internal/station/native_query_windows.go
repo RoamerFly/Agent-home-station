@@ -16,10 +16,12 @@ import (
 	"strings"
 	"syscall"
 
+	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/localinput"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workspacefs"
 )
 
 type nativeTurn struct {
@@ -61,7 +63,7 @@ func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, st
 	if owner == nil || key != a.Owner || !owner.matches(grant.FishID, grant.OwnerID) {
 		return empty, "", errDirectoryDenied
 	}
-	build, name := s.currentProjectBuild()
+	build, name := s.findProjectBuild(true)
 	access := s.projectAccess(a, n.caller)
 	if build == nil || *build != a.Build || projectProbe(ctx, access, version) != version {
 		return empty, "", errDirectoryDenied
@@ -93,12 +95,29 @@ func (t *localToolSet) previewGrants() []string {
 	return nil
 }
 
+func (t *localToolSet) projectPaused() bool {
+	if t.projectTools == nil || t.projectTools.options.CatalogDirectory == "" {
+		return false
+	}
+	path, err := filepath.Abs(t.projectTools.options.CatalogDirectory)
+	if err != nil {
+		return true
+	}
+	root, err := workspacefs.OpenPath(path)
+	if err != nil {
+		return true
+	}
+	defer root.Close()
+	refs, err := componentrefs.Load(root)
+	return err != nil || refs[projecttask.ID].Disabled
+}
+
 func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	if _, _, err := t.nativeAccess(ctx); err != nil {
 		return nil
 	}
 	tools := t.nativeChangeTools()
-	if t.inspectOnly {
+	if t.inspectOnly || t.projectPaused() {
 		return tools
 	}
 	ops := projectQueries
@@ -221,6 +240,9 @@ func (t *localToolSet) invokeProject(ctx context.Context, access projecttask.Acc
 	// the live login and approval immediately before starting the child.
 	current, err := t.projectTools.readProjectApproval()
 	if err != nil || current.Revision != n.approval.Revision || !n.live() || !t.currentDirectoryCaller(ctx) {
+		return nil, errDirectoryDenied
+	}
+	if req.Action != "status" && req.Action != "cancel" && t.projectPaused() {
 		return nil, errDirectoryDenied
 	}
 	if req.Action == "submit" || req.Action == "cancel" || req.Action == "recover" {

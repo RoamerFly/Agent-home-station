@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -236,6 +237,13 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 			return err
 		}
 		defer parent.Close()
+		refs, e := componentrefs.Load(parent)
+		if e != nil {
+			return e
+		}
+		if refs[rows[0].ID].Directory != "" {
+			return errors.New("已登记外部组件，请先解除，未重复安装")
+		}
 		return stageAndPublish(source, parent, rows[0].ID, rows, true)
 	}
 	parent, err := workspacefs.OpenPath(filepath.Dir(target))
