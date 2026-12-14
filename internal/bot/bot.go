@@ -915,7 +915,8 @@ func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engin
 	}
 	if w.config.ScopeHistory {
 		private, ok := character.Tools.(interface{ PrivateReplyRequired() bool })
-		if input.RequestScopedReply || input.RecoveryPrivacy != nil || input.PrivateQuote != "" || ok && private.PrivateReplyRequired() {
+		transient, hasTransient := character.Tools.(interface{ RequestScopedMemory() bool })
+		if input.RequestScopedReply || input.RecoveryPrivacy != nil || input.PrivateQuote != "" || ok && private.PrivateReplyRequired() || hasTransient && transient.RequestScopedMemory() {
 			input.RequestScopedReply = true
 			if item := w.mentionItem(input.Thread, input.TraceID); item != nil {
 				// The tool and its transient authorization are gone after a restart.

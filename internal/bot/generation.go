@@ -735,6 +735,12 @@ func (t *generationTools) ReportPrivateDiagnostic(ctx context.Context, text stri
 // model.  Keep this narrow capability when the production generation wrapper
 // is installed; otherwise the admin adapter's private route would only work
 // in direct unit tests and a group run could fall back to the source group.
+func (t *generationTools) RequestScopedMemory() bool {
+	if p, ok := t.inner.(interface{ RequestScopedMemory() bool }); ok {
+		return p.RequestScopedMemory()
+	}
+	return false
+}
 func (t *generationTools) PrivateReplyTarget() string {
 	if p, ok := t.inner.(interface{ PrivateReplyTarget() string }); ok {
 		return p.PrivateReplyTarget()

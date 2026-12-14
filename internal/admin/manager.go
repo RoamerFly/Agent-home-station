@@ -111,6 +111,7 @@ type BotStatus struct {
 	LastEvent string `json:"last_event"`
 }
 type Manager struct {
+	stationReplyMu      sync.Mutex
 	execution           *wechatExecution
 	executionEpoch      string
 	bridge              desktopBridge

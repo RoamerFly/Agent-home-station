@@ -266,10 +266,8 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 			m.log("character_configuration_error")
 			return
 		}
-		if m.projects != nil {
-			character.Tools = m.projects.session()
-			character.MaxToolCalls = agentTurnToolLimit
-		}
+		character.Tools = m.stationConversationTools(store, *c.AI)
+		character.MaxToolCalls = agentTurnToolLimit
 		model = character
 	}
 	worker, err := bot.New(bot.Config{

@@ -55,6 +55,10 @@ func (s *Store) acceptedDelivery(input Input, text, key, legacyKey string, c Con
 				if turn.Text != boundedText(text, 2048) {
 					return ErrDeliveryMemoryConflict
 				}
+				if input.RequestScopedReply && !turn.RequestScoped {
+					turn.RequestScoped = true
+					data.Scopes[id] = scope
+				}
 				return nil
 			}
 			if legacyKey != "" && turn.Role == "assistant" && turn.DeliveryID == "" && turn.TraceID == legacyKey {
@@ -64,13 +68,14 @@ func (s *Store) acceptedDelivery(input Input, text, key, legacyKey string, c Con
 				// This is the only migration alias. It is backed by the same
 				// native receipt currently being reconciled, so filling the new
 				// identity does not invent one for ambiguous old records.
+				turn.RequestScoped = turn.RequestScoped || input.RequestScopedReply
 				turn.DeliveryID = key
 				turn.RequestTraceID = input.TraceID
 				data.Scopes[id] = scope
 				return nil
 			}
 		}
-		scope.Messages = append(scope.Messages, Turn{ReplyContext: cloneReplyContext(input.ReplyContext), DeliveryID: key, RequestTraceID: input.TraceID, TraceID: key, Role: "assistant", Text: boundedText(text, 2048), FullText: text, SenderName: c.Name, SenderNameSource: "character", Time: now})
+		scope.Messages = append(scope.Messages, Turn{RequestScoped: input.RequestScopedReply, ReplyContext: cloneReplyContext(input.ReplyContext), DeliveryID: key, RequestTraceID: input.TraceID, TraceID: key, Role: "assistant", Text: boundedText(text, 2048), FullText: text, SenderName: c.Name, SenderNameSource: "character", Time: now})
 		scope.LastInteraction = now
 		recordAutonomyAccepted(&scope, input, c, now)
 		clean, err := s.pruneStored(scope, c, now)

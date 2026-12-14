@@ -59,6 +59,7 @@ type MemoryHit struct {
 	Score  float64      `json:"score"`
 }
 type MemoryEvent struct {
+	RequestScoped    bool               `json:"-"`
 	TextBytes        int                `json:"text_bytes,omitempty"`
 	ObservationCount int                `json:"observation_count,omitempty"`
 	ObservationBytes int                `json:"observation_bytes,omitempty"`
@@ -93,6 +94,7 @@ func (ev *MemoryEvent) OmitMediaObservationText() {
 }
 
 type MemoryQuery struct {
+	ConversationOnly bool `json:"-"` // host-selected, never set by a model
 	// Host-only per-attempt isolation. They are never accepted from model
 	// arguments and do not delete the underlying source or delivery records.
 	FreshExcludeEventIDs    []string  `json:"-"`
@@ -649,7 +651,7 @@ func (s *Store) searchMemory(ctx context.Context, q MemoryQuery) (MemoryPage, er
 			return p, errors.New("invalid original message order")
 		}
 		switch q.MediaKind {
-		case "", "video", "share", "video_or_share", "image", "voice":
+		case "", "video", "share", "video_or_share", "image", "voice", "file":
 		default:
 			return p, errors.New("invalid original media kind")
 		}
@@ -689,6 +691,9 @@ func (s *Store) searchMemory(ctx context.Context, q MemoryQuery) (MemoryPage, er
 	var maxUpdated string
 	_ = s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(updated),'') FROM memories").Scan(&maxUpdated)
 	key, _ := json.Marshal([]any{q.Scopes, q.Query, q.Kind, q.Subject, q.Since, q.Before, q.EventYear, q.TimeBasis, q.Originals, q.Space, q.Pinned, q.Continuity, q.CommitmentState, q.MinSimilarity, q.BeforeMessageID, q.MediaKind, q.Order, q.MetadataOnly, q.FreshExcludeEventIDs, q.FreshExcludeTraces, q.FreshExcludeTracePrefix, q.FreshExcludeUnsourced, maxUpdated, version})
+	if q.ConversationOnly {
+		key = append(key, []byte("/conversation")...)
+	}
 	hash := sha256.Sum256(key)
 	if q.Cursor != "" {
 		var c struct {
@@ -865,6 +870,9 @@ func (s *Store) searchEvents(ctx context.Context, q MemoryQuery, terms []string,
 	p := MemoryPage{Items: []MemoryHit{}, Coverage: "indexed_originals", EffectiveLimit: q.Limit}
 	where := "e.scope IN (" + placeholders(len(q.Scopes)) + ") AND e.suppressed=0 AND NOT EXISTS(SELECT 1 FROM source_conflicts sc WHERE sc.event_id=e.id) AND NOT EXISTS(SELECT 1 FROM memory_blocks b WHERE b.scope=e.scope AND b.event_id=e.id)"
 	args := stringsArgs(q.Scopes)
+	if q.ConversationOnly {
+		where += ` AND e.role IN ('user','assistant') AND COALESCE(json_extract(e.payload,'$.request_scoped'),0)=0`
+	}
 	for _, eventID := range q.FreshExcludeEventIDs {
 		if eventID != "" {
 			where += " AND (e.role!='assistant' OR e.id!=?)"
@@ -910,6 +918,9 @@ func (s *Store) searchEvents(ctx context.Context, q MemoryQuery, terms []string,
 		// candidate until read, never a claim that every share is a video.
 		for _, kind := range kinds {
 			typ := map[string]int{"video": 43, "share": 49, "image": 3, "voice": 34}[kind]
+			if typ == 0 {
+				continue
+			}
 			where += " OR (json_extract(e.payload,'$.source.message_type')=? AND json_type(e.payload,'$.quoted_source') IS NULL)"
 			args = append(args, typ)
 		}

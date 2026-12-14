@@ -161,7 +161,7 @@
     const saved=c.desktop_ai;
     const changed=saved.source!==source.value||saved.inherit!==inherit.checked;
     $('#desktop-ai-note').textContent=(linked
-      ? (saved.source==='station'?'已保存工作站模型 '+saved.model+'。':'请在工作站设置中允许微信连接，再保存。')+'使用工作站的模型参数，仅处理当前账号的文字回复。角色引擎使用独立记录。断连后不会改用独立模型。'
+      ? (saved.source==='station'?'已保存工作站模型 '+saved.model+'。':'请在工作站设置中允许微信连接，再保存。')+'角色引擎使用独立记录。开启会话读取和主人跨会话权限后，可信用户可在高权限会话查询本来源已保存的授权消息及附件识别结果。查询内容会发送给工作站模型，群内查询只回本人私聊。断连后不会改用独立模型。'
       : '仅使用当前账号的模型和密钥，无法继承工作站人格。')+
       (changed?'切换后会暂停 Agent，请核对回复范围再启动。':'');
   }
