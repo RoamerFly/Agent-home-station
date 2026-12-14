@@ -12,6 +12,22 @@ import (
 	"testing"
 )
 
+func TestDynamicDraftScope(t *testing.T) {
+	target := Target{Scope: "account", Account: "101", Work: "dynamic-9007199254740993", ID: "102"}
+	if !target.validDraft() || target.valid() {
+		t.Fatal("dynamic draft must not enter video review or delivery")
+	}
+	video := target
+	video.Work = "BV1DEMO00001"
+	if target.digest() == video.digest() {
+		t.Fatal("video draft collision")
+	}
+	target.Scope, target.Account = "offline", ""
+	if target.validDraft() {
+		t.Fatal("dynamic account required")
+	}
+}
+
 func TestPrivateSettingsAndDrafts(t *testing.T) {
 	base := t.TempDir()
 	s := New(base, "bilibili")

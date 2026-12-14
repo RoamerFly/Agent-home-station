@@ -228,6 +228,14 @@ func (t Target) valid() bool {
 	return scope && workID.MatchString(t.Work) && commentID.MatchString(t.ID)
 }
 
+// Draft-only targets never satisfy the video review or delivery predicates.
+func (t Target) dynamicDraft() bool {
+	id, ok := strings.CutPrefix(t.Work, "dynamic-")
+	return ok && t.Scope == "account" && commentID.MatchString(t.Account) && commentID.MatchString(id) && commentID.MatchString(t.ID)
+}
+
+func (t Target) validDraft() bool { return t.valid() || t.dynamicDraft() }
+
 type prompt = workbenchlink.Comment
 type generateRequest struct {
 	Target                           Target `json:"target"`
@@ -409,7 +417,7 @@ func (s *Store) Register(mux *http.ServeMux) {
 			Target Target `json:"target"`
 			Save   *Draft `json:"save,omitempty"`
 		}
-		if !readRequest(r, &req) || !req.Target.valid() {
+		if !readRequest(r, &req) || !req.Target.validDraft() {
 			http.Error(w, "请重新选择评论", 400)
 			return
 		}
@@ -419,7 +427,7 @@ func (s *Store) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/generations", s.history)
 	mux.HandleFunc("POST /api/generate", func(w http.ResponseWriter, r *http.Request) {
 		var in generateRequest
-		if !readRequest(r, &in) || !in.Target.valid() || in.Comment.Understanding != "" || in.Comment.Observation != "" || strings.TrimSpace(in.Comment.Message) == "" {
+		if !readRequest(r, &in) || !in.Target.validDraft() || in.Comment.DynamicText != "" && !in.Target.dynamicDraft() || in.Comment.Understanding != "" || in.Comment.Observation != "" || strings.TrimSpace(in.Comment.Message) == "" {
 			http.Error(w, "请选择有文字内容的评论", 400)
 			return
 		}

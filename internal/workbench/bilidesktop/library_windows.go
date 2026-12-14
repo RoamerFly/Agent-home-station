@@ -53,6 +53,8 @@ type account struct {
 
 type query struct {
 	Action      string     `json:"action"`
+	DynamicID   string     `json:"dynamic_id"`
+	Cursor      string     `json:"cursor"`
 	CatalogStep string     `json:"catalog_step"`
 	Revision    string     `json:"revision"`
 	Cookie      string     `json:"cookie"`
@@ -220,7 +222,7 @@ func (l *Library) execute(ctx context.Context, q query) (any, error) {
 	defer dir.Close()
 	// One executor per installation for login and platform reads. Other
 	// windows may still browse their last complete snapshots during refresh.
-	if q.CatalogStep != "" && (q.Action != "works" || q.Cache != "sync") {
+	if q.CatalogStep != "" && (q.Action != "works" || q.Kind != "video" || q.Cache != "sync") {
 		return nil, errChanged
 	}
 	if q.Action != "status" && q.Cache != "local" || q.Cache == "sync" || q.Note != nil {
@@ -261,8 +263,11 @@ func (l *Library) execute(ctx context.Context, q query) (any, error) {
 			return nil, errors.New("请从本机作品读取")
 		}
 		fallthrough
-	case "works", "comments", "thread":
-		if a.MID == "" || a.MID != q.MID || q.Kind != "video" || q.Cache != "local" && q.Cache != "sync" {
+	case "works", "comments", "thread", "detail":
+		if a.MID == "" || a.MID != q.MID || q.Kind != "video" && q.Kind != "dynamic" || q.Cache != "local" && q.Cache != "sync" {
+			return nil, errChanged
+		}
+		if q.Kind == "video" && (q.Action == "detail" || q.DynamicID != "" || q.Cursor != "") {
 			return nil, errChanged
 		}
 		out, e := l.browse(ctx, a, q)

@@ -170,7 +170,7 @@ func (a *workbenchAI) current(req workbenchlink.Request) bool {
 	return workbenchlink.CurrentFor(a.base, a.app, req.Revision)
 }
 func douyinTextRequest(req workbenchlink.Request) bool {
-	if req.Comment.Observation != "" || req.Comment.Understanding != "" || req.Comment.OwnerNote != "" ||
+	if req.Comment.DynamicText != "" || req.Comment.Observation != "" || req.Comment.Understanding != "" || req.Comment.OwnerNote != "" ||
 		len(req.Audio) != 0 || req.AudioVersion != "" || len(req.Frames) != 0 || len(req.Interests) != 0 ||
 		req.Material != (workbenchlink.WorkMaterial{}) || req.Overview.Duration != 0 || len(req.Overview.Times) != 0 {
 		return false

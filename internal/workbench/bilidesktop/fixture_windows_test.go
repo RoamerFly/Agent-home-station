@@ -144,6 +144,29 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("missing synthetic account")
 		}
 		raw = fmt.Sprintf(`{"code":0,"data":{"isLogin":true,"mid":%s,"uname":"合成作者%s","wbi_img":{"img_url":"https://example.invalid/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png","sub_url":"https://example.invalid/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"}}}`, mid, mid)
+	case "/x/polymer/web-dynamic/v1/feed/space":
+		if q.Get("host_mid") != mid {
+			return nil, fmt.Errorf("wrong dynamic owner")
+		}
+		if f.Fail() {
+			return nil, io.ErrUnexpectedEOF
+		}
+		switch q.Get("offset") {
+		case "":
+			raw = fmt.Sprintf(`{"code":0,"data":{"has_more":true,"offset":"more","items":[{"id_str":"9007199254740993","modules":{"module_author":{"mid":%s,"pub_ts":1770451200},"module_dynamic":{"desc":{"text":"动态摘要%s"}}}},{"id_str":"1","modules":{"module_author":{"mid":999},"module_dynamic":{"desc":{"text":"别人的动态"}}}}]}}`, mid, mid)
+		case "more":
+			raw = fmt.Sprintf(`{"code":0,"data":{"has_more":false,"items":[{"id_str":"9007199254740995","modules":{"module_author":{"mid":%s,"pub_ts":1770451000},"module_dynamic":{"major":{"opus":{"summary":{"text":"下一页动态"}}}}}}]}}`, mid)
+		default:
+			return nil, fmt.Errorf("wrong dynamic cursor")
+		}
+	case "/x/polymer/web-dynamic/v1/detail":
+		if q.Get("id") != "9007199254740993" {
+			return nil, fmt.Errorf("wrong dynamic")
+		}
+		if f.Fail() {
+			mid = "999"
+		}
+		raw = fmt.Sprintf(`{"code":0,"data":{"item":{"id_str":"9007199254740993","modules":{"module_author":{"mid":%s},"module_dynamic":{"desc":{"text":"动态完整内容%s"},"major":{"opus":{"pics":[{"url":"https://cover.hdslb.com/bfs/first.png"},{"url":"https://cover.hdslb.com/bfs/animation.gif"}]}}}},"basic":{"comment_id_str":"9007199254740997","comment_type":17},"orig":{"basic":{"comment_id_str":"777","comment_type":1}}}}}`, mid, mid)
 	case "/x/space/wbi/arc/search":
 		if q.Get("mid") != mid || q.Get("w_rid") == "" {
 			return nil, fmt.Errorf("invalid space query")
@@ -210,6 +233,10 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		raw = `{"code":0,"data":{"durl":[{"url":"https://test.bilivideo.com/test.mp4"}]}}`
 	case "/x/v2/reply":
+		if q.Get("oid") == "9007199254740997" && q.Get("type") == "17" {
+			raw = `{"code":0,"data":{"page":{"count":1},"replies":[{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":1,"member":{"uname":"访客"},"content":{"message":"动态主评论"}}]}}`
+			break
+		}
 		if q.Get("oid") != "777" {
 			return nil, fmt.Errorf("unexpected work")
 		}
@@ -229,6 +256,10 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			raw = strings.ReplaceAll(raw, `"rcount":0`, fmt.Sprintf(`"ctime":%d,"rcount":0`, time.Now().Unix()-2))
 		}
 	case "/x/v2/reply/reply":
+		if q.Get("oid") == "9007199254740997" && q.Get("type") == "17" && q.Get("root") == "101" {
+			raw = `{"code":0,"data":{"root":{"oid":9007199254740997,"type":17,"rpid":101,"mid":303,"root":0,"rcount":1,"content":{"message":"动态主评论"}},"page":{"count":1},"replies":[{"oid":9007199254740997,"type":17,"rpid":102,"mid":404,"root":101,"parent":101,"member":{"uname":"访客乙"},"content":{"message":"动态楼中楼"}}]}}`
+			break
+		}
 		if reviewFixture {
 			root := q.Get("root")
 			if deliveryFixture {

@@ -39,6 +39,56 @@
 
   let host, ui, assistant, tasks=[], selection=0, accountEpoch=0, initialAccount, syncing=false, libraryRequest=0;
   let catalogProgress=null, pauseCatalog=false;
+  function newDynamics(){return {items:[],selected:"",cursor:"",busy:false,synced:false};}
+  let dynamics=newDynamics();
+  function dynamicWork(item,previous={}){
+    const id=item.dynamic_id;
+    const text=item.text||"";
+    return Object.assign(previous,{id:"dynamic-"+id,dynamic:id,account:host.state.account.mid,
+      scope:"account-"+host.state.account.revision,title:item.title==="动态 "+id&&text?text.slice(0,48):item.title,
+      desc:text,published:item.published});
+  }
+  async function loadDynamics(sync=false,more=false,work=null){
+    const view=dynamics,{state}=host;
+    if(view.busy||!state.account.logged_in||more&&!view.cursor)return;
+    if(sync&&!more&&!assistant.leaveDraft())return;
+    view.busy=true;
+    host.error("dynamics","");
+    host.render();
+    try{
+      const result=await library({action:work?"detail":"works",kind:"dynamic",
+        account_mid:state.account.mid,cache_mode:sync?"sync":"local",
+        dynamic_id:work?.dynamic,cursor:more?view.cursor:undefined});
+      if(view!==dynamics||result.account_mid!==state.account.mid)return;
+      if(work){
+        if(result.item.dynamic_id===work.dynamic){
+          dynamicWork(result.item,work);
+          work.gallery?.dispose();
+          work.gallery=null;
+          work.detailTime=result.synced_at;
+          work.photos=(result.images||[]).filter(url=>url.startsWith("/api/local/"));
+        }
+      }else{
+        const prior=new Map(view.items.map(item=>[item.dynamic,item]));
+        view.items=(result.items||[]).map(item=>{
+          const existing=prior.get(item.dynamic_id);
+          return existing?.detailTime?existing:dynamicWork(item,existing);
+        });
+        view.cursor=result.next_cursor||"";
+        view.synced=!result.not_synced;
+        if(!view.items.some(item=>item.id===view.selected))view.selected=view.items[0]?.id||"";
+        host.error("dynamics",result.sync_warning||"");
+      }
+    }catch(e){if(view===dynamics)host.error("dynamics",e);}
+    finally{
+      if(work)work.detailRead=true;
+      view.busy=false;
+      if(view===dynamics&&state.page==="works"&&!state.accountPage&&state.workTab==="dynamic"){
+        host.render();
+        await host.loadSelectedWork();
+      }
+    }
+  }
   const picker=document.createElement("input");
   picker.type="file";
   picker.accept=".json,application/json";
@@ -121,7 +171,7 @@
     const url=new URL(path,location.origin);
     if(url.pathname==="/api/local/apps/bilibili/workbench" && options.body) {
       const data=JSON.parse(options.body);
-      const work=host.state.works.find(w=>w.id===data.bvid);
+      const work=data.kind==="dynamic"?dynamics.items.find(w=>w.dynamic===data.dynamic_id):host.state.works.find(w=>w.id===data.bvid);
       if(["comments","thread"].includes(data.action)){
         if(!work)throw Error("作品已变化，请重新选择。");
         if(work.file)return comments(work.file,data);
@@ -148,6 +198,7 @@
     const changed=state.account.revision!==next.revision;
     if(changed){
       ++accountEpoch;
+      dynamics=newDynamics();
       ++libraryRequest;
       catalogProgress=null;
       syncing=pauseCatalog=false;
@@ -540,6 +591,29 @@
     return result;
   }
   const local={
+    get dynamics(){return dynamics;},
+    loadDynamicDetail(work,sync=false){
+      if(sync||!work.detailRead)return loadDynamics(sync,false,work);
+    },
+    dynamicControls(){
+      const tools=ui.element("div","cw-tools");
+      const refresh=ui.button(dynamics.busy?"正在读取…":"刷新动态","quiet",()=>loadDynamics(true));
+      refresh.disabled=dynamics.busy;
+      tools.append(refresh);
+      if(dynamics.cursor){
+        const more=ui.button("继续读取动态","quiet",()=>loadDynamics(true,true));
+        more.disabled=dynamics.busy;
+        tools.append(more);
+      }
+      return tools;
+    },
+    dynamicDetail(work){
+      const refresh=ui.button("刷新详情","quiet",()=>loadDynamics(true,false,work));
+      refresh.disabled=dynamics.busy;
+      return ui.element("div","cw-recognition",
+        ui.element("div","cw-titleline",ui.element("small","muted","动态 "+work.dynamic+(work.detailTime?" · 详情同步于 "+ui.prettyTime(work.detailTime):"")),refresh),
+        ui.element("p","cw-public-work-description",work.desc||"此动态没有文字正文。"));
+    },
     importVideo:file=>publishing("import",{},file),
     async videoTask(data,revision){
       if(!revision||revision!==host.state.account.revision)throw Error("账号已切换，请重新打开制作与发布。");
@@ -622,6 +696,7 @@
       }
       else if(page==="rounds")await Promise.all([loadLibrary(false),loadRounds()]);
       else if(page==="works"){
+        if(host.state.workTab==="dynamic"){await loadDynamics();return true;}
         if(host.state.workTab==="drafts"){
           if(host.state.account.logged_in)await Promise.all([host.loadPublications(),host.queryMaterials()]);
           return true;
@@ -697,7 +772,7 @@
         element("p","muted","每条评论保留最近保存的内容，已发送的也可能在这里。修改或发送请回到原评论核对。"));
       const rows=element("div","cw-round-list");
       for(const {target,text,updated} of shelf.items){
-        const title=host.state.works.find(w=>w.id===target.work)?.title;
+        const title=(target.work.startsWith("dynamic-")?dynamics.items:host.state.works).find(w=>w.id===target.work)?.title;
         const owner=target.account?"UID "+target.account:target.scope==="demo"?"示例作品":"离线文件";
         rows.append(element("article","cw-comment",
           element("strong","",title?title+" · "+target.work:target.work),

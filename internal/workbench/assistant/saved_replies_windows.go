@@ -94,7 +94,7 @@ func (s *reviewer) savedDrafts(ctx context.Context, lib draftLibrary, mid, login
 		refs = make(map[string]Target)
 	}
 	include := func(t Target) {
-		if t.Account == mid && t.valid() {
+		if t.Account == mid && t.validDraft() {
 			key := t.digest()
 			if existing[key] {
 				refs[key] = t
@@ -139,7 +139,7 @@ func (s *reviewer) savedDrafts(ctx context.Context, lib draftLibrary, mid, login
 	}
 	var all []candidate
 	for key, t := range refs {
-		if t.Account != mid || !t.valid() || t.digest() != key || !existing[key] {
+		if t.Account != mid || !t.validDraft() || t.digest() != key || !existing[key] {
 			continue
 		}
 		st, e := root.Lstat("draft-" + key + ".bin")

@@ -16,6 +16,23 @@ import (
 
 func pictureContent(r map[string]any) map[string]any { return object(r["content"]) }
 
+func (l *Library) storePicture(ctx context.Context, db *sql.DB, a account, work, source string) string {
+	u, e := biliplatform.CoverURL(source)
+	if e != nil {
+		return ""
+	}
+	mime, data, e := biliplatform.ReadImage(ctx, l.client, u, "comment-image")
+	if e != nil || len(data) == 0 || http.DetectContentType(data) != mime {
+		return ""
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256(data))
+	_, e = l.cache(ctx, db, a.MID, "comment-image", work+"-"+key, artwork{MIME: mime, Image: data}, true)
+	if e != nil {
+		return ""
+	}
+	return key
+}
+
 // Images are fetched without the account cookie, only during an explicit or
 // authorized sync. A new snapshot never overwrites an earlier image's bytes.
 func (l *Library) syncPictures(ctx context.Context, db *sql.DB, a account, work string, snap bilibili.Snapshot) int {
@@ -26,19 +43,7 @@ func (l *Library) syncPictures(ctx context.Context, db *sql.DB, a account, work 
 			return key
 		}
 		seen[source] = ""
-		u, e := biliplatform.CoverURL(source)
-		if e != nil {
-			return ""
-		}
-		mime, data, e := biliplatform.ReadImage(ctx, l.client, u, "comment-image")
-		if e != nil || len(data) == 0 || http.DetectContentType(data) != mime {
-			return ""
-		}
-		key := fmt.Sprintf("%x", sha256.Sum256(data))
-		_, e = l.cache(ctx, db, a.MID, "comment-image", work+"-"+key, artwork{MIME: mime, Image: data}, true)
-		if e != nil {
-			return ""
-		}
+		key := l.storePicture(ctx, db, a, work, source)
 		seen[source] = key
 		return key
 	}
@@ -150,7 +155,11 @@ func (l *Library) servePicture(w http.ResponseWriter, r *http.Request, a account
 	}
 	defer db.Close()
 	var checked int64
-	if err = db.QueryRowContext(ctx, `SELECT checked FROM creator_browse WHERE scope=? AND kind='comments' AND work=? AND page=''`, a.MID, id).Scan(&checked); err != nil {
+	scope := "comments"
+	if strings.HasPrefix(id, "post-") {
+		scope = "dynamic-detail"
+	}
+	if err = db.QueryRowContext(ctx, `SELECT checked FROM creator_browse WHERE scope=? AND kind=? AND work=? AND page=''`, a.MID, scope, id).Scan(&checked); err != nil {
 		http.NotFound(w, r)
 		return
 	}

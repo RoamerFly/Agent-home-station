@@ -125,7 +125,10 @@ func comment(row map[string]any) map[string]any {
 }
 
 func readComments(ctx context.Context, get biliplatform.Get, aid string) (bilibili.Snapshot, error) {
-	threads, err := biliplatform.ReadComments(ctx, get, aid)
+	return readArea(ctx, get, aid, "1")
+}
+func readArea(ctx context.Context, get biliplatform.Get, aid, kind string) (bilibili.Snapshot, error) {
+	threads, err := biliplatform.ReadCommentArea(ctx, get, aid, kind)
 	if errors.Is(err, errClosed) {
 		return bilibili.Snapshot{Closed: true}, nil
 	}
@@ -149,6 +152,9 @@ func (l *Library) browse(ctx context.Context, a account, q query) (map[string]an
 		return nil, err
 	}
 	defer db.Close()
+	if q.Kind == "dynamic" {
+		return l.browseDynamics(ctx, db, a, q)
+	}
 	works := []work{}
 	checked, err := l.cache(ctx, db, a.MID, "works", "", &works, false)
 	if err != nil {
@@ -260,6 +266,8 @@ func warning(at int64, e error) string {
 // FullAt is the last whole-work refresh. The SQLite revision still advances
 // for every change, invalidating stale image tickets and review decisions.
 type commentCache struct {
+	AreaID   string `json:",omitempty"`
+	AreaType string `json:",omitempty"`
 	bilibili.Snapshot
 	FullAt   int64            `json:",omitempty"`
 	ThreadAt map[string]int64 `json:",omitempty"`
@@ -275,12 +283,12 @@ func (c commentCache) syncedAt(root string, revision int64) int64 {
 	return revision
 }
 
-func (c commentCache) readThread(ctx context.Context, get biliplatform.Get, aid, root string) (bilibili.Snapshot, error) {
+func (c commentCache) readThread(ctx context.Context, get biliplatform.Get, aid, kind, root string) (bilibili.Snapshot, error) {
 	var fresh bilibili.Snapshot
 	if c.CommentRoot(root) != root {
 		return fresh, errors.New("本机没有这个楼层，请先刷新评论")
 	}
-	parent, children, err := biliplatform.VerifiedThread(ctx, get, aid, root)
+	parent, children, err := biliplatform.Thread(ctx, get, aid, kind, root)
 	if err != nil {
 		return fresh, err
 	}
@@ -345,12 +353,26 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 	pictureWarning := false
 	if sync {
 		var fresh bilibili.Snapshot
+		oid, kind := item.AID, "1"
 		e := l.refresh(ctx, a, func(get biliplatform.Get, _ map[string]any) error {
 			var e error
+			if item.DynamicID != "" {
+				post, err := biliplatform.OwnedDynamic(ctx, get, a.MID, item.DynamicID)
+				if err != nil {
+					return err
+				}
+				oid, kind = post.OID, post.Type
+				if !positive.MatchString(oid) || !positive.MatchString(kind) {
+					return errors.New("未取得该动态的评论区，请稍后再试")
+				}
+				if view.Root != "" && (cached.AreaID != oid || cached.AreaType != kind) {
+					return errors.New("动态评论区已变化，请刷新全部评论")
+				}
+			}
 			if view.Root != "" {
-				fresh, e = cached.readThread(ctx, get, item.AID, view.Root)
+				fresh, e = cached.readThread(ctx, get, oid, kind, view.Root)
 			} else {
-				fresh, e = readComments(ctx, get, item.AID)
+				fresh, e = readArea(ctx, get, oid, kind)
 			}
 			return e
 		})
@@ -362,6 +384,9 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 				notice = fmt.Sprintf("%d 张图片未能同步，相关评论需手动核对", n)
 			}
 			cached.merge(view.Root, fresh, checked)
+			if item.DynamicID != "" {
+				cached.AreaID, cached.AreaType = oid, kind
+			}
 			checked, err = l.cache(ctx, db, a.MID, "comments", item.ID, cached, true)
 			if err != nil {
 				return nil, err
@@ -370,8 +395,10 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 	}
 	snap := cached.Snapshot
 	snap.Checked = cached.syncedAt(view.Root, checked)
-	if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
-		return nil, err
+	if item.DynamicID == "" {
+		if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
+			return nil, err
+		}
 	}
 	page, err := snap.Page(view, nil)
 	if err == nil {

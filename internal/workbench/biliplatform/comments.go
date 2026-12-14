@@ -22,11 +22,16 @@ type CommentThread struct {
 // ReadComments only returns complete video snapshots. A closed or vanished
 // thread does not establish that the entire video's comments are closed.
 func ReadComments(ctx context.Context, get Get, aid string) ([]CommentThread, error) {
+	return ReadCommentArea(ctx, get, aid, "1")
+}
+
+// ReadCommentArea uses the outer work's verified comment ID and area type.
+func ReadCommentArea(ctx context.Context, get Get, aid, kind string) ([]CommentThread, error) {
 	var threads []CommentThread
 	seen := map[string]bool{}
 	total := -1
 	for page := 1; ; page++ {
-		data, err := get(ctx, "/x/v2/reply", url.Values{"oid": {aid}, "type": {"1"}, "sort": {"2"}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(PageSize)}})
+		data, err := get(ctx, "/x/v2/reply", url.Values{"oid": {aid}, "type": {kind}, "sort": {"2"}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(PageSize)}})
 		if err != nil {
 			return nil, err
 		}
@@ -43,13 +48,13 @@ func ReadComments(ctx context.Context, get Get, aid string) ([]CommentThread, er
 			row := biliMap(value)
 			root := ID(row, "rpid")
 			count, e := strconv.Atoi(biliString(row["rcount"]))
-			if !biliInteger.MatchString(root) || seen[root] || !ValidRoot(row, aid, "1", root) || e != nil || count < 0 {
+			if !biliInteger.MatchString(root) || seen[root] || !ValidRoot(row, aid, kind, root) || e != nil || count < 0 {
 				return nil, ErrIncompleteList
 			}
 			seen[root] = true
 			thread := CommentThread{Root: row}
 			if count > 0 {
-				live, replies, e := VerifiedThread(ctx, get, aid, root)
+				live, replies, e := Thread(ctx, get, aid, kind, root)
 				if CommentsClosed(e) || errors.Is(e, ErrClosed) {
 					return nil, ErrIncompleteList
 				}
