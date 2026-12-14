@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+	"wechat-bot/internal/audiobridge"
+	"wechat-bot/internal/portablebridge"
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/documentbridge"
@@ -25,8 +28,10 @@ func wechatFileRight(op string) bool {
 }
 
 type wechatFiles struct {
-	document *discoveredToolPackage
-	python   string
+	audio       *discoveredToolPackage
+	audioPython string
+	document    *discoveredToolPackage
+	python      string
 	projectbridge.Chat
 	evidence        *wechatProjectGrant
 	owner, dir, pin string
@@ -91,15 +96,18 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 		p.pin = localCheckpointKey(p.pin, account.ID)
 		p.account = account
 	}
-	// Document access never inherits the account-wide or group root.
+	// Workshop access never inherits the account-wide or group root.
 	if !in.IsGroup && !in.Surf && !in.Preview && !in.ReportOnly && in.Thread == in.Sender {
-		p.bindDocument(s, a.Revision, sent)
+		p.bindWorkshop(s, documentWorkshop, a.Revision, sent)
+		if p.Allows("server_write") {
+			p.bindWorkshop(s, audioWorkshop, a.Revision, sent)
+		}
 	}
 	return p, nil
 }
 
-func (g *wechatFiles) bindDocument(s *localProjectTools, project string, sent time.Time) {
-	approval, err := s.readDocumentApproval("wechat")
+func (g *wechatFiles) bindWorkshop(s *localProjectTools, kind workshop, project string, sent time.Time) {
+	approval, err := s.readWorkshopApproval(kind, "wechat")
 	if err != nil || approval.Project != project || approval.Manifest == "" {
 		return
 	}
@@ -108,15 +116,19 @@ func (g *wechatFiles) bindDocument(s *localProjectTools, project string, sent ti
 		return
 	}
 	scan := scanToolDirectory(s.options.CatalogDirectory)
-	p := scan.packages[documentPackage]
-	if scan.conflicts[documentPackage] || !validDocument(p) || p.digest != approval.Manifest {
+	p := scan.packages[kind.id]
+	if scan.conflicts[kind.id] || !validWorkshop(kind, p) || p.digest != approval.Manifest {
 		return
 	}
 	py, _ := documentbridge.Runtime(p.directory)
 	if py == "" || py != approval.Python {
 		return
 	}
-	g.document, g.python = &p, py
+	if kind == audioWorkshop {
+		g.audio, g.audioPython = &p, py
+	} else {
+		g.document, g.python = &p, py
+	}
 	g.pin = localCheckpointKey(g.pin, approval)
 }
 
@@ -137,6 +149,12 @@ func (t *stationAttachmentTools) listWechatFiles(ctx context.Context) []mcptools
 	rows := g.namedTools(wechatFilePrefix, "仅本微信会话的 projects 子目录。")
 	if g.account != nil {
 		rows = append(rows, g.account.namedTools(wechatFilePrefix+"account_", "本人私聊专用。只读本账号全部会话的项目文件，按会话目录分隔。跨会话查找请先搜索文件名，按返回的相对路径读取。")...)
+	}
+	if g.audio != nil {
+		audio := audiobridge.Tool()
+		audio.Name = wechatFilePrefix + "audio"
+		audio.Description = "仅当前微信本人私聊的项目，另存到本机，不发送文件。" + audio.Description
+		rows = append(rows, audio)
 	}
 	if g.document != nil {
 		doc := workspaceDocumentTool(*g.document)
@@ -211,6 +229,10 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		if g.document == nil || !g.Allows("server_read") {
 			return "", errWechatProject
 		}
+	} else if action == "audio" {
+		if g.audio == nil || !g.Allows("server_read") || !g.Allows("server_write") {
+			return "", errWechatProject
+		}
 	} else if !g.Allows(op) {
 		return "", errWechatProject
 	}
@@ -245,6 +267,19 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 	log := func(req tooltask.Request, receipt *tooltask.Receipt) error {
 		_, e := s.wechatProjectHistory(g.owner, g.dir, &req, receipt)
 		return e
+	}
+	if action == "audio" {
+		releaseAudio := s.markActive(audioPackage)
+		defer releaseAudio()
+		approved, pkg := audiobridge.Discover(tools, catalog)
+		if approved.Descriptor != g.audio.digest || approved.Python != g.audioPython || !strings.EqualFold(approved.Directory, g.audio.directory) {
+			return "", errWechatProject
+		}
+		in := portablebridge.Input{Access: g.Access("wechat"), Version: g.Authorization, Root: "work", Python: g.audioPython, Validate: check, Watch: check}
+		ordinal := t.fileTurn.ordinal
+		return audiobridge.Invoke(ctx, pkg, in, raw, func(path string, src io.Reader, size int64, digest string) (string, error) {
+			return g.CreateProduct(ctx, "wechat", tools, catalog, t.trace.TraceID, ordinal, path, src, size, digest, check, log)
+		})
 	}
 	return g.Invoke(ctx, "wechat", tools, catalog, t.trace.TraceID, t.fileTurn.ordinal, op, raw, check, log)
 }

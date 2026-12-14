@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"wechat-bot/internal/documentbridge"
@@ -23,9 +24,17 @@ import (
 const documentPackage = "document-workshop"
 const nativeDocumentRoute = "/api/local/project-tools/document-workshop/native"
 
-// Document permission is narrower than project access and has its own
+const audioPackage = "audio-workshop"
+const nativeAudioRoute = "/api/local/project-tools/audio-workshop/native"
+
+type workshop struct{ id, stem, versions, label string }
+
+var documentWorkshop = workshop{documentPackage, "document", ">=0.1.16 <0.2.0", "文档工坊"}
+var audioWorkshop = workshop{audioPackage, "audio", ">=0.1.4 <0.2.0", "音频工坊"}
+
+// Workshop permission is narrower than project access and has its own
 // revision. Changing it must not retire in-flight project write tasks.
-type documentApproval struct {
+type workshopApproval struct {
 	Since    string `json:"since,omitempty"`
 	Caller   string `json:"caller,omitempty"`
 	Python   string `json:"python_sha256"`
@@ -35,14 +44,14 @@ type documentApproval struct {
 }
 
 // Keep the original station fields at the top level for older owner UIs.
-type documentReview struct {
-	documentScope
+type workshopReview struct {
+	workshopScope
 	Python   string          `json:"python_sha256,omitempty"`
 	Manifest string          `json:"manifest,omitempty"`
-	Apps     []documentScope `json:"apps"`
+	Apps     []workshopScope `json:"apps"`
 }
 
-type documentScope struct {
+type workshopScope struct {
 	Caller      string `json:"caller"`
 	Revision    string `json:"revision"`
 	Review      string `json:"review,omitempty"`
@@ -51,22 +60,22 @@ type documentScope struct {
 	Unavailable bool   `json:"unavailable,omitempty"`
 }
 
-func (s *localProjectTools) documentApprovalPath(caller string) string {
+func (s *localProjectTools) workshopApprovalPath(kind workshop, caller string) string {
 	var name string
 	switch caller {
 	case "station":
-		name = "native-document.json"
+		name = "native-" + kind.stem + ".json"
 	case "bilibili", "douyin", "wechat":
-		name = "native-document-" + caller + ".json"
+		name = "native-" + kind.stem + "-" + caller + ".json"
 	default:
 		return ""
 	}
 	return filepath.Join(stationAuthorityDir(s.home.dataDir), name)
 }
 
-func (s *localProjectTools) readDocumentApproval(caller string) (documentApproval, error) {
-	var a documentApproval
-	path := s.documentApprovalPath(caller)
+func (s *localProjectTools) readWorkshopApproval(kind workshop, caller string) (workshopApproval, error) {
+	var a workshopApproval
+	path := s.workshopApprovalPath(kind, caller)
 	if path == "" {
 		return a, errDirectoryDenied
 	}
@@ -75,23 +84,23 @@ func (s *localProjectTools) readDocumentApproval(caller string) (documentApprova
 		return a, nil
 	}
 	if err != nil || tooltask.Decode(b, &a) != nil || len(a.Revision) != 64 {
-		return documentApproval{}, errDirectoryDenied
+		return workshopApproval{}, errDirectoryDenied
 	}
 	// A record saved before per-app approval belongs only to main chat.
-	if a.Caller == "" {
+	if a.Caller == "" && kind == documentWorkshop {
 		a.Caller = "station"
 	}
 	if a.Caller != caller {
-		return documentApproval{}, errDirectoryDenied
+		return workshopApproval{}, errDirectoryDenied
 	}
 	return a, nil
 }
 
-func validDocument(p discoveredToolPackage) bool {
-	return p.ID == documentPackage && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && p.Files["runtime/standalone.py"] != "" && pluginhost.DependencyCompatible(">=0.1.16 <0.2.0", p.Version)
+func validWorkshop(kind workshop, p discoveredToolPackage) bool {
+	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && p.Files["runtime/standalone.py"] != "" && pluginhost.DependencyCompatible(kind.versions, p.Version)
 }
 
-func (s *localProjectTools) documentProjects(ctx context.Context) map[string]string {
+func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop) map[string]string {
 	a, err := s.readProjectApproval()
 	if err != nil || len(a.Targets) == 0 {
 		return nil
@@ -103,6 +112,9 @@ func (s *localProjectTools) documentProjects(ctx context.Context) map[string]str
 	}
 	projects := map[string]string{}
 	for caller, version := range a.Targets {
+		if kind == audioWorkshop && (!slices.Contains(a.Writes[caller], "server_write") || !current.permits("server_write")) {
+			continue
+		}
 		// WeChat resolves its project only when the original inbound event is known.
 		if caller == "wechat" {
 			if version != "" && version == a.WechatSince && pluginhost.DependencyCompatible(">=0.1.21 <0.2.0", current.Version) {
@@ -110,64 +122,75 @@ func (s *localProjectTools) documentProjects(ctx context.Context) map[string]str
 			}
 			continue
 		}
-		if s.documentApprovalPath(caller) != "" && version != "" && projectProbe(ctx, s.projectAccess(a, caller), version) == version {
+		if s.workshopApprovalPath(kind, caller) != "" && version != "" && projectProbe(ctx, s.projectAccess(a, caller), version) == version {
 			projects[caller] = a.Revision
 		}
 	}
 	return projects
 }
 
-func documentReviewKey(caller, project, revision, manifest, python string) string {
-	return localCheckpointKey("document-read", caller, project, revision, manifest, python)
+func workshopReviewKey(kind workshop, caller, project, revision, manifest, python string) string {
+	return localCheckpointKey(kind.stem+"-read", caller, project, revision, manifest, python)
 }
 
-func (s *localProjectTools) reviewDocument(ctx context.Context, v *localProjectToolView, p discoveredToolPackage) {
-	r := &documentReview{}
+func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v *localProjectToolView, p discoveredToolPackage) {
+	r := &workshopReview{}
 	var projects map[string]string
-	if v.CatalogState != "duplicate" && validDocument(p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
+	if v.CatalogState != "duplicate" && validWorkshop(kind, p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
 		r.Python, _ = documentbridge.Runtime(p.directory)
 		if r.Python != "" {
 			r.Manifest = p.digest
-			projects = s.documentProjects(ctx)
-			v.NativeDocument = r
+			projects = s.workshopProjects(ctx, kind)
+			if kind == audioWorkshop {
+				v.NativeAudio = r
+			} else {
+				v.NativeDocument = r
+			}
 		}
 	}
 	for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
-		a, err := s.readDocumentApproval(caller)
-		scope := documentScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
+		a, err := s.readWorkshopApproval(kind, caller)
+		scope := workshopScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
 		if a.Manifest != "" || err != nil {
-			v.NativeDocument = r
+			if kind == audioWorkshop {
+				v.NativeAudio = r
+			} else {
+				v.NativeDocument = r
+			}
 		}
 		if project := projects[caller]; project != "" && err == nil {
-			scope.Review = documentReviewKey(caller, project, a.Revision, p.digest, r.Python)
+			scope.Review = workshopReviewKey(kind, caller, project, a.Revision, p.digest, r.Python)
 			scope.Active = a.Project == project && a.Manifest == p.digest && a.Python == r.Python
 			if scope.Active {
 				v.Native.StationAuthorized = true
 				if !v.Installed {
 					v.BusinessState = "native_read_only"
+					if kind == audioWorkshop {
+						v.BusinessState = "native_file_access"
+					}
 				}
 			}
 		}
 		if caller == "station" {
-			r.documentScope = scope
+			r.workshopScope = scope
 		} else {
 			r.Apps = append(r.Apps, scope)
 		}
 	}
 }
 
-type documentDecision struct {
+type workshopDecision struct {
 	Caller   string `json:"caller,omitempty"`
 	Revision string `json:"revision"`
 	Action   string `json:"action"`
 	Review   string `json:"review,omitempty"`
 }
 
-func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecision, active func() bool) error {
+func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d workshopDecision, active func() bool) error {
 	if d.Caller == "" {
 		d.Caller = "station"
 	}
-	path := s.documentApprovalPath(d.Caller)
+	path := s.workshopApprovalPath(kind, d.Caller)
 	if path == "" {
 		return errDirectoryDenied
 	}
@@ -181,22 +204,22 @@ func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecisi
 		return err
 	}
 	defer unlock()
-	a, err := s.readDocumentApproval(d.Caller)
+	a, err := s.readWorkshopApproval(kind, d.Caller)
 	if err != nil || d.Revision != a.Revision || !active() {
 		return errDirectoryDenied
 	}
-	next := documentApproval{Caller: d.Caller, Revision: localCheckpointKey(rand.Text())}
+	next := workshopApproval{Caller: d.Caller, Revision: localCheckpointKey(rand.Text())}
 	switch d.Action {
 	case "approve":
 		scan := scanToolDirectory(s.options.CatalogDirectory)
-		p := scan.packages[documentPackage]
-		if scan.conflicts[documentPackage] || !validDocument(p) {
+		p := scan.packages[kind.id]
+		if scan.conflicts[kind.id] || !validWorkshop(kind, p) {
 			return errDirectoryDenied
 		}
 		v := nativePreview(p, "plugin.json")
-		project := s.documentProjects(ctx)[d.Caller]
+		project := s.workshopProjects(ctx, kind)[d.Caller]
 		next.Python, _ = documentbridge.Runtime(p.directory)
-		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || next.Python == "" || d.Review != documentReviewKey(d.Caller, project, a.Revision, p.digest, next.Python) {
+		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || next.Python == "" || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
@@ -217,34 +240,44 @@ func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecisi
 	return hostfile.WritePrivate(path, raw)
 }
 
-func (s *localProjectTools) documentApprovalRoute(owner *websession.Store, mux *http.ServeMux) {
-	mux.HandleFunc("PUT "+nativeDocumentRoute, owner.Protect(func(w http.ResponseWriter, r *http.Request) {
-		var d documentDecision
+func (s *localProjectTools) workshopApprovalRoute(kind workshop, route string, owner *websession.Store, mux *http.ServeMux) {
+	mux.HandleFunc("PUT "+route, owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		var d workshopDecision
 		if !websession.Decode(w, r, &d) {
 			return
 		}
 		active := func() bool { _, _, ok := owner.Lookup(r); return ok && r.Context().Err() == nil }
-		if s.decideDocument(r.Context(), d, active) != nil {
-			websession.Fail(w, 409, "未保存。请刷新并核对文档工坊版本及当前入口的项目授权。")
+		if s.decideWorkshop(r.Context(), kind, d, active) != nil {
+			websession.Fail(w, 409, "未保存。请刷新并核对"+kind.label+"版本及当前入口的项目授权。")
 			return
 		}
 		websession.Respond(w, 200, map[string]bool{"saved": true})
 	}))
 }
 
-func (t *localToolSet) documentPackage(verify bool) (discoveredToolPackage, error) {
+func (t *localToolSet) workshopPackage(kind workshop, verify bool) (discoveredToolPackage, error) {
 	var empty discoveredToolPackage
 	n := t.native
-	if n == nil || n.caller != projectCaller(t.creatorApp) || n.document.Caller != n.caller || t.inspectOnly || t.publicUseOnly || n.document.Project == "" || n.document.Project != n.approval.Revision || !n.live() || t.projectPaused() {
+	if n == nil {
 		return empty, errDirectoryDenied
 	}
-	a, err := t.projectTools.readDocumentApproval(n.caller)
-	if err != nil || a != n.document {
+	approved := n.document
+	if kind == audioWorkshop {
+		if !t.nativeWritable() || !slices.Contains(n.approval.Writes[n.caller], "server_write") {
+			return empty, errDirectoryDenied
+		}
+		approved = n.audio
+	}
+	if n.caller != projectCaller(t.creatorApp) || approved.Caller != n.caller || t.inspectOnly || t.publicUseOnly || approved.Project == "" || approved.Project != n.approval.Revision || !n.live() || t.projectPaused() {
+		return empty, errDirectoryDenied
+	}
+	a, err := t.projectTools.readWorkshopApproval(kind, n.caller)
+	if err != nil || a != approved {
 		return empty, errDirectoryDenied
 	}
 	scan := scanToolDirectory(t.projectTools.options.CatalogDirectory)
-	p := scan.packages[documentPackage]
-	if scan.conflicts[documentPackage] || !validDocument(p) || p.digest != a.Manifest {
+	p := scan.packages[kind.id]
+	if scan.conflicts[kind.id] || !validWorkshop(kind, p) || p.digest != a.Manifest {
 		return empty, errDirectoryDenied
 	}
 	if py, _ := documentbridge.Runtime(p.directory); py == "" || py != a.Python {

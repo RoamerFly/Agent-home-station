@@ -15,8 +15,11 @@ import (
 func (h *localChatService) projectTaskRoutes(*websession.Store, *http.ServeMux) {}
 
 type projectReview struct{}
-type documentReview struct{}
+type workshopReview struct{}
 
+func (*localToolSet) callWorkspaceAudio(context.Context, json.RawMessage) (string, error) {
+	return "", errDirectoryDenied
+}
 func (*localToolSet) callWorkspaceDocument(context.Context, json.RawMessage) (string, error) {
 	return "", errDirectoryDenied
 }

@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	nativeAudioName    = "project_workspace_audio"
 	nativeDocumentName = "project_workspace_document"
 	nativeQueryName    = "project_workspace_query"
 	nativeChangeName   = "project_workspace_change"
@@ -364,6 +365,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	}
 	if name == nativeChangeName || name == nativeTaskName || name == nativeRunName {
 		return t.callNativeChange(ctx, name, raw)
+	}
+	if name == nativeAudioName {
+		return t.callWorkspaceAudio(ctx, raw)
 	}
 	if name == nativeDocumentName {
 		return t.callWorkspaceDocument(ctx, raw)

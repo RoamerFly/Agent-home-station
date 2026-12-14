@@ -229,12 +229,16 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 		}
 		// Owner settings cover multiple scopes. Model status reports only
 		// what this foreground turn can actually invoke.
-		if action == "status" && v.ID == "document-workshop" && v.Native != nil && v.Native.Verified {
+		workshopTool := map[string]string{"document-workshop": nativeDocumentName, "audio-workshop": nativeAudioName}[v.ID]
+		if action == "status" && workshopTool != "" && v.Native != nil && v.Native.Verified {
 			for _, tool := range t.nativeProjectTools(ctx) {
-				if tool.Name == nativeDocumentName {
+				if tool.Name == workshopTool {
 					v.Native.StationAuthorized = true
 					if !v.Installed {
 						v.BusinessState = "native_read_only"
+						if tool.Name == nativeAudioName {
+							v.BusinessState = "native_file_access"
+						}
 					}
 					break
 				}

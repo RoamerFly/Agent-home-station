@@ -282,9 +282,9 @@ func testWechatDocument(t *testing.T, f *localHomeFixture, a *stationAttachmentT
 	if code, msg := f.request("PUT", nativeProjectRoute, projectDecision{Action: "approve", Targets: []string{"wechat"}, Review: project["review"].(string)}, true); code != 200 {
 		t.Fatal(code, msg)
 	}
-	scope := func() documentScope {
+	scope := func() workshopScope {
 		raw, _ := json.Marshal(localProjectToolByID(t, f, documentPackage)["native_document"])
-		var r documentReview
+		var r workshopReview
 		if json.Unmarshal(raw, &r) != nil {
 			t.Fatal("document review")
 		}
@@ -294,7 +294,7 @@ func testWechatDocument(t *testing.T, f *localHomeFixture, a *stationAttachmentT
 			}
 		}
 		t.Fatal("missing WeChat approval")
-		return documentScope{}
+		return workshopScope{}
 	}
 	list := func(op string) bool {
 		rows, err := a.List(ctx)
@@ -308,7 +308,7 @@ func testWechatDocument(t *testing.T, f *localHomeFixture, a *stationAttachmentT
 	if !list("read") || list("document") {
 		t.Fatal("implicit document access")
 	}
-	decision := documentDecision{Caller: "wechat", Action: "approve", Review: scope().Review}
+	decision := workshopDecision{Caller: "wechat", Action: "approve", Review: scope().Review}
 	if code, msg := f.request("PUT", nativeDocumentRoute, decision, true); code != 200 {
 		t.Fatal(code, msg)
 	}
@@ -350,7 +350,7 @@ func testWechatDocument(t *testing.T, f *localHomeFixture, a *stationAttachmentT
 	if pin == "" || !a.MemoryResultAuthorized(pin) {
 		t.Fatal("missing source")
 	}
-	if code, msg := f.request("PUT", nativeDocumentRoute, documentDecision{Caller: "wechat", Action: "disable", Revision: scope().Revision}, true); code != 200 {
+	if code, msg := f.request("PUT", nativeDocumentRoute, workshopDecision{Caller: "wechat", Action: "disable", Revision: scope().Revision}, true); code != 200 {
 		t.Fatal(code, msg)
 	}
 	if a.MemoryResultAuthorized(pin) || a.ValidateGenerationSources(ctx) == nil {

@@ -22,11 +22,11 @@ func TestWorkspaceDocument(t *testing.T) {
 		x.bindNativeProject(func() bool { return true })
 		return x
 	}
-	view := func() documentReview {
+	view := func() workshopReview {
 		t.Helper()
 		row := localProjectToolByID(t, f, documentPackage)
 		raw, _ := json.Marshal(row["native_document"])
-		var r documentReview
+		var r workshopReview
 		if string(raw) == "null" || json.Unmarshal(raw, &r) != nil {
 			t.Fatal(row)
 		}
@@ -44,7 +44,7 @@ func TestWorkspaceDocument(t *testing.T) {
 	if before.Active || before.Review == "" {
 		t.Fatal(before)
 	}
-	d := documentDecision{Action: "approve", Review: before.Review}
+	d := workshopDecision{Action: "approve", Review: before.Review}
 	if code, _ := f.request("PUT", nativeDocumentRoute, d, false); code != 403 {
 		t.Fatal(code)
 	}
@@ -124,7 +124,7 @@ func TestWorkspaceDocument(t *testing.T) {
 	}
 	// A live station grant cannot be reused to approve a creator. Neither
 	// changing an app scope nor reloading the card can revive an old turn.
-	decide := func(d documentDecision, want int) {
+	decide := func(d workshopDecision, want int) {
 		t.Helper()
 		if code, b := f.request("PUT", nativeDocumentRoute, d, true); code != want {
 			t.Fatal(d.Caller, code, b)
@@ -133,13 +133,13 @@ func TestWorkspaceDocument(t *testing.T) {
 	if len(active.Apps) != 3 || active.Apps[2].Caller != "wechat" || active.Apps[2].Review != "" || active.Apps[0].Caller != "bilibili" || active.Apps[1].Caller != "douyin" {
 		t.Fatal(active)
 	}
-	decide(documentDecision{Caller: "wechat", Action: "approve", Review: active.Review}, 409)
-	decide(documentDecision{Caller: "douyin", Action: "approve", Review: active.Apps[0].Review}, 409)
+	decide(workshopDecision{Caller: "wechat", Action: "approve", Review: active.Review}, 409)
+	decide(workshopDecision{Caller: "douyin", Action: "approve", Review: active.Apps[0].Review}, 409)
 	for _, scope := range active.Apps[:2] {
 		if scope.Active || scope.Review == "" {
 			t.Fatal(scope)
 		}
-		decide(documentDecision{Caller: scope.Caller, Action: "approve", Review: scope.Review}, 200)
+		decide(workshopDecision{Caller: scope.Caller, Action: "approve", Review: scope.Review}, 200)
 	}
 	apps := view()
 	if !apps.Active || !apps.Apps[0].Active || !apps.Apps[1].Active {
@@ -183,7 +183,7 @@ func TestWorkspaceDocument(t *testing.T) {
 		}
 	}
 	bscope := apps.Apps[0]
-	decide(documentDecision{Caller: "bilibili", Revision: bscope.Revision, Action: "disable"}, 200)
+	decide(workshopDecision{Caller: "bilibili", Revision: bscope.Revision, Action: "disable"}, 200)
 	after := view()
 	if !after.Active || after.Apps[0].Active || !after.Apps[1].Active {
 		t.Fatal(after)
@@ -195,7 +195,7 @@ func TestWorkspaceDocument(t *testing.T) {
 		t.Fatal("unrelated document grant lost")
 	}
 	denyDirectoryCall(t, sessions["bilibili"], nativeDocumentName, map[string]string{"operation": "inspect", "path": "资料.docx"})
-	if code, b := f.request("PUT", nativeDocumentRoute, documentDecision{Action: "disable", Revision: active.Revision}, true); code != 200 {
+	if code, b := f.request("PUT", nativeDocumentRoute, workshopDecision{Action: "disable", Revision: active.Revision}, true); code != 200 {
 		t.Fatal(code, b)
 	}
 	if x.ValidateGenerationSources(t.Context()) == nil {

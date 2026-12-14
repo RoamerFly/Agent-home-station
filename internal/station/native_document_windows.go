@@ -16,7 +16,7 @@ func (t *localToolSet) callWorkspaceDocument(ctx context.Context, raw json.RawMe
 	if err != nil {
 		return "", errDirectoryDenied
 	}
-	p, err := t.documentPackage(false)
+	p, err := t.workshopPackage(documentWorkshop, false)
 	if err != nil {
 		return "", err
 	}
@@ -26,7 +26,7 @@ func (t *localToolSet) callWorkspaceDocument(ctx context.Context, raw json.RawMe
 		return t.ValidateGenerationSources(ctx)
 	}
 	watch := func(ctx context.Context) error {
-		if _, err := t.documentPackage(false); err != nil {
+		if _, err := t.workshopPackage(documentWorkshop, false); err != nil {
 			return err
 		}
 		_, _, err := t.nativeAccess(ctx)

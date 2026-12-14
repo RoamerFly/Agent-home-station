@@ -67,7 +67,8 @@ type localProjectToolHost struct {
 }
 
 type localProjectToolView struct {
-	NativeDocument       *documentReview              `json:"native_document,omitempty"`
+	NativeAudio          *workshopReview              `json:"native_audio,omitempty"`
+	NativeDocument       *workshopReview              `json:"native_document,omitempty"`
 	NativeProject        *projectReview               `json:"native_project,omitempty"`
 	Native               *nativeComponentStatus       `json:"native,omitempty"`
 	InstalledDigest      string                       `json:"installed_digest,omitempty"`
