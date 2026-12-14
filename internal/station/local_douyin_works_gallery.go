@@ -13,6 +13,7 @@ import (
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/stationbrowser"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/douyincatalog"
 )
 
 type douyinCreatorWorksReadFunc = func(context.Context, string, stationbrowser.DouyinCreatorWorksRequest, func() error) (stationbrowser.DouyinCreatorWorksPage, error)
@@ -222,7 +223,7 @@ func readDouyinWorksGallery(ctx context.Context, profile string, key douyinWorks
 			if work.ID != key.work {
 				continue
 			}
-			if !validCreatorImageWork(work) || work.ReviewStatus == "unknown" {
+			if !douyincatalog.HasImages(work) || work.ReviewStatus == "unknown" {
 				return douyinWorksGallery{}, apphost.ErrObservationImagesSourceChanged
 			}
 			return douyinWorksGallery{work.Images, work.LivePhotos, time.Now().Add(3 * time.Minute)}, nil

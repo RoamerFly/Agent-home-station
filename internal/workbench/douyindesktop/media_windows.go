@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"wechat-bot/internal/workbench/douyincatalog"
 
 	sb "wechat-bot/internal/stationbrowser"
 )
@@ -232,8 +233,7 @@ func (l *Library) verifyWork(ctx context.Context, c catalog, owner, profile stri
 		return "", sb.DouyinCreatorWork{}, errSession
 	}
 	for _, v := range page.Works {
-		if v.ID == row.ID && v.Visibility == "公开" && !v.Reviewing && v.ReviewStatus == "not_reviewing" &&
-			(row.Kind == "video" && v.Video || row.Kind == "images" && !v.Video && len(v.Images) > 0) {
+		if v.ID == row.ID && (row.Kind == "video" || row.Kind == "images") && douyincatalog.PublicKind(v) == row.Kind {
 			return profile, v, nil
 		}
 	}

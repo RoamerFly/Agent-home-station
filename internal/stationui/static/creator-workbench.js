@@ -428,6 +428,8 @@
       state.allDays = true; state.noticePages = 1;
       if (state.page === "rounds") void loadRounds();
       state.workLoaded = state.workComplete = state.moreWorks = false;
+      state.catalogPages = 0;
+      state.catalogBatch = null;
       state.workComments.clear(); state.commentStatus.clear(); state.errors.clear();
       if (connected() && !value.attempt_id) void loadCatalog();
     }
@@ -523,6 +525,7 @@
         state.publicPlayer = null;
       }
       if (state.accountPage || state.page !== "works" || state.workTab !== "public") {
+        if (state.catalogBatch) state.catalogBatch.stop = true;
         state.publicPlayer?.pause();
         currentWork()?.gallery?.pause();
       }
@@ -855,19 +858,44 @@
         summary: item.visual_summary || item.image_summary || "", cached: item.visual_complete || item.image_complete
       };
     }
-    async function loadCatalog(sync = false, next = false) {
-      if (dyAssistant && sync && !dyAssistant.leaveDraft()) return;
+    function showCatalog(items, sync) {
+      if (localDouyin && sync) releaseDouyinMedia();
+      const previous = new Map(localDouyin && sync ? [] : state.works.map((work) => [work.id, work]));
+      state.works = items.map(workRecord).filter(Boolean).map((work) =>
+        Object.assign(previous.get(work.id) || {}, work)).sort((a, b) => (timestamp(b.published) || 0) - (timestamp(a.published) || 0));
+      state.workLoaded = true;
+      if (!currentWork()) state.workID = state.works[0]?.id ?? "";
+    }
+    async function loadDesktopCatalog(sync, next, remaining) {
+      if (!connected() || state.account.attempt_id) return;
+      const revision = state.account.revision;
+      const batch = remaining ? {stop: false} : null;
+      if (batch) { state.catalogBatch = batch; render(); }
+      try {
+        do {
+          const before = state.catalogPages || 0;
+          const result = await localDouyin.catalog(revision, next ? "next" : sync ? "sync" : "catalog");
+          if (revision !== state.account?.revision || !connected() || state.account.attempt_id ||
+              (batch && state.catalogBatch !== batch)) return;
+          if (next && !(result.pages > before)) throw Error("作品页没有推进，请重新同步首页。");
+          state.catalogPages = result.pages;
+          state.moreWorks = result.more;
+          state.workComplete = result.complete;
+          if (sync && !next) state.workComments.clear();
+          showCatalog(result.works || [], sync);
+          if (!batch || batch.stop || !result.more || dyAssistant?.hasDraftChanges()) return;
+          render();
+        } while (!batch.stop);
+      } finally {
+        if (batch && state.catalogBatch === batch) state.catalogBatch = null;
+      }
+    }
+    async function loadCatalog(sync = false, next = false, remaining = false) {
+      if (state.busy.has("works") || (dyAssistant && sync && !dyAssistant.leaveDraft())) return;
       await run("works", async () => {
         let items;
         if (localDouyin) {
-          if (!connected() || state.account.attempt_id) return;
-          const revision = state.account.revision;
-          const result = await localDouyin.catalog(revision, next ? "next" : sync ? "sync" : "catalog");
-          if (revision !== state.account?.revision || state.account.attempt_id) return;
-          items = result.works || [];
-          state.moreWorks = result.more;
-          state.workComplete = result.complete;
-          if (sync) state.workComments.clear();
+          return loadDesktopCatalog(sync, next, remaining);
         } else if (douyin) {
           if (sync) {
             const seen = new Set();
@@ -897,12 +925,7 @@
           state.workSyncedAt = result.synced_at;
           if (result.sync_warning) error("works", result.sync_warning);
         }
-        if (localDouyin && sync) releaseDouyinMedia();
-        const previous = new Map(localDouyin && sync ? [] : state.works.map((work) => [work.id, work]));
-        state.works = items.map(workRecord).filter(Boolean).map((work) =>
-          Object.assign(previous.get(work.id) || {}, work)).sort((a, b) => (timestamp(b.published) || 0) - (timestamp(a.published) || 0));
-        state.workLoaded = true;
-        if (!currentWork()) state.workID = state.works[0]?.id ?? "";
+        showCatalog(items, sync);
       });
       if (state.page === "works" && state.workTab === "public") void loadSelectedWork();
     }
@@ -3097,10 +3120,20 @@
         sync.disabled = !connected() || !!state.account?.attempt_id || state.busy.has("works");
         if (!connected() || state.account.attempt_id) {
           side.append(button("管理账号与授权", "primary", () => openAccount()));
+        } else if (state.catalogBatch) {
+          const batch = state.catalogBatch;
+          const stop = button(batch.stop ? "正在收尾…" : "本页后暂停", "quiet", () => { batch.stop = true; render(); });
+          stop.disabled = batch.stop;
+          const progress = element("small", "", "已同步 " + state.catalogPages + " 页");
+          progress.setAttribute("role", "status");
+          side.append(element("div", "cw-titleline", progress, stop));
         } else if (state.moreWorks) {
           const next = button("继续同步作品", "quiet", () => void loadCatalog(true, true));
-          next.disabled = state.busy.has("works");
-          list.append(next);
+          const all = button("同步剩余作品", "quiet", () => void loadCatalog(true, true, true));
+          next.disabled = all.disabled = state.busy.has("works");
+          side.append(element("div", "cw-titleline", next, all));
+        } else if (state.catalogPages && !state.workComplete) {
+          side.append(element("small", "muted", "平台未说明是否还有作品，当前列表可能不完整。"));
         }
       }
       side.append(message("works"), list);

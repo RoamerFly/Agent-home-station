@@ -298,7 +298,7 @@ def instructions(name, exe, key, app, version, *, native=False):
 保留整个 `douyin` 文件夹，双击 Douyin.exe。使用本机 Microsoft Edge，无需安装工作站、B 站工作台或 Python。
 
 1. 进入「角色及设置 → 管理账号与授权 → 打开抖音登录」。在专属窗口完成创作者中心登录，保持窗口打开，回到工作台点击「确认登录并读取公开作品」。
-2. 按需打开「读取作品评论」。进入「作品与发布」，点击「同步作品」从首页更新，点击「继续同步作品」读取下一页。
+2. 按需打开「读取作品评论」。进入「作品与发布」，点击「同步作品」从首页更新，点击「继续同步作品」读取下一页，或点「同步剩余作品」逐页读到末尾。每页自动保存，可点「本页后暂停」。离开公开作品页也会在当前页后暂停。再次打开时可从已保存的位置继续。
 3. 选择作品，点「刷新评论」。点「查看回复」先看本机记录，点「刷新回复」读取对应楼层。「加载更多」先查本机，出现「同步更多」后再点它联网读取。
 4. 如需验证，前往「账号与授权 → 打开网页验证」。在专属窗口操作后回到工作台点「验证完成」，再按需重试读取。
 
@@ -1085,7 +1085,7 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.31"
+            version = "0.2.32"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
             version = "0.2.54"

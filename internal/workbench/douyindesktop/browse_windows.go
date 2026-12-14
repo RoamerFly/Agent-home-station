@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"time"
+	"wechat-bot/internal/workbench/douyincatalog"
 
 	sb "wechat-bot/internal/stationbrowser"
 )
@@ -67,17 +68,12 @@ func (c *catalog) add(page sb.DouyinCreatorWorksPage, first bool) error {
 		c.Seen[id] = true
 	}
 	for _, w := range page.Works {
-		if w.Visibility != "公开" || w.ReviewStatus != "not_reviewing" || w.Reviewing {
+		kind := douyincatalog.PublicKind(w)
+		if kind == "" {
 			continue
 		}
 		if !numeric.MatchString(w.ID) {
 			return errPage
-		}
-		kind := "unknown"
-		if w.Video {
-			kind = "video"
-		} else if len(w.Images) > 0 {
-			kind = "images"
 		}
 		c.Works = append(c.Works, work{w.ID, w.Title, w.Caption, w.CreatedAt, w.Visibility, w.ReviewStatus, kind, len(c.Keys)})
 	}
@@ -87,12 +83,10 @@ func (c *catalog) add(page sb.DouyinCreatorWorksPage, first bool) error {
 	return nil
 }
 func (c *catalog) request(account string, page int) sb.DouyinCreatorWorksRequest {
-	q := sb.DouyinCreatorWorksRequest{Page: page}
-	if page > 0 {
-		q.PreviousAccount = account
-		q.PreviousPageKey = c.Keys[page-1]
+	if page == 0 {
+		return sb.DouyinCreatorWorksRequest{}
 	}
-	return q
+	return douyincatalog.NextRequest(page, account, c.Keys[page-1])
 }
 func (l *Library) liveWorks(ctx context.Context, req sb.DouyinCreatorWorksRequest) (sb.DouyinCreatorWorksPage, error) {
 	page, e := l.web.works(ctx, l.profilePath(l.session.Profile), req, ctx.Err)
@@ -223,8 +217,7 @@ func (l *Library) readComments(ctx context.Context, q request, c *catalog, w wor
 	}
 	ok := false
 	for _, v := range data.Works {
-		if v.ID == w.ID && v.Visibility == "公开" && v.ReviewStatus == "not_reviewing" && !v.Reviewing &&
-			(v.Video && w.Kind == "video" || len(v.Images) > 0 && w.Kind == "images") {
+		if v.ID == w.ID && (w.Kind == "video" || w.Kind == "images") && douyincatalog.PublicKind(v) == w.Kind {
 			ok = true
 			break
 		}
