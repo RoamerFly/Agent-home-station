@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"wechat-bot/internal/portablebridge"
 
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/documentbridge"
@@ -95,6 +97,19 @@ func TestDesktopProjectSession(t *testing.T) {
 		return
 	}
 	root := t.TempDir()
+	audio := os.Getenv("AHS_TEST_AUDIO") != ""
+	if audio {
+		wave := make([]byte, 44+1600)
+		copy(wave, "RIFF")
+		copy(wave[8:], "WAVEfmt ")
+		copy(wave[36:], "data")
+		for at, n := range map[int]uint32{4: 1636, 16: 16, 20: 0x10001, 24: 8000, 28: 16000, 32: 0x100002, 40: 1600} {
+			binary.LittleEndian.PutUint32(wave[at:], n)
+		}
+		if err := os.WriteFile(filepath.Join(root, "voice.wav"), wave, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, source := range []string{"independent", "station"} {
 		m.config.Enabled = false
 		m.config.AI = &DesktopAI{Source: source, Revision: "test-" + source}
@@ -127,6 +142,18 @@ func TestDesktopProjectSession(t *testing.T) {
 				t.Fatal("unapproved runtime")
 			}
 		}
+		if audio {
+			a, ok := view["audio"].(portablebridge.Approval)
+			if !ok || a.Descriptor == "" {
+				t.Fatal("audio package missing")
+			}
+			q.Audio = a
+			bad := q
+			bad.Ops = []string{"read"}
+			if _, e := p.action(ctx, bad); e == nil {
+				t.Fatal("audio granted without create")
+			}
+		}
 		if _, e = p.action(ctx, q); e != nil {
 			t.Fatal(e)
 		}
@@ -153,6 +180,18 @@ func TestDesktopProjectSession(t *testing.T) {
 		}
 		if _, e = s.Call(ctx, "desktop_project_delete", []byte("{}")); e == nil {
 			t.Fatal("delete accepted")
+		}
+		if audio {
+			if !s.(interface{ EphemeralToolResult(string) bool }).EphemeralToolResult(privateAudioTool) {
+				t.Fatal("reusable audio result")
+			}
+			target := source + ".wav"
+			args := []byte(`{"path":"voice.wav","output":"` + target + `","start_seconds":0.05}`)
+			result, e := s.Call(ctx, privateAudioTool, args)
+			data, readErr := os.ReadFile(filepath.Join(root, target))
+			if e != nil || readErr != nil || len(data) != 844 || !strings.Contains(result, "actual_duration_seconds") || strings.Contains(result, root) {
+				t.Fatal(e, readErr, len(data), result)
+			}
 		}
 		if docs != "" {
 			if !s.(interface{ EphemeralToolResult(string) bool }).EphemeralToolResult(privateDocumentTool) {
@@ -184,6 +223,11 @@ func TestDesktopProjectSession(t *testing.T) {
 			} {
 				other := p.session()
 				other.SetTrace(bad)
+				if audio {
+					if _, e := other.Call(ctx, privateAudioTool, []byte(`{"path":"voice.wav","output":"unauthorized.wav"}`)); e == nil {
+						t.Fatal("unauthorized audio call")
+					}
+				}
 				if _, e := other.Call(ctx, privateDocumentTool, args); e == nil {
 					t.Fatal("unauthorized document call")
 				}
@@ -212,7 +256,11 @@ func TestDesktopProjectSession(t *testing.T) {
 		}
 	}
 	rows, e := p.records()
-	if e != nil || len(rows) != 2 || rows[1].State != "completed" {
+	expected := 2
+	if audio {
+		expected = 4
+	}
+	if e != nil || len(rows) != expected || rows[expected-1].State != "completed" {
 		t.Fatal(e, rows)
 	}
 }

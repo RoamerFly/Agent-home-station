@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/workbench/projectbridge"
 )
@@ -77,7 +80,7 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	g, e := p.load()
-	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.Document != s.grant.Document {
+	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
 		return errDesktopProject
 	}
 	return nil
@@ -111,6 +114,45 @@ func (s *projectSession) check(ctx context.Context) error {
 }
 
 const projectPrefix = "desktop_project_"
+
+func (g desktopGrant) audioAllowed() bool {
+	return g.Audio.Descriptor != "" && g.Audio.Python != "" && g.Allows("server_read") && g.Allows("server_write")
+}
+
+func (s *projectSession) prepareAudio(ctx context.Context, args json.RawMessage) (string, error) {
+	if !s.grant.audioAllowed() || s.checkIdentity(ctx) != nil {
+		return "", errDesktopProject
+	}
+	p := s.host
+	program, catalog, e := projectbridge.Discover(p.tools)
+	if e != nil || program != s.grant.Program {
+		return "", errDesktopProject
+	}
+	approval, pkg := audiobridge.Discover(p.tools, catalog)
+	if approval != s.grant.Audio {
+		return "", audiobridge.ErrAccess
+	}
+	validate := func(c context.Context) error {
+		if e := s.checkIdentity(c); e != nil {
+			return e
+		}
+		prog, current, e := projectbridge.Discover(p.tools)
+		if e != nil || prog != s.grant.Program {
+			return errDesktopProject
+		}
+		audio, _ := audiobridge.Discover(p.tools, current)
+		if audio != approval {
+			return audiobridge.ErrAccess
+		}
+		return s.ValidateGenerationSources(c)
+	}
+	s.ordinal++
+	ordinal := s.ordinal
+	in := portablebridge.Input{Access: s.grant.Access("wechat"), Version: s.grant.Authorization, Root: "work", Python: approval.Python, Validate: validate, Watch: s.ValidateGenerationSources}
+	return audiobridge.Invoke(ctx, pkg, in, args, func(path string, src io.Reader, size int64, digest string) (string, error) {
+		return s.grant.CreateProduct(ctx, "wechat", p.tools, catalog, s.trace.TraceID, ordinal, path, src, size, digest, validate, s.log)
+	})
+}
 
 func (g desktopGrant) documentAllowed() bool {
 	return g.Document.Descriptor != "" && g.Document.Python != "" && g.Allows("server_read")
@@ -164,6 +206,17 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		tools[i].Name = projectPrefix + strings.TrimPrefix(tools[i].Name, "server_")
 		tools[i].Description = "本机主人指定的私聊项目。" + strings.ReplaceAll(tools[i].Description, "server_read", projectPrefix+"read")
 	}
+	if s.grant.audioAllowed() {
+		prog, catalog, e := projectbridge.Discover(s.host.tools)
+		if e == nil && prog == s.grant.Program {
+			if a, _ := audiobridge.Discover(s.host.tools, catalog); a == s.grant.Audio {
+				tool := audiobridge.Tool()
+				tool.Name = privateAudioTool
+				tool.Description = "仅限当前可信私聊授权项目，保存至本机，不发送文件。" + tool.Description
+				tools = append(tools, tool)
+			}
+		}
+	}
 	if _, err := s.documentPackage(); err == nil {
 		doc := documentbridge.Tool(s.grant.Document.PDF, s.grant.Document.OCR)
 		doc.Name = privateDocumentTool
@@ -173,6 +226,9 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 	return tools, nil
 }
 func (s *projectSession) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if name == privateAudioTool {
+		return s.prepareAudio(ctx, args)
+	}
 	if name == privateDocumentTool {
 		return s.readDocument(ctx, args)
 	}

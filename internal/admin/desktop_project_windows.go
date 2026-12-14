@@ -15,7 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
+	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/workbench/projectbridge"
@@ -29,12 +31,14 @@ type desktopProjects struct {
 	mu          sync.Mutex
 }
 type desktopGrant struct {
+	Audio    portablebridge.Approval
 	Document documentbridge.Approval
 	projectbridge.Chat
 	Thread, Directory, Pin string
 	Since                  time.Time
 }
 type desktopApproval struct {
+	Audio     portablebridge.Approval `json:"audio,omitempty"`
 	Document  documentbridge.Approval `json:"document,omitempty"`
 	Action    string                  `json:"action"`
 	Previous  string                  `json:"previous"`
@@ -168,9 +172,17 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	login, loginErr := p.login(ctx)
 	pol := p.policy(login)
 	prog, catalog, toolErr := projectbridge.Discover(p.tools)
+	audio, _ := audiobridge.Discover(p.tools, catalog)
 	doc, _ := documentbridge.Discover(p.tools, catalog)
 	if q.Action == "status" {
 		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
+		if audio.Descriptor != "" && pol.Write {
+			out["audio"] = audio
+		}
+		if old.Audio.Descriptor != "" {
+			out["audio_enabled"] = true
+			out["audio_ready"] = pol.Write && old.audioAllowed() && old.Audio == audio
+		}
 		if doc.Descriptor != "" {
 			out["document"] = doc
 		}
@@ -201,6 +213,11 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		return nil, errStationChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if q.Audio != (portablebridge.Approval{}) {
+		if !pol.Write || audio.Descriptor == "" || q.Audio != audio || !slices.Contains(q.Ops, "read") || !slices.Contains(q.Ops, "create") || !projectbridge.SeparateDirectory(dir, audio.Directory) {
+			return nil, audiobridge.ErrAccess
+		}
+	}
 	if q.Document != (documentbridge.Approval{}) {
 		if doc.Descriptor == "" || q.Document != doc || !slices.Contains(q.Ops, "read") || !projectbridge.SeparateDirectory(dir, doc.Directory) {
 			return nil, documentbridge.ErrAccess
@@ -215,7 +232,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		}
 	}
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
-	g := desktopGrant{Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	g := desktopGrant{Audio: q.Audio, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
 	owner := projecttask.Access{Caller: "local-owner", State: g.State}
 	access := g.Access("wechat")
 	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {

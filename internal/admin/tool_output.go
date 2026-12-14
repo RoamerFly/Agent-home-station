@@ -41,7 +41,7 @@ func (p *permittedTools) outputTools() []mcptools.Tool {
 }
 
 func (p *permittedTools) EphemeralToolResult(name string) bool {
-	return name == privateDocumentTool
+	return name == privateAudioTool || name == privateDocumentTool
 }
 
 func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result string) (string, error) {
