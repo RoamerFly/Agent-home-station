@@ -77,11 +77,10 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 	if err != nil || targets.Unknown != 0 {
 		return unsent("无法确认楼层作者或回复关系")
 	}
-	endpoint := biliplatform.ReplyAdd
-	var values url.Values
+	write := biliplatform.CommentWrite{OID: in.AID, Type: "1", Root: in.Root, Target: in.ID}
 	switch in.Operation {
 	case bilibili.Like, bilibili.Unlike:
-		endpoint = biliplatform.ReplyAction
+		write.Action, write.Liked = "like", in.Operation == bilibili.Like
 		var target *bilibili.ReactionTarget
 		for i := range targets.Reactions {
 			t := &targets.Reactions[i]
@@ -93,14 +92,9 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 		if target == nil {
 			return unavailable("目标已变化或无法核对点赞状态")
 		}
-		if target.Liked == (in.Operation == bilibili.Like) {
+		if target.Liked == write.Liked {
 			return bilibili.Outcome{State: "matched", Reason: "平台状态已符合要求，未重复提交"}
 		}
-		action := "0"
-		if in.Operation == bilibili.Like {
-			action = "1"
-		}
-		values = url.Values{"rpid": {in.ID}, "action": {action}}
 	case "":
 		valid := false
 		for _, item := range targets.Items {
@@ -112,14 +106,14 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 		if !valid {
 			return unavailable("评论已变更、已有号主回复或目标失效")
 		}
-		values = url.Values{"root": {in.Root}, "parent": {in.ID}, "message": {in.Text}, "plat": {"1"}}
+		write.Action, write.Message = "reply", in.Text
 	default:
 		return unsent("未知的评论操作")
 	}
-	values.Set("type", "1")
-	values.Set("oid", in.AID)
-	values.Set("csrf", csrf.Value)
-	values.Set("csrf_token", csrf.Value)
+	endpoint, values, err := write.Form(csrf.Value)
+	if err != nil {
+		return unsent(err.Error())
+	}
 	return l.postInteraction(ctx, in, a, endpoint, values, reserve)
 }
 

@@ -418,6 +418,11 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 				return nil, errors.New("请求编号已用于其他操作或账号")
 			}
 			if saved["comments_closed"] != true {
+				// Older records used "accepted" for a target already gone.
+				// Keep the original idempotency key without granting a block.
+				if in.Action == "delete" && biliMap(saved["result"])["already_deleted"] == true {
+					markBiliDeleteMissing(saved)
+				}
 				return saved, nil
 			}
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -468,9 +473,12 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 			return nil
 		}
 		data, err := b.write(ctx, in, content, cookie, mid)
+		missing := in.Action == "delete" && data["already_deleted"] == true
 		if permit != nil {
 			state := "accepted"
-			if err != nil {
+			if missing {
+				state = "not_submitted"
+			} else if err != nil {
 				state = "uncertain"
 				var pause biliBackoff
 				if !started || biliCommentsClosed(err) || biliCommentTargetUnavailable(err) || errors.As(err, &pause) || errors.Is(err, errBiliAppPaused) {
@@ -509,8 +517,14 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 				pending["state"] = "not_submitted"
 				return pending, nil
 			}
+		} else if missing {
+			pending["result"] = data
+			markBiliDeleteMissing(pending)
 		} else {
 			pending["state"] = "accepted"
+			if !started {
+				pending["matched"] = true
+			}
 			pending["result"] = biliWire(data)
 			if in.verifyCleanup != nil {
 				cleanupRecord.DeletedAt = time.Now().UnixMilli()
@@ -587,6 +601,13 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	return biliWire(data), err
 }
 
+func markBiliDeleteMissing(receipt map[string]any) {
+	receipt["state"] = "not_submitted"
+	receipt["target_unavailable"] = true
+	receipt["error"] = "评论已不存在，未确认本次删除"
+	delete(receipt, "cleanup_record")
+}
+
 func (b *biliWorkbench) operationReceiptPath(requestID string) string {
 	hash := sha256.Sum256([]byte(requestID))
 	return filepath.Join(b.dir, "operations", hex.EncodeToString(hash[:])+".json")
@@ -597,7 +618,7 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	if csrf == "" {
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
 	}
-	q := url.Values{"csrf": {csrf}, "csrf_token": {csrf}}
+	var live map[string]any
 	target := in.Root
 	if in.Target != "" || in.expectedMID != "" {
 		row, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
@@ -612,9 +633,7 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		if already {
 			return map[string]any{"already_replied": true}, nil
 		}
-		if in.Action == "like" && in.expectedMID != "" && biliString(row["action"]) == "1" {
-			return map[string]any{"already_liked": true}, nil
-		}
+		live = row
 		if in.Target != "" {
 			target = in.Target
 		}
@@ -623,38 +642,35 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 		if err != nil {
 			return nil, err
 		}
-		if !validBiliThreadRoot(biliMap(thread["root"]), content, in.Root) {
+		live = biliMap(thread["root"])
+		if !validBiliThreadRoot(live, content, in.Root) {
 			return nil, errors.New("主评论与该视频不匹配")
 		}
+	}
+	if in.Action == "like" && biliplatform.MatchReaction(biliString(live["action"]), in.Liked) {
+		matched := map[string]any{"already_liked": in.Liked, "already_unliked": !in.Liked}
+		if count := biliString(live["like"]); count == "0" || biliInteger.MatchString(count) {
+			matched["like"] = count
+		}
+		return matched, nil
+	}
+	write := biliplatform.CommentWrite{Action: in.Action, OID: content.OID, Type: content.Type, Root: in.Root, Target: target, Liked: in.Liked, Message: strings.TrimSpace(in.Message)}
+	path, q, err := write.Form(csrf)
+	if err != nil {
+		return nil, err
 	}
 	if in.beforeWrite != nil {
 		if err := in.beforeWrite(); err != nil {
 			return nil, err
 		}
 	}
-	q.Set("oid", content.OID)
-	q.Set("type", content.Type)
-	if in.Action == "delete" {
-		q.Set("rpid", target)
-		data, err := b.api(ctx, biliplatform.ReplyDelete, q, cookie, true)
-		if biliplatform.TargetMissing(err) {
-			return map[string]any{"already_deleted": true}, nil
-		}
-		return data, err
+	result, err := b.requestAPI(ctx, path, q, cookie, true, mid)
+	if in.Action == "delete" && biliplatform.TargetMissing(err) {
+		return map[string]any{"already_deleted": true}, nil
 	}
-	if in.Action == "like" {
-		q.Set("rpid", target)
-		q.Set("action", "0")
-		if in.Liked {
-			q.Set("action", "1")
-		}
-		return b.api(ctx, biliplatform.ReplyAction, q, cookie, true)
+	if in.Action != "reply" {
+		return result, err
 	}
-	q.Set("root", in.Root)
-	q.Set("parent", target)
-	q.Set("message", strings.TrimSpace(in.Message))
-	q.Set("plat", "1")
-	result, err := b.requestAPI(ctx, biliplatform.ReplyAdd, q, cookie, true, mid)
 	if err == nil && result != nil {
 		reply := biliMap(result["reply"])
 		if reply == nil && biliInteger.MatchString(biliCommentID(result, "rpid")) {

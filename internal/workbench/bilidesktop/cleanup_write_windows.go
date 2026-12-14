@@ -215,8 +215,8 @@ func (l *Library) cleanupWrite(ctx context.Context, a account, r cleanupRow, job
 		return "", errChanged
 	}
 	key := r.key()
-	path := biliplatform.ReplyDelete
-	values := url.Values{"oid": {r.AID}, "rpid": {r.ID}, "type": {"1"}, "csrf": {csrf.Value}, "csrf_token": {csrf.Value}}
+	var path string
+	var values url.Values
 	if block {
 		receipt := d.Receipts[key]
 		if job == "" || receipt.Job != job || receipt.State != "verified" || receipt.UID != r.UID {
@@ -224,8 +224,13 @@ func (l *Library) cleanupWrite(ctx context.Context, a account, r cleanupRow, job
 		}
 		key = "block/" + r.UID
 		path = biliplatform.CleanupBlockPath
-		values = url.Values{"fid": {r.UID}, "act": {"5"}, "re_src": {"11"}, "csrf": {csrf.Value}}
+		values = biliplatform.CleanupBlockForm(r.UID, csrf.Value)
 	} else {
+		write := biliplatform.CommentWrite{Action: "delete", OID: r.AID, Type: "1", Root: r.Root, Target: r.ID}
+		path, values, e = write.Form(csrf.Value)
+		if e != nil {
+			return "", e
+		}
 		if e = l.checkDelete(ctx, a, r); e != nil {
 			if errors.Is(e, biliplatform.ErrMissing) {
 				return "missing", nil

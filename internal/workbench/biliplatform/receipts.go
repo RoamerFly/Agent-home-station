@@ -44,9 +44,11 @@ func verifyReceipt(path string, form url.Values, mid string, data map[string]any
 		}
 		return rid, nil
 	case ReplyAction:
-		fields = []string{"oid", "rpid", "action"}
-	case ReplyDelete, CleanupBlockPath:
-		fields = []string{"oid", "rpid", "fid"}
+		fields = []string{"oid", "type", "rpid", "action"}
+	case ReplyDelete:
+		fields = []string{"oid", "type", "rpid", "fid"}
+	case CleanupBlockPath:
+		fields = []string{"oid", "rpid", "fid", "act"}
 	case DanmakuLike:
 		fields = []string{"oid", "dmid", "op"}
 	default:

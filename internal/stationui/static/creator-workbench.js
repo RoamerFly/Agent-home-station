@@ -2439,9 +2439,10 @@
         const result = await bili("delete", {
           ...commentTarget(work, root, row), request_id: row.deleteRequestID
         });
-        if (result.state !== "accepted") throw new Error(result.error || "平台回执待核对，请刷新评论查看。");
+        const missing = result.target_unavailable || result.result?.already_deleted;
+        if (!missing && result.state !== "accepted") throw new Error(result.error || "平台回执待核对，请刷新评论查看。");
         applyDeletedWorkComment(work, root, row.id);
-        work.reviewFeedback = result.round_warning || "评论已删除。";
+        work.reviewFeedback = missing ? "评论已不存在，未计入本次删除。" : result.round_warning || "平台已受理删除，请刷新核对。";
       }, false);
       updateCommentColumn(work);
       await task;
@@ -2554,10 +2555,17 @@
         }
         const warning = optionalText(out.round_warning);
         if (warning) state.commentStatus.set(key, warning);
-        else if (editor) state.commentStatus.set(key, out.result?.already_replied ? "已核对到回复。" : "已发送。");
+        else if (editor) state.commentStatus.set(key, out.result?.already_replied ? "已核对到回复，未重复发送。" : "平台已受理回复。");
         if (!editor) {
-          row.liked = !row.liked;
-          row.likes = Math.max(0, (row.likes || 0) + (row.liked ? 1 : -1));
+          row.liked = out.liked ?? !row.liked;
+          if (out.matched || out.result?.already_liked || out.result?.already_unliked) {
+            const count = Number(out.result?.like);
+            if (Number.isSafeInteger(count) && count >= 0) row.likes = count;
+            if (!warning) state.commentStatus.set(key, row.liked ? "已核对，当前已点赞。" : "已核对，当前未点赞。");
+          } else {
+            row.likes = Math.max(0, (row.likes || 0) + (row.liked ? 1 : -1));
+            if (!warning) state.commentStatus.set(key, row.liked ? "平台已受理点赞。" : "平台已受理取消点赞。");
+          }
           return;
         }
         const created = out.result?.reply ? biliComment(out.result.reply) : null;

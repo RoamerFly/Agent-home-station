@@ -1,0 +1,61 @@
+package biliplatform
+
+import (
+	"errors"
+	"net/url"
+	"strings"
+)
+
+// CommentWrite describes the target already verified by the caller. Keep
+// every identifier as text, including dynamic wrappers and nested replies.
+type CommentWrite struct {
+	Action       string
+	OID, Type    string
+	Root, Target string
+	Message      string
+	Liked        bool
+}
+
+// Form runs before reserving a submission. Do not copy fields from other
+// actions into a request, even when the caller uses a shared input struct.
+func (w CommentWrite) Form(csrf string) (string, url.Values, error) {
+	if csrf == "" || !biliInteger.MatchString(w.OID) || !biliInteger.MatchString(w.Type) || !biliInteger.MatchString(w.Root) || !biliInteger.MatchString(w.Target) {
+		return "", nil, errors.New("请重新核对登录账号、作品和目标评论")
+	}
+	q := url.Values{"oid": {w.OID}, "type": {w.Type}, "csrf": {csrf}, "csrf_token": {csrf}}
+	switch w.Action {
+	case "reply":
+		if strings.TrimSpace(w.Message) == "" {
+			return "", nil, errors.New("回复正文不能为空")
+		}
+		q.Set("root", w.Root)
+		q.Set("parent", w.Target)
+		q.Set("message", w.Message)
+		q.Set("plat", "1")
+		return ReplyAdd, q, nil
+	case "like":
+		q.Set("rpid", w.Target)
+		q.Set("action", "0")
+		if w.Liked {
+			q.Set("action", "1")
+		}
+		return ReplyAction, q, nil
+	case "delete":
+		q.Set("rpid", w.Target)
+		return ReplyDelete, q, nil
+	default:
+		return "", nil, errors.New("未知的评论操作")
+	}
+}
+
+// MatchReaction only trusts an explicit live observation. Missing or
+// ambiguous action data cannot confirm an unlike.
+func MatchReaction(action string, liked bool) bool {
+	return liked && action == "1" || !liked && action == "0"
+}
+
+// CleanupBlockForm is used only after a separate deletion receipt and
+// relationship check. A comment operation never implies a relationship write.
+func CleanupBlockForm(author, csrf string) url.Values {
+	return url.Values{"fid": {author}, "act": {"5"}, "re_src": {"11"}, "csrf": {csrf}}
+}

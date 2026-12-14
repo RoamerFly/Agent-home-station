@@ -392,7 +392,7 @@
     function updateJobControls() {
       const summary = jobLabels[job?.status] ?
         jobLabels[job.status] + " · " + (jobPhases[job.phase] || "") + " · 已读取 " + job.read_works + " / " +
-          job.total_works + " 部作品 · 已删除 " + job.deleted + " 条。" +
+          job.total_works + (standalone ? " 部作品 · 已复核移除 " : " 部作品 · 已受理删除 ") + job.deleted + " 条。" +
           (standalone && job.accepted ? " 另有 " + job.accepted + " 条已受理，待复核。" : "") : "";
       jobPanel.hidden = !summary && !jobError;
       const observed = job?.observed_authors;
@@ -471,7 +471,7 @@
       updateJobControls();
       status.textContent = [
         workCount ? "已检索 " + finishedWorks.size + " / " + workCount + " 部作品，已检查 " +
-          seenComments.size + " 条评论，匹配 " + byID.size + " 条，已删除 " + deleted + " 条。" : "",
+          seenComments.size + " 条评论，匹配 " + byID.size + (standalone ? " 条，已复核移除 " : " 条，已受理删除 ") + deleted + " 条。" : "",
         closedPages ? closedPages + " 个评论区或楼层已关闭。" : "",
         unknown ? unknown + " 个账号的反向拉黑关系无法核实，未清理。" : "",
         missingAuthors ? missingAuthors + " 条评论缺少可核对的作者 UID。" : "",
@@ -676,11 +676,12 @@
             cleanup_author: row.author, cleanup_by_uid: row.byUID, cleanup_thread: !!row.hasChildren, request_id: row.requestID, ...(standalone ? { proof: row.proof } : {})
           });
           if (/HTTP (412|429)/.test(out.error || "")) throw new Error(out.error);
-          row.deleted = out.state === "accepted";
-          row.outcome = row.deleted ? (out.round_warning || "已删除") : out.target_unavailable ? "评论已不存在" :
+          const missing = out.target_unavailable || out.result?.already_deleted;
+          row.deleted = !missing && out.state === "accepted";
+          row.outcome = row.deleted ? (out.round_warning || "平台已受理删除") : missing ? "评论已不存在，未计入本次删除" :
             out.state === "not_submitted" || out.comments_closed ? out.error || "已跳过" : out.round_warning || "平台回执待核对";
           row.selected = false;
-          if (row.deleted) onDeleted(row.work, row.root, row.id);
+          if (row.deleted || missing) onDeleted(row.work, row.root, row.id);
           render();
           if (standalone && out.state === "unknown") throw new Error(row.outcome);
         }

@@ -107,7 +107,7 @@ func (b *biliWorkbench) blockCleanedAuthor(ctx context.Context, dataDir, fish, o
 			return nil, err
 		}
 	}
-	form := url.Values{"fid": {author}, "act": {"5"}, "re_src": {"11"}, "csrf": {csrf}}
+	form := biliplatform.CleanupBlockForm(author, csrf)
 	if _, err := b.api(ctx, biliCleanupBlockPath, form, cookie, true); err != nil {
 		return nil, err
 	}

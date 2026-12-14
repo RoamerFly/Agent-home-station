@@ -163,3 +163,62 @@ func TestBiliCoordinateVideoWrite(t *testing.T) {
 		t.Fatal(h, e)
 	}
 }
+
+func TestBiliObservedActionsAndMissingDeletion(t *testing.T) {
+	base := t.TempDir()
+	const work = "BV1DEMO00001"
+	posts := 0
+	action := "1"
+	b := ownBiliFixture(t, func(r *http.Request) string {
+		switch r.URL.Path {
+		case "/x/web-interface/view":
+			return `{"code":0,"data":{"bvid":"BV1DEMO00001","aid":42,"owner":{"mid":123}}}`
+		case "/x/v2/reply/reply":
+			return `{"code":0,"data":{"root":{"rpid":101,"oid":42,"type":1,"root":0,"mid":201,"action":` + action + `,"like":23},"page":{"count":0},"replies":[]}}`
+		case "/x/v2/reply/del":
+			posts++
+			if r.ParseForm() != nil || r.PostForm.Get("rpid") != "101" || r.PostForm.Get("oid") != "42" || r.PostForm.Has("message") {
+				t.Fatal("unexpected delete", r.PostForm)
+			}
+			return `{"code":12006}`
+		default:
+			t.Fatal("unexpected request", r.URL.Path)
+			return ""
+		}
+	})
+	b.coordinate = videoCoordinator(base)
+	in := biliWorkbenchInput{Action: "like", Kind: "video", Liked: true, Root: "101", Target: "101", BVID: work, AccountMID: "123", RequestID: "matched-like"}
+	for _, liked := range []bool{true, false} {
+		if !liked {
+			action = "0"
+			in.Liked = false
+			in.RequestID = "matched-unlike"
+		}
+		out, err := b.execute(t.Context(), in)
+		if err != nil || biliMap(out)["matched"] != true || biliMap(biliMap(out)["result"])["like"] != "23" {
+			t.Fatal("live match", out, err)
+		}
+	}
+	in.Action, in.RequestID = "delete", "missing-delete"
+	in.afterHumanWrite = func(string) error { t.Fatal("missing target treated as accepted"); return nil }
+	for i := range 3 {
+		out, err := b.execute(t.Context(), in)
+		row := biliMap(out)
+		if err != nil || row["state"] != "not_submitted" || row["target_unavailable"] != true || row["cleanup_record"] != nil || posts != 1 {
+			t.Fatal("missing target replay", out, err, posts)
+		}
+		if i == 1 {
+			row["state"] = "accepted"
+			delete(row, "target_unavailable")
+			row["cleanup_record"] = map[string]any{"uid": "201"}
+			data, _ := json.Marshal(row)
+			if err = os.WriteFile(b.operationReceiptPath(in.RequestID), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h, err := bilicoord.Read(base, "123")
+	if err != nil || h.Get(work, "101").Delete != "" {
+		t.Fatal("missing comment recorded as accepted", err)
+	}
+}
