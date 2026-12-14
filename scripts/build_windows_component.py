@@ -516,6 +516,10 @@ def instructions(name, exe, key, app, version, *, native=False):
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
 5. 独立 B 站和抖音可在「总览与聊天 → ComfyUI」使用本机工作流。把 `comfyui` 0.1.5 文件夹放进 `publictools`，自行启动只监听 `127.0.0.1` 的可信服务并备好节点和模型。要保存成品，先安装 `project-development`，在「项目文件」授权新建文件。关闭公开联网，填写端口，工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，只勾选可信工作流。试问「列出允许的工作流和必填参数」。提交后用任务编号查询或请求取消，确认完成后可让助手另存为项目内新的 PNG 或 MP4。关闭授权不会停止后端任务。在相同账号、登录、AI 设置和后端下重新授权原工作流，可到「生成任务」查看上次记录。提交结果不明时先核对原任务，避免重提。
 
+   独立 B 站和抖音可在「总览与聊天 → 项目文件」单独授权媒体理解。将 `media-understanding` 和 `project-development` 两个完整目录放在 `publictools`。按 `media-understanding/README.md` 的示例，在项目和工具目录外保存个人服务配置，例如 `D:\个人设置\media.json`。只填写要使用的服务。允许读取项目文件，填入配置文件路径，点「核对媒体服务」，核对工具来源、服务地址和模型。按需勾选图片分析、WAV 听辨或服务端语音转写，点「确认授权」。修改配置后重新核对。
+
+   指定的素材原文和提示词会发往所选服务，可能产生费用。分析结果会交给当前聊天 AI。试问「请用媒体理解比较 封面.png 和 图二.jpg，指出画面差别」。图片支持 PNG、JPEG、GIF 和 WebP。听辨接受 PCM WAV。服务端转写需要单声道 16 kHz PCM16 WAV。只在本机转写时，单独使用 audio.cpp，不勾选服务端转写。
+
    如需合成语音，在「总览与聊天 → 项目文件」单独授权。将 `project-development` 和 `audio-cpp` 放入 `publictools`。在合成资源栏填写资源目录或 `audio.json` 的路径。需自备 `runtime/engine` 中的 audio.cpp 引擎、`runtime/phonemizer` 中的 eSpeak NG 和 `models` 下的 Kokoro GGUF。路径不同可在配置中设置 `engine`、`phonemizer`、`models` 和 `tts_model`。资源放在项目外。只须允许新建文件，点击「核对本机合成资源」，核对来源和摘要后勾选「合成语音」并确认。试问「把『你好，今天是星期一。』以 1.1 倍语速合成为 问候.wav」。合成只在项目内新建 WAV，不覆盖同名文件或自动发送。长文本可分段另存。
 
    如需本机语音转写，在「总览与聊天 → 项目文件」授权。将 `project-development` 和 `audio-cpp` 完整解压到 `publictools`。引擎和模型需自备。填写含 `runtime/engine/audiocpp_cli.exe`、配套运行库和 `models` 的本机资源目录，或填写 `audio.json` 的完整路径。只有一个 `sensevoice-*.gguf` 时可自动选择，多个模型请通过 `asr_model` 指定。资源放在项目外，详见 audio-cpp 的 README。允许读取项目文件，点击「核对本机转写资源」，确认引擎、模型和摘要后勾选转写。只需读权限，无需音频工坊。试问「请转写项目中的 录音.wav」。此工具在本机处理 WAV，转写文字会交给当前 AI。普通文件读取仍可能把文件内容交给模型。
@@ -1051,10 +1055,10 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.24"
+            version = "0.2.25"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.47"
+            version = "0.2.48"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

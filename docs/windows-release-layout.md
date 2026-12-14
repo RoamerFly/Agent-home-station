@@ -37,7 +37,7 @@
 | 音频工坊 | `audio-workshop/Tool.exe` | 双击选择 WAV，裁剪、混合声道并另存，支持命令行与工作站受管调用 |
 | 项目开发 | `Tool.exe` | `project.digest` 独立计算文件摘要，可登记项目目录并使用 `server_status`、`server_list`、`server_read`、`server_search`、`server_mkdir`、`server_write`、`server_edit`、`server_delete_preview`、`server_delete`、`server_restore`、`server_copy_preview`、`server_copy`、`server_rename`、`server_move`、`server_windows_process` 和 `server_process_read` |
 
-独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.47`，抖音为 `0.2.24`，ComfyUI 工具为 `0.1.5`，微信离线版为 `0.2.0`、原生版为 `0.2.24`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
+独立应用和工具为 Windows x64 开发预览。纯原生包的四个文件分别是程序、`app.json` 或 `plugin.json`、`capabilities.json` 和 `README.md`。音频工坊、文档工坊还包含 `runtime`、随包 Python 和协议文件。移动时保留整个文件夹。构建使用 Go 和 Python，预览运行无需全局 Python 或工作站。原生预览使用单独的版本序列，B 站为 `0.2.48`，抖音为 `0.2.25`，ComfyUI 工具为 `0.1.5`，微信离线版为 `0.2.0`、原生版为 `0.2.24`，项目开发工具为 `0.1.23`，音频工坊为 `0.1.4`，文档工坊基础版为 `0.1.16`，含离线 PDF 的版本为 `0.1.17`，带 PDF 和中英文 OCR 的版本为 `0.1.18`，请勿覆盖正式安装目录或与同 ID 旧适配器混放。工具程序的批准摘要应从可信的构建结果单独取得。
 
 构建文档工坊时，单包和整批脚本均可传入 `--document-runtime <已核验的文档环境目录> --document-ocr`。打包脚本会核对离线依赖清单与摘要，只复制清单允许的文件。只传环境目录时生成 PDF 版，两项都省略时生成基础版。使用者直接解压相应的 ZIP，无需配置这些参数。
 
@@ -298,6 +298,10 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
 
 独立 B 站和抖音可在「总览与聊天 → ComfyUI」使用本机工作流。把 `comfyui` 0.1.5 文件夹放进 `publictools`，自行启动只监听 `127.0.0.1` 的可信服务并备好节点和模型。要保存成品，先安装 `project-development`，在「项目文件」授权新建文件。关闭公开联网，填写端口，工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，只勾选可信工作流。试问「列出允许的工作流和必填参数」。提交后用任务编号查询或请求取消，确认完成后可让助手另存为项目内新的 PNG 或 MP4。关闭授权不会停止后端任务。在相同账号、登录、AI 设置和后端下重新授权原工作流，可到「生成任务」查看上次记录。提交结果不明时先核对原任务，避免重提。
+
+独立 B 站和抖音可在「总览与聊天 → 项目文件」单独授权媒体理解。将 `media-understanding` 和 `project-development` 两个完整目录放在 `publictools`。按 `media-understanding/README.md` 的示例，在项目和工具目录外保存个人服务配置，例如 `D:\个人设置\media.json`。只填写要使用的服务。允许读取项目文件，填入配置文件路径，点「核对媒体服务」，核对工具来源、服务地址和模型。按需勾选图片分析、WAV 听辨或服务端语音转写，点「确认授权」。修改配置后重新核对。
+
+指定的素材原文和提示词会发往所选服务，可能产生费用。分析结果会交给当前聊天 AI。试问「请用媒体理解比较 封面.png 和 图二.jpg，指出画面差别」。图片支持 PNG、JPEG、GIF 和 WebP。听辨接受 PCM WAV。服务端转写需要单声道 16 kHz PCM16 WAV。只在本机转写时，单独使用 audio.cpp，不勾选服务端转写。
 
 如需合成语音，在「总览与聊天 → 项目文件」单独授权。将 `project-development` 和 `audio-cpp` 放入 `publictools`。在合成资源栏填写资源目录或 `audio.json` 的路径。需自备 `runtime/engine` 中的 audio.cpp 引擎、`runtime/phonemizer` 中的 eSpeak NG 和 `models` 下的 Kokoro GGUF。路径不同可在配置中设置 `engine`、`phonemizer`、`models` 和 `tts_model`。资源放在项目外。只须允许新建文件，点击「核对本机合成资源」，核对来源和摘要后勾选「合成语音」并确认。试问「把『你好，今天是星期一。』以 1.1 倍语速合成为 问候.wav」。合成只在项目内新建 WAV，不覆盖同名文件或自动发送。长文本可分段另存。
 

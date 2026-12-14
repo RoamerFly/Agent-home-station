@@ -434,7 +434,9 @@ window.createWorkbenchChat = function(host,api,files) {
       const options=element("div","cw-project-rights");
       const rights=[["list","列出目录"],["read","读取文件"],["search","搜索"],["mkdir","新建目录"],
         ["create","新建文件"],["edit","编辑文件"],["copy_file","复制文件"],["rename_file","重命名"],["move_file","移动文件"],["delete_file","回收文件"],["restore_file","恢复文件"]];
-      const summary=(directory,ops,docs,audio,output,asr,tts)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[],output?["文档另存"]:[],asr?["本机语音转写"]:[],tts?["合成语音"]:[]).join("、");
+      const mediaNames={image:"图片分析",audio:"WAV 听辨",transcribe:"服务端语音转写"};
+      const mediaLabels=approval=>Object.entries(mediaNames).filter(([key])=>approval?.[key]).map(([,label])=>label);
+      const summary=(directory,ops,docs,audio,output,asr,tts,media)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[],output?["文档另存"]:[],asr?["本机语音转写"]:[],tts?["合成语音"]:[],mediaLabels(media)).join("、");
       const selected=()=>Array.from(options.querySelectorAll("input:checked"),i=>i.value);
       for(const [key,label] of rights){
         const box=element("input");
@@ -525,7 +527,62 @@ window.createWorkbenchChat = function(host,api,files) {
         return ()=>toggle.checked?approval:undefined;
       };
       const transcript=speechPermission(false),synthesis=speechPermission(true);
-      const changed=info.document_changed||info.audio_changed||info.asr_changed||info.tts_changed;
+      const mediaPermission=()=>{
+        if(!info.media)return ()=>undefined;
+        const source=element("input"),review=element("div","cw-shared-role");
+        source.type="text";source.autocomplete="off";
+        source.value=info.media_previous?.source||"";
+        source.placeholder="填写项目外的模型服务 JSON 完整路径";
+        source.setAttribute("aria-label","媒体理解服务配置文件");
+        let approved;
+        function sync(){
+          for(const el of review.querySelectorAll("input")){
+            el.disabled=!selected().includes("read");
+            if(el.disabled)el.checked=false;
+          }
+        }
+        function clear(){
+          approved=undefined;
+          review.replaceChildren();
+        }
+        source.addEventListener("input",clear);
+        path.addEventListener("input",clear);
+        options.addEventListener("change",sync);
+        const check=button("核对媒体服务","quiet",()=>run(async()=>{
+          clear();
+          const chosen=source.value,projectPath=path.value;
+          status.textContent="正在读取本机服务配置…";
+          const data=await api("chat/project",query("inspect-media",{resources:chosen.trim().replace(/^"|"$/g,"")}));
+          if(!dialog.open||chosen!==source.value||projectPath!==path.value)return;
+          approved=data.approval;
+          const pkg=approved.tool;
+          review.append(element("details","readonly",element("summary","","核对工具和配置摘要"),
+            element("div","","工具 "+pkg.version+" · "+pkg.directory),
+            element("div","","工具清单 SHA-256 · "+pkg.descriptor),
+            element("div","","Python 清单 SHA-256 · "+pkg.python_sha256),
+            element("div","","配置 SHA-256 · "+approved.config_sha256)));
+          for(const service of data.services){
+            const box=element("input");
+            box.type="checkbox";box.value=service.mode;
+            review.append(element("div","cw-project-rights",element("label","",box,"允许"+mediaNames[service.mode])),
+              element("div","readonly",service.origin+" · "+service.model));
+          }
+          sync();
+          status.className="cw-status";
+          status.textContent="请核对服务和模型，只勾选允许发送的素材用途。更换配置需重新核对。";
+        }));
+        body.append(field("媒体理解 · 模型服务配置",source),
+          element("p","muted","需允许读取文件。指定素材和提示词会发送到勾选的模型服务，可能计费。分析结果交给当前聊天 AI。只在本机转写时，请使用 audio.cpp 的本机语音转写权限。"),
+          check,review);
+        if(info.media_previous)body.append(element("p","muted","上次允许"+mediaLabels(info.media_previous).join("、")+"。继续上次会话会沿用原授权，新授权请重新勾选。"));
+        return ()=>{
+          if(!approved||!selected().includes("read"))return;
+          const modes=Array.from(review.querySelectorAll("input:checked"),el=>el.value);
+          if(modes.length)return {...approved,...Object.fromEntries(modes.map(key=>[key,true]))};
+        };
+      };
+      const media=mediaPermission();
+      const changed=info.media_changed||info.document_changed||info.audio_changed||info.asr_changed||info.tts_changed;
       status.textContent=changed?"上次授权的工具已变化或不可用。请核对后重新授权，也可只使用项目开发工具。":"请核对目录与工具来源。新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
       const grant=button("确认授权","primary",()=>run(async()=>{
         const directory=path.value.trim().replace(/^"|"$/g,""),operations=selected();
@@ -533,11 +590,12 @@ window.createWorkbenchChat = function(host,api,files) {
         const useDocument=!!enableDoc?.checked&&operations.includes("read");
         const useOutput=!!doc&&enableOutput.checked&&operations.includes("read")&&operations.includes("create");
         const useAudio=!!enableAudio?.checked&&operations.includes("read")&&operations.includes("create");
-        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,asr:transcript(),tts:synthesis(),document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
-        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput,!!transcript(),!!synthesis()));
+        const useMedia=media();
+        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,media:useMedia,asr:transcript(),tts:synthesis(),document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
+        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput,!!transcript(),!!synthesis(),useMedia));
       }));
       if(info.previous){
-        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled,info.document_output_enabled,info.asr_enabled,info.tts_enabled)));
+        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled,info.document_output_enabled,info.asr_enabled,info.tts_enabled,info.media_previous)));
         body.addEventListener("input",()=>resume.remove());
         path.addEventListener("input",()=>{
           for(const box of options.querySelectorAll("input"))box.checked=["list","read","search"].includes(box.value);

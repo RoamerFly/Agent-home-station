@@ -6,6 +6,7 @@ import (
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
@@ -13,6 +14,9 @@ func (g projectGrant) rights() projectbridge.Rights {
 	return projectbridge.Rights{ID: g.ID, Ops: g.Ops}
 }
 func (g projectGrant) allows(op string) bool {
+	if op == mediabridge.Name {
+		return g.Media.Allowed(g.Directory) && g.rights().Allows("server_read")
+	}
 	if op == asrbridge.SpeechName {
 		return g.TTS.PhonemizerHash != "" && g.TTS.Allowed(g.Directory) && g.rights().Allows("server_write")
 	}
@@ -32,6 +36,9 @@ func (g projectGrant) allows(op string) bool {
 }
 func (g projectGrant) tools() []mcptools.Tool {
 	tools := g.rights().Tools()
+	if g.allows(mediabridge.Name) {
+		tools = append(tools, mediabridge.Tool(g.Media))
+	}
 	if g.allows(asrbridge.SpeechName) {
 		tools = append(tools, asrbridge.SpeechTool())
 	}
