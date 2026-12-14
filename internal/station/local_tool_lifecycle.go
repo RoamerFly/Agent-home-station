@@ -242,14 +242,14 @@ func (t *localToolSet) callStationLifecycle(ctx context.Context, name string, ra
 				}
 			}
 		}
-		workshopTool := map[string]string{"audio-cpp": nativeTranscriptName, "document-workshop": nativeDocumentName, "audio-workshop": nativeAudioName}[v.ID]
+		workshopTool := map[string]string{"media-understanding": nativeMediaName, "audio-cpp": nativeTranscriptName, "document-workshop": nativeDocumentName, "audio-workshop": nativeAudioName}[v.ID]
 		if action == "status" && workshopTool != "" && v.Native != nil && v.Native.Verified {
 			for _, tool := range t.nativeProjectTools(ctx) {
 				if v.ID == "audio-cpp" && tool.Name == nativeSpeechName || tool.Name == workshopTool || v.ID == "document-workshop" && tool.Name == nativeDocumentOutputName {
 					v.Native.StationAuthorized = true
 					if !v.Installed {
 						v.BusinessState = "native_read_only"
-						if tool.Name != nativeDocumentName && tool.Name != nativeTranscriptName {
+						if tool.Name != nativeDocumentName && tool.Name != nativeTranscriptName && tool.Name != nativeMediaName {
 							v.BusinessState = "native_file_access"
 						}
 					}

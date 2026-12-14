@@ -16,6 +16,7 @@ import (
 	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/websession"
@@ -38,14 +39,15 @@ var audioWorkshop = workshop{audioPackage, "audio", ">=0.1.4 <0.2.0", "音频工
 // Workshop permission is narrower than project access and has its own
 // revision. Changing it must not retire in-flight project write tasks.
 type workshopApproval struct {
-	TTS      asrbridge.Approval `json:"tts,omitzero"`
-	ASR      asrbridge.Approval `json:"asr,omitzero"`
-	Since    string             `json:"since,omitempty"`
-	Caller   string             `json:"caller,omitempty"`
-	Python   string             `json:"python_sha256"`
-	Revision string             `json:"revision"`
-	Project  string             `json:"project"`
-	Manifest string             `json:"manifest"`
+	Media    mediabridge.Approval `json:"media,omitzero"`
+	TTS      asrbridge.Approval   `json:"tts,omitzero"`
+	ASR      asrbridge.Approval   `json:"asr,omitzero"`
+	Since    string               `json:"since,omitempty"`
+	Caller   string               `json:"caller,omitempty"`
+	Python   string               `json:"python_sha256"`
+	Revision string               `json:"revision"`
+	Project  string               `json:"project"`
+	Manifest string               `json:"manifest"`
 }
 
 // Keep the original station fields at the top level for older owner UIs.
@@ -57,13 +59,14 @@ type workshopReview struct {
 }
 
 type workshopScope struct {
-	Resources   string `json:"resources,omitempty"`
-	Caller      string `json:"caller"`
-	Revision    string `json:"revision"`
-	Review      string `json:"review,omitempty"`
-	Approved    string `json:"approved,omitempty"`
-	Active      bool   `json:"active"`
-	Unavailable bool   `json:"unavailable,omitempty"`
+	Media       *mediabridge.Approval `json:"media,omitempty"`
+	Resources   string                `json:"resources,omitempty"`
+	Caller      string                `json:"caller"`
+	Revision    string                `json:"revision"`
+	Review      string                `json:"review,omitempty"`
+	Approved    string                `json:"approved,omitempty"`
+	Active      bool                  `json:"active"`
+	Unavailable bool                  `json:"unavailable,omitempty"`
 }
 
 func (s *localProjectTools) workshopApprovalPath(kind workshop, caller string) string {
@@ -131,7 +134,7 @@ func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop)
 	}
 	projects := map[string]string{}
 	for caller, version := range a.Targets {
-		if kind != documentWorkshop && kind != asrWorkshop && (!slices.Contains(a.Writes[caller], "server_write") || !current.permits("server_write")) {
+		if kind != documentWorkshop && kind != asrWorkshop && kind != mediaWorkshop && (!slices.Contains(a.Writes[caller], "server_write") || !current.permits("server_write")) {
 			continue
 		}
 		// WeChat resolves its project only when the original inbound event is known.
@@ -171,6 +174,9 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 		scope := workshopScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
 		if kind.speech() {
 			scope.Resources = a.speechApproval(kind).Source
+		} else if kind == mediaWorkshop && a.Manifest != "" {
+			scope.Media = &a.Media
+			scope.Resources = a.Media.Source
 		}
 		if a.Manifest != "" || err != nil {
 			show = true
@@ -182,11 +188,15 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 				tool := a.speechApproval(kind).Tool
 				scope.Active = tool.Directory == p.directory && tool.Descriptor == p.digest
 			}
+			if kind == mediaWorkshop && scope.Active {
+				_, e := s.mediaPackage(a, project, time.Now())
+				scope.Active = e == nil
+			}
 			if scope.Active {
 				v.Native.StationAuthorized = true
 				if !v.Installed {
 					v.BusinessState = "native_read_only"
-					if kind != documentWorkshop && kind != asrWorkshop && !kind.reader() {
+					if kind != documentWorkshop && kind != asrWorkshop && kind != mediaWorkshop && !kind.reader() {
 						v.BusinessState = "native_file_access"
 					}
 				}
@@ -206,6 +216,8 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 			v.NativeDocumentOutput = r
 		case audioWorkshop:
 			v.NativeAudio = r
+		case mediaWorkshop:
+			v.NativeMedia = r
 		case asrWorkshop:
 			v.NativeASR = r
 		case ttsWorkshop:
@@ -219,12 +231,13 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 }
 
 type workshopDecision struct {
-	TTS      asrbridge.Approval `json:"tts,omitzero"`
-	ASR      asrbridge.Approval `json:"asr,omitzero"`
-	Caller   string             `json:"caller,omitempty"`
-	Revision string             `json:"revision"`
-	Action   string             `json:"action"`
-	Review   string             `json:"review,omitempty"`
+	Media    mediabridge.Approval `json:"media,omitzero"`
+	TTS      asrbridge.Approval   `json:"tts,omitzero"`
+	ASR      asrbridge.Approval   `json:"asr,omitzero"`
+	Caller   string               `json:"caller,omitempty"`
+	Revision string               `json:"revision"`
+	Action   string               `json:"action"`
+	Review   string               `json:"review,omitempty"`
 }
 
 func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d workshopDecision, active func() bool) error {
@@ -275,12 +288,19 @@ func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d
 			}
 		} else {
 			next.Python, _ = documentbridge.Runtime(p.directory)
+			if kind == mediaWorkshop {
+				tool, _ := s.discoverMedia()
+				if !s.mediaSourceAllowed(d.Media.Source) || tool.Descriptor != p.digest || tool.Python != next.Python || d.Media.Confirm(tool, filepath.Join(s.home.root, "home"), true) != nil {
+					return errDirectoryDenied
+				}
+				next.Media = d.Media
+			}
 		}
 		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || (!kind.speech() && next.Python == "") || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
-		if d.Caller == "wechat" || kind.reader() || kind.speech() {
+		if d.Caller == "wechat" || kind == mediaWorkshop || kind.reader() || kind.speech() {
 			next.Since = time.Now().UTC().Format(time.RFC3339Nano)
 		}
 	case "disable":

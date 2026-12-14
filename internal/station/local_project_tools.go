@@ -70,6 +70,7 @@ type localProjectToolView struct {
 	NativeComfy          *workshopReview              `json:"native_comfy,omitempty"`
 	NativeDocumentOutput *workshopReview              `json:"native_document_output,omitempty"`
 	NativeTTS            *workshopReview              `json:"native_tts,omitempty"`
+	NativeMedia          *workshopReview              `json:"native_media,omitempty"`
 	NativeASR            *workshopReview              `json:"native_asr,omitempty"`
 	NativeReader         *workshopReview              `json:"native_reader,omitempty"`
 	NativeAudio          *workshopReview              `json:"native_audio,omitempty"`

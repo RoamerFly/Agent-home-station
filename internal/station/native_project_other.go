@@ -17,6 +17,9 @@ func (h *localChatService) projectTaskRoutes(*websession.Store, *http.ServeMux) 
 type projectReview struct{}
 type workshopReview struct{}
 
+func (*localToolSet) callWorkspaceMedia(context.Context, json.RawMessage) (string, error) {
+	return "", errDirectoryDenied
+}
 func (*localToolSet) callWorkspaceSpeech(context.Context, string, json.RawMessage) (string, error) {
 	return "", errDirectoryDenied
 }

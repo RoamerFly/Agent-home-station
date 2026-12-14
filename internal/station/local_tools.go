@@ -23,6 +23,7 @@ const (
 	nativeComfyName          = "local_comfy"
 	nativeWebName            = "public_web"
 	nativeShareName          = "public_share"
+	nativeMediaName          = "project_workspace_media"
 	nativeSpeechName         = "project_workspace_synthesize"
 	nativeTranscriptName     = "project_workspace_transcribe"
 	nativeDocumentOutputName = "project_workspace_document_output"
@@ -382,6 +383,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	}
 	if name == nativeAudioName || name == nativeDocumentOutputName {
 		return t.callWorkspaceProduct(ctx, name, raw)
+	}
+	if name == nativeMediaName {
+		return t.callWorkspaceMedia(ctx, raw)
 	}
 	if name == nativeSpeechName || name == nativeTranscriptName {
 		return t.callWorkspaceSpeech(ctx, name, raw)
