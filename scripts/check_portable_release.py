@@ -203,7 +203,8 @@ def check_component(root: Path):
             elif (row["runtime"]["transport"] == "http-adapter"
                   and row["runtime"]["entrypoint"] == "runtime/managed-service.json"
                   and (row["id"], row["standalone"]["mode"]) in {
-                      ("obs-preview", "desktop"), ("comfyui", "cli"), ("audio-cpp", "cli")}):
+                      ("obs-preview", "desktop"), ("comfyui", "cli"), ("audio-cpp", "cli"),
+                      ("station-speech", "cli")}):
                 extra = set()
             else:
                 raise ValueError("expected_standalone_package")
