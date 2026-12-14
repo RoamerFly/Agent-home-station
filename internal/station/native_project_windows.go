@@ -22,6 +22,8 @@ import (
 const nativeProjectRoute = "/api/local/project-tools/project-development/native"
 
 var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore", "delete_directory": "delete_directory", "restore_directory": "restore_directory", "recursive": "recursive",
+	"server_copy": "copy_file", "server_move": "move_file", "server_rename": "rename_file",
+	"copy_directory": "copy_directory", "move_directory": "move_directory", "rename_directory": "rename_directory",
 	"permanent_file": "permanent_file", "permanent_directory": "permanent_directory", "permanent_recursive": "permanent_recursive",
 }
 
@@ -38,6 +40,7 @@ func stationRight(version, op string) string {
 var projectQueries = []string{"server_status", "server_list", "server_read", "server_search"}
 
 type projectBuild struct {
+	CanTransfer    bool   `json:"can_transfer,omitempty"`
 	CanPurge       bool   `json:"can_purge,omitempty"`
 	CanDeleteTree  bool   `json:"can_delete_tree,omitempty"`
 	CanRestoreTree bool   `json:"can_restore_tree,omitempty"`
@@ -118,6 +121,10 @@ func projectCandidate(p discoveredToolPackage, v *nativeComponentStatus) *projec
 		build.CanRestoreTree = build.CanRestore
 		build.CanPurge = build.CanDeleteTree && pluginhost.DependencyCompatible(">=0.1.20 <0.2.0", v.Version)
 	}
+	build.CanTransfer = build.CanWrite && pluginhost.DependencyCompatible(">=0.1.21 <0.2.0", v.Version)
+	for _, op := range []string{"server_copy", "server_copy_preview", "server_move", "server_rename"} {
+		build.CanTransfer = build.CanTransfer && slices.Contains(v.Capabilities, op)
+	}
 	return build
 }
 
@@ -126,6 +133,8 @@ func (b projectBuild) permits(op string) bool {
 		return false
 	}
 	switch op {
+	case "server_copy", "server_move", "server_rename", "copy_directory", "move_directory", "rename_directory":
+		return b.CanTransfer
 	case "server_delete":
 		return b.CanDelete
 	case "server_restore":
@@ -137,7 +146,7 @@ func (b projectBuild) permits(op string) bool {
 	case "permanent_file", "permanent_directory", "permanent_recursive":
 		return b.CanPurge
 	case "recursive":
-		return b.CanDeleteTree || b.CanRestoreTree
+		return b.CanDeleteTree || b.CanRestoreTree || b.CanTransfer
 	default:
 		return projectWriteRights[op] != ""
 	}
@@ -283,7 +292,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 			if slices.Contains(ops, "permanent_recursive") && !slices.Contains(ops, "permanent_directory") {
 				return errDirectoryDenied
 			}
-			if slices.Contains(ops, "recursive") && !slices.Contains(ops, "delete_directory") && !slices.Contains(ops, "restore_directory") {
+			if slices.Contains(ops, "recursive") && !slices.Contains(ops, "delete_directory") && !slices.Contains(ops, "restore_directory") && !projectTransferTree(ops) {
 				return errDirectoryDenied
 			}
 			for i, op := range ops {

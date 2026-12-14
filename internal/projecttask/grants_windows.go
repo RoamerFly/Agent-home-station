@@ -61,7 +61,7 @@ func validOps(ops []string) bool {
 	if len(ops) == 0 {
 		return false
 	}
-	known := []string{"list", "read", "search", "mkdir", "create", "edit", "delete", "restore", "delete_file", "restore_file", "delete_directory", "restore_directory", "recursive", "permanent", "permanent_file", "permanent_directory", "permanent_recursive", "rename", "move", "execute"}
+	known := []string{"list", "read", "search", "mkdir", "create", "edit", "delete", "restore", "delete_file", "restore_file", "delete_directory", "restore_directory", "recursive", "permanent", "permanent_file", "permanent_directory", "permanent_recursive", "rename", "move", "execute", "copy_file", "rename_file", "move_file", "copy_directory", "rename_directory", "move_directory"}
 	for i, op := range ops {
 		if !slices.Contains(known, op) || slices.Contains(ops[:i], op) {
 			return false
@@ -257,6 +257,7 @@ func (a Access) Change(id, path string, ops []string, revoke bool) error {
 }
 
 type workspace struct {
+	receiptOnly            bool
 	confirmPublication     func() error
 	releasePublication     func()
 	scope, revision, state string

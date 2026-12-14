@@ -271,6 +271,19 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	if !ok || right == "" {
 		return plan, tooltask.ErrDenied
 	}
+	// A connected host grants a specific operation and object kind. Its
+	// approval must never imply general create, mkdir or standalone move.
+	transfer := req.Operation == "server_copy" || isRelocation(req.Operation)
+	kind := "_file"
+	if p.Directory != nil {
+		kind = "_directory"
+	}
+	// Status re-resolves the saved request without a commit pipe. It may
+	// use the exact station right, but can never execute the plan.
+	guardedTransfer := transfer && len(req.Resources) == 1 && slices.Contains(g.Allow, strings.TrimPrefix(req.Operation, "server_")+kind) && (w.confirmPublication != nil || w.receiptOnly)
+	if transfer && w.confirmPublication != nil && !guardedTransfer {
+		return plan, tooltask.ErrDenied
+	}
 	if p.Permanent {
 		if right != "delete" || p.RestoreID != "" || !g.permanentAllowed(p.Directory == nil, p.recursive(), w.confirmPublication != nil) {
 			return plan, tooltask.ErrDenied
@@ -285,7 +298,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		if !slices.Contains(g.Allow, "read") || !slices.Contains(g.Allow, kind) && (w.confirmPublication != nil || !slices.Contains(g.Allow, right)) {
 			return plan, tooltask.ErrDenied
 		}
-	} else if !slices.Contains(g.Allow, right) || right == "edit" && !slices.Contains(g.Allow, "read") {
+	} else if !guardedTransfer && !slices.Contains(g.Allow, right) || right == "edit" && !slices.Contains(g.Allow, "read") {
 		return plan, tooltask.ErrDenied
 	}
 	var source selectedRoot
@@ -297,7 +310,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 	}
 	if isRelocation(req.Operation) {
 		need := strings.TrimPrefix(req.Operation, "server_")
-		if !slices.Contains(source.Allow, need) {
+		if !guardedTransfer && !slices.Contains(source.Allow, need) {
 			return plan, tooltask.ErrDenied
 		}
 		from, to := filepath.Join(source.Path, filepath.FromSlash(p.Source)), filepath.Join(g.Path, filepath.FromSlash(p.Path))
@@ -307,7 +320,7 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		}
 	}
 	if p.Directory != nil && (req.Operation == "server_copy" || isRelocation(req.Operation)) {
-		if !source.canReadTree(p.Directory.Recursive) || !slices.Contains(g.Allow, "mkdir") || p.Directory.Recursive && !slices.Contains(g.Allow, "recursive") {
+		if !source.canReadTree(p.Directory.Recursive) || (!guardedTransfer && !slices.Contains(g.Allow, "mkdir")) || p.Directory.Recursive && !slices.Contains(g.Allow, "recursive") {
 			return plan, tooltask.ErrDenied
 		}
 		if overlaps(filepath.Join(source.Path, filepath.FromSlash(p.Source)), filepath.Join(g.Path, filepath.FromSlash(p.Path))) {
@@ -331,6 +344,9 @@ func (a Access) resolveChange(w workspace, req tooltask.Request, data []byte, bi
 		return err == nil && current == g.Identity
 	}
 	plan.Execute = func(ctx context.Context, checkpoint func(tooltask.Progress) error) tooltask.Outcome {
+		if w.receiptOnly {
+			return tooltask.Outcome{ErrorCode: "access_denied"}
+		}
 		out := tooltask.Outcome{Progress: tooltask.Progress{Unit: "bytes"}}
 		progress := func(next tooltask.Progress) error {
 			out.Progress = next
@@ -495,6 +511,13 @@ func stationFileChange(req tooltask.Request) bool {
 	switch req.Operation {
 	case "server_mkdir", "server_write", "server_edit":
 		return true
+	case "server_copy", "server_rename", "server_move":
+		// Only one approved root. Cross-volume continuation belongs to
+		// standalone tasks and must not reference a different host turn.
+		var p struct {
+			Resume json.RawMessage `json:"resume_from"`
+		}
+		return json.Unmarshal(req.Parameters, &p) == nil && p.Resume == nil
 	case "server_delete", "server_restore":
 		// A permanent request must explicitly opt in with a preview digest.
 		// normalizeChange validates the digest encoding and exact field set.
@@ -563,7 +586,8 @@ func FileChangeKey(req tooltask.Request) (key string, probe bool, err error) {
 	if tooltask.Decode(normalized.Parameters, &p) != nil {
 		return "", false, tooltask.ErrInvalid
 	}
-	return stationChangeKey(req, p), p.Upload != nil && p.Upload.Probe, nil
+	transfer := p.transferSpec()
+	return stationChangeKey(req, p), transfer != nil && transfer.Probe, nil
 }
 
 // CommitChallenge is exchanged only on the launching host's private pipes.
@@ -602,6 +626,7 @@ func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, 
 	if err != nil {
 		return tooltask.Receipt{Protocol: tooltask.Protocol, TaskID: req.TaskID, Caller: a.Caller, Tool: ID, State: "rejected", Outcome: tooltask.Outcome{ErrorCode: err.Error()}}, nil
 	}
+	w.receiptOnly = req.Action == "status"
 	service, err := a.changeService(binary, w, data)
 	if err != nil {
 		return tooltask.Receipt{}, err
@@ -662,6 +687,7 @@ func (a Access) VerifyChange(ctx context.Context, req tooltask.Request, expected
 		}
 		return tooltask.Receipt{Protocol: tooltask.Protocol, Caller: a.Caller, Tool: ID, TaskID: req.TaskID, State: "rejected", Outcome: tooltask.Outcome{ErrorCode: child.ErrorCode}}, nil
 	}
+	w.receiptOnly = true
 	service, err := a.changeService(binary, w, nil)
 	if err != nil {
 		return empty, err

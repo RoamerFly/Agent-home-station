@@ -40,7 +40,7 @@ PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
                   "media-understanding": "0.2.6"}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
-PROJECT_VERSION = "0.1.20"
+PROJECT_VERSION = "0.1.21"
 CHANNEL = "development-preview"
 # Legacy IDs describe compatibility paths, never additional downloadable tools.
 LEGACY_TOOLS = {
@@ -506,6 +506,8 @@ $request | .\\Tool.exe --input "D:\\示例\\文件.bin" --state "D:\\工具数�
 请让 Agent 先调用 `server_delete_preview` 分页核对完整清单。删除和恢复目录均沿用预览的 `path`、`directory` 和 `expected_sha256`。
 删除前核对原文件完整 SHA-256。恢复需同一入口、同一次批准、原路径、原摘要和原删除任务号。已有同名文件时不会覆盖。
 更换批准后，主人可通过「旧授权下的写入任务」核对仍有来源记录和有效副本的删除任务，按页面提示复制取回。
+项目工具 0.1.21 可在工作站的原有授权页按入口分别勾选复制、移动和重命名。文件与目录权限分开，非空目录还需「允许递归处理目录」。
+每次限定在该入口自己的 projects 内。文件先读取摘要和版本，目录先预览清单。目标上级目录必须存在，不覆盖同名对象。
 项目工具 0.1.20 接入工作站时支持「永久删除文件」「永久删除目录」和「允许递归永久删除」。勾选后需确认知晓无法恢复。只需回收时，请保持这三项关闭。
 请先让 Agent 用 `server_delete_preview` 和 `permanent=true` 预览。普通文件须 `file=true`、`recursive=false`，目录省略 `file`，非空目录需 `recursive=true` 和永久删除递归权限。逐页核对清单后才可提交。
 确认永久删除时，使用 `server_delete` 并沿用预览的 `path`、`expected_sha256`、`permanent=true`、`confirmation` 和目录目标的 `directory`。无恢复编号。中断后只查已确认移除的条目，部分完成时重新预览剩余项。

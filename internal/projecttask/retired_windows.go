@@ -18,6 +18,7 @@ type RetiredTask struct {
 	Permanent bool                     `json:"permanent,omitempty"`
 	Confirmed []tooltask.ManifestEntry `json:"confirmed,omitempty"`
 	Directory *treeSpec                `json:"directory,omitempty"`
+	Source    string                   `json:"source,omitempty"`
 	Operation string                   `json:"operation"`
 	Path      string                   `json:"path"`
 	State     string                   `json:"state"`
@@ -72,7 +73,8 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 	if len(job.Result) > 0 && tooltask.Decode(job.Result, &out) != nil {
 		return empty, tooltask.ErrChanged
 	}
-	view := RetiredTask{Directory: p.Directory, Operation: req.Operation, Path: p.Path, State: job.State, Progress: out.Progress, Segmented: p.Upload != nil}
+	transfer := p.transferSpec()
+	view := RetiredTask{Source: p.Source, Directory: p.Directory, Operation: req.Operation, Path: p.Path, State: job.State, Progress: out.Progress, Segmented: transfer != nil}
 	if job.Recovery() != "terminal" {
 		view.State = "in_progress_or_unknown"
 	} else if job.State == "completed" && len(out.Continuation) > 0 {
@@ -89,14 +91,14 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 		view.Permanent, view.Confirmed, view.State = true, report.Confirmed, report.State
 		return view, nil
 	}
-	if p.Upload == nil || p.Upload.Offset != 0 || p.Upload.Abort || p.Upload.Probe || job.Recovery() != "terminal" {
+	if transfer == nil || transfer.Offset != 0 || transfer.Abort || transfer.Probe || job.Recovery() != "terminal" {
 		if confirmation != "" {
 			return empty, tooltask.ErrDenied
 		}
 		return view, nil
 	}
 	// A later chunk cannot authorize cleanup of another request's payload.
-	review, err := a.cleanupUpload(ctx, p.Upload.ID, confirmation, &cleanupGuard{first: job.ID, scope: src.Scope, check: func() bool {
+	review, err := a.cleanupUpload(ctx, transfer.ID, confirmation, &cleanupGuard{first: job.ID, scope: src.Scope, check: func() bool {
 		return check(req.Operation, key, true) && a.retired()
 	}})
 	if err == nil {

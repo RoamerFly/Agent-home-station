@@ -95,6 +95,16 @@ func (t *localToolSet) previewGrants() []string {
 	return nil
 }
 
+func (t *localToolSet) copyPreviewGrants() []string {
+	if t.nativeWritable() {
+		rights := t.native.approval.Writes[t.native.caller]
+		if projectTransferTree(rights) {
+			return rights
+		}
+	}
+	return nil
+}
+
 func (t *localToolSet) projectPaused() bool {
 	if t.projectTools == nil || t.projectTools.options.CatalogDirectory == "" {
 		return false
@@ -145,7 +155,17 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 				info += "回收只允许空目录。"
 			}
 		}
-		if slices.Contains(rights, "recursive") || slices.Contains(rights, "permanent_recursive") {
+	}
+	copyRights := t.copyPreviewGrants()
+	if copyRights != nil {
+		ops = append(slices.Clone(ops), "server_copy_preview")
+		info += "server_copy_preview 预览复制、移动和重命名所需目录清单。传 path、recursive，按 limit 分页，变化后重新预览。"
+		if !slices.Contains(copyRights, "recursive") {
+			info += "仅可预览空目录。"
+		}
+	}
+	if rights := t.previewGrants(); rights != nil || copyRights != nil {
+		if slices.Contains(rights, "recursive") || slices.Contains(rights, "permanent_recursive") || slices.Contains(copyRights, "recursive") {
 			fields += `,"recursive":{"type":"boolean"}`
 		} else {
 			fields += `,"recursive":{"type":"boolean","enum":[false]}`
@@ -165,7 +185,18 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 	if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !bytes.HasPrefix(bytes.TrimSpace(args.Parameters), []byte("{")) {
 		return "", tooltask.ErrInvalid
 	}
-	if args.Operation == "server_delete_preview" {
+	if args.Operation == "server_copy_preview" {
+		var p struct {
+			Path      string `json:"path"`
+			Recursive *bool  `json:"recursive"`
+			Limit     *int   `json:"limit,omitempty"`
+			Cursor    string `json:"cursor,omitempty"`
+		}
+		rights := t.copyPreviewGrants()
+		if rights == nil || tooltask.Decode(args.Parameters, &p) != nil || p.Recursive == nil || *p.Recursive && !slices.Contains(rights, "recursive") {
+			return "", errDirectoryDenied
+		}
+	} else if args.Operation == "server_delete_preview" {
 		var p struct {
 			Path      string          `json:"path"`
 			Recursive *bool           `json:"recursive"`

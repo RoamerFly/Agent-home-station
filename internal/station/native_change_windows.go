@@ -32,6 +32,14 @@ func (t *localToolSet) nativeWritable() bool {
 	return true
 }
 
+func projectTransferTree(grants []string) bool {
+	return slices.Contains(grants, "copy_directory") || slices.Contains(grants, "move_directory") || slices.Contains(grants, "rename_directory")
+}
+
+func isProjectTransfer(op string) bool {
+	return op == "server_copy" || op == "server_move" || op == "server_rename"
+}
+
 // Approval names separate files, directories and recursion. The tool
 // protocol uses the same operation name with distinct parameter shapes.
 func projectChangeOps(grants []string) []string {
@@ -42,6 +50,8 @@ func projectChangeOps(grants []string) []string {
 			continue
 		case "delete_directory", "permanent_file", "permanent_directory":
 			op = "server_delete"
+		case "copy_directory", "move_directory", "rename_directory":
+			op = "server_" + strings.TrimSuffix(op, "_directory")
 		case "restore_directory":
 			op = "server_restore"
 		}
@@ -63,7 +73,7 @@ func permitsProjectChange(grants []string, op string, params json.RawMessage) bo
 	if !slices.Contains(projectChangeOps(grants), op) {
 		return false
 	}
-	if op != "server_delete" && op != "server_restore" {
+	if op != "server_delete" && op != "server_restore" && !isProjectTransfer(op) {
 		return true
 	}
 	// A pending receipt has no effective parameters yet.
@@ -127,6 +137,42 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 		info += "新建或编辑的 content 可用 utf8 或 base64。分段写入时 upload 描述替换内容的总字节和完整摘要，沿用同一 id，按回执的偏移和前缀摘要续写。probe 查询或 abort 放弃时 content 传空串。"
 		fields += `,"content":{"type":"string"},"encoding":{"type":"string","enum":["utf8","base64"]},"upload":{"type":"object","additionalProperties":false,"required":["id","total_bytes","sha256","offset"],"properties":{"id":{"type":"string"},"total_bytes":{"type":"integer","minimum":1},"sha256":{"type":"string"},"offset":{"type":"integer","minimum":0},"prefix_sha256":{"type":"string"},"probe":{"type":"boolean"},"abort":{"type":"boolean"}}}`
 	}
+	transfer := slices.ContainsFunc(operations, isProjectTransfer)
+	if transfer {
+		info += "复制、移动和重命名只在本入口 projects 内进行。source 为来源，path 为含名称的目标，父目录须已存在，禁止覆盖。"
+		fields += `,"source":{"type":"string"},"resource_version":{"type":"string"}`
+		for _, op := range operations {
+			if !isProjectTransfer(op) {
+				continue
+			}
+			kind := "目录"
+			if slices.Contains(allowed, op) {
+				kind = "普通文件"
+				if slices.Contains(allowed, strings.TrimPrefix(op, "server_")+"_directory") {
+					kind += "和目录"
+				}
+			}
+			info += op + map[string]string{"server_copy": " 复制", "server_move": " 跨父目录移动", "server_rename": " 在同一父目录重命名"}[op] + kind + "。"
+		}
+		info += "普通文件先用 server_read，length=0、include_sha256=true，将 file_sha256 填入 expected_sha256，并沿用 resource_version。"
+		if projectTransferTree(allowed) {
+			info += "目录先用 server_copy_preview 逐页核对，沿用 source、directory、expected_sha256 和 resource_version。"
+			if !slices.Contains(allowed, "recursive") {
+				info += "复制、移动和改名只允许空目录。"
+			}
+		}
+		if slices.Contains(allowed, "server_copy") {
+			info += "复制文件可用 transfer 分段，total_bytes 填 file_bytes，page_bytes 控制每批字节。"
+			fields += `,"transfer":{"type":"object","additionalProperties":false,"required":["id","total_bytes"],"properties":{"id":{"type":"string"},"total_bytes":{"type":"integer","minimum":0},"page_bytes":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"prefix_sha256":{"type":"string"},"probe":{"type":"boolean"},"abort":{"type":"boolean"}}}`
+		}
+		if slices.Contains(allowed, "copy_directory") {
+			info += "复制目录可用 batch 分批，page_entries 控制每批项数。"
+			fields += `,"batch":{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string"},"page_entries":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0},"prefix_sha256":{"type":"string"},"probe":{"type":"boolean"},"abort":{"type":"boolean"}}}`
+		}
+		if slices.Contains(operations, "server_copy") {
+			info += "分批复制使用唯一 id。partial 时用完整 continuation 替换 parameters 继续，probe 查询进度，abort 放弃。"
+		}
+	}
 	if slices.Contains(allowed, "server_delete") {
 		info += "server_delete 删除单个普通文件时指定 path 和原文件完整 expected_sha256。"
 	}
@@ -162,7 +208,7 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 		info += "恢复必须在同一入口、同一次批准下进行。restore_id 填原删除任务的 task_id，path 与 expected_sha256 沿用原值。禁止覆盖同名文件。"
 		fields += `,"restore_id":{"type":"string","pattern":"^[0-9a-f]{64}$"}`
 	}
-	if purgeTree || slices.Contains(allowed, "delete_directory") || slices.Contains(allowed, "restore_directory") {
+	if purgeTree || projectTransferTree(allowed) || slices.Contains(allowed, "delete_directory") || slices.Contains(allowed, "restore_directory") {
 		recursive := `{"type":"boolean","enum":[false]}`
 		if slices.Contains(allowed, "recursive") || slices.Contains(allowed, "permanent_recursive") {
 			if !slices.Contains(allowed, "recursive") && (slices.Contains(allowed, "delete_directory") || slices.Contains(allowed, "restore_directory")) {
@@ -175,7 +221,7 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 		}
 		fields += `,"directory":{"type":"object","additionalProperties":false,"required":["recursive","entries"],"properties":{"recursive":` + recursive + `,"entries":{"type":"integer","minimum":1}}}`
 	}
-	if slices.Contains(operations, "server_edit") || slices.Contains(operations, "server_delete") || slices.Contains(operations, "server_restore") {
+	if transfer || slices.Contains(operations, "server_edit") || slices.Contains(operations, "server_delete") || slices.Contains(operations, "server_restore") {
 		fields += `,"expected_sha256":{"type":"string"}`
 	}
 	info += "重复请求按任务号去重，未确认结果请先查询。"

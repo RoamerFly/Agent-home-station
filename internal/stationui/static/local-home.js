@@ -259,10 +259,10 @@
     if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
     const label = "独立命令行预览 " + preview.version;
     if (!preview.dependencies_ready) return label + " · 待核对依赖";
-    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
-    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
-    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
-    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
+    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
+    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
+    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
     return label + " · " + (names.join("、") || "暂无可用命令");
   }
   function appSourceRow(record, listing) {
@@ -8926,7 +8926,7 @@
       }
     }
   }
-  const projectOperations = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件", server_delete: "可恢复删除文件", server_restore: "原位恢复文件", delete_directory: "可恢复删除目录", restore_directory: "原位恢复目录", recursive: "允许递归处理目录", permanent_file: "永久删除文件", permanent_directory: "永久删除目录", permanent_recursive: "允许递归永久删除" };
+  const projectOperations = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件", server_copy: "复制文件", server_move: "移动文件", server_rename: "重命名文件", copy_directory: "复制目录", move_directory: "移动目录", rename_directory: "重命名目录", server_delete: "可恢复删除文件", server_restore: "原位恢复文件", delete_directory: "可恢复删除目录", restore_directory: "原位恢复目录", recursive: "允许递归处理目录", permanent_file: "永久删除文件", permanent_directory: "永久删除目录", permanent_recursive: "允许递归永久删除" };
   function nativeProjectTasks(project, caller, label, retired = false) {
     const container = appElement("div", "", "native-project-tasks");
     const rows = appElement("div", "");
@@ -8969,10 +8969,11 @@
         const states = { pending: "等待执行", in_progress_or_unknown: "执行中或结果待核对", needs_review: "需核对", completed: "已完成", partial: "已分段保存", cancelled: "已取消", failed: "未完成", rejected: "无法确认" };
         const directory = r.effective_parameters?.directory || r.directory;
         const permanent = r.effective_parameters?.permanent || r.permanent;
+        const kind = directory ? r.operation?.replace(/^server_/, "") + "_directory" : r.operation;
         const op = permanent ? (directory ? projectOperations.permanent_directory : projectOperations.permanent_file) :
-          directory && r.operation === "server_delete" ? projectOperations.delete_directory :
-          directory && r.operation === "server_restore" ? projectOperations.restore_directory : projectOperations[r.operation];
-        const path = retired ? r.path : r.effective_parameters?.path;
+          projectOperations[kind] || projectOperations[r.operation];
+        const params = retired ? r : r.effective_parameters;
+        const path = params?.source ? params.source + " → " + params.path : params?.path;
         const pending = ["pending", "in_progress_or_unknown", "needs_review"].includes(r.state);
         const detail = r.error_code === "not_deleted" ? "原件仍在，未删除" :
           r.error_code === "not_published" ? (r.operation === "server_restore" ? "未恢复到原位置，副本保留" : "新内容未提交，原件已核对") : r.error_code;
@@ -9061,6 +9062,7 @@
     if (candidate) {
       line("当前版本 " + candidate.version + " · Tool.exe SHA-256 · " + candidate.exe_sha256);
       line("清单 SHA-256 · " + candidate.manifest_sha256);
+      if (candidate.can_transfer) line("复制、移动和重命名仅限各入口自己的 projects，不覆盖同名内容。非空目录还需允许递归处理。");
       if (!review) line("请先恢复家目录和文件授权。");
       else {
         const choices = appElement("div", "", "native-project-choices");
@@ -9079,7 +9081,7 @@
         const update = () => {
           for (const [target, options] of rights) {
             for (const option of options) {
-              const tree = options.some((item) => item.checked && ["delete_directory", "restore_directory"].includes(item.value));
+              const tree = options.some((item) => item.checked && ["delete_directory", "restore_directory", "copy_directory", "move_directory", "rename_directory"].includes(item.value));
               const purgeTree = options.some((item) => item.checked && item.value === "permanent_directory");
               const unavailable = !target.checked || (option.value === "recursive" && !tree) ||
                 (option.value === "permanent_recursive" && !purgeTree);
@@ -9117,7 +9119,8 @@
             const checks = Object.entries(operations).filter(([op]) =>
               (op !== "server_delete" || candidate.can_delete) && (op !== "server_restore" || candidate.can_restore) &&
               (op !== "delete_directory" || candidate.can_delete_tree) && (op !== "restore_directory" || candidate.can_restore_tree) &&
-              (op !== "recursive" || candidate.can_delete_tree || candidate.can_restore_tree) &&
+              (candidate.can_transfer || !["server_copy", "server_move", "server_rename", "copy_directory", "move_directory", "rename_directory"].includes(op)) &&
+              (op !== "recursive" || candidate.can_delete_tree || candidate.can_restore_tree || candidate.can_transfer) &&
               (!op.startsWith("permanent_") || candidate.can_purge)
             ).map(([op, text]) => {
               const input = check(options, text, op, target.checked && writes?.[id]?.includes(op) === true);
