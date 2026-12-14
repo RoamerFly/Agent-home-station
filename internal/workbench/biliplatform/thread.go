@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+
+	"wechat-bot/internal/workbench/bilibili"
 )
 
 const PageSize = 20
 
-var ErrMissing = errors.New("目标回复不在该评论楼层")
+var ErrMissing = bilibili.ErrMissing
 var biliInteger = regexp.MustCompile("^[1-9][0-9]*$")
 
 func biliCommentID(row map[string]any, field string) string {
@@ -62,13 +64,16 @@ func thread(ctx context.Context, get Get, oid, kind, rootID string, strict bool)
 			if count := biliString(root["rcount"]); count != "" && count != strconv.Itoa(n) {
 				return nil, nil, errors.New("楼层回复数量不符")
 			}
+			if len(pageRows) != min(PageSize, n-len(rows)) {
+				return nil, nil, ErrIncompleteList
+			}
 			total = n
 		}
 		before := len(rows)
 		for _, value := range pageRows {
 			item := biliMap(value)
 			id := biliCommentID(item, "rpid")
-			if !biliInteger.MatchString(id) || seen[id] || biliCommentID(item, "root") != rootID ||
+			if !biliInteger.MatchString(id) || strict && id == rootID || seen[id] || biliCommentID(item, "root") != rootID ||
 				biliString(item["oid"]) != oid || biliString(item["type"]) != kind {
 				if strict {
 					return nil, nil, errors.New("楼层回复不匹配")

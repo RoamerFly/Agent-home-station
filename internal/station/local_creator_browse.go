@@ -11,6 +11,7 @@ import (
 
 	"wechat-bot/internal/websession"
 	"wechat-bot/internal/workbench/bilibili"
+	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbench/browsecache"
 )
 
@@ -285,7 +286,7 @@ func (b *biliWorkbench) syncBrowse(ctx context.Context, h *localHomeService, db 
 		if err != nil {
 			return err
 		}
-		root, children, err := b.creatorThread(ctx, saved.Cookie, work, in.Root)
+		root, children, err := biliplatform.VerifiedThread(ctx, b.commentReader(saved.Cookie), work.OID, in.Root)
 		if err != nil && !biliCommentsClosed(err) {
 			return err
 		}

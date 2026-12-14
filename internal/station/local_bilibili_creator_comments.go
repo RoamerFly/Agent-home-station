@@ -3,11 +3,11 @@ package station
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 
+	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/biliplatform"
 )
 
@@ -16,15 +16,12 @@ const biliCommentPageSize = biliplatform.PageSize
 
 func biliCommentID(row map[string]any, field string) string { return biliplatform.ID(row, field) }
 
-func biliCommentAuthor(row map[string]any) string {
-	if value := biliString(row["mid"]); value != "" {
-		return value
-	}
-	return biliString(biliMap(row["member"])["mid"])
-}
+func biliCommentAuthor(row map[string]any) string { return bilibili.Author(row) }
 
-func biliParentIsRoot(parent, root string) bool {
-	return parent == root || parent == "0" || parent == ""
+func (b *biliWorkbench) commentReader(cookie string) biliplatform.Get {
+	return func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.api(ctx, path, q, cookie, false)
+	}
 }
 
 func validBiliThreadRoot(root map[string]any, work biliOwnContent, id string) bool {
@@ -33,9 +30,7 @@ func validBiliThreadRoot(root map[string]any, work biliOwnContent, id string) bo
 }
 
 func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work biliOwnContent, rootID string) (map[string]any, []map[string]any, error) {
-	return biliplatform.Thread(ctx, func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
-		return b.api(ctx, path, q, cookie, false)
-	}, work.OID, work.Type, rootID)
+	return biliplatform.Thread(ctx, b.commentReader(cookie), work.OID, work.Type, rootID)
 }
 
 func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
@@ -67,85 +62,42 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 	if !biliInteger.MatchString(work.OID) {
 		return nil, errors.New("B 站视频评论编号不可用")
 	}
+	threads, err := biliplatform.ReadComments(ctx, b.commentReader(cookie), work.OID)
+	if err != nil {
+		return nil, err
+	}
 	events := []creatorComment{}
-	seen := map[string]bool{}
-	for page := 1; ; page++ {
-		query := url.Values{"oid": {work.OID}, "type": {work.Type}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(biliCommentPageSize)}, "sort": {"2"}}
-		data, err := b.api(ctx, "/x/v2/reply", query, cookie, false)
-		if err != nil {
-			return events, err
+	for _, thread := range threads {
+		row, children := thread.Root, thread.Children
+		if len(snapshots) > 0 {
+			snapshots[0].add(row, children)
 		}
-		rows, _ := data["replies"].([]any)
-		known := len(seen)
-		for _, value := range rows {
-			row := biliMap(value)
-			root := biliCommentID(row, "rpid")
-			if !biliInteger.MatchString(root) || seen[root] || biliString(row["oid"]) != work.OID ||
-				biliString(row["type"]) != work.Type || biliCommentID(row, "root") != "0" {
-				continue
+		root := biliCommentID(row, "rpid")
+		index := bilibili.IndexReplies(mid, row, children)
+		if !index.Complete() {
+			continue
+		}
+		add := func(r map[string]any) {
+			id := biliCommentID(r, "rpid")
+			if index.Own(id) || id == biliCommentID(r, "parent") {
+				return
 			}
-			seen[root] = true
-			childCount, _ := strconv.Atoi(biliString(row["rcount"]))
-			var children []map[string]any
-			if childCount > 0 {
-				_, children, err = b.creatorThread(ctx, cookie, work, root)
-				var response *biliResponseError
-				if biliCommentTargetUnavailable(err) || errors.As(err, &response) && response.Code == 12002 {
-					continue
-				}
-				if err != nil {
-					return events, err
-				}
+			event := biliEvent(item.BVID, id, root, mid, r)
+			event.CanReply = event.CanReply && index.Addressed(id)
+			if index.Answered(id) {
+				event.Reply = "accepted"
 			}
-			if len(snapshots) != 0 {
-				snapshots[0].add(row, children)
-			}
-			appendEvent := func(event creatorComment) {
-				events = append(events, event)
-				if targets != nil && event.CanReply && event.Reply != "accepted" {
-					in := biliWorkbenchInput{Root: root, Target: event.ID}
-					if target, err := biliCreatorReplyTarget(mid, in, row, children); err == nil {
-						targets[event.ID] = target
-					}
-				}
-			}
-			mine := map[string]bool{}
-			replied := map[string]bool{}
-			for _, child := range children {
-				if biliCommentAuthor(child) == mid {
-					mine[biliCommentID(child, "rpid")] = true
-					replied[biliCommentID(child, "parent")] = true
-				}
-			}
-			if author := biliCommentAuthor(row); biliInteger.MatchString(author) && author != mid {
-				event := biliEvent(item.BVID, root, root, mid, row)
-				if replied[root] || replied["0"] || replied[""] {
-					event.Reply = "accepted"
-				}
-				appendEvent(event)
-			}
-			for _, child := range children {
-				id, parent, author := biliCommentID(child, "rpid"), biliCommentID(child, "parent"), biliCommentAuthor(child)
-				ownParent := mine[parent] || biliParentIsRoot(parent, root) && biliCommentAuthor(row) == mid
-				if !biliInteger.MatchString(author) || author == mid || id == parent {
-					continue
-				}
-				event := biliEvent(item.BVID, id, root, mid, child)
-				event.CanReply = event.CanReply && ownParent
-				if replied[id] {
-					event.Reply = "accepted"
-				}
-				appendEvent(event)
+			events = append(events, event)
+			if targets != nil && event.CanReply && index.CanReply(id) {
+				targets[id] = biliIndexedReplyTarget(mid, id, index, r)
 			}
 		}
-		count, _ := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
-		if len(rows) < biliCommentPageSize || count > 0 && page*biliCommentPageSize >= count {
-			return events, nil
-		}
-		if len(seen) == known {
-			return events, fmt.Errorf("B 站作品 %s 评论分页未前进", item.BVID)
+		add(row)
+		for _, child := range children {
+			add(child)
 		}
 	}
+	return events, nil
 }
 
 func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid string, work biliOwnContent, in biliWorkbenchInput) (map[string]any, bool, error) {
@@ -164,7 +116,7 @@ func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid st
 
 var (
 	errBiliReplyTargetMissing = biliplatform.ErrMissing
-	errBiliReplyTargetParent  = errors.New("该回复没有指向本账号的直接子评论")
+	errBiliReplyTargetParent  = bilibili.ErrParent
 )
 
 func biliCommentTargetUnavailable(err error) bool {
@@ -172,42 +124,5 @@ func biliCommentTargetUnavailable(err error) bool {
 }
 
 func biliCreatorCommentTarget(mid string, in biliWorkbenchInput, root map[string]any, children []map[string]any) (map[string]any, bool, error) {
-	target := in.Target
-	if target == "" {
-		target = in.Root
-	}
-	row := root
-	if target != in.Root {
-		byID := make(map[string]map[string]any, len(children))
-		for _, child := range children {
-			byID[biliCommentID(child, "rpid")] = child
-		}
-		row = byID[target]
-		parent := biliCommentID(row, "parent")
-		if row == nil {
-			return nil, false, errBiliReplyTargetMissing
-		}
-		if parent == target {
-			return nil, false, errBiliReplyTargetParent
-		}
-		parentRow := byID[parent]
-		if biliParentIsRoot(parent, in.Root) {
-			parentRow = root
-		}
-		if in.Action == "reply" && in.expectedMID != "" && biliCommentAuthor(parentRow) != mid {
-			return nil, false, errBiliReplyTargetParent
-		}
-	}
-	author := biliCommentAuthor(row)
-	if !biliInteger.MatchString(author) || in.expectedMID != "" && author == mid {
-		return nil, false, errors.New("目标评论作者不可核对或为本账号")
-	}
-	for _, child := range children {
-		parent := biliCommentID(child, "parent")
-		if in.Action == "reply" && biliCommentAuthor(child) == mid && (parent == target || target == in.Root && biliParentIsRoot(parent, in.Root)) &&
-			(in.expectedMID != "" || strings.TrimSpace(biliString(biliMap(child["content"])["message"])) == strings.TrimSpace(in.Message)) {
-			return row, true, nil
-		}
-	}
-	return row, false, nil
+	return bilibili.IndexReplies(mid, root, children).Target(in.Target, in.Action == "reply", in.expectedMID != "", in.Message)
 }

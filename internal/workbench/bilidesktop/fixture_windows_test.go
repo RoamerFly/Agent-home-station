@@ -244,7 +244,11 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			if root == "105" {
 				mid, id = "101", "107"
 			}
-			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0,"mid":101,"content":{"message":"作者根评论"}},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"action":0,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, id, mid, root, root)
+			owner := "101"
+			if root == "105" {
+				owner = "305"
+			}
+			raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":%s,"oid":777,"type":1,"root":0,"mid":%s,"content":{"message":"作者根评论"}},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":%s,"mid":%s,"action":0,"root":%s,"parent":%s,"member":{"uname":"访客丁"},"content":{"message":"子回复"}}]}}`, root, owner, id, mid, root, root)
 			if root == "104" && deliveryFixture && missedReceipt.Load() {
 				raw = strings.Replace(raw, `"count":1`, `"count":2`, 1)
 				raw = strings.Replace(raw, `"replies":[`, `"replies":[{"oid":777,"type":1,"rpid":987654321012345679,"mid":101,"root":104,"parent":106,"content":{"message":"模拟草稿"}},`, 1)
@@ -257,7 +261,7 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if q.Get("root") != "101" {
 			return nil, fmt.Errorf("unexpected root")
 		}
-		raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":101,"oid":777,"type":1,"root":0},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":102,"mid":404,"root":101,"parent":101,"member":{"uname":"作者"},"content":{"message":"楼中楼%s"}}]}}`, mid)
+		raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":101,"oid":777,"type":1,"root":0,"mid":303},"page":{"count":1},"replies":[{"oid":777,"type":1,"rpid":102,"mid":404,"root":101,"parent":101,"member":{"uname":"作者"},"content":{"message":"楼中楼%s"}}]}}`, mid)
 		if f.Fail() {
 			raw = `{"code":12006}`
 		}

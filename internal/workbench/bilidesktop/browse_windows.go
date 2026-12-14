@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,8 +22,8 @@ func str(v any) string                          { return biliplatform.String(v) 
 func object(x any) map[string]any               { v, _ := x.(map[string]any); return v }
 func id(row map[string]any, name string) string { return biliplatform.ID(row, name) }
 
-var errClosed = errors.New("B 站已关闭评论区")
-var errIncomplete = errors.New("列表不完整或已变化，请稍后刷新")
+var errClosed = biliplatform.ErrClosed
+var errIncomplete = biliplatform.ErrIncompleteList
 
 func (l *Library) rawRead(ctx context.Context, cookie, path string, params url.Values) ([]byte, error) {
 	pause := filepath.Join(l.dir, "retry-at")
@@ -135,10 +134,7 @@ func catalog(ctx context.Context, get biliplatform.Get, mid string, nav map[stri
 
 // Only keep fields used by the comment display and drafting workflow.
 func comment(row map[string]any) map[string]any {
-	mid := id(row, "mid")
-	if mid == "" {
-		mid = id(object(row["member"]), "mid")
-	}
+	mid := bilibili.Author(row)
 	original := object(row["content"])
 	data := map[string]any{"message": str(original["message"])}
 	sources, invalid := biliplatform.CommentImages(original)
@@ -158,71 +154,22 @@ func comment(row map[string]any) map[string]any {
 }
 
 func readComments(ctx context.Context, get biliplatform.Get, aid string) (bilibili.Snapshot, error) {
-	return collectComments(ctx, get, aid, false)
-}
-func collectComments(ctx context.Context, get biliplatform.Get, aid string, strict bool) (bilibili.Snapshot, error) {
+	threads, err := biliplatform.ReadComments(ctx, get, aid)
+	if errors.Is(err, errClosed) {
+		return bilibili.Snapshot{Closed: true}, nil
+	}
+	if err != nil {
+		return bilibili.Snapshot{}, err
+	}
 	snap := bilibili.Snapshot{Threads: map[string][]map[string]any{}}
-	seen := map[string]bool{}
-	const size = biliplatform.PageSize
-	for page := 1; ; page++ {
-		data, err := get(ctx, "/x/v2/reply", url.Values{"oid": {aid}, "type": {"1"}, "sort": {"2"}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(size)}})
-		if errors.Is(err, errClosed) {
-			return bilibili.Snapshot{Closed: true}, nil
-		}
-		if err != nil {
-			return snap, err
-		}
-		count, err := strconv.Atoi(str(object(data["page"])["count"]))
-		rows, ok := data["replies"].([]any)
-		if err != nil || count < 0 || !ok && (count != 0 || data["replies"] != nil) {
-			return snap, errIncomplete
-		}
-		before := len(seen)
-		for _, raw := range rows {
-			row := object(raw)
-			root := id(row, "rpid")
-			if !positive.MatchString(root) || seen[root] || str(row["oid"]) != aid || str(row["type"]) != "1" || id(row, "root") != "0" {
-				return snap, errIncomplete
-			}
-			seen[root] = true
-			children, e := strconv.Atoi(str(row["rcount"]))
-			if e != nil || children < 0 {
-				return snap, errIncomplete
-			}
-			if children > 0 {
-				var replies []map[string]any
-				var e error
-				if strict {
-					var live map[string]any
-					live, replies, e = biliplatform.VerifiedThread(ctx, get, aid, root)
-					if e == nil && id(comment(live), "mid") != id(comment(row), "mid") {
-						return snap, errIncomplete
-					}
-				} else {
-					_, replies, e = biliplatform.Thread(ctx, get, aid, "1", root)
-				}
-				if e != nil {
-					return snap, e
-				}
-				if len(replies) != children {
-					return snap, errIncomplete
-				}
-				for _, reply := range replies {
-					snap.Threads[root] = append(snap.Threads[root], comment(reply))
-				}
-			}
-			snap.Roots = append(snap.Roots, comment(row))
-		}
-		if page*size >= count {
-			if len(seen) != count {
-				return snap, errIncomplete
-			}
-			return snap, nil
-		}
-		if before == len(seen) {
-			return snap, errIncomplete
+	for _, thread := range threads {
+		root := id(thread.Root, "rpid")
+		snap.Roots = append(snap.Roots, comment(thread.Root))
+		for _, reply := range thread.Children {
+			snap.Threads[root] = append(snap.Threads[root], comment(reply))
 		}
 	}
+	return snap, nil
 }
 
 func (l *Library) browse(ctx context.Context, a account, q query) (map[string]any, error) {
@@ -271,12 +218,13 @@ func (l *Library) browse(ctx context.Context, a account, q query) (map[string]an
 			case "note":
 				return l.note(ctx, db, a.MID, item.ID, q.Note)
 			case "export-comments":
-				var snap bilibili.Snapshot
-				at, err := l.cache(ctx, db, a.MID, "comments", item.ID, &snap, false)
+				var cached commentCache
+				at, err := l.cache(ctx, db, a.MID, "comments", item.ID, &cached, false)
+				snap := cached.Snapshot
 				if err != nil {
 					return nil, err
 				}
-				snap.Checked = at
+				snap.Checked = cached.syncedAt("", at)
 				if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
 					return nil, err
 				}
@@ -339,9 +287,87 @@ func warning(at int64, e error) string {
 	return e.Error() + "，已保留上次同步的数据"
 }
 
+// FullAt is the last whole-work refresh. The SQLite revision still advances
+// for every change, invalidating stale image tickets and review decisions.
+type commentCache struct {
+	bilibili.Snapshot
+	FullAt   int64            `json:",omitempty"`
+	ThreadAt map[string]int64 `json:",omitempty"`
+}
+
+func (c commentCache) syncedAt(root string, revision int64) int64 {
+	if t := c.ThreadAt[root]; t > 0 {
+		return t
+	}
+	if c.FullAt > 0 {
+		return c.FullAt
+	}
+	return revision
+}
+
+func (c commentCache) readThread(ctx context.Context, get biliplatform.Get, aid, root string) (bilibili.Snapshot, error) {
+	var fresh bilibili.Snapshot
+	if c.CommentRoot(root) != root {
+		return fresh, errors.New("本机没有这个楼层，请先刷新评论")
+	}
+	parent, children, err := biliplatform.VerifiedThread(ctx, get, aid, root)
+	if err != nil {
+		return fresh, err
+	}
+	other := map[string]bool{}
+	for _, r := range c.Roots {
+		rid := id(r, "rpid")
+		if rid == root {
+			if bilibili.Author(parent) != bilibili.Author(r) {
+				return fresh, errIncomplete
+			}
+			continue
+		}
+		other[rid] = true
+		for _, child := range c.Threads[rid] {
+			other[id(child, "rpid")] = true
+		}
+	}
+	parent = comment(parent)
+	parent["rcount"] = fmt.Sprint(len(children))
+	fresh.Roots = []map[string]any{parent}
+	fresh.Threads = map[string][]map[string]any{}
+	for _, child := range children {
+		if other[id(child, "rpid")] {
+			return bilibili.Snapshot{}, errIncomplete
+		}
+		fresh.Threads[root] = append(fresh.Threads[root], comment(child))
+	}
+	return fresh, nil
+}
+
+func (c *commentCache) merge(root string, fresh bilibili.Snapshot, previous int64) {
+	if root == "" {
+		*c = commentCache{Snapshot: fresh}
+		return
+	}
+	if c.FullAt == 0 {
+		c.FullAt = previous
+	}
+	if c.ThreadAt == nil {
+		c.ThreadAt = map[string]int64{}
+	}
+	c.ThreadAt[root] = time.Now().UnixMilli()
+	for i, r := range c.Roots {
+		if id(r, "rpid") == root {
+			c.Roots[i] = fresh.Roots[0]
+			break
+		}
+	}
+	if c.Threads == nil {
+		c.Threads = map[string][]map[string]any{}
+	}
+	c.Threads[root] = fresh.Threads[root]
+}
+
 func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work, view bilibili.Query, sync bool) (map[string]any, error) {
-	var snap bilibili.Snapshot
-	checked, err := l.cache(ctx, db, a.MID, "comments", item.ID, &snap, false)
+	var cached commentCache
+	checked, err := l.cache(ctx, db, a.MID, "comments", item.ID, &cached, false)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +377,11 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 		var fresh bilibili.Snapshot
 		e := l.refresh(ctx, a, func(get biliplatform.Get, _ map[string]any) error {
 			var e error
-			fresh, e = readComments(ctx, get, item.AID)
+			if view.Root != "" {
+				fresh, e = cached.readThread(ctx, get, item.AID, view.Root)
+			} else {
+				fresh, e = readComments(ctx, get, item.AID)
+			}
 			return e
 		})
 		if e != nil {
@@ -361,19 +391,24 @@ func (l *Library) comments(ctx context.Context, db *sql.DB, a account, item work
 				pictureWarning = true
 				notice = fmt.Sprintf("%d 张图片未能同步，相关评论需手动核对", n)
 			}
-			checked, err = l.cache(ctx, db, a.MID, "comments", item.ID, fresh, true)
+			cached.merge(view.Root, fresh, checked)
+			checked, err = l.cache(ctx, db, a.MID, "comments", item.ID, cached, true)
 			if err != nil {
 				return nil, err
 			}
-			snap = fresh
 		}
 	}
-	snap.Checked = checked
+	snap := cached.Snapshot
+	snap.Checked = cached.syncedAt(view.Root, checked)
 	if err := l.applyLikes(a.MID, item.ID, &snap); err != nil {
 		return nil, err
 	}
 	page, err := snap.Page(view, nil)
 	if err == nil {
+		if sync && view.Root != "" && (notice == "" || pictureWarning) {
+			page["picture_revision"] = checked
+			page["picture_links"] = l.renewPictures(a, item.ID, checked, snap, view.Root)
+		}
 		l.pictureURLs(a, item.ID, checked, page)
 	}
 	if err != nil {

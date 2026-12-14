@@ -45,7 +45,7 @@ func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
 				start, end = 21, 21
 			}
 			for id := start; id <= end; id++ {
-				rows = append(rows, fmt.Sprintf(`{"rpid":%d,"oid":42,"type":1,"mid":998,"root":0,"content":{"message":"合成评论"}}`, id))
+				rows = append(rows, fmt.Sprintf(`{"rpid":%d,"oid":42,"type":1,"rcount":0,"mid":998,"root":0,"content":{"message":"合成评论"}}`, id))
 			}
 			return `{"code":0,"data":{"page":{"count":21},"replies":[` + strings.Join(rows, ",") + `]}}`
 		default:
@@ -69,21 +69,20 @@ func TestCreatorBiliNewThirdPartyRepliesReceiveLikesOnly(t *testing.T) {
 	}
 	now := time.Now()
 	old := now.Add(-time.Minute).Unix()
-	root := fmt.Sprintf(`{"rpid":100,"oid":42,"type":1,"root":0,"mid":900,"rcount":5,"ctime":%d,"content":{"message":"旧主评论"}}`, old)
-	thread := fmt.Sprintf(`{"root":%s,"replies":[
+	root := fmt.Sprintf(`{"rpid":100,"oid":42,"type":1,"root":0,"mid":900,"rcount":4,"ctime":%d,"content":{"message":"旧主评论"}}`, old)
+	thread := fmt.Sprintf(`{"root":%s,"page":{"count":4},"replies":[
 {"rpid":200,"oid":42,"type":1,"root":100,"parent":100,"mid":123,"content":{"message":"号主回复"}},
 {"rpid":300,"oid":42,"type":1,"root":100,"parent":200,"mid":902,"action":1,"ctime":%d,"content":{"message":"已经点赞的追问"}},
 {"rpid":400,"oid":42,"type":1,"root":100,"parent":300,"mid":903,"ctime":%d,"content":{"message":"两位观众之间的新回复"}},
-{"rpid":401,"oid":42,"type":1,"root":100,"parent":100,"mid":904,"ctime":%d,"content":{"message":"旧楼中楼"}},
-{"rpid":500,"oid":99,"type":1,"root":100,"parent":100,"mid":905,"ctime":%d,"content":{"message":"其他作品的评论"}}]}`,
-		root, now.Unix(), now.Unix(), old, now.Unix())
+{"rpid":401,"oid":42,"type":1,"root":100,"parent":100,"mid":904,"ctime":%d,"content":{"message":"旧楼中楼"}}]}`,
+		root, now.Unix(), now.Unix(), old)
 	liked := 0
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply":
-			return `{"code":0,"data":{"replies":[` + root + `]}}`
+			return `{"code":0,"data":{"page":{"count":1},"replies":[` + root + `]}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":` + thread + `}`
 		case "/x/v2/reply/action":
@@ -166,7 +165,7 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 				return `{"code":12061,"message":"UP主已关闭评论区"}`
 			}
 			openReads++
-			return `{"code":0,"data":{"page":{"count":1},"replies":[{"rpid":100,"oid":42,"type":1,"mid":998,"root":0,"content":{"message":"合成评论"}}]}}`
+			return `{"code":0,"data":{"page":{"count":1},"replies":[{"rpid":100,"oid":42,"type":1,"mid":998,"rcount":0,"root":0,"content":{"message":"合成评论"}}]}}`
 		default:
 			t.Fatalf("unexpected request %s", r.URL.Path)
 			return ""
@@ -710,15 +709,15 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply":
-			return fmt.Sprintf(`{"code":0,"data":{"replies":[
+			return fmt.Sprintf(`{"code":0,"data":{"page":{"count":2},"replies":[
 {"rpid":100,"ctime":%d,"oid":42,"type":1,"root":0,"mid":901,"rcount":5,"content":{"message":"合成主评论"}},
 {"rpid":200,"ctime":%d,"oid":42,"type":1,"root":0,"mid":902,"rcount":1,"content":{"message":"合成已回复主评论"}}]}}`, posted, posted)
 		case "/x/v2/reply/reply":
 			if req.URL.Query().Get("root") == "200" {
-				return `{"code":0,"data":{"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":902},"replies":[
+				return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":902},"replies":[
 {"rpid":201,"oid":42,"type":1,"root":200,"parent":200,"mid":123}]}}`
 			}
-			return fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901,"content":{"message":"合成主评论"}},"replies":[
+			return fmt.Sprintf(`{"code":0,"data":{"page":{"count":5},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901,"content":{"message":"合成主评论"}},"replies":[
 {"rpid":101,"oid":42,"type":1,"root":100,"parent":103,"mid":123,"content":{"message":"此前号主发言"}},
 {"rpid":102,"ctime":%d,"oid":42,"type":1,"root":100,"parent":101,"mid":901,"content":{"message":"合成回号主"}},
 {"rpid":103,"oid":42,"type":1,"root":100,"parent":100,"mid":907,"content":{"message":"祖先但非回复目标"}},

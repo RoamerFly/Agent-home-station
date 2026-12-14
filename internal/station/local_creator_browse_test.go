@@ -17,15 +17,19 @@ func TestBiliBrowseReadsSQLiteWithoutPlatformAndKeepsLastGoodSync(t *testing.T) 
 	f := localChatFixture(t)
 	const work = "BV1GJ411x7h7"
 	calls := 0
+	shortPage := false
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		calls++
 		switch r.URL.Path {
 		case "/x/space/wbi/arc/search":
 			return `{"code":0,"data":{"page":{"count":1},"list":{"vlist":[{"bvid":"BV1GJ411x7h7","aid":42,"mid":123,"title":"示例作品"}]}}}`
 		case "/x/v2/reply":
-			return `{"code":0,"data":{"page":{"count":2},"replies":[{"rpid":100,"oid":42,"type":1,"root":0,"mid":200,"ctime":10,"like":15,"rcount":1,"content":{"message":"较热门"}},{"rpid":101,"oid":42,"type":1,"root":0,"mid":500,"ctime":20,"like":1,"content":{"message":"较新"}}]}}`
+			if shortPage {
+				return `{"code":0,"data":{"page":{"count":2},"replies":[{"rpid":222,"oid":42,"type":1,"root":0,"mid":333,"rcount":0}]}}`
+			}
+			return `{"code":0,"data":{"page":{"count":2},"replies":[{"rpid":100,"oid":42,"type":1,"root":0,"mid":200,"ctime":10,"like":15,"rcount":1,"content":{"message":"较热门"}},{"rpid":101,"oid":42,"type":1,"root":0,"mid":500,"rcount":0,"ctime":20,"like":1,"content":{"message":"较新"}}]}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":100,"oid":42,"type":1,"root":0},"replies":[{"rpid":102,"oid":42,"type":1,"root":100,"parent":100,"ctime":30,"content":{"message":"楼中楼"}}]}}`
+			return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":200},"replies":[{"rpid":102,"oid":42,"type":1,"root":100,"parent":100,"ctime":30,"content":{"message":"楼中楼"}}]}}`
 		default:
 			t.Fatalf("unexpected platform request: %s", r.URL.Path)
 			return ""
@@ -85,6 +89,11 @@ func TestBiliBrowseReadsSQLiteWithoutPlatformAndKeepsLastGoodSync(t *testing.T) 
 			t.Fatalf("unexpected export %d %s", rec.Code, rec.Body.String())
 		}
 	}
+	shortPage = true
+	if out := request(b, "comments", "sync", "time", ""); biliString(out["sync_warning"]) == "" || biliMap(out["replies"].([]any)[0])["rpid_str"] != "101" || calls != 4 {
+		t.Fatalf("short refresh replaced SQLite snapshot: %+v calls=%d", out, calls)
+	}
+	shortPage = false
 	b.throttlePlatform(time.Now(), 412, "")
 	out := request(b, "comments", "sync", "time", "")
 	if biliString(out["sync_warning"]) == "" || len(out["replies"].([]any)) != 1 {

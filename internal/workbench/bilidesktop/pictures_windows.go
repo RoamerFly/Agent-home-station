@@ -72,17 +72,44 @@ func (l *Library) syncPictures(ctx context.Context, db *sql.DB, a account, work 
 	return missing
 }
 
+func (l *Library) pictureLinks(a account, work string, checked int64, c map[string]any) []string {
+	var urls []string
+	for _, key := range strings.Fields(str(c["image_keys"])) {
+		kind := fmt.Sprintf("picture-%d-%s", checked, key)
+		urls = append(urls, MediaPath+l.ticket(a, work+"/"+kind)+"/"+work+"/"+kind)
+	}
+	return urls
+}
+
+// Other open threads still display local images signed for the previous revision.
+func (l *Library) renewPictures(a account, work string, checked int64, snap bilibili.Snapshot, root string) map[string][]string {
+	links := map[string][]string{}
+	add := func(r map[string]any) {
+		rid := id(r, "rpid")
+		if urls := l.pictureLinks(a, work, checked, pictureContent(r)); len(urls) > 0 && !snap.Deleted[rid] {
+			links[rid] = urls
+		}
+	}
+	for _, r := range snap.Roots {
+		rid := id(r, "rpid")
+		if rid == root || snap.Deleted[rid] {
+			continue
+		}
+		add(r)
+		for _, child := range snap.Threads[rid] {
+			add(child)
+		}
+	}
+	return links
+}
+
 func (l *Library) pictureURLs(a account, work string, checked int64, page map[string]any) {
 	mapRow := func(row map[string]any) {
 		c := pictureContent(row)
 		if c == nil {
 			return
 		}
-		var urls []string
-		for _, key := range strings.Fields(str(c["image_keys"])) {
-			kind := fmt.Sprintf("picture-%d-%s", checked, key)
-			urls = append(urls, MediaPath+l.ticket(a, work+"/"+kind)+"/"+work+"/"+kind)
-		}
+		urls := l.pictureLinks(a, work, checked, c)
 		delete(c, "image_sources")
 		delete(c, "image_keys")
 		c["image_urls"] = urls

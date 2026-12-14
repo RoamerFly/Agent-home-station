@@ -99,6 +99,19 @@ func TestAccountLibrary(t *testing.T) {
 	if len(run(q)["replies"].([]map[string]any)) != 1 || count != before {
 		t.Fatal("snapshot not kept offline")
 	}
+	q.Cache = "sync"
+	failing = false
+	var paths []string
+	l.client.Transport = fixtureTransport{func(path string) { paths = append(paths, path) }, func() bool { return failing }}
+	refreshed := run(q)
+	if refreshed["sync_warning"] != nil || refreshed["picture_revision"] == nil || len(refreshed["replies"].([]map[string]any)) != 1 || strings.Join(paths, ",") != "/x/web-interface/nav,/x/v2/reply/reply" {
+		t.Fatalf("single thread refresh: %v, %v", paths, refreshed)
+	}
+	failing = true
+	if out := run(q); out["sync_warning"] == nil || out["synced_at"] != refreshed["synced_at"] || len(out["replies"].([]map[string]any)) != 1 {
+		t.Fatalf("lost cached thread: %v", out)
+	}
+	q.Cache = "local"
 	second := run(query{Action: "login", Cookie: "SESSDATA=fixture-second; bili_jct=fixture-csrf", Revision: rev})
 	media(prefix, "cover", "same-origin", 403)
 	media(prefix, "video", "same-origin", 403)

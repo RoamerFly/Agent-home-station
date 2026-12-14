@@ -30,34 +30,19 @@ func (s Snapshot) Review(mid string) (ReviewSet, error) {
 		}
 		seen[root] = true
 		children := s.visible(s.Threads[root])
-		mine := map[string]bool{root: id(row, "mid") == mid}
-		replied := map[string]bool{}
-		complete := true
+		index := IndexReplies(mid, row, children)
 		for _, child := range children {
 			rid := id(child, "rpid")
 			if !positiveID.MatchString(rid) || seen[rid] || id(child, "root") != root {
 				return set, errors.New("楼层编号异常，请刷新评论")
 			}
 			seen[rid] = true
-			author := id(child, "mid")
-			if !positiveID.MatchString(author) {
-				complete = false
-				break
-			}
-			if author == mid {
-				mine[rid] = true
-				p := id(child, "parent")
-				if p == "0" || p == "" {
-					p = root
-				}
-				replied[p] = true
-			}
 		}
-		if !complete || !positiveID.MatchString(id(row, "mid")) {
+		if !index.Complete() {
 			set.Unknown++
 			continue
 		}
-		add := func(r map[string]any, rootText string, addressed bool) {
+		add := func(r map[string]any, rootText string) {
 			rid := id(r, "rpid")
 			text := strings.TrimSpace(nested(r, "content", "message"))
 			// Bind a reviewed reply to the original author's identity, parent, text
@@ -90,19 +75,15 @@ func (s Snapshot) Review(mid string) (ReviewSet, error) {
 			}
 			set.Targets[rid] = t
 			if a := field(r["action"]); a == "1" || a == "0" {
-				set.Reactions = append(set.Reactions, ReactionTarget{ReviewTarget: t, Liked: a == "1", Own: mine[rid]})
+				set.Reactions = append(set.Reactions, ReactionTarget{ReviewTarget: t, Liked: a == "1", Own: index.Own(rid)})
 			}
-			if addressed && !mine[rid] && !replied[rid] && (text != "" || t.Pictures > t.RootPictures) {
+			if index.CanReply(rid) && (text != "" || t.Pictures > t.RootPictures) {
 				set.Items = append(set.Items, t)
 			}
 		}
-		add(row, "", true)
+		add(row, "")
 		for _, child := range children {
-			parent := id(child, "parent")
-			if parent == "" || parent == "0" {
-				parent = root
-			}
-			add(child, nested(row, "content", "message"), mine[parent])
+			add(child, nested(row, "content", "message"))
 		}
 	}
 	return set, nil

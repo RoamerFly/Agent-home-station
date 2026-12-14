@@ -14,6 +14,7 @@ import (
 
 	"wechat-bot/internal/strictjson"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/bilibili"
 )
 
 type creatorReplyDraft struct {
@@ -149,38 +150,22 @@ func biliReplyExcerpt(mid string, row map[string]any, limit int) creatorCommentE
 }
 
 func biliCreatorReplyTarget(mid string, input biliWorkbenchInput, root map[string]any, children []map[string]any) (creatorReplyTarget, error) {
-	row, _, err := biliCreatorCommentTarget(mid, input, root, children)
+	index := bilibili.IndexReplies(mid, root, children)
+	row, _, err := index.Target(input.Target, input.Action == "reply", input.expectedMID != "", input.Message)
 	if err != nil {
 		return creatorReplyTarget{}, err
 	}
-	result := creatorReplyTarget{ID: input.Target, Chain: []creatorCommentExcerpt{biliReplyExcerpt(mid, row, 3500)}}
-	if input.Target == input.Root {
-		return result, nil
-	}
+	return biliIndexedReplyTarget(mid, biliCommentID(row, "rpid"), index, row), nil
+}
 
-	byID := make(map[string]map[string]any, len(children)+1)
-	for _, child := range children {
-		byID[biliCommentID(child, "rpid")] = child
-	}
-	byID[input.Root] = root
-	seen := map[string]bool{input.Target: true}
-	for parent := biliCommentID(row, "parent"); ; parent = biliCommentID(row, "parent") {
-		if biliParentIsRoot(parent, input.Root) {
-			parent = input.Root
-		}
-		row = byID[parent]
-		if row == nil || seen[parent] {
-			result.Incomplete = true
-			break
-		}
-		seen[parent] = true
-		result.Chain = append(result.Chain, biliReplyExcerpt(mid, row, 1200))
-		if parent == input.Root {
-			break
-		}
+func biliIndexedReplyTarget(mid, id string, index bilibili.ReplyIndex, row map[string]any) creatorReplyTarget {
+	parents, complete := index.Ancestors(id)
+	result := creatorReplyTarget{ID: id, Incomplete: !complete, Chain: []creatorCommentExcerpt{biliReplyExcerpt(mid, row, 3500)}}
+	for _, parent := range parents {
+		result.Chain = append(result.Chain, biliReplyExcerpt(mid, parent, 1200))
 	}
 	slices.Reverse(result.Chain)
-	return result, nil
+	return result
 }
 
 var errBiliReplyAlreadyAccepted = errors.New("该评论已回复")

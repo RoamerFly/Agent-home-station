@@ -1944,6 +1944,20 @@
             if (cached.startsWith(commentKey(work))) state.workComments.delete(cached);
           }
         }
+        if (root && result.picture_revision && result.root) {
+          const currentRoot = biliComment(result.root);
+          for (const [listKey, list] of state.workComments) {
+            if (!listKey.startsWith(commentKey(work)) || listKey === key) continue;
+            for (const row of list.rows || []) {
+              if (row.id === root) Object.assign(row, currentRoot);
+              else {
+                row.pictureChecked = result.picture_revision;
+                const links = result.picture_links?.[row.id];
+                if (links) row.images = biliCommentImages(links);
+              }
+            }
+          }
+        }
         entry.verificationRequired = false;
         entry.notSynced = result.not_synced === true && page === 1;
         entry.needNextSync = douyin && result.not_synced === true && page > 1;
@@ -2949,7 +2963,7 @@
         const threadKey = commentKey(work, root);
         const thread = state.workComments.get(threadKey);
         const replyCount = Math.max(row.replyCount || 0, thread?.root?.replyCount || 0, thread?.rows.length || 0, thread?.localReplies?.size || 0);
-        if (replyCount || row.has_replies || pending.length || thread?.receiptAccepted) {
+        if (replyCount || row.has_replies || pending.length || thread?.receiptAccepted || thread?.page) {
           const threadBusy = state.busy.has("comments-" + threadKey);
           const expanded = thread?.collapsed === false || !thread?.collapsed && (!!thread || pending.length > 0);
           const open = button(expanded ? "收起回复" : (replyCount ? "查看 " + replyCount + " 条回复" : "查看回复"), "quiet", () => {
@@ -2974,7 +2988,7 @@
           if (expanded) {
             const names = new Map(children.map((reply) => [reply.id, reply.author]));
             const empty = !threadBusy && !children.length && !state.errors.get("comments-" + threadKey);
-            const reload = !threadBusy && !thread?.closed && (thread?.notSynced || thread?.localReplies?.size || thread?.threadWarning || empty || localDouyin);
+            const reload = !threadBusy && !thread?.closed && (thread?.notSynced || thread?.localReplies?.size || thread?.threadWarning || empty || localDouyin || (!douyin && (!standalone || work.account)));
             const replies = element("div", "cw-public-replies",
               ...children.map((reply) => commentBody(work, reply, root, names.get(reply.parent) || row.author, reviewFor(reply.id))),
               moreComments(work, root), thread?.closed ? blank("B 站已关闭这条评论的回复。") : empty ?

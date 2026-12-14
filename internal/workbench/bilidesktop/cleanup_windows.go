@@ -282,7 +282,7 @@ func (l *Library) scanCleanup(ctx context.Context, a account, work string) (clea
 		}
 		return get(ctx, path, params)
 	}
-	snap, e := collectComments(ctx, read, aid, true)
+	snap, e := readComments(ctx, read, aid)
 	if e != nil {
 		return scan, e
 	}
