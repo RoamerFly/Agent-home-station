@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 from test_windows_workbench_discovery import discover
@@ -52,7 +53,18 @@ def exercise(folder):
             ctrl = dict(protocol=1, caller="bilibili", tool=tool, task_id="sample-1", action=action)
             assert invoke(app, home, ctrl, *flags) == dict(receipt, reused=True)
         old = home
-        home = old.rename(work / "迁移后 组合")
+        # Windows may briefly keep the just-exited workbench image open.
+        # Retry only the directory rename. Never repeat a task or overwrite.
+        target = work / "迁移后 组合"
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                home = old.rename(target)
+                break
+            except PermissionError as exc:
+                if exc.winerror not in (5, 32) or target.exists() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
         app = home / app.relative_to(old)
         install("--action", "rebind", "--from", old)
         assert not discover(app, "bilibili", home)["tools"]
