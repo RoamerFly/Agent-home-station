@@ -510,7 +510,7 @@ def instructions(name, exe, key, app, version, *, native=False):
 ### 在独立 B 站或抖音中公开联网
 
 1. 在 `publictools` 放入完整的 `web-search` 或 `share-reader` 文件夹，两者可单独使用。无需项目开发工具或项目目录。
-2. 保存 AI 设置后进入「总览与聊天 → 公开联网」，展开工具信息核对版本、路径、工具清单与 Python 清单摘要。勾选需要的工具，点「开启联网」。
+2. 保存 AI 设置后进入「总览与聊天 → 联网工具」，展开工具信息核对版本、路径、工具清单与 Python 清单摘要。勾选需要的工具，点「开启联网」。
 3. 可请求「查询这个公开网页的主要内容并标明来源」、搜索关键词、读取 RSS 或 Atom、解析公开分享链接。请给出公开网址。公开读取不携带应用登录，视频号账号操作需要微信工作台。
 4. 检索词或网址会发送到公网，结果会交给当前模型。请勿输入私人信息。如已开启项目文件或本机作品权限，先核对是否允许同时联网。切换后使用单独的聊天记录。点击「关闭联网」可返回原会话，已发出的请求无法撤回。重启、切换 AI 或切换账号后须重新开启。查看历史记录不会恢复联网权限。
 
@@ -523,6 +523,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
 5. 独立 B 站和抖音可在「总览与聊天 → ComfyUI」使用本机工作流。把 `comfyui` 0.1.5 文件夹放进 `publictools`，自行启动只监听 `127.0.0.1` 的可信服务并备好节点和模型。要保存成品，先安装 `project-development`，在「项目文件」授权新建文件。关闭公开联网，填写端口，工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，只勾选可信工作流。试问「列出允许的工作流和必填参数」。提交后用任务编号查询或请求取消，确认完成后可让助手另存为项目内新的 PNG 或 MP4。关闭授权不会停止后端任务。在相同账号、登录、AI 设置和后端下重新授权原工作流，可到「生成任务」查看上次记录。提交结果不明时先核对原任务，避免重提。
+
+   独立 B 站和抖音如需外部文本工具，把 `external-tools` 0.6.4 放在 `publictools`。按工具 README 在项目外自备登记文件。进入「总览与聊天 → 联网工具 → 已登记的外部工具」，填写 JSON 路径，点「核对登记文件」。HTTP 工具和 Job 可直接勾选。HTTP MCP 须点选服务读取目录，按需翻页再勾选。仅批准可信工具，参数会发送给服务，结果会交给当前 AI。不要把密钥放入工具说明、参数或会话。异步任务按返回编号查询或请求取消，取消后再查状态。结果不明时先在服务端核对，避免重复扣费。点「关闭外部工具」可撤销，已提交的任务仍可能运行。
 
    独立 B 站和抖音如需作曲，将 `yue` 0.1.4 放进 `publictools`，启动仅监听 `127.0.0.1` 并备好 YuE2 节点和模型的 ComfyUI。在「总览与聊天 → ComfyUI」选「YuE 作曲」，核对后勾选原创或翻唱。先让助手预检歌词、风格、时长和采样参数，再明确要求提交一次。可按任务编号查进度或请求取消。翻唱须先在「项目文件」允许读取，提交时会向本机后端复制指定的 PCM16 WAV（最多 64 MiB）。仅使用有权处理的录音。导出 FLAC 须先在项目允许新建并将可信的 FFmpeg 加入 Windows PATH 后重启工作台。授权项目文件需要另装 `project-development`，原创和查询无需安装它。
 
@@ -1069,10 +1071,10 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.28"
+            version = "0.2.29"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.51"
+            version = "0.2.52"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

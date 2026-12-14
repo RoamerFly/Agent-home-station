@@ -18,6 +18,7 @@ import (
 type Store struct {
 	comfy          atomic.Pointer[comfyGrant]
 	public         atomic.Pointer[publicGrant]
+	externalReview atomic.Pointer[externalReview]
 	dir, base, app string
 	ProjectTools   string
 	ActiveAccount  func() (string, error)

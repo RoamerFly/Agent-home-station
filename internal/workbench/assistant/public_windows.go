@@ -7,10 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"wechat-bot/internal/externalbridge"
 	"wechat-bot/internal/publicbridge"
 )
 
 type publicRequest struct {
+	Config    string               `json:"config,omitempty"`
+	Review    string               `json:"review,omitempty"`
+	Server    string               `json:"server,omitempty"`
+	Selected  []string             `json:"selected,omitempty"`
 	Action    string               `json:"action"`
 	Account   string               `json:"account"`
 	Login     string               `json:"login"`
@@ -27,6 +32,7 @@ type publicRequest struct {
 type publicGrant struct {
 	id, base, scope string
 	readers         publicbridge.Readers
+	external        *externalbridge.Grant
 }
 
 func (s *Store) registerPublic(mux *http.ServeMux, lib chatLibrary) {
@@ -50,7 +56,7 @@ func (s *Store) publicAction(ctx context.Context, lib chatLibrary, q publicReque
 		}
 		return map[string]bool{"closed": true}, nil
 	}
-	if q.Action != "inspect" && q.Action != "grant" {
+	if q.Action != "inspect" && q.Action != "grant" && q.Action != "external-inspect" && q.Action != "external-page" && q.Action != "external-grant" {
 		return nil, errConflict
 	}
 	account, e := resolveChatOwner(lib, q.Account, q.Login)
@@ -60,6 +66,9 @@ func (s *Store) publicAction(ctx context.Context, lib chatLibrary, q publicReque
 	page, e := s.chat(ctx, lib, chatRequest{Action: "history", Account: account, Login: q.Login, Revision: q.Revision, Project: q.Project, ReadCache: q.ReadCache})
 	if e != nil || page.Scope != q.Scope || q.Public != "" {
 		return nil, errChatChanged
+	}
+	if q.Action != "inspect" && q.Action != "grant" {
+		return s.externalAction(ctx, lib, q, page)
 	}
 	available, e := publicbridge.Discover(s.ProjectTools)
 	if e != nil || available.Web.Descriptor == "" && available.Share.Descriptor == "" {
@@ -87,6 +96,12 @@ func (s *Store) publicSession(scope, id string) (*publicGrant, string, error) {
 	if g == nil || g.id != id || g.base != scope {
 		return nil, "", publicbridge.ErrAccess
 	}
+	if g.external != nil {
+		if e := g.external.Check(s.ProjectTools); e != nil {
+			return nil, "", e
+		}
+		return g, g.scope, nil
+	}
 	current, e := publicbridge.Discover(s.ProjectTools)
 	if e != nil || !g.readers.Matches(current) {
 		return nil, "", publicbridge.ErrAccess
@@ -94,7 +109,7 @@ func (s *Store) publicSession(scope, id string) (*publicGrant, string, error) {
 	return g, g.scope, nil
 }
 
-func (s *Store) publicCall(ctx context.Context, q chatRequest, pin chatPin, cfg settings, name string, args []byte, check func(context.Context) error) (string, error) {
+func (s *Store) publicCall(ctx context.Context, q chatRequest, pin chatPin, cfg settings, ordinal int, name string, args []byte, check func(context.Context) error) (string, error) {
 	if q.network == nil {
 		return "", publicbridge.ErrAccess
 	}
@@ -106,11 +121,21 @@ func (s *Store) publicCall(ctx context.Context, q chatRequest, pin chatPin, cfg 
 		if err != nil || current != pin {
 			return errChatChanged
 		}
+		if x := q.network.external; x != nil {
+			if name != externalbridge.Name {
+				return externalbridge.ErrAccess
+			}
+			return x.Check(s.ProjectTools)
+		}
 		available, err := publicbridge.Discover(s.ProjectTools)
 		if err != nil || !q.network.readers.Matches(available) {
 			return publicbridge.ErrAccess
 		}
 		return check(c)
+	}
+	if x := q.network.external; x != nil {
+		key := fmt.Sprintf("%s:%s:%d", q.network.base, q.ID, ordinal)
+		return x.Invoke(ctx, s.ProjectTools, key, args, s.externalLedger(q.network.base), validate, check)
 	}
 	return q.network.readers.Invoke(ctx, s.ProjectTools, name, args, validate, check)
 }

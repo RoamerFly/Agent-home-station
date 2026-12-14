@@ -15,23 +15,24 @@ import (
 // This is a receipt for a generation, not conversation history. Keep only
 // references and measured counts. Never add comment, role or answer text.
 type generation struct {
-	ChatComfy   bool                `json:"chat_comfy,omitempty"`
-	ChatPublic  bool                `json:"chat_public,omitempty"`
-	ChatSession string              `json:"chat_session,omitempty"`
-	ChatCache   bool                `json:"chat_cache,omitempty"`
-	ChatProject bool                `json:"chat_project,omitempty"`
-	Kind        string              `json:"kind,omitempty"`
-	ID          string              `json:"id"`
-	Application string              `json:"application"`
-	Target      Target              `json:"target"`
-	Source      string              `json:"source"`
-	Model       string              `json:"model"`
-	Revision    string              `json:"revision"`
-	Inherit     bool                `json:"inherit"`
-	Started     time.Time           `json:"started"`
-	Ended       *time.Time          `json:"ended,omitempty"`
-	State       string              `json:"state"`
-	Meter       workbenchlink.Meter `json:"meter"`
+	ChatExternal bool                `json:"chat_external,omitempty"`
+	ChatComfy    bool                `json:"chat_comfy,omitempty"`
+	ChatPublic   bool                `json:"chat_public,omitempty"`
+	ChatSession  string              `json:"chat_session,omitempty"`
+	ChatCache    bool                `json:"chat_cache,omitempty"`
+	ChatProject  bool                `json:"chat_project,omitempty"`
+	Kind         string              `json:"kind,omitempty"`
+	ID           string              `json:"id"`
+	Application  string              `json:"application"`
+	Target       Target              `json:"target"`
+	Source       string              `json:"source"`
+	Model        string              `json:"model"`
+	Revision     string              `json:"revision"`
+	Inherit      bool                `json:"inherit"`
+	Started      time.Time           `json:"started"`
+	Ended        *time.Time          `json:"ended,omitempty"`
+	State        string              `json:"state"`
+	Meter        workbenchlink.Meter `json:"meter"`
 }
 
 func (t Target) digest() string {

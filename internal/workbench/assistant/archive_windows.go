@@ -29,15 +29,16 @@ type archiveRequest struct {
 	Cursor  int    `json:"cursor"`
 }
 type archivedSession struct {
-	ID      string    `json:"id"`
-	Source  string    `json:"source"`
-	Model   string    `json:"model"`
-	Inherit bool      `json:"inherit"`
-	Cache   bool      `json:"read_cache"`
-	Project bool      `json:"project,omitempty"`
-	Comfy   bool      `json:"comfy,omitempty"`
-	Public  bool      `json:"public,omitempty"`
-	Updated time.Time `json:"updated"`
+	External bool      `json:"external,omitempty"`
+	ID       string    `json:"id"`
+	Source   string    `json:"source"`
+	Model    string    `json:"model"`
+	Inherit  bool      `json:"inherit"`
+	Cache    bool      `json:"read_cache"`
+	Project  bool      `json:"project,omitempty"`
+	Comfy    bool      `json:"comfy,omitempty"`
+	Public   bool      `json:"public,omitempty"`
+	Updated  time.Time `json:"updated"`
 }
 type archivePage struct {
 	Sessions []archivedSession `json:"sessions,omitempty"`
@@ -121,7 +122,7 @@ func (s *Store) archive(ctx context.Context, lib chatLibrary, q archiveRequest) 
 				waiting = id != q.After
 				continue
 			}
-			item := archivedSession{ID: id, Source: g.Source, Model: g.Model, Inherit: g.Source == "station" && g.Inherit, Cache: cache, Project: g.ChatProject, Public: g.ChatPublic, Comfy: g.ChatComfy, Updated: g.Started}
+			item := archivedSession{ID: id, Source: g.Source, Model: g.Model, Inherit: g.Source == "station" && g.Inherit, Cache: cache, Project: g.ChatProject, Public: g.ChatPublic, External: g.ChatExternal, Comfy: g.ChatComfy, Updated: g.Started}
 			if q.Session != "" {
 				var lines []chatLine
 				if e = s.record(name, &lines, nil); e != nil {

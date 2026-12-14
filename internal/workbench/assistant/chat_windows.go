@@ -13,6 +13,7 @@ import (
 
 	"wechat-bot/internal/comfybridge"
 	"wechat-bot/internal/deepseek"
+	"wechat-bot/internal/externalbridge"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/publicbridge"
@@ -212,7 +213,7 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		}
 		if !seen {
 			start := time.Now().UTC()
-			task := generation{ChatSession: scope, ChatPublic: q.network != nil, ChatComfy: q.local != nil, ChatCache: q.ReadCache, ChatProject: grant.ID != "", ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
+			task := generation{ChatSession: scope, ChatPublic: q.network != nil && q.network.external == nil, ChatExternal: q.network != nil && q.network.external != nil, ChatComfy: q.local != nil, ChatCache: q.ReadCache, ChatProject: grant.ID != "", ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
 			if cfg.Source == "station" {
 				task.Model = ""
 			}
@@ -308,7 +309,11 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 		input.Tools = append(input.Tools, q.local.approved.ModelTool(q.grant.allows("server_read"), q.grant.allows("server_write")))
 	}
 	if q.network != nil {
-		input.Tools = append(input.Tools, q.network.readers.Tools()...)
+		if x := q.network.external; x != nil {
+			input.Tools = append(input.Tools, x.ModelTool())
+		} else {
+			input.Tools = append(input.Tools, q.network.readers.Tools()...)
+		}
 	}
 	var client *deepseek.Client
 	system := workbenchlink.ChatPromptFor(s.app, input.Tools)
@@ -387,7 +392,7 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			if d.Tool == comfybridge.Name {
 				result, e = s.comfyCall(ctx, q, pin, cfg, len(reads), d.Arguments, check)
 			} else if workbenchlink.IsPublicTool(d.Tool) {
-				result, e = s.publicCall(ctx, q, pin, cfg, d.Tool, d.Arguments, check)
+				result, e = s.publicCall(ctx, q, pin, cfg, len(reads), d.Tool, d.Arguments, check)
 			} else if q.Account == "" {
 				return "", nil, errChatChanged
 			} else if workbenchlink.IsProjectTool(d.Tool) {
@@ -406,6 +411,9 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			label := "本人视频"
 			if d.Tool == comfybridge.Name {
 				label = "ComfyUI"
+			}
+			if d.Tool == externalbridge.Name {
+				label = "已登记外部工具"
 			}
 			if d.Tool == publicbridge.Web {
 				label = "公开检索"
