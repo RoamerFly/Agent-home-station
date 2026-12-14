@@ -212,6 +212,9 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 	if c.Daily != nil && (c.Action != "create" && c.Action != "update" || c.RunAt != "" || c.Delay != nil) {
 		return empty, errors.New("每日时间和单次到期时间只能选择一种")
 	}
+	if c.Action == "check" {
+		return s.checkReceipt(ctx, c, actor)
+	}
 	if c.Kind == "notify" {
 		c.Kind = ""
 	} // Preserve earlier one-shot request fingerprints.
@@ -253,7 +256,7 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 	} else if !exists || t.State == "deleted" || c.ExpectedUpdated == nil || !c.ExpectedUpdated.Equal(t.Updated) || actor != "" && (t.Origin == nil || t.Origin.Sender != actor) {
 		return empty, errScheduleChanged
 	}
-	if t.Occurrence != nil && c.Action != "check" {
+	if t.Occurrence != nil {
 		return empty, errors.New("请在原每日计划上操作")
 	}
 	hasTime := c.RunAt != "" || c.Delay != nil
@@ -343,11 +346,6 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 			}
 		}
 		t = scheduledText{ID: t.ID, Fingerprint: t.Fingerprint, State: "deleted"}
-	case "check":
-		if t.State != "waiting_delivery" {
-			return empty, errScheduleChanged
-		}
-		t.Next = now
 	default:
 		return empty, errScheduleChanged
 	}

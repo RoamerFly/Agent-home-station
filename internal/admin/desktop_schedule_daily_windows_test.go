@@ -129,8 +129,8 @@ func TestStationDailyCalendarAndReceipts(t *testing.T) {
 	post(map[string]any{"action": "delete", "id": parent.ID, "expected_updated": parent.Updated}, 409)
 	n.receipt = linuxnative.ToolStatus{ID: "receipt", Kind: "text", ThreadID: "other", State: "accepted", ServerID: "server"}
 	child = edit(child, "check")
-	if e := q.process(t.Context(), store, child, time.Now()); e != nil {
-		t.Fatal(e)
+	if child.State != "completed" {
+		t.Fatal("manual check did not return the original receipt", child)
 	}
 	if get(child.ID).Reminder.ServerID != "server" || get(parent.ID).State != "cancelled" || len(n.sends) != 1 {
 		t.Fatal("did not settle independently")

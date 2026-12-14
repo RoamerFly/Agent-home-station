@@ -108,7 +108,7 @@ func (s *stationSchedule) transition(t *scheduledText, state, result string) err
 	t.State, t.LastResult, t.Updated = state, result, time.Now().UTC()
 	if slot := t.Occurrence; slot != nil {
 		// A held one-shot cannot be edited independently of its parent.
-		if state == "paused" || state == "needs_review" {
+		if state == "paused" {
 			state = "failed"
 			t.State = state
 		}
@@ -141,19 +141,14 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 		return s.advanceDaily(t, started, time.Now().UTC())
 	}
 	target := t.Reminder.Target
-	send := linuxnative.ToolSend{ThreadID: target, Kind: "text", Text: t.Reminder.Text}
-	if t.Reminder.Kind == "execute" {
-		send.Text = t.Generated
-	}
-	if a := t.Attachment; a != nil {
-		send.Kind, send.Text, send.SourceID = a.Kind, "", a.Upload
-	}
+	send := t.deliveryRequest()
 	native, ok := s.m.native.(nativeTools)
 	if !ok {
-		return s.transition(&t, "needs_review", "当前微信服务不支持回执查询")
+		if t.State == "waiting" {
+			return s.transition(&t, "paused", "当前微信服务不支持回执查询，未提交，请恢复服务后改期")
+		}
+		return s.transition(&t, "needs_review", "当前微信服务不支持回执查询，请恢复原服务后手动核对")
 	}
-	key := "reminder-" + t.ID
-	send.IdempotencyKey = key
 	check := func() error {
 		if t.Occurrence != nil && !time.Now().Before(t.Occurrence.ExpiresAt) {
 			return errScheduleAccess
@@ -178,13 +173,13 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 		if time.Now().Before(t.Reminder.Due) {
 			return errScheduleChanged
 		}
-		if check() != nil {
+		if reason := check(); reason != nil {
 			if ctx.Err() != nil {
 				return s.transition(&t, "paused", "权限核对中断，请核对后改期")
 			}
-			return s.transition(&t, "stopped", "当前授权或原消息已变化，未发送")
+			return s.transition(&t, "stopped", stoppedReason(reason))
 		}
-		status, err = native.LookupSend(ctx, key)
+		status, err = native.LookupSend(ctx, send.IdempotencyKey)
 		if errors.Is(err, linuxnative.ErrToolNotFound) {
 			if t.needsModel() {
 				if err = s.transition(&t, "generating", "正在使用工作站 AI 执行"); err != nil {
@@ -199,8 +194,8 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 			if err = s.transition(&t, "waiting_delivery", "已锁定本条消息，正在提交或核对回执"); err != nil {
 				return err
 			}
-			if check() != nil {
-				return s.transition(&t, "stopped", "提交前未能核对登录、授权或原消息，未发送")
+			if reason := check(); reason != nil {
+				return s.transition(&t, "stopped", stoppedReason(reason))
 			}
 			status, err = s.m.submitWechat(ctx, native, send)
 		} else if err != nil {
@@ -212,13 +207,24 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 		if s.m.checkWechatSubmission(ctx) != nil {
 			return s.transition(&t, "waiting_delivery", "需恢复原微信登录后再核对")
 		}
-		if t.Reminder.Job != "" {
-			status, err = native.ToolSendStatus(ctx, t.Reminder.Job)
-		} else {
-			status, err = native.LookupSend(ctx, key)
-		}
+		status, err = t.lookupReceipt(ctx, native)
 	}
+	return s.applyReceipt(&t, send, status, err)
+}
+
+func stoppedReason(reason error) string {
+	if errors.Is(reason, errOriginal) {
+		return "未能核对原附件或消息版本，已停止转发。请在原会话检查附件及读取权限，未发送"
+	}
+	return "当前登录、授权或原消息已变化，未发送"
+}
+
+func (s *stationSchedule) applyReceipt(t *scheduledText, send linuxnative.ToolSend, status linuxnative.ToolStatus, err error) error {
+	target := t.Reminder.Target
 	state, result := "waiting_delivery", "尚无可验证回执，只核对原发送，不重复提交"
+	if t.State == "needs_review" {
+		state = "needs_review"
+	}
 	if err == nil && status.ThreadID == target && status.ID != "" && (status.AccountID == "" || status.AccountID == s.account) &&
 		matchesScheduledReceipt(send, status) && (t.Reminder.Job == "" || t.Reminder.Job == status.ID) {
 		t.Reminder.Job = status.ID
@@ -235,14 +241,16 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 				state, result = "completed", "微信服务已受理"
 			}
 		case "queued", "submitting", "pending", "running":
-			result = "已提交微信，等待受理回执"
+			state, result = "waiting_delivery", "已提交微信，等待受理回执"
+		case "needs_review":
+			state, result = "needs_review", "微信服务未确认结果，请核对原会话和回执，不会自动重发"
 		case "cancelled":
 			state, result = "cancelled", "微信服务已取消"
 		case "failed", "rejected":
 			state, result = "failed", "微信服务报告失败，未自动重发"
 		}
 	}
-	if err = s.transition(&t, state, result); err != nil {
+	if err = s.transition(t, state, result); err != nil {
 		return err
 	}
 	s.m.record(bot.Record{Event: "station_reminder_delivery", Category: "decision", ThreadID: target, MessageID: t.ID, SendID: t.Reminder.Job, Status: state, Reason: result, Origin: "agent"})

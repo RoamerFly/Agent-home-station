@@ -13,9 +13,14 @@
  function render(){const box=$('#surf-list'),pos=box.scrollTop;box.replaceChildren();const origin=$('#surf-origin').value,status=$('#surf-status').value,query=$('#surf-search').value.trim().toLowerCase();const consolidated=[],calls=new Map();for(const x of state.items){if(x.call_id){if(calls.has(x.call_id)){consolidated[calls.get(x.call_id)]=x;continue}calls.set(x.call_id,consolidated.length)}consolidated.push(x)}const items=consolidated.filter(x=>(origin==='all'||x.origin===origin)&&(status==='all'||x.status===status)&&(!query||[x.source,x.tool,x.query,x.target_url,x.reason,x.content,toolDetails(x)].join(' ').toLowerCase().includes(query))).slice().reverse();$('#surf-count').textContent=items.length+' 条活动';if(!items.length)node(box,'p','暂无匹配的上网活动。','empty');for(const item of items){const row=node(box,'article',undefined,'surf-activity');node(row,'time',time(item.time));const flow=node(row,'div',undefined,'surf-flow');node(flow,'strong',kinds[item.origin]||'自主分享');node(flow,'span',names[item.event==='surf_source'?item.event:(item.tool||item.event)]||item.tool||item.event);if(item.event==='surf_source'&&item.content)node(flow,'span',item.content);if(item.query)node(flow,'span',item.query,'surf-query');const target=window.WechatRounds.activityTarget(item);if(target){const a=node(flow,target.kind==='service'?'span':'a',target.label);if(target.href){a.href=target.href;a.target='_blank';a.rel='noopener noreferrer'}else a.title=target.detail}node(flow,'span',item.status==='silent'&&surfReasons[item.reason]?surfReasons[item.reason]:statuses[item.status]||item.status,'surf-status '+(item.status==='failed'?'error':''));const details=node(row,'details');node(details,'summary','详情');node(details,'p',[item.source,item.reason==='quiet_hours'?'进入Agent安静时段，停止自主浏览':(surfReasons[item.reason]||item.reason),toolDetails(item),item.duration_ms?item.duration_ms+' ms':'',item.bytes?Math.round(item.bytes/1024)+' KiB':'',item.media_count?'暂存 '+item.media_count+' 个附件':'',item.content].filter(Boolean).join(' / '));}box.scrollTop=pos}
  const reminderHint=$('#reminder-hint').textContent;
  function showSchedule(schedule){
+  if(!schedule||schedule.source_scope!==state.schedule?.source_scope){
+   state.pendingReceipts=false;
+   state.checkResult='';
+  }
   state.schedule=schedule;
+  $('#station-receipts').hidden=!schedule;
   $('#station-reminder-new').hidden=!schedule;
-  $('#reminder-hint').textContent=schedule?'工作站模式 · 仅显示本来源的定时消息和附件转发。需保持 Agent 运行和工作站连接。离线错过的单次任务可改期，每日任务跳过错过的时段。已提交的消息只核对回执。':reminderHint;
+  $('#reminder-hint').textContent=schedule?'工作站模式 · 仅显示本来源的定时消息和附件转发。发送需保持 Agent 运行和工作站连接。暂停 Agent 后仍可在原微信登录下查询回执。离线错过的单次任务可改期，每日任务跳过错过的时段。已提交的消息只核对回执。':reminderHint;
  }
  function reminderStatus(t, tasks){
   if(t.station){
@@ -33,6 +38,19 @@
   const labels = {waiting:overdue?'已逾期 · 待完成':'待完成',pending:overdue?'已逾期 · 待完成':'待完成',running:'执行中',needs_review:'等待主人决定',handed_off:'已进入执行回合 · 待完成',completed:'已完成',expired:'已过期',cancelled:'已取消',failed:'失败',stopped:'已停止'};
   return {label:labels[status] || status || '状态未知', completed:status === 'completed'};
  }
+ function pendingReceipt(item){
+  return item.station&&(item.state==='waiting_delivery'||item.state==='needs_review');
+ }
+ $('#station-receipts').addEventListener('click',()=>{
+  if(!state.schedule)return;
+  if($('#reminder-list form')){
+   $('#reminder-state').textContent='请先保存或取消正在编辑的提醒。';
+   return;
+  }
+  state.pendingReceipts=!state.pendingReceipts;
+  state.checkResult='';
+  renderReminders();
+ });
  function renderReminders() {
   const box = $('#reminder-list');
   const expanded = new Set([...box.querySelectorAll('details[open][data-schedule]')].map(row=>row.dataset.schedule));
@@ -40,10 +58,15 @@
   const all = state.reminders.slice();
   const tasks = new Map(all.map(item => [item.id, item]));
   const children = new Set(all.filter(item => item.reminder?.follow_up_task_id).map(item => item.reminder.follow_up_task_id));
-  const items = all.filter(item => !children.has(item.id) && !item.daily_occurrence).sort((a,b) => new Date(b.updated || 0) - new Date(a.updated || 0));
-  $('#reminder-state').textContent = items.length ? '共 ' + items.length + ' 条提醒任务' : '暂无提醒任务';
+  const pending=all.filter(pendingReceipt);
+  const filter=$('#station-receipts');
+  filter.setAttribute('aria-pressed',String(!!state.pendingReceipts));
+  filter.textContent=state.pendingReceipts?'返回全部提醒':'待核对回执（'+pending.length+'）';
+  const items = (state.pendingReceipts?pending:all.filter(item => !children.has(item.id) && !item.daily_occurrence)).sort((a,b) => new Date(b.updated || 0) - new Date(a.updated || 0));
+  const summary=state.pendingReceipts?'待核对 '+items.length+' 条':items.length?'共 '+items.length+' 条提醒任务':'暂无提醒任务';
+  $('#reminder-state').textContent = state.checkResult?state.checkResult+' · '+summary:summary;
   if (!items.length) {
-   node(box, 'p', '还没有保存的提醒任务。', 'empty');
+   node(box, 'p', state.pendingReceipts?'暂无待核对的回执。':'还没有保存的提醒任务。', 'empty');
    return;
   }
   for (const item of items) {
@@ -53,7 +76,7 @@
    const status = reminderStatus(item, tasks);
    node(head, 'small', status.label, status.completed ? 'reminder-completed' : '');
    const daily = item.reminder?.daily;
-   node(card, 'p', '类型：' + (item.attachment?'附件转发':daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
+   node(card, 'p', '类型：' + (item.daily_occurrence?'每日计划的单次记录':item.attachment?'附件转发':daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
    const due = item.reminder?.due_at || item.next;
    if (due && (!daily || ['waiting','pending'].includes(item.state))) node(card, 'p', item.station?'到期（本机时间） · '+new Date(due).toLocaleString('zh-CN'):(daily ? '下次执行（北京时间）：' : '到期：') + time(due));
    const followUp = item.reminder?.follow_up_task_id && tasks.get(item.reminder.follow_up_task_id);
@@ -148,15 +171,18 @@
     if(key==='edit'){editReminder(card,item,b,item.reminder.due_at);return}
     b.disabled=true;
     try{
-     await api('/api/agent/station-reminders',{method:'POST',json:{source_scope:item.scope,id:item.id,action:key,expected_updated:item.updated}});
+     const result=await api('/api/agent/station-reminders',{method:'POST',json:{source_scope:item.scope,id:item.id,action:key,expected_updated:item.updated}});
+     if(item.scope!==state.schedule?.source_scope)return;
+     state.checkResult=key==='check'?'上次核对 · '+(result.last_result||'请查看任务记录'):'';
      await refreshReminders(true);
     }catch(error){$('#reminder-state').textContent=error.message;b.disabled=false}
    });
   }
-  if(item.daily_occurrence){
-   if(item.state==='waiting_delivery')action('核对回执','check');
-   return;
+  if(pendingReceipt(item)){
+   card.insertBefore(node(card,'p','仅查询原发送记录，不会重新发送。请保持原微信账号登录。','hint'),actions);
+   action('核对回执','check');
   }
+  if(item.daily_occurrence)return;
   if(item.state==='generating')action('取消执行','cancel');
   if(['waiting','paused','expired'].includes(item.state)){
    action(item.attachment?'修改时间和标题':'修改时间和内容','edit');
@@ -164,11 +190,11 @@
    if(item.state==='paused')action('恢复','resume');
    action(item.reminder.daily?'取消每日计划':'取消任务','cancel');
   }
-  if(item.state==='waiting_delivery')action('核对回执','check');
   if(['completed','cancelled','failed','stopped','expired'].includes(item.state))action('删除记录','delete');
  }
  $('#station-reminder-new').addEventListener('click',()=>{
   const b=$('#station-reminder-new'),box=$('#reminder-list');
+  if(state.pendingReceipts){state.pendingReceipts=false;state.checkResult='';renderReminders()}
   if(!state.schedule||box.querySelector('form'))return;
   const card=document.createElement('article');
   card.className='reminder-card';

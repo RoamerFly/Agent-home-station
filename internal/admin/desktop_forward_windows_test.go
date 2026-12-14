@@ -20,9 +20,11 @@ import (
 type forwardStationStub struct {
 	originalFixture
 	nativeTools
-	uploads int
-	sent    []linuxnative.ToolSend
-	receipt linuxnative.ToolStatus
+	uploads     int
+	sent        []linuxnative.ToolSend
+	receipt     linuxnative.ToolStatus
+	lookups     int
+	changeLogin bool
 }
 
 func (n *forwardStationStub) UploadVerified(_ context.Context, name, mime string, r io.Reader, size int64, digest string) (linuxnative.UploadSource, error) {
@@ -38,6 +40,16 @@ func (n *forwardStationStub) LookupSend(_ context.Context, key string) (linuxnat
 		return n.receipt, nil
 	}
 	return linuxnative.ToolStatus{}, linuxnative.ErrToolNotFound
+}
+func (n *forwardStationStub) ToolSendStatus(_ context.Context, job string) (linuxnative.ToolStatus, error) {
+	n.lookups++
+	if n.changeLogin {
+		n.login = "different"
+	}
+	if job != n.receipt.ID {
+		return linuxnative.ToolStatus{}, linuxnative.ErrToolNotFound
+	}
+	return n.receipt, nil
 }
 func (n *forwardStationStub) Submit(_ context.Context, r linuxnative.ToolSend) (linuxnative.ToolStatus, error) {
 	n.sent = append(n.sent, r)
@@ -132,10 +144,53 @@ func TestStationAttachmentForward(t *testing.T) {
 		t.Fatal("foreign receipt accepted")
 	}
 	n.receipt.SourceID = first.Attachment.Upload
+	n.receipt.State, n.receipt.ServerID = "needs_review", ""
 	row.Next = now
-	if process(row).State != "completed" || len(n.sent) != 1 {
-		t.Fatal("duplicate or missing receipt")
+	row = process(row)
+	if row.State != "needs_review" || row.Reminder.Job != "job" {
+		t.Fatal(row)
 	}
+	// Simulate an Agent pause and disappearance of the original attachment.
+	// Only the durable upload ID and the original login may settle the job.
+	lease := m.execution
+	m.execution = nil
+	n.msg = linuxnative.Message{}
+	n.receipt.State, n.receipt.ServerID = "accepted", "123"
+	binding, _ := json.Marshal(wechatBinding{Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(n.login))), Epoch: m.executionEpoch})
+	if e := os.WriteFile(filepath.Join(m.dir, "execution-binding"), binding, 0600); e != nil {
+		t.Fatal(e)
+	}
+	checkReceipt := func(want int) scheduledText {
+		t.Helper()
+		code, body, _ := f.request("POST", "/api/agent/station-reminders", map[string]any{"action": "check", "id": row.ID, "source_scope": q.scope, "expected_updated": row.Updated}, true, true)
+		var result scheduledText
+		if code != want || code == 200 && json.Unmarshal(body, &result) != nil || bytes.Contains(body, []byte("private-upload-")) {
+			t.Fatalf("check %d %s", code, body)
+		}
+		return result
+	}
+	n.changeLogin = true
+	checkReceipt(409)
+	n.changeLogin = false
+	checkReceipt(409)
+	if n.lookups != 1 {
+		t.Fatal("foreign login reached original job")
+	}
+	n.login = old.login
+	n.receipt.SourceID = "wrong"
+	next := checkReceipt(200)
+	if next.State != "needs_review" || next.Reminder.ServerID != "" {
+		t.Fatal("wrong source settled the job")
+	}
+	n.receipt.SourceID = first.Attachment.Upload
+	checkReceipt(409) // stale button
+	row = next
+	completed := checkReceipt(200)
+	if completed.State != "completed" || completed.Reminder.ServerID != "123" || n.lookups != 3 || n.transfers != 1 || n.uploads != 1 || len(n.sent) != 1 {
+		t.Fatal("receipt not reconciled by read alone", completed, n.lookups, n.transfers, n.uploads, len(n.sent))
+	}
+	m.execution = lease
+	n.msg = msg
 	args["request_key"] = "deferred"
 	args["immediate"] = false
 	args["delay_seconds"] = 300
@@ -161,7 +216,7 @@ func TestStationAttachmentForward(t *testing.T) {
 	args["request_key"] = "changed"
 	altered := post(200)
 	n.msg.Body = "replaced"
-	if process(altered).State != "stopped" || len(n.sent) != 1 {
+	if stopped := process(altered); stopped.State != "stopped" || !bytes.Contains([]byte(stopped.LastResult), []byte("原附件")) || len(n.sent) != 1 {
 		t.Fatal("source changed")
 	}
 	n.msg = msg
