@@ -2,6 +2,8 @@ package station
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -120,6 +122,134 @@ func testWechatFiles(t *testing.T, f *localHomeFixture, a *stationAttachmentTool
 	a.SetTrace(trace("fixture-room@chatroom", "other", "other", time.Now().UTC()))
 	if has("read") {
 		t.Fatal("wrong sender")
+	}
+	scope := a.projectScope
+	a.SetTrace(trace(owner, owner, "pre-account", time.Now().UTC()))
+	scope.account = map[string]time.Time{owner: time.Now().UTC(), "fixture-room@chatroom": time.Now().Add(-time.Minute)}
+	if has("account_read") {
+		t.Fatal("old message received a new grant")
+	}
+	a.SetTrace(trace("fixture-room@chatroom", owner, "group-account", time.Now().UTC()))
+	if has("account_read") {
+		t.Fatal("group received account read")
+	}
+	group, e := a.wechatFiles(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(group.dir, "shared.txt"), []byte("from-group"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	a.SetTrace(trace(owner, owner, "account", time.Now().UTC()))
+	if !has("account_read") || !has("account_search") || has("account_write") || !has("write") {
+		t.Fatal("account tools")
+	}
+	var found projecttask.QueryReply
+	text := call("account_search", args{"mode": "name", "content": "shared.txt"})
+	if json.Unmarshal([]byte(text), &found) != nil || found.State != "completed" {
+		t.Fatal(text)
+	}
+	hits := found.Result.(args)["matches"].([]any)
+	if len(hits) != 1 {
+		t.Fatal(text)
+	}
+	rel := hits[0].(args)["path"].(string)
+	if v := call("account_read", args{"path": rel}); !strings.Contains(v, "from-group") {
+		t.Fatal(v)
+	}
+	if v := call("read", args{"path": rel}); strings.Contains(v, "from-group") {
+		t.Fatal("registry overlap")
+	}
+	deny := func(op string, body args) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		if v, e := a.Call(ctx, wechatFilePrefix+op, raw); e == nil {
+			t.Fatal(op, v)
+		}
+	}
+	deny("account_write", args{"path": "new.txt", "content": "not-allowed"})
+	if v := call("account_read", args{"path": "../another-account/shared.txt"}); strings.Contains(v, `"state":"completed"`) {
+		t.Fatal(v)
+	}
+	accountPin := a.MemoryResultAuthorization()
+	scope.account = nil
+	if a.MemoryResultAuthorized(accountPin) || a.ValidateGenerationSources(ctx) == nil {
+		t.Fatal("account result survived withdrawal")
+	}
+	deny("account_read", args{"path": rel})
+	a.SetTrace(trace(owner, owner, "scope-again", time.Now().UTC()))
+	if has("account_read") || !has("read") {
+		t.Fatal("conversation grant lost")
+	}
+	// Grant a separate installed package without installing the legacy project plugin.
+	host, item := installStatusFixture(t, f, "../../plugins/web-search")
+	enabled, e := host.store.SetEnabled(ctx, item.Package.ID, item.Revision, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	worker := scope.worker
+	worker.policy.Grants, worker.policy.ProjectReadGrants, worker.policy.ProjectWriteGrants = scope.reply, scope.read, scope.write
+	chat := f.handler.chat
+	previous := chat.wechat
+	chat.wechat = &stationWechat{workers: map[string]*stationWechatWorker{worker.connectionID: worker}}
+	defer func() { chat.wechat = previous }()
+	state, e := readStationWechatOwner(worker, original.Account)
+	if e != nil {
+		t.Fatal(e)
+	}
+	grant := localSourceGrant{Scope: "wechat", PluginID: item.Package.ID, Revision: enabled.Revision, Digest: item.Digest, Checkout: true, Binding: wechatSourceBinding(state, owner, scope.reply[owner], scope.read[owner], scope.write[owner])}
+	setSources(t, f, 200, grant)
+	if has("sources") {
+		t.Fatal("old source message")
+	}
+	a.SetTrace(trace("fixture-room@chatroom", owner, "no-source-group", time.Now().UTC()))
+	if has("source_read") {
+		t.Fatal("wrong thread source")
+	}
+	a.SetTrace(trace(owner, owner, "source", time.Now().UTC()))
+	if !has("sources") || !has("checkout") || has("source_write") {
+		t.Fatal("source grant missing")
+	}
+	if v := call("sources", args{}); !strings.Contains(v, item.Digest) {
+		t.Fatal(v)
+	}
+	selector := args{"plugin_id": grant.PluginID, "package_digest": grant.Digest}
+	request := args{"plugin_id": grant.PluginID, "package_digest": grant.Digest, "path": "plugin.json"}
+	if v := call("source_read", request); !strings.Contains(v, "web-search") {
+		t.Fatal(v)
+	}
+	deny("source_read", args{"plugin_id": grant.PluginID, "package_digest": grant.Digest, "path": "../private"})
+	deny("checkout", args{"plugin_id": grant.PluginID, "package_digest": strings.Repeat("a", 64)})
+	var copyResult args
+	v := call("checkout", selector)
+	if json.Unmarshal([]byte(v), &copyResult) != nil || copyResult["state"] != "created" {
+		t.Fatal(v)
+	}
+	writes := settings().WechatWrites
+	if len(writes) != 9 || writes[8].Op != wechatFilePrefix+"checkout" || writes[8].Task != copyResult["task_id"] || writes[8].State != "completed" {
+		t.Fatal("checkout journal", writes)
+	}
+	copyPath := copyResult["path"].(string) + "/plugin.json"
+	if !strings.HasPrefix(copyPath, "tool-sources/") {
+		t.Fatal(v)
+	}
+	path = copyPath
+	copyItem := read()
+	change("edit", args{"path": path, "content": "kept-local-edit", "expected_sha256": copyItem["file_sha256"]})
+	if v := call("checkout", selector); !strings.Contains(v, "existing") || read()["content"] != "kept-local-edit" {
+		t.Fatal(v)
+	}
+	if v := call("source_read", request); strings.Contains(v, "kept-local-edit") {
+		t.Fatal("modified installed source")
+	}
+	sourcePin := a.MemoryResultAuthorization()
+	setSources(t, f, 200)
+	if a.MemoryResultAuthorized(sourcePin) {
+		t.Fatal("source result survived revoke")
+	}
+	a.SetTrace(trace(owner, owner, "after-source", time.Now().UTC()))
+	if has("sources") || !has("read") || read()["content"] != "kept-local-edit" {
+		t.Fatal("copy unavailable after revoke")
 	}
 	a.SetTrace(trace(owner, owner, "before-disable", time.Now().UTC()))
 	if !has("read") {

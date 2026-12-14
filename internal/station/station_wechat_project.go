@@ -114,11 +114,12 @@ func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independen
 		return nil, errWechatProject
 	}
 	directory := filepath.Join(root, localCheckpointKey(account, in.Thread)[:32])
-	g := &wechatProjectGrant{grantsRevision: grants.Revision, ownerRevision: state.Revision, accountRoot: root,
+	g := &wechatProjectGrant{global: !in.IsGroup && t.scopeAllowed(in, s.account), grantsRevision: grants.Revision, ownerRevision: state.Revision, accountRoot: root,
 		event: localCheckpointKey(source.EventID, event.Hash), eventRevision: event.Revision,
 		home: localWorkspaceGrant{FishID: b.Fish, OwnerID: b.Owner, Revision: record.LocalOwner.Revision, Directory: directory}}
 	if independent {
 		g.version = localCheckpointKey("wechat-native-files-v1", directory, state.Revision, b.Sender, record.LocalOwner.Revision, grants.Revision, s.reply[in.Thread], s.read[in.Thread], s.write[in.Thread])
+		g.loadWechatSources(ctx, t, grants, state, stamp, t.scopeAllowed(in, s.write))
 		return g, nil
 	}
 	if !t.projects.runtimeReady() {
@@ -137,7 +138,6 @@ func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independen
 		return nil, errWechatProject
 	}
 	g.host, g.installed, g.configRevision = host, installed, cfg.Revision
-	g.global = !in.IsGroup && t.scopeAllowed(in, s.account)
 	write := t.scopeAllowed(in, s.write)
 	for _, tool := range catalog {
 		permission := wechatProjectPermission(tool.Name)
@@ -151,7 +151,7 @@ func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independen
 	}
 	g.version = localCheckpointKey("wechat-files-v1", directory, state.Revision, b.Sender, record.LocalOwner.Revision, grants.Revision,
 		s.reply[in.Thread], s.read[in.Thread], s.write[in.Thread], s.account[in.Thread], g.global, g.tools, installed.Digest, installed.Revision, cfg.Revision)
-	g.loadWechatSources(ctx, t, grants, state, stamp)
+	g.loadWechatSources(ctx, t, grants, state, stamp, slices.ContainsFunc(g.tools, func(tool projectplugin.Tool) bool { return tool.Name == "server_write" }))
 	return g, nil
 }
 

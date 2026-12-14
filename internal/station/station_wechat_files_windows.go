@@ -25,7 +25,9 @@ func wechatFileRight(op string) bool {
 
 type wechatFiles struct {
 	projectbridge.Chat
+	evidence        *wechatProjectGrant
 	owner, dir, pin string
+	account         *wechatFiles
 }
 
 // A package approval alone never grants a conversation. Reconstruct the
@@ -69,8 +71,23 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 	id := localCheckpointKey("station-wechat-work-v1", a.Revision, owner, g.version, ops)
 	p := &wechatFiles{owner: owner, dir: filepath.Join(g.home.Directory, "projects"), pin: localCheckpointKey(id, g.event, g.eventRevision, *build)}
 	p.ID, p.Ops = id, ops
+	p.evidence = g
+	for i := range g.sources {
+		g.sources[i].grant.Checkout = g.sources[i].grant.Checkout && p.Allows("server_write")
+	}
 	p.State = filepath.Join(stationAuthorityDir(s.home.dataDir), "wechat-files", id)
 	p.Program = projectbridge.Program{Path: path, Descriptor: build.Manifest, SHA256: build.Binary, Version: build.Version}
+	// Keep account reads out of the conversation registry. In particular no
+	// change request can use the account root or its resource versions.
+	if g.global {
+		account := &wechatFiles{owner: owner, dir: g.accountRoot}
+		account.ID = localCheckpointKey("station-wechat-account-read-v1", a.Revision, owner, g.version, g.accountRoot, t.projectScope.account[in.Thread])
+		account.Ops = []string{"list", "read", "search"}
+		account.Program = p.Program
+		account.State = filepath.Join(stationAuthorityDir(s.home.dataDir), "wechat-files", account.ID)
+		p.pin = localCheckpointKey(p.pin, account.ID)
+		p.account = account
+	}
 	return p, nil
 }
 
@@ -88,10 +105,18 @@ func (t *stationAttachmentTools) listWechatFiles(ctx context.Context) []mcptools
 		return nil
 	}
 	t.fileTurn.listed = g.pin
+	rows := g.namedTools(wechatFilePrefix, "仅本微信会话的 projects 子目录。")
+	if g.account != nil {
+		rows = append(rows, g.account.namedTools(wechatFilePrefix+"account_", "本人私聊专用。只读本账号全部会话的项目文件，按会话目录分隔。跨会话查找请先搜索文件名，按返回的相对路径读取。")...)
+	}
+	return append(rows, g.sourceTools()...)
+}
+
+func (g *wechatFiles) namedTools(prefix, desc string) []mcptools.Tool {
 	rows := g.Tools()
 	for i := range rows {
-		rows[i].Name = wechatFilePrefix + strings.TrimPrefix(rows[i].Name, "server_")
-		rows[i].Description = "仅本微信会话的 projects 子目录。" + strings.ReplaceAll(rows[i].Description, "server_read", wechatFilePrefix+"read")
+		rows[i].Name = prefix + strings.TrimPrefix(rows[i].Name, "server_")
+		rows[i].Description = desc + strings.ReplaceAll(rows[i].Description, "server_read", prefix+"read")
 	}
 	return rows
 }
@@ -132,8 +157,22 @@ func (g *wechatFiles) bind(ctx context.Context, s *localProjectTools, check func
 
 func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string, raw json.RawMessage) (string, error) {
 	g, e := t.wechatFiles(ctx)
-	op := "server_" + strings.TrimPrefix(name, wechatFilePrefix)
-	if e != nil || g.pin != t.fileTurn.listed || !g.Allows(op) {
+	action, ok := strings.CutPrefix(name, wechatFilePrefix)
+	if e != nil || !ok || g.pin != t.fileTurn.listed {
+		return "", errWechatProject
+	}
+	pin := g.pin
+	if action == "sources" || action == "checkout" || strings.HasPrefix(action, "source_") {
+		return t.callGrantedSource(ctx, g, action, raw)
+	}
+	if suffix, account := strings.CutPrefix(action, "account_"); account {
+		if g.account == nil {
+			return "", errWechatProject
+		}
+		g, action = g.account, suffix
+	}
+	op := "server_" + action
+	if !g.Allows(op) {
 		return "", errWechatProject
 	}
 	s := t.projects
@@ -145,7 +184,7 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		return "", errWechatProject
 	}
 	check := func(c context.Context) error {
-		if t.wechatFileStamp(c) != g.pin {
+		if t.wechatFileStamp(c) != pin {
 			return errWechatProject
 		}
 		return nil
@@ -153,7 +192,7 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 	if e = g.bind(ctx, s, check); e != nil {
 		return "", e
 	}
-	t.fileTurn.used = g.pin
+	t.fileTurn.used = pin
 	t.fileTurn.ordinal++
 	log := func(req tooltask.Request, receipt *tooltask.Receipt) error {
 		_, e := s.wechatProjectHistory(g.owner, g.dir, &req, receipt)

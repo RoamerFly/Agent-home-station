@@ -10,7 +10,6 @@ import (
 
 	wechatapp "wechat-bot/connected-apps/wechat/adapter"
 	"wechat-bot/internal/agenthost"
-	"wechat-bot/internal/projectplugin"
 	"wechat-bot/internal/strictjson"
 	"wechat-bot/internal/workspacefs"
 )
@@ -65,10 +64,9 @@ func (h *localChatService) wechatSourceTargets() []wechatSourceTarget {
 	return targets
 }
 
-func (g *wechatProjectGrant) loadWechatSources(ctx context.Context, t *stationAttachmentTools, grants localToolGrants, state stationWechatOwnerState, stamp time.Time) {
+func (g *wechatProjectGrant) loadWechatSources(ctx context.Context, t *stationAttachmentTools, grants localToolGrants, state stationWechatOwnerState, stamp time.Time, canWrite bool) {
 	s, thread := t.projectScope, t.trace.Thread
 	binding := wechatSourceBinding(state, thread, s.reply[thread], s.read[thread], s.write[thread])
-	canWrite := slices.ContainsFunc(g.tools, func(tool projectplugin.Tool) bool { return tool.Name == "server_write" })
 	var effective []localSourceGrant
 	for _, grant := range grants.Sources {
 		if grant.Scope != "wechat" || grant.Binding != binding || grant.AppID != "" {

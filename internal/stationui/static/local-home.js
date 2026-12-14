@@ -545,6 +545,7 @@
     const projectRead = projectField("project_read_threads", "读取本会话项目文件", "填允许回复的会话 ID");
     const projectWrite = projectField("project_write_threads", "写入本会话项目文件", "填已允许项目读取的会话 ID");
     const projectAccount = projectField("project_account_threads", "只读此账号下所有会话的项目文件", "仅填已允许项目读取的本人私聊 ID");
+    projectFiles.append(appElement("p", "账号只读可让本人在私聊中查找其他会话的项目文件。群聊不能使用。写入、回收和恢复仅限本会话，即使本人私聊已获写入权限也无法修改其他会话的文件。"));
     const attachments = document.createElement("textarea");
     attachments.rows = 2;
     attachments.placeholder = "可留空，或填写上方已允许回复的会话 ID";
@@ -8857,7 +8858,7 @@
       if (application && scope !== "main" && scope !== tool.id) continue;
       if (target && !explained) {
         panel.append(appElement("strong", "微信会话"),
-          appElement("span", "仅绑定的本人可在所选会话发起请求。群内回复对全群可见。副本存入微信会话项目目录，需另开项目写入。"));
+          appElement("span", "仅绑定的本人可在所选会话发起请求。群内回复对全群可见。副本存入微信会话项目目录，需另开项目写入。使用独立工具创建副本还需在「项目目录授权」给工作站微信勾选「新建文件」。"));
         explained = true;
       }
       const enabled = installed && !target?.unavailable;
@@ -9212,7 +9213,7 @@
       const states = { completed: "已完成", failed: "未完成", cancelled: "已取消", rejected: "未受理" };
       for (const row of [...tool.native_project.wechat_writes].reverse()) {
         const path = row.source ? row.source + " → " + row.path : row.path;
-        log.append(appElement("p", [new Date(row.time).toLocaleString(), operations[row.operation], row.root, path,
+        log.append(appElement("p", [new Date(row.time).toLocaleString(), row.operation === "wechat_project_checkout" ? "创建工具开发副本" : operations[row.operation], row.root, path,
           states[row.state] || "结果待核实", row.task].join(" · ")));
       }
       box.append(log);
