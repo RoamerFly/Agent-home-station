@@ -23,6 +23,7 @@ import (
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/publicbridge"
 	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
@@ -34,6 +35,7 @@ type desktopProjects struct {
 	mu          sync.Mutex
 }
 type desktopGrant struct {
+	Voice          voicebridge.Approval
 	Media          mediabridge.Approval
 	TTS            asrbridge.Approval
 	ASR            asrbridge.Approval
@@ -45,6 +47,7 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	Voice          voicebridge.Approval    `json:"voice,omitempty"`
 	Media          mediabridge.Approval    `json:"media,omitempty"`
 	Port           uint16                  `json:"port,omitempty"`
 	Stamp          string                  `json:"stamp,omitempty"`
@@ -199,9 +202,16 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	prog, catalog, toolErr := projectbridge.Discover(p.tools)
 	asr, _ := asrbridge.Discover(p.tools, catalog)
 	media, _ := mediabridge.Discover(p.tools, catalog)
-	if q.Action == "inspect-tts" || q.Action == "inspect-asr" || q.Action == "inspect-media" {
+	voice, _ := voicebridge.Discover(p.tools, catalog)
+	if q.Action == "inspect-voice" || q.Action == "inspect-tts" || q.Action == "inspect-asr" || q.Action == "inspect-media" {
 		if old.ID != "" || loginErr != nil || toolErr != nil || pol.Running || pol.Pin == "" || q.Pin != pol.Pin || !slices.Contains(pol.Owners, q.Thread) {
 			return nil, errDesktopProject
+		}
+		if q.Action == "inspect-voice" {
+			if !pol.Write {
+				return nil, errDesktopProject
+			}
+			return voicebridge.Inspect(ctx, voice, q.Resources)
 		}
 		if q.Action == "inspect-media" {
 			return mediabridge.Inspect(media, q.Resources)
@@ -218,6 +228,13 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	doc, _ := documentbridge.Discover(p.tools, catalog)
 	if q.Action == "status" {
 		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
+		if voice.Descriptor != "" && pol.Write {
+			out["voice"] = voice
+		}
+		if old.Voice.Tool.Descriptor != "" {
+			out["voice_ids"] = old.Voice.IDs
+			out["voice_ready"] = old.Voice.Confirm(voice, old.Directory, pol.Write && old.Allows("server_write")) == nil
+		}
 		if media.Descriptor != "" {
 			out["media"] = media
 		}
@@ -280,6 +297,9 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	if e := q.Media.Confirm(media, dir, slices.Contains(q.Ops, "read")); e != nil {
 		return nil, e
 	}
+	if e := q.Voice.Confirm(voice, dir, pol.Write && slices.Contains(q.Ops, "create")); e != nil {
+		return nil, e
+	}
 	if e := q.TTS.ConfirmSpeech(ctx, asr, dir, pol.Write && slices.Contains(q.Ops, "create")); e != nil {
 		return nil, e
 	}
@@ -315,7 +335,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		}
 	}
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
-	g := desktopGrant{Media: q.Media, TTS: q.TTS, ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	g := desktopGrant{Voice: q.Voice, Media: q.Media, TTS: q.TTS, ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
 	owner := projecttask.Access{Caller: "local-owner", State: g.State}
 	access := g.Access("wechat")
 	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {

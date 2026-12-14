@@ -21,6 +21,7 @@ import (
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/publicbridge"
 	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
@@ -127,7 +128,7 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 		return errDesktopProject
 	}
 	g, e := p.load()
-	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.Media != s.grant.Media || g.TTS != s.grant.TTS || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
+	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.Voice != s.grant.Voice || g.Media != s.grant.Media || g.TTS != s.grant.TTS || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
 		return errDesktopProject
 	}
 	return nil
@@ -172,6 +173,9 @@ func (s *projectSession) check(ctx context.Context) error {
 
 const projectPrefix = "desktop_project_"
 
+func (s *projectSession) voiceAllowed() bool {
+	return s.trace.PrivateQuote == "" && s.grant.Voice.Allowed(s.grant.Directory) && s.grant.Allows("server_write")
+}
 func (g desktopGrant) speechAllowed() bool {
 	return g.TTS.PhonemizerHash != "" && g.TTS.Allowed(g.Directory) && g.Allows("server_write")
 }
@@ -185,6 +189,9 @@ func (g desktopGrant) outputAllowed() bool {
 
 func (s *projectSession) prepareProduct(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	expected, allowed, discover := s.grant.Audio, s.grant.audioAllowed(), audiobridge.Discover
+	if name == privateVoiceTool {
+		expected, allowed, discover = s.grant.Voice.Tool, s.voiceAllowed(), voicebridge.Discover
+	}
 	if name == privateTTSTool {
 		expected, allowed, discover = s.grant.TTS.Tool, s.grant.speechAllowed(), asrbridge.Discover
 	}
@@ -226,6 +233,9 @@ func (s *projectSession) prepareProduct(ctx context.Context, name string, args j
 	in := portablebridge.Input{Access: s.grant.Access("wechat"), Version: s.grant.Authorization, Root: "work", Python: approval.Python, Validate: validate, Watch: s.ValidateGenerationSources}
 	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
 		return s.grant.CreateProduct(ctx, "wechat", p.tools, catalog, s.trace.TraceID, ordinal, path, src, size, digest, validate, s.log)
+	}
+	if name == privateVoiceTool {
+		return voicebridge.Synthesize(ctx, s.grant.Voice, s.grant.Directory, pkg, in, args, save)
 	}
 	if name == privateTTSTool {
 		return asrbridge.Synthesize(ctx, s.grant.TTS, pkg, in, args, save)
@@ -350,9 +360,18 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		tools[i].Name = projectPrefix + strings.TrimPrefix(tools[i].Name, "server_")
 		tools[i].Description = "本机主人指定的私聊项目。" + strings.ReplaceAll(tools[i].Description, "server_read", projectPrefix+"read")
 	}
-	if s.grant.speechAllowed() || s.grant.audioAllowed() || s.grant.outputAllowed() {
+	if s.voiceAllowed() || s.grant.speechAllowed() || s.grant.audioAllowed() || s.grant.outputAllowed() {
 		prog, catalog, e := projectbridge.Discover(s.host.tools)
 		if e == nil && prog == s.grant.Program {
+			if s.voiceAllowed() {
+				if a, _ := voicebridge.Discover(s.host.tools, catalog); a == s.grant.Voice.Tool {
+					if tool := voicebridge.Tool(s.grant.Voice, s.grant.Directory); tool.Name != "" {
+						tool.Name = privateVoiceTool
+						tool.Description = "只限当前可信私聊的授权项目。" + tool.Description
+						tools = append(tools, tool)
+					}
+				}
+			}
 			if s.grant.speechAllowed() {
 				if a, _ := asrbridge.Discover(s.host.tools, catalog); a == s.grant.TTS.Tool {
 					tool := asrbridge.SpeechTool()
@@ -410,7 +429,7 @@ func (s *projectSession) Call(ctx context.Context, name string, args json.RawMes
 	if desktopReader(name) {
 		return s.callPublic(ctx, name, args)
 	}
-	if name == privateTTSTool || name == privateAudioTool || name == privateDocumentOutputTool {
+	if name == privateVoiceTool || name == privateTTSTool || name == privateAudioTool || name == privateDocumentOutputTool {
 		return s.prepareProduct(ctx, name, args)
 	}
 	if name == privateDocumentTool {

@@ -278,6 +278,38 @@
       approved(){return toggle.checked?approval:null;}};
   }
   const transcript=speechPermission('asr','read'),synthesis=speechPermission('tts','create');
+  function addProjectOption(container,value,label){
+    const row=document.createElement('label'),input=document.createElement('input');
+    row.className='switch-row';input.type='checkbox';input.value=value;
+    const title=document.createElement('span'),toggle=document.createElement('span');
+    title.textContent=label;
+    title.style.overflowWrap='anywhere';toggle.className='switch';toggle.setAttribute('aria-hidden','true');
+    row.append(title,input,toggle);container.append(row);
+  }
+  const voicePanel=$('#project-voice'),voiceSource=$('#project-voice-source'),voiceInfo=$('#project-voice-info'),voiceOptions=$('#project-voice-options');
+  let voiceRequest=0,voiceApproval=null;
+  function clearVoice(){
+    voiceRequest++;voiceApproval=null;voiceInfo.textContent='';voiceOptions.replaceChildren();
+  }
+  voiceSource.addEventListener('input',clearVoice);
+  $('#project-voice-check').addEventListener('click',async()=>{
+    if(!projectSnapshot?.voice||voicePanel.hidden)return;
+    clearVoice();
+    if(!$('#project-rights input[value="create"]')?.checked){voiceInfo.textContent='请先允许新建文件。';return}
+    const request=voiceRequest;
+    voiceInfo.textContent='正在核对声线、权重和参考文件…';
+    try{
+      const json={action:'inspect-voice',thread:$('#project-thread').value,pin:projectSnapshot.pin,resources:voiceSource.value.trim().replace(/^"|"$/g,'')};
+      const data=await api('/api/desktop-project',{method:'POST',json});
+      if(request!==voiceRequest)return;
+      const {approval,voices}=data;
+      voiceInfo.textContent=[approval.tool.version,approval.tool.directory,'清单 SHA-256 '+approval.tool.descriptor,data.device,data.project,data.runner,data.python,'Python SHA-256 '+approval.python_sha256,approval.source,'登记 SHA-256 '+approval.config_sha256].join(' · ');
+      for(const v of voices){
+        addProjectOption(voiceOptions,v.voice_id,'允许 '+v.label+' · '+v.voice_id+' · '+v.text_language+' · 语速 '+v.speed_min+' 至 '+v.speed_max);
+      }
+      voiceApproval=approval;
+    }catch(e){if(request===voiceRequest)voiceInfo.textContent=e.message}
+  });
   const mediaLabels={image:'图片分析',audio:'音频听辨',transcribe:'服务端转写'};
   const mediaPanel=$('#project-media'),mediaSource=$('#project-media-source'),mediaInfo=$('#project-media-info'),mediaServices=$('#project-media-services');
   let mediaApproval=null,mediaRequest=0;
@@ -298,17 +330,13 @@
       const tool=approval.tool;
       mediaInfo.textContent=tool.version+' · '+tool.directory+' · 工具清单 SHA-256 '+tool.descriptor+' · Python 清单 SHA-256 '+tool.python_sha256+' · '+approval.source+' · 配置 SHA-256 '+approval.config_sha256;
       for(const {mode,origin,model} of services){
-        const row=document.createElement('label'),input=document.createElement('input');
-        row.className='switch-row';input.type='checkbox';input.value=mode;
-        const title=document.createElement('span'),toggle=document.createElement('span');
-        title.textContent='允许'+mediaLabels[mode]+' · '+origin+' · '+model;
-        title.style.overflowWrap='anywhere';toggle.className='switch';toggle.setAttribute('aria-hidden','true');
-        row.append(title,input,toggle);mediaServices.append(row);
+        addProjectOption(mediaServices,mode,'允许'+mediaLabels[mode]+' · '+origin+' · '+model);
       }
       mediaApproval=approval;
     }catch(e){if(request===mediaRequest)mediaInfo.textContent=e.message}
   });
   function resetProject(){
+    clearVoice();voiceSource.value='';voicePanel.hidden=true;
     clearMedia();mediaSource.value='';mediaPanel.hidden=true;
     transcript.reset();synthesis.reset();
     projectRequest++;projectSnapshot=null;
@@ -339,6 +367,12 @@
           if(!previous.document||!body.operations.includes('read')||!body.operations.includes('create')){info.textContent='请核对文档工坊并允许读取和新建文件。';return}
           body.document_output=previous.document;
           permissions.push('文档另存（在本机项目内创建新文件）');
+        }
+        const voices=Array.from(voiceOptions.querySelectorAll('input:checked'),el=>el.value);
+        if(voices.length){
+          if(!voiceApproval||!body.operations.includes('create')){info.textContent='请核对登记声线并允许新建文件。';return}
+          body.voice={...voiceApproval,voice_ids:voices.join(',')};
+          permissions.push('登记声线合成（'+voices.join('、')+'，仅在项目中新建 WAV）');
         }
         const modes=Array.from(mediaServices.querySelectorAll('input:checked'));
         if(modes.length){
@@ -391,7 +425,7 @@
       const source=v.source==='station'?'工作站 AI':'独立 AI';
       $('#project-revoke').hidden=!v.previous;
       if(v.previous){
-        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.media_approved?(v.media_ready?'媒体服务 · '+Object.keys(mediaLabels).filter(k=>v.media_approved[k]).map(k=>mediaLabels[k]).join('、'):'媒体服务已变化，请撤销后重新授权'):'',v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
+        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.voice_ids?(v.voice_ready?'登记声线 · '+v.voice_ids.split(',').join('、'):'声线授权已变化，请撤销后重新核对'):'',v.media_approved?(v.media_ready?'媒体服务 · '+Object.keys(mediaLabels).filter(k=>v.media_approved[k]).map(k=>mediaLabels[k]).join('、'):'媒体服务已变化，请撤销后重新授权'):'',v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
         return;
       }
       if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}
@@ -405,6 +439,10 @@
         const title=document.createElement('span'),toggle=document.createElement('span');
         title.textContent=label;toggle.className='switch';toggle.setAttribute('aria-hidden','true');
         row.append(title,input,toggle);$('#project-rights').append(row);
+      }
+      if(v.voice&&v.write){
+        voicePanel.hidden=false;
+        $('#project-rights input[value="create"]').addEventListener('change',clearVoice);
       }
       if(v.media){
         mediaPanel.hidden=false;
@@ -451,7 +489,7 @@
     $('#project-'+key).addEventListener('click',()=>projectAction(action));
   }
   for(const field of ['project-thread','project-path']){
-    $('#'+field).addEventListener('input',()=>{clearMedia();transcript.clear();synthesis.clear();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
+    $('#'+field).addEventListener('input',()=>{clearVoice();clearMedia();transcript.clear();synthesis.clear();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
   }
   window.addEventListener('wechat-admin:logout',resetProject);
   let sourceCheck=0;

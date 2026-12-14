@@ -597,6 +597,14 @@
 <p class="hint" id="project-asr-info" role="status" style="overflow-wrap:anywhere"></p>
 <label class="switch-row"><span>信任已核对的工具、引擎和模型，允许本机语音转写</span><input type="checkbox" id="project-asr-enable" disabled><span class="switch" aria-hidden="true"></span></label>
 </div>
+<div id="project-voice" hidden>
+<label for="project-voice-source">登记声线合成 · GPT-SoVITS</label>
+<input type="text" id="project-voice-source" placeholder="项目外的声线登记 JSON 完整路径" autocomplete="off">
+<p class="hint">需允许新建文件。请核对本机程序和声线使用权。此联系人可要求 AI 用勾选的声线合成文字，另存新 WAV。AI 能看到已选声线编号、语种和语速范围。不会自动发送成品。</p>
+<button type="button" class="secondary" id="project-voice-check">核对登记声线</button>
+<p class="hint" id="project-voice-info" role="status" style="overflow-wrap:anywhere"></p>
+<div id="project-voice-options"></div>
+</div>
 <div id="project-tts" hidden>
 <label for="project-tts-source">合成语音 · 资源目录或 audio.json</label>
 <input type="text" id="project-tts-source" placeholder="留空使用工具旁的引擎、发音器和模型" autocomplete="off">
