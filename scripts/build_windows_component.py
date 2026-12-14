@@ -42,12 +42,31 @@ PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
 VERSION = "0.1.15"
 PROJECT_VERSION = "0.1.20"
 CHANNEL = "development-preview"
+# Legacy IDs describe compatibility paths, never additional downloadable tools.
+LEGACY_TOOLS = {
+    "speech": {
+        "choices": {"station-speech": "登记声线合成", "audio-cpp": "离线合成或转写"},
+        "note": "旧云端配置只可停用留存。另行指定本机模型，私人声线须本人登记。",
+    },
+    "music": {
+        "choices": {"yue": "原创作曲或翻唱", "rvc": "换声或人声分离"},
+        "note": "旧任务在原工作台查询，保留原服务和任务数据。独立包不接管旧任务、训练声线或发送成品。",
+    },
+    "visual-generation": {
+        "choices": {"comfyui": "本机图片或视频生成"},
+        "note": "旧条目没有执行入口。使用已登记的 ComfyUI 工作流，外部服务配置不会自动转入。",
+    },
+}
 
 
 def plan(kind, key, wechat_runtime=None):
     if wechat_runtime is not None and (kind, key) != ("application", "wechat"):
         raise ValueError("Only the independent WeChat app accepts a native runtime")
     entries = {"application": APPLICATIONS, "tool": TOOLS}.get(kind, {})
+    if kind == "tool" and key in LEGACY_TOOLS:
+        migration = LEGACY_TOOLS[key]
+        choices = "、".join(f"{name}（{purpose}）" for name, purpose in migration["choices"].items())
+        raise ValueError(f"{key} 不单独出包。请按用途选择 {choices}。{migration['note']}")
     if key not in entries:
         raise ValueError("This component has no independent Windows build target")
     return {"target": kind, "id": key, "entrypoint": entries[key][1],

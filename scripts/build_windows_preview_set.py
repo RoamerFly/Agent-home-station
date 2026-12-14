@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from build_windows_component import SOURCE, build, source_state, write_json
+from build_windows_component import LEGACY_TOOLS, SOURCE, build, source_state, write_json
 from check_portable_release import check_release, digest, is_link
 
 # Only components with an independent owner entry may be offered here.
@@ -93,7 +93,24 @@ def build_one(work, output, revision, kind, key, label, runtime):
     return record(archive, dict(doc, entrypoint=meta["entrypoint"]), kind, label, directory + "/" + key)
 
 
+def migration_index(rows):
+    by_id = {row["id"]: row["archive"] for row in rows if row["kind"] == "tool"}
+    if set(by_id) & LEGACY_TOOLS.keys():
+        raise ValueError("A compatibility-only tool cannot have an archive")
+    return [
+        dict(id=key, note=item["note"], replacements=[
+            dict(id=target, purpose=purpose, archive=by_id[target])
+            for target, purpose in item["choices"].items()
+        ]) for key, item in LEGACY_TOOLS.items()
+    ]
+
+
 def guide(rows, revision):
+    old_names = []
+    for item in migration_index(rows):
+        choices = "<br>".join(f"{r['purpose']} `{r['archive']}`" for r in item["replacements"])
+        old_names.append(f"| `{item['id']}` | {choices} | {item['note']} |")
+    replacements = "\n".join(old_names)
     table = "\n".join(
         f"| {r['name']} | `{r['archive']}` | `{r['folder']}/{r['entrypoint']}` | "
         + ("、".join(r["requirements"]) or "随包提供基础环境") + " |" for r in rows)
@@ -108,6 +125,14 @@ def guide(rows, revision):
 | 想用的功能 | 要选的文件 | 组合安装位置与入口 | 另需准备 |
 | --- | --- | --- | --- |
 {table}
+
+## 旧版工具该选哪个包
+
+按用途选一项即可。旧名称不再单独提供下载。新建任务前，先查清旧任务是否已完成，避免重复提交。
+
+| 旧名称 | 现在下载 | 原有数据和任务 |
+| --- | --- | --- |
+{replacements}
 
 ## 和工作站一起用
 
@@ -151,7 +176,8 @@ def assemble(output, runtime):
                 print("Building", key, flush=True)
                 rows.append(build_one(work, candidate, revision, kind, key, label, runtime))
         write_json(candidate / "组件兼容性.json", dict(source_revision=revision, platform="windows-amd64",
-                                                  channel="development-preview", components=rows))
+                                                  channel="development-preview", components=rows,
+                                                  legacy_tools=migration_index(rows)))
         (candidate / "安装说明.md").write_text(guide(rows, revision), encoding="utf-8-sig")
         checks = "".join(f"{digest(path)}  {path.name}\n" for path in sorted(candidate.iterdir()))
         (candidate / "SHA256SUMS.txt").write_text(checks, encoding="utf8")
