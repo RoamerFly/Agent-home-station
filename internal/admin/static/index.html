@@ -563,6 +563,14 @@
 <div><label for="project-path">项目目录</label><input type="text" id="project-path" placeholder="例如 D:\Projects\Demo" autocomplete="off"></div>
 </div>
 <div id="project-rights" class="field-grid"></div>
+<div id="project-asr" hidden>
+<label for="project-asr-source">audio.cpp 资源目录或 audio.json</label>
+<input type="text" id="project-asr-source" placeholder="留空使用工具旁的 runtime/engine 和 models" autocomplete="off">
+<p class="hint">只需允许读取。项目中的 WAV 在本机转写，文字交给当前 AI，可能回复给此联系人。请将引擎和模型放在项目目录外。</p>
+<button type="button" class="secondary" id="project-asr-check">核对本机转写资源</button>
+<p class="hint" id="project-asr-info" role="status" style="overflow-wrap:anywhere"></p>
+<label class="switch-row"><span>信任已核对的工具、引擎和模型，允许本机语音转写</span><input type="checkbox" id="project-asr-enable" disabled><span class="switch" aria-hidden="true"></span></label>
+</div>
 <div id="project-document" hidden>
 <label class="switch-row"><span>信任此版本的文档工坊，允许查读</span><input type="checkbox" id="project-document-enable"><span class="switch" aria-hidden="true"></span></label>
 <p class="hint" id="project-document-scope"></p>

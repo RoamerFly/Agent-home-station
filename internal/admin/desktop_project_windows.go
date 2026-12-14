@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/portablebridge"
@@ -32,6 +33,7 @@ type desktopProjects struct {
 	mu          sync.Mutex
 }
 type desktopGrant struct {
+	ASR            asrbridge.Approval
 	DocumentOutput documentbridge.Approval
 	Audio          portablebridge.Approval
 	Document       documentbridge.Approval
@@ -40,6 +42,8 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	ASR            asrbridge.Approval      `json:"asr,omitempty"`
+	Resources      string                  `json:"resources,omitempty"`
 	Readers        publicbridge.Readers    `json:"readers"`
 	DocumentOutput documentbridge.Approval `json:"document_output,omitempty"`
 	Audio          portablebridge.Approval `json:"audio,omitempty"`
@@ -182,10 +186,24 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	login, loginErr := p.login(ctx)
 	pol := p.policy(login)
 	prog, catalog, toolErr := projectbridge.Discover(p.tools)
+	asr, _ := asrbridge.Discover(p.tools, catalog)
+	if q.Action == "inspect-asr" {
+		if old.ID != "" || loginErr != nil || toolErr != nil || pol.Running || pol.Pin == "" || q.Pin != pol.Pin || !slices.Contains(pol.Owners, q.Thread) {
+			return nil, errDesktopProject
+		}
+		return asrbridge.Inspect(ctx, asr, q.Resources)
+	}
 	audio, _ := audiobridge.Discover(p.tools, catalog)
 	doc, _ := documentbridge.Discover(p.tools, catalog)
 	if q.Action == "status" {
 		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
+		if asr.Descriptor != "" {
+			out["asr"] = asr
+		}
+		if old.ASR.Tool.Descriptor != "" {
+			out["asr_enabled"] = true
+			out["asr_ready"] = asr == old.ASR.Tool && old.ASR.Allowed(old.Directory)
+		}
 		if audio.Descriptor != "" && pol.Write {
 			out["audio"] = audio
 		}
@@ -227,6 +245,14 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		return nil, errStationChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if q.ASR != (asrbridge.Approval{}) {
+		if q.ASR.Tool != asr || !q.ASR.Allowed(dir) || !slices.Contains(q.Ops, "read") {
+			return nil, asrbridge.ErrAccess
+		}
+		if current, e := asrbridge.Inspect(ctx, asr, q.ASR.Source); e != nil || current != q.ASR {
+			return nil, asrbridge.ErrAccess
+		}
+	}
 	if q.Audio != (portablebridge.Approval{}) {
 		if !pol.Write || audio.Descriptor == "" || q.Audio != audio || !slices.Contains(q.Ops, "read") || !slices.Contains(q.Ops, "create") || !projectbridge.SeparateDirectory(dir, audio.Directory) {
 			return nil, audiobridge.ErrAccess
@@ -251,7 +277,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		}
 	}
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
-	g := desktopGrant{Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	g := desktopGrant{ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
 	owner := projecttask.Access{Caller: "local-owner", State: g.State}
 	access := g.Access("wechat")
 	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {

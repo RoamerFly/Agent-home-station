@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/documentbridge"
@@ -109,7 +110,7 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 		return errDesktopProject
 	}
 	g, e := p.load()
-	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
+	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
 		return errDesktopProject
 	}
 	return nil
@@ -209,6 +210,37 @@ func (s *projectSession) prepareProduct(ctx context.Context, name string, args j
 	return audiobridge.Invoke(ctx, pkg, in, args, save)
 }
 
+func (s *projectSession) asrPackage() (portablebridge.Package, error) {
+	g := s.grant
+	if !g.Allows("server_read") || !g.ASR.Allowed(g.Directory) {
+		return portablebridge.Package{}, errDesktopProject
+	}
+	program, catalog, e := projectbridge.Discover(s.host.tools)
+	if e != nil || program != g.Program {
+		return portablebridge.Package{}, errDesktopProject
+	}
+	approval, pkg := asrbridge.Discover(s.host.tools, catalog)
+	if approval != g.ASR.Tool {
+		return portablebridge.Package{}, asrbridge.ErrAccess
+	}
+	return pkg, nil
+}
+func (s *projectSession) transcribe(ctx context.Context, args json.RawMessage) (string, error) {
+	pkg, e := s.asrPackage()
+	if e != nil {
+		return "", e
+	}
+	validate := func(c context.Context) error {
+		if err := s.checkIdentity(c); err != nil {
+			return err
+		}
+		_, err := s.asrPackage()
+		return err
+	}
+	in := portablebridge.Input{Access: s.grant.Access("wechat"), Version: s.grant.Authorization, Root: "work", Validate: validate, Watch: s.ValidateGenerationSources}
+	return asrbridge.Invoke(ctx, s.grant.ASR, pkg, in, args)
+}
+
 func (g desktopGrant) documentAllowed() bool {
 	return g.Document.Descriptor != "" && g.Document.Python != "" && g.Allows("server_read")
 }
@@ -280,6 +312,12 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 			}
 		}
 	}
+	if _, err := s.asrPackage(); err == nil {
+		tool := asrbridge.Tool()
+		tool.Name = privateASRTool
+		tool.Description = "仅限当前可信私聊的授权项目。" + tool.Description
+		tools = append(tools, tool)
+	}
 	if _, err := s.documentPackage(); err == nil {
 		doc := documentbridge.Tool(s.grant.Document.PDF, s.grant.Document.OCR)
 		doc.Name = privateDocumentTool
@@ -289,6 +327,9 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 	return append(tools, s.publicTools()...), nil
 }
 func (s *projectSession) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if name == privateASRTool {
+		return s.transcribe(ctx, args)
+	}
 	if desktopReader(name) {
 		return s.callPublic(ctx, name, args)
 	}

@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"slices"
+	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/mcptools"
@@ -12,6 +13,9 @@ func (g projectGrant) rights() projectbridge.Rights {
 	return projectbridge.Rights{ID: g.ID, Ops: g.Ops}
 }
 func (g projectGrant) allows(op string) bool {
+	if op == asrbridge.Name {
+		return g.ASR.Allowed(g.Directory) && g.rights().Allows("server_read")
+	}
 	if op == documentbridge.OutputName {
 		return g.DocumentOutput.Descriptor != "" && g.DocumentOutput.Python != "" && g.rights().Allows("server_read") && g.rights().Allows("server_write")
 	}
@@ -25,6 +29,9 @@ func (g projectGrant) allows(op string) bool {
 }
 func (g projectGrant) tools() []mcptools.Tool {
 	tools := g.rights().Tools()
+	if g.allows(asrbridge.Name) {
+		tools = append(tools, asrbridge.Tool())
+	}
 	if g.allows(documentbridge.Name) {
 		tools = append(tools, documentbridge.Tool(g.Document.PDF, g.Document.OCR))
 	}

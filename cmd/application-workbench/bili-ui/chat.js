@@ -338,7 +338,7 @@ window.createWorkbenchChat = function(host,api,files) {
       const options=element("div","cw-project-rights");
       const rights=[["list","列出目录"],["read","读取文件"],["search","搜索"],["mkdir","新建目录"],
         ["create","新建文件"],["edit","编辑文件"],["copy_file","复制文件"],["rename_file","重命名"],["move_file","移动文件"],["delete_file","回收文件"],["restore_file","恢复文件"]];
-      const summary=(directory,ops,docs,audio,output)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[],output?["文档另存"]:[]).join("、");
+      const summary=(directory,ops,docs,audio,output,asr)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[],output?["文档另存"]:[],asr?["本机语音转写"]:[]).join("、");
       const selected=()=>Array.from(options.querySelectorAll("input:checked"),i=>i.value);
       for(const [key,label] of rights){
         const box=element("input");
@@ -386,19 +386,57 @@ window.createWorkbenchChat = function(host,api,files) {
           element("p","muted","需允许读取和新建文件。可从文本生成 Word、另存标题字号修改版"+(doc.pdf?"、导出 PDF 和提取文字":"")+(doc.ocr?"、另存识别文字":"")+"。"));
       }
       const enableAudio=extra(audio,"音频工坊","音频剪辑",["read","create"],"需允许读取和新建文件。可裁剪 PCM WAV 或转为单声道，另存为新 WAV。剪辑操作只向模型返回成品信息。");
-      const changed=info.document_changed||info.audio_changed;
-      status.textContent=changed?"上次授权的工坊已变化或不可用。请核对后重新授权，也可只使用项目开发工具。":"请核对目录与工具来源。新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
+      let asrApproval=null;
+      const useASR=element("input");
+      useASR.type="checkbox";
+      if(info.asr){
+        const source=element("input");
+        source.type="text";
+        source.setAttribute("aria-label","audio.cpp 资源目录或 audio.json");
+        source.placeholder="留空使用工具旁的 runtime/engine 和 models";
+        source.value=info.asr_source||"";
+        const review=element("div","readonly");
+        const sync=()=>{
+          useASR.disabled=!asrApproval||!selected().includes("read");
+          if(useASR.disabled)useASR.checked=false;
+        };
+        const reset=()=>{asrApproval=null;review.replaceChildren();sync();};
+        const check=button("核对本机转写资源","quiet",()=>run(async()=>{
+          reset();
+          const chosen=source.value;
+          status.textContent="正在核对引擎、运行库和模型…";
+          const checked=await api("chat/project",query("inspect-asr",{resources:chosen.trim().replace(/^"|"$/g,"")}));
+          if(!dialog.open||chosen!==source.value)return;
+          asrApproval=checked;
+          review.append(element("div","","工具 "+checked.tool.version+" · "+checked.tool.directory),
+            element("div","","清单 SHA-256 · "+checked.tool.descriptor),
+            element("div","","引擎 · "+checked.engine),element("div","","引擎与依赖 SHA-256 · "+checked.engine_sha256),
+            element("div","","模型 · "+checked.model),element("div","","模型 SHA-256 · "+checked.model_sha256));
+          status.textContent="核对资源后勾选本机转写，再确认授权。";
+          status.className="cw-status";
+          sync();
+        }));
+        source.addEventListener("input",reset);
+        path.addEventListener("input",()=>{useASR.checked=false;});
+        options.addEventListener("change",sync);
+        sync();
+        body.append(field("audio.cpp 资源目录或 audio.json",source),
+          element("p","muted","只需允许读取。项目内的 WAV 在本机转写，转写文字会交给当前 AI。请将引擎和模型放在项目目录外。"),
+          check,review,field("本机语音转写",element("div","cw-project-rights",element("label","",useASR,"信任已核对的工具、引擎和模型，允许转写"))));
+      }
+      const changed=info.document_changed||info.audio_changed||info.asr_changed;
+      status.textContent=changed?"上次授权的工具已变化或不可用。请核对后重新授权，也可只使用项目开发工具。":"请核对目录与工具来源。新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
       const grant=button("确认授权","primary",()=>run(async()=>{
         const directory=path.value.trim().replace(/^"|"$/g,""),operations=selected();
         if(!directory||!operations.length)throw Error("请填入项目目录并选择权限。");
         const useDocument=!!enableDoc?.checked&&operations.includes("read");
         const useOutput=!!doc&&enableOutput.checked&&operations.includes("read")&&operations.includes("create");
         const useAudio=!!enableAudio?.checked&&operations.includes("read")&&operations.includes("create");
-        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
-        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput));
+        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,asr:useASR.checked?asrApproval:undefined,document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
+        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput,useASR.checked));
       }));
       if(info.previous){
-        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled,info.document_output_enabled)));
+        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled,info.document_output_enabled,info.asr_enabled)));
         body.addEventListener("input",()=>resume.remove());
         path.addEventListener("input",()=>{
           for(const box of options.querySelectorAll("input"))box.checked=["list","read","search"].includes(box.value);

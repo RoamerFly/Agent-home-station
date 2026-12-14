@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/pluginhost"
@@ -29,6 +30,7 @@ var errProjectTool = projectbridge.ErrTool
 
 type projectProgram = projectbridge.Program
 type projectGrant struct {
+	ASR                     asrbridge.Approval
 	DocumentOutput          documentbridge.Approval
 	Audio                   portablebridge.Approval
 	Document                documentbridge.Approval
@@ -41,6 +43,8 @@ type projectGrant struct {
 	Ops                     []string
 }
 type projectRequest struct {
+	ASR            asrbridge.Approval      `json:"asr,omitempty"`
+	Resources      string                  `json:"resources,omitempty"`
 	DocumentOutput documentbridge.Approval `json:"document_output,omitempty"`
 	Audio          portablebridge.Approval `json:"audio,omitempty"`
 	Document       documentbridge.Approval `json:"document,omitempty"`
@@ -76,7 +80,7 @@ func (s *Store) projectVersion(ctx context.Context, g projectGrant) (string, err
 
 func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
 	var live projectGrant
-	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
+	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
 		return errProjectChanged
 	}
 	v, e := s.projectVersion(ctx, g)
@@ -97,6 +101,12 @@ func (s *Store) projectSession(ctx context.Context, base, token string) (project
 	p, catalog, e := s.projectProgram()
 	if e != nil || p != g.Program {
 		return projectGrant{}, "", errProjectTool
+	}
+	if g.ASR.Tool.Descriptor != "" {
+		tool, _ := asrbridge.Discover(s.ProjectTools, catalog)
+		if !g.allows(asrbridge.Name) || g.ASR.Tool != tool {
+			return projectGrant{}, "", asrbridge.ErrAccess
+		}
 	}
 	if g.Audio.Descriptor != "" {
 		audio, _ := audiobridge.Discover(s.ProjectTools, catalog)
@@ -177,10 +187,17 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if e != nil {
 		return nil, e
 	}
+	asr, _ := asrbridge.Discover(s.ProjectTools, catalog)
+	if q.Action == "inspect-asr" {
+		return asrbridge.Inspect(ctx, asr, q.Resources)
+	}
 	doc, _ := documentbridge.Discover(s.ProjectTools, catalog)
 	audio, _ := audiobridge.Discover(s.ProjectTools, catalog)
 	if q.Action == "inspect" {
 		out := map[string]any{"approval": p}
+		if asr.Descriptor != "" {
+			out["asr"] = asr
+		}
 		if audio.Descriptor != "" {
 			out["audio"] = audio
 		}
@@ -191,6 +208,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 			return nil, e
 		}
 		if live.ID != "" && live.Base == base && live.Program == p && s.projectCurrent(ctx, live) == nil {
+			out["asr_enabled"] = live.ASR.Tool.Descriptor != ""
+			out["asr_changed"] = live.ASR.Tool.Descriptor != "" && live.ASR.Tool != asr
+			out["asr_source"] = live.ASR.Source
 			out["audio_enabled"] = live.Audio.Descriptor != ""
 			out["audio_changed"] = live.Audio.Descriptor != "" && live.Audio != audio
 			out["document_enabled"] = live.Document.Descriptor != ""
@@ -206,6 +226,14 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errProjectChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if q.ASR != (asrbridge.Approval{}) {
+		if q.ASR.Tool != asr || !slices.Contains(q.Ops, "read") || !q.ASR.Allowed(dir) {
+			return nil, asrbridge.ErrAccess
+		}
+		if verified, e := asrbridge.Inspect(ctx, asr, q.ASR.Source); e != nil || verified != q.ASR {
+			return nil, asrbridge.ErrAccess
+		}
+	}
 	if q.Audio != (portablebridge.Approval{}) {
 		if audio.Descriptor == "" || audio != q.Audio || !slices.Contains(q.Ops, "read") || !slices.Contains(q.Ops, "create") || !projectbridge.SeparateDirectory(dir, audio.Directory) {
 			return nil, audiobridge.ErrAccess
@@ -227,7 +255,7 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if !lib.ChatAccount(owner, q.Login) {
 		return nil, errChatChanged
 	}
-	g := projectGrant{Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
+	g := projectGrant{ASR: q.ASR, Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
 	access := s.projectAccess(g)
 	local := projecttask.Access{Caller: "local-owner", State: access.State}
 	if local.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {
@@ -267,6 +295,11 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		if e != nil || now != g.Program {
 			return errProjectTool
 		}
+		if op == asrbridge.Name {
+			if a, _ := asrbridge.Discover(s.ProjectTools, current); a != g.ASR.Tool {
+				return asrbridge.ErrAccess
+			}
+		}
 		if op == audiobridge.Name {
 			a, _ := audiobridge.Discover(s.ProjectTools, current)
 			if a != g.Audio {
@@ -291,6 +324,14 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 			return errChatChanged
 		}
 		return check(ctx)
+	}
+	if op == asrbridge.Name {
+		a, pkg := asrbridge.Discover(s.ProjectTools, catalog)
+		if a != g.ASR.Tool {
+			return "", asrbridge.ErrAccess
+		}
+		in := portablebridge.Input{Access: s.projectAccess(g), Version: g.Authorization, Root: "work", Validate: validate, Watch: check}
+		return asrbridge.Invoke(ctx, g.ASR, pkg, in, params)
 	}
 	if op == documentbridge.Name {
 		doc, pkg := documentbridge.Discover(s.ProjectTools, catalog)

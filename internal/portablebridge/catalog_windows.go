@@ -16,6 +16,7 @@ import (
 var ErrAccess = errors.New("项目授权、文件或工具版本已变化，请核对后重新授权")
 
 type Package struct {
+	native    bool
 	Directory string
 	Files     map[string]string
 }
@@ -30,6 +31,14 @@ type Approval struct {
 }
 
 func Discover(directory, id, versions string, catalog pluginhost.ToolCatalog) (Approval, Package) {
+	return discover(directory, id, versions, catalog, false)
+}
+
+// DiscoverNative stages the approved executable alone without adding an interpreter.
+func DiscoverNative(directory, id, versions string, catalog pluginhost.ToolCatalog) (Approval, Package) {
+	return discover(directory, id, versions, catalog, true)
+}
+func discover(directory, id, versions string, catalog pluginhost.ToolCatalog, native bool) (Approval, Package) {
 	var result Approval
 	var pkg Package
 	for _, row := range catalog.Tools {
@@ -51,10 +60,16 @@ func Discover(directory, id, versions string, catalog pluginhost.ToolCatalog) (A
 		}
 		defer f.Close()
 		raw, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-		if err != nil || len(raw) > 1<<20 || fmt.Sprintf("%x", sha256.Sum256(raw)) != row.DescriptorSHA256 || json.Unmarshal(raw, &pkg) != nil || pkg.Files["runtime/standalone.py"] == "" {
+		if err != nil || len(raw) > 1<<20 || fmt.Sprintf("%x", sha256.Sum256(raw)) != row.DescriptorSHA256 || json.Unmarshal(raw, &pkg) != nil || pkg.Files["Tool.exe"] == "" || !native && pkg.Files["runtime/standalone.py"] == "" {
 			return Approval{}, Package{}
 		}
 		pkg.Directory = dir
+		if native {
+			pkg.native = true
+			pkg.Files = map[string]string{"Tool.exe": pkg.Files["Tool.exe"]}
+			result = Approval{Directory: dir, Version: row.Version, Descriptor: row.DescriptorSHA256}
+			continue
+		}
 		py, _ := Runtime(dir)
 		if py == "" {
 			return Approval{}, Package{}

@@ -257,6 +257,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。需先允许工作区写入。成品只保存在本机项目，不自动发送。
 
+独立微信转写项目 WAV 时，暂停 Agent，在「模型与语音 → 可信私聊的项目文件」为指定联系人单独授权。将 `project-development` 和 `audio-cpp` 完整解压到 `publictools`。引擎和模型需自备。填写含 `runtime/engine/audiocpp_cli.exe`、配套运行库和 `models` 的本机资源目录，或填写 `audio.json` 的完整路径。只有一个 `sensevoice-*.gguf` 时可自动选择，多个模型请通过 `asr_model` 指定。资源放在项目外，详见 audio-cpp 的 README。允许读取项目文件，点击「核对本机转写资源」，确认引擎、模型和摘要后勾选转写。只需读权限，无需音频工坊。试问「请转写项目中的 录音.wav」。此工具在本机处理 WAV，转写文字会交给当前 AI。普通文件读取仍可能把文件内容交给模型。 启动后仅处理授权后的新私聊，回复可能包含转写文字。已有项目授权请先撤销再选择。
+
 独立微信剪辑音频时，将项目开发和音频工坊完整解压到 `publictools`，先允许工作区文件写入。暂停 Agent，在「模型与语音 → 可信私聊的项目文件」选联系人和项目目录，勾选读取和新建。核对音频工坊版本、路径及两份清单摘要，允许剪辑并确认授权。已有授权须先撤销再选择。启动后，可信联系人可在新私聊中请求「裁剪项目内的 录音.wav，保留前 3 秒，另存 片头.wav」。仅支持整数 PCM WAV，输入和输出各限 512 MiB。成品只保存到本机新文件，剪辑不会自动发送文件。
 
 引用消息时，工作台会核对当前账号、会话、AI 来源和本地收发记录。来源切换前、记忆已清空或无法核实的引用只处理本条新写的文字。旧版缺少来源记录，升级后部分历史引用和手动再试需要重新确认。可在核对授权后直接发起新请求。
@@ -506,7 +508,9 @@ def instructions(name, exe, key, app, version, *, native=False):
 4. 如需在独立 B 站或抖音中查读文档，请把项目开发和文档工坊两个完整目录放进 `publictools`。在「总览与聊天 → 项目文件」选择项目目录，勾选「读取文件」。展开文档工坊核对版本、路径和两份清单摘要，确认信任后勾选文档查读，再点「确认授权」。新授权会替换此工作台的上次项目授权。试着让助手读取 `报告.docx` 的前 500 字，带 OCR 的版本还可识别扫描 PDF。提取内容会返回当前模型。工作站的授权不会自动授予单独运行的工作台。
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
-5. 如需剪辑音频，将 `project-development` 和 `audio-workshop` 的完整目录放到 `publictools`。在独立 B 站或抖音的「总览与聊天 → 项目文件」选择项目目录，勾选「读取文件」和「新建文件」。核对音频工坊的版本、路径及两份清单摘要，勾选「音频剪辑」，确认授权。把整数 PCM WAV 放进项目，再试「从 录音.wav 第 2 秒开始保留 5 秒，转为单声道，另存为 片段.wav」。目标须为新文件，输入和输出各限 512 MiB。剪辑操作只向模型返回处理信息。普通文件读取仍可能将项目内容交给模型。
+5. 如需本机语音转写，在「总览与聊天 → 项目文件」授权。将 `project-development` 和 `audio-cpp` 完整解压到 `publictools`。引擎和模型需自备。填写含 `runtime/engine/audiocpp_cli.exe`、配套运行库和 `models` 的本机资源目录，或填写 `audio.json` 的完整路径。只有一个 `sensevoice-*.gguf` 时可自动选择，多个模型请通过 `asr_model` 指定。资源放在项目外，详见 audio-cpp 的 README。允许读取项目文件，点击「核对本机转写资源」，确认引擎、模型和摘要后勾选转写。只需读权限，无需音频工坊。试问「请转写项目中的 录音.wav」。此工具在本机处理 WAV，转写文字会交给当前 AI。普通文件读取仍可能把文件内容交给模型。
+
+   如需剪辑音频，将 `project-development` 和 `audio-workshop` 的完整目录放到 `publictools`。在独立 B 站或抖音的「总览与聊天 → 项目文件」选择项目目录，勾选「读取文件」和「新建文件」。核对音频工坊的版本、路径及两份清单摘要，勾选「音频剪辑」，确认授权。把整数 PCM WAV 放进项目，再试「从 录音.wav 第 2 秒开始保留 5 秒，转为单声道，另存为 片段.wav」。目标须为新文件，输入和输出各限 512 MiB。剪辑操作只向模型返回处理信息。普通文件读取仍可能将项目内容交给模型。
 6. 试着询问“列出当前项目根目录，读取 README.md”。要求写入前核对授权。使用「项目文件」里的「操作记录」检查写入结果。待核对时先看原文件，不能只靠模型回复判定操作完成。
 7. 每个应用同时保留一份桌面项目授权。退出项目会话后，只有同一登录、模型、工作站与人格、作品读取设置和同一版工具才能继续上次会话。撤销或重新授权不会把旧项目对话交给新会话。作品评论读取与文件权限分开。
 8. 如需恢复已回收的文件，在原授权仍有效时提供原相对路径、回收任务编号和文件 SHA-256。撤权后可从操作记录取回回收编号和会话编号，按下方示例用原版项目工具核对保留的副本。保留原工具及其私有数据。
@@ -1032,15 +1036,15 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.21"
+                version = "0.2.22"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.21"
+            version = "0.2.22"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.44"
+            version = "0.2.45"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

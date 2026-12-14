@@ -27,17 +27,19 @@ func stageTool(ctx context.Context, p Package, dir, python string) error {
 		return ErrAccess
 	}
 	defer root.Close()
-	py, index := Runtime(p.Directory)
-	if py == "" || py != python {
-		return ErrAccess
-	}
 	files := maps.Clone(p.Files)
-	files[pythonIndex] = py
-	for n, hash := range index {
-		if !fs.ValidPath(n) || strings.ContainsAny(n, "\\:") {
+	if !p.native {
+		py, index := Runtime(p.Directory)
+		if py == "" || py != python {
 			return ErrAccess
 		}
-		files["runtime/python/"+n] = hash
+		files[pythonIndex] = py
+		for n, hash := range index {
+			if !fs.ValidPath(n) || strings.ContainsAny(n, "\\:") {
+				return ErrAccess
+			}
+			files["runtime/python/"+n] = hash
+		}
 	}
 	for name, digest := range files {
 		if ctx.Err() != nil || !filepath.IsLocal(name) {
