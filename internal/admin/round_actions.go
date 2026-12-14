@@ -278,7 +278,11 @@ func (s *Server) retryTaskFromRound(ctx context.Context, in roundActionRequest) 
 		(message.ThreadID != taskSourceThread(previous) || previous.Sender != "" && previous.Sender != message.SenderID) {
 		return agentTask{}, errors.New("原始微信消息与执行回合来源不一致")
 	}
-	if err := s.resolveRoundRetryQuote(ctx, &message); err != nil {
+	allowed := s.manager.desktopHistory(ctx)
+	if !allowed(message) {
+		return agentTask{}, errors.New("当前来源无法核对原始微信消息")
+	}
+	if err := s.resolveRoundRetryQuote(ctx, &message, allowed); err != nil {
 		return agentTask{}, err
 	}
 	text := retryNativeText(message)
@@ -314,7 +318,7 @@ func (s *Server) retryTaskFromRound(ctx context.Context, in roundActionRequest) 
 			projected.IncomingMedia[i].Source = *source
 		}
 	}
-	unread, batchMedia, err := s.roundRetryUnread(ctx, in, message)
+	unread, batchMedia, err := s.roundRetryUnread(ctx, in, message, allowed)
 	if err != nil {
 		return agentTask{}, err
 	}
@@ -362,7 +366,7 @@ func retryNativeText(message linuxnative.Message) string {
 // The console supplies only candidate IDs. Every member of a reassembled
 // collection window is read from native WeChat and verified against the same
 // account, conversation and 30-second window before it reaches the new turn.
-func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, anchor linuxnative.Message) ([]companion.ConversationEvent, []companion.IncomingMediaRef, error) {
+func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, anchor linuxnative.Message, allowed func(linuxnative.Message) bool) ([]companion.ConversationEvent, []companion.IncomingMediaRef, error) {
 	if len(in.MessageIDs) < 2 {
 		return nil, nil, nil
 	}
@@ -385,7 +389,10 @@ func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, an
 			msg.ThreadID != anchor.ThreadID || at.Sub(anchorAt) > 30*time.Second || anchorAt.Sub(at) > 30*time.Second {
 			return nil, nil, errors.New("合并消息中有无法核对的原始微信消息")
 		}
-		if err := s.resolveRoundRetryQuote(ctx, &msg); err != nil {
+		if !allowed(msg) {
+			return nil, nil, errors.New("合并消息中有不属于当前模型来源的内容")
+		}
+		if err := s.resolveRoundRetryQuote(ctx, &msg, allowed); err != nil {
 			return nil, nil, err
 		}
 		projected := bot.NativeMessageInput(msg)
@@ -408,7 +415,7 @@ func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, an
 	return result, media, nil
 }
 
-func (s *Server) resolveRoundRetryQuote(ctx context.Context, message *linuxnative.Message) error {
+func (s *Server) resolveRoundRetryQuote(ctx context.Context, message *linuxnative.Message, allowed func(linuxnative.Message) bool) error {
 	if message == nil || !message.IsQuotedText() || message.Quote == nil {
 		return nil
 	}
@@ -424,6 +431,9 @@ func (s *Server) resolveRoundRetryQuote(ctx context.Context, message *linuxnativ
 		quote.Message.AccountID != message.AccountID || quote.Message.ThreadID != message.ThreadID ||
 		quote.Message.ServerID != message.Quote.ServerID || quote.Message.Type != message.Quote.Type {
 		return errors.New("原引用消息当前无法核对，尚未重试")
+	}
+	if !allowed(*quote.Message) {
+		return errors.New("当前账号和模型来源无法核对原引用，尚未重试")
 	}
 	message.ResolvedQuote = quote.Message
 	message.ReplyToSelf = quote.Message.Direction == "outgoing"

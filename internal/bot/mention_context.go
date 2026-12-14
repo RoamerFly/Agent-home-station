@@ -62,6 +62,9 @@ func (w *Worker) mentionHistoryVisible(ctx context.Context, m linuxnative.Messag
 	if m.ID == "" || m.ThreadID != thread || m.AccountID != w.source.Account() || m.SenderID == "" || m.Direction != "incoming" && m.Direction != "outgoing" || m.IsPassiveNotice() || !w.allowed[thread] {
 		return false
 	}
+	if w.config.ScopeHistory && !w.runtime.admitsHistory(m, w.mentionRecallGeneration(thread)) {
+		return false
+	}
 	if w.config.MentionHistoryAllowed != nil && !w.config.MentionHistoryAllowed(ctx, m) {
 		return false
 	}

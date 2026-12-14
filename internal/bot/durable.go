@@ -13,6 +13,8 @@ import (
 )
 
 type inboxItem struct {
+	RestrictedReply          bool                              `json:"restricted_reply,omitempty"`
+	HistoryHash              string                            `json:"history_hash,omitempty"`
 	RecallGeneration         int                               `json:"recall_generation,omitempty"`
 	ReceivedAt               time.Time                         `json:"received_at,omitzero"`
 	Mention                  *mentionReceipt                   `json:"mention,omitempty"`
@@ -812,7 +814,7 @@ func (w *Worker) pruneRuntime() {
 
 func inboxActivePhase(phase string) bool {
 	switch phase {
-	case "received", "processing", "read_pending", "sending", "model_running", "tool_running", "following":
+	case "received", "processing", "read_pending", "sending", "model_running", "retrying_model", "tool_running", "following":
 		return true
 	}
 	return false

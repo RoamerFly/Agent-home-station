@@ -71,12 +71,13 @@ class Platform:
         self.hold = threading.Event()
         self.release = threading.Event()
 
-    def incoming(self, thread, text):
+    def incoming(self, thread, text, **extra):
         index = str(len(self.events) + 1)
         key = "incoming-" + index
         self.messages[key] = dict(id=key, accountId=self.account, threadId=thread, senderId=FRIEND,
                                   type=1, body="/ai " + text, direction="incoming", serverId="400" + index,
                                   createdAt=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        self.messages[key].update(extra)
         self.events.append(dict(cursor=index, kind="message.committed",
                                 data=dict(messageId=key, threadId=thread, direction="incoming", origin="sync")))
         return key

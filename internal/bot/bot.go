@@ -34,6 +34,9 @@ type mediaSender interface {
 	SendMedia(context.Context, string, string, string) (linuxnative.ToolStatus, error)
 }
 type Config struct {
+	// Bind native context to the active per-source worker checkpoint.
+	ScopeHistory          bool
+	HistoryStore          *companion.Store
 	MentionHistoryAllowed func(context.Context, linuxnative.Message) bool
 	// ProtectQuote hides a verified outgoing message whose body belongs to a
 	// private, request-scoped host reply.
@@ -908,6 +911,19 @@ func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engin
 		case <-ctx.Done():
 			return
 		case <-time.After(w.replyDelay(character)):
+		}
+	}
+	if w.config.ScopeHistory {
+		private, ok := character.Tools.(interface{ PrivateReplyRequired() bool })
+		if input.RequestScopedReply || input.RecoveryPrivacy != nil || input.PrivateQuote != "" || ok && private.PrivateReplyRequired() {
+			input.RequestScopedReply = true
+			if item := w.mentionItem(input.Thread, input.TraceID); item != nil {
+				// The tool and its transient authorization are gone after a restart.
+				item.RestrictedReply = true
+				if w.persistErr = w.saveRuntime(); w.persistErr != nil {
+					return
+				}
+			}
 		}
 	}
 	if decision.QuoteReply {

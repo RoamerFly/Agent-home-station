@@ -69,6 +69,9 @@ func (w *Worker) recordIncoming(m linuxnative.Message) {
 				if item.ReceivedRecorded {
 					return
 				}
+				if w.config.ScopeHistory && m.Direction == "incoming" && item.Event.Data.ThreadID == m.ThreadID && item.Event.Data.Direction == m.Direction && m.AccountID == w.runtime.Account && w.allowed[m.ThreadID] && !m.IsPassiveNotice() {
+					item.HistoryHash = historyHash(m)
+				}
 				item.ReceivedRecorded = true
 				w.persistErr = w.saveRuntime()
 				break

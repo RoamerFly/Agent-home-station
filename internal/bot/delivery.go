@@ -103,6 +103,9 @@ func (w *Worker) acceptTextMemory(c *companion.Engine, input companion.Input, bu
 
 func (w *Worker) acceptTextMemoryAt(c *companion.Engine, input companion.Input, bubble int, text string, fallback time.Time) error {
 	if w.runtime != nil {
+		if item := w.mentionItem(input.Thread, input.TraceID); w.config.ScopeHistory && item != nil && item.RestrictedReply {
+			input.RequestScopedReply = true
+		}
 		for _, d := range w.runtime.Deliveries {
 			if d.Thread != input.Thread || d.Trace != input.TraceID || d.Bubble != bubble || d.State != "accepted" {
 				continue

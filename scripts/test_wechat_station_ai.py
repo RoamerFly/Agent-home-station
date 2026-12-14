@@ -110,7 +110,7 @@ def exercise(package, exe, root, browser, platform, model, output):
         station.close()
 
 
-def main():
+def main(scenario=exercise, platform_type=Platform):
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--package", type=Path)
@@ -121,7 +121,7 @@ def main():
             ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model, sync_playwright() as pw:
         root = Path(folder)
         package = args.package.resolve(strict=True) if args.package else build_station(root)
-        server.platform = Platform()
+        server.platform = platform_type()
         exe = compile_test(root, "http://127.0.0.1:" + str(server.server_port))
         model.calls, model.hold, model.retry = [], False, False
         model.pending, model.resume = threading.Event(), threading.Event()
@@ -130,13 +130,13 @@ def main():
         browser = pw.chromium.launch(channel="msedge", headless=True)
         try:
             with patch.dict(os.environ, LOCALAPPDATA=folder):
-                exercise(package, exe, root, browser, server.platform, model, args.output)
+                scenario(package, exe, root, browser, server.platform, model, args.output)
         finally:
             model.resume.set()
             browser.close()
             server.shutdown()
             model.shutdown()
-    print("PASS: WeChat station text, optional persona, restart, revocation, independent reply")
+    print("PASS WeChat station scenario:", scenario.__name__)
 
 
 if __name__ == "__main__":

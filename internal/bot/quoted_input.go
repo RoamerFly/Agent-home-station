@@ -32,6 +32,10 @@ func (w *Worker) readQuoteContext(ctx context.Context, m *linuxnative.Message) s
 	if original.ID == "" || original.ID == m.ID || m.Quote.ServerID == "" || original.ServerID != m.Quote.ServerID || original.Type != m.Quote.Type || original.ThreadID != m.ThreadID || original.AccountID != w.source.Account() {
 		return "\n[引用身份不匹配；仅处理本条用户新写的文字]"
 	}
+	if !w.historyVisible(ctx, *original) {
+		m.ResolvedQuote, m.ReplyToSelf = nil, false
+		return "\n[当前来源无法核实引用内容，仅处理本条新写的文字]"
+	}
 	if original.Direction == "outgoing" && w.config.ProtectQuote != nil && w.config.ProtectQuote(ctx, *original) {
 		m.PrivateQuote = original.ServerID
 		m.ResolvedQuote, m.ReplyToSelf = nil, false
