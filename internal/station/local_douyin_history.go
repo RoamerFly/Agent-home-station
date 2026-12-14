@@ -2,11 +2,10 @@ package station
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
+	"path/filepath"
 
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/pluginhost"
@@ -72,14 +71,7 @@ func (c *creatorAutomation) douyinHistory(ctx context.Context, q douyinHistoryIn
 		return empty, e
 	}
 	var a douyincoord.Archive
-	db, e := openDouyinAutoCommentLikes(ctx, h, owner.FishID, false)
-	if e == nil {
-		e = readOldDouyinLikes(ctx, db, owner.ID, catalog.AccountID, &a)
-		db.Close()
-		if e != nil {
-			return empty, douyincoord.ErrStorage
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
+	if e := a.ReadLikes(ctx, douyinAutoCommentLikesPath(h, owner.FishID), owner.ID, catalog.AccountID); e != nil {
 		return empty, douyincoord.ErrStorage
 	}
 	if e := c.oldDouyinReplies(ctx, owner.FishID, owner.ID, catalog.AccountID, record, &a); e != nil {
@@ -87,32 +79,6 @@ func (c *creatorAutomation) douyinHistory(ctx context.Context, q douyinHistoryIn
 	}
 	scope := localCheckpointKey("station-history", owner.FishID, owner.ID, record.Revision, record.ProfileEpoch)
 	return m.coord.MergeArchive(ctx, catalog.AccountID, scope, a, q.Confirm, q.Version, guard)
-}
-
-func readOldDouyinLikes(ctx context.Context, db *sql.DB, owner, account string, a *douyincoord.Archive) error {
-	// The grant and profile may have rotated. The database belongs to one
-	// workspace and stores the owner and creator UID digest on every row.
-	rows, e := db.QueryContext(ctx, `SELECT work_id,comment_id,state,submitted,code FROM comment_likes WHERE owner=? AND account=? AND (state='applied' OR submitted<>0)`, owner, account)
-	if e != nil {
-		return e
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var work, id, state, code string
-		var submitted int
-		if e := rows.Scan(&work, &id, &state, &submitted, &code); e != nil {
-			return e
-		}
-		switch {
-		case state == "applied" && (code == "already_applied" || code == "applied" && submitted == 1):
-			a.Add(work, id, douyincoord.State{Like: "liked"})
-		case submitted == 1 && state == "unknown" && code != "platform_rejected":
-			a.Add(work, id, douyincoord.State{Like: "uncertain"})
-		default:
-			a.Unverified++
-		}
-	}
-	return rows.Err()
 }
 
 func (c *creatorAutomation) oldDouyinReplies(ctx context.Context, fish, owner, account string, record localDouyinWebRecord, a *douyincoord.Archive) error {
@@ -167,27 +133,10 @@ func (c *creatorAutomation) oldDouyinReplies(ctx context.Context, fish, owner, a
 	if !record.NoticeAgent || !validDouyinNoticeAccount(record.NoticeAccount) {
 		return nil
 	}
-	db, e := openCreatorLedger(ctx, c.chat.home.dataDir)
-	if e != nil {
-		return e
-	}
-	defer db.Close()
 	scope := localCheckpointKey("creator-automation-v1", fish, owner, "douyin", record.NoticeAccount)
-	rows, e := db.QueryContext(ctx, `SELECT operation,id,work,root FROM event WHERE scope=? AND reply_state IN ('accepted','uncertain')`, scope)
-	if e != nil {
-		return e
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var operation, id, work, target string
-		if e := rows.Scan(&operation, &id, &work, &target); e != nil {
-			return e
-		}
-		if !verified[localCheckpointKey(operation, id, work, target)] {
-			a.Orphans++
-		}
-	}
-	return rows.Err()
+	return a.CheckEvents(ctx, filepath.Join(stationApplicationsDir(c.chat.home.dataDir), "creator-workbench", "rounds.sqlite"), scope, func(operation, id, work, target string) bool {
+		return verified[localCheckpointKey(operation, id, work, target)]
+	})
 }
 
 func addOldDouyinReply(a *douyincoord.Archive, j pluginhost.Job, q apphost.InteractionQuery, o localDouyinNoticeReplyOrigin) bool {

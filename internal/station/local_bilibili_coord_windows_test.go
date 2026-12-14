@@ -49,7 +49,9 @@ func TestBiliShareLegacyInteractions(t *testing.T) {
 	write("three", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"like","root":"107","state":"accepted"}`)
 	write("four", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"reply","root":"108","state":"accepted"}`)
 	write("bad", "{")
-	if n, e := b.shareReceipts(ctx, base, dir, scope, mid); e == nil || n != 0 {
+	archive := b.receiptArchive(dir, scope, mid)
+	live := func() bool { return true }
+	if n, e := archive.Merge(ctx, base, "", live); e == nil || n.Added != 0 {
 		t.Fatal(n, e)
 	}
 	h, err := bilicoord.Read(base, mid)
@@ -57,7 +59,22 @@ func TestBiliShareLegacyInteractions(t *testing.T) {
 		t.Fatal("partial migration", h, err)
 	}
 	write("bad", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"reply","root":"109","state":"not_submitted"}`)
-	if n, e := b.shareReceipts(ctx, base, dir, scope, mid); e != nil || n != 5 {
+	preview, e := archive.Merge(ctx, base, "", live)
+	if e != nil || preview.Changes != 5 || preview.Pending != 3 || preview.Added != 0 || preview.Version == "" {
+		t.Fatal(preview, e)
+	}
+	if _, err := archive.Merge(ctx, base, preview.Version, func() bool { return false }); err == nil {
+		t.Fatal("owner changed")
+	}
+	write("four", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"reply","root":"108","state":"unknown"}`)
+	if _, err := archive.Merge(ctx, base, preview.Version, live); err == nil {
+		t.Fatal("changed snapshot accepted")
+	}
+	if h, e := bilicoord.Read(base, mid); e != nil || len(h.Works) != 0 {
+		t.Fatal("unexpected writes", h, e)
+	}
+	write("four", `{"kind":"video","bvid":"BV1DEMO00001","account_mid":"104","action":"reply","root":"108","state":"accepted"}`)
+	if n, e := archive.Merge(ctx, base, preview.Version, live); e != nil || n.Added != 5 {
 		t.Fatal(n, e)
 	}
 	h, err = bilicoord.Read(base, mid)
@@ -68,7 +85,7 @@ func TestBiliShareLegacyInteractions(t *testing.T) {
 	if strings.Contains(string(raw), "private-") {
 		t.Fatal("private text copied")
 	}
-	if n, e := b.shareReceipts(ctx, base, dir, scope, mid); e != nil || n != 0 {
+	if n, e := archive.Merge(ctx, base, "", live); e != nil || n.Changes != 0 {
 		t.Fatal("not idempotent", n, e)
 	}
 	var draft string

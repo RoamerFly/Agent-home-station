@@ -353,9 +353,17 @@
             loginNotice = "本机已登记 " + value.targets + " 条评论，其中 " + value.pending + " 条操作结果待核对。";
           }
         }) : action("同步历史互动记录", async () => {
-          if (!window.confirm("将 UID " + account.mid + " 的历史互动状态同步到本机独立工作台？已有记录会保留。")) return;
-          const value = await send(biliURL + "/workbench/share-receipts", {account_mid: String(account.mid)});
-          if (String(value.account_mid) !== String(account.mid)) throw Error("账号已变化，请重新核对。");
+          const mid = String(account.mid);
+          const url = biliURL + "/workbench/share-receipts";
+          const preview = await send(url, {account_mid: mid});
+          if (preview.account_mid !== mid || String(getAccount()?.mid) !== mid || !preview.version) throw Error("请刷新后重新核对账号和互动记录。");
+          if (!preview.changes) {
+            loginNotice = "已核对，当前账号没有需要补齐的互动记录。";
+            return;
+          }
+          if (!window.confirm("将 UID " + mid + " 的历史互动状态同步到本机独立工作台？\n将新增或补齐 " + preview.changes + " 条评论，其中 " + preview.pending + " 条结果待核对。已有状态会保留，不会重新发送。")) return;
+          const value = await send(url, {account_mid: mid, version: preview.version});
+          if (value.account_mid !== mid || String(getAccount()?.mid) !== mid || value.added !== preview.changes) throw Error("请重新核对当前账号的同步结果。");
           loginNotice = "已同步，新增或补齐 " + value.added + " 条评论的处理状态。";
         });
         login.append(disclosure("bili-interactions", "本机互动记录", element("p", "muted", explain), control));
