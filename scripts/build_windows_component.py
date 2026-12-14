@@ -483,11 +483,12 @@ def instructions(name, exe, key, app, version, *, native=False):
             text += r"""
 ### 在总览与聊天中使用项目文件
 
-1. 将本工作台放到 `applications`，把项目开发工具 0.1.22 放在同级 `publictools\project-development`，也可用助手登记外部工具。登录本应用，保存工作站连接或独立 AI 设置。
+1. 将本工作台放到 `applications`，把项目开发工具 0.1.23 放在同级 `publictools\project-development`，也可用助手登记外部工具。登录本应用，保存工作站连接或独立 AI 设置。
 2. 进入「总览与聊天」的「项目文件」，核对工具版本、路径和可信来源给出的 Tool.exe SHA-256。填写本机项目文件夹完整路径。仅选择确实要给当前模型处理的目录。不要选择包含个人资料、登录数据或密钥的目录。
 3. 默认可列目录、读取和搜索。新建目录、新建文件、编辑、复制、重命名、移动、回收和恢复要单独选择。文件整理、编辑、回收和恢复需要同时勾选读取。确认后，模型可以直接在授权范围内操作，文件内容可发给当前模型。独立版聊天不开放项目进程、永久删除或整目录回收。
-4. 试着询问“列出当前项目根目录，读取 README.md”。要求写入前核对授权。使用「项目文件」里的「操作记录」检查写入结果。待核对时先看原文件，不能只靠模型回复判定操作完成。
-5. 每个应用同时保留一份桌面项目授权。退出项目会话后，只有同一登录、模型、工作站与人格、作品读取设置和同一版工具才能继续上次会话。撤销或重新授权不会把旧项目对话交给新会话。作品评论读取与文件权限分开。
+4. 如需在独立 B 站或抖音中查读文档，请把项目开发和文档工坊两个完整目录放进 `publictools`。在「总览与聊天 → 项目文件」选择项目目录，勾选「读取文件」。展开文档工坊核对版本、路径和两份清单摘要，确认信任后勾选文档查读，再点「确认授权」。新授权会替换此工作台的上次项目授权。试着让助手读取 `报告.docx` 的前 500 字，带 OCR 的版本还可识别扫描 PDF。提取内容会返回当前模型。工作站的授权不会自动授予单独运行的工作台。
+5. 试着询问“列出当前项目根目录，读取 README.md”。要求写入前核对授权。使用「项目文件」里的「操作记录」检查写入结果。待核对时先看原文件，不能只靠模型回复判定操作完成。
+6. 每个应用同时保留一份桌面项目授权。退出项目会话后，只有同一登录、模型、工作站与人格、作品读取设置和同一版工具才能继续上次会话。撤销或重新授权不会把旧项目对话交给新会话。作品评论读取与文件权限分开。
 6. 如需恢复已回收的文件，在原授权仍有效时提供原相对路径、回收任务编号和文件 SHA-256。撤权后可从操作记录取回回收编号和会话编号，按下方示例用原版项目工具核对保留的副本。保留原工具及其私有数据。
 
 """ + f"""~~~powershell
@@ -1016,10 +1017,10 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.17"
+            version = "0.2.18"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.40"
+            version = "0.2.41"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

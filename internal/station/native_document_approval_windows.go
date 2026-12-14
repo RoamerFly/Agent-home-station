@@ -3,15 +3,15 @@ package station
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
+
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
+
 	"net/http"
 	"os"
 	"path/filepath"
 
+	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/tooltask"
@@ -85,30 +85,6 @@ func (s *localProjectTools) readDocumentApproval(caller string) (documentApprova
 	return a, nil
 }
 
-const pythonIndex = "runtime/python/runtime-manifest.json"
-
-// The embedded interpreter has a separate file index outside plugin.json.
-func documentRuntime(p discoveredToolPackage) (string, map[string]string) {
-	root, err := workspacefs.OpenPath(p.directory)
-	if err != nil {
-		return "", nil
-	}
-	defer root.Close()
-	f, err := workspacefs.OpenRegular(root, filepath.FromSlash(pythonIndex))
-	if err != nil {
-		return "", nil
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	var index struct {
-		Files map[string]string `json:"files"`
-	}
-	if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &index) != nil || index.Files["python.exe"] == "" {
-		return "", nil
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(raw)), index.Files
-}
-
 func validDocument(p discoveredToolPackage) bool {
 	return p.ID == documentPackage && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && p.Files["runtime/standalone.py"] != "" && pluginhost.DependencyCompatible(">=0.1.16 <0.2.0", p.Version)
 }
@@ -140,7 +116,7 @@ func (s *localProjectTools) reviewDocument(ctx context.Context, v *localProjectT
 	r := &documentReview{}
 	var projects map[string]string
 	if v.CatalogState != "duplicate" && validDocument(p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
-		r.Python, _ = documentRuntime(p)
+		r.Python, _ = documentbridge.Runtime(p.directory)
 		if r.Python != "" {
 			r.Manifest = p.digest
 			projects = s.documentProjects(ctx)
@@ -210,7 +186,7 @@ func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecisi
 		}
 		v := nativePreview(p, "plugin.json")
 		project := s.documentProjects(ctx)[d.Caller]
-		next.Python, _ = documentRuntime(p)
+		next.Python, _ = documentbridge.Runtime(p.directory)
 		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || next.Python == "" || d.Review != documentReviewKey(d.Caller, project, a.Revision, p.digest, next.Python) {
 			return errDirectoryDenied
 		}
@@ -259,7 +235,7 @@ func (t *localToolSet) documentPackage(verify bool) (discoveredToolPackage, erro
 	if scan.conflicts[documentPackage] || !validDocument(p) || p.digest != a.Manifest {
 		return empty, errDirectoryDenied
 	}
-	if py, _ := documentRuntime(p); py == "" || py != a.Python {
+	if py, _ := documentbridge.Runtime(p.directory); py == "" || py != a.Python {
 		return empty, errDirectoryDenied
 	}
 	if verify {

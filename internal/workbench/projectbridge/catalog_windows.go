@@ -49,6 +49,11 @@ func Discover(directory string) (Program, pluginhost.ToolCatalog, error) {
 	return Program{Path: path, Version: tool.Version, Descriptor: tool.DescriptorSHA256, SHA256: fmt.Sprintf("%x", h.Sum(nil))}, catalog, nil
 }
 
+// SeparateDirectory excludes both a tool's tree and any parent that contains it.
+func SeparateDirectory(dir, program string) bool {
+	return filepath.IsAbs(program) && !overlapsProject(dir, program)
+}
+
 func overlapsProject(a, b string) bool {
 	inside := func(root, path string) bool {
 		rel, e := filepath.Rel(root, path)

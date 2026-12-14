@@ -1,4 +1,4 @@
-package station
+package documentbridge
 
 import (
 	"os/exec"
@@ -41,7 +41,7 @@ func runDocumentProcess(cmd *exec.Cmd) error {
 		if err == nil && !stopped {
 			status, _, _ := windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess").Call(uintptr(process))
 			if status != 0 {
-				err = errDirectoryDenied
+				err = ErrAccess
 			}
 		}
 		windows.CloseHandle(process)

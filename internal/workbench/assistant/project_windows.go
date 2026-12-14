@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
@@ -25,6 +26,7 @@ var errProjectTool = projectbridge.ErrTool
 
 type projectProgram = projectbridge.Program
 type projectGrant struct {
+	Document                documentbridge.Approval
 	Program                 projectProgram
 	Directory               string
 	History                 string
@@ -34,17 +36,18 @@ type projectGrant struct {
 	Ops                     []string
 }
 type projectRequest struct {
-	Action    string         `json:"action"`
-	Account   string         `json:"account"`
-	Login     string         `json:"login"`
-	Revision  string         `json:"revision"`
-	ReadCache bool           `json:"read_cache"`
-	Scope     string         `json:"scope"`
-	Project   string         `json:"project"`
-	Directory string         `json:"directory"`
-	Ops       []string       `json:"operations"`
-	Program   projectProgram `json:"approval"`
-	Before    string         `json:"before"`
+	Document  documentbridge.Approval `json:"document,omitempty"`
+	Action    string                  `json:"action"`
+	Account   string                  `json:"account"`
+	Login     string                  `json:"login"`
+	Revision  string                  `json:"revision"`
+	ReadCache bool                    `json:"read_cache"`
+	Scope     string                  `json:"scope"`
+	Project   string                  `json:"project"`
+	Directory string                  `json:"directory"`
+	Ops       []string                `json:"operations"`
+	Program   projectProgram          `json:"approval"`
+	Before    string                  `json:"before"`
 }
 
 func (s *Store) projectProgram() (projectProgram, pluginhost.ToolCatalog, error) {
@@ -66,7 +69,7 @@ func (s *Store) projectVersion(ctx context.Context, g projectGrant) (string, err
 
 func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
 	var live projectGrant
-	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
+	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
 		return errProjectChanged
 	}
 	v, e := s.projectVersion(ctx, g)
@@ -84,9 +87,15 @@ func (s *Store) projectSession(ctx context.Context, base, token string) (project
 	if !sessionDigest.MatchString(token) || s.record(projectRecord, &g, nil) != nil || g.ID != token || g.Base != base || s.projectCurrent(ctx, g) != nil {
 		return projectGrant{}, "", errProjectChanged
 	}
-	p, _, e := s.projectProgram()
+	p, catalog, e := s.projectProgram()
 	if e != nil || p != g.Program {
 		return projectGrant{}, "", errProjectTool
+	}
+	if g.Document.Descriptor != "" {
+		doc, _ := documentbridge.Discover(s.ProjectTools, catalog)
+		if !g.allows(documentbridge.Name) || doc != g.Document {
+			return projectGrant{}, "", documentbridge.ErrAccess
+		}
 	}
 	return g, fmt.Sprintf("%x", sha256.Sum256([]byte(base+":"+g.ID))), nil
 }
@@ -149,12 +158,18 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if e != nil {
 		return nil, e
 	}
+	doc, _ := documentbridge.Discover(s.ProjectTools, catalog)
 	if q.Action == "inspect" {
 		out := map[string]any{"approval": p}
+		if doc.Descriptor != "" {
+			out["document"] = doc
+		}
 		if e = s.record(projectRecord, &live, nil); e != nil {
 			return nil, e
 		}
 		if live.ID != "" && live.Base == base && live.Program == p && s.projectCurrent(ctx, live) == nil {
+			out["document_enabled"] = live.Document.Descriptor != ""
+			out["document_changed"] = live.Document.Descriptor != "" && live.Document != doc
 			out["previous"] = live.ID
 			out["directory"] = live.Directory
 			out["operations"] = live.Ops
@@ -165,13 +180,18 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errProjectChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if q.Document != (documentbridge.Approval{}) {
+		if doc.Descriptor == "" || q.Document != doc || !slices.Contains(q.Ops, "read") || !projectbridge.SeparateDirectory(dir, doc.Directory) {
+			return nil, documentbridge.ErrAccess
+		}
+	}
 	if e = p.Validate(s.base, s.ProjectTools, dir, q.Ops, catalog); e != nil {
 		return nil, e
 	}
 	if !lib.ChatAccount(owner, q.Login) {
 		return nil, errChatChanged
 	}
-	g := projectGrant{Program: p, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
+	g := projectGrant{Program: p, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
 	access := s.projectAccess(g)
 	local := projecttask.Access{Caller: "local-owner", State: access.State}
 	if local.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {
@@ -207,9 +227,15 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		if e := check(ctx); e != nil {
 			return e
 		}
-		now, _, e := s.projectProgram()
+		now, current, e := s.projectProgram()
 		if e != nil || now != g.Program {
 			return errProjectTool
+		}
+		if op == documentbridge.Name {
+			doc, _ := documentbridge.Discover(s.ProjectTools, current)
+			if doc != g.Document {
+				return documentbridge.ErrAccess
+			}
 		}
 		cfg, e := s.read()
 		if e != nil {
@@ -223,6 +249,13 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 			return errChatChanged
 		}
 		return check(ctx)
+	}
+	if op == documentbridge.Name {
+		doc, pkg := documentbridge.Discover(s.ProjectTools, catalog)
+		if doc != g.Document {
+			return "", documentbridge.ErrAccess
+		}
+		return pkg.Invoke(ctx, s.projectAccess(g), g.Authorization, "work", doc.Python, params, validate, check)
 	}
 	return chat.Invoke(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, op, params, validate, func(req tooltask.Request, receipt *tooltask.Receipt) error {
 		return s.logProjectChange(g, req, receipt)
