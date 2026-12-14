@@ -176,7 +176,7 @@ func (r stationHistoryRequest) segment(value string, out map[string]any) (any, e
 }
 
 func (a *stationConversationAccess) RetainToolOutput(ctx context.Context, name, result string) (string, error) {
-	if !a.read || !a.EphemeralToolResult(name) || name == "tool_output_read" || a.ValidateGenerationSources(ctx) != nil {
+	if !a.read || !a.historyOperation(name) || name == "tool_output_read" || a.ValidateGenerationSources(ctx) != nil {
 		return "", errHistoryGrant
 	}
 	if a.outputs == nil {

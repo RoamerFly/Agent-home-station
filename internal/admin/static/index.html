@@ -550,6 +550,14 @@
 <div><label for="project-path">项目目录</label><input type="text" id="project-path" placeholder="例如 D:\Projects\Demo" autocomplete="off"></div>
 </div>
 <div id="project-rights" class="field-grid"></div>
+<div id="project-document" hidden>
+<label class="switch-row"><span>信任此版本的文档工坊，允许查读</span><input type="checkbox" id="project-document-enable"><span class="switch" aria-hidden="true"></span></label>
+<p class="hint" id="project-document-scope"></p>
+<details><summary>核对文档工坊与运行环境</summary>
+<p class="hint" id="project-document-version"></p>
+<p class="hint" id="project-document-hashes"></p>
+</details>
+</div>
 <p class="hint">文件内容可能发给当前 AI 服务商，回复可能包含项目内容。仅选择愿意与该联系人和模型共享的目录。没有执行、永久删除或整目录删除权限。</p>
 <button type="button" class="secondary" id="project-grant">授权此私聊</button>
 </div>

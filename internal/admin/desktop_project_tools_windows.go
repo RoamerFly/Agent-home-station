@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/workbench/projectbridge"
@@ -76,12 +77,12 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	g, e := p.load()
-	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin {
+	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.Document != s.grant.Document {
 		return errDesktopProject
 	}
 	return nil
 }
-func (s *projectSession) check(ctx context.Context) error {
+func (s *projectSession) checkIdentity(ctx context.Context) error {
 	if s.grant.ID == "" || s.ValidateGenerationSources(ctx) != nil {
 		return errDesktopProject
 	}
@@ -96,7 +97,13 @@ func (s *projectSession) check(ctx context.Context) error {
 	if ai.Source == "station" && m.bridge.verify(ctx, m.dir, ai) != nil {
 		return errStationChanged
 	}
-	prog, _, e := projectbridge.Discover(p.tools)
+	return s.ValidateGenerationSources(ctx)
+}
+func (s *projectSession) check(ctx context.Context) error {
+	if err := s.checkIdentity(ctx); err != nil {
+		return err
+	}
+	prog, _, e := projectbridge.Discover(s.host.tools)
 	if e != nil || prog != s.grant.Program {
 		return errDesktopProject
 	}
@@ -104,6 +111,46 @@ func (s *projectSession) check(ctx context.Context) error {
 }
 
 const projectPrefix = "desktop_project_"
+
+func (g desktopGrant) documentAllowed() bool {
+	return g.Document.Descriptor != "" && g.Document.Python != "" && g.Allows("server_read")
+}
+
+// A missing optional tool must not disable the rest of the project grant.
+// Never substitute another document processor or forward the original file.
+func (s *projectSession) documentPackage() (documentbridge.Package, error) {
+	if !s.grant.documentAllowed() {
+		return documentbridge.Package{}, errDesktopProject
+	}
+	p := s.host
+	program, catalog, err := projectbridge.Discover(p.tools)
+	if err != nil || program != s.grant.Program {
+		return documentbridge.Package{}, errDesktopProject
+	}
+	doc, pkg := documentbridge.Discover(p.tools, catalog)
+	if doc != s.grant.Document {
+		return documentbridge.Package{}, documentbridge.ErrAccess
+	}
+	return pkg, nil
+}
+
+func (s *projectSession) readDocument(ctx context.Context, args json.RawMessage) (string, error) {
+	if !s.grant.documentAllowed() || s.checkIdentity(ctx) != nil {
+		return "", errDesktopProject
+	}
+	pkg, err := s.documentPackage()
+	if err != nil {
+		return "", err
+	}
+	validate := func(ctx context.Context) error {
+		if err := s.checkIdentity(ctx); err != nil {
+			return err
+		}
+		_, err := s.documentPackage()
+		return err
+	}
+	return pkg.Invoke(ctx, s.grant.Access("wechat"), s.grant.Authorization, "work", s.grant.Document.Python, args, validate, s.ValidateGenerationSources)
+}
 
 func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 	if s.grant.ID == "" {
@@ -117,9 +164,18 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		tools[i].Name = projectPrefix + strings.TrimPrefix(tools[i].Name, "server_")
 		tools[i].Description = "本机主人指定的私聊项目。" + strings.ReplaceAll(tools[i].Description, "server_read", projectPrefix+"read")
 	}
+	if _, err := s.documentPackage(); err == nil {
+		doc := documentbridge.Tool(s.grant.Document.PDF, s.grant.Document.OCR)
+		doc.Name = privateDocumentTool
+		doc.Description = "仅限当前可信私聊的授权项目，提取结果仅用于回复本私聊。" + doc.Description
+		tools = append(tools, doc)
+	}
 	return tools, nil
 }
 func (s *projectSession) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if name == privateDocumentTool {
+		return s.readDocument(ctx, args)
+	}
 	op := "server_" + strings.TrimPrefix(name, projectPrefix)
 	if !strings.HasPrefix(name, projectPrefix) || !s.grant.Allows(op) {
 		return "", errDesktopProject

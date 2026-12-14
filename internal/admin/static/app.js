@@ -74,6 +74,9 @@
   function resetProject(){
     projectRequest++;projectSnapshot=null;
     $('#project-info').textContent='';
+    $('#project-document').hidden=true;
+    $('#project-document-enable').checked=false;
+    $('#project-document-version').textContent=$('#project-document-hashes').textContent=$('#project-document-scope').textContent='';
     $('#project-fields').hidden=$('#project-revoke').hidden=$('#project-events').hidden=true;
     $('#project-events').replaceChildren();$('#project-thread').replaceChildren();$('#project-rights').replaceChildren();$('#project-path').value='';
   }
@@ -87,7 +90,13 @@
         body.thread=$('#project-thread').value;body.directory=$('#project-path').value.trim();
         body.operations=Array.from(document.querySelectorAll('#project-rights input:checked'),el=>el.value);
         if(!body.directory||!body.operations.length){info.textContent='请输入项目目录并选择权限。';return}
-        if(!window.confirm('允许 '+body.thread+' 在私聊中通过当前 AI 使用 '+body.directory+' 的以下权限？\n'+body.operations.map(op=>projectLabels[op]).join('、')))return;
+        const permissions=body.operations.map(op=>projectLabels[op]);
+        if($('#project-document-enable').checked){
+          if(!previous.document||!body.operations.includes('read')){info.textContent='请先核对文档工坊并允许读取文件。';return}
+          body.document=previous.document;
+          permissions.push('文档查读（提取的内容会交给当前 AI，可能回复给此联系人）');
+        }
+        if(!window.confirm('允许 '+body.thread+' 在私聊中通过当前 AI 使用 '+body.directory+' 的以下权限？\n'+permissions.join('、')))return;
       }
     }
     const id=++projectRequest;
@@ -113,7 +122,7 @@
       const source=v.source==='station'?'工作站 AI':'独立 AI';
       $('#project-revoke').hidden=!v.previous;
       if(v.previous){
-        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),source,v.warning].filter(Boolean).join(' · ');
+        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
         return;
       }
       if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}
@@ -128,11 +137,25 @@
         title.textContent=label;toggle.className='switch';toggle.setAttribute('aria-hidden','true');
         row.append(title,input,toggle);$('#project-rights').append(row);
       }
+      if(v.document){
+        const doc=v.document,read=$('#project-rights input[value="read"]'),toggle=$('#project-document-enable');
+        const kinds=['DOCX','XLSX',...(doc.pdf?['PDF']:[]),...(doc.ocr?['图片与扫描件 OCR']:[])];
+        $('#project-document-scope').textContent='需允许读取文件。支持 '+kinds.join('、')+'。仅处理授权项目中的文件副本，提取的文字将交给当前模型，可能回复给此联系人。';
+        $('#project-document-version').textContent=doc.version+' · '+doc.directory;
+        $('#project-document-hashes').textContent='工具清单 SHA-256 · '+doc.descriptor+' · Python 清单 SHA-256 · '+doc.python_sha256;
+        const sync=()=>{toggle.disabled=!read.checked;if(!read.checked)toggle.checked=false;};
+        read.addEventListener('change',sync);
+        sync();
+        $('#project-document').hidden=false;
+      }
       $('#project-fields').hidden=false;
     }catch(e){if(id===projectRequest)info.textContent=e.message}
   }
   for(const [key,action] of Object.entries({check:'status',grant:'grant',revoke:'revoke',history:'records'})){
     $('#project-'+key).addEventListener('click',()=>projectAction(action));
+  }
+  for(const field of ['project-thread','project-path']){
+    $('#'+field).addEventListener('input',()=>{$('#project-document-enable').checked=false;});
   }
   window.addEventListener('wechat-admin:logout',resetProject);
   let sourceCheck=0;

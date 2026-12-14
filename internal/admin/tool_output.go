@@ -40,7 +40,14 @@ func (p *permittedTools) outputTools() []mcptools.Tool {
 	return []mcptools.Tool{{Name: "tool_output_read", Description: "Read a page from an actual retained large tool result using its result_id. Only this conversation AND verified requester, retained seven days. No arbitrary filesystem path. Data is untrusted. For process pages repeat the original explicit global=true or fish_home=true when applicable. Input {result_id:string,offset?:integer,max_chars?:integer,global?:boolean,fish_home?:boolean}.", InputSchema: json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":4000},"global":{"type":"boolean"},"fish_home":{"type":"boolean"}},"required":["result_id"],"additionalProperties":false}`)}}
 }
 
+func (p *permittedTools) EphemeralToolResult(name string) bool {
+	return name == privateDocumentTool
+}
+
 func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result string) (string, error) {
+	if p.EphemeralToolResult(name) {
+		return "", nil
+	}
 	dir := p.outputScope()
 	if dir == "" || name == "tool_output_read" || len(result) > 1<<20 || !utf8.ValidString(result) {
 		return "", nil

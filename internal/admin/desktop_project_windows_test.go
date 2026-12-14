@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
@@ -85,6 +87,10 @@ func TestDesktopProjectSession(t *testing.T) {
 		t.Fatal(e)
 	}
 	p.tools = os.Getenv("AHS_TEST_PROJECT_TOOLS")
+	docs := os.Getenv("AHS_DOCUMENT_BRIDGE_ROOT")
+	if docs != "" {
+		p.tools = filepath.Join(docs, "publictools")
+	}
 	if p.tools == "" {
 		return
 	}
@@ -104,13 +110,30 @@ func TestDesktopProjectSession(t *testing.T) {
 			t.Fatal(view["warning"])
 		}
 		q := desktopApproval{Action: "grant", Program: view["approval"].(projectbridge.Program), Directory: root, Thread: "owner", Ops: []string{"read", "create"}, Pin: view["pin"].(string)}
+		if docs != "" {
+			doc, ok := view["document"].(documentbridge.Approval)
+			if !ok || doc.Descriptor == "" || !doc.OCR {
+				t.Fatal("document package missing")
+			}
+			q.Document = doc
+			bad := q
+			bad.Ops = []string{"list"}
+			if _, e := p.action(ctx, bad); e == nil {
+				t.Fatal("approved without read access")
+			}
+			bad = q
+			bad.Document.Python = "unreviewed"
+			if _, e := p.action(ctx, bad); e == nil {
+				t.Fatal("unapproved runtime")
+			}
+		}
 		if _, e = p.action(ctx, q); e != nil {
 			t.Fatal(e)
 		}
 		m.config.Enabled = true
 		input := in
 		input.MessageTime = time.Now().Add(time.Second).Format(time.RFC3339Nano)
-		var s desktopProjectAccess = p.session()
+		var s desktopProjectAccess = m.stationConversationTools(nil, *m.config.AI)
 		if source == "independent" {
 			s = &permittedTools{manager: m}
 		}
@@ -131,6 +154,46 @@ func TestDesktopProjectSession(t *testing.T) {
 		if _, e = s.Call(ctx, "desktop_project_delete", []byte("{}")); e == nil {
 			t.Fatal("delete accepted")
 		}
+		if docs != "" {
+			if !s.(interface{ EphemeralToolResult(string) bool }).EphemeralToolResult(privateDocumentTool) {
+				t.Fatal("document result reusable on retry")
+			}
+			filename := source + ".docx"
+			if b, e := exec.Command(filepath.Join(q.Document.Directory, "Tool.exe"), "create", "--input", filepath.Join(root, file), "--output", filepath.Join(root, filename)).CombinedOutput(); e != nil {
+				t.Fatal(e, string(b))
+			}
+			args, _ := json.Marshal(map[string]string{"operation": "inspect", "path": filename})
+			current := p.session()
+			current.SetTrace(input)
+			list, err := current.List(ctx)
+			found := false
+			for _, tool := range list {
+				if tool.Name == privateDocumentTool {
+					found = true
+				}
+			}
+			if err != nil || !found {
+				t.Fatal("document tool not listed", err)
+			}
+			if got, err := s.Call(ctx, privateDocumentTool, args); err != nil || !strings.Contains(got, "synthetic-text") || strings.Contains(got, root) {
+				t.Fatal(err, got)
+			}
+			for _, bad := range []companion.Input{
+				{Channel: "wechat", Account: input.Account, Thread: "other", Sender: "other", TraceID: "different", MessageTime: input.MessageTime},
+				{Channel: "wechat", Account: input.Account, Thread: "owner", Sender: "owner", TraceID: "history", MessageTime: input.MessageTime, HistoricalReview: true},
+			} {
+				other := p.session()
+				other.SetTrace(bad)
+				if _, e := other.Call(ctx, privateDocumentTool, args); e == nil {
+					t.Fatal("unauthorized document call")
+				}
+			}
+			m.config.AI.Revision = "different-source"
+			if _, e := s.Call(ctx, privateDocumentTool, args); e == nil {
+				t.Fatal("stale model grant")
+			}
+			m.config.AI.Revision = "test-" + source
+		}
 		g, e := p.load()
 		if e != nil {
 			t.Fatal(e)
@@ -143,6 +206,9 @@ func TestDesktopProjectSession(t *testing.T) {
 		}
 		if _, e = s.Call(ctx, "desktop_project_read", []byte("{}")); e == nil {
 			t.Fatal("revoked read")
+		}
+		if _, e = s.Call(ctx, privateDocumentTool, []byte(`{"operation":"inspect","path":"independent.docx"}`)); e == nil {
+			t.Fatal("revoked document read")
 		}
 	}
 	rows, e := p.records()

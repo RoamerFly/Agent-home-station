@@ -32,6 +32,10 @@ type desktopProjectHost interface {
 	handle(http.ResponseWriter, *http.Request)
 	session() desktopProjectAccess
 }
+
+// Document results must be obtained anew from the active private grant.
+const privateDocumentTool = "desktop_project_document"
+
 type desktopProjectAccess interface {
 	companion.ToolAccess
 	SetTrace(companion.Input)
