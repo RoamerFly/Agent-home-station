@@ -489,6 +489,13 @@ def instructions(name, exe, key, app, version, *, native=False):
     if app:
         if key in ("bilibili", "douyin"):
             text += r"""
+### 在独立 B 站或抖音中公开联网
+
+1. 在 `publictools` 放入完整的 `web-search` 或 `share-reader` 文件夹，两者可单独使用。无需项目开发工具或项目目录。
+2. 保存 AI 设置后进入「总览与聊天 → 公开联网」，展开工具信息核对版本、路径、工具清单与 Python 清单摘要。勾选需要的工具，点「开启联网」。
+3. 可请求「查询这个公开网页的主要内容并标明来源」、搜索关键词、读取 RSS 或 Atom、解析公开分享链接。请给出公开网址。公开读取不携带应用登录，视频号账号操作需要微信工作台。
+4. 检索词或网址会发送到公网，结果会交给当前模型。请勿输入私人信息。如已开启项目文件或本机作品权限，先核对是否允许同时联网。切换后使用单独的聊天记录。点击「关闭联网」可返回原会话，已发出的请求无法撤回。重启、切换 AI 或切换账号后须重新开启。查看历史记录不会恢复联网权限。
+
 ### 在总览与聊天中使用项目文件
 
 1. 将本工作台放到 `applications`，把项目开发工具 0.1.23 放在同级 `publictools\project-development`，也可用助手登记外部工具。登录本应用，保存工作站连接或独立 AI 设置。
@@ -1028,10 +1035,10 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.20"
+            version = "0.2.21"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.43"
+            version = "0.2.44"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

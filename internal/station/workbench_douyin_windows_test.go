@@ -20,6 +20,12 @@ func TestWorkbenchDouyinText(t *testing.T) {
 	if !douyinTextRequest(q) {
 		t.Fatal("application file query rejected")
 	}
+	for _, name := range []string{"public_web", "public_share"} {
+		q.Chat.Tools[0].Name = name
+		if !douyinTextRequest(q) {
+			t.Fatal(name)
+		}
+	}
 	q.Chat.Tools[0].Name = "server_execute"
 	if douyinTextRequest(q) {
 		t.Fatal("unexpected process tool")

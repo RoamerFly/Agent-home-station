@@ -6,7 +6,10 @@ window.createWorkbenchChat = function(host,api,files) {
   const {state,ui}=host;
   const douyin=host.app==="douyin";
   let revision="",scope="",readCache=false,sequence=0,active,project="",projectDialog,projectSummary="";
+  let publicID="",publicLabel="";
   function reset(){
+    if(publicID)void api("chat/public",{action:"revoke",public:publicID}).catch(()=>{});
+    publicID=publicLabel="";
     archive=null;
     projectDialog?.close();
     project="";
@@ -35,7 +38,7 @@ window.createWorkbenchChat = function(host,api,files) {
   }
   function query(action,extra={}){
     return {action,account:state.account?.mid||"",login:state.account?.revision||"",revision,
-      scope,read_cache:readCache,project,...extra};
+      scope,read_cache:readCache,project,...(publicID&&(action==="history"||action==="send")?{public:publicID}:{}),...extra};
   }
   function accept(result,older=false){
     if(scope&&result.scope!==scope){
@@ -139,7 +142,7 @@ window.createWorkbenchChat = function(host,api,files) {
     const page=archive;
     const {element,button,prettyTime}=ui;
     const label=item=>[item.source==="station"?"工作站 AI":"独立 AI",item.model,
-      item.inherit?"已继承人格":"",item.read_cache?"可读取本机作品":"",item.project?"项目文件":item.read_cache?"":"仅对话"].filter(Boolean).join(" · ");
+      item.inherit?"已继承人格":"",item.read_cache?"可读取本机作品":"",item.public?"公开联网":"",item.project?"项目文件":item.read_cache||item.public?"":"仅对话"].filter(Boolean).join(" · ");
     const actions=element("div","cw-tools");
     if(page.selected)actions.append(button("会话列表","quiet",()=>{
       if(page.busy)return;
@@ -183,6 +186,73 @@ window.createWorkbenchChat = function(host,api,files) {
     projectSummary=summary;
     redraw();
     void loadChat();
+  }
+  function switchPublic(id,label){
+    const draft=state.chatDraft,previous=project,summary=projectSummary;
+    reset();
+    project=previous;projectSummary=summary;
+    publicID=id;publicLabel=label;
+    state.chatDraft=draft;
+    redraw();
+    void loadChat();
+  }
+  async function publicAccess(){
+    if(projectDialog)return;
+    if(publicID){
+      const id=publicID;
+      try{
+        await api("chat/public",{action:"revoke",public:id});
+        if(publicID===id){publicID="";switchPublic("","");}
+      }catch(e){host.error("chat-history",e.message);redraw();}
+      return;
+    }
+    const {element,button}=ui;
+    const dialog=projectDialog=element("dialog","cw-project-dialog cw-panel");
+    const title=element("h3","cw-side-heading","公开联网");
+    dialog.setAttribute("aria-label","公开联网授权");
+    const status=element("p","cw-status","正在查找公开读取工具…");
+    status.setAttribute("role","status");
+    const close=button("取消","quiet",()=>dialog.close());
+    const actions=element("div","cw-tools",close),body=element("div","cw-shared-role");
+    dialog.append(title,body,status,actions);
+    host.panel.closest(".cw").append(dialog);
+    dialog.addEventListener("close",()=>{dialog.remove();if(projectDialog===dialog)projectDialog=null;},{once:true});
+    dialog.showModal();
+    const base=scope;
+    try{
+      const info=await api("chat/public",query("inspect"));
+      if(!dialog.open||scope!==base)return;
+      const selected=new Map();
+      const grant=button("开启联网","primary",async()=>{
+        if(scope!==base||!selected.size||grant.disabled)return;
+        grant.disabled=close.disabled=true;
+        try{
+          const readers=Object.fromEntries([...selected].map(([key])=>[key,info[key]]));
+          const result=await api("chat/public",query("grant",{readers}));
+          if(!dialog.open||scope!==base){await api("chat/public",{action:"revoke",public:result.public});return;}
+          switchPublic(result.public,[...selected.values()].join("、"));
+        }catch(e){status.textContent=e.message;grant.disabled=!selected.size;close.disabled=false;}
+      });
+      grant.disabled=true;
+      for(const [key,label] of [["web","网络搜索、网页和订阅源"],["share","公开分享链接"]]){
+        const pkg=info[key];
+        if(!pkg?.descriptor)continue;
+        const enable=element("input");
+        enable.type="checkbox";
+        enable.addEventListener("change",()=>{
+          if(enable.checked)selected.set(key,label);else selected.delete(key);
+          grant.disabled=!selected.size||close.disabled;
+        });
+        body.append(element("div","cw-project-rights",element("label","",enable,"信任并允许"+label)),
+          element("details","readonly",element("summary","",label+" "+pkg.version+" · 核对来源"),
+            element("div","",pkg.directory),element("div","","工具清单 SHA-256 · "+pkg.descriptor),
+            element("div","","Python 清单 SHA-256 · "+pkg.python_sha256)));
+      }
+      const local=[project?"项目文件":"",readCache?"本机作品":""].filter(Boolean);
+      status.textContent="当前模型可向公网发送网址或搜索词，读取结果会交给模型。请勿输入隐私信息。使用单独的聊天记录，退出后需重新授权。"+
+        (local.length?"本会话也允许访问"+local.join("和")+"，请确认可以同时联网。":"");
+      actions.prepend(grant);
+    }catch(e){status.textContent=e.message;status.className="cw-status error";}
   }
   async function projectAccess(){
     if(projectDialog)return;
@@ -368,13 +438,19 @@ window.createWorkbenchChat = function(host,api,files) {
     projectButton.title=project?projectSummary:"单独授权当前账号访问项目目录";
     if(project)header.querySelector("p").textContent=readCache?"项目文件与"+resources:"项目文件 · 已授权";
     header.insertBefore(projectButton,header.lastElementChild);
+    const internet=ui.button(publicID?"关闭联网":"公开联网","cw-auto-control",publicAccess);
+    internet.setAttribute("aria-pressed",String(!!publicID));
+    internet.disabled=!publicID&&(!scope||!!active||state.busy.has("chat-history"));
+    internet.title=publicID?publicLabel+" · 点击停用":"选择并核对公开读取工具";
+    if(publicID)header.querySelector("p").textContent=[project?"项目文件":"",readCache?resources:"","已联网"].filter(Boolean).join(" · ");
+    header.insertBefore(internet,header.lastElementChild);
     access.title=project?"请先退出项目会话再切换作品读取权限":linked?"切换"+resources+"的只读权限":douyin?"请先登录抖音账号":"请先登录 B 站账号";
     const history=ui.button("历史会话","quiet",()=>void readArchive());
     history.disabled=!!active||(douyin&&(!state.account||!!state.account.attempt_id));
     header.insertBefore(history,header.lastElementChild);
     header.insertBefore(access,header.lastElementChild);
     if(!state.chat.length){
-      const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":project?"可以先问我能操作哪些文件，再按项目内的相对路径交代任务。":readCache?
+      const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":publicID?"已允许"+publicLabel+"。请说明要查找的资料或提供公开链接。":project?"可以先问我能操作哪些文件，再按项目内的相对路径交代任务。":readCache?
         (douyin?"试试问我已同步哪些作品。"+(withComments?"也可以指定作品分析主评论或楼中楼。":"如需分析评论，请在账号与授权开启评论读取。"):"试试问我最近同步了哪些视频，或让我们一起分析某个视频下的评论。"):"聊聊新作品和创作思路。对话会交给当前模型，可能产生费用。";
       log.replaceChildren(ui.blank(hint),files());
     }

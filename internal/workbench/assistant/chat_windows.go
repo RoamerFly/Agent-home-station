@@ -14,6 +14,7 @@ import (
 	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/publicbridge"
 	"wechat-bot/internal/workbenchlink"
 )
 
@@ -30,6 +31,8 @@ type chatRequest struct {
 	ReadCache bool   `json:"read_cache"`
 	Project   string `json:"project,omitempty"`
 	grant     projectGrant
+	Public    string `json:"public,omitempty"`
+	network   *publicGrant
 	Scope     string `json:"scope"`
 	ID        string `json:"request_id"`
 	Text      string `json:"text"`
@@ -70,6 +73,7 @@ func resolveChatOwner(lib chatLibrary, account, login string) (string, error) {
 func (s *Store) registerChat(lifetime context.Context, mux *http.ServeMux, lib chatLibrary) {
 	s.registerArchive(mux, lib)
 	s.registerProjects(mux, lib)
+	s.registerPublic(mux, lib)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		var q chatRequest
 		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -139,6 +143,10 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		return out, err
 	}
 	q.grant = grant
+	q.network, scope, err = s.publicSession(scope, q.Public)
+	if err != nil {
+		return out, err
+	}
 	if (q.Action == "send" || q.Cursor != 0) && scope != q.Scope {
 		return out, errChatChanged
 	}
@@ -149,6 +157,9 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		current, e := s.read()
 		if e != nil || current != cfg || !lib.ChatAccount(q.Account, q.Login) {
 			return errChatChanged
+		}
+		if q.network != nil && s.public.Load() != q.network {
+			return publicbridge.ErrAccess
 		}
 		if grant.ID != "" {
 			return s.projectCurrent(ctx, grant)
@@ -185,7 +196,7 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		}
 		if !seen {
 			start := time.Now().UTC()
-			task := generation{ChatSession: scope, ChatCache: q.ReadCache, ChatProject: grant.ID != "", ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
+			task := generation{ChatSession: scope, ChatPublic: q.network != nil, ChatCache: q.ReadCache, ChatProject: grant.ID != "", ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
 			if cfg.Source == "station" {
 				task.Model = ""
 			}
@@ -277,6 +288,9 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 		input.Tools = lib.ChatTools()
 	}
 	input.Tools = append(input.Tools, q.grant.tools()...)
+	if q.network != nil {
+		input.Tools = append(input.Tools, q.network.readers.Tools()...)
+	}
 	var client *deepseek.Client
 	system := workbenchlink.ChatPromptFor(s.app, input.Tools)
 	if cfg.Source == "independent" {
@@ -335,8 +349,8 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			}
 			return answer, reads, nil
 		}
-		if len(input.Tools) == 0 || q.Account == "" {
-			return "", nil, errors.New("当前会话未授权读取本机作品和评论")
+		if len(input.Tools) == 0 {
+			return "", nil, errors.New("当前会话没有授权工具")
 		}
 		if len(input.Turns)+2*len(calls) > 119 {
 			return "", nil, errors.New("本轮已达到模型工具消息上限，请分次查询")
@@ -351,7 +365,11 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			}
 			var result string
 			var e error
-			if workbenchlink.IsProjectTool(d.Tool) {
+			if workbenchlink.IsPublicTool(d.Tool) {
+				result, e = s.publicCall(ctx, q, pin, cfg, d.Tool, d.Arguments, check)
+			} else if q.Account == "" {
+				return "", nil, errChatChanged
+			} else if workbenchlink.IsProjectTool(d.Tool) {
 				result, e = s.projectCall(ctx, q.grant, q.ID, len(reads), d.Tool, d.Arguments, check)
 			} else if q.ReadCache {
 				result, e = lib.ChatRead(ctx, q.Account, q.Login, d.Tool, d.Arguments)
@@ -365,6 +383,12 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 				return "", nil, err
 			}
 			label := "本人视频"
+			if d.Tool == publicbridge.Web {
+				label = "公开检索"
+			}
+			if d.Tool == publicbridge.Share {
+				label = "分享读取"
+			}
 			if d.Tool == "douyin_works" {
 				label = "本人作品"
 			}

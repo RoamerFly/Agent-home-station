@@ -183,7 +183,7 @@ func douyinTextRequest(req workbenchlink.Request) bool {
 			return false
 		}
 		for _, tool := range req.Chat.Tools {
-			if tool.Name != "douyin_works" && tool.Name != "douyin_comments" && !workbenchlink.IsProjectTool(tool.Name) {
+			if tool.Name != "douyin_works" && tool.Name != "douyin_comments" && !workbenchlink.IsProjectTool(tool.Name) && !workbenchlink.IsPublicTool(tool.Name) {
 				return false
 			}
 		}

@@ -112,12 +112,31 @@ func (p Package) Execute(ctx context.Context, in Input, arguments func(input, ou
 	}
 	defer pinned.Close()
 	digest := fmt.Sprintf("%x", h.Sum(nil))
-	dir := filepath.Join(tmp, "tool")
-	if err := stageTool(ctx, p, dir, in.Python); err != nil {
+	stdout, runErr, err := p.run(ctx, tmp, in.Python, args, in.Validate, in.Watch)
+	if err != nil {
 		return "", err
 	}
-	if err := in.Validate(ctx); err != nil {
-		return "", err
+	return finish(stdout, runErr, digest, revision, output)
+}
+
+// ExecutePublic uses the same pinned runtime without opening a project.
+// The public reader receives only its validated command arguments.
+func (p Package) ExecutePublic(ctx context.Context, python string, args []string, validate, watch func(context.Context) error) ([]byte, error, error) {
+	tmp, err := os.MkdirTemp("", "public-reader-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.RemoveAll(tmp)
+	return p.run(ctx, tmp, python, args, validate, watch)
+}
+
+func (p Package) run(ctx context.Context, tmp, python string, args []string, validate, watch func(context.Context) error) ([]byte, error, error) {
+	dir := filepath.Join(tmp, "tool")
+	if err := stageTool(ctx, p, dir, python); err != nil {
+		return nil, nil, err
+	}
+	if err := validate(ctx); err != nil {
+		return nil, nil, err
 	}
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -131,7 +150,7 @@ func (p Package) Execute(ctx context.Context, in Input, arguments func(input, ou
 			case <-run.Done():
 				return
 			case <-timer.C:
-				if e := in.Watch(run); e != nil {
+				if e := watch(run); e != nil {
 					cancel()
 					return
 				}
@@ -144,12 +163,12 @@ func (p Package) Execute(ctx context.Context, in Input, arguments func(input, ou
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 
-	err = runProcess(cmd)
+	err := runProcess(cmd)
 	stopped := run.Err() != nil
 	cancel()
 	<-done
-	if stopped || in.Validate(ctx) != nil {
-		return "", ErrAccess
+	if stopped || validate(ctx) != nil {
+		return nil, nil, ErrAccess
 	}
-	return finish(stdout.Bytes(), err, digest, revision, output)
+	return stdout.Bytes(), err, nil
 }

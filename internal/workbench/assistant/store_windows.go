@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workbenchlink"
@@ -15,6 +16,7 @@ import (
 )
 
 type Store struct {
+	public         atomic.Pointer[publicGrant]
 	dir, base, app string
 	ProjectTools   string
 	ActiveAccount  func() (string, error)
