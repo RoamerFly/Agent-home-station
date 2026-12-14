@@ -23,12 +23,15 @@ import (
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/projecttask"
+	"wechat-bot/internal/rvcbridge"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workspacefs"
 )
 
 type nativeTurn struct {
+	rvc          workshopApproval
+	rvcUsed      bool
 	voice        workshopApproval
 	voiceUsed    bool
 	media        workshopApproval
@@ -60,6 +63,7 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 	if err == nil && caller != "wechat" && a.Targets[caller] != "" {
 		t.native = &nativeTurn{live: live, approval: a, caller: caller}
 		t.native.media, _ = t.projectTools.readWorkshopApproval(mediaWorkshop, caller)
+		t.native.rvc, _ = t.projectTools.readWorkshopApproval(rvcWorkshop, caller)
 		t.native.voice, _ = t.projectTools.readWorkshopApproval(voiceWorkshop, caller)
 		t.native.tts, _ = t.projectTools.readWorkshopApproval(ttsWorkshop, caller)
 		t.native.asr, _ = t.projectTools.readWorkshopApproval(asrWorkshop, caller)
@@ -106,18 +110,23 @@ func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 			return e
 		}
 	}
+	if t.native.rvcUsed {
+		if _, e := t.nativeAudioPackage(rvcWorkshop); e != nil {
+			return e
+		}
+	}
 	if t.native.voiceUsed {
-		if _, e := t.speechPackage(voiceWorkshop); e != nil {
+		if _, e := t.nativeAudioPackage(voiceWorkshop); e != nil {
 			return e
 		}
 	}
 	if t.native.ttsUsed {
-		if _, e := t.speechPackage(ttsWorkshop); e != nil {
+		if _, e := t.nativeAudioPackage(ttsWorkshop); e != nil {
 			return e
 		}
 	}
 	if t.native.asrUsed {
-		if _, err := t.speechPackage(asrWorkshop); err != nil {
+		if _, err := t.nativeAudioPackage(asrWorkshop); err != nil {
 			return err
 		}
 	}
@@ -194,15 +203,21 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	if _, e := t.workspaceMediaPackage(); e == nil {
 		tools = append(tools, mediabridge.Tool(t.native.media.Media))
 	}
-	if _, e := t.speechPackage(voiceWorkshop); e == nil {
-		if tool := voicebridge.Tool(t.native.voice.Voice, t.projectTools.voiceRoot(t.native.caller)); tool.Name != "" {
+	if _, e := t.nativeAudioPackage(rvcWorkshop); e == nil {
+		a := t.native.rvc.RVC
+		if a.Confirm(a.Tool, t.projectTools.audioResourceRoot(t.native.caller), true, false) == nil {
+			tools = append(tools, rvcbridge.Tool(a))
+		}
+	}
+	if _, e := t.nativeAudioPackage(voiceWorkshop); e == nil {
+		if tool := voicebridge.Tool(t.native.voice.Voice, t.projectTools.audioResourceRoot(t.native.caller)); tool.Name != "" {
 			tools = append(tools, tool)
 		}
 	}
-	if _, e := t.speechPackage(ttsWorkshop); e == nil {
+	if _, e := t.nativeAudioPackage(ttsWorkshop); e == nil {
 		tools = append(tools, asrbridge.SpeechTool())
 	}
-	if _, err := t.speechPackage(asrWorkshop); err == nil {
+	if _, err := t.nativeAudioPackage(asrWorkshop); err == nil {
 		tools = append(tools, asrbridge.Tool())
 	}
 	if p, err := t.workshopPackage(documentOutputWorkshop, false); err == nil {

@@ -20,7 +20,7 @@ type workshopReview struct{}
 func (*localToolSet) callWorkspaceMedia(context.Context, json.RawMessage) (string, error) {
 	return "", errDirectoryDenied
 }
-func (*localToolSet) callWorkspaceSpeech(context.Context, string, json.RawMessage) (string, error) {
+func (*localToolSet) callWorkspaceNativeAudio(context.Context, string, json.RawMessage) (string, error) {
 	return "", errDirectoryDenied
 }
 

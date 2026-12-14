@@ -18,6 +18,7 @@ import (
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/rvcbridge"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/websession"
@@ -40,6 +41,7 @@ var audioWorkshop = workshop{audioPackage, "audio", ">=0.1.4 <0.2.0", "音频工
 // Workshop permission is narrower than project access and has its own
 // revision. Changing it must not retire in-flight project write tasks.
 type workshopApproval struct {
+	RVC      rvcbridge.Approval   `json:"rvc,omitzero"`
 	Voice    voicebridge.Approval `json:"voice,omitzero"`
 	Media    mediabridge.Approval `json:"media,omitzero"`
 	TTS      asrbridge.Approval   `json:"tts,omitzero"`
@@ -61,6 +63,7 @@ type workshopReview struct {
 }
 
 type workshopScope struct {
+	RVC         rvcbridge.Selection   `json:"rvc,omitempty"`
 	VoiceIDs    string                `json:"voice_ids,omitempty"`
 	Media       *mediabridge.Approval `json:"media,omitempty"`
 	Resources   string                `json:"resources,omitempty"`
@@ -112,7 +115,7 @@ func validWorkshop(kind workshop, p discoveredToolPackage) bool {
 	if kind.reader() && p.Files["runtime/ReadPublic.exe"] == "" {
 		return false
 	}
-	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && (kind.nativeSpeech() || p.Files["runtime/standalone.py"] != "") && pluginhost.DependencyCompatible(kind.versions, p.Version)
+	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && (kind.nativeAudioCLI() || p.Files["runtime/standalone.py"] != "") && pluginhost.DependencyCompatible(kind.versions, p.Version)
 }
 
 func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop) map[string]string {
@@ -163,10 +166,10 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 	show := false
 	var projects map[string]string
 	if v.CatalogState != "duplicate" && validWorkshop(kind, p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
-		if !kind.nativeSpeech() {
+		if !kind.nativeAudioCLI() {
 			r.Python, _ = documentbridge.Runtime(p.directory)
 		}
-		if r.Python != "" || kind.nativeSpeech() {
+		if r.Python != "" || kind.nativeAudioCLI() {
 			r.Manifest = p.digest
 			projects = s.workshopProjects(ctx, kind)
 			show = true
@@ -175,7 +178,10 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 	for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
 		a, err := s.readWorkshopApproval(kind, caller)
 		scope := workshopScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
-		if kind == voiceWorkshop {
+		if kind == rvcWorkshop {
+			scope.RVC = a.RVC.Selected
+			scope.Resources = a.RVC.Source
+		} else if kind == voiceWorkshop {
 			scope.Resources = a.Voice.Source
 			scope.VoiceIDs = a.Voice.IDs
 		} else if kind.speech() {
@@ -190,9 +196,13 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 		if project := projects[caller]; project != "" && err == nil {
 			scope.Review = workshopReviewKey(kind, caller, project, a.Revision, p.digest, r.Python)
 			scope.Active = a.Project == project && a.Manifest == p.digest && a.Python == r.Python
+			if kind == rvcWorkshop && scope.Active {
+				tool := a.RVC.Tool
+				scope.Active = tool.Directory == p.directory && tool.Descriptor == p.digest && a.RVC.Confirm(tool, s.audioResourceRoot(caller), true, false) == nil
+			}
 			if kind == voiceWorkshop && scope.Active {
 				tool := a.Voice.Tool
-				scope.Active = tool.Directory == p.directory && tool.Descriptor == p.digest && a.Voice.Confirm(tool, s.voiceRoot(caller), true) == nil
+				scope.Active = tool.Directory == p.directory && tool.Descriptor == p.digest && a.Voice.Confirm(tool, s.audioResourceRoot(caller), true) == nil
 			}
 			if kind.speech() && scope.Active {
 				tool := a.speechApproval(kind).Tool
@@ -226,6 +236,8 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 			v.NativeDocumentOutput = r
 		case audioWorkshop:
 			v.NativeAudio = r
+		case rvcWorkshop:
+			v.NativeRVC = r
 		case voiceWorkshop:
 			v.NativeVoice = r
 		case mediaWorkshop:
@@ -243,6 +255,7 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 }
 
 type workshopDecision struct {
+	RVC      rvcbridge.Approval   `json:"rvc,omitzero"`
 	Voice    voicebridge.Approval `json:"voice,omitzero"`
 	Media    mediabridge.Approval `json:"media,omitzero"`
 	TTS      asrbridge.Approval   `json:"tts,omitzero"`
@@ -285,17 +298,25 @@ func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d
 		}
 		v := nativePreview(p, "plugin.json")
 		project := s.workshopProjects(ctx, kind)[d.Caller]
-		if kind == voiceWorkshop {
+		if kind == voiceWorkshop || kind == rvcWorkshop {
 			dir := s.options.CatalogDirectory
 			catalog, e := pluginhost.DiscoverTools(dir)
 			if e != nil {
 				return errDirectoryDenied
 			}
-			tool, _ := voicebridge.Discover(dir, catalog)
-			if tool.Descriptor != p.digest || d.Voice.Tool != tool || d.Voice.Confirm(tool, s.voiceRoot("station"), true) != nil || d.Voice.Confirm(tool, s.voiceRoot("wechat"), true) != nil {
-				return errDirectoryDenied
+			if kind == rvcWorkshop {
+				tool, _ := rvcbridge.Discover(dir, catalog)
+				if tool.Descriptor != p.digest || d.RVC.Tool != tool || d.RVC.Confirm(tool, s.audioResourceRoot("station"), true, true) != nil || d.RVC.Confirm(tool, s.audioResourceRoot("wechat"), true, false) != nil {
+					return errDirectoryDenied
+				}
+				next.RVC = d.RVC
+			} else {
+				tool, _ := voicebridge.Discover(dir, catalog)
+				if tool.Descriptor != p.digest || d.Voice.Tool != tool || d.Voice.Confirm(tool, s.audioResourceRoot("station"), true) != nil || d.Voice.Confirm(tool, s.audioResourceRoot("wechat"), true) != nil {
+					return errDirectoryDenied
+				}
+				next.Voice = d.Voice
 			}
-			next.Voice = d.Voice
 		} else if kind.speech() {
 			chosen := d.ASR
 			if kind == ttsWorkshop {
@@ -320,11 +341,11 @@ func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d
 				next.Media = d.Media
 			}
 		}
-		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || (!kind.nativeSpeech() && next.Python == "") || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
+		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || (!kind.nativeAudioCLI() && next.Python == "") || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
-		if d.Caller == "wechat" || kind == mediaWorkshop || kind.reader() || kind.nativeSpeech() {
+		if d.Caller == "wechat" || kind == mediaWorkshop || kind.reader() || kind.nativeAudioCLI() {
 			next.Since = time.Now().UTC().Format(time.RFC3339Nano)
 		}
 	case "disable":

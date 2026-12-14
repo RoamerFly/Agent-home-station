@@ -217,6 +217,10 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 		s.reviewComfy(view, p)
 		return
 	}
+	if view.ID == rvcWorkshop.id {
+		s.reviewWorkshop(ctx, rvcWorkshop, view, p)
+		return
+	}
 	if view.ID == voiceWorkshop.id {
 		s.reviewWorkshop(ctx, voiceWorkshop, view, p)
 		return
@@ -434,7 +438,7 @@ func (s *localProjectTools) projectApprovalRoutes(owner *websession.Store, mux *
 	s.workshopApprovalRoute(asrWorkshop, nativeASRRoute, owner, mux)
 	s.workshopApprovalRoute(ttsWorkshop, nativeTTSRoute, owner, mux)
 	s.asrReviewRoute(owner, mux)
-	s.voiceReviewRoute(owner, mux)
+	s.audioResourceRoutes(owner, mux)
 	s.mediaReviewRoute(owner, mux)
 	s.workshopApprovalRoute(documentWorkshop, nativeDocumentRoute, owner, mux)
 	s.workshopApprovalRoute(documentOutputWorkshop, nativeDocumentOutputRoute, owner, mux)

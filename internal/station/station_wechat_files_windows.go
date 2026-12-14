@@ -14,6 +14,7 @@ import (
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/portablebridge"
+	"wechat-bot/internal/rvcbridge"
 	"wechat-bot/internal/voicebridge"
 
 	"wechat-bot/internal/agenthost"
@@ -31,6 +32,7 @@ func wechatFileRight(op string) bool {
 }
 
 type wechatFiles struct {
+	rvc          rvcbridge.Approval
 	voice        voicebridge.Approval
 	media        mediabridge.Approval
 	tts          asrbridge.Approval
@@ -108,8 +110,14 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 	// Workshop access never inherits the account-wide or group root.
 	if !in.IsGroup && !in.Surf && !in.Preview && !in.ReportOnly && in.Thread == in.Sender {
 		if in.PrivateQuote == "" && in.TaskID == "" && !in.HistoricalReview && !in.BackgroundResult && !in.ConversationDelivery {
+			if grant, e := s.readWorkshopApproval(rvcWorkshop, "wechat"); e == nil && p.Allows("server_write") && p.Allows("server_read") && grant.RVC.Allowed(p.dir) {
+				if _, e = s.nativeAudioPackage(rvcWorkshop, grant, a.Revision, sent); e == nil {
+					p.rvc = grant.RVC
+					p.pin = localCheckpointKey(p.pin, grant)
+				}
+			}
 			if grant, e := s.readWorkshopApproval(voiceWorkshop, "wechat"); e == nil && p.Allows("server_write") && grant.Voice.Allowed(p.dir) {
-				if _, e = s.speechPackage(voiceWorkshop, grant, a.Revision, sent); e == nil {
+				if _, e = s.nativeAudioPackage(voiceWorkshop, grant, a.Revision, sent); e == nil {
 					p.voice = grant.Voice
 					p.pin = localCheckpointKey(p.pin, grant)
 				}
@@ -122,7 +130,7 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 			}
 		}
 		if grant, e := s.readWorkshopApproval(asrWorkshop, "wechat"); e == nil && grant.Manifest != "" && grant.ASR.Allowed(p.dir) {
-			if _, err := s.speechPackage(asrWorkshop, grant, a.Revision, sent); err == nil {
+			if _, err := s.nativeAudioPackage(asrWorkshop, grant, a.Revision, sent); err == nil {
 				p.asr = grant.ASR
 				p.pin = localCheckpointKey(p.pin, grant)
 			}
@@ -130,7 +138,7 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 		p.bindWorkshop(s, documentWorkshop, a.Revision, sent)
 		if p.Allows("server_write") {
 			if grant, e := s.readWorkshopApproval(ttsWorkshop, "wechat"); e == nil && grant.Manifest != "" && grant.TTS.Allowed(p.dir) {
-				if _, err := s.speechPackage(ttsWorkshop, grant, a.Revision, sent); err == nil {
+				if _, err := s.nativeAudioPackage(ttsWorkshop, grant, a.Revision, sent); err == nil {
 					p.tts = grant.TTS
 					p.pin = localCheckpointKey(p.pin, grant)
 				}
@@ -192,6 +200,12 @@ func (t *stationAttachmentTools) listWechatFiles(ctx context.Context) []mcptools
 	if g.media.Tool.Descriptor != "" {
 		tool := mediabridge.Tool(g.media)
 		tool.Name = wechatFilePrefix + "media"
+		tool.Description = "仅当前微信本人私聊的项目。" + tool.Description
+		rows = append(rows, tool)
+	}
+	if g.rvc.Tool.Descriptor != "" && g.rvc.Confirm(g.rvc.Tool, g.dir, true, false) == nil {
+		tool := rvcbridge.Tool(g.rvc)
+		tool.Name = wechatFilePrefix + "rvc"
 		tool.Description = "仅当前微信本人私聊的项目。" + tool.Description
 		rows = append(rows, tool)
 	}
@@ -295,7 +309,11 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		g, action = g.account, suffix
 	}
 	op := "server_" + action
-	if action == "voice" {
+	if action == "rvc" {
+		if !g.rvc.Allowed(g.dir) || !g.Allows("server_write") || !g.Allows("server_read") {
+			return "", errWechatProject
+		}
+	} else if action == "voice" {
 		if !g.voice.Allowed(g.dir) || !g.Allows("server_write") {
 			return "", errWechatProject
 		}
@@ -380,7 +398,21 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 	}
 	ordinal := t.fileTurn.ordinal
 	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
-		return g.CreateProduct(ctx, "wechat", tools, catalog, t.trace.TraceID, ordinal, path, src, size, digest, check, log)
+		turn := t.trace.TraceID
+		if action == "rvc" {
+			turn += "/rvc/" + path
+		}
+		return g.CreateProduct(ctx, "wechat", tools, catalog, turn, ordinal, path, src, size, digest, check, log)
+	}
+	if action == "rvc" {
+		releaseRVC := s.markActive(rvcWorkshop.id)
+		defer releaseRVC()
+		tool, pkg := rvcbridge.Discover(tools, catalog)
+		if tool != g.rvc.Tool {
+			return "", errWechatProject
+		}
+		in := portablebridge.Input{Access: g.Access("wechat"), Version: g.Authorization, Root: "work", Validate: check, Watch: check}
+		return rvcbridge.Invoke(ctx, g.rvc, g.dir, pkg, in, raw, save)
 	}
 	if action == "voice" {
 		releaseVoice := s.markActive(voiceWorkshop.id)
