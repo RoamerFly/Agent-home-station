@@ -109,21 +109,36 @@ func recallVisible(ctx context.Context, store *companion.Store, m linuxnative.Me
 // A console action may run after the worker stops. Check its atomically
 // published checkpoint, never a different provider's logs or receipt archive.
 func CheckpointHistory(ctx context.Context, dir string, store *companion.Store) func(linuxnative.Message) bool {
-	deny := func(linuxnative.Message) bool { return false }
-	if ctx.Err() != nil || store == nil {
-		return deny
+	state := readHistoryCheckpoint(ctx, dir)
+	return func(m linuxnative.Message) bool {
+		return ctx.Err() == nil && store != nil && state.admitsHistory(m, store.NativeRecallGeneration(m.AccountID, m.ThreadID)) && recallVisible(ctx, store, m)
+	}
+}
+
+// MatchesRepairReceipt proves only that the exact incoming native message
+// was recorded by this worker. It does not permit delivery or recall. The
+// memory transaction must separately verify the reviewed legacy collision.
+func MatchesRepairReceipt(ctx context.Context, dir string, store *companion.Store, msg linuxnative.Message) bool {
+	if msg.Direction != "incoming" || store == nil {
+		return false
+	}
+	state := readHistoryCheckpoint(ctx, dir)
+	return ctx.Err() == nil && state.admitsHistory(msg, store.NativeRecallGeneration(msg.AccountID, msg.ThreadID))
+}
+
+func readHistoryCheckpoint(ctx context.Context, dir string) *runtimeState {
+	if ctx.Err() != nil {
+		return nil
 	}
 	f, err := os.Open(filepath.Join(dir, "messages-v2.json"))
 	if err != nil {
-		return deny
+		return nil
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, MaxDeliveryCheckpointBytes+1))
 	var state runtimeState
 	if err != nil || len(data) > MaxDeliveryCheckpointBytes || json.Unmarshal(data, &state) != nil || !SupportedDeliveryCheckpointVersion(state.Version) {
-		return deny
+		return nil
 	}
-	return func(m linuxnative.Message) bool {
-		return ctx.Err() == nil && state.admitsHistory(m, store.NativeRecallGeneration(m.AccountID, m.ThreadID)) && recallVisible(ctx, store, m)
-	}
+	return &state
 }

@@ -102,7 +102,7 @@ func (s *Server) memoryRoute(next http.HandlerFunc) http.HandlerFunc {
 			// imports or local tools. Never delegate them across sources.
 			switch r.Pattern {
 			case "POST /api/companion/memory/{id}/observe-share", "POST /api/companion/memory/{id}/reply-share", "POST /api/companion/memory/{id}/refresh-shares",
-				"POST /api/memory/{scope}/reconcile-native-source", "POST /api/memory/{scope}/source-conflicts", "POST /api/memory/{scope}/relationship-correction":
+				"POST /api/memory/{scope}/reconcile-native-source":
 				fail(w, 409, "该操作依赖独立模式的服务，当前工作站记忆未改动")
 				return
 			}
