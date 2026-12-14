@@ -82,8 +82,18 @@ func normalizeProcess(req tooltask.Request) (tooltask.Request, []byte, error) {
 	return req, args, nil
 }
 
+func stationProcessKey(req tooltask.Request, p processSpec) string {
+	return sumJSON([]any{req.Operation, req.Resources, p})
+}
+
 func processSpool(w workspace, binary, id string) (string, string) {
-	return filepath.Join(w.state, "component-tasks", ID, "process"), sumJSON([]string{w.scope, binary, id})
+	base := filepath.Join(w.state, "component-tasks", ID, "process")
+	// A station session already owns a private per-approval state root.
+	// Avoid repeating its tool and session hierarchy in the broker path.
+	if slices.Contains(w.roots["projects"].Allow, "station_execute") {
+		base = filepath.Join(w.state, "runs")
+	}
+	return base, sumJSON([]string{w.scope, binary, id})
 }
 
 func (a Access) resolveProcess(w workspace, req tooltask.Request, data []byte, binary string, store *pluginhost.Store) (tooltask.Plan, error) {
@@ -93,7 +103,16 @@ func (a Access) resolveProcess(w workspace, req tooltask.Request, data []byte, b
 		return plan, tooltask.ErrInvalid
 	}
 	root := w.roots[req.Resources[0]]
-	if !root.canReadTree(true) || !slices.Contains(root.Allow, "execute") {
+	// Only an approved host pipe can launch from a station registry.
+	// Status and output validation reconstruct the plan without running it.
+	station := req.Caller == "station" && req.Resources[0] == "projects" && slices.Contains(root.Allow, "station_execute")
+	allowed := slices.Contains(root.Allow, "execute")
+	if w.confirmPublication != nil {
+		allowed = station
+	} else if w.receiptOnly && station {
+		allowed = true
+	}
+	if !root.canReadTree(true) || !allowed {
 		return plan, tooltask.ErrDenied
 	}
 	plan.Authorization = w.scope
@@ -105,7 +124,7 @@ func (a Access) resolveProcess(w workspace, req tooltask.Request, data []byte, b
 	plan.Execute = func(ctx context.Context, save func(tooltask.Progress) error) tooltask.Outcome {
 		out := tooltask.Outcome{Progress: tooltask.Progress{Unit: "steps", Total: 3}}
 		var args []string
-		if json.Unmarshal(data, &args) != nil || sumJSON(args) != p.Arguments {
+		if w.receiptOnly || json.Unmarshal(data, &args) != nil || sumJSON(args) != p.Arguments {
 			out.ErrorCode = "invalid_request"
 			return out
 		}
@@ -273,6 +292,26 @@ func runProject(ctx context.Context, w workspace, req tooltask.Request, binary s
 	if e = step(); e != nil {
 		return e
 	}
+	// The host rechecks the foreground session after staging and throughout
+	// execution. Do not hold the owner's approval lock while the child runs.
+	confirm := func() error {
+		if err := check(); err != nil {
+			return err
+		}
+		if w.confirmPublication != nil {
+			if w.confirmPublication() != nil {
+				return tooltask.ErrDenied
+			}
+			if w.releasePublication != nil {
+				w.releasePublication()
+			}
+		}
+		return nil
+	}
+	if e = confirm(); e != nil {
+		return e
+	}
+	nextCheck := time.Now().Add(time.Second)
 	run, stop := context.WithTimeout(ctx, time.Duration(p.Seconds)*time.Second)
 	defer stop()
 	// Wait for the broker before dropping either mount. Poll the same private
@@ -295,7 +334,13 @@ wait:
 		case final = <-done:
 			break wait
 		case <-timer.C:
-			if e = check(); e != nil {
+			if w.confirmPublication != nil && !time.Now().Before(nextCheck) {
+				e = confirm()
+				nextCheck = time.Now().Add(time.Second)
+			} else {
+				e = check()
+			}
+			if e != nil {
 				stop()
 				<-done
 				break wait
@@ -369,6 +414,7 @@ func (a Access) readProcess(ctx context.Context, w workspace, req tooltask.Reque
 	if len(binary) != 64 || len(req.Resources) != 1 || tooltask.Decode(req.Parameters, &q) != nil || !idPattern.MatchString(q.Task) || q.Stream != "stdout" && q.Stream != "stderr" {
 		return "", nil, nil, tooltask.ErrInvalid
 	}
+	w.receiptOnly = true
 	svc, e := a.changeService(binary, w, nil)
 	if e != nil {
 		return "", nil, nil, e

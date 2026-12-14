@@ -612,6 +612,9 @@ p.publication-authorization-note,
 .native-project-settings input { flex: none; }
 .native-project-tasks, .native-project-task { display: grid; justify-items: start; gap: var(--s-2); padding-block: var(--s-2); border-top: 1px solid var(--border); min-width: 0; }
 .native-project-task > span { overflow-wrap: anywhere; }
+.native-project-output { min-width: 0; width: 100%; }
+.native-project-output:empty { display: none; }
+.native-project-output pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--s-2); border: 1px solid var(--border); user-select: text; }
 .native-project-tasks > div { max-width: 100%; }
 .native-project-scope { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-1) var(--s-3); border-bottom: 1px solid var(--border); padding-block: var(--s-2); }
 .native-project-rights { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-3); }

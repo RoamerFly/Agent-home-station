@@ -509,6 +509,8 @@ func stationFileChange(req tooltask.Request) bool {
 		return false
 	}
 	switch req.Operation {
+	case ProcessRun:
+		return req.Caller == "station" && req.Resources[0] == "projects"
 	case "server_mkdir", "server_write", "server_edit":
 		return true
 	case "server_copy", "server_rename", "server_move":
@@ -582,6 +584,13 @@ func FileChangeKey(req tooltask.Request) (key string, probe bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
+	if req.Operation == ProcessRun {
+		var spec processSpec
+		if tooltask.Decode(normalized.Parameters, &spec) != nil {
+			return "", false, tooltask.ErrInvalid
+		}
+		return stationProcessKey(req, spec), false, nil
+	}
 	var p changeSpec
 	if tooltask.Decode(normalized.Parameters, &p) != nil {
 		return "", false, tooltask.ErrInvalid
@@ -637,7 +646,7 @@ func (a Access) changeTask(ctx context.Context, req tooltask.Request, expected, 
 	if confirm != nil && req.Action != "submit" {
 		job, e := service.Store.ComponentJob(ctx, ID, a.Caller, req.TaskID)
 		var original tooltask.Request
-		if e != nil || tooltask.Decode(job.Arguments, &original) != nil || !stationSavedChange(original) || original.TaskID != req.TaskID || original.Caller != a.Caller || original.Tool != ID {
+		if e != nil || tooltask.Decode(job.Arguments, &original) != nil || !stationSavedChange(original) || (original.Operation == ProcessRun && req.Action == "recover") || original.TaskID != req.TaskID || original.Caller != a.Caller || original.Tool != ID {
 			return tooltask.Receipt{}, tooltask.ErrDenied
 		}
 	}

@@ -8,6 +8,7 @@ import (
 
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/websession"
 )
@@ -63,6 +64,12 @@ func (h *localChatService) projectTaskRoutes(s *websession.Store, mux *http.Serv
 			Revision string `json:"revision"`
 			Cursor   string `json:"cursor,omitempty"`
 			Limit    *int   `json:"limit,omitempty"`
+			Output   *struct {
+				Stream    string `json:"stream"`
+				Offset    int64  `json:"offset"`
+				PageBytes *int64 `json:"page_bytes,omitempty"`
+				Encoding  string `json:"encoding,omitempty"`
+			} `json:"output,omitempty"`
 			projectTaskCommand
 		}
 		if !websession.Decode(w, r, &input) {
@@ -91,6 +98,10 @@ func (h *localChatService) projectTaskRoutes(s *websession.Store, mux *http.Serv
 		})
 		t.bindNativeProject(live)
 		if !t.nativeWritable() || input.Revision != t.native.approval.Revision || t.native.caller != input.Caller {
+			unavailable()
+			return
+		}
+		if (input.Output != nil) != (input.Action == "output") {
 			unavailable()
 			return
 		}
@@ -127,6 +138,21 @@ func (h *localChatService) projectTaskRoutes(s *websession.Store, mux *http.Serv
 		}
 		if input.Cursor != "" || input.Limit != nil || !t.projectTaskVisible(r.Context(), input.ID) {
 			unavailable()
+			return
+		}
+		if o := input.Output; o != nil {
+			params := map[string]any{"process_task": input.ID, "stream": o.Stream, "offset": o.Offset, "encoding": o.Encoding}
+			if o.PageBytes != nil {
+				params["page_bytes"] = *o.PageBytes
+			}
+			raw, _ := json.Marshal(map[string]any{"operation": projecttask.ProcessRead, "parameters": params})
+			reply, err := t.callNativeProject(r.Context(), raw)
+			var page projecttask.QueryReply
+			if err != nil || tooltask.Decode([]byte(reply), &page) != nil || (page.State != "completed" && page.State != "partial") || !live() {
+				unavailable()
+				return
+			}
+			websession.Respond(w, 200, map[string]any{"result": page.Result, "continuation": page.Continuation})
 			return
 		}
 		raw, _ := json.Marshal(input.projectTaskCommand)

@@ -22,7 +22,8 @@ import (
 const nativeProjectRoute = "/api/local/project-tools/project-development/native"
 
 var projectWriteRights = map[string]string{"server_mkdir": "mkdir", "server_write": "create", "server_edit": "edit", "server_delete": "delete", "server_restore": "restore", "delete_directory": "delete_directory", "restore_directory": "restore_directory", "recursive": "recursive",
-	"server_copy": "copy_file", "server_move": "move_file", "server_rename": "rename_file",
+	projecttask.ProcessRun: "station_execute",
+	"server_copy":          "copy_file", "server_move": "move_file", "server_rename": "rename_file",
 	"copy_directory": "copy_directory", "move_directory": "move_directory", "rename_directory": "rename_directory",
 	"permanent_file": "permanent_file", "permanent_directory": "permanent_directory", "permanent_recursive": "permanent_recursive",
 }
@@ -40,6 +41,7 @@ func stationRight(version, op string) string {
 var projectQueries = []string{"server_status", "server_list", "server_read", "server_search"}
 
 type projectBuild struct {
+	CanRun         bool   `json:"can_run,omitempty"`
 	CanTransfer    bool   `json:"can_transfer,omitempty"`
 	CanPurge       bool   `json:"can_purge,omitempty"`
 	CanDeleteTree  bool   `json:"can_delete_tree,omitempty"`
@@ -61,14 +63,15 @@ type projectApproval struct {
 }
 
 type projectReview struct {
-	TaskControls bool                `json:"task_controls,omitempty"`
-	Writes       map[string][]string `json:"writes,omitempty"`
-	Revision     string              `json:"revision"`
-	Candidate    *projectBuild       `json:"candidate,omitempty"`
-	Approved     *projectBuild       `json:"approved,omitempty"`
-	Targets      []string            `json:"targets"`
-	Active       []string            `json:"active"`
-	Review       string              `json:"review,omitempty"`
+	ProcessEnabled bool                `json:"process_enabled,omitempty"`
+	TaskControls   bool                `json:"task_controls,omitempty"`
+	Writes         map[string][]string `json:"writes,omitempty"`
+	Revision       string              `json:"revision"`
+	Candidate      *projectBuild       `json:"candidate,omitempty"`
+	Approved       *projectBuild       `json:"approved,omitempty"`
+	Targets        []string            `json:"targets"`
+	Active         []string            `json:"active"`
+	Review         string              `json:"review,omitempty"`
 }
 
 type projectDecision struct {
@@ -125,6 +128,8 @@ func projectCandidate(p discoveredToolPackage, v *nativeComponentStatus) *projec
 	for _, op := range []string{"server_copy", "server_copy_preview", "server_move", "server_rename"} {
 		build.CanTransfer = build.CanTransfer && slices.Contains(v.Capabilities, op)
 	}
+	build.CanRun = build.CanWrite && pluginhost.DependencyCompatible(">=0.1.22 <0.2.0", v.Version) && slices.Contains(p.Permissions, "process.execute") &&
+		slices.Contains(v.Capabilities, "server_copy_preview") && slices.Contains(v.Capabilities, projecttask.ProcessRun) && slices.Contains(v.Capabilities, projecttask.ProcessRead)
 	return build
 }
 
@@ -133,6 +138,8 @@ func (b projectBuild) permits(op string) bool {
 		return false
 	}
 	switch op {
+	case projecttask.ProcessRun:
+		return b.CanRun
 	case "server_copy", "server_move", "server_rename", "copy_directory", "move_directory", "rename_directory":
 		return b.CanTransfer
 	case "server_delete":
@@ -146,7 +153,7 @@ func (b projectBuild) permits(op string) bool {
 	case "permanent_file", "permanent_directory", "permanent_recursive":
 		return b.CanPurge
 	case "recursive":
-		return b.CanDeleteTree || b.CanRestoreTree || b.CanTransfer
+		return b.CanDeleteTree || b.CanRestoreTree || b.CanTransfer || b.CanRun
 	default:
 		return projectWriteRights[op] != ""
 	}
@@ -212,7 +219,7 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 	if candidate == nil && len(a.Targets) == 0 && a.Revision == "" {
 		return
 	}
-	v := &projectReview{Revision: a.Revision, Candidate: candidate}
+	v := &projectReview{Revision: a.Revision, Candidate: candidate, ProcessEnabled: s.grants.View().Process}
 	view.NativeProject = v
 	_, key := s.projectOwner()
 	if key != "" && candidate != nil {
@@ -292,7 +299,11 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 			if slices.Contains(ops, "permanent_recursive") && !slices.Contains(ops, "permanent_directory") {
 				return errDirectoryDenied
 			}
-			if slices.Contains(ops, "recursive") && !slices.Contains(ops, "delete_directory") && !slices.Contains(ops, "restore_directory") && !projectTransferTree(ops) {
+			run := slices.Contains(ops, projecttask.ProcessRun)
+			if run && (caller != "station" || !s.grants.View().Process || !slices.Contains(ops, "recursive")) {
+				return errDirectoryDenied
+			}
+			if !run && slices.Contains(ops, "recursive") && !slices.Contains(ops, "delete_directory") && !slices.Contains(ops, "restore_directory") && !projectTransferTree(ops) {
 				return errDirectoryDenied
 			}
 			for i, op := range ops {

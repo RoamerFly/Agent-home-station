@@ -132,7 +132,7 @@ func TestNativeProjectApproval(t *testing.T) {
 	}
 	req := tooltask.Request{Protocol: 1, Caller: "station", Action: "query", TaskID: "read", Tool: projecttask.ID, Operation: "server_read", Resources: []string{"projects"}, Parameters: json.RawMessage(`{"path":"test.txt"}`)}
 	version := current.native.approval.Targets["station"]
-	if _, err = verifyProjectQuery(t.Context(), access, req, version, []byte(`{"state":"completed","result":"forged"}`)); err == nil {
+	if _, err = verifyProjectQuery(t.Context(), access, req, version, "", []byte(`{"state":"completed","result":"forged"}`)); err == nil {
 		t.Fatal("forged result")
 	}
 	live = false

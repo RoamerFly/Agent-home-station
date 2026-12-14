@@ -98,16 +98,26 @@ func permitsProjectChange(grants []string, op string, params json.RawMessage) bo
 	return slices.Contains(grants, strings.TrimPrefix(op, "server_")+"_directory") && (!p.Directory.Recursive || slices.Contains(grants, "recursive"))
 }
 
+func (t *localToolSet) nativeRunAllowed() bool {
+	if t.inspectOnly || t.process == nil || !t.nativeWritable() || t.native.caller != "station" || t.creatorApp != "" || !t.grants.Process || !t.grants.Files {
+		return false
+	}
+	ops := t.native.approval.Writes["station"]
+	return slices.Contains(ops, projecttask.ProcessRun) && slices.Contains(ops, "recursive")
+}
+
 func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	if !t.nativeWritable() {
 		return nil
 	}
+	allowed := t.native.approval.Writes[t.native.caller]
+	operations := slices.DeleteFunc(projectChangeOps(allowed), func(op string) bool { return op == projecttask.ProcessRun })
 	actions := []string{"status"}
-	description := "按 task_id 查询当前入口和批准版本下的原写入任务。默认 status 只返回历史回执，当前文件请另行读取。"
+	description := "按 task_id 查询当前入口和批准版本下的原任务。隔离进程仅可查询与取消，不可恢复重跑。默认 status 只返回历史回执，当前文件请另行读取。"
 	if t.canControlProject() {
 		actions = append(actions, "cancel")
 		description += " cancel 请求取消在途任务，须继续查询直至确认，已完成的操作不会撤回。"
-		if !t.inspectOnly && !t.projectPaused() {
+		if len(operations) > 0 && !t.inspectOnly && !t.projectPaused() {
 			actions = append(actions, "recover")
 			description += " 仅在原工具进程已退出且状态仍不明时，用 recover 核对原操作是否提交。可能恢复原件或核实已提交的结果，不会重新删除。无法核实时保留现场，禁止重复提交。"
 		}
@@ -117,8 +127,14 @@ func (t *localToolSet) nativeChangeTools() []mcptools.Tool {
 	if t.inspectOnly || t.projectPaused() {
 		return tools
 	}
-	allowed := t.native.approval.Writes[t.native.caller]
-	operations := projectChangeOps(allowed)
+	if t.nativeRunAllowed() {
+		tools = append(tools, mcptools.NewTool(nativeRunName,
+			"在当前 projects 子目录的临时隔离副本中运行 .py 或 .exe。先用 project_workspace_query 的 server_copy_preview 和 recursive=true 逐页核对，沿用 source、directory、resource_version、expected_sha256。program 相对副本根，args 按参数逐个传入，timeout_seconds 默认 60 秒。不会回写源项目。保存 task_id，用 server_process_read 分页读取 stdout 或 stderr。结果未确认时先查原任务，禁止自动重跑。",
+			`{"type":"object","additionalProperties":false,"required":["source","directory","resource_version","expected_sha256","program"],"properties":{"source":{"type":"string"},"directory":{"type":"object","additionalProperties":false,"required":["recursive","entries"],"properties":{"recursive":{"type":"boolean","enum":[true]},"entries":{"type":"integer","minimum":2}}},"resource_version":{"type":"string"},"expected_sha256":{"type":"string"},"program":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"timeout_seconds":{"type":"integer","minimum":1}}}`))
+	}
+	if len(operations) == 0 {
+		return tools
+	}
 	ops, _ := json.Marshal(operations)
 	info := "独立项目开发工具，路径相对当前入口的 projects。只允许 operation 枚举中的操作。"
 	fields := `"path":{"type":"string"}`
@@ -309,22 +325,27 @@ func (t *localToolSet) callNativeChange(ctx context.Context, name string, raw js
 			return localProcessJSON(map[string]any{"protocol": tooltask.Protocol, "tool": projecttask.ID, "caller": n.caller, "task_id": status.ID, "state": "rejected", "error_code": "access_denied"})
 		}
 		req.Action, req.TaskID = status.Action, status.ID
-		if req.Action == "recover" && n.approval.Build.CanRestore {
+		if req.Action == "recover" && (n.approval.Build.CanRestore || n.approval.Build.CanRun) {
 			// A recovery may consume the backup of an interrupted restore.
 			probe := req
 			probe.Action = "status"
 			prior, e := access.ChangeTask(ctx, probe, n.approval.Targets[n.caller], strings.ToLower(n.approval.Build.Binary))
-			if e != nil || prior.State == "rejected" || !permitsProjectChange(n.approval.Writes[n.caller], prior.Operation, prior.Effective) || prior.Operation == "server_restore" && !t.trackRestore(ctx, prior.Effective) {
+			if e != nil || prior.State == "rejected" || prior.Operation == projecttask.ProcessRun || !permitsProjectChange(n.approval.Writes[n.caller], prior.Operation, prior.Effective) || prior.Operation == "server_restore" && !t.trackRestore(ctx, prior.Effective) {
 				return "", errDirectoryDenied
 			}
 		}
 		return t.projectReceipt(ctx, access, exe, req)
+	case nativeRunName:
+		if !t.nativeRunAllowed() || !t.processAvailable(ctx) {
+			return "", errDirectoryDenied
+		}
+		req.Action, req.Operation, req.Parameters, req.Resources = "submit", projecttask.ProcessRun, raw, []string{"projects"}
 	case nativeChangeName:
 		var args struct {
 			Operation  string          `json:"operation"`
 			Parameters json.RawMessage `json:"parameters"`
 		}
-		if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !permitsProjectChange(n.approval.Writes[n.caller], args.Operation, args.Parameters) {
+		if t.inspectOnly || tooltask.Decode(raw, &args) != nil || args.Operation == projecttask.ProcessRun || !permitsProjectChange(n.approval.Writes[n.caller], args.Operation, args.Parameters) {
 			return "", errDirectoryDenied
 		}
 		req.Action, req.Operation, req.Parameters, req.Resources = "submit", args.Operation, args.Parameters, []string{"projects"}
@@ -423,7 +444,7 @@ func (t *localToolSet) guardedProjectOutput(ctx context.Context, cmd *exec.Cmd, 
 		var challenge projecttask.CommitChallenge
 		if tooltask.Decode(line, &challenge) == nil && challenge.TaskID == req.TaskID && challenge.Nonce != "" {
 			if challenge.Released {
-				if unlock == nil || nonce != challenge.Nonce || !t.native.approval.Build.CanPurge {
+				if unlock == nil || nonce != challenge.Nonce || !(t.native.approval.Build.CanPurge || req.Operation == projecttask.ProcessRun && t.native.approval.Build.CanRun) {
 					return nil, errDirectoryDenied
 				}
 				unlock()
@@ -440,6 +461,9 @@ func (t *localToolSet) guardedProjectOutput(ctx context.Context, cmd *exec.Cmd, 
 			}
 			if err = t.ValidateGenerationSources(ctx); err == nil {
 				_, _, err = t.nativeAccess(ctx)
+			}
+			if req.Operation == projecttask.ProcessRun && (!t.nativeRunAllowed() || !t.processAvailable(ctx) || t.projectPaused() || !t.projectTaskVisible(ctx, req.TaskID)) {
+				err = errDirectoryDenied
 			}
 			if err != nil || !t.native.live() || ctx.Err() != nil {
 				// An EOF rejects publication. Let the CLI discard its staging

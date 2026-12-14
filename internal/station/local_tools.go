@@ -23,6 +23,7 @@ const (
 	nativeQueryName  = "project_workspace_query"
 	nativeChangeName = "project_workspace_change"
 	nativeTaskName   = "project_workspace_task"
+	nativeRunName    = "project_workspace_run"
 )
 
 type localToolSet struct {
@@ -360,7 +361,7 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 			return "", apphost.ErrObservationForbidden
 		}
 	}
-	if name == nativeChangeName || name == nativeTaskName {
+	if name == nativeChangeName || name == nativeTaskName || name == nativeRunName {
 		return t.callNativeChange(ctx, name, raw)
 	}
 	if name == nativeQueryName {

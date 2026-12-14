@@ -65,7 +65,7 @@ def verify_comment_download(browser, static):
 
 
 BILI_PREVIEWS = {f"0.2.{i}" for i in range(39)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(21)}
+PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(23)}
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -123,6 +123,12 @@ def verify_ui(origin, offline, capabilities, version):
             expect(dialog.get_by_label("我信任此版本")).not_to_be_checked()
             if PROJECT_PREVIEWS.get(version, -1) >= 16:
                 expect(dialog.get_by_label("B 站 · 编辑文件")).to_be_disabled()
+                if PROJECT_PREVIEWS[version] >= 21:
+                    expect(dialog.get_by_label("主聊天 · 复制文件")).not_to_be_checked()
+                    expect(dialog.get_by_label("主聊天 · 移动目录")).not_to_be_checked()
+                if PROJECT_PREVIEWS[version] >= 22:
+                    expect(dialog.get_by_label("主聊天 · 在临时副本中隔离运行")).not_to_be_checked()
+                    expect(dialog.get_by_label("B 站 · 在临时副本中隔离运行")).to_have_count(0)
                 create = dialog.get_by_label("主聊天 · 新建文件")
                 expect(create).not_to_be_checked()
                 create.check()

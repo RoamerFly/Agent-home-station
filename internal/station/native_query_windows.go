@@ -98,7 +98,7 @@ func (t *localToolSet) previewGrants() []string {
 func (t *localToolSet) copyPreviewGrants() []string {
 	if t.nativeWritable() {
 		rights := t.native.approval.Writes[t.native.caller]
-		if projectTransferTree(rights) {
+		if projectTransferTree(rights) || t.nativeRunAllowed() {
 			return rights
 		}
 	}
@@ -171,6 +171,11 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 			fields += `,"recursive":{"type":"boolean","enum":[false]}`
 		}
 	}
+	if t.nativeRunAllowed() {
+		ops = append(slices.Clone(ops), projecttask.ProcessRead)
+		info += "运行前用 server_copy_preview 预览项目子目录，传 recursive=true。server_process_read 按 process_task（原任务号）和 stream（stdout 或 stderr）读取原隔离进程输出，可指定字节 offset、length、page_bytes 和 encoding。"
+		fields += `,"process_task":{"type":"string"},"stream":{"type":"string","enum":["stdout","stderr"]}`
+	}
 	names, _ := json.Marshal(ops)
 	return append(tools, mcptools.NewTool(nativeQueryName,
 		"独立项目开发工具，只读当前会话的 projects，路径相对该目录，根为 .。server_status 查询授权。server_list 列目录。server_read 按字节 offset、length 和 page_bytes 读取，可选 include_sha256。server_search 按 mode=name 或 content 搜索 content，可用 exclude_dirs、max_files。编码 utf8 或 base64。分页把 continuation 作为下一次 parameters。禁止指定家目录、应用、会话或其他资源。"+info,
@@ -185,7 +190,14 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 	if t.inspectOnly || tooltask.Decode(raw, &args) != nil || !bytes.HasPrefix(bytes.TrimSpace(args.Parameters), []byte("{")) {
 		return "", tooltask.ErrInvalid
 	}
-	if args.Operation == "server_copy_preview" {
+	if args.Operation == projecttask.ProcessRead {
+		var p struct {
+			Task string `json:"process_task"`
+		}
+		if !t.nativeRunAllowed() || !t.processAvailable(ctx) || json.Unmarshal(args.Parameters, &p) != nil || !t.trackProjectTask(ctx, p.Task) {
+			return "", errDirectoryDenied
+		}
+	} else if args.Operation == "server_copy_preview" {
 		var p struct {
 			Path      string `json:"path"`
 			Recursive *bool  `json:"recursive"`
@@ -232,7 +244,7 @@ func (t *localToolSet) callNativeProject(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return "", err
 	}
-	verified, err := verifyProjectQuery(ctx, access, req, n.approval.Targets[n.caller], data)
+	verified, err := verifyProjectQuery(ctx, access, req, n.approval.Targets[n.caller], strings.ToLower(n.approval.Build.Binary), data)
 	if err != nil {
 		return "", err
 	}
@@ -290,8 +302,8 @@ func (t *localToolSet) invokeProject(ctx context.Context, access projecttask.Acc
 
 // Only return bytes reconstructed by the host. Unverified stdout (including
 // extra fields and any output from a changed file) must not reach the model.
-func verifyProjectQuery(ctx context.Context, access projecttask.Access, req tooltask.Request, version string, data []byte) (string, error) {
-	actual := access.QueryAt(ctx, req, version)
+func verifyProjectQuery(ctx context.Context, access projecttask.Access, req tooltask.Request, version, binary string, data []byte) (string, error) {
+	actual := access.QueryBinary(ctx, req, version, binary)
 	expected, err := json.Marshal(actual)
 	if err != nil || !bytes.Equal(bytes.TrimSpace(data), expected) || ctx.Err() != nil {
 		return "", errors.New("项目查询回执与当前目录不符，请重新查询")

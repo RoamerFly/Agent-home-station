@@ -55,8 +55,7 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 		job.Context.Account != svc.Store.Account() || job.Context.Requester != a.Caller || job.Context.Thread != a.Caller ||
 		job.Context.RequestKey != src.TaskID || job.Context.Purpose != job.Tool ||
 		tooltask.Decode(job.Arguments, &req) != nil || req.Protocol != tooltask.Protocol || req.Caller != a.Caller || req.Tool != ID || req.TaskID != src.TaskID ||
-		!stationSavedChange(req) || req.Operation != job.Tool || req.Resources[0] != "projects" ||
-		tooltask.Decode(req.Parameters, &p) != nil || !validChangePath(p.Path) {
+		!stationSavedChange(req) || req.Operation != job.Tool || req.Resources[0] != "projects" {
 		return empty, tooltask.ErrDenied
 	}
 	// Rebuild the original directory version from the recorded scope and
@@ -65,7 +64,20 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 	if err != nil || page.Version != src.DirectoryVersion {
 		return empty, tooltask.ErrDenied
 	}
-	key := stationChangeKey(req, p)
+	var key string
+	if req.Operation == ProcessRun {
+		var spec processSpec
+		if tooltask.Decode(req.Parameters, &spec) != nil || !validChangePath(spec.Source) || !validChangePath(spec.Program) {
+			return empty, tooltask.ErrDenied
+		}
+		key = stationProcessKey(req, spec)
+		p.Path = spec.Source + "/" + spec.Program
+	} else {
+		if tooltask.Decode(req.Parameters, &p) != nil || !validChangePath(p.Path) {
+			return empty, tooltask.ErrDenied
+		}
+		key = stationChangeKey(req, p)
+	}
 	if !check(req.Operation, key, false) {
 		return empty, tooltask.ErrDenied
 	}
