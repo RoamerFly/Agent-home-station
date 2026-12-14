@@ -110,7 +110,7 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 		return errDesktopProject
 	}
 	g, e := p.load()
-	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
+	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.TTS != s.grant.TTS || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
 		return errDesktopProject
 	}
 	return nil
@@ -155,6 +155,9 @@ func (s *projectSession) check(ctx context.Context) error {
 
 const projectPrefix = "desktop_project_"
 
+func (g desktopGrant) speechAllowed() bool {
+	return g.TTS.PhonemizerHash != "" && g.TTS.Allowed(g.Directory) && g.Allows("server_write")
+}
 func (g desktopGrant) audioAllowed() bool {
 	return g.Audio.Descriptor != "" && g.Audio.Python != "" && g.Allows("server_read") && g.Allows("server_write")
 }
@@ -165,6 +168,9 @@ func (g desktopGrant) outputAllowed() bool {
 
 func (s *projectSession) prepareProduct(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	expected, allowed, discover := s.grant.Audio, s.grant.audioAllowed(), audiobridge.Discover
+	if name == privateTTSTool {
+		expected, allowed, discover = s.grant.TTS.Tool, s.grant.speechAllowed(), asrbridge.Discover
+	}
 	if name == privateDocumentOutputTool {
 		expected, allowed = s.grant.DocumentOutput, s.grant.outputAllowed()
 		discover = func(dir string, catalog pluginhost.ToolCatalog) (portablebridge.Approval, portablebridge.Package) {
@@ -203,6 +209,9 @@ func (s *projectSession) prepareProduct(ctx context.Context, name string, args j
 	in := portablebridge.Input{Access: s.grant.Access("wechat"), Version: s.grant.Authorization, Root: "work", Python: approval.Python, Validate: validate, Watch: s.ValidateGenerationSources}
 	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
 		return s.grant.CreateProduct(ctx, "wechat", p.tools, catalog, s.trace.TraceID, ordinal, path, src, size, digest, validate, s.log)
+	}
+	if name == privateTTSTool {
+		return asrbridge.Synthesize(ctx, s.grant.TTS, pkg, in, args, save)
 	}
 	if name == privateDocumentOutputTool {
 		return documentbridge.Package(pkg).Output(ctx, in, args, save)
@@ -293,9 +302,17 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		tools[i].Name = projectPrefix + strings.TrimPrefix(tools[i].Name, "server_")
 		tools[i].Description = "本机主人指定的私聊项目。" + strings.ReplaceAll(tools[i].Description, "server_read", projectPrefix+"read")
 	}
-	if s.grant.audioAllowed() || s.grant.outputAllowed() {
+	if s.grant.speechAllowed() || s.grant.audioAllowed() || s.grant.outputAllowed() {
 		prog, catalog, e := projectbridge.Discover(s.host.tools)
 		if e == nil && prog == s.grant.Program {
+			if s.grant.speechAllowed() {
+				if a, _ := asrbridge.Discover(s.host.tools, catalog); a == s.grant.TTS.Tool {
+					tool := asrbridge.SpeechTool()
+					tool.Name = privateTTSTool
+					tool.Description = "仅当前可信私聊的授权项目，保存后不会发送文件。" + tool.Description
+					tools = append(tools, tool)
+				}
+			}
 			if s.grant.outputAllowed() {
 				if doc, _ := documentbridge.Discover(s.host.tools, catalog); doc == s.grant.DocumentOutput {
 					tool := documentbridge.OutputTool(doc.PDF, doc.OCR)
@@ -333,7 +350,7 @@ func (s *projectSession) Call(ctx context.Context, name string, args json.RawMes
 	if desktopReader(name) {
 		return s.callPublic(ctx, name, args)
 	}
-	if name == privateAudioTool || name == privateDocumentOutputTool {
+	if name == privateTTSTool || name == privateAudioTool || name == privateDocumentOutputTool {
 		return s.prepareProduct(ctx, name, args)
 	}
 	if name == privateDocumentTool {

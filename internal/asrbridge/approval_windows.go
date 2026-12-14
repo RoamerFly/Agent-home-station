@@ -1,5 +1,5 @@
-// Package asrbridge binds audio.cpp to owner-selected resources and a read-only
-// project input. The model cannot choose programs, configurations or outputs.
+// Package asrbridge binds audio.cpp to owner-selected speech resources.
+// Project inputs and new outputs are authorized by the calling application.
 package asrbridge
 
 import (
@@ -21,20 +21,25 @@ import (
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
-var ErrAccess = errors.New("请核对 audio.cpp 工具、引擎和转写模型，资源变更后需重新授权")
+var ErrAccess = errors.New("请核对 audio.cpp 工具、引擎和语音模型，资源变更后需重新授权")
 
 type Approval struct {
-	Tool       portablebridge.Approval `json:"tool"`
-	Source     string                  `json:"source"`
-	Config     string                  `json:"config_sha256"`
-	Engine     string                  `json:"engine"`
-	EngineHash string                  `json:"engine_sha256"`
-	Model      string                  `json:"model"`
-	ModelHash  string                  `json:"model_sha256"`
+	Phonemizer     string                  `json:"phonemizer,omitempty"`
+	PhonemizerHash string                  `json:"phonemizer_sha256,omitempty"`
+	Tool           portablebridge.Approval `json:"tool"`
+	Source         string                  `json:"source"`
+	Config         string                  `json:"config_sha256"`
+	Engine         string                  `json:"engine"`
+	EngineHash     string                  `json:"engine_sha256"`
+	Model          string                  `json:"model"`
+	ModelHash      string                  `json:"model_sha256"`
 }
 
 func (a Approval) Allowed(project string) bool {
 	if a.Tool.Descriptor == "" || a.EngineHash == "" || a.ModelHash == "" {
+		return false
+	}
+	if a.Phonemizer != "" && (a.PhonemizerHash == "" || !projectbridge.SeparateDirectory(project, a.Phonemizer)) {
 		return false
 	}
 	for _, path := range []string{a.Source, a.Tool.Directory, a.Engine, a.Model} {
@@ -100,7 +105,15 @@ func Inspect(ctx context.Context, tool portablebridge.Approval, source string) (
 	defer files.close()
 	return files.inspect(ctx, tool, source)
 }
+func InspectSpeech(ctx context.Context, tool portablebridge.Approval, source string) (Approval, error) {
+	var files pins
+	defer files.close()
+	return files.inspectAudio(ctx, tool, source, true)
+}
 func (p *pins) inspect(ctx context.Context, tool portablebridge.Approval, source string) (Approval, error) {
+	return p.inspectAudio(ctx, tool, source, false)
+}
+func (p *pins) inspectAudio(ctx context.Context, tool portablebridge.Approval, source string, synthesis bool) (Approval, error) {
 	var a Approval
 	if source == "" {
 		source = tool.Directory
@@ -110,7 +123,7 @@ func (p *pins) inspect(ctx context.Context, tool portablebridge.Approval, source
 		return a, ErrAccess
 	}
 	a.Source, a.Tool = root, tool
-	cfg := resources{Engine: "runtime/engine", Models: "models"}
+	cfg := resources{Engine: "runtime/engine", Models: "models", Phonemizer: "runtime/phonemizer"}
 	if strings.EqualFold(filepath.Ext(root), ".json") {
 		f, e := p.open(root)
 		if e != nil || f.Size > 1<<20 {
@@ -132,6 +145,16 @@ func (p *pins) inspect(ctx context.Context, tool portablebridge.Approval, source
 	if strings.HasPrefix(a.Engine, `\\`) || strings.HasPrefix(models, `\\`) {
 		return Approval{}, ErrAccess
 	}
+	prefix, field := "sensevoice-", "asr_model"
+	if synthesis {
+		prefix, field, cfg.Model = "kokoro-", "tts_model", cfg.TTS
+		a.Phonemizer = resolve(root, cfg.Phonemizer)
+		digest, err := p.phonemizerDigest(ctx, a.Phonemizer)
+		if err != nil {
+			return Approval{}, err
+		}
+		a.PhonemizerHash = digest
+	}
 	if cfg.Model != "" {
 		a.Model = resolve(models, cfg.Model)
 	} else {
@@ -139,9 +162,9 @@ func (p *pins) inspect(ctx context.Context, tool portablebridge.Approval, source
 			if e != nil || ctx.Err() != nil {
 				return ErrAccess
 			}
-			if d.Type().IsRegular() && strings.HasPrefix(strings.ToLower(d.Name()), "sensevoice-") && strings.EqualFold(filepath.Ext(path), ".gguf") {
+			if d.Type().IsRegular() && strings.HasPrefix(strings.ToLower(d.Name()), prefix) && strings.EqualFold(filepath.Ext(path), ".gguf") {
 				if a.Model != "" {
-					return errors.New("找到多个 SenseVoice 模型，请在 audio.json 用 asr_model 指定一个")
+					return fmt.Errorf("找到多个匹配的模型，请在 audio.json 用 %s 指定一个", field)
 				}
 				a.Model = path
 			}
@@ -152,7 +175,7 @@ func (p *pins) inspect(ctx context.Context, tool portablebridge.Approval, source
 		}
 	}
 	if !strings.EqualFold(filepath.Ext(a.Model), ".gguf") {
-		return Approval{}, errors.New("未找到转写模型，请核对 models 或 audio.json 的 asr_model")
+		return Approval{}, fmt.Errorf("未找到语音模型，请核对 models 或 audio.json 的 %s", field)
 	}
 	var err error
 	if a.ModelHash, err = p.hash(ctx, a.Model); err != nil {

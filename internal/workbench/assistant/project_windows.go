@@ -30,6 +30,7 @@ var errProjectTool = projectbridge.ErrTool
 
 type projectProgram = projectbridge.Program
 type projectGrant struct {
+	TTS                     asrbridge.Approval
 	ASR                     asrbridge.Approval
 	DocumentOutput          documentbridge.Approval
 	Audio                   portablebridge.Approval
@@ -43,6 +44,7 @@ type projectGrant struct {
 	Ops                     []string
 }
 type projectRequest struct {
+	TTS            asrbridge.Approval      `json:"tts,omitempty"`
 	ASR            asrbridge.Approval      `json:"asr,omitempty"`
 	Resources      string                  `json:"resources,omitempty"`
 	DocumentOutput documentbridge.Approval `json:"document_output,omitempty"`
@@ -80,7 +82,7 @@ func (s *Store) projectVersion(ctx context.Context, g projectGrant) (string, err
 
 func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
 	var live projectGrant
-	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
+	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.TTS != g.TTS || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
 		return errProjectChanged
 	}
 	v, e := s.projectVersion(ctx, g)
@@ -101,6 +103,12 @@ func (s *Store) projectSession(ctx context.Context, base, token string) (project
 	p, catalog, e := s.projectProgram()
 	if e != nil || p != g.Program {
 		return projectGrant{}, "", errProjectTool
+	}
+	if g.TTS.Tool.Descriptor != "" {
+		tool, _ := asrbridge.Discover(s.ProjectTools, catalog)
+		if !g.allows(asrbridge.SpeechName) || tool != g.TTS.Tool {
+			return projectGrant{}, "", asrbridge.ErrAccess
+		}
 	}
 	if g.ASR.Tool.Descriptor != "" {
 		tool, _ := asrbridge.Discover(s.ProjectTools, catalog)
@@ -188,6 +196,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, e
 	}
 	asr, _ := asrbridge.Discover(s.ProjectTools, catalog)
+	if q.Action == "inspect-tts" {
+		return asrbridge.InspectSpeech(ctx, asr, q.Resources)
+	}
 	if q.Action == "inspect-asr" {
 		return asrbridge.Inspect(ctx, asr, q.Resources)
 	}
@@ -208,6 +219,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 			return nil, e
 		}
 		if live.ID != "" && live.Base == base && live.Program == p && s.projectCurrent(ctx, live) == nil {
+			out["tts_enabled"] = live.TTS.Tool.Descriptor != ""
+			out["tts_changed"] = live.TTS.Tool.Descriptor != "" && live.TTS.Tool != asr
+			out["tts_source"] = live.TTS.Source
 			out["asr_enabled"] = live.ASR.Tool.Descriptor != ""
 			out["asr_changed"] = live.ASR.Tool.Descriptor != "" && live.ASR.Tool != asr
 			out["asr_source"] = live.ASR.Source
@@ -226,6 +240,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errProjectChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if err := q.TTS.ConfirmSpeech(ctx, asr, dir, slices.Contains(q.Ops, "create")); err != nil {
+		return nil, err
+	}
 	if q.ASR != (asrbridge.Approval{}) {
 		if q.ASR.Tool != asr || !slices.Contains(q.Ops, "read") || !q.ASR.Allowed(dir) {
 			return nil, asrbridge.ErrAccess
@@ -255,7 +272,7 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if !lib.ChatAccount(owner, q.Login) {
 		return nil, errChatChanged
 	}
-	g := projectGrant{ASR: q.ASR, Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
+	g := projectGrant{TTS: q.TTS, ASR: q.ASR, Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
 	access := s.projectAccess(g)
 	local := projecttask.Access{Caller: "local-owner", State: access.State}
 	if local.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {
@@ -294,6 +311,11 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		now, current, e := s.projectProgram()
 		if e != nil || now != g.Program {
 			return errProjectTool
+		}
+		if op == asrbridge.SpeechName {
+			if a, _ := asrbridge.Discover(s.ProjectTools, current); a != g.TTS.Tool {
+				return asrbridge.ErrAccess
+			}
 		}
 		if op == asrbridge.Name {
 			if a, _ := asrbridge.Discover(s.ProjectTools, current); a != g.ASR.Tool {
@@ -345,6 +367,14 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 	}
 	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
 		return chat.CreateProduct(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, path, src, size, digest, validate, log)
+	}
+	if op == asrbridge.SpeechName {
+		a, pkg := asrbridge.Discover(s.ProjectTools, catalog)
+		if a != g.TTS.Tool {
+			return "", asrbridge.ErrAccess
+		}
+		in := portablebridge.Input{Validate: validate, Watch: check}
+		return asrbridge.Synthesize(ctx, g.TTS, pkg, in, params, save)
 	}
 	if op == documentbridge.OutputName {
 		doc, pkg := documentbridge.Discover(s.ProjectTools, catalog)

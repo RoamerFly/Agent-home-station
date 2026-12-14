@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -119,6 +120,28 @@ func (p Package) Execute(ctx context.Context, in Input, arguments func(input, ou
 		return "", err
 	}
 	return finish(stdout, runErr, digest, revision, output)
+}
+
+// Generate stages a native text-to-file tool without requesting access to
+// project inputs. Only the caller can commit the temporary result.
+func (p Package) Generate(ctx context.Context, args []string, validate, watch func(context.Context) error, finish func([]byte, string) (string, error)) (string, error) {
+	if !p.native || validate == nil || watch == nil || finish == nil {
+		return "", ErrAccess
+	}
+	tmp, e := os.MkdirTemp("", "speech-tool-")
+	if e != nil {
+		return "", ErrAccess
+	}
+	defer os.RemoveAll(tmp)
+	path := filepath.Join(tmp, "speech.wav")
+	data, runErr, e := p.run(ctx, tmp, "", append(args, "--output", path), validate, watch)
+	if e != nil {
+		return "", e
+	}
+	if runErr != nil {
+		return "", errors.New("合成失败，请核对语音模型、声线、语言和后端。长文本请分段生成不同文件")
+	}
+	return finish(data, path)
 }
 
 // ExecutePublic uses the same pinned runtime without opening a project.

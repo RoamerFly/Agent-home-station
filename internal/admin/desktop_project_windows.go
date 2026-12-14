@@ -33,6 +33,7 @@ type desktopProjects struct {
 	mu          sync.Mutex
 }
 type desktopGrant struct {
+	TTS            asrbridge.Approval
 	ASR            asrbridge.Approval
 	DocumentOutput documentbridge.Approval
 	Audio          portablebridge.Approval
@@ -42,6 +43,7 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	TTS            asrbridge.Approval      `json:"tts,omitempty"`
 	ASR            asrbridge.Approval      `json:"asr,omitempty"`
 	Resources      string                  `json:"resources,omitempty"`
 	Readers        publicbridge.Readers    `json:"readers"`
@@ -187,9 +189,15 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	pol := p.policy(login)
 	prog, catalog, toolErr := projectbridge.Discover(p.tools)
 	asr, _ := asrbridge.Discover(p.tools, catalog)
-	if q.Action == "inspect-asr" {
+	if q.Action == "inspect-tts" || q.Action == "inspect-asr" {
 		if old.ID != "" || loginErr != nil || toolErr != nil || pol.Running || pol.Pin == "" || q.Pin != pol.Pin || !slices.Contains(pol.Owners, q.Thread) {
 			return nil, errDesktopProject
+		}
+		if q.Action == "inspect-tts" {
+			if !pol.Write {
+				return nil, errDesktopProject
+			}
+			return asrbridge.InspectSpeech(ctx, asr, q.Resources)
 		}
 		return asrbridge.Inspect(ctx, asr, q.Resources)
 	}
@@ -199,6 +207,10 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
 		if asr.Descriptor != "" {
 			out["asr"] = asr
+		}
+		if old.TTS.Tool.Descriptor != "" {
+			out["tts_enabled"] = true
+			out["tts_ready"] = pol.Write && asr == old.TTS.Tool && old.speechAllowed()
 		}
 		if old.ASR.Tool.Descriptor != "" {
 			out["asr_enabled"] = true
@@ -245,6 +257,9 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		return nil, errStationChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if e := q.TTS.ConfirmSpeech(ctx, asr, dir, pol.Write && slices.Contains(q.Ops, "create")); e != nil {
+		return nil, e
+	}
 	if q.ASR != (asrbridge.Approval{}) {
 		if q.ASR.Tool != asr || !q.ASR.Allowed(dir) || !slices.Contains(q.Ops, "read") {
 			return nil, asrbridge.ErrAccess
@@ -277,7 +292,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		}
 	}
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
-	g := desktopGrant{ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	g := desktopGrant{TTS: q.TTS, ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
 	owner := projecttask.Access{Caller: "local-owner", State: g.State}
 	access := g.Access("wechat")
 	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {

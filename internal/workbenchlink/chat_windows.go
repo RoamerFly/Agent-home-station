@@ -16,7 +16,7 @@ type ChatInput struct {
 func IsPublicTool(name string) bool { return name == "public_web" || name == "public_share" }
 func IsProjectTool(name string) bool {
 	switch name {
-	case "project_workspace_transcribe", "project_workspace_document_output", "project_workspace_audio", "project_workspace_document", "server_status", "server_list", "server_search", "server_read", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
+	case "project_workspace_synthesize", "project_workspace_transcribe", "project_workspace_document_output", "project_workspace_audio", "project_workspace_document", "server_status", "server_list", "server_search", "server_read", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
 		return true
 	}
 	return false

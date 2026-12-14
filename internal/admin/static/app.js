@@ -136,37 +136,39 @@
   window.addEventListener('wechat-admin:logout',resetPublic);
   const projectLabels={list:'浏览目录',read:'读取文件',search:'搜索',mkdir:'创建目录',create:'新建文件',edit:'编辑文件',copy_file:'复制',move_file:'移动',rename_file:'改名',delete_file:'回收',restore_file:'恢复'};
   let projectSnapshot=null,projectRequest=0;
-  let asrApproval=null,asrRequest=0;
-  function clearTranscript(){
-    asrRequest++;
-    asrApproval=null;
-    $('#project-asr-info').textContent='';
-    $('#project-asr-enable').checked=false;
-    $('#project-asr-enable').disabled=true;
+  function speechPermission(key,right){
+    const panel=$('#project-'+key),source=$('#project-'+key+'-source'),toggle=$('#project-'+key+'-enable'),info=$('#project-'+key+'-info');
+    let approval=null,request=0;
+    function clear(){
+      request++;
+      approval=null;info.textContent='';
+      toggle.checked=false;toggle.disabled=true;
+    }
+    function sync(){
+      toggle.disabled=!approval||!$('#project-rights input[value="'+right+'"]')?.checked;
+      if(toggle.disabled)toggle.checked=false;
+    }
+    source.addEventListener('input',clear);
+    $('#project-'+key+'-check').addEventListener('click',async()=>{
+      if(!projectSnapshot?.asr||panel.hidden)return;
+      clear();
+      const check=request;
+      info.textContent='正在核对引擎、运行库和模型…';
+      try{
+        const v=await api('/api/desktop-project',{method:'POST',json:{action:'inspect-'+key,thread:$('#project-thread').value,pin:projectSnapshot.pin,resources:source.value.trim().replace(/^"|"$/g,'')}});
+        if(check!==request)return;
+        approval=v;
+        info.textContent='工具 '+v.tool.version+' · '+v.tool.directory+' · 清单 SHA-256 '+v.tool.descriptor+' · 引擎 '+v.engine+' · 引擎与依赖 SHA-256 '+v.engine_sha256+' · 模型 '+v.model+' · 模型 SHA-256 '+v.model_sha256+(v.phonemizer?' · 发音器 '+v.phonemizer+' · SHA-256 '+v.phonemizer_sha256:'');
+        sync();
+      }catch(e){if(check===request)info.textContent=e.message}
+    });
+    return {clear,reset(){clear();panel.hidden=true;source.value='';},
+      show(){panel.hidden=false;$('#project-rights input[value="'+right+'"]').addEventListener('change',sync);},
+      approved(){return toggle.checked?approval:null;}};
   }
-  function syncTranscript(){
-    const toggle=$('#project-asr-enable');
-    toggle.disabled=!asrApproval||!$('#project-rights input[value="read"]')?.checked;
-    if(toggle.disabled)toggle.checked=false;
-  }
-  $('#project-asr-source').addEventListener('input',clearTranscript);
-  $('#project-asr-check').addEventListener('click',async()=>{
-    if(!projectSnapshot?.asr)return;
-    clearTranscript();
-    const check=asrRequest,info=$('#project-asr-info');
-    info.textContent='正在核对引擎、运行库和模型…';
-    try{
-      const v=await api('/api/desktop-project',{method:'POST',json:{action:'inspect-asr',thread:$('#project-thread').value,pin:projectSnapshot.pin,resources:$('#project-asr-source').value.trim().replace(/^"|"$/g,'')}});
-      if(check!==asrRequest)return;
-      asrApproval=v;
-      info.textContent='工具 '+v.tool.version+' · '+v.tool.directory+' · 清单 SHA-256 '+v.tool.descriptor+' · 引擎 '+v.engine+' · 引擎与依赖 SHA-256 '+v.engine_sha256+' · 模型 '+v.model+' · 模型 SHA-256 '+v.model_sha256;
-      syncTranscript();
-    }catch(e){if(check===asrRequest)info.textContent=e.message}
-  });
+  const transcript=speechPermission('asr','read'),synthesis=speechPermission('tts','create');
   function resetProject(){
-    clearTranscript();
-    $('#project-asr').hidden=true;
-    $('#project-asr-source').value='';
+    transcript.reset();synthesis.reset();
     projectRequest++;projectSnapshot=null;
     $('#project-info').textContent='';
     $('#project-document-output').hidden=true;
@@ -196,9 +198,10 @@
           body.document_output=previous.document;
           permissions.push('文档另存（在本机项目内创建新文件）');
         }
-        if($('#project-asr-enable').checked){
-          if(!asrApproval||!body.operations.includes('read')){info.textContent='请核对转写资源并允许读取文件。';return}
-          body.asr=asrApproval;
+        if(synthesis.approved()){body.tts=synthesis.approved();permissions.push('合成语音（仅在项目中新建 WAV）');}
+        if(transcript.approved()){
+          if(!body.operations.includes('read')){info.textContent='请核对转写资源并允许读取文件。';return}
+          body.asr=transcript.approved();
           permissions.push('本机语音转写（转写文字交给当前 AI，可能回复给此联系人）');
         }
         if($('#project-audio-enable').checked){
@@ -237,7 +240,7 @@
       const source=v.source==='station'?'工作站 AI':'独立 AI';
       $('#project-revoke').hidden=!v.previous;
       if(v.previous){
-        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
+        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
         return;
       }
       if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}
@@ -253,8 +256,8 @@
         row.append(title,input,toggle);$('#project-rights').append(row);
       }
       if(v.asr){
-        $('#project-asr').hidden=false;
-        $('#project-rights input[value="read"]').addEventListener('change',syncTranscript);
+        transcript.show();
+        if(v.write)synthesis.show();
       }
       if(v.audio&&v.write){
         const audio=v.audio,read=$('#project-rights input[value="read"]'),create=$('#project-rights input[value="create"]'),toggle=$('#project-audio-enable');
@@ -293,7 +296,7 @@
     $('#project-'+key).addEventListener('click',()=>projectAction(action));
   }
   for(const field of ['project-thread','project-path']){
-    $('#'+field).addEventListener('input',()=>{clearTranscript();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
+    $('#'+field).addEventListener('input',()=>{transcript.clear();synthesis.clear();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
   }
   window.addEventListener('wechat-admin:logout',resetProject);
   let sourceCheck=0;

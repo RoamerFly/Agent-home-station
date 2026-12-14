@@ -13,6 +13,9 @@ func (g projectGrant) rights() projectbridge.Rights {
 	return projectbridge.Rights{ID: g.ID, Ops: g.Ops}
 }
 func (g projectGrant) allows(op string) bool {
+	if op == asrbridge.SpeechName {
+		return g.TTS.PhonemizerHash != "" && g.TTS.Allowed(g.Directory) && g.rights().Allows("server_write")
+	}
 	if op == asrbridge.Name {
 		return g.ASR.Allowed(g.Directory) && g.rights().Allows("server_read")
 	}
@@ -29,6 +32,9 @@ func (g projectGrant) allows(op string) bool {
 }
 func (g projectGrant) tools() []mcptools.Tool {
 	tools := g.rights().Tools()
+	if g.allows(asrbridge.SpeechName) {
+		tools = append(tools, asrbridge.SpeechTool())
+	}
 	if g.allows(asrbridge.Name) {
 		tools = append(tools, asrbridge.Tool())
 	}

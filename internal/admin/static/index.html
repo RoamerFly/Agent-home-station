@@ -571,6 +571,14 @@
 <p class="hint" id="project-asr-info" role="status" style="overflow-wrap:anywhere"></p>
 <label class="switch-row"><span>信任已核对的工具、引擎和模型，允许本机语音转写</span><input type="checkbox" id="project-asr-enable" disabled><span class="switch" aria-hidden="true"></span></label>
 </div>
+<div id="project-tts" hidden>
+<label for="project-tts-source">合成语音 · 资源目录或 audio.json</label>
+<input type="text" id="project-tts-source" placeholder="留空使用工具旁的引擎、发音器和模型" autocomplete="off">
+<p class="hint">只需允许新建文件。在本机用 Kokoro 和 eSpeak NG 将指定文字合成为项目中的新 WAV，不会自动发送。请将资源放在项目外。</p>
+<button type="button" class="secondary" id="project-tts-check">核对本机合成资源</button>
+<p class="hint" id="project-tts-info" role="status" style="overflow-wrap:anywhere"></p>
+<label class="switch-row"><span>信任已核对的工具、引擎、发音器和模型，允许合成语音</span><input type="checkbox" id="project-tts-enable" disabled><span class="switch" aria-hidden="true"></span></label>
+</div>
 <div id="project-document" hidden>
 <label class="switch-row"><span>信任此版本的文档工坊，允许查读</span><input type="checkbox" id="project-document-enable"><span class="switch" aria-hidden="true"></span></label>
 <p class="hint" id="project-document-scope"></p>
