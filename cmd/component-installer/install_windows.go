@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"golang.org/x/sys/windows"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -25,6 +24,8 @@ var indexSHA256 string // set by build_windows_preview_set.py
 const indexName = "组件兼容性.json"
 
 type component struct {
+	Members                                                      map[string]member
+	input                                                        *os.Root
 	ID, Kind, Name, Archive, Folder, Entrypoint, Version, SHA256 string
 	Bytes                                                        int64
 	Protocol                                                     int `json:"host_protocol"`
@@ -41,7 +42,7 @@ func readPinned(root *os.Root, name string, size int64, want string) ([]byte, er
 	if name == "" || !filepath.IsLocal(name) || name != filepath.Base(name) || strings.Contains(name, ":") || size <= 0 || size == math.MaxInt64 {
 		return nil, errors.New("无效的分包信息")
 	}
-	f, err := workspacefs.OpenRegular(root, name)
+	f, err := regular(root, name)
 	if err != nil {
 		return nil, fmt.Errorf("请把 %s 放在安装助手旁边", name)
 	}
@@ -82,6 +83,14 @@ func load(root *os.Root) (catalog, error) {
 }
 
 func unpack(source, stage *os.Root, c component, add bool) error {
+	if c.input != nil {
+		dest, err := workspacefs.EnsureDirectory(stage, c.prefix(add))
+		if err != nil {
+			return err
+		}
+		defer dest.Close()
+		return copyMembers(c.input, dest, c)
+	}
 	raw, err := readPinned(source, c.Archive, c.Bytes, c.SHA256)
 	if err != nil {
 		return err
@@ -91,18 +100,14 @@ func unpack(source, stage *os.Root, c component, add bool) error {
 		return fmt.Errorf("%s 压缩包损坏", c.Name)
 	}
 	top := c.ID
-	prefix := filepath.FromSlash(c.Folder)
+	prefix := c.prefix(add)
 	descriptor := "plugin.json"
 	if c.Kind == "station" {
 		top = c.Folder
-		prefix = "."
 		descriptor = "manifest.json"
 	}
 	if c.Kind == "application" {
 		descriptor = "app.json"
-	}
-	if add {
-		prefix = "."
 	}
 	var need uint64
 	for _, file := range reader.File {
@@ -111,13 +116,8 @@ func unpack(source, stage *os.Root, c component, add bool) error {
 		}
 		need += file.UncompressedSize64
 	}
-	var available uint64
-	path, err := windows.UTF16PtrFromString(stage.Name())
-	if err != nil {
+	if err = space(stage, need); err != nil {
 		return err
-	}
-	if windows.GetDiskFreeSpaceEx(path, &available, nil, nil) != nil || available < need {
-		return errors.New("目标位置可用空间不足或无法读取")
 	}
 	for _, file := range reader.File {
 		name := strings.TrimSuffix(file.Name, "/")
@@ -202,6 +202,21 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 		if !validRoot {
 			base.Close()
 			return errors.New("未找到工作站或组件根目录，请选择 applications 或 publictools 的上一级")
+		}
+		installed, err := inventory(base)
+		if err != nil {
+			base.Close()
+			return err
+		}
+		if child, e := workspacefs.OpenExistingDirectory(base, rows[0].ID); e == nil {
+			if item, ok := readDeclaration(child, rows[0].ID); ok {
+				installed = append(installed, item)
+			}
+			child.Close()
+		}
+		if matches := occurrences(installed, rows[0].ID); len(matches) > 0 {
+			base.Close()
+			return fmt.Errorf("已发现同一组件 %s。请先检查版本或目录位置，未重复安装", strings.Join(matches, "、"))
 		}
 		group := filepath.Dir(filepath.FromSlash(rows[0].Folder))
 		parent, err := workspacefs.EnsureDirectory(base, group)

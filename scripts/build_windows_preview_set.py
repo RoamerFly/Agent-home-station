@@ -50,6 +50,11 @@ def compress(root, target, members):
             archive.write(path, path.relative_to(root.parent))
 
 
+def program_files(root, members):
+    return {name: {"bytes": (root / name).stat().st_size, "sha256": digest(root / name)}
+            for name in sorted(members)}
+
+
 def record(archive, descriptor, kind, label, dest):
     key = descriptor["id"]
     return dict(id=key, kind=kind, name=label, archive=archive.name, bytes=archive.stat().st_size,
@@ -71,6 +76,7 @@ def build_base(work, output, revision):
     compress(root, archive, BASE_FILES)
     row = record(archive, report["station"], "station", "基础工作站", root.name)
     row["api_version"] = report["station"]["api_version"]
+    row["members"] = program_files(root, BASE_FILES)
     return row
 
 
@@ -90,7 +96,9 @@ def build_one(work, output, revision, kind, key, label, runtime):
         members.add("runtime/python/runtime-manifest.json")
         members.update("runtime/python/" + name for name in json.loads(marker.read_bytes())["files"])
     compress(root, archive, members)
-    return record(archive, dict(doc, entrypoint=meta["entrypoint"]), kind, label, directory + "/" + key)
+    row = record(archive, dict(doc, entrypoint=meta["entrypoint"]), kind, label, directory + "/" + key)
+    row["members"] = program_files(root, members)
+    return row
 
 
 def migration_index(rows):
@@ -124,6 +132,12 @@ def guide(rows, revision):
 2. 双击 `安装组件.exe`，按回车新装，按提示输入所需编号。要同时装工作站、B 站和工具，请把三者的编号都选上。填写新文件夹的完整路径，例如 `D:\\我的工作站`。父目录要已存在。
 3. 核对显示的入口和额外依赖，输入 Y 确认。助手检查清单与压缩包，解压到临时位置后再放入目标目录。只安装程序，不打开应用、不申请账号权限、不下载模型。
 4. 以后增加组件，选择补装，一次选一个。指定包含 `applications` 或 `publictools` 的根目录。已有同名目录不会被覆盖，升级请按下文操作。
+
+## 已经解压过或想检查旧目录
+
+- 输入 3，拖入含 `applications` 或 `publictools` 的根目录，查看组件位置、版本和同批程序文件校验结果。发现同一 ID 有多个版本时，先退出相关程序，保留需要的版本，将其余目录移到这两个文件夹之外。检查不会启动程序。
+- 输入 4，拖入同批 ZIP 或含 `app.json`、`plugin.json` 的程序文件夹，也可选含 `manifest.json` 的工作站目录。再选新装或补装。仅复制清单内且摘要一致的文件，原目录保持不动。登录、草稿、模型和自行添加的文件不会一起复制。使用其他批次的组件时，请配对使用那一批的助手和清单。
+- 若选择了 `applications` 或 `publictools` 本身，请退回上一级。若解压后多套一层，移动含清单的那层文件夹即可。
 
 ## 只用一个工作台或工具
 

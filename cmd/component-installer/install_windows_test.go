@@ -65,3 +65,52 @@ func TestNewRootAndAddition(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectorySourceAndDuplicateIDs(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source")
+	if err := os.Mkdir(src, 0700); err != nil {
+		t.Fatal(err)
+	}
+	row := component{ID: "demo", Kind: "tool", Version: "1.0.0", Folder: "publictools/demo", Entrypoint: "Tool.exe", Members: map[string]member{}}
+	rev := "1234567890123456789012345678901234567890"
+	doc := fmt.Sprintf(`{"id":"demo","version":"1.0.0","source_revision":"%s","host_protocol":1,"standalone":{"entrypoint":"Tool.exe"}}`, rev)
+	for name, text := range map[string]string{"plugin.json": doc, "Tool.exe": "fixture", "private.txt": "synthetic"} {
+		b := []byte(text)
+		if err := os.WriteFile(filepath.Join(src, name), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name != "private.txt" {
+			row.Members[name] = member{int64(len(b)), fmt.Sprintf("%x", sha256.Sum256(b))}
+		}
+	}
+	c := catalog{Revision: rev, Components: []component{row}}
+	selected, source, err := c.selectSource(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	dest := filepath.Join(dir, "installed")
+	if err = install(source, dest, []component{selected}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(dest, row.Folder, "private.txt")); !os.IsNotExist(err) {
+		t.Fatal("unindexed file included")
+	}
+	nested := filepath.Join(dest, "applications", "wrapper")
+	if err = os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(filepath.Join(dest, row.Folder), filepath.Join(nested, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	if err = install(source, dest, []component{selected}, true); err == nil {
+		t.Fatal("duplicated a misplaced and renamed component")
+	}
+	if err = os.WriteFile(filepath.Join(src, "Tool.exe"), []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = install(source, dest+"-other", []component{selected}, false); err == nil {
+		t.Fatal("changed file accepted")
+	}
+}
