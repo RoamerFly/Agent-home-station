@@ -9095,7 +9095,7 @@
     const { manifest, python_sha256: python } = tool.native_document;
     const box = appElement("div", "", "project-tool-permissions native-project-settings");
     const busy = current.loading || Boolean(current.applying);
-    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音" };
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
     box.append(appElement("strong", "独立文档工坊 · 按入口查读"),
       appElement("span", "每个入口只读自己的项目文件副本。识别在本机完成，提取的文字会返回该入口的聊天模型。"));
     if (manifest) box.append(appElement("span", "工具清单 SHA-256 · " + manifest),
@@ -9106,8 +9106,9 @@
       const name = labels[caller];
       if (!name) continue;
       const row = appElement("div", "", "native-project-scope");
-      const path = caller === "station" ? "projects" : "Workbenches/" + caller + "/projects";
+      const path = caller === "station" ? "projects" : caller === "wechat" ? "本人私聊的 projects" : "Workbenches/" + caller + "/projects";
       row.append(appElement("strong", name + " · " + path));
+      if (caller === "wechat") row.append(appElement("span", "还需绑定微信本人并在微信项目文件授权中允许该私聊读取。仅处理批准后的新消息，不含群聊和其他会话。"));
       if (unavailable) row.append(appElement("span", "授权记录无法读取，本入口已拒绝接入。"));
       else if (active) row.append(appElement("span", "已批准只读"));
       else if (approved) row.append(appElement("span", "上次批准已失效，请核对项目权限和文档工坊版本。"));

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/hostfile"
@@ -25,6 +26,7 @@ const nativeDocumentRoute = "/api/local/project-tools/document-workshop/native"
 // Document permission is narrower than project access and has its own
 // revision. Changing it must not retire in-flight project write tasks.
 type documentApproval struct {
+	Since    string `json:"since,omitempty"`
 	Caller   string `json:"caller,omitempty"`
 	Python   string `json:"python_sha256"`
 	Revision string `json:"revision"`
@@ -54,7 +56,7 @@ func (s *localProjectTools) documentApprovalPath(caller string) string {
 	switch caller {
 	case "station":
 		name = "native-document.json"
-	case "bilibili", "douyin":
+	case "bilibili", "douyin", "wechat":
 		name = "native-document-" + caller + ".json"
 	default:
 		return ""
@@ -101,6 +103,13 @@ func (s *localProjectTools) documentProjects(ctx context.Context) map[string]str
 	}
 	projects := map[string]string{}
 	for caller, version := range a.Targets {
+		// WeChat resolves its project only when the original inbound event is known.
+		if caller == "wechat" {
+			if version != "" && version == a.WechatSince && pluginhost.DependencyCompatible(">=0.1.21 <0.2.0", current.Version) {
+				projects[caller] = a.Revision
+			}
+			continue
+		}
 		if s.documentApprovalPath(caller) != "" && version != "" && projectProbe(ctx, s.projectAccess(a, caller), version) == version {
 			projects[caller] = a.Revision
 		}
@@ -123,7 +132,7 @@ func (s *localProjectTools) reviewDocument(ctx context.Context, v *localProjectT
 			v.NativeDocument = r
 		}
 	}
-	for _, caller := range []string{"station", "bilibili", "douyin"} {
+	for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
 		a, err := s.readDocumentApproval(caller)
 		scope := documentScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
 		if a.Manifest != "" || err != nil {
@@ -191,6 +200,9 @@ func (s *localProjectTools) decideDocument(ctx context.Context, d documentDecisi
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
+		if d.Caller == "wechat" {
+			next.Since = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 	case "disable":
 		if a.Manifest == "" || d.Review != "" {
 			return errDirectoryDenied

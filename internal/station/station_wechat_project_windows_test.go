@@ -19,16 +19,25 @@ import (
 )
 
 func TestWechatProjectInstalledWorkspace(t *testing.T) {
-	testWechatProjectInstalled(t, false, false)
+	testWechatProjectInstalled(t, false, nil)
 }
 
 func TestWechatProjectSources(t *testing.T) {
-	testWechatProjectInstalled(t, true, false)
+	testWechatProjectInstalled(t, true, nil)
 }
 
-func TestWechatIndependentProject(t *testing.T) { testWechatProjectInstalled(t, false, true) }
+func TestWechatIndependentProject(t *testing.T) {
+	testWechatProjectInstalled(t, false, testWechatFiles)
+}
 
-func testWechatProjectInstalled(t *testing.T, sources, independent bool) {
+func TestWechatProjectDocument(t *testing.T) {
+	testWechatProjectInstalled(t, false, testWechatDocument)
+}
+
+type wechatProjectCase func(*testing.T, *localHomeFixture, *stationAttachmentTools, func(string, string, string, time.Time) companion.Input, companion.Input)
+
+func testWechatProjectInstalled(t *testing.T, sources bool, exercise wechatProjectCase) {
+	independent := exercise != nil
 	if !independent && os.Getenv("AHS_LOCAL_PROJECT_TOOL_RUNTIME_ROOT") == "" {
 		t.Skip("Windows isolated project runtime required")
 	}
@@ -94,7 +103,7 @@ func testWechatProjectInstalled(t *testing.T, sources, independent bool) {
 	scope.read = allowed
 	denied("server_status", "{}")
 	if independent {
-		testWechatFiles(t, f, a, trace, original)
+		exercise(t, f, a, trace, original)
 		return
 	}
 	route := "/api/local/project-tools/" + projectplugin.ID

@@ -130,12 +130,12 @@ func TestWorkspaceDocument(t *testing.T) {
 			t.Fatal(d.Caller, code, b)
 		}
 	}
-	if len(active.Apps) != 2 || active.Apps[0].Caller != "bilibili" || active.Apps[1].Caller != "douyin" {
+	if len(active.Apps) != 3 || active.Apps[2].Caller != "wechat" || active.Apps[2].Review != "" || active.Apps[0].Caller != "bilibili" || active.Apps[1].Caller != "douyin" {
 		t.Fatal(active)
 	}
 	decide(documentDecision{Caller: "wechat", Action: "approve", Review: active.Review}, 409)
 	decide(documentDecision{Caller: "douyin", Action: "approve", Review: active.Apps[0].Review}, 409)
-	for _, scope := range active.Apps {
+	for _, scope := range active.Apps[:2] {
 		if scope.Active || scope.Review == "" {
 			t.Fatal(scope)
 		}

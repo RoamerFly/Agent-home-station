@@ -3,6 +3,7 @@ package station
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -267,5 +268,96 @@ func testWechatFiles(t *testing.T, f *localHomeFixture, a *stationAttachmentTool
 	}
 	if _, err := a.Call(ctx, wechatFilePrefix+"read", json.RawMessage(`{"path":"副本.txt"}`)); err == nil || delivery.MemoryResultAuthorized(pin) || has("read") {
 		t.Fatal("revoked")
+	}
+}
+
+func testWechatDocument(t *testing.T, f *localHomeFixture, a *stationAttachmentTools, trace func(string, string, string, time.Time) companion.Input, original companion.Input) {
+	ctx := t.Context()
+	root := a.projects.options.CatalogDirectory
+	exe := filepath.Join(root, documentPackage, "Tool.exe")
+	if _, err := os.Stat(exe); err != nil {
+		t.Skip("extract the document-workshop preview beside project-development")
+	}
+	project := localProjectToolByID(t, f, projecttask.ID)["native_project"].(map[string]any)
+	if code, msg := f.request("PUT", nativeProjectRoute, projectDecision{Action: "approve", Targets: []string{"wechat"}, Review: project["review"].(string)}, true); code != 200 {
+		t.Fatal(code, msg)
+	}
+	scope := func() documentScope {
+		raw, _ := json.Marshal(localProjectToolByID(t, f, documentPackage)["native_document"])
+		var r documentReview
+		if json.Unmarshal(raw, &r) != nil {
+			t.Fatal("document review")
+		}
+		for _, item := range r.Apps {
+			if item.Caller == "wechat" {
+				return item
+			}
+		}
+		t.Fatal("missing WeChat approval")
+		return documentScope{}
+	}
+	list := func(op string) bool {
+		rows, err := a.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(rows, func(v mcptools.Tool) bool { return v.Name == wechatFilePrefix+op })
+	}
+	owner := original.Sender
+	a.SetTrace(trace(owner, owner, "before-doc", time.Now().UTC()))
+	if !list("read") || list("document") {
+		t.Fatal("implicit document access")
+	}
+	decision := documentDecision{Caller: "wechat", Action: "approve", Review: scope().Review}
+	if code, msg := f.request("PUT", nativeDocumentRoute, decision, true); code != 200 {
+		t.Fatal(code, msg)
+	}
+	if list("document") {
+		t.Fatal("old message gained permission")
+	}
+	a.SetTrace(trace("fixture-room@chatroom", owner, "doc-group", time.Now().UTC()))
+	if !list("read") || list("document") {
+		t.Fatal("group scope")
+	}
+	a.projectScope.account = map[string]time.Time{owner: time.Now().Add(-time.Minute)}
+	a.SetTrace(trace(owner, owner, "doc-owner", time.Now().UTC()))
+	if !list("document") || !list("account_read") || list("account_document") {
+		t.Fatal("incorrect private document scope")
+	}
+	if _, err := a.Call(ctx, wechatFilePrefix+"status", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	g, err := a.wechatFiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := filepath.Join(t.TempDir(), "source.txt")
+	if err = os.WriteFile(text, []byte("private-synthetic-2026"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if b, e := exec.Command(exe, "create", "--input", text, "--output", filepath.Join(g.dir, "report.docx")).CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
+	}
+	args := json.RawMessage(`{"operation":"inspect","path":"report.docx"}`)
+	if _, err = a.Call(ctx, wechatFilePrefix+"account_document", args); err == nil {
+		t.Fatal("account cross-read")
+	}
+	got, err := a.Call(ctx, wechatFilePrefix+"document", args)
+	if err != nil || !strings.Contains(got, "private-synthetic-2026") || strings.Contains(got, g.dir) {
+		t.Fatal(err, got)
+	}
+	pin := a.MemoryResultAuthorization()
+	if pin == "" || !a.MemoryResultAuthorized(pin) {
+		t.Fatal("missing source")
+	}
+	if code, msg := f.request("PUT", nativeDocumentRoute, documentDecision{Caller: "wechat", Action: "disable", Revision: scope().Revision}, true); code != 200 {
+		t.Fatal(code, msg)
+	}
+	if a.MemoryResultAuthorized(pin) || a.ValidateGenerationSources(ctx) == nil {
+		t.Fatal("revoked result")
+	}
+	a.SetTrace(trace(owner, owner, "doc-after", time.Now().UTC()))
+	if !list("read") || list("document") {
+		t.Fatal("unrelated grant changed")
 	}
 }

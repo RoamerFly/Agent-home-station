@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/projecttask"
@@ -24,6 +25,8 @@ func wechatFileRight(op string) bool {
 }
 
 type wechatFiles struct {
+	document *discoveredToolPackage
+	python   string
 	projectbridge.Chat
 	evidence        *wechatProjectGrant
 	owner, dir, pin string
@@ -88,7 +91,33 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 		p.pin = localCheckpointKey(p.pin, account.ID)
 		p.account = account
 	}
+	// Document access never inherits the account-wide or group root.
+	if !in.IsGroup && !in.Surf && !in.Preview && !in.ReportOnly && in.Thread == in.Sender {
+		p.bindDocument(s, a.Revision, sent)
+	}
 	return p, nil
+}
+
+func (g *wechatFiles) bindDocument(s *localProjectTools, project string, sent time.Time) {
+	approval, err := s.readDocumentApproval("wechat")
+	if err != nil || approval.Project != project || approval.Manifest == "" {
+		return
+	}
+	since, err := time.Parse(time.RFC3339Nano, approval.Since)
+	if err != nil || !sent.After(since) {
+		return
+	}
+	scan := scanToolDirectory(s.options.CatalogDirectory)
+	p := scan.packages[documentPackage]
+	if scan.conflicts[documentPackage] || !validDocument(p) || p.digest != approval.Manifest {
+		return
+	}
+	py, _ := documentbridge.Runtime(p.directory)
+	if py == "" || py != approval.Python {
+		return
+	}
+	g.document, g.python = &p, py
+	g.pin = localCheckpointKey(g.pin, approval)
 }
 
 func (t *stationAttachmentTools) wechatFileStamp(ctx context.Context) string {
@@ -108,6 +137,12 @@ func (t *stationAttachmentTools) listWechatFiles(ctx context.Context) []mcptools
 	rows := g.namedTools(wechatFilePrefix, "仅本微信会话的 projects 子目录。")
 	if g.account != nil {
 		rows = append(rows, g.account.namedTools(wechatFilePrefix+"account_", "本人私聊专用。只读本账号全部会话的项目文件，按会话目录分隔。跨会话查找请先搜索文件名，按返回的相对路径读取。")...)
+	}
+	if g.document != nil {
+		doc := workspaceDocumentTool(*g.document)
+		doc.Name = wechatFilePrefix + "document"
+		doc.Description = "仅当前微信本人私聊的 projects 目录，结果限本私聊使用。" + doc.Description
+		rows = append(rows, doc)
 	}
 	return append(rows, g.sourceTools()...)
 }
@@ -172,7 +207,11 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		g, action = g.account, suffix
 	}
 	op := "server_" + action
-	if !g.Allows(op) {
+	if action == "document" {
+		if g.document == nil || !g.Allows("server_read") {
+			return "", errWechatProject
+		}
+	} else if !g.Allows(op) {
 		return "", errWechatProject
 	}
 	s := t.projects
@@ -193,6 +232,15 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		return "", e
 	}
 	t.fileTurn.used = pin
+	if action == "document" {
+		releaseDoc := s.markActive(documentPackage)
+		defer releaseDoc()
+		approved, pkg := documentbridge.Discover(tools, catalog)
+		if approved.Descriptor != g.document.digest || approved.Python != g.python || !strings.EqualFold(approved.Directory, g.document.directory) {
+			return "", errWechatProject
+		}
+		return pkg.Invoke(ctx, g.Access("wechat"), g.Authorization, "work", g.python, raw, check, check)
+	}
 	t.fileTurn.ordinal++
 	log := func(req tooltask.Request, receipt *tooltask.Receipt) error {
 		_, e := s.wechatProjectHistory(g.owner, g.dir, &req, receipt)
