@@ -33,7 +33,15 @@ type desktopProjectHost interface {
 	session() desktopProjectAccess
 }
 
-// Document results must be obtained anew from the active private grant.
+// Private desktop results must be obtained anew from the active grant.
+const privateWebTool = "desktop_public_web"
+const privateShareTool = "desktop_public_share"
+
+func desktopReader(name string) bool { return name == privateWebTool || name == privateShareTool }
+func desktopEphemeral(name string) bool {
+	return desktopReader(name) || name == privateDocumentOutputTool || name == privateAudioTool || name == privateDocumentTool
+}
+
 const privateDocumentOutputTool = "desktop_project_document_output"
 const privateAudioTool = "desktop_project_audio"
 const privateDocumentTool = "desktop_project_document"

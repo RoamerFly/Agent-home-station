@@ -69,6 +69,71 @@
   async function savePersonaDocument(){if(state.saving)return;state.saving=true;const button=$('#save-companion');setLoading(button,true,'保存中…');try{const content=$('#companion-persona-document').value;if(!content.trim())throw new Error('角色文档不能为空。');const result=await api('/api/persona-document',{method:'POST',json:{content,revision:state.personaRevision}});state.personaRevision=result.revision;state.personaDirty=false;if(state.config?.companion)state.config.companion.persona=content;$('#unsaved-bar').hidden=!state.dirty;notice('角色文档已保存并应用。');await refreshStatus()}catch(err){notice(err.message,true)}finally{setLoading(button,false);state.saving=false}}
   function setModelValue(value){const select=$('#model');if(value&&![...select.options].some(o=>o.value===value)){const o=document.createElement('option');o.value=value;o.textContent=value;select.append(o)}select.value=value;}
   async function refreshModels(){const button=$('#model-refresh');setLoading(button,true,'获取中…');try{const r=await api('/api/model/models');const selected=$('#model').value;$('#model').replaceChildren();for(const id of r.items||[]){const o=document.createElement('option');o.value=id;o.textContent=id;$('#model').append(o)}setModelValue(selected);notice('模型列表已更新。')}catch(e){notice(e.message)}finally{setLoading(button,false)}}
+  const readerLabels={web:'检索网页与读取订阅',share:'解析公开分享链接'};
+  let publicRequest=0;
+  function resetPublic(){
+    publicRequest++;
+    $('#public-info').textContent='';
+    $('#public-fields').hidden=true;
+    for(const id of ['public-grants','public-thread','public-rights'])$('#'+id).replaceChildren();
+    $('#public-grant').onclick=null;
+  }
+  async function publicAction(body={action:'public-status'}){
+    resetPublic();
+    const id=publicRequest,info=$('#public-info');
+    info.textContent='正在核对…';
+    try{
+      const v=await api('/api/desktop-project',{method:'POST',json:body});
+      if(id!==publicRequest)return;
+      if(body.action!=='public-status'){
+        notice(body.action==='public-grant'?'已保存联网权限，启动 Agent 后生效。':'已撤销该联系人的联网权限。');
+        await publicAction();return;
+      }
+      const source=v.source==='station'?'工作站 AI':'独立 AI';
+      info.textContent=[source,v.warning].filter(Boolean).join(' · ');
+      for(const [thread,grant] of Object.entries(v.grants)){
+        const row=document.createElement('div'),text=document.createElement('span'),button=document.createElement('button');
+        row.className='inline-actions';
+        const labels=Object.keys(readerLabels).filter(key=>grant[key]).map(key=>readerLabels[key]);
+        text.textContent=[thread,...labels,grant.active?'已授权':'需撤销后重新核对'].join(' · ');
+        button.className='secondary';button.type='button';button.textContent='撤销联网授权';
+        button.onclick=()=>publicAction({action:'public-revoke',thread,previous:grant.id});
+        row.append(text,button);$('#public-grants').append(row);
+      }
+      if(v.warning)return;
+      const select=$('#public-thread');
+      for(const thread of v.owners)if(!Object.hasOwn(v.grants,thread))select.add(new Option(thread,thread));
+      if(!select.options.length)return;
+      for(const [key,label] of Object.entries(readerLabels)){
+        const reader=v.readers[key];
+        if(!reader?.descriptor)continue;
+        const row=document.createElement('label'),input=document.createElement('input'),title=document.createElement('span'),toggle=document.createElement('span');
+        row.className='switch-row';input.type='checkbox';input.value=key;
+        title.textContent=label+' · '+reader.version;toggle.className='switch';toggle.setAttribute('aria-hidden','true');
+        row.append(title,input,toggle);
+        const details=document.createElement('details'),summary=document.createElement('summary'),hash=document.createElement('p');
+        summary.textContent='核对路径与摘要';hash.className='hint';hash.style.overflowWrap='anywhere';
+        hash.textContent=reader.directory+' · 工具清单 SHA-256 '+reader.descriptor+' · Python 清单 SHA-256 '+reader.python_sha256;
+        details.append(summary,hash);$('#public-rights').append(row,details);
+      }
+      $('#public-fields').hidden=false;
+      $('#public-grant').onclick=()=>{
+        const thread=select.value,readers={},labels=[];
+        for(const el of document.querySelectorAll('#public-rights input:checked')){
+          readers[el.value]=v.readers[el.value];labels.push(readerLabels[el.value]);
+        }
+        if(!labels.length){info.textContent='请先选择联网工具。';return}
+        if(window.confirm('允许 '+thread+' 的新私聊通过'+source+' 使用以下联网工具？\n'+labels.join('、'))){
+          publicAction({action:'public-grant',thread,pin:v.pin,readers});
+        }
+      };
+    }catch(e){if(id===publicRequest)info.textContent=e.message}
+  }
+  $('#public-check').addEventListener('click',()=>publicAction());
+  $('#public-thread').addEventListener('change',()=>{
+    for(const el of document.querySelectorAll('#public-rights input'))el.checked=false;
+  });
+  window.addEventListener('wechat-admin:logout',resetPublic);
   const projectLabels={list:'浏览目录',read:'读取文件',search:'搜索',mkdir:'创建目录',create:'新建文件',edit:'编辑文件',copy_file:'复制',move_file:'移动',rename_file:'改名',delete_file:'回收',restore_file:'恢复'};
   let projectSnapshot=null,projectRequest=0;
   function resetProject(){
@@ -204,6 +269,7 @@
   });
   function showDesktopSource(c){
     ++sourceCheck;
+    resetPublic();
     resetProject();
     $('#desktop-ai-result').textContent='';
     const settings=$('#desktop-ai-settings'),source=$('#desktop-ai-source'),inherit=$('#desktop-ai-inherit');

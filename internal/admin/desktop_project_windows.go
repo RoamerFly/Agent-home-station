@@ -19,6 +19,7 @@ import (
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/projecttask"
+	"wechat-bot/internal/publicbridge"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/workbench/projectbridge"
 )
@@ -39,6 +40,7 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	Readers        publicbridge.Readers    `json:"readers"`
 	DocumentOutput documentbridge.Approval `json:"document_output,omitempty"`
 	Audio          portablebridge.Approval `json:"audio,omitempty"`
 	Document       documentbridge.Approval `json:"document,omitempty"`
@@ -91,10 +93,10 @@ func (p *desktopProjects) login(ctx context.Context) (string, error) {
 }
 
 type projectPolicy struct {
-	Pin            string
-	Owners         []string
-	Write, Running bool
-	AI             DesktopAI
+	Pin                  string
+	Owners, PublicOwners []string
+	Write, Running       bool
+	AI                   DesktopAI
 }
 
 func (p *desktopProjects) policy(login string) projectPolicy {
@@ -113,7 +115,7 @@ func (p *desktopProjects) policy(login string) projectPolicy {
 	// Never expose a credential hash to the console. Provider changes are
 	// checked against a separate encrypted binding when the worker calls.
 	pol.Pin = agentID("wechat-project-v1", m.dir, m.native.Account(), login, c.AI.Source, c.AI.Revision, c.AI.Model, c.AI.Grant, c.AI.Station, c.AI.Persona, c.Provider, c.BaseURL, c.Model, fmt.Sprint(a.Revision), a.Host.Mode)
-	if !a.Enabled || !c.Companion.Enabled || !c.PrivateEnabled || (!pol.Write && a.Host.Mode != "read") {
+	if !a.Enabled || !c.Companion.Enabled || !c.PrivateEnabled {
 		return pol
 	}
 	if c.PrivateAllFriends {
@@ -121,8 +123,11 @@ func (p *desktopProjects) policy(login string) projectPolicy {
 	}
 	for _, id := range a.OwnerIDs {
 		if id != "" && id != "*" && id != "filehelper" && !strings.Contains(id, "@") && a.allowsPrivilegedThread(id) && (slices.Contains(c.DirectIDs, id) || c.PrivateAllFriends && slices.Contains(c.friendIDs, id)) {
-			pol.Owners = append(pol.Owners, id)
+			pol.PublicOwners = append(pol.PublicOwners, id)
 		}
+	}
+	if pol.Write || a.Host.Mode == "read" {
+		pol.Owners = pol.PublicOwners
 	}
 	return pol
 }
@@ -149,6 +154,9 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	defer m.op.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if strings.HasPrefix(q.Action, "public-") {
+		return p.publicAction(ctx, q)
+	}
 	old, e := p.load()
 	if e != nil {
 		return nil, e

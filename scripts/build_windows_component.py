@@ -253,6 +253,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 把项目开发和文档工坊完整解压到 `publictools`，使用带原生运行环境的微信工作台。暂停 Agent，在「模型与语音 → 可信私聊的项目文件」检查权限，选择可信私聊和项目目录，允许读取文件。展开文档工坊核对版本、路径及两份清单摘要，再勾选文档查读并确认。已有授权需要先撤销再重新选择。只在启动后处理该联系人新发来的私聊请求。提取的文字会交给当前 AI，回复可能包含项目内容。群聊、历史补录和后台任务不能借用此授权。更换文档工坊后须重新核对，普通文件权限单独生效。
 
+独立微信公开联网时，将 `web-search` 或 `share-reader` 整个目录放进 `publictools`。无需安装项目开发或开放工作区。登录原生微信，保存 AI 来源、微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的公开联网」检查权限，按联系人选择工具并核对路径和摘要，确认后启动 Agent。只有新私聊能使用这些权限。检索词或网址会发往公网，结果交给当前 AI。可逐人撤销，切换 AI 来源或更换工具后请重新授权。
+
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。需先允许工作区写入。成品只保存在本机项目，不自动发送。
 
 独立微信剪辑音频时，将项目开发和音频工坊完整解压到 `publictools`，先允许工作区文件写入。暂停 Agent，在「模型与语音 → 可信私聊的项目文件」选联系人和项目目录，勾选读取和新建。核对音频工坊版本、路径及两份清单摘要，允许剪辑并确认授权。已有授权须先撤销再选择。启动后，可信联系人可在新私聊中请求「裁剪项目内的 录音.wav，保留前 3 秒，另存 片头.wav」。仅支持整数 PCM WAV，输入和输出各限 512 MiB。成品只保存到本机新文件，剪辑不会自动发送文件。
@@ -1030,7 +1032,7 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.20"
+                version = "0.2.21"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

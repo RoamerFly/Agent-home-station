@@ -17,6 +17,7 @@ import (
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/portablebridge"
+	"wechat-bot/internal/publicbridge"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/workbench/projectbridge"
 )
@@ -24,6 +25,7 @@ import (
 type projectSession struct {
 	host    *desktopProjects
 	grant   desktopGrant
+	public  desktopPublicGrant
 	trace   companion.Input
 	ordinal int
 }
@@ -44,7 +46,11 @@ func (s *projectSession) SetTrace(in companion.Input) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	g, e := p.load()
-	if e != nil || g.ID == "" || g.Thread != in.Thread || !sent.After(g.Since) {
+	files := e == nil && g.ID != "" && g.Thread == in.Thread && sent.After(g.Since)
+	grants, _ := p.publicGrants()
+	pub := grants[in.Thread]
+	online := pub.ID != "" && in.PrivateQuote == "" && sent.After(pub.Since)
+	if !files && !online {
 		return
 	}
 	m.mu.Lock()
@@ -54,16 +60,28 @@ func (s *projectSession) SetTrace(in companion.Input) {
 		return
 	}
 	pol := p.policy(lease.scope)
-	if pol.Running && slices.Contains(pol.Owners, g.Thread) && p.binding(pol.Pin) == g.Pin {
+	if !pol.Running {
+		return
+	}
+	pin := p.binding(pol.Pin)
+	if online && slices.Contains(pol.PublicOwners, in.Thread) && pin == pub.Pin {
+		s.public = pub
+	}
+	if files && slices.Contains(pol.Owners, g.Thread) && pin == g.Pin {
 		s.grant = g
 	}
 }
-func (s *projectSession) MemoryResultAuthorization() string { return s.grant.ID }
+func (s *projectSession) MemoryResultAuthorization() string {
+	if s.public.ID != "" {
+		return agentID("desktop-public", s.public.ID, s.grant.ID)
+	}
+	return s.grant.ID
+}
 func (s *projectSession) MemoryResultAuthorized(stamp string) bool {
-	return stamp != "" && stamp == s.grant.ID
+	return stamp != "" && stamp == s.MemoryResultAuthorization() && s.ValidateGenerationSources(context.Background()) == nil
 }
 func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
-	if s.grant.ID == "" {
+	if s.grant.ID == "" && s.public.ID == "" {
 		return nil
 	}
 	p := s.host
@@ -75,11 +93,21 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 		return errDesktopProject
 	}
 	pol := p.policy(lease.scope)
-	if !pol.Running || !slices.Contains(pol.Owners, s.trace.Thread) || p.binding(pol.Pin) != s.grant.Pin {
-		return errDesktopProject
-	}
+	pin := p.binding(pol.Pin)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if s.public.ID != "" {
+		grants, e := p.publicGrants()
+		if e != nil || !pol.Running || !slices.Contains(pol.PublicOwners, s.trace.Thread) || pin != s.public.Pin || grants[s.trace.Thread] != s.public {
+			return publicbridge.ErrAccess
+		}
+	}
+	if s.grant.ID == "" {
+		return nil
+	}
+	if !pol.Running || !slices.Contains(pol.Owners, s.trace.Thread) || pin != s.grant.Pin {
+		return errDesktopProject
+	}
 	g, e := p.load()
 	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
 		return errDesktopProject
@@ -87,8 +115,14 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 	return nil
 }
 func (s *projectSession) checkIdentity(ctx context.Context) error {
-	if s.grant.ID == "" || s.ValidateGenerationSources(ctx) != nil {
+	if s.grant.ID == "" {
 		return errDesktopProject
+	}
+	return s.checkLogin(ctx)
+}
+func (s *projectSession) checkLogin(ctx context.Context) error {
+	if err := s.ValidateGenerationSources(ctx); err != nil {
+		return err
 	}
 	p := s.host
 	m := p.m
@@ -96,6 +130,10 @@ func (s *projectSession) checkIdentity(ctx context.Context) error {
 		return e
 	}
 	m.mu.Lock()
+	if m.config.AI == nil {
+		m.mu.Unlock()
+		return errStationChanged
+	}
 	ai := *m.config.AI
 	m.mu.Unlock()
 	if ai.Source == "station" && m.bridge.verify(ctx, m.dir, ai) != nil {
@@ -212,11 +250,11 @@ func (s *projectSession) readDocument(ctx context.Context, args json.RawMessage)
 }
 
 func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
-	if s.grant.ID == "" {
-		return nil, nil
-	}
 	if err := s.ValidateGenerationSources(ctx); err != nil {
 		return nil, err
+	}
+	if s.grant.ID == "" {
+		return s.publicTools(), nil
 	}
 	tools := s.grant.Tools()
 	for i := range tools {
@@ -248,9 +286,12 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		doc.Description = "仅限当前可信私聊的授权项目，提取结果仅用于回复本私聊。" + doc.Description
 		tools = append(tools, doc)
 	}
-	return tools, nil
+	return append(tools, s.publicTools()...), nil
 }
 func (s *projectSession) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if desktopReader(name) {
+		return s.callPublic(ctx, name, args)
+	}
 	if name == privateAudioTool || name == privateDocumentOutputTool {
 		return s.prepareProduct(ctx, name, args)
 	}

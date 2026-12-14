@@ -535,6 +535,19 @@
 </div>
 <label class="switch-row" for="desktop-ai-character"><span>使用微信角色引擎</span><input id="desktop-ai-character" type="checkbox"><span aria-hidden="true" class="switch"></span></label>
 <p id="desktop-ai-note" class="hint" role="status"></p>
+<details id="desktop-public">
+<summary>可信私聊的公开联网</summary>
+<p class="hint">先保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent 后为每位联系人单独选择工具，只对授权后的新私聊生效。无需开放项目文件。</p>
+<p class="hint">检索词和链接会发往公网，读取结果交给当前 AI。请勿提交隐私信息或带登录凭据的链接。撤销后已发出的请求无法收回。</p>
+<button type="button" id="public-check" class="secondary">检查联网权限</button>
+<p class="hint" id="public-info" role="status"></p>
+<div id="public-grants"></div>
+<div id="public-fields" hidden>
+<label for="public-thread">可信私聊</label><select id="public-thread"></select>
+<div id="public-rights"></div>
+<button type="button" id="public-grant">确认联网授权</button>
+</div>
+</details>
 <details id="desktop-project">
 <summary>可信私聊的项目文件</summary>
 <p class="hint">先保存角色引擎和私聊回复范围，在 Agent 设置中指定可信用户、允许高权限的会话和工作区权限。暂停 Agent 后，只为一个私聊授权。群聊、后台任务不能使用此授权。</p>
