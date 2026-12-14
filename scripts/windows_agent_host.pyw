@@ -251,6 +251,13 @@ def run(request_path):
         project = request.get("ephemeral_project", False)
         if project and (direct is None or command or policy or request.get("music_registration")):
             raise ValueError("invalid_project_request")
+        if project:
+            # Keep the broker lease until cleanup and atomic result publication.
+            import msvcrt
+            project_lease = directory.with_suffix(".broker").open("a+b")
+            project_lease.seek(0)
+            msvcrt.locking(project_lease.fileno(), msvcrt.LK_NBLCK, 1)
+            result["project_run"] = directory.name
         _watch_parent(request, project or policy == "registry-read-offline-speech-v1")
         deadline = time.monotonic() + timeout if timeout else None
         if policy == "registry-read-offline-speech-v1":

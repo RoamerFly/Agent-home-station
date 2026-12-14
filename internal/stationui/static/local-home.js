@@ -259,10 +259,10 @@
     if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
     const label = "独立命令行预览 " + preview.version;
     if (!preview.dependencies_ready) return label + " · 待核对依赖";
-    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
-    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
-    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
-    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
+    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
+    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
+    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
     return label + " · " + (names.join("、") || "暂无可用命令");
   }
   function appSourceRow(record, listing) {
@@ -9016,13 +9016,23 @@
           if (r.backup) status.textContent += (r.backup.directory ? " · 已核验目录副本 " : " · 已核验旧副本 ") + r.backup.bytes + " 字节 · SHA-256 " + r.backup.sha256 +
             " · 相对工作站数据目录 " + r.backup.relative_to_data + "。如需取回，请复制到空闲位置，保留原副本。";
           if (taskID !== item.task_id) status.textContent += " · 首次复制任务 " + taskID;
-          if (r.cleanup?.removed) status.textContent += " · 已清理旧暂存，项目文件保留。";
+          if (run) {
+            const review = r.run_review;
+            const outcome = { busy: "运行或清理中，请稍后刷新", cancelled: "已取消运行", timeout: "运行超时", failed: "运行失败", exited: "程序已退出" };
+            if (review?.authorization_lost) status.textContent += " · 运行授权已失效";
+            status.textContent += " · " + (outcome[review?.status] || "未核实退出结果");
+            if (Number.isInteger(review?.exit_code)) status.textContent += " · 退出码 " + review.exit_code;
+            if (review?.profile_pending) status.textContent += " · 隔离配置清理失败";
+            if (review?.copy === "absent" && !r.cleanup?.removed) status.textContent += " · 无残留运行副本";
+            if (review?.copy === "unknown" && review.status !== "busy") status.textContent += " · 未核实运行副本";
+          }
+          if (r.cleanup?.removed) status.textContent += run ? " · 已清理临时副本，原项目保留。" : " · 已清理旧暂存，项目文件保留。";
           else if (r.cleanup?.confirmation) {
             const confirm = appElement("label", "");
             const check = appElement("input", "");
             check.type = "checkbox";
-            confirm.append(check, document.createTextNode("放弃这次传输的 " + r.cleanup.bytes + " 字节暂存，清理后无法续传"));
-            const remove = button("确认清理暂存", () => check.checked && inspect("cleanup", r.cleanup.confirmation, taskID));
+            confirm.append(check, document.createTextNode(run ? "删除本次运行的临时副本及其中的改动，无法恢复" : "放弃这次传输的 " + r.cleanup.bytes + " 字节暂存，清理后无法续传"));
+            const remove = button(run ? "确认清理临时副本" : "确认清理暂存", () => check.checked && inspect("cleanup", r.cleanup.confirmation, taskID));
             remove.disabled = true;
             check.addEventListener("change", () => { remove.disabled = !check.checked; });
             controls.append(confirm, remove);

@@ -71,7 +71,7 @@ class SingleComponentTests(unittest.TestCase):
     def test_tool_files_and_integrity(self):
         plan = self.preview()
         self.assertFalse(plan["station"])
-        self.assertEqual(plan["version"], "0.1.22")
+        self.assertEqual(plan["version"], "0.1.23")
         catalog = json.loads((self.out / "capabilities.json").read_bytes())["capabilities"]
         for item in catalog:
             fields = item["input_schema"]["properties"]

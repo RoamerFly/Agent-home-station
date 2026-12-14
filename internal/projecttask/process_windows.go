@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/workspacefs"
@@ -253,22 +254,50 @@ func stageProgram(w workspace, req tooltask.Request, g selectedRoot, p processSp
 	return check()
 }
 
-func runProject(ctx context.Context, w workspace, req tooltask.Request, binary string, g selectedRoot, p processSpec, args []string, out *tooltask.Outcome, check, step func() error) error {
+func runProject(ctx context.Context, w workspace, req tooltask.Request, binary string, g selectedRoot, p processSpec, args []string, out *tooltask.Outcome, check, step func() error) (runErr error) {
 	spool, id := processSpool(w, binary, req.TaskID)
 	base, e := workspacefs.EnsurePath(spool)
 	if e != nil {
 		return e
 	}
 	defer base.Close()
+	station := slices.Contains(w.roots["projects"].Allow, "station_execute")
+	if station {
+		release, err := hostfile.TryLock(filepath.Join(spool, id+".lock"))
+		if err != nil {
+			return tooltask.ErrChanged
+		}
+		defer release()
+		if _, err = base.Lstat(id + ".copy"); !errors.Is(err, os.ErrNotExist) {
+			return tooltask.ErrChanged
+		}
+	}
 	dir, e := os.MkdirTemp(spool, "work-")
 	if e != nil {
 		return e
 	}
+	marker := runCopy{ID: id, Name: filepath.Base(dir)}
+	marker.Identity, e = rootIdentity(dir)
+	if e != nil {
+		out.CleanupPending = true
+		return e
+	}
 	defer func() {
-		if err := base.RemoveAll(filepath.Base(dir)); err != nil {
+		if station && errors.Is(runErr, tooltask.ErrDenied) {
+			marker.Denied = true
+			if marker.save(spool, w.scope) != nil {
+				out.CleanupPending = true
+			}
+		}
+		if !marker.matches(base) || base.RemoveAll(marker.Name) != nil {
 			out.CleanupPending = true
 		}
 	}()
+	if station {
+		if e = marker.save(spool, w.scope); e != nil {
+			return e
+		}
+	}
 	if e = stageProgram(w, req, g, p, dir, check); e != nil {
 		return e
 	}

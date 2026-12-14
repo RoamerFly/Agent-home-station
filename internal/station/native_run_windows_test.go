@@ -6,12 +6,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
 )
 
-func TestNativeProjectRun(t *testing.T) {
+func TestNativeProjectRun(t *testing.T)       { testProjectRun(t, false) }
+func TestNativeProjectRunRevoke(t *testing.T) { testProjectRun(t, true) }
+
+func testProjectRun(t *testing.T, revoke bool) {
 	root := os.Getenv("AHS_NATIVE_PREVIEW_ROOT")
 	if root == "" {
 		t.Skip("use a project tool with its embedded runtime")
@@ -58,6 +62,9 @@ pathlib.Path("copy.txt").write_text("temporary")
 print("out-"+sys.argv[1])
 print("err",file=sys.stderr)
 `
+	if revoke {
+		code += "import time\ntime.sleep(30)\n"
+	}
 	if err = os.WriteFile(filepath.Join(dir, "check.py"), []byte(code), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +84,69 @@ print("err",file=sys.stderr)
 	}
 	denyDirectoryCall(t, bili, nativeRunName, p)
 	denyDirectoryCall(t, x, nativeChangeName, recycleArgs{"operation": projecttask.ProcessRun, "parameters": p})
+	if revoke {
+		service := f.handler.chat.projectTools
+		spool := filepath.Join(service.projectAccess(x.native.approval, "station").State, "runs")
+		raw, _ := json.Marshal(p)
+		done := make(chan string, 1)
+		go func() {
+			s, e := x.Call(t.Context(), nativeRunName, raw)
+			if e != nil {
+				s = e.Error()
+			}
+			done <- s
+		}()
+		until := time.Now().Add(15 * time.Second)
+		for {
+			if matches, _ := filepath.Glob(filepath.Join(spool, "work-*", "work", "copy.txt")); len(matches) == 1 {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatal("program did not start")
+			}
+			select {
+			case r := <-done:
+				t.Fatal("early exit", r)
+			case <-time.After(75 * time.Millisecond):
+			}
+		}
+		if status, body := f.request("PUT", nativeProjectRoute, projectDecision{Action: "disable", Revision: x.native.approval.Revision}, true); status != 200 {
+			t.Fatal(status, body)
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("program did not stop")
+		}
+		current, e := service.readProjectApproval()
+		if e != nil {
+			t.Fatal(e)
+		}
+		history := func(action, id string) recycleArgs {
+			status, body := f.request("POST", retiredProjectRoute, recycleArgs{"action": action, "task_id": id, "revision": current.Revision, "caller": "station"}, true)
+			if status != 200 {
+				t.Fatal(status, body)
+			}
+			return body
+		}
+		rows := history("list", "")["items"].([]any)
+		if len(rows) != 1 {
+			t.Fatal(rows)
+		}
+		view := history("preview", rows[0].(recycleArgs)["task_id"].(string))
+		report, _ := view["run_review"].(recycleArgs)
+		data, _ := json.Marshal(view)
+		if report["copy"] != "absent" || report["status"] != "cancelled" || report["authorization_lost"] != true || strings.Contains(string(data), "synthetic") || view["cleanup"] != nil {
+			t.Fatal(string(data))
+		}
+		if matches, _ := filepath.Glob(filepath.Join(spool, "work-*")); len(matches) != 0 {
+			t.Fatal(matches)
+		}
+		if _, e := os.Stat(filepath.Join(dir, "copy.txt")); !os.IsNotExist(e) {
+			t.Fatal("source changed")
+		}
+		return
+	}
 	text := localWorkspaceToolCall(t, x, nativeRunName, p)
 	var r tooltask.Receipt
 	if json.Unmarshal([]byte(text), &r) != nil || r.State != "completed" || r.Process == nil || r.Process.ExitCode != 0 || strings.Contains(text, "synthetic") {

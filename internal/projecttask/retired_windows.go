@@ -3,6 +3,7 @@ package projecttask
 import (
 	"context"
 	"crypto/hmac"
+	"path/filepath"
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/tooltask"
@@ -28,6 +29,7 @@ type RetiredTask struct {
 	State       string                   `json:"state"`
 	Progress    tooltask.Progress        `json:"progress"`
 	Segmented   bool                     `json:"segmented"`
+	Run         *RunReview               `json:"run_review,omitempty"`
 	Cleanup     *CleanupPreview          `json:"cleanup,omitempty"`
 }
 
@@ -95,6 +97,18 @@ func (a Access) ReviewRetired(ctx context.Context, src RetiredSource, confirmati
 		view.State = "in_progress_or_unknown"
 	} else if job.State == "completed" && len(out.Continuation) > 0 {
 		view.State = "partial"
+	}
+	if req.Operation == ProcessRun {
+		state, e := a.statePath()
+		if e != nil {
+			return empty, e
+		}
+		scope := job.Context.Authorization
+		id := sumJSON([]string{scope, src.Binary, src.TaskID})
+		e = reviewRun(ctx, filepath.Join(state, "runs"), id, scope, src.Scope, confirmation, func() bool {
+			return check(req.Operation, key, true) && a.retired()
+		}, &view)
+		return view, e
 	}
 	if p.Permanent {
 		if confirmation != "" {
