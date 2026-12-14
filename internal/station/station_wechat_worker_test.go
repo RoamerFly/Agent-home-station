@@ -22,6 +22,8 @@ import (
 )
 
 func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	base := t.TempDir()
 	host, workspace := filepath.Join(base, "host"), filepath.Join(base, "workspace")
 	nativeRoot := filepath.Join(host, "applications", "wechat", "native")
@@ -76,7 +78,7 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 		path := strings.Join(fields[1:], "/")
 		switch {
 		case r.Method == http.MethodGet && path == "":
-			out(map[string]any{"id": account, "authenticated": true, "connection": "online"})
+			out(map[string]any{"id": account, "authenticated": true, "connection": "online", "executionScope": fmt.Sprintf("%064x", account)})
 		case r.Method == http.MethodGet && path == "events":
 			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
 			events := []linuxnative.Event{}

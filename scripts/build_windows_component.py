@@ -1080,9 +1080,9 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         version = VERSION if app else PROJECT_VERSION
         notices = ""
         if key == "wechat":
-            version = "0.2.1"
+            version = "0.2.2"
             if wechat_runtime is not None:
-                version = "0.2.30"
+                version = "0.2.31"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

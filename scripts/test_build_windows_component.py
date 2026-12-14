@@ -174,7 +174,7 @@ class SingleComponentTests(unittest.TestCase):
         self.assertFalse(check_component(self.out)["ok"])
 
     def test_application_discovery_is_independent_of_delegated_operations(self):
-        self.assertEqual(self.preview("application", "wechat")["version"], "0.2.1")
+        self.assertEqual(self.preview("application", "wechat")["version"], "0.2.2")
         guide = (self.out / "README.md").read_text("utf8")
         self.assertIn("双击 WeChat.exe", guide)
         self.assertIn("不附带微信原生服务", guide)

@@ -2,90 +2,41 @@ package admin
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"time"
+
 	"wechat-bot/internal/bot"
 	"wechat-bot/internal/linuxnative"
-
-	"wechat-bot/internal/hostfile"
-	"wechat-bot/internal/workspacefs"
+	"wechat-bot/internal/workbench/wechatcoord"
 )
 
-type wechatBinding struct {
-	Digest string
-	Epoch  string
-}
+type wechatBinding = wechatcoord.Binding
+type executionIdentity = wechatcoord.Identity
+
+var (
+	errAccountBusy    = wechatcoord.ErrBusy
+	errAccountChanged = wechatcoord.ErrChanged
+)
 
 func (m *Manager) readWechatBinding() (wechatBinding, error) {
-	var b wechatBinding
-	data, err := os.ReadFile(filepath.Join(m.dir, "execution-binding"))
-	if errors.Is(err, os.ErrNotExist) {
-		return b, nil
-	}
-	if err != nil {
-		return b, err
-	}
-	if json.Unmarshal(data, &b) != nil || len(b.Digest) != 64 {
-		return b, errAccountChanged
-	}
-	return b, nil
+	return wechatcoord.ReadBinding(m.dir)
 }
 
-// Called with the per-login lock. Only an opaque owner fingerprint is shared.
-// Returning from another owner starts at the live tail, never its backlog.
-// A normal restart of this owner must resume its durable checkpoint.
 func (m *Manager) bindWechatExecution(dir, digest string) error {
-	b, err := m.readWechatBinding()
-	if err != nil {
-		return err
-	}
-	if b.Digest != "" && b.Digest != digest {
-		return errAccountChanged
-	}
-	path := filepath.Join(dir, digest+".owner")
-	last, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	owner := func() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(m.dir+"\x00"+b.Epoch))) }
-	if (b.Digest != "" || err == nil) && (b.Digest == "" || string(last) != owner()) {
+	b, err := wechatcoord.Bind(m.dir, dir, digest, func(old, next string) error {
 		m.mu.Lock()
 		c := m.config
 		m.mu.Unlock()
-		old := m.stateDirFor(c, b.Epoch)
-		b.Epoch = rand.Text()
-		if err := bot.CarryReceiptChecks(old, m.stateDirFor(c, b.Epoch), m.native.Account()); err != nil {
-			return err
-		}
-	}
-	b.Digest = digest
-	data, err := json.Marshal(b)
+		return bot.CarryReceiptChecks(m.stateDirFor(c, old), m.stateDirFor(c, next), m.native.Account())
+	})
 	if err != nil {
-		return err
-	}
-	if err = hostfile.WritePrivate(filepath.Join(m.dir, "execution-binding"), data); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	m.executionEpoch = b.Epoch
 	m.mu.Unlock()
-	return hostfile.WritePrivate(path, []byte(owner()))
+	return nil
 }
-
-type executionIdentity interface {
-	ExecutionScope(context.Context) (string, error)
-}
-
-var (
-	errAccountBusy    = errors.New("该微信账号已由另一工作台处理")
-	errAccountChanged = errors.New("微信登录身份已变化，请重新核对账号")
-)
 
 type wechatExecution struct {
 	ctx    context.Context
@@ -98,15 +49,11 @@ func (e *wechatExecution) verify(ctx context.Context) error {
 	if e.ctx.Err() != nil {
 		return context.Cause(e.ctx)
 	}
-	check, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	id, err := e.client.ExecutionScope(check)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil || id != e.scope {
-		e.cancel(errAccountChanged)
-		return errAccountChanged
+	if err := wechatcoord.Verify(ctx, e.client, e.scope); err != nil {
+		if errors.Is(err, errAccountChanged) {
+			e.cancel(err)
+		}
+		return err
 	}
 	return e.ctx.Err()
 }
@@ -119,30 +66,11 @@ func (m *Manager) claimWechatExecution(parent context.Context) (context.Context,
 	if !m.mobileRetired || !ok {
 		return parent, func() {}, nil
 	}
-	base, err := os.UserCacheDir()
+	owner, err := wechatcoord.Claim(parent, client)
 	if err != nil {
 		return nil, nil, err
 	}
-	check, stop := context.WithTimeout(parent, 3*time.Second)
-	scope, err := client.ExecutionScope(check)
-	stop()
-	if err != nil || scope == "" {
-		return nil, nil, errAccountChanged
-	}
-	dir := filepath.Join(base, "AgentHome", "Connections", "WeChat")
-	root, err := workspacefs.EnsurePath(dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(scope)))
-	unlock, err := hostfile.TryLock(filepath.Join(dir, digest+".lock"))
-	root.Close()
-	if err != nil {
-		if hostfile.IsLockBusy(err) {
-			return nil, nil, errAccountBusy
-		}
-		return nil, nil, err
-	}
+	scope, dir, digest, unlock := owner.Scope, owner.Dir, owner.Digest, owner.Close
 	ctx, cancel := context.WithCancelCause(parent)
 	lease := &wechatExecution{ctx: ctx, cancel: cancel, client: client, scope: scope}
 	if err = lease.verify(ctx); err != nil {

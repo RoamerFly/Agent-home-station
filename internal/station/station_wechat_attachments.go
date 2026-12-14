@@ -249,6 +249,7 @@ func (a stationAttachmentAccess) DownloadAttachment(ctx context.Context, thread,
 }
 
 type stationAttachmentTools struct {
+	queuePath           string
 	crossHost           *stationWechat
 	crossConnection     string
 	cross               *stationWechatCrossTurn

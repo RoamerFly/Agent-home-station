@@ -412,6 +412,7 @@
   const appWorkerLabels = {
     disabled: "Agent 未启动", needs_setup: "Agent 待配置", waiting_login: "Agent 等待登录",
     running: "Agent 运行中", stopping: "Agent 正在停止", paused: "Agent 已暂停", error: "Agent 运行异常",
+    account_busy: "另一端正在处理此账号", identity_unverified: "待核对微信身份",
     cutover_blocked: "等待完成启用核对", rollback_frozen: "此连接已为回退停发"
   };
   function clearWechatRelocation(current) {
@@ -503,6 +504,11 @@
     if (["import_receipt_path_changed", "relocation_confirmation_required"].includes(status.worker_blocker) && !running) toggle.disabled = true;
     buttons.append(toggle);
     panel.append(buttons);
+    if (status.worker === "account_busy") {
+      panel.append(appElement("small", "请先暂停另一端的 Agent，再在这里启动。"));
+    } else if (status.worker === "identity_unverified") {
+      panel.append(appElement("small", "请核对当前登录的微信账号和原生服务版本，再启动 Agent。"));
+    }
     if (status.worker_blocker === "relocation_confirmation_required") {
       panel.append(wechatRelocationPanel(id));
     } else if (status.worker_blocker === "import_receipt_path_changed") {

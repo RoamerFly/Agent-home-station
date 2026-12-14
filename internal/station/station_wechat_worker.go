@@ -24,6 +24,7 @@ import (
 	"wechat-bot/internal/linuxnative"
 	"wechat-bot/internal/pluginruntime"
 	"wechat-bot/internal/stationservices"
+	"wechat-bot/internal/workbench/wechatcoord"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -102,6 +103,8 @@ func (policy stationWechatPolicy) groupPolicy() wechatapp.GroupPolicy {
 const stationWechatPolicyLimit = 128 << 10
 
 type stationWechatWorker struct {
+	loginMu          sync.RWMutex
+	execution        atomic.Pointer[stationLogin]
 	canvasMu         sync.Mutex
 	connectionID     string
 	host             *stationWechat
@@ -919,12 +922,21 @@ func (s *stationWechat) runWorker(ctx context.Context, run *wechatapp.WorkerRun,
 	if err := activationAllowed(); err != nil {
 		return err
 	}
+	guarded, queue, release, err := station.claimExecution(ctx, run, native)
+	if err != nil {
+		if ctx.Err() == nil && (errors.Is(err, wechatcoord.ErrBusy) || errors.Is(err, wechatcoord.ErrChanged)) {
+			run.BlockExecution(errors.Is(err, wechatcoord.ErrBusy))
+		}
+		return err
+	}
+	defer release()
+	ctx = guarded
 	memory, err := companion.NewStore(filepath.Join(dir, "memory"))
 	if err != nil {
 		return err
 	}
 	defer memory.Close()
-	attachment := &stationAttachmentTools{store: memory, native: native, dir: dir, grants: policy.AttachmentGrants, replies: policy.MediaReplyGrants, reads: policy.HistoryGrants, blocked: run.Blocked, documents: s.documents}
+	attachment := &stationAttachmentTools{store: memory, native: native, dir: dir, queuePath: queue, grants: policy.AttachmentGrants, replies: policy.MediaReplyGrants, reads: policy.HistoryGrants, blocked: run.Blocked, documents: s.documents}
 	attachment.crossHost, attachment.crossConnection = s, station.connectionID
 	attachment.stationImageVision, attachment.stationVideoVision, attachment.localVision = policy.StationImageVision, policy.StationVideoVision, s.localVision
 	attachment.stationLocalAudio, attachment.localASR = policy.StationLocalAudio, s.localASR
@@ -1061,7 +1073,7 @@ func (s *stationWechat) runWorker(ctx context.Context, run *wechatapp.WorkerRun,
 		MediaSeedAllowed: station.mediaSeedAllowed,
 		MediaSeedReceipt: station.mediaSeedReceipt,
 		MediaSeedSettled: station.settleMediaSeed,
-		StateDir:         station.queueDir(), Groups: policy.groupPolicy(), AllowMediaReplies: len(policy.MediaReplyGrants) != 0,
+		StateDir:         queue, Groups: policy.groupPolicy(), AllowMediaReplies: len(policy.MediaReplyGrants) != 0,
 		Behavior: policy.Behavior,
 		Memory:   memory, Model: s.model, Persona: persona, Tools: tools,
 		MediaObserver:     stationMediaObserver{tools: attachment, imageSince: policy.AutoImagesSince, videoSince: policy.AutoVideosSince},

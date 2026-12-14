@@ -22,6 +22,8 @@ import (
 )
 
 func TestStationWechatCrossMemoryPrivateDeliveryAndRevocation(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	const account, origin, source, ownerID = "one", "origin@chatroom", "source@chatroom", "wxid-synthetic-owner"
 	base := t.TempDir()
 	data, home := filepath.Join(base, "data"), filepath.Join(base, "home")
@@ -55,7 +57,7 @@ func TestStationWechatCrossMemoryPrivateDeliveryAndRevocation(t *testing.T) {
 		case "/v1/accounts":
 			out = map[string]any{"items": []map[string]any{{"id": account, "authenticated": true, "connection": "online"}, {"id": "two", "authenticated": true, "connection": "online"}}}
 		case "/v1/accounts/one", "/v1/accounts/two":
-			out = map[string]any{"id": filepath.Base(r.URL.Path), "storageMode": "managed", "authenticated": true, "connection": "online"}
+			out = map[string]any{"id": filepath.Base(r.URL.Path), "storageMode": "managed", "authenticated": true, "connection": "online", "executionScope": fmt.Sprintf("%064x", filepath.Base(r.URL.Path))}
 		case "/v1/accounts/one/groups":
 			group := source
 			var next any

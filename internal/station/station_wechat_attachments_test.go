@@ -52,6 +52,8 @@ func TestStationAttachmentRecordPreservesGrantAcrossJSON(t *testing.T) {
 }
 
 func TestLocalWechatAttachmentVerifiesOriginalAndScopesAccess(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	base := t.TempDir()
 	host := filepath.Join(base, "host")
 	nativeRoot := filepath.Join(host, "applications", "wechat", "native")
@@ -127,7 +129,7 @@ func TestLocalWechatAttachmentVerifiesOriginalAndScopesAccess(t *testing.T) {
 		case "GET /v1/accounts":
 			out(map[string]any{"items": []map[string]any{{"id": "one", "authenticated": true, "connection": "online"}, {"id": "two", "authenticated": true, "connection": "online"}}})
 		case "GET /v1/accounts/one", "GET /v1/accounts/two":
-			out(map[string]any{"id": filepath.Base(r.URL.Path), "authenticated": true, "connection": "online"})
+			out(map[string]any{"id": filepath.Base(r.URL.Path), "authenticated": true, "connection": "online", "executionScope": fmt.Sprintf("%064x", filepath.Base(r.URL.Path))})
 		case "GET /v1/accounts/one/messages/msg":
 			body := sourceBody
 			if changedSource.Load() {
@@ -331,7 +333,7 @@ func TestLocalWechatAttachmentVerifiesOriginalAndScopesAccess(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	jar, _ := cookiejar.New(nil)
-	f := &localHomeFixture{t: t, server: server, client: &http.Client{Jar: jar}}
+	f := &localHomeFixture{t: t, server: server, client: &http.Client{Jar: jar}, handler: handler}
 	const thread = "room@chatroom"
 	connection := wechatapp.ConnectionID("one")
 	path := "/api/apps/wechat/connections/" + connection
@@ -463,7 +465,7 @@ func TestLocalWechatAttachmentVerifiesOriginalAndScopesAccess(t *testing.T) {
 	if result, err := tools.Call(t.Context(), "wechat_file_read", json.RawMessage(`{"message_id":"msg"}`)); err != nil || !json.Valid([]byte(result)) {
 		t.Fatal("verified quoted media call failed", err)
 	}
-	req("PUT", path+"/policy", map[string]any{"reply_threads": []string{thread}, "media_reply_threads": []string{thread}}, true, 200)
+	req("PUT", path+"/policy", map[string]any{"reply_threads": []string{thread}, "media_reply_threads": []string{thread}, "history_threads": []string{thread}}, true, 200)
 	worker.mu.Lock()
 	tools.replies = worker.policy.MediaReplyGrants
 	worker.mu.Unlock()

@@ -142,6 +142,16 @@ func (r *WorkerRun) Cancel() {
 	r.cancel()
 }
 
+func (r *WorkerRun) BlockExecution(busy bool) {
+	r.SetBlocked(true)
+	if busy {
+		r.state.Store("account_busy")
+	} else {
+		r.state.Store("identity_unverified")
+	}
+	r.cancel()
+}
+
 func (r *WorkerRun) BlockCutover() {
 	r.SetBlocked(true)
 	r.state.Store("cutover_blocked")
@@ -339,7 +349,7 @@ func (r *WorkerRun) queueConfig(account string, queue WorkerQueue, checkActivati
 			queue.Log(event)
 		}
 		if event == "bot_started_history_skipped" || event == "bot_resumed_saved_cursor" {
-			r.state.Store("running")
+			r.state.CompareAndSwap("waiting_login", "running")
 		}
 	}
 	config.BeforeSubmit = func(ctx context.Context) error {
