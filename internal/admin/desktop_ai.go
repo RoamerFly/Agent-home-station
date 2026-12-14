@@ -271,7 +271,8 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 		model = character
 	}
 	worker, err := bot.New(bot.Config{
-		ScopeHistory: true, MentionHistoryAllowed: m.mentionHistoryAllowed, ResumeDirectModel: true, BeforeSubmit: check, AuthorizeThread: m.authorizeConversation, Draining: m.draining,
+		OnDemandAttachment: m.stationAttachmentIntake,
+		ScopeHistory:       true, MentionHistoryAllowed: m.mentionHistoryAllowed, ResumeDirectModel: true, BeforeSubmit: check, AuthorizeThread: m.authorizeConversation, Draining: m.draining,
 		StateDir: m.workerStateDir(c), Options: &c.Behavior, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second,
 		GroupRules: rules, Log: m.log, Record: m.record,
 	}, m.native, model, m.native)

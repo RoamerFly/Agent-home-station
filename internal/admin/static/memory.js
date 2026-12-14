@@ -37,6 +37,32 @@
    status.textContent=meta.join(' · ');
    if(e.addressees?.length)el(p.body,'p','对话对象：'+e.addressees.map(person).join('、'),'hint');
    for(const m of e.incoming_media||[])el(p.body,'p','媒体上传者：'+person(m.uploader_id)+' · '+(({verified:'已读取',observed:'已观察',failed:'未读成功',pending:'等待读取'})[m.observation_state]||'待核对'),'hint');
+   if(window.WechatAdmin.getConfig()?.desktop_ai?.source==='station'&&e.role==='user'&&e.revision>0){
+    for(const [index,m] of (e.incoming_media||[]).entries()){
+     const label=({file:'文件',voice:'语音',image:'图片',video:'视频'})[m.kind];
+     if(!label||!m.source?.message_id||m.source.message_id!==e.message_id)continue;
+     const row=el(p.body,'div',undefined,'dialog-actions');
+     const action=button(row,'下载'+label+(m.filename?' · '+m.filename:''),async()=>{
+      action.disabled=true;
+      notice.textContent='正在核对原始收件和微信附件…';
+      const account=window.WechatAccountContext?.id;
+      try{
+       const path='/api/memory/'+encodeURIComponent(scope)+'/sources/'+encodeURIComponent(id)+'/attachment';
+       const response=await api(path,{method:'POST',json:{expected_revision:e.revision,media_index:index},download:true});
+       const data=await response.blob();
+       if(!p.alive()||account!==window.WechatAccountContext?.id||window.WechatAdmin.getConfig()?.desktop_ai?.source!=='station')return;
+       if(!data.size||data.size!==Number(response.headers.get('Content-Length')))throw new Error('附件传输不完整，请重新下载。');
+       const href=URL.createObjectURL(data),link=document.createElement('a');
+       link.href=href;link.download=decodeURIComponent(response.headers.get('X-Wechat-Filename')||'attachment.bin');
+       link.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
+       const variant=response.headers.get('X-Wechat-Variant');
+       notice.textContent='已请求浏览器保存 · '+(({original:'原件',encoded:'微信编码语音',standard:'标准图片',normal:'普通视频',normal_cdn_rendition:'平台转码视频'})[variant]||'平台版本')+' · '+data.size+' 字节';
+      }catch(error){if(p.alive())notice.textContent=error.message}finally{action.disabled=false}
+     });
+     const notice=el(row,'span','从微信获取到本机，不交给模型。','hint');
+     notice.setAttribute('role','status');
+    }
+   }
    el(p.body,'pre',e.text,'readable-full-text');
    if(e.role==='user'&&e.revision>0)button(p.body,'更正关系',()=>correctRelationship(scope,e));
   } catch(error){if(p.alive())status.textContent=error.message}

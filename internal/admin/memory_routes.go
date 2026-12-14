@@ -57,6 +57,7 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, map[string]any{"page": page, "status": status})
 	}))
+	mux.HandleFunc("POST /api/memory/{scope}/sources/{id}/attachment", s.memoryRoute(s.downloadStationAttachment))
 	mux.HandleFunc("GET /api/memory/{scope}/sources/{id}", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		scope := r.PathValue("scope")
 		if _, e := s.manager.roleScope(r.Context(), scope); e != nil {

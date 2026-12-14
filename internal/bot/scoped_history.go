@@ -115,6 +115,14 @@ func CheckpointHistory(ctx context.Context, dir string, store *companion.Store) 
 	}
 }
 
+// CheckpointAttachment ties the visible native message to this worker's
+// original dataset, including the generation at which it was received.
+func CheckpointAttachment(ctx context.Context, dir, server string, store *companion.Store, m linuxnative.Message) bool {
+	state := readHistoryCheckpoint(ctx, dir)
+	return server != "" && state != nil && state.Server == server && m.Direction == "incoming" && store != nil && ctx.Err() == nil &&
+		state.admitsHistory(m, store.NativeRecallGeneration(m.AccountID, m.ThreadID)) && recallVisible(ctx, store, m)
+}
+
 // MatchesRepairReceipt proves only that the exact incoming native message
 // was recorded by this worker. It does not permit delivery or recall. The
 // memory transaction must separately verify the reviewed legacy collision.

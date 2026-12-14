@@ -11,6 +11,14 @@ import (
 	"wechat-bot/internal/mcptools"
 )
 
+func (a *stationConversationAccess) historyTools() []mcptools.Tool {
+	tools := stationHistoryTools()
+	if a.m.agent != nil && a.m.agent.config().StationOriginals {
+		tools = append(tools, stationOriginalTool())
+	}
+	return tools
+}
+
 func stationHistoryTools() []mcptools.Tool {
 	const paging = `"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}`
 	const part = `"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1}`
@@ -32,10 +40,11 @@ type stationHistoryRequest struct {
 	Media                                      *int   `json:"media_index"`
 	Result                                     string `json:"result_id"`
 	Offset, Limit, Length                      int
+	ExpectedHash                               string `json:"expected_sha256"`
 }
 
 func (a *stationConversationAccess) historyQuery(ctx context.Context, name string, args json.RawMessage) (any, error) {
-	raw, err := normalizeListedToolArgs(name, args, stationHistoryTools())
+	raw, err := normalizeListedToolArgs(name, args, a.historyTools())
 	if err != nil {
 		return nil, err
 	}
@@ -63,6 +72,9 @@ func (a *stationConversationAccess) historyQuery(ctx context.Context, name strin
 	// interpretations of the same incoming attachments through a secondary path.
 	if r.Thread == a.trace.Thread && (a.trace.FreshRoundRetry || a.trace.FreshRoundLineage) {
 		return nil, memoryRecordUnavailable{}
+	}
+	if name == "wechat_file_read" {
+		return a.readOriginal(ctx, r)
 	}
 	scopes := []string{companion.ScopeID("wechat", a.trace.Account, r.Thread)}
 	if name == "wechat_message_read" {
