@@ -34,6 +34,18 @@ func (l *Library) pendingReceipts(ctx context.Context, q request) (any, error) {
 		if !numeric.MatchString(w.ID) || q.Action != "pending" && w.ID != q.Work {
 			continue
 		}
+		// Historical rounds can outlive receipt status changes. Resolve only
+		// through this login's currently accessible work and local pages.
+		if q.Action == "locate-comment" {
+			if w.Kind == "unknown" || !numeric.MatchString(q.Comment) {
+				return nil, errTarget
+			}
+			root, err := l.locateComment(ctx, w.ID, q.Comment)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]string{"root": root}, nil
+		}
 		_, book, e := l.interactions(w.ID)
 		if e != nil {
 			if q.Action != "pending" {

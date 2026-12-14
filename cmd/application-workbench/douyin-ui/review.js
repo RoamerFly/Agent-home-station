@@ -261,7 +261,7 @@ window.attachDouyinReview = function(local, host, assistant, root) {
     const list=element("section","cw-comments",element("h3","",group.title));
     for(const item of group.items) list.append(element("article","cw-comment",element("b","",item.author+" · "+item.id),
       element("p","",item.text),likes?null:element("p","cw-message-body","回复 · "+item.draft),
-      element("small","",names[item.state]+" "+(item.reply_id||item.reason||""))));
+      element("small","",names[item.state]+" "+(item.reply_id||item.reason||"")),host.roundCommentLink(group,item)));
     return element("div","cw-panel cw-round-details",details,list);
   };
   Object.assign(local.statuses,{running:"执行中",completed:"已完成",changed:"设置已变化",partial:"未全部完成",cancelled:"已取消",interrupted:"已中断"});

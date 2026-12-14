@@ -135,7 +135,10 @@ def exercise(browser, root, exe, model):
         page.locator("#sendDraft").click()
         click(page, "确认发送到 B 站")
         expect(page.locator(".cw-round-details")).to_contain_text("回复编号 888", timeout=12000)
-        click(page, "查看动态评论")
+        recorded = log.read_bytes()
+        click(page, "定位原评论")
+        expect(page.locator('[data-receipt-id="102"]')).to_contain_text("动态楼中楼")
+        assert log.read_bytes() == recorded
         page.locator('button[aria-label="点赞"]:enabled').click()
         click(page, "确认点赞")
         expect(page.get_by_role("button", name="取消点赞", exact=True)).to_be_enabled(timeout=12000)

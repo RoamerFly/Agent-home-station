@@ -63,7 +63,10 @@ def exercise(browser, root, exe, original, output):
         expect(page.locator(".cw-round-details")).to_contain_text("这是楼中楼内容")
         if output:
             page.screenshot(path=output / "like-results.png")
-        click(page, "查看作品评论")
+        child = page.locator(".cw-round-details article").filter(has_text="这是楼中楼内容")
+        click(child, "定位原评论")
+        expect(page.locator(".cw-public-replies")).to_contain_text("这是楼中楼内容")
+        assert before == log.read_bytes()
         click(page, "一键点赞")
         expect(page.locator(".cw-public-comments")).to_contain_text("手动取消过 1 条")
         expect(page.locator(".cw-public-comments")).to_contain_text("已点赞 1 条")

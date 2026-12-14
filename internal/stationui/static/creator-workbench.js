@@ -1496,6 +1496,30 @@
       return content;
     }
 
+    function roundCommentLink(group, row) {
+      if (group.danmaku || row.danmaku || !row.id || !group.workID || standalone && !row.root) return null;
+      const revision = state.account?.revision;
+      const active = () => state.page === "rounds" && !state.accountPage && state.expanded === group.id &&
+        state.account?.revision === revision && (standalone ? state.account.logged_in :
+          state.account.comments_enabled && state.account.works_enabled);
+      const name = "round-comment-" + revision + "/" + group.id + "/" + row.id;
+      const locate = button(state.busy.has(name) ? "正在定位…" : "定位原评论", "quiet", async () => {
+        if (!active()) return;
+        const pending = run(name, async () => {
+          const result = standalone ? {root:row.root} : await localDouyin.interact({
+            action:"locate-comment", revision, work_id:group.workID, comment_id:row.id
+          });
+          await revealLocalComment({work:group.workID, id:row.id}, result, active);
+        }, false);
+        if (active()) render();
+        await pending;
+        if (active()) render();
+      });
+      locate.disabled = !active() || state.busy.has(name);
+      locate.title = "只在本机已同步的评论和楼层中查找";
+      return element("div", "cw-tools", locate, message(name));
+    }
+
     function roundDetail(group, work) {
       if (group.delivery) return localDouyin.deliveryDetail(group,work);
       if (localDouyin) {
@@ -1543,6 +1567,8 @@
         if (standalone) {
           const action = group.operation === "like" ? "点赞 · " : group.operation === "unlike" ? "取消点赞 · " : "";
           details.append(blank(action + (row.reply_id ? "平台已受理 · 回复编号 " + row.reply_id : row.reason || "等待提交")));
+          const locate = roundCommentLink(group, row);
+          if (locate) details.append(locate);
           if (group.state !== "running" && (row.like === "uncertain" || row.reply === "uncertain")) {
             details.append(standalone.interactionChecks(group, row));
           }
@@ -3702,7 +3728,7 @@
       await dyChat.loadChat();
     }
     if (localDouyin) {
-      window.attachDouyinReview(localDouyin,{...dyHost,currentWork,reviewKey,openWork,loadRounds},dyAssistant,root);
+      window.attachDouyinReview(localDouyin,{...dyHost,currentWork,reviewKey,openWork,loadRounds,roundCommentLink},dyAssistant,root);
       render();
       void loadAccount().then(enterDouyinOverview);
       return { refresh: refreshPage };

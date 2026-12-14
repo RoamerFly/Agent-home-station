@@ -295,7 +295,7 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 		defer l.profileUse.Unlock()
 	}
 	switch q.Action {
-	case "pending", "locate", "inspect-receipt", "note-receipt", "continue-receipt":
+	case "pending", "locate", "locate-comment", "inspect-receipt", "note-receipt", "continue-receipt":
 		return l.pendingReceipts(ctx, q)
 	case "history":
 		return l.importHistory(ctx, q)
