@@ -1,0 +1,197 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"wechat-bot/internal/companion"
+	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workbench/projectbridge"
+)
+
+type projectSession struct {
+	host    *desktopProjects
+	grant   desktopGrant
+	trace   companion.Input
+	ordinal int
+}
+
+func (p *desktopProjects) session() desktopProjectAccess  { return &projectSession{host: p} }
+func (s *projectSession) ForkTools() companion.ToolAccess { return s.host.session() }
+func (s *projectSession) SetTrace(in companion.Input) {
+	p := s.host
+	m := p.m
+	*s = projectSession{host: p, trace: in}
+	if in.Channel != "wechat" || in.Account == "" || in.Account != m.native.Account() || in.Thread == "" || in.Thread != in.Sender || in.IsGroup || in.Surf || in.TaskID != "" || in.OriginThread != "" || in.Preview || in.HistoricalReview || in.ConversationDelivery || in.RecoveryPrivacy != nil || in.ReportOnly || in.SilentExecution || in.BackgroundResult || in.ReplayNonce != "" || in.TraceID == "" {
+		return
+	}
+	sent, e := time.Parse(time.RFC3339Nano, in.MessageTime)
+	if e != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g, e := p.load()
+	if e != nil || g.ID == "" || g.Thread != in.Thread || !sent.After(g.Since) {
+		return
+	}
+	m.mu.Lock()
+	lease := m.execution
+	m.mu.Unlock()
+	if lease == nil || lease.ctx.Err() != nil {
+		return
+	}
+	pol := p.policy(lease.scope)
+	if pol.Running && slices.Contains(pol.Owners, g.Thread) && p.binding(pol.Pin) == g.Pin {
+		s.grant = g
+	}
+}
+func (s *projectSession) MemoryResultAuthorization() string { return s.grant.ID }
+func (s *projectSession) MemoryResultAuthorized(stamp string) bool {
+	return stamp != "" && stamp == s.grant.ID
+}
+func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
+	if s.grant.ID == "" {
+		return nil
+	}
+	p := s.host
+	m := p.m
+	m.mu.Lock()
+	lease := m.execution
+	m.mu.Unlock()
+	if ctx.Err() != nil || lease == nil || lease.ctx.Err() != nil || m.native.Account() != s.trace.Account {
+		return errDesktopProject
+	}
+	pol := p.policy(lease.scope)
+	if !pol.Running || !slices.Contains(pol.Owners, s.trace.Thread) || p.binding(pol.Pin) != s.grant.Pin {
+		return errDesktopProject
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	g, e := p.load()
+	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin {
+		return errDesktopProject
+	}
+	return nil
+}
+func (s *projectSession) check(ctx context.Context) error {
+	if s.grant.ID == "" || s.ValidateGenerationSources(ctx) != nil {
+		return errDesktopProject
+	}
+	p := s.host
+	m := p.m
+	if e := m.checkWechatSubmission(ctx); e != nil {
+		return e
+	}
+	m.mu.Lock()
+	ai := *m.config.AI
+	m.mu.Unlock()
+	if ai.Source == "station" && m.bridge.verify(ctx, m.dir, ai) != nil {
+		return errStationChanged
+	}
+	prog, _, e := projectbridge.Discover(p.tools)
+	if e != nil || prog != s.grant.Program {
+		return errDesktopProject
+	}
+	return s.ValidateGenerationSources(ctx)
+}
+
+const projectPrefix = "desktop_project_"
+
+func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
+	if s.grant.ID == "" {
+		return nil, nil
+	}
+	if err := s.ValidateGenerationSources(ctx); err != nil {
+		return nil, err
+	}
+	tools := s.grant.Tools()
+	for i := range tools {
+		tools[i].Name = projectPrefix + strings.TrimPrefix(tools[i].Name, "server_")
+		tools[i].Description = "本机主人指定的私聊项目。" + strings.ReplaceAll(tools[i].Description, "server_read", projectPrefix+"read")
+	}
+	return tools, nil
+}
+func (s *projectSession) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	op := "server_" + strings.TrimPrefix(name, projectPrefix)
+	if !strings.HasPrefix(name, projectPrefix) || !s.grant.Allows(op) {
+		return "", errDesktopProject
+	}
+	p := s.host
+	prog, catalog, err := projectbridge.Discover(p.tools)
+	if err != nil || prog != s.grant.Program {
+		return "", errDesktopProject
+	}
+	s.ordinal++
+	return s.grant.Invoke(ctx, "wechat", p.tools, catalog, s.trace.TraceID, s.ordinal, op, args, s.check, s.log)
+}
+
+type projectEvent struct {
+	Time      time.Time `json:"time"`
+	Thread    string    `json:"thread"`
+	Task      string    `json:"task"`
+	Operation string    `json:"operation"`
+	Path      string    `json:"path"`
+	Source    string    `json:"source,omitempty"`
+	State     string    `json:"state"`
+	Error     string    `json:"error,omitempty"`
+}
+
+func (p *desktopProjects) history() string {
+	return filepath.Join(p.m.dir, "desktop-project-history.bin")
+}
+func (p *desktopProjects) records() ([]projectEvent, error) {
+	rows := []projectEvent{}
+	data, e := os.ReadFile(p.history())
+	if errors.Is(e, os.ErrNotExist) {
+		return rows, nil
+	}
+	if e == nil {
+		data, e = p.m.bridge.protect(p.history(), data, false)
+	}
+	if e != nil || json.Unmarshal(data, &rows) != nil {
+		return nil, errors.New("项目操作记录不可读")
+	}
+	return rows, nil
+}
+func (s *projectSession) log(req tooltask.Request, receipt *tooltask.Receipt) error {
+	p := s.host
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	rows, e := p.records()
+	if e != nil {
+		return e
+	}
+	var args struct{ Path, Source string }
+	if json.Unmarshal(req.Parameters, &args) != nil {
+		return errDesktopProject
+	}
+	i := slices.IndexFunc(rows, func(r projectEvent) bool { return r.Task == req.TaskID })
+	if i < 0 {
+		i = len(rows)
+		rows = append(rows, projectEvent{Time: time.Now().UTC(), Thread: s.trace.Thread, Task: req.TaskID, Operation: req.Operation, Path: args.Path, Source: args.Source, State: "pending"})
+	}
+	r := &rows[i]
+	if r.Path != args.Path || r.Operation != req.Operation || r.Source != args.Source || r.Thread != s.trace.Thread {
+		return errors.New("本轮已有其他文件操作，请核对记录并重新发起")
+	}
+	if receipt != nil && r.State != "completed" {
+		r.State = receipt.State
+		r.Error = receipt.ErrorCode
+	}
+	data, e := json.Marshal(rows)
+	if e == nil {
+		data, e = p.m.bridge.protect(p.history(), data, true)
+	}
+	if e != nil {
+		return e
+	}
+	return writePrivate(p.history(), data)
+}

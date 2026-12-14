@@ -69,6 +69,72 @@
   async function savePersonaDocument(){if(state.saving)return;state.saving=true;const button=$('#save-companion');setLoading(button,true,'保存中…');try{const content=$('#companion-persona-document').value;if(!content.trim())throw new Error('角色文档不能为空。');const result=await api('/api/persona-document',{method:'POST',json:{content,revision:state.personaRevision}});state.personaRevision=result.revision;state.personaDirty=false;if(state.config?.companion)state.config.companion.persona=content;$('#unsaved-bar').hidden=!state.dirty;notice('角色文档已保存并应用。');await refreshStatus()}catch(err){notice(err.message,true)}finally{setLoading(button,false);state.saving=false}}
   function setModelValue(value){const select=$('#model');if(value&&![...select.options].some(o=>o.value===value)){const o=document.createElement('option');o.value=value;o.textContent=value;select.append(o)}select.value=value;}
   async function refreshModels(){const button=$('#model-refresh');setLoading(button,true,'获取中…');try{const r=await api('/api/model/models');const selected=$('#model').value;$('#model').replaceChildren();for(const id of r.items||[]){const o=document.createElement('option');o.value=id;o.textContent=id;$('#model').append(o)}setModelValue(selected);notice('模型列表已更新。')}catch(e){notice(e.message)}finally{setLoading(button,false)}}
+  const projectLabels={list:'浏览目录',read:'读取文件',search:'搜索',mkdir:'创建目录',create:'新建文件',edit:'编辑文件',copy_file:'复制',move_file:'移动',rename_file:'改名',delete_file:'回收',restore_file:'恢复'};
+  let projectSnapshot=null,projectRequest=0;
+  function resetProject(){
+    projectRequest++;projectSnapshot=null;
+    $('#project-info').textContent='';
+    $('#project-fields').hidden=$('#project-revoke').hidden=$('#project-events').hidden=true;
+    $('#project-events').replaceChildren();$('#project-thread').replaceChildren();$('#project-rights').replaceChildren();$('#project-path').value='';
+  }
+  async function projectAction(action){
+    const previous=projectSnapshot,info=$('#project-info'),body={action};
+    if(action==='grant'||action==='revoke'){
+      if(!previous)return;
+      body.previous=previous.previous;
+      if(action==='grant'){
+        body.pin=previous.pin;body.approval=previous.approval;
+        body.thread=$('#project-thread').value;body.directory=$('#project-path').value.trim();
+        body.operations=Array.from(document.querySelectorAll('#project-rights input:checked'),el=>el.value);
+        if(!body.directory||!body.operations.length){info.textContent='请输入项目目录并选择权限。';return}
+        if(!window.confirm('允许 '+body.thread+' 在私聊中通过当前 AI 使用 '+body.directory+' 的以下权限？\n'+body.operations.map(op=>projectLabels[op]).join('、')))return;
+      }
+    }
+    const id=++projectRequest;
+    info.textContent='正在核对…';
+    try{
+      const v=await api('/api/desktop-project',{method:'POST',json:body});
+      if(id!==projectRequest)return;
+      if(action==='grant'||action==='revoke'){
+        notice(action==='grant'?'授权已保存。启动 Agent 后仅处理新消息。':'已撤销授权，原文件和操作记录已保留。');
+        await projectAction('status');return;
+      }
+      if(action==='records'){
+        const list=$('#project-events');list.replaceChildren();list.hidden=false;
+        const names={write:'新建文件',delete:'回收',restore:'恢复',copy:'复制',move:'移动',rename:'改名',...projectLabels};
+        for(const row of v.slice().reverse()){
+          const li=document.createElement('li'),op=row.operation.replace(/^server_/,'');
+          li.textContent=[new Date(row.time).toLocaleString(),row.thread,names[op]||op,row.source,row.path,row.state==='pending'?'待核对':row.state==='completed'?'已完成':'未完成',row.error].filter(Boolean).join(' · ');
+          list.append(li);
+        }
+        info.textContent=v.length?'待核对的操作请先检查文件，避免重复提交。':'暂无文件变更记录。';return;
+      }
+      resetProject();projectSnapshot=v;
+      const source=v.source==='station'?'工作站 AI':'独立 AI';
+      $('#project-revoke').hidden=!v.previous;
+      if(v.previous){
+        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),source,v.warning].filter(Boolean).join(' · ');
+        return;
+      }
+      if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}
+      info.textContent=source+' · '+v.approval.program+' · '+v.approval.version+' · SHA-256 '+v.approval.sha256;
+      for(const owner of v.owners)$('#project-thread').add(new Option(owner,owner));
+      for(const [op,label] of Object.entries(projectLabels)){
+        const readOnly=['list','read','search'].includes(op);
+        if(!v.write&&!readOnly)continue;
+        const row=document.createElement('label'),input=document.createElement('input');
+        row.className='switch-row';input.type='checkbox';input.value=op;input.checked=readOnly;
+        const title=document.createElement('span'),toggle=document.createElement('span');
+        title.textContent=label;toggle.className='switch';toggle.setAttribute('aria-hidden','true');
+        row.append(title,input,toggle);$('#project-rights').append(row);
+      }
+      $('#project-fields').hidden=false;
+    }catch(e){if(id===projectRequest)info.textContent=e.message}
+  }
+  for(const [key,action] of Object.entries({check:'status',grant:'grant',revoke:'revoke',history:'records'})){
+    $('#project-'+key).addEventListener('click',()=>projectAction(action));
+  }
+  window.addEventListener('wechat-admin:logout',resetProject);
   let sourceCheck=0;
   $('#desktop-ai-probe').addEventListener('click',async()=>{
     const check=++sourceCheck,result=$('#desktop-ai-result');
@@ -81,6 +147,7 @@
   });
   function showDesktopSource(c){
     ++sourceCheck;
+    resetProject();
     $('#desktop-ai-result').textContent='';
     const settings=$('#desktop-ai-settings'),source=$('#desktop-ai-source'),inherit=$('#desktop-ai-inherit');
     settings.hidden=!c.desktop_ai;

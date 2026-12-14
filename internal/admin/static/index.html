@@ -535,6 +535,26 @@
 </div>
 <label class="switch-row" for="desktop-ai-character"><span>使用微信角色引擎</span><input id="desktop-ai-character" type="checkbox"><span aria-hidden="true" class="switch"></span></label>
 <p id="desktop-ai-note" class="hint" role="status"></p>
+<details id="desktop-project">
+<summary>可信私聊的项目文件</summary>
+<p class="hint">先保存角色引擎和私聊回复范围，在 Agent 设置中指定可信用户、允许高权限的会话和工作区权限。暂停 Agent 后，只为一个私聊授权。群聊、后台任务不能使用此授权。</p>
+<div class="inline-actions">
+<button type="button" class="secondary" id="project-check">检查项目权限</button>
+<button type="button" class="secondary" id="project-history">操作记录</button>
+<button type="button" class="secondary" id="project-revoke" hidden>撤销授权</button>
+</div>
+<p class="hint" id="project-info" role="status"></p>
+<div id="project-fields" hidden>
+<div class="field-grid">
+<div><label for="project-thread">可信私聊</label><select id="project-thread"></select></div>
+<div><label for="project-path">项目目录</label><input type="text" id="project-path" placeholder="例如 D:\Projects\Demo" autocomplete="off"></div>
+</div>
+<div id="project-rights" class="field-grid"></div>
+<p class="hint">文件内容可能发给当前 AI 服务商，回复可能包含项目内容。仅选择愿意与该联系人和模型共享的目录。没有执行、永久删除或整目录删除权限。</p>
+<button type="button" class="secondary" id="project-grant">授权此私聊</button>
+</div>
+<ol id="project-events" hidden></ol>
+</details>
 </div>
 <div id="independent-provider">
 <h3>服务商</h3>

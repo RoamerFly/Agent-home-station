@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -27,7 +28,18 @@ type DesktopAI struct {
 	Persona  string `json:"persona,omitempty"`
 }
 
+type desktopProjectHost interface {
+	handle(http.ResponseWriter, *http.Request)
+	session() desktopProjectAccess
+}
+type desktopProjectAccess interface {
+	companion.ToolAccess
+	SetTrace(companion.Input)
+	MemoryResultAuthorization() string
+	ValidateGenerationSources(context.Context) error
+}
 type desktopBridge interface {
+	projects(*Manager) desktopProjectHost
 	protect(string, []byte, bool) ([]byte, error)
 	snapshot(context.Context, string, bool) (DesktopAI, error)
 	bind(string, string) error
@@ -195,7 +207,7 @@ func (p stationTextModel) Chat(ctx context.Context, system string, messages []ma
 	return answer, err
 }
 
-// Only the live text chain is connected. No independent memory, local tools,
+// Only the live text chain is connected. No independent memory, station tools,
 // scheduled work, cross-media queues or provider keys enter this worker.
 func (m *Manager) runStationText(parent context.Context, c Config) {
 	ctx, stop := context.WithCancelCause(parent)
@@ -253,6 +265,10 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 			m.setState("error")
 			m.log("character_configuration_error")
 			return
+		}
+		if m.projects != nil {
+			character.Tools = m.projects.session()
+			character.MaxToolCalls = agentTurnToolLimit
 		}
 		model = character
 	}

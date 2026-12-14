@@ -107,6 +107,9 @@ func newConsoleHandler(manager *Manager, auth *websession.Store, root, standalon
 	mux.HandleFunc("GET /api/config", s.protected(func(w http.ResponseWriter, r *http.Request) { respond(w, 200, s.manager.Config()) }))
 	mux.HandleFunc("POST /api/config", s.protected(s.saveConfig))
 	if manager.bridge != nil {
+		if manager.projects != nil {
+			mux.HandleFunc("POST /api/desktop-project", s.protected(manager.projects.handle))
+		}
 		mux.HandleFunc("POST /api/desktop-ai/probe", s.protected(func(w http.ResponseWriter, r *http.Request) {
 			var input struct {
 				Inherit bool `json:"inherit"`

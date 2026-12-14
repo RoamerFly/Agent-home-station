@@ -82,6 +82,7 @@ func redactedMCP(c mcpSettings) mcpSettings {
 }
 
 type permittedTools struct {
+	project           desktopProjectAccess
 	privateSurfOrigin *privateSurfOrigin
 	// privateMobileObservation is a host-minted, single-use capability which
 	// only exists inside one private surf claim.  It is deliberately separate
@@ -124,6 +125,11 @@ type permittedTools struct {
 
 func (p *permittedTools) SetTrace(input companion.Input) {
 	p.trace = input
+	p.project = nil
+	if p.manager != nil && p.manager.projects != nil && p.privateSurfOrigin == nil {
+		p.project = p.manager.projects.session()
+		p.project.SetTrace(input)
+	}
 	p.songFollowups = nil
 	p.comfyObservation = taskAction{}
 	p.privateDiagnostics = false
@@ -279,6 +285,11 @@ func (p *permittedTools) List(ctx context.Context) ([]mcptools.Tool, error) {
 			}
 		}
 	}
+	if p.project != nil {
+		extra, e := p.project.List(ctx)
+		out = append(out, extra...)
+		err = errors.Join(err, e)
+	}
 	return out, err
 }
 func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMessage) (result string, callErr error) {
@@ -297,6 +308,12 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 	}()
 	if strings.HasPrefix(name, "music_") || strings.HasPrefix(name, "workspace_") || name == "wechat_recall" {
 		p.privateDiagnostics = true
+	}
+	if p.manager != nil && p.manager.projects != nil && strings.HasPrefix(name, "desktop_project_") {
+		if p.project == nil {
+			return "", errors.New("未授权项目会话")
+		}
+		return p.project.Call(ctx, name, args)
 	}
 	defer func() { p.rememberTaskAction(name, args, result, callErr) }()
 	ctx = p.mcpContext(ctx)

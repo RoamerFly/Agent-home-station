@@ -1,21 +1,17 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"wechat-bot/internal/agenthost"
-	"wechat-bot/internal/localinput"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
@@ -25,14 +21,9 @@ import (
 const projectRecord = "chat-project.bin"
 
 var errProjectChanged = errors.New("项目授权已变化，请退出项目会话后重新核对")
-var errProjectTool = errors.New("请把独立项目开发工具安装在 publictools，确认已启用且只有一个兼容版本")
+var errProjectTool = projectbridge.ErrTool
 
-type projectProgram struct {
-	Path       string `json:"program"`
-	Version    string `json:"version"`
-	Descriptor string `json:"descriptor"`
-	SHA256     string `json:"sha256"`
-}
+type projectProgram = projectbridge.Program
 type projectGrant struct {
 	Program                 projectProgram
 	Directory               string
@@ -57,28 +48,7 @@ type projectRequest struct {
 }
 
 func (s *Store) projectProgram() (projectProgram, pluginhost.ToolCatalog, error) {
-	var p projectProgram
-	if s.ProjectTools == "" {
-		return p, pluginhost.ToolCatalog{}, errProjectTool
-	}
-	catalog, err := pluginhost.DiscoverTools(s.ProjectTools)
-	tool, paused := catalog.ProjectForTask()
-	if err != nil || paused || tool.ID != projecttask.ID || tool.Status != "ready" || tool.Standalone == nil ||
-		tool.Standalone.Protocol != tooltask.Protocol || tool.Standalone.Mode != "cli" || !pluginhost.DependencyCompatible("^0.1.0", tool.Version) ||
-		!strings.EqualFold(tool.Standalone.Entrypoint, "Tool.exe") || !slices.Contains(tool.Permissions, "workspace.read") {
-		return p, catalog, errProjectTool
-	}
-	path := filepath.Join(tool.ProgramDirectory(s.ProjectTools), tool.Standalone.Entrypoint)
-	f, err := localinput.Open(path)
-	if err != nil {
-		return p, catalog, errProjectTool
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
-		return p, catalog, errProjectTool
-	}
-	return projectProgram{Path: path, Version: tool.Version, Descriptor: tool.DescriptorSHA256, SHA256: fmt.Sprintf("%x", h.Sum(nil))}, catalog, nil
+	return projectbridge.Discover(s.ProjectTools)
 }
 
 func (s *Store) projectAccess(g projectGrant) projecttask.Access {
@@ -132,14 +102,6 @@ func (s *Store) registerProjects(mux *http.ServeMux, lib chatLibrary) {
 		data, err := s.projectAction(r.Context(), lib, q)
 		respond(w, data, err)
 	})
-}
-
-func overlapsProject(a, b string) bool {
-	inside := func(root, path string) bool {
-		rel, e := filepath.Rel(root, path)
-		return e == nil && filepath.IsLocal(rel)
-	}
-	return inside(a, b) || inside(b, a)
 }
 
 // This endpoint is an explicit local owner action. Neither paths nor caller,
@@ -203,23 +165,8 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errProjectChanged
 	}
 	dir := filepath.Clean(q.Directory)
-	if overlapsProject(dir, filepath.Join(s.base, "AgentHome")) || overlapsProject(dir, s.ProjectTools) ||
-		overlapsProject(dir, filepath.Dir(p.Path)) || overlapsProject(dir, filepath.Join(filepath.Dir(s.ProjectTools), "applications")) ||
-		overlapsProject(dir, filepath.Join(filepath.Dir(s.ProjectTools), "data")) {
-		return nil, errors.New("请选择独立的项目目录，避开程序、账号和配置目录")
-	}
-	tool, _ := catalog.ProjectForTask()
-	for _, right := range q.Ops {
-		op := projectOperation(right)
-		if op == "" || !slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
-			return c.ID == op && c.Discoverable && c.Implementation == "ready"
-		}) ||
-			projectWrite(op) && !slices.Contains(tool.Permissions, "workspace.write") {
-			return nil, errors.New("当前工具不支持所选权限，请核对版本")
-		}
-		if slices.Contains([]string{"edit", "delete_file", "restore_file", "copy_file", "move_file", "rename_file"}, right) && !slices.Contains(q.Ops, "read") {
-			return nil, errors.New("编辑、整理、回收与恢复还需允许读取")
-		}
+	if e = p.Validate(s.base, s.ProjectTools, dir, q.Ops, catalog); e != nil {
+		return nil, e
 	}
 	if !lib.ChatAccount(owner, q.Login) {
 		return nil, errChatChanged
@@ -255,62 +202,29 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 	if err != nil || p != g.Program {
 		return "", errProjectTool
 	}
-	task := fmt.Sprintf("chat-%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%d", g.ID, turn, ordinal))))
-	req := tooltask.Request{Protocol: tooltask.Protocol, TaskID: task, Caller: s.app, Tool: projecttask.ID, Action: "query", Operation: op, Parameters: params}
-	if op != "server_status" {
-		req.Resources = []string{"work"}
-	}
-	if projectWrite(op) {
-		req.Action = "submit"
-		var body map[string]json.RawMessage
-		if json.Unmarshal(params, &body) != nil || body["permanent"] != nil || body["directory"] != nil || body["confirmation"] != nil || body["upload"] != nil || body["transfer"] != nil || body["resume_from"] != nil {
-			return "", errors.New("只允许已授权的普通文件操作")
+	chat := projectbridge.Chat{Rights: g.rights(), State: s.projectAccess(g).State, Authorization: g.Authorization, Program: p}
+	validate := func(ctx context.Context) error {
+		if e := check(ctx); e != nil {
+			return e
 		}
-	}
-	access := s.projectAccess(g)
-	opts := projectbridge.Options{State: access.State, Session: g.ID, Approved: p.SHA256, Authorization: g.Authorization,
-		BeforeCommit: func(ctx context.Context) error {
-			if e := check(ctx); e != nil {
-				return e
-			}
-			now, _, e := s.projectProgram()
-			if e != nil || now != g.Program {
-				return errProjectTool
-			}
-			cfg, e := s.read()
-			if e != nil {
-				return errChatChanged
-			}
-			pin, e := s.chatIdentity(ctx, cfg)
-			if e != nil {
-				return errChatChanged
-			}
-			if cfg.Revision != g.Revision || pin != g.Pin {
-				return errChatChanged
-			}
-			return check(ctx)
-		}}
-	var reply bytes.Buffer
-	raw, e := json.Marshal(req)
-	if e != nil {
-		return "", errChatModel
-	}
-	if projectWrite(op) {
-		if e = s.logProjectChange(g, req, nil); e != nil {
-			return "", e
+		now, _, e := s.projectProgram()
+		if e != nil || now != g.Program {
+			return errProjectTool
 		}
-	}
-	if e = opts.Invoke(ctx, s.app, s.ProjectTools, catalog, bytes.NewReader(raw), &reply); e != nil {
-		return "", errors.New("项目任务未能核实，请在项目文件的操作记录中核对，不要重复提交")
-	}
-	if projectWrite(op) {
-		var receipt tooltask.Receipt
-		if tooltask.Decode(reply.Bytes(), &receipt) != nil || s.logProjectChange(g, req, &receipt) != nil {
-			return "", errors.New("无法保存已核对的任务结果，请先检查项目文件再决定是否重试")
+		cfg, e := s.read()
+		if e != nil {
+			return errChatChanged
 		}
+		pin, e := s.chatIdentity(ctx, cfg)
+		if e != nil {
+			return errChatChanged
+		}
+		if cfg.Revision != g.Revision || pin != g.Pin {
+			return errChatChanged
+		}
+		return check(ctx)
 	}
-	if e = check(ctx); e != nil {
-		return "", e
-	}
-	return reply.String(), nil
+	return chat.Invoke(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, op, params, validate, func(req tooltask.Request, receipt *tooltask.Receipt) error {
+		return s.logProjectChange(g, req, receipt)
+	})
 }

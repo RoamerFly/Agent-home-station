@@ -260,13 +260,24 @@ func (p *permittedTools) surfGenerationAuthorization() string {
 // MemoryResultAuthorized is also used before reinjecting retained memory into
 // a model continuation. A missing stamp is legacy data, never a fresh grant.
 func (p *permittedTools) MemoryResultAuthorized(stamp string) bool {
-	return stamp != "" && (stamp == p.memoryQueryAuthorization() || stamp == p.surfGenerationAuthorization())
+	return stamp != "" && (stamp == p.memoryQueryAuthorization() || stamp == p.surfGenerationAuthorization() || p.project != nil && stamp == p.MemoryResultAuthorization())
 }
 
 // MemoryResultAuthorization lets the reply engine bind the same opaque,
 // effective-visibility snapshot to its final delivery evidence. It does not
 // relabel existing query results and is not exposed as a callable agent tool.
+func (p *permittedTools) ValidateGenerationSources(ctx context.Context) error {
+	if p.project != nil {
+		return p.project.ValidateGenerationSources(ctx)
+	}
+	return nil
+}
 func (p *permittedTools) MemoryResultAuthorization() string {
+	if p.project != nil {
+		if grant := p.project.MemoryResultAuthorization(); grant != "" {
+			return agentID("desktop-project", grant, p.memoryQueryAuthorization())
+		}
+	}
 	if stamp := p.memoryQueryAuthorization(); stamp != "" {
 		return stamp
 	}

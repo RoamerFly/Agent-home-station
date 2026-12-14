@@ -1,0 +1,219 @@
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"wechat-bot/internal/projecttask"
+	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workbench/projectbridge"
+)
+
+var errDesktopProject = errors.New("项目授权已变化，请核对登录、可信私聊、模型来源和工具版本")
+
+type desktopProjects struct {
+	m           *Manager
+	base, tools string
+	mu          sync.Mutex
+}
+type desktopGrant struct {
+	projectbridge.Chat
+	Thread, Directory, Pin string
+	Since                  time.Time
+}
+type desktopApproval struct {
+	Action    string                `json:"action"`
+	Previous  string                `json:"previous"`
+	Pin       string                `json:"pin"`
+	Thread    string                `json:"thread"`
+	Directory string                `json:"directory"`
+	Ops       []string              `json:"operations"`
+	Program   projectbridge.Program `json:"approval"`
+}
+
+func (b windowsBridge) projects(m *Manager) desktopProjectHost {
+	tools := ""
+	if exe, e := os.Executable(); e == nil {
+		dir := filepath.Dir(exe)
+		if strings.EqualFold(filepath.Base(filepath.Dir(dir)), "applications") {
+			dir = filepath.Dir(filepath.Dir(dir))
+		}
+		tools = filepath.Join(dir, "publictools")
+	}
+	return &desktopProjects{m: m, base: b.base, tools: tools}
+}
+func (p *desktopProjects) file() string { return filepath.Join(p.m.dir, "desktop-project.bin") }
+func (p *desktopProjects) load() (g desktopGrant, err error) {
+	data, e := os.ReadFile(p.file())
+	if errors.Is(e, os.ErrNotExist) {
+		return g, nil
+	}
+	if e == nil {
+		data, e = p.m.bridge.protect(p.file(), data, false)
+	}
+	if e != nil || json.Unmarshal(data, &g) != nil || g.ID == "" {
+		return desktopGrant{}, errors.New("无法读取本账号的项目授权")
+	}
+	return g, nil
+}
+func (p *desktopProjects) login(ctx context.Context) (string, error) {
+	client, ok := p.m.native.(executionIdentity)
+	if !ok {
+		return "", errAccountChanged
+	}
+	ctx, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	scope, e := client.ExecutionScope(ctx)
+	if e != nil || scope == "" {
+		return "", errAccountChanged
+	}
+	return scope, nil
+}
+
+type projectPolicy struct {
+	Pin            string
+	Owners         []string
+	Write, Running bool
+	AI             DesktopAI
+}
+
+func (p *desktopProjects) policy(login string) projectPolicy {
+	m := p.m
+	m.mu.Lock()
+	c := cloneConfig(m.config)
+	m.mu.Unlock()
+	a := m.agent.config()
+	var pol projectPolicy
+	if c.AI == nil {
+		return pol
+	}
+	pol.AI = *c.AI
+	pol.Running = c.Enabled
+	pol.Write = a.Host.Mode == "files" || a.Host.Mode == "full"
+	// Never expose a credential hash to the console. Provider changes are
+	// checked against a separate encrypted binding when the worker calls.
+	pol.Pin = agentID("wechat-project-v1", m.dir, m.native.Account(), login, c.AI.Source, c.AI.Revision, c.AI.Model, c.AI.Grant, c.AI.Station, c.AI.Persona, c.Provider, c.BaseURL, c.Model, fmt.Sprint(a.Revision), a.Host.Mode)
+	if !a.Enabled || !c.Companion.Enabled || !c.PrivateEnabled || (!pol.Write && a.Host.Mode != "read") {
+		return pol
+	}
+	if c.PrivateAllFriends {
+		c.friendIDs = m.cachedFriends()
+	}
+	for _, id := range a.OwnerIDs {
+		if id != "" && id != "*" && id != "filehelper" && !strings.Contains(id, "@") && a.allowsPrivilegedThread(id) && (slices.Contains(c.DirectIDs, id) || c.PrivateAllFriends && slices.Contains(c.friendIDs, id)) {
+			pol.Owners = append(pol.Owners, id)
+		}
+	}
+	return pol
+}
+func (p *desktopProjects) binding(pin string) string {
+	p.m.mu.Lock()
+	defer p.m.mu.Unlock()
+	return agentID(pin, p.m.config.APIKey)
+}
+func (p *desktopProjects) handle(w http.ResponseWriter, r *http.Request) {
+	var q desktopApproval
+	if !decode(w, r, &q) {
+		return
+	}
+	data, err := p.action(r.Context(), q)
+	if err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	respond(w, 200, data)
+}
+func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, error) {
+	m := p.m
+	m.op.Lock()
+	defer m.op.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	old, e := p.load()
+	if e != nil {
+		return nil, e
+	}
+	if q.Action == "records" {
+		return p.records()
+	}
+	if q.Action != "status" && old.ID != q.Previous {
+		return nil, errDesktopProject
+	}
+	if q.Action == "revoke" {
+		if old.ID == "" {
+			return nil, errDesktopProject
+		}
+		if old.Access("wechat").Change("work", "", nil, true) != nil {
+			return nil, errors.New("撤销项目权限失败，请暂停 Agent 并重试")
+		}
+		if e = os.Remove(p.file()); e != nil {
+			return nil, errors.New("权限已撤销，移除本地授权记录失败")
+		}
+		return true, nil
+	}
+	login, loginErr := p.login(ctx)
+	pol := p.policy(login)
+	prog, catalog, toolErr := projectbridge.Discover(p.tools)
+	if q.Action == "status" {
+		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
+		switch {
+		case loginErr != nil:
+			out["warning"] = "请先在本账号登录微信"
+		case toolErr != nil:
+			out["warning"] = toolErr.Error()
+		case len(pol.Owners) == 0:
+			out["warning"] = "请先保存角色引擎、私聊回复范围、可信用户、高权限会话和工作区读取权限"
+		default:
+			out["pin"] = pol.Pin
+			out["active"] = old.ID != "" && old.Program == prog && slices.Contains(pol.Owners, old.Thread) && p.binding(pol.Pin) == old.Pin
+		}
+		return out, nil
+	}
+	if q.Action != "grant" || old.ID != "" || loginErr != nil || toolErr != nil || q.Program != prog || pol.Pin == "" || pol.Pin != q.Pin || !slices.Contains(pol.Owners, q.Thread) {
+		return nil, errDesktopProject
+	}
+	if pol.Running {
+		return nil, errors.New("请先暂停 Agent，再授予项目权限")
+	}
+	if pol.AI.Source == "station" && m.bridge.verify(ctx, m.dir, pol.AI) != nil {
+		return nil, errStationChanged
+	}
+	dir := filepath.Clean(q.Directory)
+	if err := prog.Validate(p.base, p.tools, dir, q.Ops, catalog); err != nil {
+		return nil, err
+	}
+	for _, op := range q.Ops {
+		if !pol.Write && projectbridge.IsWrite(projectbridge.Operation(op)) {
+			return nil, errors.New("当前工作区只允许读取")
+		}
+	}
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
+	g := desktopGrant{Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	owner := projecttask.Access{Caller: "local-owner", State: g.State}
+	access := g.Access("wechat")
+	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {
+		return nil, errors.New("请检查目录、链接和所选权限")
+	}
+	probe := access.Query(ctx, tooltask.Request{Protocol: tooltask.Protocol, Caller: "wechat", TaskID: "check", Tool: projecttask.ID, Action: "query", Operation: "server_status", Parameters: json.RawMessage("{}")})
+	g.Authorization = probe.Authorization
+	raw, e := json.Marshal(g)
+	if e == nil {
+		raw, e = m.bridge.protect(p.file(), raw, true)
+	}
+	if e != nil || probe.State != "completed" || g.Authorization == "" || writePrivate(p.file(), raw) != nil {
+		_ = access.Change("work", "", nil, true)
+		return nil, errors.New("无法保存项目授权")
+	}
+	return true, nil
+}

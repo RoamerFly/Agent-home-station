@@ -114,6 +114,7 @@ type Manager struct {
 	execution           *wechatExecution
 	executionEpoch      string
 	bridge              desktopBridge
+	projects            desktopProjectHost
 	enrollment          enrollmentRuntime
 	packageMu           sync.Mutex
 	packages            *pluginhost.Store
@@ -299,6 +300,9 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 		return nil, err
 	}
 	m := &Manager{bridge: bridge, agent: agent, dir: dir, stateDir: stateDir, native: native, config: c, status: BotStatus{State: "disabled"}, logs: []LogEntry{}, memory: memory, tools: tools, actions: actions, mcp: mcp, plugins: plug, fish: fish, mobileRetired: mobileRetired, deviceIO: deviceIO, reminderWake: make(chan struct{}, 1)}
+	if bridge != nil {
+		m.projects = bridge.projects(m)
+	}
 	constructionReady := false
 	defer func() {
 		if constructionReady {
