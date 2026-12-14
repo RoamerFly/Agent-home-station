@@ -21,6 +21,7 @@ import (
 
 const (
 	nativeComfyName          = "local_comfy"
+	nativeMusicName          = "local_yue"
 	nativeWebName            = "public_web"
 	nativeShareName          = "public_share"
 	nativeMediaName          = "project_workspace_media"
@@ -377,7 +378,7 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 			return "", apphost.ErrObservationForbidden
 		}
 	}
-	if name == nativeComfyName || name == nativeWebName || name == nativeShareName {
+	if name == nativeComfyName || name == nativeMusicName || name == nativeWebName || name == nativeShareName {
 		return t.readers.call(ctx, name, raw)
 	}
 	if name == nativeChangeName || name == nativeTaskName || name == nativeRunName {

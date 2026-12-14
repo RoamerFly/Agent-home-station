@@ -8923,13 +8923,14 @@
     renderProjectTools();
     try {
       const route = output && tool.native_tts ? "/api/local/project-tools/audio-cpp/native/synthesize"
-        : tool.native_comfy || tool.native_reader || tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
+        : tool.native_comfy ? "/api/local/project-tools/comfyui/native"
+        : tool.native_reader || tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
         : output ? "/api/local/project-tools/document-workshop/output"
         : tool.id === "audio-workshop" ? "/api/local/project-tools/audio-workshop/native"
         : tool.id === "document-workshop" ? "/api/local/project-tools/document-workshop/native" : "";
       const permission = route ? workshopScopes(tool, output).find((scope) => scope.caller === decision.caller) : tool.native_project;
       await request(route || "/api/local/project-tools/project-development/native", {
-        method: "PUT", body: JSON.stringify({ revision: permission.revision, ...decision })
+        method: "PUT", body: JSON.stringify({ revision: permission.revision, ...(tool.native_comfy ? { music: tool.id === "yue" } : {}), ...decision })
       });
       if (current !== projectTools) return;
       projectToolsFeedback(decision.action === "disable" ? "已停用独立工具。" : "已保存授权，新请求按所选范围调用。");
@@ -9096,12 +9097,13 @@
     return container;
   }
   function nativeComfySettings(tool, current) {
+    const music = tool.id === "yue";
     const box = appElement("div", "", "project-tool-permissions native-project-settings");
     const busy = current.loading || Boolean(current.applying);
     const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
-    box.append(appElement("strong", "独立 ComfyUI · 按入口授权"),
+    box.append(appElement("strong", music ? "独立 YuE 作曲 · 按入口授权" : "独立 ComfyUI · 按入口授权"),
       appElement("span", "仅允许可信的本机服务和工作流。媒体权限开启后，新请求可提交任务。用任务编号查进度或请求取消。停用授权不会停止已提交的任务。"),
-      appElement("span", "另存 PNG 或 MP4 需在「项目开发」为同一入口授权新建文件。微信还需绑定本人并允许该私聊回复，另存时须允许私聊项目读写。"));
+      appElement("span", music ? "翻唱需为同一入口授权项目读取，提交会把指定的 PCM16 WAV 复制到本机 YuE2 服务。保存 FLAC 需允许项目新建并安装 FFmpeg。微信仅限已绑定的本人私聊。" : "另存 PNG 或 MP4 需在「项目开发」为同一入口授权新建文件。微信还需绑定本人并允许该私聊回复，另存时须允许私聊项目读写。"));
     const choices = appElement("div", "", "native-project-choices");
     for (const scope of workshopScopes(tool)) {
       const { caller, approved, active, review } = scope, name = labels[caller];
@@ -9143,7 +9145,7 @@
         check.addEventListener("click", async () => {
           clear();
           if (!port.reportValidity()) return;
-          const options = { port: Number(port.value), directory: dir.value.trim().replace(/^"|"$/g, "") };
+          const options = { music, port: Number(port.value), directory: music ? "" : dir.value.trim().replace(/^"|"$/g, "") };
           check.disabled = port.disabled = dir.disabled = true;
           status.textContent = "正在核对本机服务…";
           try {
@@ -9160,7 +9162,7 @@
                 if (box.checked) selected.add(w.id); else selected.delete(w.id);
                 allow.disabled = !selected.size;
               };
-              label.append(box, document.createTextNode(" " + w.label + " · " + (w.output_kind === "video" ? "视频" : "图片")));
+              label.append(box, document.createTextNode(" " + w.label + " · " + (w.output_kind === "audio" ? "音乐" : w.output_kind === "video" ? "视频" : "图片")));
               const detail = appElement("details", "");
               detail.append(appElement("summary", w.id + " · 参数和指纹"),
                 appElement("span", "ComfyUI " + w.comfyui_version + " · " + w.fingerprint));
@@ -9177,7 +9179,9 @@
         allow.addEventListener("click", () => {
           if (verified && selected.size) void saveNativeProject(tool, { ...verified, action: "approve", caller, review, selected: [...selected] });
         });
-        row.append(port, dir, check, status, list, allow);
+        row.append(port);
+        if (!music) row.append(dir);
+        row.append(check, status, list, allow);
       }
       choices.append(row);
     }

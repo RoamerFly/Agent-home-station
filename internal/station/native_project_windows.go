@@ -213,7 +213,7 @@ func projectProbe(ctx context.Context, access projecttask.Access, expected strin
 }
 
 func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjectToolView, p discoveredToolPackage) {
-	if view.ID == comfyWorkshop.id {
+	if view.ID == comfyWorkshop.id || view.ID == musicWorkshop.id {
 		s.reviewComfy(view, p)
 		return
 	}

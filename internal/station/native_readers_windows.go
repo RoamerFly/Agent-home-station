@@ -43,12 +43,12 @@ func (s *localProjectTools) readerBinding(a portablebridge.Approval) string {
 }
 
 type readerTurn struct {
-	workflow *nativeWorkflowTurn
-	host     *localProjectTools
-	caller   string
-	grants   map[string]workshopApproval
-	used     map[string]bool
-	live     func(context.Context) bool
+	workflows []*nativeWorkflowTurn
+	host      *localProjectTools
+	caller    string
+	grants    map[string]workshopApproval
+	used      map[string]bool
+	live      func(context.Context) bool
 }
 
 func (s *localProjectTools) readerTurn(caller string, sent time.Time, live func(context.Context) bool) *readerTurn {
@@ -63,10 +63,12 @@ func (s *localProjectTools) readerTurn(caller string, sent time.Time, live func(
 			r.grants[id] = grant
 		}
 	}
-	if g, e := s.readComfyGrant(caller); e == nil && g.Owner != "" && !g.Since.IsZero() && sent.After(g.Since) {
-		r.workflow = &nativeWorkflowTurn{grant: g}
+	for _, kind := range []workshop{comfyWorkshop, musicWorkshop} {
+		if g, e := s.readComfyGrant(kind, caller); e == nil && g.Owner != "" && !g.Since.IsZero() && sent.After(g.Since) {
+			r.workflows = append(r.workflows, &nativeWorkflowTurn{grant: g, kind: kind})
+		}
 	}
-	if len(r.grants) == 0 && r.workflow == nil {
+	if len(r.grants) == 0 && len(r.workflows) == 0 {
 		return nil
 	}
 	return r
@@ -86,8 +88,10 @@ func (t *localToolSet) bindReaders(active func() bool) {
 		record, e := t.projectTools.home.identity.Read()
 		return e == nil && record.LocalOwner != nil && record.LocalOwner.HomeAccess && record.LocalOwner.Revision == t.homeRevision && t.access.matches(record.FishID, record.LocalOwner.ID)
 	})
-	if t.readers != nil && t.readers.workflow != nil {
-		t.bindLocalWorkflow(t.readers.workflow)
+	if t.readers != nil {
+		for _, w := range t.readers.workflows {
+			t.bindLocalWorkflow(w)
+		}
 	}
 }
 func (t *stationAttachmentTools) bindReaders(ctx context.Context) {
@@ -110,8 +114,8 @@ func (t *stationAttachmentTools) bindReaders(ctx context.Context) {
 	})
 	if r != nil && r.live(ctx) {
 		t.readers = r
-		if r.workflow != nil {
-			t.bindWechatWorkflow(ctx, r.workflow)
+		for _, w := range r.workflows {
+			t.bindWechatWorkflow(ctx, w)
 		}
 	}
 }
@@ -136,8 +140,11 @@ func (r *readerTurn) check(ctx context.Context, id string, full bool) (portableb
 }
 func (r *readerTurn) validate(ctx context.Context) error {
 	if r != nil {
-		if r.workflow != nil && r.workflow.used {
-			if e := r.checkWorkflow(ctx, true); e != nil {
+		for _, w := range r.workflows {
+			if !w.used {
+				continue
+			}
+			if e := r.checkWorkflow(ctx, w, true); e != nil {
 				return e
 			}
 		}
@@ -156,11 +163,18 @@ func (r *readerTurn) tools(ctx context.Context) []mcptools.Tool {
 	web, _ := r.check(ctx, "web-search", true)
 	share, _ := r.check(ctx, "share-reader", true)
 	tools := (publicbridge.Readers{Web: web, Share: share}).Tools()
-	return r.appendWorkflow(ctx, tools)
+	for _, w := range r.workflows {
+		tools = r.appendWorkflow(ctx, w, tools)
+	}
+	return tools
 }
 func (r *readerTurn) call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	if name == nativeComfyName {
-		return r.callWorkflow(ctx, raw)
+	if r != nil {
+		for _, w := range r.workflows {
+			if name == w.name() {
+				return r.callWorkflow(ctx, w, raw)
+			}
+		}
 	}
 	id := "web-search"
 	if name == nativeShareName {

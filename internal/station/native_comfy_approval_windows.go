@@ -23,20 +23,30 @@ const nativeComfyRoute = "/api/local/project-tools/comfyui/native"
 
 var comfyWorkshop = workshop{"comfyui", "comfyui", ">=0.1.5 <0.2.0", "独立 ComfyUI"}
 
+var musicWorkshop = workshop{"yue", "yue", ">=0.1.4 <0.2.0", "独立 YuE"}
+
+func generationWorkshop(music bool) workshop {
+	if music {
+		return musicWorkshop
+	}
+	return comfyWorkshop
+}
+
 type nativeComfyGrant struct {
 	Caller, Revision, Owner string
 	Since                   time.Time
 	Approved                comfybridge.Grant
 }
 type comfyDecision struct {
+	Music                                              bool
 	Caller, Revision, Review, Action, Directory, Stamp string
 	Port                                               uint16
 	Selected                                           []string
 }
 
-func (s *localProjectTools) readComfyGrant(caller string) (nativeComfyGrant, error) {
+func (s *localProjectTools) readComfyGrant(kind workshop, caller string) (nativeComfyGrant, error) {
 	var g nativeComfyGrant
-	path := s.workshopApprovalPath(comfyWorkshop, caller)
+	path := s.workshopApprovalPath(kind, caller)
 	if path == "" {
 		return g, errDirectoryDenied
 	}
@@ -44,20 +54,22 @@ func (s *localProjectTools) readComfyGrant(caller string) (nativeComfyGrant, err
 	if os.IsNotExist(e) {
 		return g, nil
 	}
-	if e != nil || json.Unmarshal(b, &g) != nil || g.Caller != caller || len(g.Revision) != 64 {
+	if e != nil || json.Unmarshal(b, &g) != nil || g.Caller != caller || g.Owner != "" && g.Approved.Music != (kind == musicWorkshop) || len(g.Revision) != 64 {
 		return nativeComfyGrant{}, errDirectoryDenied
 	}
 	return g, nil
 }
 
 func (s *localProjectTools) comfyOwner(p discoveredToolPackage) string {
-	if p.ID != comfyWorkshop.id || !p.standalone || p.Status != "ready" || p.Files["Tool.exe"] == "" || !pluginhost.DependencyCompatible(comfyWorkshop.versions, p.Version) {
+	kind := generationWorkshop(p.ID == musicWorkshop.id)
+	if p.ID != kind.id || !p.standalone || p.Status != "ready" || p.Files["Tool.exe"] == "" || !pluginhost.DependencyCompatible(kind.versions, p.Version) {
 		return ""
 	}
 	return s.readerBinding(portablebridge.Approval{Directory: p.directory, Version: p.Version, Descriptor: p.digest})
 }
 
 func (s *localProjectTools) reviewComfy(v *localProjectToolView, p discoveredToolPackage) {
+	kind := generationWorkshop(v.ID == musicWorkshop.id)
 	r := &workshopReview{}
 	owner := ""
 	if v.CatalogState != "duplicate" && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
@@ -68,14 +80,14 @@ func (s *localProjectTools) reviewComfy(v *localProjectToolView, p discoveredToo
 	}
 	show := owner != ""
 	for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
-		g, e := s.readComfyGrant(caller)
+		g, e := s.readComfyGrant(kind, caller)
 		a := g.Approved
 		scope := workshopScope{Caller: caller, Revision: g.Revision, Approved: a.Tool.Descriptor, Unavailable: e != nil}
 		if e != nil || scope.Approved != "" {
 			show = true
 		}
 		if owner != "" && e == nil {
-			scope.Review = workshopReviewKey(comfyWorkshop, caller, owner, g.Revision, p.digest, "")
+			scope.Review = workshopReviewKey(kind, caller, owner, g.Revision, p.digest, "")
 			if g.Owner == owner && a.Tool.Descriptor == p.digest && len(a.Workflows) > 0 {
 				labels := []string{}
 				for _, w := range a.Workflows {
@@ -103,7 +115,8 @@ func (s *localProjectTools) reviewComfy(v *localProjectToolView, p discoveredToo
 }
 
 func (s *localProjectTools) decideComfy(ctx context.Context, d comfyDecision, active func() bool) error {
-	path := s.workshopApprovalPath(comfyWorkshop, d.Caller)
+	kind := generationWorkshop(d.Music)
+	path := s.workshopApprovalPath(kind, d.Caller)
 	if path == "" || !active() {
 		return errDirectoryDenied
 	}
@@ -117,7 +130,7 @@ func (s *localProjectTools) decideComfy(ctx context.Context, d comfyDecision, ac
 		return e
 	}
 	defer unlock()
-	old, e := s.readComfyGrant(d.Caller)
+	old, e := s.readComfyGrant(kind, d.Caller)
 	if e != nil || old.Revision != d.Revision {
 		return errDirectoryDenied
 	}
@@ -128,7 +141,7 @@ func (s *localProjectTools) decideComfy(ctx context.Context, d comfyDecision, ac
 			return errDirectoryDenied
 		}
 	case "approve":
-		info, e := comfybridge.Inspect(ctx, s.options.CatalogDirectory, d.Directory, d.Port)
+		info, e := comfybridge.InspectFor(ctx, s.options.CatalogDirectory, d.Directory, d.Port, d.Music)
 		if e != nil {
 			return e
 		}
@@ -137,9 +150,9 @@ func (s *localProjectTools) decideComfy(ctx context.Context, d comfyDecision, ac
 			return e
 		}
 		scan := scanToolDirectory(s.options.CatalogDirectory)
-		p := scan.packages[comfyWorkshop.id]
+		p := scan.packages[kind.id]
 		owner := s.comfyOwner(p)
-		if scan.conflicts[comfyWorkshop.id] || owner == "" || owner != s.readerBinding(selected.Tool) || d.Review != workshopReviewKey(comfyWorkshop, d.Caller, owner, old.Revision, p.digest, "") {
+		if scan.conflicts[kind.id] || owner == "" || owner != s.readerBinding(selected.Tool) || d.Review != workshopReviewKey(kind, d.Caller, owner, old.Revision, p.digest, "") {
 			return errDirectoryDenied
 		}
 		v := nativePreview(p, "plugin.json")
@@ -163,7 +176,7 @@ func (s *localProjectTools) comfyApprovalRoutes(owner *websession.Store, mux *ht
 		if !websession.Decode(w, r, &d) {
 			return
 		}
-		info, e := comfybridge.Inspect(r.Context(), s.options.CatalogDirectory, d.Directory, d.Port)
+		info, e := comfybridge.InspectFor(r.Context(), s.options.CatalogDirectory, d.Directory, d.Port, d.Music)
 		if e != nil {
 			websession.Fail(w, 409, e.Error())
 			return
