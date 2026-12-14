@@ -33,7 +33,7 @@ func TestCreatorBiliCommentCollectionUsesProviderPageSize(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply":
 			pages++
 			if q := r.URL.Query(); q.Get("ps") != "20" || q.Get("pn") != fmt.Sprint(pages) {
@@ -80,7 +80,7 @@ func TestCreatorBiliNewThirdPartyRepliesReceiveLikesOnly(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply":
 			return `{"code":0,"data":{"page":{"count":1},"replies":[` + root + `]}}`
 		case "/x/v2/reply/reply":
@@ -401,7 +401,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 		switch req.URL.Path {
 		case "/x/web-interface/view":
 			details++
-			return `{"code":0,"data":{"aid":42,"cid":43,"owner":{"mid":123},"title":"合成作品标题","desc":"合成作品简介"}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"cid":43,"owner":{"mid":123},"title":"合成作品标题","desc":"合成作品简介"}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":{"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":999,"content":{"message":"合成主评论"}},"replies":[
 {"rpid":300,"oid":42,"type":1,"root":200,"parent":200,"mid":123,"content":{"message":"合成号主上游回复"}},
@@ -707,7 +707,7 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	b := ownBiliFixture(t, func(req *http.Request) string {
 		switch req.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply":
 			return fmt.Sprintf(`{"code":0,"data":{"page":{"count":2},"replies":[
 {"rpid":100,"ctime":%d,"oid":42,"type":1,"root":0,"mid":901,"rcount":5,"content":{"message":"合成主评论"}},
@@ -879,7 +879,7 @@ func TestBiliReviewDirectSendExcludesLaterBatch(t *testing.T) {
 	b := ownBiliFixture(t, func(req *http.Request) string {
 		switch req.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
 		case "/x/v2/reply/add":
@@ -1074,7 +1074,7 @@ func TestBiliRoundSkipsTargetMissingFromVerifiedThread(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
 		default:
@@ -1235,7 +1235,7 @@ func TestBiliRoundSkips12006FromThreadWithoutRetry(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			return `{"code":12006,"message":"没有该评论"}`
 		default:
@@ -1284,7 +1284,7 @@ func TestBiliRoundSkips12006WhenTargetDisappearsDuringSubmission(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":123},"replies":[{"rpid":101,"oid":42,"type":1,"root":100,"parent":100,"mid":901}]}}`
 		case "/x/v2/reply/add":

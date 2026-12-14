@@ -28,9 +28,9 @@ func TestBiliCleanupJobResumesAndBlocksOnlyAfterVerifiedScope(t *testing.T) {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
 			if r.URL.Query().Get("bvid") == first {
-				return "{\"code\":0,\"data\":{\"aid\":42,\"owner\":{\"mid\":123}}}"
+				return "{\"code\":0,\"data\":{\"bvid\":\"BV1GJ411x7h7\",\"aid\":42,\"owner\":{\"mid\":123}}}"
 			}
-			return "{\"code\":0,\"data\":{\"aid\":43,\"owner\":{\"mid\":123}}}"
+			return "{\"code\":0,\"data\":{\"bvid\":\"BV1xx411c7mD\",\"aid\":43,\"owner\":{\"mid\":123}}}"
 		case "/x/v2/reply":
 			if rows[oid] == "" {
 				verifiedPages++
@@ -140,7 +140,7 @@ func TestBiliCleanupWorkerKeepsCheckpointWhenPlatformThrottles(t *testing.T) {
 	}
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		if r.URL.Path == "/x/web-interface/view" {
-			return "{\"code\":0,\"data\":{\"aid\":42,\"owner\":{\"mid\":123}}}"
+			return "{\"code\":0,\"data\":{\"bvid\":\"BV1GJ411x7h7\",\"aid\":42,\"owner\":{\"mid\":123}}}"
 		}
 		t.Fatalf("unexpected endpoint %s", r.URL.Path)
 		return ""

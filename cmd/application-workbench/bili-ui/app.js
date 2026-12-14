@@ -28,6 +28,7 @@
   }
 
   let host, ui, assistant, tasks=[], selection=0, accountEpoch=0, initialAccount, syncing=false, libraryRequest=0;
+  let catalogProgress=null, pauseCatalog=false;
   const picker=document.createElement("input");
   picker.type="file";
   picker.accept=".json,application/json";
@@ -137,6 +138,9 @@
     const changed=state.account.revision!==next.revision;
     if(changed){
       ++accountEpoch;
+      ++libraryRequest;
+      catalogProgress=null;
+      syncing=pauseCatalog=false;
       local.video.reset();
       state.publications=[];
       state.publicationTotalKnown=false;
@@ -179,16 +183,33 @@
       if(next.logged_in){void loadLibrary(false);void loadInteraction();void host.loadPublications();}
     }
   }
-  async function loadLibrary(sync){
+  async function loadLibrary(sync,resume=false){
     const {state}=host;
     if(!state.account.logged_in||syncing)return;
     if(sync&&hasEdits()){report("请先保存审核修改，再刷新作品。");return;}
     if(sync)report();
     const ticket=accountEpoch, request=++libraryRequest;
-    if(sync){syncing=true;host.render();}
+    let cursor=resume?catalogProgress?.cursor:"start";
+    if(sync){
+      if(!cursor)return;
+      if(!resume)catalogProgress=null;
+      syncing=true;
+      pauseCatalog=false;
+      host.render();
+    }
     try{
-      const result=await library({action:"works",kind:"video",cache_mode:sync?"sync":"local",account_mid:state.account.mid});
-      if(request!==libraryRequest||ticket!==accountEpoch||result.account_mid!==state.account.mid)return;
+      let result;
+      for(;;){
+        result=await library({action:"works",kind:"video",cache_mode:sync?"sync":"local",
+          account_mid:state.account.mid,catalog_step:sync?cursor:undefined});
+        if(request!==libraryRequest||ticket!==accountEpoch||result.account_mid!==state.account.mid)return;
+        catalogProgress=result.catalog_progress||null;
+        if(!sync||!catalogProgress||result.catalog_error)break;
+        cursor=catalogProgress.cursor;
+        host.error("works","");
+        host.render();
+        if(pauseCatalog||hasEdits())return;
+      }
       if(sync && !result.catalog_error)local.video.reset();
       const prior=new Map(state.works.map(work=>[work.id,work]));
       const works=(result.items||[]).map(item=>Object.assign(prior.get(item.id)||{},{
@@ -198,11 +219,11 @@
       }));
       state.works=[...state.works.filter(work=>work.file),...works];
       state.workComplete=state.workLoaded=!result.not_synced;
-      host.error("works",result.sync_warning||(result.not_synced?"尚无作品缓存，点「刷新作品」从 B 站读取。":""));
+      host.error("works",result.sync_warning||(result.not_synced&&!catalogProgress?"尚无作品缓存，点「刷新作品」从 B 站读取。":""));
       if(!host.currentWork()) state.workID=state.works[0]?.id||"";
     }catch(error){if(request===libraryRequest&&ticket===accountEpoch)host.error("works",error);}
     finally{
-      if(sync)syncing=false;
+      if(sync&&request===libraryRequest)syncing=false;
       if(request===libraryRequest&&ticket===accountEpoch){
         host.render();
         if(state.page==="works"&&!state.accountPage)await host.loadSelectedWork();
@@ -620,9 +641,20 @@
       const tools=ui.element("div","cw-tools");
       if(active?.file)tools.append(close);
       if(host.state.account.logged_in){
-        const refresh=ui.button(syncing?"正在同步…":"刷新作品","quiet",()=>loadLibrary(true));
-        refresh.disabled=syncing;
-        tools.append(refresh);
+        if(catalogProgress){
+          tools.append(ui.element("small","cw-status","已读取 "+catalogProgress.read+" / "+catalogProgress.total+" 个作品"));
+        }
+        if(syncing){
+          const pause=ui.button(pauseCatalog?"本页完成后暂停":"暂停同步","quiet",()=>{
+            pauseCatalog=true;
+            host.render();
+          });
+          pause.disabled=pauseCatalog;
+          tools.append(pause);
+        }else{
+          if(catalogProgress)tools.append(ui.button("继续同步作品","quiet",()=>loadLibrary(true,true)));
+          tools.append(ui.button(catalogProgress?"从头刷新":"刷新作品","quiet",()=>loadLibrary(true)));
+        }
       }else tools.append(ui.button("连接账号","quiet",()=>{if(assistant.leaveDraft())host.openAccount();}));
       return tools;
     },

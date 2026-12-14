@@ -114,7 +114,7 @@ func TestBiliWorkbenchDefaultVideoReplySharesReviewState(t *testing.T) {
 	platform := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[
 {"rpid":101,"oid":42,"type":1,"root":100,"parent":100,"mid":123},
@@ -236,7 +236,7 @@ func TestBiliWorkbenchClosedCommentsAndReopenedRetry(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply":
 			return fmt.Sprintf(`{"code":%d,"message":"UP主已关闭评论区"}`, readCode)
 		case "/x/v2/reply/reply":
@@ -283,7 +283,7 @@ func TestBiliWorkbenchUncertainLikeNeverReplays(t *testing.T) {
 			}
 			return nil, context.DeadlineExceeded
 		}
-		payload := `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+		payload := `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		if r.URL.Path == "/x/v2/reply/reply" {
 			payload = `{"code":0,"data":{"root":{"rpid":9007199254740993,"oid":42,"type":1,"root":0}}}`
 		}

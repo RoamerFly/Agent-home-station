@@ -33,14 +33,11 @@ func (l *Library) InspectInteraction(ctx context.Context, in bilibili.Submission
 		return "", errChanged
 	}
 	get := l.reader(a.Cookie)
-	view, err := get(ctx, "/x/web-interface/view", url.Values{"bvid": {in.Work}})
+	video, err := biliplatform.OwnedVideo(ctx, get, a.MID, in.Work, in.AID)
 	if err != nil {
 		return "", err
 	}
-	aid := str(view["aid"])
-	if !positive.MatchString(aid) || str(view["bvid"]) != in.Work || str(object(view["owner"])["mid"]) != a.MID {
-		return "", errors.New("作品编号或作者归属不符")
-	}
+	aid, view := video.OID, video.Data
 	if strings.HasPrefix(in.ID, "dm:") {
 		cid, id, ok := biliplatform.DanmakuTarget(in.ID)
 		if !ok || in.Operation != bilibili.Like || !biliplatform.HasDanmakuPart(aid, view, cid) {

@@ -103,35 +103,6 @@ type work struct {
 	source   string
 }
 
-func catalog(ctx context.Context, get biliplatform.Get, mid string, nav map[string]any) ([]work, error) {
-	list := []work{}
-	seen := map[string]bool{}
-	for page := 1; ; page++ {
-		v, err := biliplatform.Videos(ctx, get, mid, nav, page, 50, "")
-		if err != nil {
-			return nil, err
-		}
-		before := len(list)
-		for _, item := range v.Items {
-			aid := v.Known[item.ID].AID
-			if !positive.MatchString(aid) || seen[item.ID] {
-				return nil, errIncomplete
-			}
-			seen[item.ID] = true
-			list = append(list, work{WorkItem: item, AID: aid, source: v.Known[item.ID].Cover})
-		}
-		if int64(page)*50 >= v.Count {
-			if int64(len(list)) != v.Count {
-				return nil, errIncomplete
-			}
-			return list, nil
-		}
-		if before == len(list) {
-			return nil, errIncomplete
-		}
-	}
-}
-
 // Only keep fields used by the comment display and drafting workflow.
 func comment(row map[string]any) map[string]any {
 	mid := bilibili.Author(row)
@@ -186,24 +157,23 @@ func (l *Library) browse(ctx context.Context, a account, q query) (map[string]an
 	if q.Action == "works" {
 		out := map[string]any{"account_mid": a.MID}
 		if q.Cache == "sync" {
-			var fresh []work
-			e := l.refresh(ctx, a, func(get biliplatform.Get, nav map[string]any) error {
-				var e error
-				fresh, e = catalog(ctx, get, a.MID, nav)
-				return e
-			})
-			if e == nil {
-				if n := l.syncCovers(ctx, db, a.MID, fresh); n > 0 {
-					out["sync_warning"] = fmt.Sprintf("%d 个封面更新失败，已保留可用的旧封面", n)
-				}
-				checked, err = l.cache(ctx, db, a.MID, "works", "", fresh, true)
-				if err != nil {
-					return nil, err
-				}
-				works = fresh
-			} else {
-				out["sync_warning"] = warning(checked, e)
+			step, err := l.refreshCatalog(ctx, db, a, checked, q.CatalogStep)
+			if err != nil {
+				out["sync_warning"] = warning(checked, err)
 				out["catalog_error"] = out["sync_warning"]
+			} else if step.Cursor != "" {
+				out["catalog_progress"] = step.progress()
+				return out, nil
+			} else {
+				checked, works = step.Base, step.Works
+				if step.Failed > 0 {
+					out["sync_warning"] = fmt.Sprintf("%d 个封面更新失败，已保留可用的旧封面", step.Failed)
+				}
+			}
+		}
+		if q.Cache == "local" || out["catalog_error"] != nil {
+			if s, e := l.pendingCatalog(ctx, db, a, checked); e == nil && s.Cursor != "" {
+				out["catalog_progress"] = s.progress()
 			}
 		}
 		for i := range works {

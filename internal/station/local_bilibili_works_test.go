@@ -81,7 +81,7 @@ func TestBiliWorkbenchOnlyOwnContentAndComments(t *testing.T) {
 							t.Fatal("foreign work reached write")
 						}
 						if kind == "video" {
-							return `{"code":0,"data":{"aid":42,"owner":{"mid":999}}}`
+							return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":999}}}`
 						}
 						return `{"code":0,"data":{"item":{"id_str":"9007199254740993","modules":{"module_author":{"mid":999}},"basic":{"comment_id_str":"42","comment_type":17}}}}`
 					})
@@ -133,7 +133,7 @@ func TestBiliWorkbenchWrongCommentNeverPosts(t *testing.T) {
 			t.Fatal("mismatched comment posted")
 		}
 		if r.URL.Path == "/x/web-interface/view" {
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		}
 		return `{"code":0,"data":{"root":{"rpid":100,"oid":99,"type":1,"root":0}}}`
 	})
@@ -148,7 +148,7 @@ func TestBiliWorkbenchManualReplyTargetsAnyVerifiedThreadMember(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			if r.URL.Query().Get("ps") != "20" {
 				t.Fatal("thread request must use the provider's page size")
@@ -192,7 +192,7 @@ func TestBiliThreadCanShowAcceptedReplyReceiptDuringListDelay(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			if visible {
 				return `{"code":0,"data":{"root":` + root + `,"replies":[{"rpid":` + posted + `,"root":100,"parent":100,"oid":42,"type":1,"mid":123,"content":{"message":"合成回复"}}]}}`
@@ -260,7 +260,7 @@ func TestBiliWorkbenchReadFailureCanRetrySameOperation(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			reads++
 			if reads == 1 {
@@ -426,7 +426,7 @@ func TestBiliCommentSortUsesPlatformPagination(t *testing.T) {
 			b := ownBiliFixture(t, func(r *http.Request) string {
 				switch r.URL.Path {
 				case "/x/web-interface/view":
-					return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+					return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 				case "/x/v2/reply":
 					q := r.URL.Query()
 					if q.Get("sort") != tc.code || q.Get("pn") != "2" {
@@ -450,7 +450,7 @@ func TestBiliDeleteOwnWorkCommentVerifiesThreadAndKeepsReceipt(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
 			return `{"code":0,"data":{"root":{"rpid":10,"oid":42,"type":1,"root":0,"mid":555},"replies":[
 {"rpid":11,"oid":42,"type":1,"root":10,"parent":10,"mid":999}]}}`

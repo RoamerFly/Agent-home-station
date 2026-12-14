@@ -55,15 +55,15 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 		return unsent("账号核验不符")
 	}
 	get := l.reader(a.Cookie)
-	view, err := get(ctx, "/x/web-interface/view", url.Values{"bvid": {in.Work}})
+	if !positive.MatchString(in.AID) {
+		return unsent("作品编号无效，请刷新作品")
+	}
+	video, err := biliplatform.OwnedVideo(ctx, get, a.MID, in.Work, in.AID)
 	if err != nil {
 		return unsent(err.Error())
 	}
-	if str(view["bvid"]) != in.Work || str(view["aid"]) != in.AID || str(object(view["owner"])["mid"]) != a.MID {
-		return unsent("作品编号或作者归属不符")
-	}
 	if strings.HasPrefix(in.ID, "dm:") {
-		return l.submitDanmaku(ctx, in, view, a, csrf.Value, reserve)
+		return l.submitDanmaku(ctx, in, video.Data, a, csrf.Value, reserve)
 	}
 	root, children, err := biliplatform.VerifiedThread(ctx, get, in.AID, in.Root)
 	if errors.Is(err, biliplatform.ErrMissing) || errors.Is(err, errClosed) {

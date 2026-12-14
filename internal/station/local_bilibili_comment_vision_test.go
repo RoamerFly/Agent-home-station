@@ -22,7 +22,7 @@ import (
 func TestBiliImageOnlyMainCommentEntersCreatorRounds(t *testing.T) {
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		if r.URL.Path == "/x/web-interface/view" {
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123}}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		}
 		return `{"code":0,"data":{"page":{"count":2},"replies":[
 {"rpid":"100","rcount":0,"root":0,"oid":42,"type":1,"mid":900,"content":{"message":"","pictures":[{"img_src":"//i0.hdslb.com/bfs/comment/fixture.gif"}]}},

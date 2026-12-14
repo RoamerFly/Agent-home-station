@@ -23,14 +23,11 @@ func (l *Library) Danmaku(ctx context.Context, mid, login, work, month string, f
 	if profile.MID != mid {
 		return "", nil, false, errChanged
 	}
-	view, e := l.reader(a.Cookie)(ctx, "/x/web-interface/view", url.Values{"bvid": {work}})
+	video, e := biliplatform.OwnedVideo(ctx, l.reader(a.Cookie), mid, work, "")
 	if e != nil {
 		return "", nil, false, e
 	}
-	aid := str(view["aid"])
-	if !positive.MatchString(aid) || str(view["bvid"]) != work || str(object(view["owner"])["mid"]) != mid {
-		return "", nil, false, errChanged
-	}
+	aid, view := video.OID, video.Data
 	read := func(ctx context.Context, path string, params url.Values) ([]byte, error) {
 		select {
 		case <-ctx.Done():

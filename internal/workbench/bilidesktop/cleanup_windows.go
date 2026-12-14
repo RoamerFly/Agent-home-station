@@ -255,15 +255,8 @@ func (l *Library) cleanupOwner(ctx context.Context, a account, work string) (str
 	if !cleanupWork.MatchString(work) {
 		return "", errCleanup
 	}
-	v, e := l.reader(a.Cookie)(ctx, "/x/web-interface/view", url.Values{"bvid": {work}})
-	if e != nil {
-		return "", e
-	}
-	aid := str(v["aid"])
-	if str(v["bvid"]) != work || !positive.MatchString(aid) || str(object(v["owner"])["mid"]) != a.MID {
-		return "", errCleanup
-	}
-	return aid, nil
+	video, e := biliplatform.OwnedVideo(ctx, l.reader(a.Cookie), a.MID, work, "")
+	return video.OID, e
 }
 
 func (l *Library) scanCleanup(ctx context.Context, a account, work string) (cleanupSnapshot, error) {

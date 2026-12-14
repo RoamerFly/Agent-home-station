@@ -40,7 +40,7 @@ func TestBiliDanmakuReadsAllPartsAndFiltersActualPostedDate(t *testing.T) {
 		q := r.URL.Query()
 		switch r.URL.Path {
 		case "/x/web-interface/view":
-			return `{"code":0,"data":{"aid":42,"owner":{"mid":123},"pages":[{"cid":88,"duration":361},{"cid":89,"duration":10}]}}`
+			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123},"pages":[{"cid":88,"duration":361},{"cid":89,"duration":10}]}}`
 		case "/x/v2/dm/web/seg.so":
 			parts = append(parts, q.Get("oid")+":"+q.Get("segment_index"))
 			if q.Get("oid") == "88" && q.Get("segment_index") == "1" {

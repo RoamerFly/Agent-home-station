@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbench/biliplatform"
 )
 
 type cleanupAuthor struct {
@@ -165,12 +166,12 @@ func (l *Library) checkCatalog(ctx context.Context, a account, j cleanupJob) err
 	if e != nil {
 		return e
 	}
-	works, e := catalog(ctx, l.reader(a.Cookie), a.MID, nav)
+	videos, e := biliplatform.AllVideos(ctx, l.reader(a.Cookie), a.MID, nav)
 	if e != nil {
 		return e
 	}
 	available := map[string]bool{}
-	for _, w := range works {
+	for _, w := range videos.Items {
 		available[w.ID] = true
 	}
 	for _, id := range j.Works {

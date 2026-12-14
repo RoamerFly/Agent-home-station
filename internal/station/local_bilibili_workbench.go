@@ -258,8 +258,10 @@ func (b *biliWorkbench) requestAPI(ctx context.Context, path string, q url.Value
 func biliString(v any) string { return biliplatform.String(v) }
 func biliWire(v any) any      { return biliplatform.Wire(v) }
 
-func (b *biliWorkbench) video(ctx context.Context, bvid, cookie string) (map[string]any, error) {
-	return b.api(ctx, "/x/web-interface/view", url.Values{"bvid": {bvid}}, cookie, false)
+func (b *biliWorkbench) platformReader(cookie string) biliplatform.Get {
+	return func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.api(ctx, path, q, cookie, false)
+	}
 }
 
 func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any, error) {

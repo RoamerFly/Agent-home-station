@@ -251,34 +251,26 @@ func (b *biliWorkbench) syncBrowse(ctx context.Context, h *localHomeService, db 
 		return err
 	}
 	if in.Action == "works" {
-		works := []biliBrowseWork{}
-		seen := map[string]bool{}
-		for page := 1; ; page++ {
-			result, err := b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: page, PageSize: 50}, saved.Cookie, mid, nav)
-			if err != nil {
-				return err
-			}
-			data := biliMap(result)
-			items, _ := data["items"].([]biliWorkItem)
-			prior := len(works)
-			for _, item := range items {
-				if !seen[item.BVID] {
-					known := b.catalogWork(saved.Cookie, mid, item.BVID)
-					works = append(works, biliBrowseWork{item, known.aid, known.cover})
-					seen[item.BVID] = true
-				}
-			}
-			if data["has_more"] != true {
-				total, err := strconv.Atoi(biliString(data["total"]))
-				if err != nil || total != len(works) {
-					return errors.New("B 站作品列表数量已变化，本机保留上次完整列表")
-				}
-				return writeCreatorBrowse(ctx, db, scope, "bili-works", "", "", works, start)
-			}
-			if len(works) == prior {
-				return errors.New("B 站作品列表分页未前进")
-			}
+		catalog, err := biliplatform.AllVideos(ctx, b.platformReader(saved.Cookie), mid, nav)
+		if err != nil {
+			return err
 		}
+		if b.savedSession() != saved {
+			return errors.New("B 站账号已变化")
+		}
+		works := make([]biliBrowseWork, 0, len(catalog.Items))
+		for _, item := range catalog.Items {
+			v := catalog.Known[item.ID]
+			works = append(works, biliBrowseWork{item, v.AID, v.Cover})
+		}
+		if err = writeCreatorBrowse(ctx, db, scope, "bili-works", "", "", works, start); err != nil {
+			return err
+		}
+		b.rememberVideos(saved.Cookie, mid, catalog.Known, true)
+		if len(works) > 0 && b.onLatestWork != nil {
+			b.onLatestWork(saved.Cookie, mid, works[0].BVID)
+		}
+		return nil
 	}
 	snapshot := biliBrowseComments{}
 	if in.Action == "thread" {
@@ -286,7 +278,7 @@ func (b *biliWorkbench) syncBrowse(ctx context.Context, h *localHomeService, db 
 		if err != nil {
 			return err
 		}
-		root, children, err := biliplatform.VerifiedThread(ctx, b.commentReader(saved.Cookie), work.OID, in.Root)
+		root, children, err := biliplatform.VerifiedThread(ctx, b.platformReader(saved.Cookie), work.OID, in.Root)
 		if err != nil && !biliCommentsClosed(err) {
 			return err
 		}

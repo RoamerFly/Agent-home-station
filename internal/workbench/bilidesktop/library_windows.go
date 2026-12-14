@@ -52,19 +52,20 @@ type account struct {
 }
 
 type query struct {
-	Action   string     `json:"action"`
-	Revision string     `json:"revision"`
-	Cookie   string     `json:"cookie"`
-	LoginID  string     `json:"login_id"`
-	MID      string     `json:"account_mid"`
-	Cache    string     `json:"cache_mode"`
-	Kind     string     `json:"kind"`
-	Work     string     `json:"bvid"`
-	Root     string     `json:"root"`
-	Page     int        `json:"page"`
-	Size     int        `json:"page_size"`
-	Sort     string     `json:"sort"`
-	Note     *ownerNote `json:"note"`
+	Action      string     `json:"action"`
+	CatalogStep string     `json:"catalog_step"`
+	Revision    string     `json:"revision"`
+	Cookie      string     `json:"cookie"`
+	LoginID     string     `json:"login_id"`
+	MID         string     `json:"account_mid"`
+	Cache       string     `json:"cache_mode"`
+	Kind        string     `json:"kind"`
+	Work        string     `json:"bvid"`
+	Root        string     `json:"root"`
+	Page        int        `json:"page"`
+	Size        int        `json:"page_size"`
+	Sort        string     `json:"sort"`
+	Note        *ownerNote `json:"note"`
 }
 
 var errChanged = errors.New("账号已变化，请刷新工作台后重试")
@@ -219,6 +220,9 @@ func (l *Library) execute(ctx context.Context, q query) (any, error) {
 	defer dir.Close()
 	// One executor per installation for login and platform reads. Other
 	// windows may still browse their last complete snapshots during refresh.
+	if q.CatalogStep != "" && (q.Action != "works" || q.Cache != "sync") {
+		return nil, errChanged
+	}
 	if q.Action != "status" && q.Cache != "local" || q.Cache == "sync" || q.Note != nil {
 		release, err := hostfile.TryLock(filepath.Join(l.dir, "sync.lock"))
 		if err != nil {

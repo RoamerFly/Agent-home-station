@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,8 +70,8 @@ func Videos(ctx context.Context, get Get, mid string, nav map[string]any, page, 
 		items = append(items, WorkItem{Kind: "video", ID: bvid, BVID: bvid, Title: biliString(item["title"]), Text: biliString(item["description"]), Published: biliString(item["created"]), URL: "https://www.bilibili.com/video/" + bvid + "/"})
 	}
 	total := biliString(biliMap(data["page"])["count"])
-	var count int64
-	if _, err := fmt.Sscan(total, &count); err != nil || count < 0 {
+	count, err := strconv.ParseInt(total, 10, 64)
+	if err != nil || count < 0 {
 		return VideoPage{}, errors.New("B站视频总数无效")
 	}
 	return VideoPage{items, known, total, count}, nil

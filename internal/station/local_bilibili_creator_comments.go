@@ -3,7 +3,6 @@ package station
 import (
 	"context"
 	"errors"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -18,19 +17,13 @@ func biliCommentID(row map[string]any, field string) string { return biliplatfor
 
 func biliCommentAuthor(row map[string]any) string { return bilibili.Author(row) }
 
-func (b *biliWorkbench) commentReader(cookie string) biliplatform.Get {
-	return func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
-		return b.api(ctx, path, q, cookie, false)
-	}
-}
-
 func validBiliThreadRoot(root map[string]any, work biliOwnContent, id string) bool {
 	return biliCommentID(root, "rpid") == id && biliString(root["oid"]) == work.OID &&
 		biliString(root["type"]) == work.Type && biliCommentID(root, "root") == "0"
 }
 
 func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work biliOwnContent, rootID string) (map[string]any, []map[string]any, error) {
-	return biliplatform.Thread(ctx, b.commentReader(cookie), work.OID, work.Type, rootID)
+	return biliplatform.Thread(ctx, b.platformReader(cookie), work.OID, work.Type, rootID)
 }
 
 func biliEvent(work, id, root, mid string, row map[string]any) creatorComment {
@@ -62,7 +55,7 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 	if !biliInteger.MatchString(work.OID) {
 		return nil, errors.New("B 站视频评论编号不可用")
 	}
-	threads, err := biliplatform.ReadComments(ctx, b.commentReader(cookie), work.OID)
+	threads, err := biliplatform.ReadComments(ctx, b.platformReader(cookie), work.OID)
 	if err != nil {
 		return nil, err
 	}

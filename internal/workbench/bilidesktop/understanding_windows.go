@@ -2,7 +2,6 @@ package bilidesktop
 
 import (
 	"context"
-	"net/url"
 
 	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbenchlink"
@@ -58,12 +57,15 @@ func (l *Library) VideoCID(ctx context.Context, mid, login, id, aid string) (str
 }
 
 func ownedVideoCID(ctx context.Context, get biliplatform.Get, mid, id, aid string) (string, error) {
-	view, err := get(ctx, "/x/web-interface/view", url.Values{"bvid": {id}})
+	if !positive.MatchString(aid) {
+		return "", errChanged
+	}
+	video, err := biliplatform.OwnedVideo(ctx, get, mid, id, aid)
 	if err != nil {
 		return "", err
 	}
-	cid := str(view["cid"])
-	if str(view["bvid"]) != id || str(view["aid"]) != aid || str(object(view["owner"])["mid"]) != mid || !positive.MatchString(cid) {
+	cid := str(video.Data["cid"])
+	if !positive.MatchString(cid) {
 		return "", errChanged
 	}
 	return cid, nil

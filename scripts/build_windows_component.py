@@ -396,7 +396,7 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 ## 连接本人账号
 
-在「角色及设置 → 管理账号与授权」用哔哩哔哩 App 扫码并确认，或导入本人 Cookie。进入「作品与发布」，点「刷新作品」，选择视频后点「刷新评论」。重新打开、切换排序和展开回复只读取本机缓存。展开楼层后点「刷新回复」只更新这一层，其他楼层及整部作品的同步时间保持不变。同步不完整时会提示并保留上次成功的结果。「刷新账号状态」可联网核验登录。
+在「角色及设置 → 管理账号与授权」用哔哩哔哩 App 扫码并确认，或导入本人 Cookie。进入「作品与发布」，点「刷新作品」，选择视频后点「刷新评论」。点「暂停同步」会在本页完成后停下。重开后点「继续同步作品」可从下一页接着读。全部读完前仍显示上次完整列表。作品增删导致数量变化时，请点「从头刷新」。重新打开、切换排序和展开回复只读取本机缓存。展开楼层后点「刷新回复」只更新这一层，其他楼层及整部作品的同步时间保持不变。同步不完整时会提示并保留上次成功的结果。「刷新账号状态」可联网核验登录。
 账号凭据及缓存正文由 Windows 当前用户加密保存在 `%LOCALAPPDATA%/AgentHome/Workbenches/bilibili/Library`，索引含 UID 和作品编号。断开账号会移除本机登录凭据，已同步内容和已保存草稿仍保留，重新连接同一账号可读回。离线评论文件和示例只能保存草稿。本版暂不发布作品。
 
 点「刷新作品」会一并缓存可用封面。打开本人视频可查看简介、编辑「号主备注」并保存到本机。点「播放预览」才会联网读取视频，播放需要平台返回支持的 MP4，视频本身不保存在本机。断网时可查看已缓存封面、评论和备注。点「导出离线评论」可将评论另存为 JSON，文件不含备注或草稿。
@@ -1090,7 +1090,7 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
             version = "0.2.33"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.56"
+            version = "0.2.57"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
