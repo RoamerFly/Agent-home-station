@@ -257,6 +257,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。需先允许工作区写入。成品只保存在本机项目，不自动发送。
 
+独立微信如需分析项目素材，把 `project-development` 0.1.23 和 `media-understanding` 0.2.6 放进 `publictools`。按 `media-understanding/README.md` 在项目外准备服务 JSON。暂停 Agent，在「可信私聊的项目文件」选择联系人和项目，允许读取文件，填写配置路径，点「核对媒体服务」。确认地址与模型后按需勾选图片分析、音频听辨或服务端转写，授权后恢复 Agent。只处理获准私聊的新请求。指定素材与提示词将提交给所选服务，可能计费，结果交给当前 AI。只需本机转写时选 audio.cpp。更换配置或 AI 来源后请撤销旧授权并重新核对。
+
 独立微信使用本机生成时，把 `comfyui` 0.1.5 文件夹放进 `publictools`。自备工作流所需节点与模型，启动仅监听 `127.0.0.1` 的可信 ComfyUI。保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的本机 ComfyUI」点「检查生成权限」。选择联系人，填写端口。工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，再勾选允许的工作流。每位联系人分别授权。如需在项目内保存 PNG 或 MP4，再安装 `project-development`，为同一私聊授权新建文件。
 
 启动 Agent 后，在该私聊中询问「列出允许的工作流和参数」。提交后按任务编号查询或请求取消。可在「检查生成权限 → 任务记录」核对上次状态。提交结果不明时先查原编号。取消请求需再查结果，撤权不会停止已提交任务，保存成品不会自动发送。更换账号、AI 配置或后端后，请重新核对授权。
@@ -1050,7 +1052,7 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.24"
+                version = "0.2.25"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

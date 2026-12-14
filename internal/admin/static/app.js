@@ -278,7 +278,38 @@
       approved(){return toggle.checked?approval:null;}};
   }
   const transcript=speechPermission('asr','read'),synthesis=speechPermission('tts','create');
+  const mediaLabels={image:'图片分析',audio:'音频听辨',transcribe:'服务端转写'};
+  const mediaPanel=$('#project-media'),mediaSource=$('#project-media-source'),mediaInfo=$('#project-media-info'),mediaServices=$('#project-media-services');
+  let mediaApproval=null,mediaRequest=0;
+  function clearMedia(){
+    mediaRequest++;mediaApproval=null;mediaInfo.textContent='';mediaServices.replaceChildren();
+  }
+  mediaSource.addEventListener('input',clearMedia);
+  $('#project-media-check').addEventListener('click',async()=>{
+    if(!projectSnapshot?.media||mediaPanel.hidden)return;
+    clearMedia();
+    if(!$('#project-rights input[value="read"]')?.checked){mediaInfo.textContent='请先允许读取文件。';return}
+    const request=mediaRequest;
+    mediaInfo.textContent='正在核对服务配置…';
+    try{
+      const json={action:'inspect-media',thread:$('#project-thread').value,pin:projectSnapshot.pin,resources:mediaSource.value.trim().replace(/^"|"$/g,'')};
+      const {approval,services}=await api('/api/desktop-project',{method:'POST',json});
+      if(request!==mediaRequest)return;
+      const tool=approval.tool;
+      mediaInfo.textContent=tool.version+' · '+tool.directory+' · 工具清单 SHA-256 '+tool.descriptor+' · Python 清单 SHA-256 '+tool.python_sha256+' · '+approval.source+' · 配置 SHA-256 '+approval.config_sha256;
+      for(const {mode,origin,model} of services){
+        const row=document.createElement('label'),input=document.createElement('input');
+        row.className='switch-row';input.type='checkbox';input.value=mode;
+        const title=document.createElement('span'),toggle=document.createElement('span');
+        title.textContent='允许'+mediaLabels[mode]+' · '+origin+' · '+model;
+        title.style.overflowWrap='anywhere';toggle.className='switch';toggle.setAttribute('aria-hidden','true');
+        row.append(title,input,toggle);mediaServices.append(row);
+      }
+      mediaApproval=approval;
+    }catch(e){if(request===mediaRequest)mediaInfo.textContent=e.message}
+  });
   function resetProject(){
+    clearMedia();mediaSource.value='';mediaPanel.hidden=true;
     transcript.reset();synthesis.reset();
     projectRequest++;projectSnapshot=null;
     $('#project-info').textContent='';
@@ -308,6 +339,15 @@
           if(!previous.document||!body.operations.includes('read')||!body.operations.includes('create')){info.textContent='请核对文档工坊并允许读取和新建文件。';return}
           body.document_output=previous.document;
           permissions.push('文档另存（在本机项目内创建新文件）');
+        }
+        const modes=Array.from(mediaServices.querySelectorAll('input:checked'));
+        if(modes.length){
+          if(!mediaApproval||!body.operations.includes('read')){info.textContent='请核对媒体服务并允许读取文件。';return}
+          body.media={...mediaApproval};
+          for(const input of modes){
+            body.media[input.value]=true;
+            permissions.push(input.parentElement.textContent+'（提交指定素材和提示词，可能计费）');
+          }
         }
         if(synthesis.approved()){body.tts=synthesis.approved();permissions.push('合成语音（仅在项目中新建 WAV）');}
         if(transcript.approved()){
@@ -351,7 +391,7 @@
       const source=v.source==='station'?'工作站 AI':'独立 AI';
       $('#project-revoke').hidden=!v.previous;
       if(v.previous){
-        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
+        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.media_approved?(v.media_ready?'媒体服务 · '+Object.keys(mediaLabels).filter(k=>v.media_approved[k]).map(k=>mediaLabels[k]).join('、'):'媒体服务已变化，请撤销后重新授权'):'',v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
         return;
       }
       if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}
@@ -365,6 +405,10 @@
         const title=document.createElement('span'),toggle=document.createElement('span');
         title.textContent=label;toggle.className='switch';toggle.setAttribute('aria-hidden','true');
         row.append(title,input,toggle);$('#project-rights').append(row);
+      }
+      if(v.media){
+        mediaPanel.hidden=false;
+        $('#project-rights input[value="read"]').addEventListener('change',clearMedia);
       }
       if(v.asr){
         transcript.show();
@@ -407,7 +451,7 @@
     $('#project-'+key).addEventListener('click',()=>projectAction(action));
   }
   for(const field of ['project-thread','project-path']){
-    $('#'+field).addEventListener('input',()=>{transcript.clear();synthesis.clear();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
+    $('#'+field).addEventListener('input',()=>{clearMedia();transcript.clear();synthesis.clear();$('#project-document-output-enable').checked=false;$('#project-document-enable').checked=false;$('#project-audio-enable').checked=false;});
   }
   window.addEventListener('wechat-admin:logout',resetProject);
   let sourceCheck=0;
@@ -585,7 +629,7 @@
   function startRefresh(){if(state.refreshTimer)clearInterval(state.refreshTimer);state.refreshTimer=setInterval(()=>{if(document.hidden)return;refreshStatus();refreshStartupDiagnostics();if(['logs','workbench','overview'].some(id=>$('#'+id).classList.contains('active-page')))refreshLogs();if($('#memory').classList.contains('active-page'))refreshCompanionState()},5000)}
   async function restoreSession(){if(state.recovering)return;state.recovering=true;try{await bootstrap()}finally{state.recovering=false}}
   async function bootstrap(){try{const r=await api('/api/session');state.csrf=r.csrf||'';$('#app-view').hidden=false;await window.WechatAccounts?.load();await Promise.all([refreshConfig(),refreshStatus(),refreshCompanionState(),refreshPersonaDocument()]);startRefresh();nav(routeFromHash(),null,true)}catch(err){showSessionError('本机控制台未建立会话，请重新打开工作站。')}}
-  document.querySelectorAll('.nav-link').forEach(b=>b.addEventListener('click',()=>nav(b.dataset.section,b.dataset.anchor)));document.querySelectorAll('[data-section-link]').forEach(link=>link.addEventListener('click',e=>{e.preventDefault();nav(link.dataset.sectionLink)}));$('#menu-toggle').setAttribute('aria-expanded','false');$('#menu-toggle').addEventListener('click',()=>{const open=$('.sidebar').classList.toggle('open');$('#menu-toggle').setAttribute('aria-expanded',String(open))});document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('.sidebar').classList.remove('open');$('#menu-toggle').setAttribute('aria-expanded','false')}});document.addEventListener('click',e=>{const side=$('.sidebar'),menu=$('#menu-toggle');if(side.classList.contains('open')&&!side.contains(e.target)&&!menu.contains(e.target)){side.classList.remove('open');menu.setAttribute('aria-expanded','false')}});window.WechatRefresh.bind($('#refresh-status'),refreshStatus);$('#bot-toggle').addEventListener('click',changeBot);$('#save-config').addEventListener('click',saveConfig);$('#save-rules').addEventListener('click',saveConfig);$('#save-companion').addEventListener('click',savePersonaDocument);$('#save-permissions').addEventListener('click',saveConfig);$('#save-floating').addEventListener('click',saveConfig);$('#clear-key').addEventListener('click',clearKey);$('#model-test').addEventListener('click',modelTest);$('#model-refresh').addEventListener('click',refreshModels);$('#companion-preview').addEventListener('click',previewCompanion);$('#search-groups').addEventListener('click',searchGroups);$('#group-search').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();searchGroups()}});$('#add-manual-group').addEventListener('click',()=>{const e=$('#manual-group-id');addGroup({id:e.value.trim(),name:e.value.trim()});e.value=''});$('#start-login').addEventListener('click',startLogin);$('#provider-select').addEventListener('change',e=>{if(e.target.value==='deepseek'){$('#base-url').value='https://api.deepseek.com';setModelValue('deepseek-flash')}else{$('#base-url').value='';$('#model').value=''}markDirty()});document.querySelectorAll('#config-form input,#config-form textarea,#rules input,#rules textarea,#rules select,#companion input,#companion textarea,#companion select,#agent input,#permissions input').forEach(e=>{if(e.id.startsWith('agent-')||e.id.startsWith('speech-')||e.id.startsWith('channels-')||['preview-mode','comfy-port','comfy-path','preview-text','memory-note','proactive-search','companion-persona-document'].includes(e.id))return;e.addEventListener('input',()=>markDirty())});$('#companion-persona-document').addEventListener('input',markPersonaDirty);bootstrap();
+  document.querySelectorAll('.nav-link').forEach(b=>b.addEventListener('click',()=>nav(b.dataset.section,b.dataset.anchor)));document.querySelectorAll('[data-section-link]').forEach(link=>link.addEventListener('click',e=>{e.preventDefault();nav(link.dataset.sectionLink)}));$('#menu-toggle').setAttribute('aria-expanded','false');$('#menu-toggle').addEventListener('click',()=>{const open=$('.sidebar').classList.toggle('open');$('#menu-toggle').setAttribute('aria-expanded',String(open))});document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('.sidebar').classList.remove('open');$('#menu-toggle').setAttribute('aria-expanded','false')}});document.addEventListener('click',e=>{const side=$('.sidebar'),menu=$('#menu-toggle');if(side.classList.contains('open')&&!side.contains(e.target)&&!menu.contains(e.target)){side.classList.remove('open');menu.setAttribute('aria-expanded','false')}});window.WechatRefresh.bind($('#refresh-status'),refreshStatus);$('#bot-toggle').addEventListener('click',changeBot);$('#save-config').addEventListener('click',saveConfig);$('#save-rules').addEventListener('click',saveConfig);$('#save-companion').addEventListener('click',savePersonaDocument);$('#save-permissions').addEventListener('click',saveConfig);$('#save-floating').addEventListener('click',saveConfig);$('#clear-key').addEventListener('click',clearKey);$('#model-test').addEventListener('click',modelTest);$('#model-refresh').addEventListener('click',refreshModels);$('#companion-preview').addEventListener('click',previewCompanion);$('#search-groups').addEventListener('click',searchGroups);$('#group-search').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();searchGroups()}});$('#add-manual-group').addEventListener('click',()=>{const e=$('#manual-group-id');addGroup({id:e.value.trim(),name:e.value.trim()});e.value=''});$('#start-login').addEventListener('click',startLogin);$('#provider-select').addEventListener('change',e=>{if(e.target.value==='deepseek'){$('#base-url').value='https://api.deepseek.com';setModelValue('deepseek-flash')}else{$('#base-url').value='';$('#model').value=''}markDirty()});document.querySelectorAll('#config-form input,#config-form textarea,#rules input,#rules textarea,#rules select,#companion input,#companion textarea,#companion select,#agent input,#permissions input').forEach(e=>{if(e.id.startsWith('project-')||e.id.startsWith('agent-')||e.id.startsWith('speech-')||e.id.startsWith('channels-')||['preview-mode','comfy-port','comfy-path','preview-text','memory-note','proactive-search','companion-persona-document'].includes(e.id))return;e.addEventListener('input',()=>markDirty())});$('#companion-persona-document').addEventListener('input',markPersonaDirty);bootstrap();
 window.WechatAdmin={api,notice,nav,openDeviceArchive,refreshStatus,renderMemoryMessage:memoryMessage,markDirty,markSaved,saveConfig,getMemoryScope:()=>window.WechatConversations?.getScope(),reloadMemory:()=>window.WechatConversations?.reload(),getScopes:()=>state.scopes||[],refreshScopes:refreshCompanionState,getConfig:()=>state.config,getStatus:()=>state.status,isAuthenticated:()=>Boolean(state.csrf)};
 })();
 

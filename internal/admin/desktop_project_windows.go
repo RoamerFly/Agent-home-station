@@ -18,6 +18,7 @@ import (
 	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
+	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/publicbridge"
@@ -33,6 +34,7 @@ type desktopProjects struct {
 	mu          sync.Mutex
 }
 type desktopGrant struct {
+	Media          mediabridge.Approval
 	TTS            asrbridge.Approval
 	ASR            asrbridge.Approval
 	DocumentOutput documentbridge.Approval
@@ -43,6 +45,7 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	Media          mediabridge.Approval    `json:"media,omitempty"`
 	Port           uint16                  `json:"port,omitempty"`
 	Stamp          string                  `json:"stamp,omitempty"`
 	Selected       []string                `json:"selected,omitempty"`
@@ -195,9 +198,13 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	pol := p.policy(login)
 	prog, catalog, toolErr := projectbridge.Discover(p.tools)
 	asr, _ := asrbridge.Discover(p.tools, catalog)
-	if q.Action == "inspect-tts" || q.Action == "inspect-asr" {
+	media, _ := mediabridge.Discover(p.tools, catalog)
+	if q.Action == "inspect-tts" || q.Action == "inspect-asr" || q.Action == "inspect-media" {
 		if old.ID != "" || loginErr != nil || toolErr != nil || pol.Running || pol.Pin == "" || q.Pin != pol.Pin || !slices.Contains(pol.Owners, q.Thread) {
 			return nil, errDesktopProject
+		}
+		if q.Action == "inspect-media" {
+			return mediabridge.Inspect(media, q.Resources)
 		}
 		if q.Action == "inspect-tts" {
 			if !pol.Write {
@@ -211,6 +218,13 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	doc, _ := documentbridge.Discover(p.tools, catalog)
 	if q.Action == "status" {
 		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
+		if media.Descriptor != "" {
+			out["media"] = media
+		}
+		if old.Media.Tool.Descriptor != "" {
+			out["media_approved"] = old.Media
+			out["media_ready"] = old.Media.Confirm(media, old.Directory, old.Allows("server_read")) == nil
+		}
 		if asr.Descriptor != "" {
 			out["asr"] = asr
 		}
@@ -263,6 +277,9 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		return nil, errStationChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if e := q.Media.Confirm(media, dir, slices.Contains(q.Ops, "read")); e != nil {
+		return nil, e
+	}
 	if e := q.TTS.ConfirmSpeech(ctx, asr, dir, pol.Write && slices.Contains(q.Ops, "create")); e != nil {
 		return nil, e
 	}
@@ -298,7 +315,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		}
 	}
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text())))
-	g := desktopGrant{TTS: q.TTS, ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
+	g := desktopGrant{Media: q.Media, TTS: q.TTS, ASR: q.ASR, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Chat: projectbridge.Chat{Rights: projectbridge.Rights{ID: id, Ops: q.Ops}, Program: prog, State: filepath.Join(m.dir, "Projects", id)}, Pin: p.binding(pol.Pin), Thread: q.Thread, Directory: dir, Since: time.Now().UTC()}
 	owner := projecttask.Access{Caller: "local-owner", State: g.State}
 	access := g.Access("wechat")
 	if owner.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {

@@ -581,6 +581,14 @@
 <div><label for="project-path">项目目录</label><input type="text" id="project-path" placeholder="例如 D:\Projects\Demo" autocomplete="off"></div>
 </div>
 <div id="project-rights" class="field-grid"></div>
+<div id="project-media" hidden>
+<label for="project-media-source">媒体理解 · 模型服务配置</label>
+<input type="text" id="project-media-source" placeholder="项目目录外的服务 JSON 完整路径" autocomplete="off">
+<p class="hint">需允许读取文件。勾选的服务会收到指定素材和提示词，可能计费。结果交给当前 AI，可能回复给此联系人。仅需本机转写时，请用本机 audio.cpp。</p>
+<button type="button" class="secondary" id="project-media-check">核对媒体服务</button>
+<p class="hint" id="project-media-info" role="status" style="overflow-wrap:anywhere"></p>
+<div id="project-media-services"></div>
+</div>
 <div id="project-asr" hidden>
 <label for="project-asr-source">audio.cpp 资源目录或 audio.json</label>
 <input type="text" id="project-asr-source" placeholder="留空使用工具旁的 runtime/engine 和 models" autocomplete="off">

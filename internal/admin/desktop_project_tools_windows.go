@@ -16,6 +16,7 @@ import (
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/publicbridge"
@@ -126,7 +127,7 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 		return errDesktopProject
 	}
 	g, e := p.load()
-	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.TTS != s.grant.TTS || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
+	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.Media != s.grant.Media || g.TTS != s.grant.TTS || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
 		return errDesktopProject
 	}
 	return nil
@@ -233,6 +234,37 @@ func (s *projectSession) prepareProduct(ctx context.Context, name string, args j
 		return documentbridge.Package(pkg).Output(ctx, in, args, save)
 	}
 	return audiobridge.Invoke(ctx, pkg, in, args, save)
+}
+
+func (s *projectSession) mediaPackage() (portablebridge.Package, error) {
+	g := s.grant
+	if s.trace.PrivateQuote != "" || g.ID == "" || !g.Allows("server_read") || !g.Media.Allowed(g.Directory) {
+		return portablebridge.Package{}, mediabridge.ErrAccess
+	}
+	program, catalog, e := projectbridge.Discover(s.host.tools)
+	if e != nil || program != g.Program {
+		return portablebridge.Package{}, errDesktopProject
+	}
+	a, pkg := mediabridge.Discover(s.host.tools, catalog)
+	if a != g.Media.Tool {
+		return portablebridge.Package{}, mediabridge.ErrAccess
+	}
+	return pkg, nil
+}
+func (s *projectSession) analyzeMedia(ctx context.Context, args json.RawMessage) (string, error) {
+	pkg, e := s.mediaPackage()
+	if e != nil {
+		return "", e
+	}
+	validate := func(c context.Context) error {
+		if err := s.checkIdentity(c); err != nil {
+			return err
+		}
+		_, err := s.mediaPackage()
+		return err
+	}
+	in := portablebridge.Input{Access: s.grant.Access("wechat"), Version: s.grant.Authorization, Root: "work", Validate: validate, Watch: s.ValidateGenerationSources}
+	return mediabridge.Invoke(ctx, s.grant.Media, pkg, in, args)
 }
 
 func (s *projectSession) asrPackage() (portablebridge.Package, error) {
@@ -345,6 +377,12 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 			}
 		}
 	}
+	if _, err := s.mediaPackage(); err == nil && s.grant.Media.Confirm(s.grant.Media.Tool, s.grant.Directory, true) == nil {
+		tool := mediabridge.Tool(s.grant.Media)
+		tool.Name = privateMediaTool
+		tool.Description = "仅限本次可信私聊明确要求提交给模型服务的项目素材。" + tool.Description
+		tools = append(tools, tool)
+	}
 	if _, err := s.asrPackage(); err == nil {
 		tool := asrbridge.Tool()
 		tool.Name = privateASRTool
@@ -360,6 +398,9 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 	return append(tools, s.extraTools()...), nil
 }
 func (s *projectSession) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if name == privateMediaTool {
+		return s.analyzeMedia(ctx, args)
+	}
 	if name == privateASRTool {
 		return s.transcribe(ctx, args)
 	}
