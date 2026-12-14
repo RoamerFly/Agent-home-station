@@ -52,9 +52,7 @@ func (s *Server) memoryDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view["messages"] = newestMemory(visible.Messages)
-	if !s.manager.roleMemory(r.Context()).linked {
-		view["compression"] = s.manager.compressionStatus(scope.ID)
-	}
+	view["compression"] = s.manager.compressionStatus(s.manager.roleMemory(r.Context()).publicID(scope.ID))
 	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 	defer cancel()
 	view["label"] = s.manager.memoryLabel(ctx, scope.Thread)

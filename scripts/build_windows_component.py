@@ -234,7 +234,7 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 同一个微信账号只开一端的 Agent。若提示另一工作台正在处理，请先在那边停止 Agent，再回到这里启动。换端接管从新消息开始，请人工查看交接期间的消息。身份无法确认时，请核对登录和版本。登录身份变更请使用新的账号目录。两端都需支持账号互斥，旧版无法防止重复回复。
 
-在「会话」中查看和管理当前 AI 来源的记忆。切换后请重新打开会话，旧窗口不能修改新来源的记录。工作站模式暂不支持手动压缩、重建索引或从微信补录旧消息。
+在「会话」中查看和管理当前 AI 来源的记忆。切换后请重新打开会话，旧窗口不能修改新来源的记录。两种模式均可在「会话」点击「压缩」，较早的消息将发给当前来源的模型生成摘要，可能计费。压缩保留原文，换源后请重开会话。连接模式可在「全部记忆」使用工作站模型整理本来源的消息并补建本地索引，可能计费。不会调用独立向量服务，暂不支持从微信补录旧消息。
 
 多账号可在右上角分别选择来源。发送结果待核对时，请先在「活动 → 执行回合」查看进度，避免手动重复发送。切换 AI 来源后，重新启动该账号的 Agent 可按原编号查询待核对的分段文字、旧尝试和同会话附件。只查回执，不会重新发送。语音须逐段确认。跨会话附件、已暂停或缺少来源记录的发送请单独核对。
 
@@ -897,7 +897,7 @@ def build(kind, key, output, wechat_runtime=None):
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.10"
+                version = "0.2.11"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

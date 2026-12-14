@@ -16,7 +16,8 @@ func (s *Server) contextRoutes(mux *http.ServeMux) {
 		if !decode(w, r, &in) {
 			return
 		}
-		scope, err := s.manager.memoryScope(r.PathValue("id"))
+		source := s.manager.roleMemory(r.Context())
+		scope, err := s.manager.roleScope(r.Context(), r.PathValue("id"))
 		if err != nil {
 			fail(w, 404, err.Error())
 			return
@@ -26,7 +27,7 @@ func (s *Server) contextRoutes(mux *http.ServeMux) {
 			fail(w, 409, "此账号已关闭记忆，开启后可压缩会话")
 			return
 		}
-		job, err := s.manager.enqueueContextCompression(scope)
+		job, err := s.manager.enqueueContextCompression(scope, source)
 		if err != nil {
 			if errors.Is(err, companion.ErrCompressionInProgress) {
 				respond(w, 409, map[string]any{"error": "这个会话正在压缩，其他会话仍可独立压缩", "code": "context_compression_in_progress", "job": job})
@@ -35,14 +36,14 @@ func (s *Server) contextRoutes(mux *http.ServeMux) {
 			respond(w, 409, map[string]any{"error": err.Error(), "code": "context_compression_not_queued"})
 			return
 		}
-		respond(w, http.StatusAccepted, map[string]any{"queued": true, "scope_id": scope.ID, "trace": job.Trace, "status_url": "/api/companion/memory/" + s.manager.roleMemory(r.Context()).publicID(scope.ID) + "/compression"})
+		respond(w, http.StatusAccepted, map[string]any{"queued": true, "scope_id": source.publicID(scope.ID), "trace": job.Trace, "status_url": "/api/companion/memory/" + s.manager.roleMemory(r.Context()).publicID(scope.ID) + "/compression"})
 	}))
 	mux.HandleFunc("GET /api/companion/memory/{id}/compression", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := s.manager.memoryScope(r.PathValue("id")); err != nil {
+		if _, err := s.manager.roleScope(r.Context(), r.PathValue("id")); err != nil {
 			fail(w, 404, err.Error())
 			return
 		}
-		respond(w, 200, s.manager.compressionStatus(r.PathValue("id")))
+		respond(w, 200, s.manager.compressionStatus(s.manager.roleMemory(r.Context()).publicID(r.PathValue("id"))))
 	}))
 }
 
@@ -51,6 +52,8 @@ func compressionFailure(err error) (string, string, int) {
 		return diagnostic.Code, deepseek.UserMessage(err) + "；原始记忆保留，未写入不完整摘要", 502
 	}
 	switch {
+	case errors.Is(err, errStationChanged):
+		return "context_compression_source_changed", "会话来源、模型或工作站授权已变化，未保存摘要。请核对来源后重新打开会话。", 409
 	case errors.Is(err, companion.ErrCompressionInProgress):
 		return "context_compression_in_progress", "这个会话正在压缩，其他会话仍可独立压缩", 409
 	case errors.Is(err, companion.ErrCompressionPermissionRevoked):

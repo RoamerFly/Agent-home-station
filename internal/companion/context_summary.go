@@ -51,7 +51,7 @@ type summaryTask struct {
 
 const summaryPrompt = `合并旧摘要与新增消息，只输出以下JSON；字段齐全，空集合用[]，version为1：
 {"version":1,"people":[{"id":"原ID","name":"姓名","notes":"关系备注"}],"topics":[{"text":"话题","state":"active或ended或corrected","at":"原时间"}],"current_focus":"最近正在讨论的事情","media":[{"title":"原标题","url":"实际URL或空字符串","asset_id":"实际素材ID或空字符串","state":"真实观察/交付状态","at":"原时间"}],"pending_tasks":[{"id":"实际ID或空字符串","request":"谁提出的什么要求","state":"实际状态"}],"preferences":["偏好"],"corrections":["谁对哪条旧信息作了何种更正"]}
-people/topics/media/pending_tasks条目均加source_event_ids，保留真实event_id。分清text/literal_user_text原话、media_observations机器观察、assistant旧话和runtime_context背景；引用者quoted_by_id与作者quoted_author_id分别记录。标出更正、已结束任务及媒体来源、ID、状态。topics按时间排序，优先保留新增消息；每数组最多20项，总计不超过3500字符。`
+people/topics/media/pending_tasks条目均加source_event_ids，逐项引用新增消息的source_event_id或有效旧摘要中的来源编号。分清text/literal_user_text原话、media_observations机器观察、assistant旧话和runtime_context背景；引用者quoted_by_id与作者quoted_author_id分别记录。标出更正、已结束任务及媒体来源、ID、状态。topics按时间排序，优先保留新增消息；每数组最多20项，总计不超过3500字符。`
 
 func parseContextSummary(raw string, requireVersion bool) (contextSummary, error) {
 	var out contextSummary

@@ -2,18 +2,46 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"wechat-bot/internal/companion"
 )
 
+type summaryTestBridge struct{ testDesktopBridge }
+
+func (b summaryTestBridge) verify(_ context.Context, _ string, a DesktopAI) error {
+	if a.Source != "station" || a.Grant != "test-grant" {
+		return errStationChanged
+	}
+	return nil
+}
+func (b summaryTestBridge) reply(_ context.Context, _ string, a DesktopAI, _ string, messages []map[string]string) (string, error) {
+	if a.Source != "station" || len(messages) != 1 || !strings.Contains(messages[0]["content"], "station-only") || strings.Contains(messages[0]["content"], "independent-only") {
+		return "", errStationChanged
+	}
+	if strings.Contains(messages[0]["content"], `"existing_candidates"`) {
+		return `{"entries":[],"commitments":[]}`, nil
+	}
+	var payload struct {
+		Items []struct {
+			ID string `json:"source_event_id"`
+		} `json:"new_chronological_messages"`
+	}
+	if json.Unmarshal([]byte(messages[0]["content"]), &payload) != nil || len(payload.Items) == 0 || payload.Items[0].ID == "" {
+		return "", errStationChanged
+	}
+	return fmt.Sprintf(`{"version":1,"people":[],"topics":[{"text":"station-summary","state":"active","at":"","source_event_ids":[%q]}],"current_focus":"","media":[],"pending_tasks":[],"preferences":[],"corrections":[]}`, payload.Items[0].ID), nil
+}
 func TestDesktopRoleMemoryFollowsWorker(t *testing.T) {
 	f := setup(t)
 	f.login()
 	m := f.manager
-	m.bridge = testDesktopBridge{windowsBridge{t.TempDir()}}
+	m.bridge = summaryTestBridge{testDesktopBridge{windowsBridge{t.TempDir()}}}
 	m.config.AI = &DesktopAI{Source: "independent"}
 	c := m.Config().Companion
 	c.Permissions.Remember = true
@@ -66,7 +94,9 @@ func TestDesktopRoleMemoryFollowsWorker(t *testing.T) {
 			release()
 		}
 	}()
-	observe(store, "station-only")
+	for i := 0; i < c.ContextConfig().RecentMessages+2; i++ {
+		observe(store, fmt.Sprintf("station-only-%d", i))
+	}
 	id := list(1)
 	if id == before {
 		t.Fatal("stale scope usable")
@@ -75,15 +105,35 @@ func TestDesktopRoleMemoryFollowsWorker(t *testing.T) {
 	request("POST", "companion/memory/"+before+"/clear", map[string]any{}, 409)
 	request("POST", path+"/notes", map[string]string{"text": "station-note"}, 200)
 	request("GET", "memory/"+id, nil, 200)
-	request("POST", "memory/"+id+"/rebuild", map[string]any{}, 409)
+	request("POST", "memory/"+id+"/rebuild", map[string]any{}, 202)
+	m.memoryRunnerWG.Wait()
+	if pending, e := store.PendingRebuilds(context.Background()); e != nil || len(pending) != 0 {
+		t.Fatal("station rebuild pending", pending, e)
+	}
 	release()
 	release = nil
 	data := request("GET", path, nil, 200)
 	if !bytes.Contains(data, []byte("station-only")) || !bytes.Contains(data, []byte("station-note")) || bytes.Contains(data, []byte("independent-only")) {
 		t.Fatal("wrong store after reopen", string(data))
 	}
+	request("POST", path+"/compress", map[string]any{}, 202)
+	m.compressionWG.Wait()
+	status := request("GET", path+"/compression", nil, 200)
+	if !bytes.Contains(status, []byte(`"changed":true`)) {
+		t.Fatalf("summary not saved: %s", status)
+	}
+	data = request("GET", path, nil, 200)
+	if !bytes.Contains(data, []byte("station-summary")) || !bytes.Contains(request("GET", path+"/history?offset=0", nil, 200), []byte("station-only")) {
+		t.Fatalf("wrong station summary: %.500s", data)
+	}
 	request("POST", path+"/clear", map[string]any{}, 200)
 	change("independent")
+	request("POST", path+"/compress", map[string]any{}, 409)
+	request("GET", path+"/compression", nil, 409)
+	request("POST", "memory/"+id+"/rebuild", map[string]any{}, 409)
+	if status := request("GET", "companion/memory/"+list(1)+"/compression", nil, 200); !bytes.Contains(status, []byte(`"idle"`)) {
+		t.Fatalf("old job exposed: %s", status)
+	}
 	request("POST", path+"/clear", map[string]any{}, 409)
 	data = request("GET", "companion/memory/"+list(1), nil, 200)
 	if !bytes.Contains(data, []byte("independent-only")) || bytes.Contains(data, []byte("station-")) {
