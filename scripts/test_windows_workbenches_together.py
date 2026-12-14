@@ -1,0 +1,165 @@
+"""Exercise four locally built Windows ZIPs together, without any platform login."""
+import argparse
+from contextlib import ExitStack, contextmanager
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+import threading
+from unittest.mock import patch
+import zipfile
+
+from playwright.sync_api import expect, sync_playwright
+from test_bilibili_chat import send
+from test_bilibili_library import click, launch
+from test_bilibili_station_ai import Provider, serve, setup
+from test_wechat_station_ai import select
+
+
+@contextmanager
+def wechat(browser, root):
+    env = dict(SystemRoot=os.environ["SystemRoot"], PATH="", TEMP=str(root),
+               USERPROFILE=str(root), LOCALAPPDATA=str(root))
+    with subprocess.Popen([root / "wechat/WeChat.exe", "--desktop-stdio"], cwd=root, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+        page = browser.new_page(viewport={"width": 1440, "height": 920})
+        page.set_default_timeout(8000)
+        try:
+            page.goto(proc.stdout.readline().decode().strip(), wait_until="commit")
+            expect(page.locator("#account-select")).to_be_visible()
+            yield page
+        finally:
+            page.context.close()
+            proc.stdin.close()
+            assert proc.wait(timeout=30) == 0
+
+
+def configure(page, role, endpoint, inherit=False):
+    click(page, "角色及设置")
+    page.locator("#source").select_option("independent" if endpoint else "station")
+    if endpoint:
+        expect(page.locator("#inherit")).to_be_disabled()
+        expect(page.locator("#inherit")).not_to_be_checked()
+        page.locator("#endpoint").fill(endpoint)
+        page.locator("#model").fill("station-fixture")
+        page.locator("#credential").fill("synthetic-independent-value")
+    else:
+        page.locator("#inherit").set_checked(inherit)
+    page.locator("#role").fill(role)
+    with page.expect_response("**/api/settings/save") as response:
+        click(page, "保存设置")
+    assert response.value.ok and "synthetic-" not in response.value.text()
+    expect(page.get_by_label("输入消息")).to_be_enabled()
+
+
+def chat(page, model, role, source, inherit, marker):
+    count = len(model.calls)
+    # Both credentials intentionally select the same model name.
+    send(page, marker, "station-fixture 建议")
+    assert len(model.calls) == count + 1
+    auth, payload = model.calls[-1]
+    assert auth == "Bearer synthetic-" + source + "-value"
+    messages = payload["messages"]
+    assert marker in messages[-1]["content"]
+    assert role in messages[0]["content"]
+    assert ("工作站合成角色" in str(messages)) == inherit
+    assert not payload.get("tools")
+    return str(messages)
+
+
+def exercise(browser, model, root):
+    endpoint = f"http://127.0.0.1:{model.server_port}/v1"
+    with ExitStack() as server:
+        request, origin = server.enter_context(serve(
+            root / "AgentHomeStation", root / "测试站点", secrets.token_hex(20), with_origin=True))
+        setup(request, endpoint)
+        station = browser.new_page()
+        station.goto(origin)
+        station.locator("#settings-tab").click(timeout=10000)
+        for name in ("bili", "douyin", "wechat"):
+            station.locator(f"#{name}-ai-grant").click(timeout=10000)
+            expect(station.locator(f"#{name}-ai-revoke")).to_be_visible()
+        for restart in (False, True):
+            with launch(browser, root / "bilibili/Bilibili.exe", root) as bili, \
+                    launch(browser, root / "douyin/Douyin.exe", root) as douyin, \
+                    wechat(browser, root) as wx:
+                if not restart:
+                    configure(bili, "蓝窗角色", None, True)
+                    configure(douyin, "黑窗角色", None, True)
+                    assert select(wx, "station", True)["desktop_ai"]["inherit"]
+                    assert not model.calls
+                    chat(bili, model, "蓝窗角色", "station", True, "蓝窗第一条")
+                    assert "蓝窗" not in chat(douyin, model, "黑窗角色", "station", True, "黑窗连接")
+                    configure(douyin, "黑窗角色", endpoint)
+                    local = chat(douyin, model, "黑窗角色", "independent", False, "黑窗第一条")
+                    assert "蓝窗" not in local and "黑窗连接" not in local
+                    continue
+                for page, source in ((bili, "station"), (douyin, "independent")):
+                    click(page, "角色及设置")
+                    expect(page.locator("#source")).to_have_value(source)
+                    expect(page.locator("#inherit")).to_be_checked(checked=source == "station")
+                    click(page, "总览与聊天")
+                wx.locator('.main-nav[data-section="wechat"]').click()
+                wx.locator('.subnav-link[data-section="provider"]').click()
+                expect(wx.locator("#desktop-ai-inherit")).to_be_checked()
+                station.locator("#bili-ai-revoke").click()
+                expect(station.locator("#bili-ai-grant")).to_be_visible()
+                send(bili, "撤权后这条不能发出")
+                expect(bili.locator(".cw-chat")).to_contain_text("请先核对工作站连接和授权")
+                wx.locator("#desktop-ai-probe").click()
+                expect(wx.locator("#desktop-ai-result")).to_contain_text("已连接")
+                assert len(model.calls) == 3
+                assert "黑窗第一条" in chat(douyin, model, "黑窗角色", "independent", False, "黑窗第二条")
+                expect(station.locator("#douyin-ai-revoke")).to_be_visible()
+                configure(douyin, "黑窗角色", None)
+                configure(bili, "蓝窗角色", endpoint)
+                assert not select(wx, "independent")["desktop_ai"]["inherit"]
+                a = chat(douyin, model, "黑窗角色", "station", False, "黑窗换源")
+                b = chat(bili, model, "蓝窗角色", "independent", False, "蓝窗换源")
+                assert "黑窗第一条" not in a and "黑窗第二条" not in a and "蓝窗" not in a
+                assert "蓝窗第一条" not in b and "撤权后" not in b and "黑窗" not in b
+                station.close()
+                server.close()
+                send(douyin, "断连不能回退到独立凭据")
+                expect(douyin.locator(".cw-chat")).to_contain_text("请先核对工作站连接和授权")
+                assert len(model.calls) == 6
+                assert "蓝窗换源" in chat(bili, model, "蓝窗角色", "independent", False, "工作站退出后")
+                expect(wx.locator("#desktop-ai-inherit")).to_be_disabled()
+        assert len(model.calls) == 7
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("station", "bilibili", "douyin", "wechat"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="工作台 混用-") as tmp, \
+            patch.dict(os.environ, LOCALAPPDATA=tmp), \
+            ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model, sync_playwright() as pw:
+        root = Path(tmp)
+        for name, path in vars(args).items():
+            folder = "AgentHomeStation" if name == "station" else name
+            with zipfile.ZipFile(path) as z:
+                assert all(n.startswith(folder + "/") and ".." not in n and "\\" not in n for n in z.namelist())
+                z.extractall(root)
+            if name != "station":
+                meta = json.loads((root / name / "app.json").read_bytes())
+                assert not meta["source_modified"]
+                print(name, meta["version"], meta["source_revision"][:8])
+        model.calls, model.hold = [], False
+        threading.Thread(target=model.serve_forever, daemon=True).start()
+        browser = pw.chromium.launch(channel="msedge", headless=True)
+        try:
+            exercise(browser, model, root)
+        finally:
+            browser.close()
+            model.shutdown()
+    print("PASS four ZIPs, concurrent desktops, restart, per-app revocation and AI switch, station exit, seven same-model loopback calls")
+
+
+if __name__ == "__main__":
+    main()
