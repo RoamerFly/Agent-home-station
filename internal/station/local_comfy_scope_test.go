@@ -132,17 +132,17 @@ func TestDirectComfyStagedReferences(t *testing.T) {
 		p    localComfyWorkflowParameter
 		data []byte
 	}{
-		{localComfyWorkflowParameter{ID: "input_image_2", Kind: "image", input: "image"}, buf.Bytes()},
-		{localComfyWorkflowParameter{ID: "input_video", Kind: "string", input: "file"}, []byte("\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isom")},
+		{localComfyWorkflowParameter{ID: "input_image_2", Kind: "image", Input: "image"}, buf.Bytes()},
+		{localComfyWorkflowParameter{ID: "input_video", Kind: "string", Input: "file"}, []byte("\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isom")},
 	} {
 		name := stage(a, item.data, 200)
 		if name == stage(b, item.data, 200) || name != stage(a, item.data, 200) {
 			t.Fatal("scope not stable")
 		}
-		wf := localComfyWorkflow{parameters: []localComfyWorkflowParameter{item.p}}
+		wf := localComfyWorkflow{Parameters: []localComfyWorkflowParameter{item.p}}
 		check := func(scope, value string) bool {
 			raw, _ := json.Marshal(value)
-			return wf.checkComfyInputs(dataDir, record.FishID, scope, map[string]json.RawMessage{item.p.ID: raw}) == nil
+			return checkComfyInputs(wf, dataDir, record.FishID, scope, map[string]json.RawMessage{item.p.ID: raw}) == nil
 		}
 		if !check(a, name) || check(b, name) || check("", name) || check(a, "arbitrary.png") || check(a, "../"+name) {
 			t.Fatal("reference authorization")

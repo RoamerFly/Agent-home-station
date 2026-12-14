@@ -90,5 +90,5 @@ func comfyRegister(ctx context.Context, home, shared string, raw json.RawMessage
 	if err := writeComfyText(ctx, parent, localComfyWorkflowRegistryFile, append(data, '\n')); err != nil {
 		return "", err
 	}
-	return localProcessJSON(map[string]any{"registered": workflow.view(), "updated_existing": replaced, "workflow_count": len(registration.Workflows)})
+	return localProcessJSON(map[string]any{"registered": workflow.View(), "updated_existing": replaced, "workflow_count": len(registration.Workflows)})
 }

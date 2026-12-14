@@ -173,8 +173,8 @@ func comfyInputDigest(root *os.Root, name string) (string, error) {
 
 // A filename alone conveys no authority. Recompute its scoped digest from
 // the actual staged file, including for additional image and video inputs.
-func (w localComfyWorkflow) checkComfyInputs(dataDir, fish, scope string, inputs map[string]json.RawMessage) error {
-	for _, param := range w.parameters {
+func checkComfyInputs(w localComfyWorkflow, dataDir, fish, scope string, inputs map[string]json.RawMessage) error {
+	for _, param := range w.Parameters {
 		raw, ok := inputs[param.ID]
 		if !ok {
 			continue
@@ -191,7 +191,7 @@ func (w localComfyWorkflow) checkComfyInputs(dataDir, fish, scope string, inputs
 			}
 			continue
 		}
-		media := param.Kind == "image" || param.ID == "input_video" || param.input == "file" || param.input == "video" || param.input == "image"
+		media := param.Kind == "image" || param.ID == "input_video" || param.Input == "file" || param.Input == "video" || param.Input == "image"
 		if !media && !reserved && !strings.HasPrefix(lower, "wechat-") {
 			continue
 		}

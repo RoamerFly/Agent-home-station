@@ -265,12 +265,12 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		return "", errors.New("指定的 ComfyUI 工作流未获批准")
 	}
 	checkInputs := func() error {
-		return workflow.checkComfyInputs(e.tool.projectTools.home.dataDir, e.grant.FishID, e.tool.comfyCaller.Scope, in.Inputs)
+		return checkComfyInputs(*workflow, e.tool.projectTools.home.dataDir, e.grant.FishID, e.tool.comfyCaller.Scope, in.Inputs)
 	}
 	if err := checkInputs(); err != nil {
 		return "", err
 	}
-	graph, digest, err := workflow.prepare(in.Inputs)
+	graph, digest, err := workflow.Prepare(in.Inputs)
 	if err != nil {
 		return "", err
 	}
@@ -287,7 +287,7 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		return "", errors.New("本轮来源已变化，未提交 ComfyUI")
 	}
 	args := localComfyJobInput{WechatScope: t.comfyCaller.Scope, Origin: source, Trace: t.traceID, Binding: e.deployment.Binding, Workflow: in.Workflow,
-		Approval: workflow.Fingerprint, Bundled: workflow.bundled, GraphSHA256: digest, SaveNode: workflow.SaveNode, VideoOutput: workflow.OutputKind == "video", Title: in.Title}
+		Approval: workflow.Fingerprint, Bundled: workflow.Bundled(), GraphSHA256: digest, SaveNode: workflow.SaveNode, VideoOutput: workflow.OutputKind == "video", Title: in.Title}
 	op := companion.LocalToolCheckpoint{Tool: localComfyStartTool, Target: in.Workflow, Grant: g.projectJobAuthorization(),
 		Key: localCheckpointKey(localComfyStartTool, source.EventID, source.Revision, args)}
 	call := pluginhost.Invocation{Account: g.FishID, Thread: g.OwnerID, Requester: g.OwnerID, Purpose: "local ComfyUI creation",

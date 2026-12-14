@@ -200,9 +200,9 @@ def check_component(root: Path):
                 if not runtime or "runtime/standalone.py" not in doc["files"]:
                     raise ValueError("missing_standalone_script")
                 extra = {PYTHON_MARKER, *("runtime/python/" + name for name in runtime["files"])}
-            elif (row["id"] == "obs-preview" and row["runtime"]["transport"] == "http-adapter"
+            elif (row["runtime"]["transport"] == "http-adapter"
                   and row["runtime"]["entrypoint"] == "runtime/managed-service.json"
-                  and row["standalone"]["mode"] == "desktop"):
+                  and (row["id"], row["standalone"]["mode"]) in {("obs-preview", "desktop"), ("comfyui", "cli")}):
                 extra = set()
             else:
                 raise ValueError("expected_standalone_package")

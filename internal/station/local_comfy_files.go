@@ -71,7 +71,7 @@ func (e localComfyInvocation) comfyFiles(ctx context.Context, raw json.RawMessag
 			}
 			members := map[string]bool{".": true}
 			for _, w := range flows {
-				path, err := filepath.Rel(base, w.graphPath)
+				path, err := filepath.Rel(base, w.GraphPath())
 				if err != nil || !filepath.IsLocal(path) {
 					return "", errDirectoryDenied
 				}

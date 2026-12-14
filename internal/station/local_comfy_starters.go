@@ -40,7 +40,7 @@ func (s *localProjectTools) comfyPublicCatalog(ctx context.Context, fish string)
 		if seen[item.ID] {
 			continue
 		}
-		w, err := loadComfyGraph("comfy_starters", starter.ComfyVersion, item, true)
+		w, err := loadStarterGraph(starter.ComfyVersion, item)
 		if err != nil {
 			return dep, nil, err
 		}
