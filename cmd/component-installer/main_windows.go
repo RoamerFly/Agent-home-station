@@ -32,6 +32,7 @@ func run(args []string, reader *bufio.Reader) error {
 	dest := f.String("to", "", "新目录完整路径，补装时为已有工作站或组合根目录")
 	add := f.Bool("add", false, "补装一个未安装的工作台或工具")
 	list := f.Bool("list", false, "仅列出组件")
+	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序")
 	inspect := f.String("inspect", "", "检查根目录中的安装位置和版本")
 	from := f.String("from", "", "同批 ZIP 或已解压的组件文件夹")
 	if err = f.Parse(args); err != nil {
@@ -42,6 +43,9 @@ func run(args []string, reader *bufio.Reader) error {
 	}
 	fmt.Printf("Windows 组件安装  %s\n", c.Revision[:8])
 	interactive := len(args) == 0
+	if *action != "" && (*inspect != "" || *list || *add || *from != "") {
+		return errors.New("切换时请用 --action、--pick 和 --to")
+	}
 	if *inspect != "" {
 		if *pick != "" || *from != "" || *dest != "" || *add || *list {
 			return errors.New("检查目录时只需 --inspect 路径")
@@ -66,12 +70,22 @@ func run(args []string, reader *bufio.Reader) error {
 		return strings.Trim(strings.TrimSpace(v), "\"")
 	}
 	if interactive {
-		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装 ") {
+		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序 ") {
 		case "":
 		case "2":
 			*add = true
 		case "3":
 			return c.inspect(ask("已有根目录 "))
+		case "5":
+			*action = "update"
+		case "6":
+			*action = "rollback"
+		case "7":
+			*action = "recover"
+		case "8":
+			*action = "remove"
+		case "9":
+			*action = "restore"
 		case "4":
 			*from = ask("拖入同批 ZIP 或含清单的程序目录 ")
 			if *from == "" {
@@ -90,7 +104,7 @@ func run(args []string, reader *bufio.Reader) error {
 		if *from == "" {
 			*pick = ask("输入组件编号，多个用逗号分隔 ")
 		}
-		if *add {
+		if *add || *action != "" {
 			*dest = ask("已有根目录（包含 applications 或 publictools 的那一层） ")
 		} else {
 			*dest = ask(`新文件夹完整路径，例如 D:\我的工作站 `)
@@ -131,6 +145,41 @@ func run(args []string, reader *bufio.Reader) error {
 	root, err := filepath.Abs(*dest)
 	if err != nil {
 		return err
+	}
+	if *action != "" {
+		if len(rows) != 1 {
+			return errors.New("每次只切换一个工作台或工具")
+		}
+		label := map[string]string{"update": "更新至本批", "rollback": "回退至上个版本", "recover": "恢复中断前的程序", "remove": "移出并保留原程序", "restore": "恢复移出的程序"}[*action]
+		if label == "" {
+			return errors.New("请选择 update、rollback、recover、remove 或 restore")
+		}
+		fmt.Printf("%s %s → %s\n", label, rows[0].Name, filepath.Join(root, rows[0].Folder))
+		fmt.Println("请先在原应用中处理未结束的任务并退出。只切换程序目录，保留数据和原程序。")
+		if *action == "remove" && interactive {
+			base, e := workspacefs.OpenPath(root)
+			if e != nil {
+				return e
+			}
+			items, e := inventory(base)
+			base.Close()
+			if e != nil {
+				return e
+			}
+			if e = checkDependents(items, rows[0].ID); e != nil {
+				return e
+			}
+		}
+		if interactive && !strings.EqualFold(ask("输入 Y 确认 "), "y") {
+			return errors.New("已取消")
+		}
+		if err = switchProgram(source, root, rows[0], *action); err != nil {
+			return err
+		}
+		if *action != "remove" {
+			fmt.Println("处理完成，请打开程序检查配置和任务。")
+		}
+		return nil
 	}
 	fmt.Println("安装位置", root)
 	for _, r := range rows {

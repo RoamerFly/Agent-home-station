@@ -203,6 +203,17 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 			base.Close()
 			return errors.New("未找到工作站或组件根目录，请选择 applications 或 publictools 的上一级")
 		}
+		if h, e := workspacefs.OpenExistingDirectory(base, historyPath(rows[0], "")); e == nil {
+			j, readErr := readJournal(h, rows[0].ID)
+			h.Close()
+			if readErr != nil || j.Pending != nil || j.Removed != nil {
+				base.Close()
+				return errors.New("此组件有待恢复记录，请用检查目录查看，未重新安装")
+			}
+		} else if !os.IsNotExist(e) {
+			base.Close()
+			return e
+		}
 		installed, err := inventory(base)
 		if err != nil {
 			base.Close()

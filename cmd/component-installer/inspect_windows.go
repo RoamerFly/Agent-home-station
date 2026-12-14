@@ -16,10 +16,12 @@ import (
 )
 
 type declaration struct {
-	ID         string `json:"id"`
-	Version    string `json:"version"`
-	Protocol   int    `json:"host_protocol"`
-	Revision   string `json:"source_revision"`
+	Required   []json.RawMessage `json:"dependencies"`
+	Optional   []json.RawMessage `json:"optional_dependencies"`
+	ID         string            `json:"id"`
+	Version    string            `json:"version"`
+	Protocol   int               `json:"host_protocol"`
+	Revision   string            `json:"source_revision"`
 	Standalone struct {
 		Entrypoint string `json:"entrypoint"`
 	} `json:"standalone"`
@@ -236,6 +238,30 @@ func (c catalog) inspect(dest string) error {
 				rows = append(rows, item)
 			}
 			child.Close()
+		}
+	}
+	for _, r := range c.Components {
+		if r.Kind == "station" {
+			continue
+		}
+		history, e := workspacefs.OpenExistingDirectory(base, historyPath(r, ""))
+		if e != nil {
+			continue
+		}
+		j, e := readJournal(history, r.ID)
+		history.Close()
+		if e != nil {
+			fmt.Println(r.Name, "请检查切换记录")
+			continue
+		}
+		if j.Pending != nil {
+			fmt.Println(r.Name, "切换中断，请选 7 恢复")
+		}
+		if j.Removed != nil {
+			fmt.Println(r.Name, j.Removed.Tree.Version, "已移出，选 9 恢复程序")
+		}
+		if len(j.Backups) > 0 {
+			fmt.Println(r.Name, "可回退到", j.Backups[len(j.Backups)-1].Tree.Version)
 		}
 	}
 	if len(rows) == 0 {
