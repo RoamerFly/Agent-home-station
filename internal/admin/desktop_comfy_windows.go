@@ -151,6 +151,11 @@ func (s *projectSession) comfyExport() bool {
 }
 func (s *projectSession) extraTools() []mcptools.Tool {
 	tools := s.publicTools()
+	if s.external.ID != "" {
+		t := s.external.Approved.ModelTool()
+		t.Name = privateExternalTool
+		tools = append(tools, t)
+	}
 	if s.comfy.ID != "" {
 		t := s.comfy.Approved.ModelTool(s.comfyInput() != nil, s.comfyExport())
 		t.Name = privateComfyTool

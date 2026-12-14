@@ -134,6 +134,103 @@
     for(const el of document.querySelectorAll('#public-rights input'))el.checked=false;
   });
   window.addEventListener('wechat-admin:logout',resetPublic);
+  let externalRequest=0,externalSnapshot=null,externalStamp="";
+  const externalAPI=json=>api('/api/desktop-project',{method:'POST',json});
+  function clearExternal(){
+    ++externalRequest;
+    externalStamp="";
+    $('#external-grant').disabled=false;
+    $('#external-grant').hidden=true;
+    $('#external-rights').replaceChildren();
+    $('#external-info').textContent='';
+  }
+  function resetExternal(){
+    clearExternal();
+    externalSnapshot=null;
+    $('#external-fields').hidden=true;
+    $('#external-file').value='';
+    $('#external-thread').replaceChildren();
+    $('#external-grants').replaceChildren();
+  }
+  async function refreshExternal(change){
+    resetExternal();
+    const id=externalRequest,info=$('#external-info');
+    try{
+      if(change){
+        await externalAPI(change);
+        if(id!==externalRequest)return;
+        notice(change.action==='external-grant'?'已保存授权，启动 Agent 后对新私聊生效。':'已撤销该联系人外部工具授权。');
+      }
+      const v=await externalAPI({action:'external-status'});
+      if(id!==externalRequest)return;
+      externalSnapshot=v;
+      info.textContent=v.warning||'核对登记文件只读取本机配置。读取 MCP 目录会访问所选服务。';
+      for(const [thread,g] of Object.entries(v.grants)){
+        const row=document.createElement('div'),stop=document.createElement('button');
+        comfyNote(row,[thread,...g.labels,g.active?'已授权':'已失效，请撤销后重新核对'].join(' · '));
+        stop.type='button';stop.className='secondary';stop.textContent='撤销授权';
+        stop.onclick=()=>refreshExternal({action:'external-revoke',thread,previous:g.id});
+        row.append(stop);$('#external-grants').append(row);
+      }
+      if(v.warning)return;
+      const select=$('#external-thread');
+      for(const thread of v.owners||[])if(!Object.hasOwn(v.grants,thread))select.add(new Option(thread,thread));
+      $('#external-fields').hidden=!select.options.length;
+    }catch(e){if(id===externalRequest)info.textContent=e.message}
+  }
+  async function loadExternal(server){
+    if(!server)clearExternal();
+    const v=externalSnapshot,thread=$('#external-thread').value,rights=$('#external-rights'),info=$('#external-info');
+    if(!v||!thread)return;
+    const id=++externalRequest;
+    const chosen=new Set([...rights.querySelectorAll('input:checked')].map(el=>el.value));
+    const req={thread,pin:v.pin};
+    info.textContent=server?'正在连接所选服务…':'正在核对登记文件…';
+    const lock=busy=>{for(const el of rights.querySelectorAll('input,button'))el.disabled=busy;$('#external-grant').disabled=busy;};
+    lock(true);
+    try{
+      const data=await externalAPI(server?{...req,action:'external-page',server,stamp:externalStamp}:
+        {...req,action:'external-inspect',directory:$('#external-file').value.trim().replace(/^"|"$/g,'')});
+      if(id!==externalRequest)return;
+      externalStamp=data.stamp;
+      const {program,entries,servers,digest}=data.info;
+      rights.replaceChildren();
+      comfyNote(rights,'外部工具连接 '+program.version+' · '+program.directory+' · 工具清单 SHA-256 '+program.descriptor);
+      comfyNote(rights,'登记文件 SHA-256 '+digest);
+      for(const t of entries||[]){
+        const row=document.createElement('label'),label=document.createElement('span'),toggle=document.createElement('span'),box=document.createElement('input');
+        row.className='switch-row';box.type='checkbox';box.value=t.id;box.checked=chosen.has(t.id);
+        label.textContent=(t.server?t.server+' / ':'')+t.name+' · '+(t.server?'HTTP MCP':t.action==='start'?'异步任务':'HTTP');
+        toggle.className='switch';toggle.setAttribute('aria-hidden','true');row.append(label,box,toggle);
+        const detail=document.createElement('details'),summary=document.createElement('summary');
+        summary.textContent='工具说明与参数';detail.append(summary);
+        comfyNote(detail,t.description||'无说明');comfyNote(detail,JSON.stringify(t.input_schema));
+        rights.append(row,detail);
+      }
+      for(const s of servers||[]){
+        if(!s.more){comfyNote(rights,'已读完 MCP 目录 · '+s.id);continue;}
+        const next=document.createElement('button');
+        next.type='button';next.className='secondary';next.textContent=(s.loaded?'读取下一页 · ':'读取 MCP 目录 · ')+s.id;
+        next.onclick=()=>loadExternal(s.id);rights.append(next);
+      }
+      info.textContent='只勾选该联系人可使用的外部工具。读取 MCP 目录会连接所选服务。';
+      $('#external-grant').hidden=!entries?.length;
+    }catch(e){if(id===externalRequest)info.textContent=e.message}
+    finally{if(id===externalRequest)lock(false);}
+  }
+  $('#external-check').onclick=()=>refreshExternal();
+  $('#external-file').oninput=clearExternal;
+  $('#external-thread').onchange=clearExternal;
+  $('#external-inspect').onclick=()=>loadExternal();
+  $('#external-grant').onclick=()=>{
+    const selected=[...$('#external-rights').querySelectorAll('input:checked')].map(el=>el.value);
+    if(!externalStamp||!externalSnapshot||!selected.length){$('#external-info').textContent='请先勾选工具。';return;}
+    const thread=$('#external-thread').value,source=externalSnapshot.source==='station'?'工作站 AI':'独立 AI';
+    if(window.confirm('允许 '+thread+' 的新私聊通过'+source+' 调用以下服务？调用可能扣费或写入数据。\n'+selected.join('、'))){
+      void refreshExternal({action:'external-grant',thread,pin:externalSnapshot.pin,stamp:externalStamp,selected});
+    }
+  };
+  window.addEventListener('wechat-admin:logout',resetExternal);
   let comfyRequest=0,comfySnapshot=null;
   const comfyAPI=json=>api('/api/desktop-project',{method:'POST',json});
   function clearWorkflows(){
@@ -557,6 +654,7 @@
     ++sourceCheck;
     resetPublic();
     resetComfy();
+    resetExternal();
     resetProject();
     $('#desktop-ai-result').textContent='';
     const settings=$('#desktop-ai-settings'),source=$('#desktop-ai-source'),inherit=$('#desktop-ai-inherit');

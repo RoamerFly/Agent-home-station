@@ -27,12 +27,13 @@ import (
 )
 
 type projectSession struct {
-	host    *desktopProjects
-	grant   desktopGrant
-	public  desktopPublicGrant
-	comfy   desktopComfyGrant
-	trace   companion.Input
-	ordinal int
+	external desktopExternalGrant
+	host     *desktopProjects
+	grant    desktopGrant
+	public   desktopPublicGrant
+	comfy    desktopComfyGrant
+	trace    companion.Input
+	ordinal  int
 }
 
 func (p *desktopProjects) session() desktopProjectAccess  { return &projectSession{host: p} }
@@ -58,7 +59,10 @@ func (s *projectSession) SetTrace(in companion.Input) {
 	local, _ := p.comfyGrants()
 	generation := local[in.Thread]
 	canGenerate := generation.ID != "" && in.PrivateQuote == "" && sent.After(generation.Since)
-	if !files && !online && !canGenerate {
+	registered, _ := p.externalGrants()
+	ext := registered[in.Thread]
+	useExternal := ext.ID != "" && in.PrivateQuote == "" && sent.After(ext.Since)
+	if !files && !online && !canGenerate && !useExternal {
 		return
 	}
 	m.mu.Lock()
@@ -72,6 +76,9 @@ func (s *projectSession) SetTrace(in companion.Input) {
 		return
 	}
 	pin := p.binding(pol.Pin)
+	if useExternal && slices.Contains(pol.PublicOwners, in.Thread) && pin == ext.Pin && ext.Approved.Check(p.tools) == nil {
+		s.external = ext
+	}
 	if canGenerate && slices.Contains(pol.PublicOwners, in.Thread) && pin == generation.Pin {
 		s.comfy = generation
 	}
@@ -83,6 +90,9 @@ func (s *projectSession) SetTrace(in companion.Input) {
 	}
 }
 func (s *projectSession) MemoryResultAuthorization() string {
+	if s.external.ID != "" {
+		return agentID("desktop-external", s.external.ID, s.comfy.ID, s.public.ID, s.grant.ID)
+	}
 	if s.comfy.ID != "" {
 		return agentID("desktop-comfy", s.comfy.ID, s.public.ID, s.grant.ID)
 	}
@@ -95,7 +105,7 @@ func (s *projectSession) MemoryResultAuthorized(stamp string) bool {
 	return stamp != "" && stamp == s.MemoryResultAuthorization() && s.ValidateGenerationSources(context.Background()) == nil
 }
 func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
-	if s.grant.ID == "" && s.public.ID == "" && s.comfy.ID == "" {
+	if s.grant.ID == "" && s.public.ID == "" && s.comfy.ID == "" && s.external.ID == "" {
 		return nil
 	}
 	p := s.host
@@ -110,6 +120,12 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 	pin := p.binding(pol.Pin)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if s.external.ID != "" {
+		grants, e := p.externalGrants()
+		if e != nil || !pol.Running || !slices.Contains(pol.PublicOwners, s.trace.Thread) || pin != s.external.Pin || grants[s.trace.Thread].ID != s.external.ID || s.external.Approved.Check(p.tools) != nil {
+			return errDesktopProject
+		}
+	}
 	if s.comfy.ID != "" {
 		grants, e := p.comfyGrants()
 		if e != nil || !pol.Running || !slices.Contains(pol.PublicOwners, s.trace.Thread) || pin != s.comfy.Pin || grants[s.trace.Thread].ID != s.comfy.ID {
@@ -444,6 +460,9 @@ func (s *projectSession) Call(ctx context.Context, name string, args json.RawMes
 	}
 	if name == privateASRTool {
 		return s.transcribe(ctx, args)
+	}
+	if name == privateExternalTool {
+		return s.callExternal(ctx, args)
 	}
 	if name == privateComfyTool {
 		return s.callComfy(ctx, args)

@@ -253,6 +253,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 把项目开发和文档工坊完整解压到 `publictools`，使用带原生运行环境的微信工作台。暂停 Agent，在「模型与语音 → 可信私聊的项目文件」检查权限，选择可信私聊和项目目录，允许读取文件。展开文档工坊核对版本、路径及两份清单摘要，再勾选文档查读并确认。已有授权需要先撤销再重新选择。只在启动后处理该联系人新发来的私聊请求。提取的文字会交给当前 AI，回复可能包含项目内容。群聊、历史补录和后台任务不能借用此授权。更换文档工坊后须重新核对，普通文件权限单独生效。
 
+独立微信如需调用外部文本工具，把 `external-tools` 0.6.4 解压到 `publictools`，登记 JSON 文件放在授权项目外。保存角色引擎、私聊回复范围、可信用户与高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的外部工具」点「检查外部工具权限」。指定联系人和登记文件，核对来源后逐项勾选。读取 HTTP MCP 目录会访问所选服务，可按需翻页。启动 Agent 后授权只用于该联系人的新私聊。参数会传给服务，返回文本交给当前 AI，可能计费或写入数据。异步任务请按编号查询，取消后再确认。切换 AI 或登记文件后请撤销旧授权再核对。
+
 独立微信公开联网时，将 `web-search` 或 `share-reader` 整个目录放进 `publictools`。无需安装项目开发或开放工作区。登录原生微信，保存 AI 来源、微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的公开联网」检查权限，按联系人选择工具并核对路径和摘要，确认后启动 Agent。只有新私聊能使用这些权限。检索词或网址会发往公网，结果交给当前 AI。可逐人撤销，切换 AI 来源或更换工具后请重新授权。
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。需先允许工作区写入。成品只保存在本机项目，不自动发送。
@@ -1066,7 +1068,7 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.28"
+                version = "0.2.29"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

@@ -309,7 +309,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 	if strings.HasPrefix(name, "music_") || strings.HasPrefix(name, "workspace_") || name == "wechat_recall" {
 		p.privateDiagnostics = true
 	}
-	if p.manager != nil && p.manager.projects != nil && (name == privateComfyTool || desktopReader(name) || strings.HasPrefix(name, "desktop_project_")) {
+	if p.manager != nil && p.manager.projects != nil && (name == privateExternalTool || name == privateComfyTool || desktopReader(name) || strings.HasPrefix(name, "desktop_project_")) {
 		if p.project == nil {
 			return "", errors.New("未授权此会话使用本机工具")
 		}

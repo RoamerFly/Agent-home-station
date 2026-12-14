@@ -34,6 +34,7 @@ type desktopProjectHost interface {
 }
 
 // Private desktop results must be obtained anew from the active grant.
+const privateExternalTool = "desktop_external"
 const privateComfyTool = "desktop_comfy"
 const privateRVCTool = "desktop_project_rvc"
 const privateVoiceTool = "desktop_project_voice"
@@ -45,7 +46,7 @@ const privateShareTool = "desktop_public_share"
 
 func desktopReader(name string) bool { return name == privateWebTool || name == privateShareTool }
 func desktopEphemeral(name string) bool {
-	return name == privateComfyTool || desktopReader(name) || name == privateRVCTool || name == privateVoiceTool || name == privateTTSTool || name == privateMediaTool || name == privateASRTool || name == privateDocumentOutputTool || name == privateAudioTool || name == privateDocumentTool
+	return name == privateExternalTool || name == privateComfyTool || desktopReader(name) || name == privateRVCTool || name == privateVoiceTool || name == privateTTSTool || name == privateMediaTool || name == privateASRTool || name == privateDocumentOutputTool || name == privateAudioTool || name == privateDocumentTool
 }
 
 const privateDocumentOutputTool = "desktop_project_document_output"

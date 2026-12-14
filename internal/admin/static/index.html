@@ -548,6 +548,20 @@
 <button type="button" id="public-grant">确认联网授权</button>
 </div>
 </details>
+<details id="desktop-external">
+<summary>可信私聊的外部工具</summary>
+<p class="hint">暂停 Agent 后为每位联系人单独授权。参数会传给服务，返回文本会交给当前 AI。调用可能扣费或写入数据。撤销不会停止已提交的任务。</p>
+<button type="button" class="secondary" id="external-check">检查外部工具权限</button>
+<p class="hint" id="external-info" role="status"></p>
+<div id="external-grants"></div>
+<div id="external-fields" hidden>
+<label for="external-thread">可信私聊</label><select id="external-thread"></select>
+<label for="external-file">登记文件</label><input type="text" id="external-file" autocomplete="off" placeholder="项目外 services.json 的本机完整路径">
+<button type="button" class="secondary" id="external-inspect">核对登记文件</button>
+<div id="external-rights"></div>
+<button type="button" id="external-grant" hidden>允许所选工具</button>
+</div>
+</details>
 <details id="desktop-comfy">
 <summary>可信私聊的本机 ComfyUI</summary>
 <p class="hint">先保存角色引擎、可信用户和高权限私聊范围。暂停 Agent 后，为联系人选择允许的本机工作流。启动后仅对新私聊生效。</p>

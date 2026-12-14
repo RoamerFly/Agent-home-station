@@ -31,6 +31,7 @@ import (
 var errDesktopProject = errors.New("项目授权已变化，请核对登录、可信私聊、模型来源和工具版本")
 
 type desktopProjects struct {
+	review      *desktopExternalReview
 	m           *Manager
 	base, tools string
 	mu          sync.Mutex
@@ -49,6 +50,7 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	Server         string                  `json:"server,omitempty"`
 	Music          bool                    `json:"music,omitempty"`
 	RVC            rvcbridge.Approval      `json:"rvc,omitempty"`
 	Voice          voicebridge.Approval    `json:"voice,omitempty"`
@@ -168,11 +170,17 @@ func (p *desktopProjects) handle(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, data)
 }
 func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, error) {
+	if q.Action == "external-page" {
+		return p.externalPage(ctx, q)
+	}
 	m := p.m
 	m.op.Lock()
 	defer m.op.Unlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if strings.HasPrefix(q.Action, "external-") {
+		return p.externalAction(ctx, q)
+	}
 	if strings.HasPrefix(q.Action, "comfy-") {
 		return p.comfyAction(ctx, q)
 	}
@@ -312,6 +320,15 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		return nil, errStationChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	external, e := p.externalGrants()
+	if e != nil {
+		return nil, e
+	}
+	for _, v := range external {
+		if !projectbridge.SeparateDirectory(dir, v.Approved.File) {
+			return nil, errExternalProject
+		}
+	}
 	if e := q.Media.Confirm(media, dir, slices.Contains(q.Ops, "read")); e != nil {
 		return nil, e
 	}
