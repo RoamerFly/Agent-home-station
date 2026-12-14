@@ -1,0 +1,160 @@
+"""Assemble local split Windows previews from one clean development revision."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import zipfile
+
+from build_windows_component import SOURCE, build, source_state, write_json
+from check_portable_release import check_release, digest, is_link
+
+# Only components with an independent owner entry may be offered here.
+APPS = {"bilibili": "哔哩哔哩工作台", "douyin": "抖音工作台", "wechat": "微信工作台"}
+TOOLS = {
+    "project-development": "项目开发（命令行）", "audio-workshop": "音频工坊（WAV）",
+    "document-workshop": "文档工坊（DOCX、XLSX）", "web-search": "网络搜索和网页读取",
+    "share-reader": "公开分享读取", "external-tools": "外部工具连接", "obs-preview": "OBS 节目预览",
+}
+NEEDS = {
+    "obs-preview": ["Microsoft Edge", "本机 OBS WebSocket v5"],
+    "external-tools": ["主人登记的 HTTP 或 HTTP MCP 服务"],
+    "web-search": ["可用的公开网络"], "share-reader": ["可用的公开网络"],
+    "project-development": ["主人指定的工作目录和操作授权"],
+}
+BASE_FILES = {"AgentHomeStation.exe", "manifest.json", "Gorilla-WebSocket-LICENSE.txt",
+              "RTMP-Relay-LICENSE.txt", "WebView2-LICENSE.txt",
+              "data/main_setting/runtime/agent-home-station-server.exe",
+              "data/main_setting/registry/migration-manifest.json",
+              "data/main_setting/registry/migration-validation.json",
+              *("env/windows-agent-host/" + name for name in (
+                  "windows_agent_host.pyw", "windows_lpac.py", "windows_plugin_host.pyw", "windows_speech_compat.py"))}
+
+
+def compress(root, target, members):
+    paths = sorted(root.rglob("*"))
+    if any(is_link(p) for p in paths) or {p.relative_to(root).as_posix() for p in paths if p.is_file()} != members:
+        raise ValueError("Unexpected package files in " + root.name)
+    with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED) as archive:
+        for path in paths:
+            archive.write(path, path.relative_to(root.parent))
+
+
+def record(archive, descriptor, kind, label, dest):
+    key = descriptor["id"]
+    return dict(id=key, kind=kind, name=label, archive=archive.name, bytes=archive.stat().st_size,
+                sha256=digest(archive), folder=dest, entrypoint=descriptor["entrypoint"],
+                version=descriptor.get("version"), host_protocol=descriptor["host_protocol"],
+                host_compatibility=descriptor.get("host_compatibility"), dependencies=descriptor.get("dependencies", []),
+                requirements=NEEDS.get(key, ["Microsoft Edge"] if kind == "application" else []))
+
+
+def build_base(work, output, revision):
+    root = work / "AgentHomeStation"
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", "scripts/Build-Desktop.ps1",
+                    "-Target", "BaseStation", "-OutputDirectory", root], cwd=SOURCE, check=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.DEVNULL)
+    report = check_release(root)
+    if not report["ok"] or report["applications"] or report["public_tools"] or not report["station"]["api_version"]:
+        raise ValueError("Expected a verified zero-component base station")
+    archive = output / f"AgentHomeStation-Windows-x64-{revision[:8]}.zip"
+    compress(root, archive, BASE_FILES)
+    row = record(archive, report["station"], "station", "基础工作站", root.name)
+    row["api_version"] = report["station"]["api_version"]
+    return row
+
+
+def build_one(work, output, revision, kind, key, label, runtime):
+    root = work / key
+    meta = build(kind, key, root, runtime if key == "wechat" else None)
+    app = kind == "application"
+    descriptor = "app.json" if app else "plugin.json"
+    doc = json.loads((root / descriptor).read_bytes())
+    if doc["source_revision"] != revision or doc["source_modified"] or doc["id"] != key:
+        raise ValueError("Source changed during build")
+    prefix, directory = ("App", "applications") if app else ("Tool", "publictools")
+    archive = output / f"{prefix}-{key}-{doc['version']}-Windows-x64-{revision[:8]}.zip"
+    members = {descriptor, *doc["files"]}
+    marker = root / "runtime/python/runtime-manifest.json"
+    if marker.is_file():
+        members.add("runtime/python/runtime-manifest.json")
+        members.update("runtime/python/" + name for name in json.loads(marker.read_bytes())["files"])
+    compress(root, archive, members)
+    return record(archive, dict(doc, entrypoint=meta["entrypoint"]), kind, label, directory + "/" + key)
+
+
+def guide(rows, revision):
+    table = "\n".join(
+        f"| {r['name']} | `{r['archive']}` | `{r['folder']}/{r['entrypoint']}` | "
+        + ("、".join(r["requirements"]) or "随包提供基础环境") + " |" for r in rows)
+    return f"""# Windows x64 模块安装说明
+
+这是开发预览版，源码版本 `{revision[:8]}`。请解压到新目录试用，保留正在使用的版本和数据。
+
+## 只用一个工作台或工具
+
+只选表中对应的一个 ZIP。右键选「全部解压」，打开里面以组件 ID 命名的文件夹。双击下表最后一级的 EXE 即可打开。项目开发工具从 PowerShell 运行，授权和命令示例见同目录的 `README.md`。保留整个文件夹和随附环境。
+
+| 想用的功能 | 要选的文件 | 组合安装位置与入口 | 另需准备 |
+| --- | --- | --- | --- |
+{table}
+
+## 和工作站一起用
+
+1. 先解压基础包，打开 `AgentHomeStation` 文件夹，确认能看到 `AgentHomeStation.exe`。
+2. 把工作台 ZIP 解压出来的整个文件夹放进 `applications`。例如 `applications/bilibili/Bilibili.exe`。如果解压后多套了一层压缩包名称，只移动包含 `app.json` 的那层文件夹。
+3. 把工具 ZIP 解压出来的整个文件夹放进 `publictools`。例如 `publictools/web-search/Tool.exe`。以包含 `plugin.json` 的文件夹为准。
+4. 启动工作站，再打开工作台。选用工作站 AI 时在工作站配置模型，按需选择人格继承。使用独立 AI 时在工作台配置，无法继承工作站人格。发现工具后仍须按入口授权，实际可调用项以当前工作台为准。
+
+只组合工作台和工具时，在一个空目录内新建并排的 `applications` 和 `publictools`，按第 2、3 步放置即可。
+
+## 安装前核对，升级时保留数据
+
+在解压前用 PowerShell 运行 `Get-FileHash -Algorithm SHA256 "文件名.zip"`，与 `SHA256SUMS.txt` 中同名文件的值核对。`组件兼容性.json` 记录本批版本、接口、依赖与大小。工作站按源码版本识别，API 版本单列。未声明的兼容范围不代表任意版本均可混用。
+
+升级前先结束活动任务、关闭相关程序，备份原目录和独立数据目录。在新目录试用同一批包。不要覆盖 `data` 或搬运正在使用的登录状态。试用失败时关闭新版本，重新打开原目录的程序。若新版本已写入消息、配置或回执，请先核对新增内容，勿直接用旧备份覆盖。
+
+## 当前范围
+
+- 微信包带有核验过的 Windows 运行组件，未带账号。请勿让两个实例同时接管同一账号。
+- 音频工坊处理 WAV。文档基础包不含 OCR、PDF 转换或字体资源。视频号账号读取需要微信工作台。
+- 外部工具需自行登记服务。OBS 只读本机预览。不要把个人密钥、登录文件或模型放入共享压缩包。
+- 此目录仅提供本地预览，未完成正式发布、全新电脑和所有组合的验收。
+"""
+
+
+def assemble(output, runtime):
+    revision, modified = source_state()
+    if os.name != "nt" or modified:
+        raise ValueError("Use clean Windows sources")
+    output = Path(os.path.abspath(output))
+    if output.exists() or any(is_link(p) for p in (output, *output.parents)):
+        raise ValueError("Select a new non-linked output folder")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".windows-preview-", dir=output.parent) as temp:
+        work = Path(temp)
+        candidate = work / "packages"
+        candidate.mkdir()
+        rows = [build_base(work, candidate, revision)]
+        for kind, components in (("application", APPS), ("tool", TOOLS)):
+            for key, label in components.items():
+                print("Building", key, flush=True)
+                rows.append(build_one(work, candidate, revision, kind, key, label, runtime))
+        write_json(candidate / "组件兼容性.json", dict(source_revision=revision, platform="windows-amd64",
+                                                  channel="development-preview", components=rows))
+        (candidate / "安装说明.md").write_text(guide(rows, revision), encoding="utf-8-sig")
+        checks = "".join(f"{digest(path)}  {path.name}\n" for path in sorted(candidate.iterdir()))
+        (candidate / "SHA256SUMS.txt").write_text(checks, encoding="utf8")
+        if source_state() != (revision, False):
+            raise ValueError("Source changed during build")
+        candidate.rename(output)
+    print(output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="构建本地 Windows 独立预览包及安装说明")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--wechat-runtime", type=Path, required=True)
+    options = parser.parse_args()
+    assemble(options.output, options.wechat_runtime)
