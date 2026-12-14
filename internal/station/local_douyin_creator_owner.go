@@ -2,6 +2,8 @@ package station
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,9 +19,10 @@ import (
 // Authorization changes may issue new observation grants, but they cannot
 // silently replace the account that supplied the original works.
 type localDouyinCreatorOwner struct {
-	Version int    `json:"version"`
-	Account string `json:"account"`
-	Changed bool   `json:"changed,omitempty"`
+	Version     int    `json:"version"`
+	Account     string `json:"account"`
+	Publication string `json:"publication,omitempty"`
+	Changed     bool   `json:"changed,omitempty"`
 }
 
 func creatorOwnerLocation(a localDouyinWebAccess) (string, string) {
@@ -82,13 +85,22 @@ func (p *localDouyinWebObservation) admitCreatorAccount(ctx context.Context, a l
 		return err
 	}
 	key := localCheckpointKey("douyin-creator-owner", account)
-	if !missing && !owner.Changed && account != "" && owner.Account == key {
-		return nil
-	}
 	if missing {
 		owner = localDouyinCreatorOwner{Version: 1, Account: key, Changed: account == ""}
-	} else {
+	} else if account == "" || owner.Account != key {
 		owner.Changed = true
+	}
+	if !owner.Changed {
+		// Use the same key as the desktop publisher. Upgrade old bindings only
+		// after the browser has confirmed the original account again.
+		sum := sha256.Sum256([]byte(account))
+		digest := hex.EncodeToString(sum[:])
+		if owner.Publication == digest {
+			return nil
+		}
+		owner.Publication = digest
+	} else {
+		owner.Publication = ""
 	}
 	raw, _ := json.Marshal(owner)
 	if err := hostfile.WritePrivate(filepath.Join(dir, name), raw); err != nil {

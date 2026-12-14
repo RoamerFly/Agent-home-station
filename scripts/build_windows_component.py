@@ -330,7 +330,9 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 上传时可点「停止本次提交」。提交前中断可按原审核参数继续或取消，若账号或授权已变化，请取消旧任务再建草稿。已经提交的作品无法在此撤回。「等待平台回执」时点「查看状态」联网核对原任务。关闭发布权限后仍能查询本账号回执。若未取得编号，程序会按提交时间、文案和可见范围查找。请到创作者中心核实结果，「平台已受理」不保证公开可见。
 
-**避免重复投稿**　本机按当前账号和成片内容核对独立工作台的投稿记录。遇到重复提示先核实原稿，确认仍要重发时再勾选确认。内置工作台、其他设备和重新编码的成片不在本版核对范围。标记由当前 Windows 用户加密保存在 `douyin/PublicationHistory`。
+**避免重复投稿**　同一 Windows 用户下，新版内置和独立工作台按已核实的抖音创作者账号和成片内容共同核对，新投稿自动记录。升级后先在内置端同步一次本人作品，再分别在保留原登录和旧任务的程序中打开「作品与发布 → 制作与发布 → 核对旧投稿」。只补当前登录下已受理或结果待核对的本机标记，不会投稿。旧登录、其他设备和重新编码的成片需自行核实。
+
+同一成片改名或换标题仍会提示。遇到重复提示先核实原稿，确认仍要重发时再勾选确认。审核期间记录变化请重新打开审核。标记由当前 Windows 用户加密保存在 `AgentHome/Workbenches/douyin/PublicationHistory`，不含视频、标题或账号凭据。
 
 上传时会临时再复制一份成片。视频副本和含标题、简介的任务库按账号保存在 `%LOCALAPPDATA%/AgentHome/Workbenches/douyin/Library/Publications`，未加密。请预留视频所需的磁盘空间，升级时保留该目录，不要随程序转发。
 
@@ -915,7 +917,7 @@ def build(kind, key, output, wechat_runtime=None):
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.16"
+            version = "0.2.17"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
             version = "0.2.40"

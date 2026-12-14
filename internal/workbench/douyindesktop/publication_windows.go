@@ -215,6 +215,12 @@ func (s *publicationService) requestFor(ctx context.Context, a publicationSessio
 		return f.Close()
 	}
 	switch kind {
+	case "share":
+		if q.AppID != "douyin" || q.JobID != "" {
+			return nil, errPublication
+		}
+		added, e := publisher.ShareConnectionHistory(ctx, actor, bridge.target)
+		return map[string]int{"added": added}, e
 	case "list":
 		if q.AppID != "douyin" && q.AppID != "local" {
 			return nil, errPublication

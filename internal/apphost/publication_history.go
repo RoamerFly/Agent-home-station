@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 
 	"wechat-bot/internal/pluginhost"
 )
@@ -24,16 +25,22 @@ type PublicationIdentityProvider interface {
 	PublicationIdentity(ConnectionRef) (string, error)
 }
 
+var ErrPublicationIdentity = errors.New("请先在原工作台同步本人作品以核对投稿账号，账号变化时请重新登录")
 var ErrPublicationHistory = errors.New("本机投稿记录正在使用、已变化或无法读取，请核对原任务并重新打开审核")
 var ErrPublicationRepeat = errors.New("该成片有投稿记录，请先核对平台记录，再由主人确认是否再次投稿")
 
 func (p *Publisher) WithPublicationHistory(app string, lock PublicationLocker) *Publisher {
 	cp := *p
-	cp.historyApp, cp.historyLock = app, lock
+	cp.historyLocks = maps.Clone(p.historyLocks)
+	if cp.historyLocks == nil {
+		cp.historyLocks = make(map[string]PublicationLocker)
+	}
+	cp.historyLocks[app] = lock
 	return &cp
 }
 func (p *Publisher) lockMedia(target ConnectionRef, files []PublicationArtifact) (PublicationLease, error) {
-	if p.historyLock == nil || target.AppID != p.historyApp {
+	lock := p.historyLocks[target.AppID]
+	if lock == nil {
 		return nil, nil
 	}
 	if len(files) != 1 {
@@ -48,10 +55,13 @@ func (p *Publisher) lockMedia(target ConnectionRef, files []PublicationArtifact)
 		return nil, ErrPublicationUnavailable
 	}
 	identity, err := provider.PublicationIdentity(target)
+	if errors.Is(err, ErrPublicationIdentity) {
+		return nil, ErrPublicationIdentity
+	}
 	if err != nil || identity == "" {
 		return nil, ErrPublicationHistory
 	}
-	lease, err := p.historyLock(identity, files[0].SHA256)
+	lease, err := lock(identity, files[0].SHA256)
 	if err != nil || lease == nil {
 		return nil, ErrPublicationHistory
 	}
@@ -61,7 +71,7 @@ func (p *Publisher) lockMedia(target ConnectionRef, files []PublicationArtifact)
 // Only the attempt that wrote an uncertain marker may promote it after a
 // later lookup. A newer resubmission must keep its own result and version.
 func (p *Publisher) promoteHistory(ctx context.Context, job pluginhost.Job, record publicationRecord) {
-	if p.historyLock == nil || p.historyApp != record.Draft.Target.AppID {
+	if p.historyLocks[record.Draft.Target.AppID] == nil {
 		return
 	}
 	state, e := p.publicationCheckpoint(ctx, job, record)
@@ -83,7 +93,15 @@ func (p *Publisher) promoteHistory(ctx context.Context, job pluginhost.Job, reco
 // Never treat an interrupted upload, an unapproved draft, or a cancelled
 // pre-post task as evidence of a platform submission.
 func (p *Publisher) SharePublicationHistory(ctx context.Context, actor pluginhost.Invocation, app string) (int, error) {
-	if p.historyLock == nil || app != p.historyApp || p.allowApp != nil && !p.allowApp(app) {
+	return p.shareHistory(ctx, actor, app, nil)
+}
+
+// ShareConnectionHistory never attributes a different login's task to the active creator.
+func (p *Publisher) ShareConnectionHistory(ctx context.Context, actor pluginhost.Invocation, target ConnectionRef) (int, error) {
+	return p.shareHistory(ctx, actor, target.AppID, &target)
+}
+func (p *Publisher) shareHistory(ctx context.Context, actor pluginhost.Invocation, app string, target *ConnectionRef) (int, error) {
+	if p.historyLocks[app] == nil || p.allowApp != nil && !p.allowApp(app) {
 		return 0, ErrPublicationUnavailable
 	}
 	n := 0
@@ -102,7 +120,7 @@ func (p *Publisher) SharePublicationHistory(ctx context.Context, actor pluginhos
 				if e != nil {
 					return n, ErrPublicationHistory
 				}
-				if r.Draft.Target.AppID != app || !p.allowed(r.Draft) {
+				if r.Draft.Target.AppID != app || !p.allowed(r.Draft) || target != nil && r.Draft.Target != *target {
 					continue
 				}
 				accepted := job.RemoteID != "" || job.State == "completed" || job.State == "running"

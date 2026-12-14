@@ -190,6 +190,9 @@ func TestPublicationApprovalAndRecovery(t *testing.T) {
 			result = call("status", target, true)
 			state("published")
 			grant(true)
+			if shared := call("share", obj{"app_id": "douyin"}, true); shared["added"] != float64(0) {
+				t.Fatal("replaced existing desktop record")
+			}
 			second := draft()
 			v := review(second)
 			if v["prior_submission"] == nil || v["prior_submission"].(obj)["accepted"] != true {

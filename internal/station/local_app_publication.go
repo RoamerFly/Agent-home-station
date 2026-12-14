@@ -208,8 +208,22 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 			if !websession.Decode(w, r, &in) {
 				return
 			}
-			if in.Action == "share-bilibili" && in.JobID == "" && h.applicationEnabled("bilibili") {
-				added, e := publisher.SharePublicationHistory(ctx, actor, "bilibili")
+			if in.JobID == "" && (in.Action == "share-bilibili" && h.applicationEnabled("bilibili") || in.Action == "share-douyin" && h.applicationEnabled("douyin")) {
+				var added int
+				var e error
+				if in.Action == "share-douyin" {
+					bridge := &localDouyinWebObservation{home: h.home}
+					entry, ok := h.applications.Lookup("douyin")
+					a, readErr := bridge.state(ctx)
+					if !ok || readErr != nil || a.record.Paused || a.record.Detached || a.record.ConfirmedAt == "" {
+						e = apphost.ErrPublicationIdentity
+					} else {
+						target := apphost.ConnectionRef{AppID: "douyin", InstallationID: entry.InstallationID, ConnectionID: a.connection.ID, AccountID: a.connection.AccountID}
+						added, e = publisher.ShareConnectionHistory(ctx, actor, target)
+					}
+				} else {
+					added, e = publisher.SharePublicationHistory(ctx, actor, "bilibili")
+				}
 				if e != nil {
 					status, message := localPublicationFailure(e)
 					websession.Fail(w, status, message)
@@ -271,7 +285,7 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 
 func localPublicationFailure(err error) (int, string) {
 	switch {
-	case errors.Is(err, apphost.ErrPublicationHistory), errors.Is(err, apphost.ErrPublicationRepeat):
+	case errors.Is(err, apphost.ErrPublicationIdentity), errors.Is(err, apphost.ErrPublicationHistory), errors.Is(err, apphost.ErrPublicationRepeat):
 		return http.StatusConflict, err.Error()
 	case errors.Is(err, apphost.ErrPublicationReviewRequired):
 		return http.StatusForbidden, "请在工作台打开发布审核，由主人确认后投稿"

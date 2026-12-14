@@ -48,6 +48,21 @@ func (p *localDouyinWebPublication) access(ctx context.Context) (localDouyinWebA
 	return access, nil
 }
 
+func (p *localDouyinWebPublication) PublicationIdentity(target apphost.ConnectionRef) (string, error) {
+	if p == nil || p.home == nil || p.home.douyinWeb == nil {
+		return "", apphost.ErrPublicationIdentity
+	}
+	a, err := p.access(p.home.douyinWeb.ctx)
+	if err != nil || a.record.Detached || a.record.ConfirmedAt == "" || target != (apphost.ConnectionRef{AppID: douyinapp.ID, InstallationID: p.installation, ConnectionID: a.connection.ID, AccountID: a.connection.AccountID}) {
+		return "", apphost.ErrPublicationIdentity
+	}
+	owner, err := loadCreatorOwner(a)
+	if err != nil || owner.Changed || !localDouyinPublicationHex(owner.Publication) {
+		return "", apphost.ErrPublicationIdentity
+	}
+	return owner.Publication, nil
+}
+
 func (p *localDouyinWebPublication) PublicationGrant(ctx context.Context, target apphost.ConnectionRef) (apphost.PublicationGrant, error) {
 	a, err := p.access(ctx)
 	if err != nil {
@@ -84,6 +99,22 @@ func (p *localDouyinWebPublication) engine() *pub.Engine {
 }
 
 func (p *localDouyinWebPublication) ContinuePublication(ctx context.Context, req apphost.PublicationRequest) (apphost.PublicationReceipt, error) {
+	if req.BeforePost != nil {
+		// A verified account change can invalidate the owner binding without
+		// changing the profile path. Check again before recording the attempt.
+		key, err := p.PublicationIdentity(req.Reference.Target)
+		if err != nil {
+			return apphost.PublicationReceipt{}, err
+		}
+		before := req.BeforePost
+		req.BeforePost = func() error {
+			current, e := p.PublicationIdentity(req.Reference.Target)
+			if e != nil || current != key {
+				return apphost.ErrPublicationIdentity
+			}
+			return before()
+		}
+	}
 	return p.engine().ContinuePublication(ctx, req)
 }
 

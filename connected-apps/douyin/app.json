@@ -54,7 +54,7 @@
     "adapter/search.go": "15e3c6c0d0119cec1c00af140c346a05e74cc1bc893006119e8d416d3f855605",
     "adapter/search_test.go": "d51f4a877ebfb761e6a4aa47225717b7341cfa65c18792622f7904975ad552a9",
     "adapter/web_interaction.go": "3c91c918959b94a4e4bc2a7816490f0dd1f5e1d957bcf86260a4dd975560040f",
-    "adapter/web_only.go": "9a4066ddd556081adb018ef42804ab7ba8c52e20a9865492279a478da4dbcde8",
+    "adapter/web_only.go": "70e1cb025dc9db998fb16d2ebd52ab44778a1ba88ee64b0d6664331d4082e6be",
     "adapter/web_publication.go": "88ca00e0a1162fbf4927b6074c59b9d03f29d96bd5c6b22b34b4341cbe265efe",
     "adapter/web_read.go": "5faca4411e85ff1c79244535b5b693b9e7c3501c6ac263ed2de3e5ca0478e0e0",
     "adapter/web_read_test.go": "5eb41d0baf1fcdd8fdc6abaa700f7eaff50bd68bf900a02fa96ecbc7451d2d7f",

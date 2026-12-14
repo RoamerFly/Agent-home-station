@@ -1618,15 +1618,16 @@
         checks = { login: state.account?.revision, reconciliation: new Map() };
       }
       const list = element("div", "cw-queue", element("h3", "", "制作与发布"));
-      if (!douyin) {
+      {
         const result = element("small", "cw-status");
         result.setAttribute("role", "status");
         const share = button("核对旧投稿", "quiet", async () => {
-          if (!confirm("将本程序的旧投稿记录用于本机防重复？按投稿授权和视频摘要加密标记已受理或待核对的成片，不共享草稿、视频或账号凭据。请在旧记录所在的程序中分别操作。")) return;
+          const scope = douyin ? "当前抖音登录下" : "本程序中";
+          if (!confirm("将" + scope + "的旧投稿记录用于本机防重复？按账号和视频摘要加密标记已受理或待核对的成片，不共享草稿、视频或账号凭据。请在旧记录所在的程序中分别操作。")) return;
           share.disabled = true;
           result.textContent = "正在核对本机记录…";
           try {
-            const value = await sendJSON(publicationsURL, { action: "share-bilibili" });
+            const value = await sendJSON(publicationsURL, { action: douyin ? "share-douyin" : "share-bilibili" });
             result.textContent = "已新增 " + value.added + " 份成片记录。未向平台投稿。";
           } catch (err) { result.textContent = err.message; }
           finally { share.disabled = false; }

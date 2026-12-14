@@ -16,6 +16,15 @@ import (
 	"wechat-bot/internal/stationbrowser"
 )
 
+func verifiedPublicationFixture(t *testing.T) *localHomeFixture {
+	t.Helper()
+	f, p, a, _ := webPublicationFixture(t)
+	if err := (&localDouyinWebObservation{home: p.home}).admitCreatorAccount(t.Context(), a, "synthetic-creator"); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func webPublicationFixture(t *testing.T) (*localHomeFixture, *localDouyinWebPublication, localDouyinWebAccess, apphost.ConnectionRef) {
 	t.Helper()
 	f, _ := newLocalDouyinWebFixture(t)

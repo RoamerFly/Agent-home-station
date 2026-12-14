@@ -229,7 +229,7 @@
           el("label", "pub-review-check", noReprint, "禁止转载"), label("封面地址", coverURL),
           el("small", "pub-review-muted", "当前 B 站投稿连接支持公开投稿。"));
       }
-      const prior = (!douyin || desktopDouyin) && review.prior_submission;
+      const prior = review.prior_submission;
       const repeat = el("input");
       if (prior) {
         repeat.type = "checkbox";

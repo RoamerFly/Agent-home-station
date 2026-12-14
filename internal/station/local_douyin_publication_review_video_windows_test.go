@@ -4,7 +4,9 @@ package station
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"wechat-bot/internal/workbench/publicationmedia"
 
 	"wechat-bot/internal/companion"
 )
@@ -20,7 +23,7 @@ const douyinReviewVideoPath = "/api/local/apps/douyin/publications/review/video?
 
 func douyinReviewVideoDraft(t *testing.T, video []byte) (*localHomeFixture, string, string) {
 	t.Helper()
-	f, _, _, _ := webPublicationFixture(t)
+	f := verifiedPublicationFixture(t)
 	_, home := f.request("GET", "/api/local/home", nil, false)
 	if err := os.WriteFile(filepath.Join(home["directory"].(string), "works", "preview.mp4"), video, 0600); err != nil {
 		t.Fatal(err)
@@ -68,6 +71,64 @@ func douyinReviewVideoRequest(t *testing.T, f *localHomeFixture, jobID, rangeHea
 		t.Fatal(err)
 	}
 	return response.StatusCode, response.Header, data
+}
+
+func TestDouyinDesktopHistoryInStationReview(t *testing.T) {
+	video := syntheticDouyinAudioMedia(t, true)
+	f, job, _ := douyinReviewVideoDraft(t, video)
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := publicationmedia.PublicationLocker(base, "douyin")
+	take := func() func(bool) {
+		l, e := lock(fmt.Sprintf("%x", sha256.Sum256([]byte("synthetic-creator"))), fmt.Sprintf("%x", sha256.Sum256(video)))
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() {
+			if l != nil {
+				l.Close()
+			}
+		})
+		return func(accepted bool) {
+			if e := l.Record(accepted); e != nil {
+				t.Fatal(e)
+			}
+			l.Close()
+			l = nil
+		}
+	}
+	const reviewPath = "/api/local/publications/review"
+	read := func(want int) map[string]any {
+		code, v := f.request("GET", reviewPath+"?app_id=douyin&job_id="+job, nil, false)
+		if code != want {
+			t.Fatalf("review %d: %#v", code, v)
+		}
+		return v
+	}
+	record := take()
+	read(409)
+	record(false)
+	v := read(200)
+	prior, ok := v["prior_submission"].(map[string]any)
+	if !ok || prior["accepted"] != false {
+		t.Fatalf("missing unknown submission: %#v", v)
+	}
+	take()(true)
+	updated := read(200)["prior_submission"].(map[string]any)
+	if updated["accepted"] != true || prior["version"] == updated["version"] {
+		t.Fatal("late receipt did not invalidate review")
+	}
+	for _, version := range []any{"", prior["version"]} {
+		q := map[string]any{"app_id": "douyin", "job_id": job, "connection_id": "web-page-text", "title": v["title"], "body": v["body"], "revision": v["revision"], "manifest_sha256": v["task"].(map[string]any)["manifest_sha256"], "platform_options": v["platform_options"], "repeat_version": version}
+		if code, _ := f.request("POST", reviewPath, q, true); code != 409 {
+			t.Fatalf("stale approval returned %d", code)
+		}
+	}
+	if code, v := f.request("POST", "/api/local/publications", map[string]any{"action": "share-douyin"}, true); code != 200 || v["added"] != float64(0) {
+		t.Fatalf("imported a draft: %d %#v", code, v)
+	}
 }
 
 func TestDouyinPublicationReviewVideoStreamsVerifiedArtifactAndRange(t *testing.T) {

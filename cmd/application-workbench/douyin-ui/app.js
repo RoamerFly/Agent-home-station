@@ -37,6 +37,8 @@
     if(url===base+"/workbench/comments"||url===base+"/workbench/history")return call(JSON.parse(options.body));
     const path=new URL(url,location.origin), q=path.searchParams;
     if(path.pathname==="/api/local/works")return publishing("materials");
+    if(path.pathname==="/api/local/publications"&&options.body&&JSON.parse(options.body).action==="share-douyin")
+      return publishing("share",{app_id:"douyin"});
     if(path.pathname==="/api/local/publications"&&!options.body)
       return publishing("list",{app_id:q.get("app_id"),after:Number(q.get("after")),limit:Number(q.get("limit"))});
     if(path.pathname==="/api/local/publications/review"&&options.method==="POST")

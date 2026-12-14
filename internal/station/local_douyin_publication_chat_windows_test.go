@@ -124,7 +124,7 @@ func (s *syntheticCreatorTransport) submit(ctx context.Context, profile string, 
 // Both variants replace the external creator transport with a local fixture.
 func creatorPublicationChat(t *testing.T, lost, revoke, actualProcess bool) (*localHomeFixture, *syntheticCreatorTransport, string, string) {
 	t.Helper()
-	f, _, _, _ := webPublicationFixture(t)
+	f := verifiedPublicationFixture(t)
 	m := f.handler.home.douyinWeb
 	_, home := f.request("GET", "/api/local/home", nil, false)
 	path := filepath.Join(home["directory"].(string), "works", "synthetic-video.mp4")

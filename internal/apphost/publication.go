@@ -185,8 +185,7 @@ type PublicationPage struct {
 }
 
 type Publisher struct {
-	historyApp    string
-	historyLock   PublicationLocker
+	historyLocks  map[string]PublicationLocker
 	held          PublicationLease
 	allowApp      func(string) bool
 	registry      Registry
@@ -390,7 +389,7 @@ func (p *Publisher) ReviewForOwner(ctx context.Context, actor pluginhost.Invocat
 		return PublicationReview{}, ErrNotFound
 	}
 	var prior *PublicationMatch
-	if job.State == "pending" && p.historyLock != nil && appID == p.historyApp {
+	if job.State == "pending" && p.historyLocks[appID] != nil {
 		for _, target := range p.Discover(ctx) {
 			if target.AppID != appID || !isLocal(record.Draft.Target) && record.Draft.Target != target {
 				continue
@@ -585,7 +584,7 @@ func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.J
 	// Owner approval holds the lease across the claim. A later resume must
 	// acquire it again and check the exact version the owner saw.
 	lease := p.held
-	if lease == nil && p.historyLock != nil && record.Draft.Target.AppID == p.historyApp {
+	if lease == nil && p.historyLocks[record.Draft.Target.AppID] != nil {
 		var e error
 		lease, e = p.lockMedia(record.Draft.Target, record.Draft.Artifacts)
 		if e != nil {
