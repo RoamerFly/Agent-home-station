@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) contextRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/companion/memory/{id}/compress", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/companion/memory/{id}/compress", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{}
 		if !decode(w, r, &in) {
 			return
@@ -35,9 +35,9 @@ func (s *Server) contextRoutes(mux *http.ServeMux) {
 			respond(w, 409, map[string]any{"error": err.Error(), "code": "context_compression_not_queued"})
 			return
 		}
-		respond(w, http.StatusAccepted, map[string]any{"queued": true, "scope_id": scope.ID, "trace": job.Trace, "status_url": "/api/companion/memory/" + scope.ID + "/compression"})
+		respond(w, http.StatusAccepted, map[string]any{"queued": true, "scope_id": scope.ID, "trace": job.Trace, "status_url": "/api/companion/memory/" + s.manager.roleMemory(r.Context()).publicID(scope.ID) + "/compression"})
 	}))
-	mux.HandleFunc("GET /api/companion/memory/{id}/compression", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/companion/memory/{id}/compression", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := s.manager.memoryScope(r.PathValue("id")); err != nil {
 			fail(w, 404, err.Error())
 			return

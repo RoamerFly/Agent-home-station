@@ -10,7 +10,7 @@ import (
 // Source repair is an authenticated management operation. It never submits a
 // WeChat message or replays tasks; original events remain in the archive.
 func (s *Server) sourceRepairRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/memory/{scope}/reconcile-native-source", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/reconcile-native-source", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		m := s.manager
 		m.op.Lock()
 		defer m.op.Unlock()
@@ -75,7 +75,7 @@ func (s *Server) sourceRepairRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, map[string]any{"source": ref, "changed": changed, "originals_preserved": true, "wechat_sends": 0})
 	}))
-	mux.HandleFunc("POST /api/memory/{scope}/source-conflicts", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/source-conflicts", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		m := s.manager
 		m.op.Lock()
 		defer m.op.Unlock()
@@ -113,7 +113,7 @@ func (s *Server) sourceRepairRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, map[string]any{"state": "quarantined", "count": len(in.Items), "originals_preserved": true, "wechat_sends": 0})
 	}))
-	mux.HandleFunc("POST /api/memory/{scope}/relationship-correction", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/relationship-correction", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		m := s.manager
 		m.op.Lock()
 		defer m.op.Unlock()

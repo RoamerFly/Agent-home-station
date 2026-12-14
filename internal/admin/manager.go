@@ -177,6 +177,8 @@ type Manager struct {
 	cancel              context.CancelFunc
 	done                chan struct{}
 	memory              *companion.Store
+	stationMemoryMu     sync.Mutex
+	stationStores       map[string]*stationMemory
 	tools               *toolStore
 	actions             *wechatapp.ActionLedger
 	mcp                 mcpSettings
@@ -442,7 +444,7 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 	}
 	workspaceInitialized = true
 	memoryInitialized = true
-	if pending, e := m.memory.PendingRebuilds(context.Background()); e == nil {
+	if pending, e := m.memory.PendingRebuilds(context.Background()); e == nil && !c.linked() {
 		for _, id := range pending {
 			if _, e = m.memoryScope(id); e == nil {
 				_ = m.startMemoryRebuild(id)

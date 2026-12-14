@@ -119,7 +119,7 @@ func (m *Manager) commitDesktopAI(old, c Config) error {
 		return nil
 	}
 	if err := bot.CarryReceiptChecks(m.workerStateDir(old), m.workerStateDir(c), m.native.Account()); err != nil {
-		return errors.New("无法保留原账号待核对的文字回执，已停止切换")
+		return errors.New("无法保留原账号待核对的投递回执，已停止切换")
 	}
 	if c.linked() && !old.linked() {
 		data, err := json.Marshal(localProviderKey{old.BaseURL, old.APIKey})
@@ -235,13 +235,13 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 	provider := stationTextModel{m: m, c: c, cancel: stop}
 	var model bot.Model = provider
 	if c.Companion.Enabled {
-		store, err := companion.NewStore(filepath.Join(m.workerStateDir(c), "companion"))
+		store, release, err := m.acquireStationMemory(m.workerStateDir(c))
 		if err != nil {
 			m.setState("error")
 			m.log("station_memory_unavailable")
 			return
 		}
-		defer store.Close()
+		defer release()
 		settings := c.sharedCompanion()
 		settings.Permissions.Proactive = false
 		settings.Permissions.SendImage = false

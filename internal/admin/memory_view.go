@@ -37,12 +37,13 @@ func memoryDetailView(scope companion.Scope) map[string]any {
 }
 
 func (s *Server) memoryDetail(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.manager.memoryScope(r.PathValue("id"))
+	scope, err := s.manager.roleScope(r.Context(), r.PathValue("id"))
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
 	}
 	view := memoryDetailView(scope)
+	view["id"] = s.manager.roleMemory(r.Context()).publicID(scope.ID)
 	visible := scope
 	visible.Messages = scope.Messages[scope.FoldedHistoryCount():]
 	visible, err = s.manager.namedMemory(r.Context(), visible)
@@ -51,7 +52,9 @@ func (s *Server) memoryDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view["messages"] = newestMemory(visible.Messages)
-	view["compression"] = s.manager.compressionStatus(scope.ID)
+	if !s.manager.roleMemory(r.Context()).linked {
+		view["compression"] = s.manager.compressionStatus(scope.ID)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 	defer cancel()
 	view["label"] = s.manager.memoryLabel(ctx, scope.Thread)
@@ -69,7 +72,7 @@ func foldedRevision(messages []companion.Turn) string {
 }
 
 func (s *Server) memoryHistory(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.manager.memoryScope(r.PathValue("id"))
+	scope, err := s.manager.roleScope(r.Context(), r.PathValue("id"))
 	if err != nil {
 		fail(w, 404, err.Error())
 		return
@@ -112,7 +115,7 @@ func (s *Server) memoryHistory(w http.ResponseWriter, r *http.Request) {
 // exposes only the current account's conversation selected by memoryScope;
 // edits continue through the established memory entry endpoints.
 func (s *Server) memoryExperiences(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.manager.memoryScope(r.PathValue("id"))
+	scope, err := s.manager.roleScope(r.Context(), r.PathValue("id"))
 	if err != nil {
 		fail(w, 404, "会话不存在")
 		return
@@ -126,7 +129,7 @@ func (s *Server) memoryExperiences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := s.manager.memory.ListSharedExperiences(r.Context(), scope.ID, q)
+	page, err := s.manager.roleMemory(r.Context()).store.ListSharedExperiences(r.Context(), scope.ID, q)
 	if err != nil {
 		if errors.Is(err, companion.ErrInvalidExperienceQuery) {
 			fail(w, 400, "经历视图或筛选条件无效")

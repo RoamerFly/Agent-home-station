@@ -46,7 +46,7 @@ func (m *Manager) namedMemory(ctx context.Context, scope companion.Scope) (compa
 	defer cancel()
 	lookup, _ := m.native.(companion.NameLookup)
 	names := companion.ResolveNames(nameCtx, lookup, scope.Thread, companion.ScopeSenders(scope))
-	if err := m.memory.UpdateNames(companion.Input{Channel: scope.Channel, Account: scope.Account, Thread: scope.Thread}, c, names); err != nil {
+	if err := m.roleMemory(ctx).store.UpdateNames(companion.Input{Channel: scope.Channel, Account: scope.Account, Thread: scope.Thread}, c, names); err != nil {
 		return companion.Scope{}, err
 	}
 	return companion.NamedScope(scope, names, c.Name), nil

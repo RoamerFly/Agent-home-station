@@ -119,7 +119,7 @@ func (m *Manager) closeMemoryRunners() {
 }
 
 func (s *Server) memoryRebuildRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/memory/{scope}/rebuild", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/rebuild", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("scope")
 		if _, e := s.manager.memoryScope(id); e != nil {
 			fail(w, 404, "会话不存在")
@@ -129,6 +129,6 @@ func (s *Server) memoryRebuildRoutes(mux *http.ServeMux) {
 			fail(w, 409, e.Error())
 			return
 		}
-		respond(w, 202, map[string]any{"queued": true, "scope": id, "status_url": "/api/memory/" + id, "automatic_budget_applies": false})
+		respond(w, 202, map[string]any{"queued": true, "scope": id, "status_url": "/api/memory/" + s.manager.roleMemory(r.Context()).publicID(id), "automatic_budget_applies": false})
 	}))
 }

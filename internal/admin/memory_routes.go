@@ -10,13 +10,13 @@ import (
 )
 
 func (s *Server) memoryRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/memory/{scope}/entries/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/memory/{scope}/entries/{id}", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		scope := r.PathValue("scope")
-		if _, e := s.manager.memoryScope(scope); e != nil {
+		if _, e := s.manager.roleScope(r.Context(), scope); e != nil {
 			fail(w, 404, "会话不存在")
 			return
 		}
-		m, revisions, e := s.manager.memory.MemoryHistory(r.Context(), []string{scope}, r.PathValue("id"))
+		m, revisions, e := s.manager.roleMemory(r.Context()).store.MemoryHistory(r.Context(), []string{scope}, r.PathValue("id"))
 		if errors.Is(e, sql.ErrNoRows) {
 			fail(w, 404, "记忆已不可用或已遗忘")
 			return
@@ -30,9 +30,9 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 			Revisions []companion.MemoryEntry `json:"revisions"`
 		}{m, revisions})
 	}))
-	mux.HandleFunc("GET /api/memory/{scope}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/memory/{scope}", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("scope")
-		if _, e := s.manager.memoryScope(id); e != nil {
+		if _, e := s.manager.roleScope(r.Context(), id); e != nil {
 			fail(w, 404, "会话不存在")
 			return
 		}
@@ -45,21 +45,21 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 			}
 			q.Limit = n
 		}
-		page, e := s.manager.memory.SearchMemory(r.Context(), q)
+		page, e := s.manager.roleMemory(r.Context()).store.SearchMemory(r.Context(), q)
 		if e != nil {
 			fail(w, 409, "查询失败或记忆已更新，请刷新后重试")
 			return
 		}
-		status, e := s.manager.memory.MemoryStatus(r.Context(), id)
+		status, e := s.manager.roleMemory(r.Context()).store.MemoryStatus(r.Context(), id)
 		if e != nil {
 			fail(w, 500, "记忆状态读取失败")
 			return
 		}
 		respond(w, 200, map[string]any{"page": page, "status": status})
 	}))
-	mux.HandleFunc("GET /api/memory/{scope}/sources/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/memory/{scope}/sources/{id}", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		scope := r.PathValue("scope")
-		if _, e := s.manager.memoryScope(scope); e != nil {
+		if _, e := s.manager.roleScope(r.Context(), scope); e != nil {
 			fail(w, 404, "会话不存在")
 			return
 		}
@@ -72,7 +72,7 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 			}
 			expectedRevision = value
 		}
-		ev, e := s.manager.memory.ReadEvent(r.Context(), []string{scope}, r.PathValue("id"))
+		ev, e := s.manager.roleMemory(r.Context()).store.ReadEvent(r.Context(), []string{scope}, r.PathValue("id"))
 		if errors.Is(e, sql.ErrNoRows) {
 			fail(w, 404, "原始来源已不可用或已遗忘")
 			return
@@ -87,9 +87,9 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, ev)
 	}))
-	mux.HandleFunc("POST /api/memory/{scope}/entries/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/entries/{id}", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		scope := r.PathValue("scope")
-		if _, e := s.manager.memoryScope(scope); e != nil {
+		if _, e := s.manager.roleScope(r.Context(), scope); e != nil {
 			fail(w, 404, "会话不存在")
 			return
 		}
@@ -103,7 +103,7 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 		if !decode(w, r, &in) {
 			return
 		}
-		m, e := s.manager.memory.ReadMemory(r.Context(), []string{scope}, r.PathValue("id"))
+		m, e := s.manager.roleMemory(r.Context()).store.ReadMemory(r.Context(), []string{scope}, r.PathValue("id"))
 		if e != nil {
 			fail(w, 404, "记忆不存在或已遗忘")
 			return
@@ -140,9 +140,9 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 			m.Corrects = r.PathValue("id")
 			m.CorrectsVersion = in.Version
 			m.Pinned = false
-			m, e = s.manager.memory.SaveCommitment(r.Context(), m)
+			m, e = s.manager.roleMemory(r.Context()).store.SaveCommitment(r.Context(), m)
 		} else {
-			m, e = s.manager.memory.SaveMemory(r.Context(), m, in.Version)
+			m, e = s.manager.roleMemory(r.Context()).store.SaveMemory(r.Context(), m, in.Version)
 		}
 		if e != nil {
 			fail(w, 409, "保存失败，请核对来源与版本")
@@ -150,8 +150,8 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, m)
 	}))
-	mux.HandleFunc("GET /api/memory/status", s.protected(func(w http.ResponseWriter, r *http.Request) {
-		status, e := s.manager.memory.MemoryStatus(r.Context(), "")
+	mux.HandleFunc("GET /api/memory/status", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
+		status, e := s.manager.roleMemory(r.Context()).store.MemoryStatus(r.Context(), "")
 		if e != nil {
 			fail(w, 500, "记忆状态不可读")
 			return
@@ -164,7 +164,7 @@ func (s *Server) memoryRoutes(mux *http.ServeMux) {
 		status["semantic_configured"] = cfg.Embedding.Configured()
 		status["settings"] = cfg.Settings
 		status["at"] = time.Now().UTC()
-		if metrics, e := s.manager.memory.ContextMetrics(r.Context()); e == nil {
+		if metrics, e := s.manager.roleMemory(r.Context()).store.ContextMetrics(r.Context()); e == nil {
 			status["context_metrics"] = metrics
 		}
 		respond(w, 200, status)
