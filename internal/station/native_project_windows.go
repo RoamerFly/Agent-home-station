@@ -13,6 +13,7 @@ import (
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/obslaunch"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
@@ -435,6 +436,21 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 }
 
 func (s *localProjectTools) projectApprovalRoutes(owner *websession.Store, mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/local/project-tools/obs-preview/window", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		var q obslaunch.Request
+		if !websession.Decode(w, r, &q) {
+			return
+		}
+		result, e := obslaunch.Handle(r.Context(), s.options.CatalogDirectory, q, func() bool {
+			_, _, ok := owner.Lookup(r)
+			return ok && r.Context().Err() == nil
+		})
+		if e != nil {
+			websession.Fail(w, 409, e.Error())
+			return
+		}
+		websession.Respond(w, 200, result)
+	}))
 	s.comfyApprovalRoutes(owner, mux)
 	s.externalRoutes(owner, mux)
 	for _, reader := range readerWorkshops {

@@ -1,6 +1,7 @@
 (() => {
   "use strict";
-  const token = location.hash.slice(1);
+  const token = location.hash.slice(1) || sessionStorage.getItem("preview-session");
+  if (token) sessionStorage.setItem("preview-session", token);
   history.replaceState(null, "", "/");
   const headers = {"X-Workbench": token, "Content-Type": "application/json"};
   const root = document.getElementById("preview");
@@ -12,6 +13,7 @@
     return node;
   }
   function render() {
+    document.title = state.active ? "OBS 节目预览 · 端口 " + state.port : "OBS 节目预览";
     root.replaceChildren(window.renderOBSPanel({installed: true, enabled: !!state.active}, state, request, element, true));
   }
   function stop(error = "") {
@@ -29,6 +31,7 @@
       state.password = form.elements.password.value;
       if (!form.checkValidity() || !state.password) return stop("请填写有效的端口和密码。");
     }
+    clearTimeout(timer);
     const controller = new AbortController();
     pending = controller;
     state.applying = !state.active;
@@ -51,6 +54,13 @@
       if (controller === pending) pending = null;
     }
   }
+  root.addEventListener("input", event => {
+    if (!event.target.matches("input[type=password],input[type=number]")) return;
+    clearTimeout(timer);
+    if (root.querySelector("#obs-preview-password")?.value) {
+      timer = setTimeout(() => stop("已清除未使用的密码。"), 60000);
+    }
+  });
   window.addEventListener("pagehide", () => stop());
   fetch("/session", {method: "POST", headers}).then(async res => {
     if (!res.ok) throw new Error();

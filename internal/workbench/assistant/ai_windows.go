@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/deepseek"
+	"wechat-bot/internal/obslaunch"
 	"wechat-bot/internal/workbenchlink"
 )
 
@@ -393,6 +394,16 @@ func (s *Store) registerSettings(mux *http.ServeMux) {
 
 func (s *Store) Register(mux *http.ServeMux) {
 	s.registerSettings(mux)
+	mux.HandleFunc("POST /api/obs-preview", func(w http.ResponseWriter, r *http.Request) {
+		var q obslaunch.Request
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		if !readRequest(r, &q) {
+			http.Error(w, "请重新核对 OBS 工具", 400)
+			return
+		}
+		result, e := obslaunch.Handle(r.Context(), s.ProjectTools, q, func() bool { return r.Context().Err() == nil })
+		respond(w, result, e)
+	})
 	mux.HandleFunc("POST /api/draft", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Target Target `json:"target"`

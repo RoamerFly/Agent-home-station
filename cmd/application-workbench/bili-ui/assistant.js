@@ -83,11 +83,31 @@ function settings({intro,form,appRole,count,controls,cleanup,interests}) {
       if(!leaveDraft())return;
       if(leaving("settings","account")===false)return;
       host.openAccount();
-    })),interests);
+    })),interests,obsPreviewControls());
   page=element("div","cw-page",intro,cleanup,element("div","cw-settings",form,preview));
   wireSettings();
   showAccount();
   return page;
+}
+function obsPreviewControls(){
+  const info=element("p","cw-status","只读本机节目画面。可分别打开多个窗口，密码仅在各自窗口中使用。");
+  info.setAttribute("role","status");
+  const open=button("打开独立预览","quiet",async()=>{
+    open.disabled=true;
+    info.textContent="正在核对 obs-preview…";
+    try{
+      const selected=await request("obs-preview",{action:"inspect"});
+      if(!open.isConnected)return;
+      if(!window.confirm(["打开独立 OBS 节目预览 "+selected.version+"？","仅打开可信来源的工具。",selected.directory,"Tool.exe SHA-256",selected.binary].join("\n"))){
+        info.textContent="已取消打开。";return;
+      }
+      info.textContent="正在打开独立窗口…";
+      await request("obs-preview",{action:"open",selected});
+      info.textContent="窗口已打开。请在新窗口填写端口和密码。可再次打开以预览其他实例。";
+    }catch(e){info.textContent=e.message;}
+    finally{open.disabled=false;}
+  });
+  return element("div","cw-shared-role",element("div","cw-side-heading","OBS 节目预览"),tools(open),info);
 }
 function showAccount(){
   const a=host.state.account;

@@ -7615,6 +7615,7 @@
       if (count) return [count + " 个入口已授权", componentPreviewNote(tool)];
     }
     if (!tool?.installed && tool?.native_project?.approved) return [tool.native_project.active?.length ? "独立工具已授权" : "独立工具待复核", componentPreviewNote(tool) || "未找到已批准的独立包。"];
+    if (tool?.id === "obs-preview" && !tool.installed && tool.native?.verified) return ["独立预览", "仅供主人查看，不向 Agent 提供画面或密码。"];
     if (!tool?.installed && tool?.native) return [tool.native.verified ? "独立预览" : "独立包异常", componentPreviewNote(tool) + "。工作站未获调用授权。"];
     if (tool?.business_state === "unavailable") return ["安装状态未知", tool.reason];
     if (tool?.business_state === "permission_missing") return ["授权未就绪", "请检查工作空间授权与已安装工具的权限。"];
@@ -8418,6 +8419,32 @@
     clearOBSPreview();
     if (!shouldStop || !state.csrf) return;
     request("/api/local/project-tools/obs-preview/preview", { method: "POST", body: JSON.stringify({ action: "stop" }) }).catch(() => {});
+  }
+  function standaloneOBSControls(current) {
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const info = appElement("span", "在单独的窗口输入端口和密码。可同时打开多个窗口，不共用工作站已保存的凭据。");
+    info.setAttribute("role", "status");
+    const open = appElement("button", "打开独立预览", "button compact secondary");
+    open.type = "button";
+    open.disabled = current.loading || Boolean(current.applying);
+    const send = body => request("/api/local/project-tools/obs-preview/window", { method: "POST", body: JSON.stringify(body) });
+    open.onclick = async () => {
+      open.disabled = true;
+      info.textContent = "正在核对 obs-preview…";
+      try {
+        const selected = await send({ action: "inspect" });
+        if (!open.isConnected || current !== projectTools) return;
+        if (!window.confirm(["打开独立 OBS 节目预览 " + selected.version + "？", "仅打开可信来源的工具。", selected.directory, "Tool.exe SHA-256", selected.binary].join("\n"))) {
+          info.textContent = "已取消打开。"; return;
+        }
+        info.textContent = "正在打开独立窗口…";
+        await send({ action: "open", selected });
+        info.textContent = "窗口已打开。可再次打开以预览其他实例。";
+      } catch (e) { info.textContent = e.message; }
+      finally { open.disabled = false; }
+    };
+    box.append(appElement("strong", "独立 OBS 节目预览"), info, open);
+    return box;
   }
   function renderOBSPreview(tool) {
     return window.renderOBSPanel(tool, projectTools.obsPreview, requestOBSPreview, appElement);
@@ -9643,6 +9670,7 @@
       if (tool.installed && componentPreviewNote(tool)) summary.append(appElement("span", componentPreviewNote(tool) + "。已保留宿主安装副本。"));
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
+      if (tool.id === "obs-preview" && tool.native?.verified && tool.catalog_state !== "duplicate") detail.append(standaloneOBSControls(current));
       if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
       if (tool.native_comfy) detail.append(nativeComfySettings(tool, current));
       if (tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));

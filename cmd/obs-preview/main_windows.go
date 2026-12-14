@@ -78,6 +78,12 @@ func main() {
 		fmt.Println(`{"component":"obs-preview","offline":true}`)
 		return
 	}
+	if len(os.Args) == 2 && os.Args[1] == "--open" {
+		if desktop.RunWindow("obs-preview", panel{}, http.HandlerFunc(capture), func() { fmt.Fprintln(os.Stdout, "obs-window-ready"); os.Stdout.Close() }) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	var control io.Reader
 	if len(os.Args) == 2 && os.Args[1] == "--serve" {
 		control = os.Stdin

@@ -47,6 +47,18 @@ func Run(id string, assets fs.FS, api http.Handler, control io.Reader, output io
 	})
 }
 
+// RunWindow acknowledges the first authenticated page, not just a successful
+// process launch. The window then runs independently from its opener.
+func RunWindow(id string, assets fs.FS, api http.Handler, ready func()) error {
+	var once sync.Once
+	return RunWithHandler(id, nil, nil, func(host, token string, session http.HandlerFunc) (http.Handler, error) {
+		return handler(host, token, assets, api, func(w http.ResponseWriter, r *http.Request) {
+			once.Do(ready)
+			session(w, r)
+		}), nil
+	})
+}
+
 // RunWithHandler allows an existing console to retain its session and CSRF
 // protocol. The handler must authorize the launch token before tracking a page.
 func RunWithHandler(id string, control io.Reader, output io.Writer, factory func(string, string, http.HandlerFunc) (http.Handler, error)) error {

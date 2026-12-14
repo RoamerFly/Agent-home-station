@@ -29,7 +29,7 @@ TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": 
          "audio-cpp": ("audio.cpp 语音引擎", "Tool.exe"),
          "station-speech": ("本机语音", "Tool.exe"), "rvc": ("RVC 换声与分离", "Tool.exe"),
          "yue": ("YuE 作曲", "Tool.exe")}
-ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.3", "desktop", "run-obs.ps1"),
+ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.4", "desktop", "run-obs.ps1"),
                  "comfyui": ("comfy-tool", "0.1.5", "cli", "run-service.ps1"),
                  "audio-cpp": ("audio-tool", "0.1.3", "cli", "run-audio-cpp.ps1"),
                  "station-speech": ("speech-tool", "0.1.3", "cli", "run-speech.ps1"),
@@ -509,6 +509,12 @@ def instructions(name, exe, key, app, version, *, native=False):
     if app:
         if key in ("bilibili", "douyin"):
             text += r"""
+### 打开独立 OBS 节目预览
+
+将 `obs-preview` 0.1.4 完整目录放入 `publictools`。可以双击其中的 `Tool.exe`，也可以在工作站「工具管理 → OBS 节目预览」或独立 B 站、抖音的「角色及设置 → OBS 节目预览」点「打开独立预览」。从这些入口打开时，先核对版本、路径和程序摘要，再确认。
+
+在新窗口输入本机 OBS WebSocket 端口和密码。要看第二个实例，再开一个窗口，输入对应端口和密码。停止只影响当前窗口。预览无需配置 AI，画面和密码不交给 Agent。请自行安装 OBS Studio，启用 WebSocket v5 身份验证。
+
 ### 在独立 B 站或抖音中公开联网
 
 1. 在 `publictools` 放入完整的 `web-search` 或 `share-reader` 文件夹，两者可单独使用。无需项目开发工具或项目目录。
@@ -1073,10 +1079,10 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.29"
+            version = "0.2.30"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.52"
+            version = "0.2.53"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

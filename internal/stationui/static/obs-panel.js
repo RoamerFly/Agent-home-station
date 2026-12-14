@@ -1,8 +1,9 @@
 "use strict";
 window.renderOBSPanel = function (tool, preview, requestOBSPreview, appElement, standalone = false) {
   const panel = appElement("section", "", "obs-preview-panel"); panel.id = "obs-preview-panel";
-  panel.append(appElement("strong", "OBS 当前节目画面"));
+  panel.append(appElement("strong", standalone && preview.active ? "OBS 当前节目画面 · 127.0.0.1:" + preview.port : "OBS 当前节目画面"));
   const note = standalone && !preview.active ? "仅连接本机 OBS WebSocket，密码只在本次预览期间使用。"
+    : standalone ? "只读预览。停止或 60 秒无操作后清除画面和密码。"
     : !tool.installed ? "安装后可登记本机 OBS WebSocket，再按需查看节目画面。"
     : !tool.enabled ? "先保存本机 OBS 凭据，再启用工具；停用时不会保留浏览器中的画面。"
     : !preview.configured ? "还没有保存 OBS 凭据。请先停用工具并登记本机回环端口与密码。"
@@ -19,6 +20,13 @@ window.renderOBSPanel = function (tool, preview, requestOBSPreview, appElement, 
     const passwordLabel = document.createElement("label"); passwordLabel.htmlFor = password.id; passwordLabel.textContent = "OBS WebSocket 密码"; passwordLabel.append(password);
     const save = appElement("button", standalone ? (preview.applying ? "正在启动…" : "开始预览") : (preview.applying ? "正在保存…" : "保存凭据"), "button compact secondary"); save.type = "submit"; save.disabled = preview.applying;
     form.append(portLabel, passwordLabel, save);
+    if (standalone && preview.applying) {
+      port.disabled = password.disabled = true;
+      const cancel = appElement("button", "取消连接", "button compact secondary");
+      cancel.type = "button";
+      cancel.onclick = () => void requestOBSPreview("stop");
+      form.append(cancel);
+    }
     form.addEventListener("submit", (event) => { event.preventDefault(); void requestOBSPreview("configure", false, form); });
     panel.append(form);
   }
