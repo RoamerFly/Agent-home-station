@@ -1471,7 +1471,12 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, report)
 	}))
+	mux.HandleFunc("POST /api/agent/station-reminders", s.protected(s.changeStationSchedule))
 	mux.HandleFunc("GET /api/agent", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		if queue := s.manager.stationSchedule(); queue != nil {
+			s.showStationSchedule(w, queue)
+			return
+		}
 		account := s.manager.native.Account()
 		all := s.manager.agent.list(account, "")
 		reminders := make([]agentTask, 0)
@@ -1529,6 +1534,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 		respond(w, 200, m.agent.config())
 	}))
 	mux.HandleFunc("POST /api/agent/tasks/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		if s.manager.stationSchedule() != nil || strings.HasPrefix(r.PathValue("id"), "linked-") {
+			fail(w, 409, "任务来源已切换，请刷新列表")
+			return
+		}
 		var in struct {
 			Action            string   `json:"action"`
 			ContinuationNote  string   `json:"continuation_note"`

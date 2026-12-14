@@ -207,8 +207,8 @@ func (p stationTextModel) Chat(ctx context.Context, system string, messages []ma
 	return answer, err
 }
 
-// Only the live text chain is connected. No independent memory, station tools,
-// scheduled work, cross-media queues or provider keys enter this worker.
+// The linked worker and its scheduler use only this revision’s role store
+// and delivery records. No independent provider keys or tasks cross over.
 func (m *Manager) runStationText(parent context.Context, c Config) {
 	ctx, stop := context.WithCancelCause(parent)
 	defer func() {
@@ -246,6 +246,7 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 	c.friendIDs = m.cachedFriends()
 	provider := stationTextModel{m: m, c: c, cancel: stop}
 	var model bot.Model = provider
+	var scheduleStore *companion.Store
 	if c.Companion.Enabled {
 		store, release, err := m.acquireStationMemory(m.workerStateDir(c))
 		if err != nil {
@@ -254,6 +255,7 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 			return
 		}
 		defer release()
+		scheduleStore = store
 		settings := c.sharedCompanion()
 		settings.Permissions.Proactive = false
 		settings.Permissions.SendImage = false
@@ -284,6 +286,12 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 	m.setWorker(worker)
 	defer m.clearWorker(worker)
 	m.setState("running")
+	if queue := m.stationSchedule(); queue != nil && queue.ai == *c.AI && scheduleStore != nil {
+		scheduleCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); queue.run(scheduleCtx, scheduleStore) }()
+		defer func() { cancel(); <-done }()
+	}
 	if err = worker.Run(ctx); err != nil && ctx.Err() == nil {
 		m.setState("error")
 		m.log("bot_stopped_check_connection_or_checkpoint")

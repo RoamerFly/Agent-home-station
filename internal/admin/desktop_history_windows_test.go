@@ -75,7 +75,7 @@ func TestStationHistoryAndPrivateRoute(t *testing.T) {
 	}
 	a := m.stationConversationTools(store, *cfg.AI)
 	a.SetTrace(in)
-	if list, err := a.List(ctx); err != nil || len(list) != 4 {
+	if list, err := a.List(ctx); err != nil || len(list) != 6 {
 		t.Fatalf("%v %v", list, err)
 	}
 	query := func(name, args string) string {

@@ -1384,7 +1384,7 @@
 <button aria-controls="reminder-pane" aria-selected="false" id="reminder-tab" role="tab" type="button" tabindex="-1">提醒任务</button>
 </nav>
 <section aria-labelledby="reminder-tab" class="panel reminder-pane" id="reminder-pane" role="tabpanel" hidden>
-<div class="section-heading"><div><h2>提醒任务</h2><p class="hint">到期后进入执行回合。每日计划跳过离线错过的时段，下次按所选时区继续。</p></div><button class="secondary" id="reminder-refresh" type="button">刷新提醒</button></div>
+<div class="section-heading"><div><h2>提醒任务</h2><p class="hint" id="reminder-hint">到期后进入执行回合。每日计划跳过离线错过的时段，下次按所选时区继续。</p></div><div class="inline-actions"><button class="primary" type="button" id="station-reminder-new" hidden>新建定时消息</button><button class="secondary" id="reminder-refresh" type="button">刷新提醒</button></div></div>
 <p aria-live="polite" class="hint" id="reminder-state" role="status">正在读取提醒任务…</p>
 <div aria-live="polite" class="reminder-list" id="reminder-list"></div>
 </section>

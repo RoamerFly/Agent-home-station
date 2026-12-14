@@ -140,7 +140,7 @@ func (a *stationConversationAccess) checkHistory(ctx context.Context) error {
 }
 func (a *stationConversationAccess) RequestScopedMemory() bool { return a.read }
 func (a *stationConversationAccess) EphemeralToolResult(name string) bool {
-	return name == "wechat_conversations" || name == "wechat_read" || name == "wechat_message_read" || name == "tool_output_read" || name == "wechat_file_read"
+	return name == "wechat_conversations" || name == "wechat_read" || name == "wechat_message_read" || name == "tool_output_read" || name == "wechat_file_read" || name == "agent_reminder" || name == "agent_clock"
 }
 func (a *stationConversationAccess) AgentContext(context.Context) string {
 	if a.pin == "" {
@@ -187,7 +187,13 @@ func (a *stationConversationAccess) Call(ctx context.Context, name string, args 
 		return "", errHistoryGrant
 	}
 	a.epoch = epoch
-	value, err := a.historyQuery(ctx, name, args)
+	var value any
+	var err error
+	if name == "agent_reminder" || name == "agent_clock" {
+		value, err = a.scheduleTool(ctx, name, args)
+	} else {
+		value, err = a.historyQuery(ctx, name, args)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -198,6 +204,8 @@ func (a *stationConversationAccess) Call(ctx context.Context, name string, args 
 	if err = a.checkHistory(ctx); err != nil {
 		return "", err
 	}
-	a.read = true
+	if name != "agent_clock" {
+		a.read = true
+	}
 	return string(data), nil
 }

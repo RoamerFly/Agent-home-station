@@ -13,6 +13,9 @@ import (
 
 func (a *stationConversationAccess) historyTools() []mcptools.Tool {
 	tools := stationHistoryTools()
+	if a.m.agent != nil && a.m.agent.config().TasksEnabled {
+		tools = append(tools, stationReminderTools()...)
+	}
 	if a.m.agent != nil && a.m.agent.config().StationOriginals {
 		tools = append(tools, stationOriginalTool())
 	}

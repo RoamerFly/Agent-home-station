@@ -11,7 +11,17 @@
  const {element: node} = window.WechatControls;
  function toolDetails(x){const stage={connection_or_headers:'连接或等待响应头',response_body:'读取响应正文',http_status:'目标HTTP状态',decode:'解析返回内容',retry_wait:'补试等待'};return [x.tool_cache_hit?'使用已验证的公开目录缓存':'',x.tool_requests?'HTTP请求 '+x.tool_requests+' 次':'',x.tool_retries?'只读补试 '+x.tool_retries+' 次':'',x.tool_http_status?(x.tool_http_status>=400?'最近异常 HTTP ':'HTTP ')+x.tool_http_status:'',x.tool_stage?stage[x.tool_stage]||x.tool_stage:'',x.tool_code||''].filter(Boolean).join(' / ')}
  function render(){const box=$('#surf-list'),pos=box.scrollTop;box.replaceChildren();const origin=$('#surf-origin').value,status=$('#surf-status').value,query=$('#surf-search').value.trim().toLowerCase();const consolidated=[],calls=new Map();for(const x of state.items){if(x.call_id){if(calls.has(x.call_id)){consolidated[calls.get(x.call_id)]=x;continue}calls.set(x.call_id,consolidated.length)}consolidated.push(x)}const items=consolidated.filter(x=>(origin==='all'||x.origin===origin)&&(status==='all'||x.status===status)&&(!query||[x.source,x.tool,x.query,x.target_url,x.reason,x.content,toolDetails(x)].join(' ').toLowerCase().includes(query))).slice().reverse();$('#surf-count').textContent=items.length+' 条活动';if(!items.length)node(box,'p','暂无匹配的上网活动。','empty');for(const item of items){const row=node(box,'article',undefined,'surf-activity');node(row,'time',time(item.time));const flow=node(row,'div',undefined,'surf-flow');node(flow,'strong',kinds[item.origin]||'自主分享');node(flow,'span',names[item.event==='surf_source'?item.event:(item.tool||item.event)]||item.tool||item.event);if(item.event==='surf_source'&&item.content)node(flow,'span',item.content);if(item.query)node(flow,'span',item.query,'surf-query');const target=window.WechatRounds.activityTarget(item);if(target){const a=node(flow,target.kind==='service'?'span':'a',target.label);if(target.href){a.href=target.href;a.target='_blank';a.rel='noopener noreferrer'}else a.title=target.detail}node(flow,'span',item.status==='silent'&&surfReasons[item.reason]?surfReasons[item.reason]:statuses[item.status]||item.status,'surf-status '+(item.status==='failed'?'error':''));const details=node(row,'details');node(details,'summary','详情');node(details,'p',[item.source,item.reason==='quiet_hours'?'进入Agent安静时段，停止自主浏览':(surfReasons[item.reason]||item.reason),toolDetails(item),item.duration_ms?item.duration_ms+' ms':'',item.bytes?Math.round(item.bytes/1024)+' KiB':'',item.media_count?'暂存 '+item.media_count+' 个附件':'',item.content].filter(Boolean).join(' / '));}box.scrollTop=pos}
+ const reminderHint=$('#reminder-hint').textContent;
+ function showSchedule(schedule){
+  state.schedule=schedule;
+  $('#station-reminder-new').hidden=!schedule;
+  $('#reminder-hint').textContent=schedule?'工作站模式 · 仅显示本来源的定时消息。需保持 Agent 运行和工作站连接。离线错过的消息可改期，已提交的消息只核对回执。':reminderHint;
+ }
  function reminderStatus(t, tasks){
+  if(t.station){
+   const label=({waiting:'等待发送',paused:'已暂停',expired:'已过期',waiting_delivery:'待核对回执',completed:'微信已受理',cancelled:'已取消',failed:'发送失败',stopped:'已停止',needs_review:'待核对'})[t.state];
+   return {label:label||t.state,completed:t.state==='completed'};
+  }
   let status = t.state;
   let current = t;
   if (status === 'completed' && t.reminder?.follow_up_task_id && !t.reminder.server_id) {
@@ -44,7 +54,7 @@
    const daily = item.reminder?.daily;
    node(card, 'p', '类型：' + (daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
    const due = item.reminder?.due_at || item.next;
-   if (due && (!daily || ['waiting','pending'].includes(item.state))) node(card, 'p', (daily ? '下次执行（北京时间）：' : '到期：') + time(due));
+   if (due && (!daily || ['waiting','pending'].includes(item.state))) node(card, 'p', item.station?'到期（本机时间） · '+new Date(due).toLocaleString('zh-CN'):(daily ? '下次执行（北京时间）：' : '到期：') + time(due));
    const followUp = item.reminder?.follow_up_task_id && tasks.get(item.reminder.follow_up_task_id);
    if (followUp && ['waiting','pending'].includes(followUp.state) && followUp.next) node(card, 'p', '下次检查：' + time(followUp.next));
    if (item.reminder?.result_group) {
@@ -55,6 +65,10 @@
    if (followUp && daily) node(card, 'p', '最近一轮：' + time(followUp.daily_occurrence?.scheduled_at) + ' · ' + reminderStatus(followUp, tasks).label, 'hint');
    else if (followUp?.checkpoint) node(card, 'p', followUp.checkpoint, 'hint');
    const actions = node(card, 'div', undefined, 'inline-actions');
+   if(item.station){
+    renderStationReminder(card,actions,item);
+    continue;
+   }
    const target = daily ? item : followUp || item;
    const terminal = ['completed','cancelled','stopped'].includes(target.state);
    const unsettled = !!(target.pending_operations?.length || target.delivery && target.delivery.state !== 'accepted');
@@ -92,6 +106,41 @@
    }
   }
  }
+ function renderStationReminder(card,actions,item){
+  const target=item.reminder.target;
+  const name=window.WechatNames.display(target);
+  const info=node(card,'p','接收会话 · '+(name&&name!==target?name+' · ':'')+target+(item.from_agent?' · 本人提醒':' · 手动创建'),'hint');
+  card.insertBefore(info,actions);
+  if(item.reminder.job_id)card.insertBefore(node(card,'p','任务编号 '+item.reminder.job_id+(item.reminder.server_id?' · 受理编号 '+item.reminder.server_id:''),'hint'),actions);
+  function action(label,key){
+   const b=node(actions,'button',label,'secondary');
+   b.type='button';
+   b.addEventListener('click',async()=>{
+    if(key==='edit'){editReminder(card,item,b,item.reminder.due_at);return}
+    b.disabled=true;
+    try{
+     await api('/api/agent/station-reminders',{method:'POST',json:{source_scope:item.scope,id:item.id,action:key,expected_updated:item.updated}});
+     await refreshReminders(true);
+    }catch(error){$('#reminder-state').textContent=error.message;b.disabled=false}
+   });
+  }
+  if(['waiting','paused','expired'].includes(item.state)){
+   action('修改时间和内容','edit');
+   if(item.state==='waiting')action('暂停','pause');
+   if(item.state==='paused')action('恢复','resume');
+   action('取消任务','cancel');
+  }
+  if(item.state==='waiting_delivery')action('核对回执','check');
+  if(['completed','cancelled','failed','stopped','expired'].includes(item.state))action('删除记录','delete');
+ }
+ $('#station-reminder-new').addEventListener('click',()=>{
+  const b=$('#station-reminder-new'),box=$('#reminder-list');
+  if(!state.schedule||box.querySelector('form'))return;
+  const card=document.createElement('article');
+  card.className='reminder-card';
+  box.prepend(card);
+  editReminder(card,{id:'new',creating:true,station:true,title:'定时消息',scope:state.schedule.source_scope,reminder:{kind:'notify'}},b,Date.now()+600000);
+ });
  function editReminder(card, item, edit, due) {
   const form = node(card, 'form', undefined, 'reminder-editor');
   const fields = new Map();
@@ -109,6 +158,17 @@
    fields.set(name, {input, error, initial: input.value});
    return input;
   }
+  let recipient;
+  const requestKey=item.creating?crypto.randomUUID():'';
+  if(item.creating){
+   recipient=node(node(form,'label','接收会话'),'select');
+   recipient.required=true;
+   recipient.add(new Option(state.schedule.targets?.length?'请选择接收人或群聊':'请先配置回复范围',''));
+   for(const id of state.schedule.targets||[]){
+    const text=window.WechatNames.display(id);
+    recipient.add(new Option(text&&text!==id?text+' · '+id:id,id));
+   }
+  }
   const date = new Date(due);
   const localDue = Number.isFinite(date.getTime()) ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16) : '';
   const daily = item.reminder?.daily;
@@ -118,7 +178,7 @@
   if (daily) field('daily_timezone', '时区', {value:daily.timezone, max:64, required:true});
   if (item.reminder) {
    field('title', '标题', {value:item.title, max:120, required:true});
-   field('text', '提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:650, required:true});
+   field('text', '提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:650, required:true});
    if (item.reminder.kind === 'execute' && item.owner_requested) {
     const group = item.reminder.result_group;
     field('delivery_group', '投递群名（留空发回原会话）', {value:group ? window.WechatNames.display(group) : '', max:128});
@@ -127,27 +187,31 @@
   const status = node(form, 'p', '', 'hint');
   status.setAttribute('role', 'status');
   const actions = node(form, 'div', undefined, 'inline-actions');
-  const save = node(actions, 'button', '保存修改', 'primary');
+  const save = node(actions, 'button', item.creating?'保存定时消息':'保存修改', 'primary');
   save.type = 'submit';
    save.dataset.inlineSave = '';
   const cancel = node(actions, 'button', '取消', 'secondary');
   cancel.type = 'button';
   function closeEditor() {
    form.remove();
+   if(item.creating)card.remove();
    edit.disabled = false;
    edit.focus();
   }
   cancel.addEventListener('click', closeEditor);
   edit.disabled = true;
-  timeInput.focus();
+  (recipient||timeInput).focus();
   form.addEventListener('submit', async event => {
    event.preventDefault();
-   const payload = {action:'update'};
+   const payload = {action:item.creating?'create':'update'};
+   if(item.station)payload.source_scope=item.scope;
+   if(item.creating){payload.target=recipient.value;payload.request_key=requestKey}
+   else if(item.station)payload.id=item.id;
    if (item.reminder) payload.expected_updated = item.updated;
    for (const [name, {input, initial, error}] of fields) {
     error.hidden = true;
     input.removeAttribute('aria-invalid');
-    if (input.value !== initial) payload[name] = name === 'run_at' ? new Date(input.value).toISOString() : input.value;
+    if (item.creating || input.value !== initial) payload[name] = name === 'run_at' ? new Date(input.value).toISOString() : input.value;
    }
    if (daily && ('daily_time' in payload || 'daily_timezone' in payload)) {
     payload.daily = {time: fields.get('daily_time').input.value, timezone: fields.get('daily_timezone').input.value};
@@ -162,7 +226,7 @@
    cancel.disabled = true;
    status.textContent = '正在保存…';
    try {
-    await api('/api/agent/tasks/' + encodeURIComponent(item.id), {method:'POST', json:payload});
+    await api(item.station?'/api/agent/station-reminders':'/api/agent/tasks/' + encodeURIComponent(item.id), {method:'POST', json:payload});
     closeEditor();
     await refreshReminders();
    } catch (err) {
@@ -184,11 +248,15 @@
  async function refreshReminders(force=false) {
   if (state.reminderBusy) {if(force)state.reminderRefreshPending=true;return}
   if ($('#reminder-list form') || !window.WechatAdmin?.isAuthenticated()) return;
+  const account=window.WechatAccountContext?.id,version=state.scheduleVersion;
   state.reminderBusy = true;
   try {
    const data = await api('/api/agent');
    if ($('#reminder-list form')) return;
+   if(account!==window.WechatAccountContext?.id||version!==state.scheduleVersion||!window.WechatAdmin.isAuthenticated())return;
+   showSchedule(data.station_schedule);
    state.reminders = data.reminders || (data.tasks || []).filter(x => x.reminder || x.reminder_due || (x.owner_requested && x.next && !x.plugin_job && !x.delivery));
+   for(const item of state.reminders)if(item.station)item.scope=state.schedule?.source_scope;
    renderReminders();
   } catch (err) {
    $('#reminder-state').textContent = '读取失败：' + err.message;
@@ -312,7 +380,17 @@
  $('#surf-tab').addEventListener('click',()=>selectSurfTab('surf'));$('#reminder-tab').addEventListener('click',()=>selectSurfTab('reminders'));window.WechatRefresh.bind($('#reminder-refresh'),refreshReminders);const reminderNav=document.querySelector('[data-reminder-tab="true"]');if(reminderNav)reminderNav.addEventListener('click',()=>setTimeout(()=>selectSurfTab('reminders'),0));
  $('#surf-save').addEventListener('click',save);window.WechatRefresh.bind($('#surf-refresh'),async()=>{await refresh();if(state.pending){state.items=state.pending;state.pending=null;$('#surf-new').hidden=true;render()}});['surf-origin','surf-status'].forEach(id=>$('#'+id).addEventListener('change',render));$('#surf-search').addEventListener('input',render);['surf-enabled','surf-force-share','surf-max-sessions','surf-topics'].forEach(id=>$('#'+id).addEventListener('input',dirty));$('#surf-target-search').addEventListener('input',renderTargets);window.WechatRefresh.bind($('#surf-target-refresh'),refreshTargets);
  window.addEventListener('wechat-admin:navigate',event=>{if(state.timer){clearInterval(state.timer);state.timer=null}if(event.detail?.section==='surf'){refresh();refreshTargets();refreshReminders();state.timer=setInterval(()=>{refresh();if(!$('#reminder-pane').hidden)refreshReminders()},5000)}});
- window.addEventListener('wechat-admin:config-changed',()=>{if($('#surf').classList.contains('active-page')){refresh();refreshTargets()}});
- window.addEventListener('wechat-admin:logout',()=>{if(state.timer)clearInterval(state.timer);state.timer=null;state.items=[];state.reminders=[];state.pending=null;state.ready=false;state.dirty=false;state.selected.clear();state.allowed.clear();state.directory.clear();state.settings=null;discoveryConfig=null;$('#surf-settings-fields').disabled=true;$('#surf-save').disabled=true;$('#surf-enabled').checked=false;$('#surf-save-state').textContent='';$('#surf-schedule').textContent='正在读取…';$('#surf-history-list').replaceChildren();state.version++;$('#surf-list').replaceChildren();$('#surf-targets').replaceChildren();$('#surf-topics').value='';$('#surf-target-search').value='';$('#surf-target-state').textContent='';$('#surf-new').hidden=true});
+ function clearSchedule(){
+  state.scheduleVersion=(state.scheduleVersion||0)+1;
+  state.reminders=[];showSchedule(null);
+  $('#reminder-list').replaceChildren();
+  $('#station-reminder-new').disabled=false;
+  $('#reminder-state').textContent='正在读取提醒任务…';
+ }
+ window.addEventListener('wechat-admin:config-changed',()=>{
+  clearSchedule();
+  if($('#surf').classList.contains('active-page')){refresh();refreshTargets();refreshReminders(true)}
+ });
+ window.addEventListener('wechat-admin:logout',()=>{if(state.timer)clearInterval(state.timer);state.timer=null;state.items=[];clearSchedule();state.pending=null;state.ready=false;state.dirty=false;state.selected.clear();state.allowed.clear();state.directory.clear();state.settings=null;discoveryConfig=null;$('#surf-settings-fields').disabled=true;$('#surf-save').disabled=true;$('#surf-enabled').checked=false;$('#surf-save-state').textContent='';$('#surf-schedule').textContent='正在读取…';$('#surf-history-list').replaceChildren();state.version++;$('#surf-list').replaceChildren();$('#surf-targets').replaceChildren();$('#surf-topics').value='';$('#surf-target-search').value='';$('#surf-target-state').textContent='';$('#surf-new').hidden=true});
  window.WechatSurf={markDirty:dirty,isDirty:()=>state.dirty};
 })();
