@@ -16,6 +16,14 @@ func TestWorkbenchDouyinText(t *testing.T) {
 	if !douyinTextRequest(q) {
 		t.Fatal("missing chat")
 	}
+	q.Chat.Tools[0].Name = "server_read"
+	if !douyinTextRequest(q) {
+		t.Fatal("application file query rejected")
+	}
+	q.Chat.Tools[0].Name = "server_execute"
+	if douyinTextRequest(q) {
+		t.Fatal("unexpected process tool")
+	}
 	q.Chat.Tools[0].Name = "bilibili_videos"
 	for _, v := range []workbenchlink.Request{q, {Operation: "chat"}, {Operation: "work-audio"}, {Operation: "comment-vision"}, {Operation: "draft", Chat: q.Chat}, {Operation: "draft", Comment: workbenchlink.Comment{OwnerNote: "private"}}, {Operation: "draft", Audio: []byte("test")}} {
 		if douyinTextRequest(v) {

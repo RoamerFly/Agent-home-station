@@ -5,9 +5,12 @@
 window.createWorkbenchChat = function(host,api,files) {
   const {state,ui}=host;
   const douyin=host.app==="douyin";
-  let revision="",scope="",readCache=false,sequence=0,active;
+  let revision="",scope="",readCache=false,sequence=0,active,project="",projectDialog,projectSummary="";
   function reset(){
     archive=null;
+    projectDialog?.close();
+    project="";
+    projectSummary="";
     ++sequence;
     active?.abort();
     active=null;
@@ -32,7 +35,7 @@ window.createWorkbenchChat = function(host,api,files) {
   }
   function query(action,extra={}){
     return {action,account:state.account?.mid||"",login:state.account?.revision||"",revision,
-      scope,read_cache:readCache,...extra};
+      scope,read_cache:readCache,project,...extra};
   }
   function accept(result,older=false){
     if(scope&&result.scope!==scope){
@@ -136,7 +139,7 @@ window.createWorkbenchChat = function(host,api,files) {
     const page=archive;
     const {element,button,prettyTime}=ui;
     const label=item=>[item.source==="station"?"工作站 AI":"独立 AI",item.model,
-      item.inherit?"已继承人格":"",item.read_cache?"可读取本机作品":"仅对话"].filter(Boolean).join(" · ");
+      item.inherit?"已继承人格":"",item.read_cache?"可读取本机作品":"",item.project?"项目文件":item.read_cache?"":"仅对话"].filter(Boolean).join(" · ");
     const actions=element("div","cw-tools");
     if(page.selected)actions.append(button("会话列表","quiet",()=>{
       if(page.busy)return;
@@ -172,6 +175,129 @@ window.createWorkbenchChat = function(host,api,files) {
     feedback.setAttribute("role","status");
     conversation.replaceChildren(header,log,feedback);
   }
+  function switchProject(id,summary=""){
+    const draft=state.chatDraft;
+    reset();
+    state.chatDraft=draft;
+    project=id;
+    projectSummary=summary;
+    redraw();
+    void loadChat();
+  }
+  async function projectAccess(){
+    if(projectDialog)return;
+    const {element,button}=ui;
+    const dialog=projectDialog=element("dialog","cw-project-dialog cw-panel");
+    const title=element("h3","cw-side-heading","项目文件");
+    dialog.setAttribute("aria-label","项目文件授权");
+    const status=element("p","cw-status","正在检查项目开发工具…");
+    status.setAttribute("role","status");
+    const close=button("取消","quiet",()=>dialog.close());
+    const actions=element("div","cw-tools",close);
+    const body=element("div","cw-shared-role");
+    dialog.append(title,body,status,actions);
+    host.panel.closest(".cw").append(dialog);
+    dialog.addEventListener("close",()=>{dialog.remove();if(projectDialog===dialog)projectDialog=null;},{once:true});
+    dialog.showModal();
+    let busy=false;
+    dialog.addEventListener("cancel",e=>{if(busy)e.preventDefault();});
+    const error=e=>{status.className="cw-status error";status.textContent=e.message;};
+    const run=async fn=>{
+      if(busy||!dialog.open)return;
+      busy=true;
+      actions.querySelectorAll("button").forEach(b=>b.disabled=true);
+      try{await fn();}catch(e){error(e);}
+      finally{busy=false;actions.querySelectorAll("button").forEach(b=>b.disabled=false);}
+    };
+    const records=button("操作记录","quiet",()=>run(async()=>{
+      const rows=element("div","cw-shared-role");
+      const back=button("关闭","quiet",()=>dialog.close());
+      const more=button("更早记录","quiet",()=>run(load));
+      let before="";
+      async function load(){
+        const data=await api("chat/project",query("records",{before}));
+        if(!dialog.open)return;
+        const names={server_mkdir:"新建目录",server_write:"新建文件",server_edit:"编辑文件",server_copy:"复制文件",server_move:"移动文件",server_rename:"重命名",server_delete:"回收文件",server_restore:"恢复文件"};
+        for(const item of data.items||[]){
+          const stateLabel={completed:"已完成",pending:"待核对",partial:"部分完成",failed:"失败",rejected:"已拒绝",cancelled:"已取消"}[item.state]||"待核对";
+          const details=element("details","readonly",element("summary","",names[item.operation]+" · "+item.path+" · "+stateLabel),
+            element("p","",ui.prettyTime(item.time)+(item.source?" · 来源 "+item.source:"")),
+            element("p","","任务编号 "+item.task));
+          if(item.error)details.append(element("p","",item.error));
+          if(item.sha256)details.append(element("p","","SHA-256 "+item.sha256));
+          if(item.operation==="server_delete")details.append(element("p","","回收成功时，任务编号即恢复编号。会话编号 "+item.grant+"。撤权后可按 README.md 核对副本。"));
+          rows.append(details);
+        }
+        before=data.before;
+        more.hidden=!before;
+      }
+      await load();
+      if(!dialog.open)return;
+      title.textContent="项目操作记录";
+      body.replaceChildren(rows);
+      status.textContent=rows.childElementCount?"仅显示本次登录下的写入记录。待核对的任务请先检查原文件，勿重复提交。":"当前登录还没有项目写入记录。";
+      status.className="cw-status";
+      actions.replaceChildren(more,back);
+    }));
+    actions.prepend(records);
+    function revoke(id){
+      return button("撤销授权","quiet",()=>run(async()=>{
+        await api("chat/project",{action:"revoke",project:id});
+        if(dialog.open)switchProject("");
+      }));
+    }
+    if(project){
+      body.append(element("div","readonly",projectSummary));
+      status.textContent="退出后回到普通会话。撤销会同时停止后续项目调用，保留已完成的文件和本机记录。";
+      actions.prepend(button("退出项目会话","primary",()=>switchProject("")),revoke(project));
+      return;
+    }
+    if(!scope){status.textContent="请先核对 AI 来源。仍可查看当前登录的项目操作记录。";return;}
+    records.disabled=true;
+    try{
+      const info=await api("chat/project",query("inspect"));
+      if(!dialog.open)return;
+      const tool=info.approval;
+      const path=element("input");
+      path.type="text";
+      path.placeholder="例如 D:\\创作\\本期项目";
+      path.autocomplete="off";
+      path.setAttribute("aria-label","项目目录");
+      path.value=info.directory||"";
+      const field=(name,control)=>element("div","cw-field",element("span","",name),control);
+      const options=element("div","cw-project-rights");
+      const rights=[["list","列出目录"],["read","读取文件"],["search","搜索"],["mkdir","新建目录"],
+        ["create","新建文件"],["edit","编辑文件"],["copy_file","复制文件"],["rename_file","重命名"],["move_file","移动文件"],["delete_file","回收文件"],["restore_file","恢复文件"]];
+      const summary=(directory,ops)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).join("、");
+      const selected=()=>Array.from(options.querySelectorAll("input:checked"),i=>i.value);
+      for(const [key,label] of rights){
+        const box=element("input");
+        box.type="checkbox";box.value=key;
+        box.checked=(info.operations||["list","read","search"]).includes(key);
+        options.append(element("label","",box,label));
+      }
+      body.append(element("p","muted","仅授权当前账号和当前 AI 会话。所选文件内容可能发送给当前模型，允许写入后会直接修改项目。"),
+        field("项目目录",path),field("允许的操作",options),
+        field("项目工具 "+tool.version,element("div","readonly",tool.program,element("br"),"SHA-256 "+tool.sha256)));
+      status.textContent="请核对目录与工具来源。新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
+      const grant=button("确认授权","primary",()=>run(async()=>{
+        const directory=path.value.trim().replace(/^"|"$/g,""),operations=selected();
+        if(!directory||!operations.length)throw Error("请填入项目目录并选择权限。");
+        const result=await api("chat/project",query("grant",{directory,operations,approval:tool}));
+        if(dialog.open)switchProject(result.project,summary(directory,operations));
+      }));
+      if(info.previous){
+        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations)));
+        body.addEventListener("input",()=>resume.remove());
+        path.addEventListener("input",()=>{
+          for(const box of options.querySelectorAll("input"))box.checked=["list","read","search"].includes(box.value);
+        },{once:true});
+        actions.prepend(resume,revoke(info.previous));
+      }
+      actions.prepend(grant);
+      path.focus();
+    }catch(e){error(e);}finally{records.disabled=false;}
+  }
   function overview(conversation,log,input,send){
     if(archive)return showArchive(conversation,log);
     const header=conversation.querySelector(".cw-chat-head");
@@ -192,14 +318,20 @@ window.createWorkbenchChat = function(host,api,files) {
       await loadChat();
     });
     access.setAttribute("aria-pressed",String(readCache));
-    access.disabled=!linked||!revision||!!active;
-    access.title=linked?"切换"+resources+"的只读权限":douyin?"请先登录抖音账号":"请先登录 B 站账号";
+    access.disabled=!linked||!revision||!!active||!!project;
+    const projectButton=ui.button("项目文件","cw-auto-control",projectAccess);
+    projectButton.setAttribute("aria-pressed",String(!!project));
+    projectButton.disabled=!project&&(!linked||!!active||state.busy.has("chat-history"));
+    projectButton.title=project?projectSummary:"单独授权当前账号访问项目目录";
+    if(project)header.querySelector("p").textContent=readCache?"项目文件与"+resources:"项目文件 · 已授权";
+    header.insertBefore(projectButton,header.lastElementChild);
+    access.title=project?"请先退出项目会话再切换作品读取权限":linked?"切换"+resources+"的只读权限":douyin?"请先登录抖音账号":"请先登录 B 站账号";
     const history=ui.button("历史会话","quiet",()=>void readArchive());
     history.disabled=!!active||(douyin&&(!state.account||!!state.account.attempt_id));
     header.insertBefore(history,header.lastElementChild);
     header.insertBefore(access,header.lastElementChild);
     if(!state.chat.length){
-      const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":readCache?
+      const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":project?"可以先问我能操作哪些文件，再按项目内的相对路径交代任务。":readCache?
         (douyin?"试试问我已同步哪些作品。"+(withComments?"也可以指定作品分析主评论或楼中楼。":"如需分析评论，请在账号与授权开启评论读取。"):"试试问我最近同步了哪些视频，或让我们一起分析某个视频下的评论。"):"聊聊新作品和创作思路。对话会交给当前模型，可能产生费用。";
       log.replaceChildren(ui.blank(hint),files());
     }

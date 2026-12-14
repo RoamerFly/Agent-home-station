@@ -49,7 +49,7 @@ func (l *workbenchLease) chatStep(ctx context.Context, app string, client *deeps
 		}
 	}
 	call = deepseek.WithUsageObserver(deepseek.WithRequestGuard(call, guard), reply.Meter.Observe)
-	text, err := client.ChatFunctions(call, workbenchlink.ChatPrompt(app)+role, in.Turns, in.Tools)
+	text, err := client.ChatFunctions(call, workbenchlink.ChatPromptFor(app, in.Tools)+role, in.Turns, in.Tools)
 	if err != nil || ctx.Err() != nil || len(workbenchlink.Calls(text)) == 0 {
 		step.clear()
 		return text, err

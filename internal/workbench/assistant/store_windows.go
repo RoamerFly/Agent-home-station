@@ -16,6 +16,7 @@ import (
 
 type Store struct {
 	dir, base, app string
+	ProjectTools   string
 	ActiveAccount  func() (string, error)
 	ModelSaved     func()
 }

@@ -17,6 +17,7 @@ import (
 type generation struct {
 	ChatSession string              `json:"chat_session,omitempty"`
 	ChatCache   bool                `json:"chat_cache,omitempty"`
+	ChatProject bool                `json:"chat_project,omitempty"`
 	Kind        string              `json:"kind,omitempty"`
 	ID          string              `json:"id"`
 	Application string              `json:"application"`

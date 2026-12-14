@@ -34,6 +34,7 @@ type archivedSession struct {
 	Model   string    `json:"model"`
 	Inherit bool      `json:"inherit"`
 	Cache   bool      `json:"read_cache"`
+	Project bool      `json:"project,omitempty"`
 	Updated time.Time `json:"updated"`
 }
 type archivePage struct {
@@ -118,7 +119,7 @@ func (s *Store) archive(ctx context.Context, lib chatLibrary, q archiveRequest) 
 				waiting = id != q.After
 				continue
 			}
-			item := archivedSession{ID: id, Source: g.Source, Model: g.Model, Inherit: g.Source == "station" && g.Inherit, Cache: cache, Updated: g.Started}
+			item := archivedSession{ID: id, Source: g.Source, Model: g.Model, Inherit: g.Source == "station" && g.Inherit, Cache: cache, Project: g.ChatProject, Updated: g.Started}
 			if q.Session != "" {
 				var lines []chatLine
 				if e = s.record(name, &lines, nil); e != nil {

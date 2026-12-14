@@ -57,6 +57,7 @@ func init() {
 		}
 		api := http.NewServeMux()
 		drafts := assistant.New(base, id)
+		drafts.ProjectTools = desktopToolRoot()
 		library := bilidesktop.New(base, drafts.ChangeAccount)
 		defer library.Close()
 		drafts.ActiveAccount = library.Active

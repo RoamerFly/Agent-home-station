@@ -57,6 +57,7 @@ func init() {
 		defer lib.Close()
 		api := http.NewServeMux()
 		drafts := assistant.New(base, id)
+		drafts.ProjectTools = desktopToolRoot()
 		drafts.ActiveAccount = lib.Active
 		lib.BeforeChange = drafts.ChangeAccount
 		lib.SavedDraft = drafts.DouyinSavedDraft

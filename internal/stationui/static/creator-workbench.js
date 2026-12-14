@@ -947,7 +947,7 @@
         const sender = item.role === "user" ? "你" : "大肥鱼";
         const bubble = element("article", "cw-message " + item.role, element("small", "", sender),
           element("p", "cw-message-body", item.text), element("time", "", prettyTime(item.time)));
-        if ((standalone || localDouyin) && item.reads?.length) bubble.append(element("small", "muted", "已查询本机快照 · " + item.reads.join("、")));
+        if ((standalone || localDouyin) && item.reads?.length) bubble.append(element("small", "muted", (item.reads.some(name => !["本人视频","本人作品","主评论","楼中楼"].includes(name)) ? "本轮工具 · " : "已查询本机快照 · ") + item.reads.join("、")));
         const artifacts = new Set(!standalone && !localDouyin && item.role === "assistant" ? item.text.match(/\bwork-[a-f0-9]{64}\b/g) || [] : []);
         for (const id of artifacts) {
           const reveal = button("打开成品目录", "quiet", async () => {

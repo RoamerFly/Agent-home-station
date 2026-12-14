@@ -1,0 +1,72 @@
+package assistant
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"wechat-bot/internal/tooltask"
+)
+
+// Keep a separate local owner index. Neither raw file contents nor generated
+// text enter this record. An interrupted call stays visibly unconfirmed.
+type projectEntry struct {
+	Task      string    `json:"task"`
+	Time      time.Time `json:"time"`
+	Operation string    `json:"operation"`
+	Path      string    `json:"path"`
+	Source    string    `json:"source,omitempty"`
+	State     string    `json:"state"`
+	Error     string    `json:"error,omitempty"`
+	Digest    string    `json:"sha256,omitempty"`
+	Grant     string    `json:"grant"`
+}
+
+func (s *Store) logProjectChange(g projectGrant, req tooltask.Request, r *tooltask.Receipt) error {
+	var in struct{ Path, Source string }
+	if json.Unmarshal(req.Parameters, &in) != nil || g.History == "" {
+		return errProjectChanged
+	}
+	var rows []projectEntry
+	return s.record(g.History, &rows, func() error {
+		i := slices.IndexFunc(rows, func(row projectEntry) bool { return row.Task == req.TaskID })
+		if i < 0 {
+			rows = append(rows, projectEntry{Task: req.TaskID, Time: time.Now().UTC(), Operation: req.Operation, Path: in.Path, Source: in.Source, State: "pending", Grant: g.ID})
+			i = len(rows) - 1
+		}
+		row := &rows[i]
+		if row.Grant != g.ID || row.Operation != req.Operation || row.Path != in.Path || row.Source != in.Source {
+			return errConflict
+		}
+		if r != nil && row.State != "completed" {
+			row.State, row.Error = r.State, r.ErrorCode
+			if len(r.Artifacts) > 0 {
+				row.Digest = r.Artifacts[0].SHA256
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) projectRecords(file, before string) (any, error) {
+	var rows []projectEntry
+	if err := s.record(file, &rows, nil); err != nil {
+		return nil, err
+	}
+	end := len(rows)
+	if before != "" {
+		end = slices.IndexFunc(rows, func(row projectEntry) bool { return row.Task == before })
+		if end < 0 {
+			return nil, errors.New("记录已变化，请重新查看")
+		}
+	}
+	start := max(0, end-25)
+	page := rows[start:end]
+	slices.Reverse(page)
+	next := ""
+	if start > 0 {
+		next = page[len(page)-1].Task
+	}
+	return map[string]any{"items": page, "before": next}, nil
+}

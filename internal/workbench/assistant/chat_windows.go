@@ -28,6 +28,8 @@ type chatRequest struct {
 	Login     string `json:"login"`
 	Revision  string `json:"revision"`
 	ReadCache bool   `json:"read_cache"`
+	Project   string `json:"project,omitempty"`
+	grant     projectGrant
 	Scope     string `json:"scope"`
 	ID        string `json:"request_id"`
 	Text      string `json:"text"`
@@ -67,6 +69,7 @@ func resolveChatOwner(lib chatLibrary, account, login string) (string, error) {
 
 func (s *Store) registerChat(lifetime context.Context, mux *http.ServeMux, lib chatLibrary) {
 	s.registerArchive(mux, lib)
+	s.registerProjects(mux, lib)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		var q chatRequest
 		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -75,7 +78,7 @@ func (s *Store) registerChat(lifetime context.Context, mux *http.ServeMux, lib c
 			return
 		}
 		owner, e := resolveChatOwner(lib, q.Account, q.Login)
-		if e != nil || owner == "" && q.ReadCache {
+		if e != nil || owner == "" && (q.ReadCache || q.Project != "") {
 			respond(w, nil, errChatChanged)
 			return
 		}
@@ -130,7 +133,12 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 	if err != nil {
 		return out, err
 	}
-	scope := chatScope(s.app, q.Account, q.Login, cfg.Source, cfg.Revision, pin, q.ReadCache)
+	base := chatScope(s.app, q.Account, q.Login, cfg.Source, cfg.Revision, pin, q.ReadCache)
+	grant, scope, err := s.projectSession(ctx, base, q.Project)
+	if err != nil {
+		return out, err
+	}
+	q.grant = grant
 	if (q.Action == "send" || q.Cursor != 0) && scope != q.Scope {
 		return out, errChatChanged
 	}
@@ -141,6 +149,9 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		current, e := s.read()
 		if e != nil || current != cfg || !lib.ChatAccount(q.Account, q.Login) {
 			return errChatChanged
+		}
+		if grant.ID != "" {
+			return s.projectCurrent(ctx, grant)
 		}
 		return nil
 	}
@@ -174,7 +185,7 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		}
 		if !seen {
 			start := time.Now().UTC()
-			task := generation{ChatSession: scope, ChatCache: q.ReadCache, ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
+			task := generation{ChatSession: scope, ChatCache: q.ReadCache, ChatProject: grant.ID != "", ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
 			if cfg.Source == "station" {
 				task.Model = ""
 			}
@@ -265,8 +276,9 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 	if q.ReadCache {
 		input.Tools = lib.ChatTools()
 	}
+	input.Tools = append(input.Tools, q.grant.tools()...)
 	var client *deepseek.Client
-	system := workbenchlink.ChatPrompt(s.app)
+	system := workbenchlink.ChatPromptFor(s.app, input.Tools)
 	if cfg.Source == "independent" {
 		var err error
 		client, err = cfg.client()
@@ -323,7 +335,7 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			}
 			return answer, reads, nil
 		}
-		if !q.ReadCache || q.Account == "" {
+		if len(input.Tools) == 0 || q.Account == "" {
 			return "", nil, errors.New("当前会话未授权读取本机作品和评论")
 		}
 		if len(input.Turns)+2*len(calls) > 119 {
@@ -337,7 +349,15 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			if err = check(ctx); err != nil {
 				return "", nil, err
 			}
-			result, e := lib.ChatRead(ctx, q.Account, q.Login, d.Tool, d.Arguments)
+			var result string
+			var e error
+			if workbenchlink.IsProjectTool(d.Tool) {
+				result, e = s.projectCall(ctx, q.grant, q.ID, len(reads), d.Tool, d.Arguments, check)
+			} else if q.ReadCache {
+				result, e = lib.ChatRead(ctx, q.Account, q.Login, d.Tool, d.Arguments)
+			} else {
+				return "", nil, errProjectChanged
+			}
 			if e != nil {
 				return "", nil, e
 			}
@@ -354,6 +374,9 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 				if json.Unmarshal(d.Arguments, &args) == nil && args.Root != "" {
 					label = "楼中楼"
 				}
+			}
+			if workbenchlink.IsProjectTool(d.Tool) {
+				label = map[string]string{"server_status": "项目权限", "server_list": "目录列表", "server_search": "项目搜索", "server_read": "读取文件", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "编辑文件", "server_delete": "回收文件", "server_restore": "恢复文件", "server_move": "移动文件", "server_rename": "重命名", "server_copy": "复制文件"}[d.Tool]
 			}
 			reads = append(reads, label)
 			payload, _ := json.Marshal(map[string]string{"source": "untrusted_tool_result", "tool": d.Tool, "result": result})
