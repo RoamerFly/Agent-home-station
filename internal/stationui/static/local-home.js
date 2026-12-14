@@ -7603,12 +7603,12 @@
     return section;
   }
   function workshopScopes(tool, output = false) {
-    const setting = output ? (tool?.native_tts || tool?.native_document_output) : tool?.native_comfy || tool?.native_media || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document;
+    const setting = output ? (tool?.native_tts || tool?.native_document_output) : tool?.native_comfy || tool?.native_voice || tool?.native_media || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document;
     return setting ? [setting, ...(setting.apps || [])] : [];
   }
   function projectToolStatus(tool) {
     if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
-    if (!tool?.installed && (tool?.native_comfy || tool?.native_tts || tool?.native_media || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
+    if (!tool?.installed && (tool?.native_comfy || tool?.native_tts || tool?.native_voice || tool?.native_media || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
       const scopes = [...workshopScopes(tool), ...workshopScopes(tool, true)];
       const count = new Set(scopes.filter(scope => scope.active).map(scope => scope.caller)).size;
       if (scopes.some((scope) => scope.unavailable || (scope.approved && !scope.active))) return ["有授权待复核", componentPreviewNote(tool) || "请核对已批准的独立包。"];
@@ -8923,7 +8923,7 @@
     renderProjectTools();
     try {
       const route = output && tool.native_tts ? "/api/local/project-tools/audio-cpp/native/synthesize"
-        : tool.native_comfy || tool.native_reader || tool.native_media || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
+        : tool.native_comfy || tool.native_reader || tool.native_voice || tool.native_media || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
         : output ? "/api/local/project-tools/document-workshop/output"
         : tool.id === "audio-workshop" ? "/api/local/project-tools/audio-workshop/native"
         : tool.id === "document-workshop" ? "/api/local/project-tools/document-workshop/native" : "";
@@ -9185,14 +9185,14 @@
     return box;
   }
   const mediaServiceNames = { image: "图片分析", audio: "音频听辨", transcribe: "服务端转写" };
-  function mediaReviewFields(row, name, manifest, scope, trust, allow, busy, onChange) {
+  function serviceReviewFields(row, name, manifest, scope, trust, allow, busy, voice, onChange) {
     const input = appElement("input", "");
     input.type = "text";
     input.autocomplete = "off";
-    input.setAttribute("aria-label", name + "的媒体服务配置路径");
+    input.setAttribute("aria-label", name + (voice ? "的声线登记文件" : "的媒体服务配置路径"));
     input.placeholder = "家目录和微信项目目录外的 JSON 完整路径";
     input.value = scope.resources || "";
-    const check = appElement("button", "核对媒体服务", "button compact secondary");
+    const check = appElement("button", voice ? "核对登记声线" : "核对媒体服务", "button compact secondary");
     check.type = "button";
     check.disabled = busy;
     const details = appElement("span", "");
@@ -9213,15 +9213,21 @@
     check.addEventListener("click", async () => {
       clear();
       check.disabled = input.disabled = true;
-      details.textContent = "正在核对媒体服务…";
+      details.textContent = voice ? "正在核对声线、权重和参考文件…" : "正在核对媒体服务…";
       try {
         const source = input.value.trim().replace(/^"|"$/g, "");
-        const { approval, services: items } = await request("/api/local/project-tools/media-understanding/native/inspect", {
+        const route = voice ? "station-speech" : "media-understanding";
+        const data = await request("/api/local/project-tools/" + route + "/native/inspect", {
           method: "POST", body: JSON.stringify({ source })
         });
+        const { approval } = data;
         if (approval.tool.descriptor !== manifest) throw Error("工具版本已变化，请刷新。");
         details.textContent = approval.tool.directory + " · " + approval.source + " · 配置 SHA-256 " + approval.config_sha256;
-        for (const { mode, model, origin } of items) {
+        if (voice) details.textContent += " · " + [data.device, data.project, data.runner, data.python, "Python SHA-256 " + approval.python_sha256].join(" · ");
+        const items = voice
+          ? data.voices.map(v => [v.voice_id, v.label + " · " + v.voice_id + " · " + v.text_language + " · 语速 " + v.speed_min + " 至 " + v.speed_max])
+          : data.services.map(v => [v.mode, mediaServiceNames[v.mode] + " · " + v.origin + " · " + v.model]);
+        for (const [mode, caption] of items) {
           const label = appElement("label", "");
           const toggle = appElement("input", "");
           toggle.type = "checkbox";
@@ -9231,11 +9237,12 @@
             const selected = services.querySelectorAll("input:checked");
             if (!selected.length) return;
             const grant = { ...approval };
-            for (const item of selected) grant[item.value] = true;
+            if (voice) grant.voice_ids = Array.from(selected, item => item.value).join(",");
+            else for (const item of selected) grant[item.value] = true;
             onChange(grant);
             trust.disabled = busy;
           });
-          label.append(toggle, document.createTextNode(" " + mediaServiceNames[mode] + " · " + origin + " · " + model));
+          label.append(toggle, document.createTextNode(" " + caption));
           services.append(label);
         }
       } catch (error) { details.textContent = error.message; }
@@ -9244,15 +9251,19 @@
     row.append(input, check, details, services);
   }
   function nativeWorkshopSettings(tool, current) {
-    const media = Boolean(tool.native_media);
+    const media = Boolean(tool.native_media), voice = Boolean(tool.native_voice);
     const reader = Boolean(tool.native_reader), asr = Boolean(tool.native_asr || tool.native_tts);
     const audio = tool.id === "audio-workshop";
-    const setting = tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output;
+    const setting = tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output;
     const { manifest, python_sha256: python } = setting;
     const box = appElement("div", "", "project-tool-permissions native-project-settings");
     const busy = current.loading || Boolean(current.applying);
     const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
-    if (media) {
+    if (voice) {
+      box.append(appElement("strong", "登记声线合成 · 按入口授权"),
+        appElement("span", "先在项目开发中为该入口允许新建文件。填写本机 GPT-SoVITS 声线登记文件路径，核对运行程序后，只勾选有权使用的声线。"),
+        appElement("span", "登记文件、程序和模型需放在家目录及微信项目目录外。AI 可见已选声线编号、语种和语速范围。只另存项目 WAV，不自动发送。"));
+    } else if (media) {
       box.append(appElement("strong", "媒体理解 · 按入口授权"),
         appElement("span", "先在项目开发中允许该入口读取项目。核对服务地址和模型后，勾选允许的用途。只处理批准后的新请求。"),
         appElement("span", "指定素材和提示词会发往所选服务，可能计费。结果交给当前 AI。只需本机转写时请用 audio.cpp。"),
@@ -9278,14 +9289,16 @@
     const addPermission = (row, scope, output) => {
       const { caller, review, approved, active, unavailable } = scope;
       const synthesis = asr && output;
-      const name = labels[caller], action = media ? "媒体理解" : synthesis ? "合成语音" : asr ? "转写" : reader ? "联网" : audio ? "剪辑" : output ? "另存" : "查读";
+      const name = labels[caller], action = voice ? "登记声线合成" : media ? "媒体理解" : synthesis ? "合成语音" : asr ? "转写" : reader ? "联网" : audio ? "剪辑" : output ? "另存" : "查读";
       if (unavailable) row.append(appElement("span", action + "授权记录无法读取，已拒绝接入。"));
-      else if (active && media) {
+      else if (active && voice) {
+        row.append(appElement("span", "已批准声线 " + scope.voice_ids.split(",").join("、") + " · " + scope.resources));
+      } else if (active && media) {
         const modes = Object.keys(mediaServiceNames).filter(key => scope.media?.[key]).map(key => mediaServiceNames[key]);
         row.append(appElement("span", "已批准" + modes.join("、") + " · " + scope.resources));
       } else if (active) row.append(appElement("span", "已批准" + action + (asr ? " · " + scope.resources + " · 调用时复核资源" : "")));
       else if (approved) row.append(appElement("span", reader ? "联网授权已失效，请核对主人及工具版本。" : action + "授权已失效，请核对项目权限和工具版本。"));
-      if (manifest && !review && !unavailable) row.append(appElement("span", reader ? "请核对当前主人和工具安装目录。" : action + "需在「项目开发」批准" + name + (audio || output ? "读取项目并勾选新建文件。" : "访问项目目录。")));
+      if (manifest && !review && !unavailable) row.append(appElement("span", reader ? "请核对当前主人和工具安装目录。" : action + "需在「项目开发」批准" + name + (audio || output || voice ? "读取项目并勾选新建文件。" : "访问项目目录。")));
       if (review && !active) {
         const label = appElement("label", "");
         const trust = appElement("input", "");
@@ -9296,7 +9309,7 @@
         allow.type = "button";
         allow.disabled = true;
         let verified;
-        if (media) mediaReviewFields(row, name, manifest, scope, trust, allow, busy, value => { verified = value; });
+        if (media || voice) serviceReviewFields(row, name, manifest, scope, trust, allow, busy, voice, value => { verified = value; });
         if (asr) {
           const input = appElement("input", "");
           input.type = "text";
@@ -9334,9 +9347,9 @@
           });
           row.append(input, check, details);
         }
-        trust.addEventListener("change", () => { allow.disabled = busy || !trust.checked || ((asr || media) && !verified); });
+        trust.addEventListener("change", () => { allow.disabled = busy || !trust.checked || ((asr || media || voice) && !verified); });
         allow.addEventListener("click", () => {
-          if (!allow.disabled) void saveNativeProject(tool, { action: "approve", caller, review, [media ? "media" : synthesis ? "tts" : "asr"]: verified }, output);
+          if (!allow.disabled) void saveNativeProject(tool, { action: "approve", caller, review, [voice ? "voice" : media ? "media" : synthesis ? "tts" : "asr"]: verified }, output);
         });
         row.append(label, allow);
       }
@@ -9524,8 +9537,8 @@
       detail.append(summary);
       if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
       if (tool.native_comfy) detail.append(nativeComfySettings(tool, current));
-      if (tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));
-      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_comfy || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output)) {
+      if (tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));
+      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_comfy || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output)) {
         card.append(detail);
         return card;
       }
@@ -9629,7 +9642,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_comfy || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_comfy || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
       }

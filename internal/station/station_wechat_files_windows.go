@@ -14,6 +14,7 @@ import (
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/portablebridge"
+	"wechat-bot/internal/voicebridge"
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/documentbridge"
@@ -30,6 +31,7 @@ func wechatFileRight(op string) bool {
 }
 
 type wechatFiles struct {
+	voice        voicebridge.Approval
 	media        mediabridge.Approval
 	tts          asrbridge.Approval
 	asr          asrbridge.Approval
@@ -106,6 +108,12 @@ func (t *stationAttachmentTools) wechatFiles(ctx context.Context) (*wechatFiles,
 	// Workshop access never inherits the account-wide or group root.
 	if !in.IsGroup && !in.Surf && !in.Preview && !in.ReportOnly && in.Thread == in.Sender {
 		if in.PrivateQuote == "" && in.TaskID == "" && !in.HistoricalReview && !in.BackgroundResult && !in.ConversationDelivery {
+			if grant, e := s.readWorkshopApproval(voiceWorkshop, "wechat"); e == nil && p.Allows("server_write") && grant.Voice.Allowed(p.dir) {
+				if _, e = s.speechPackage(voiceWorkshop, grant, a.Revision, sent); e == nil {
+					p.voice = grant.Voice
+					p.pin = localCheckpointKey(p.pin, grant)
+				}
+			}
 			if grant, e := s.readWorkshopApproval(mediaWorkshop, "wechat"); e == nil && grant.Media.Allowed(p.dir) {
 				if _, e = s.mediaPackage(grant, a.Revision, sent); e == nil {
 					p.media = grant.Media
@@ -186,6 +194,13 @@ func (t *stationAttachmentTools) listWechatFiles(ctx context.Context) []mcptools
 		tool.Name = wechatFilePrefix + "media"
 		tool.Description = "仅当前微信本人私聊的项目。" + tool.Description
 		rows = append(rows, tool)
+	}
+	if g.voice.Tool.Descriptor != "" {
+		if tool := voicebridge.Tool(g.voice, g.dir); tool.Name != "" {
+			tool.Name = wechatFilePrefix + "voice"
+			tool.Description = "仅当前微信本人私聊的项目。" + tool.Description
+			rows = append(rows, tool)
+		}
 	}
 	if g.tts.Tool.Descriptor != "" {
 		tool := asrbridge.SpeechTool()
@@ -280,7 +295,11 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 		g, action = g.account, suffix
 	}
 	op := "server_" + action
-	if action == "synthesize" {
+	if action == "voice" {
+		if !g.voice.Allowed(g.dir) || !g.Allows("server_write") {
+			return "", errWechatProject
+		}
+	} else if action == "synthesize" {
 		if g.tts.Tool.Descriptor == "" || !g.Allows("server_write") {
 			return "", errWechatProject
 		}
@@ -362,6 +381,15 @@ func (t *stationAttachmentTools) callWechatFile(ctx context.Context, name string
 	ordinal := t.fileTurn.ordinal
 	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
 		return g.CreateProduct(ctx, "wechat", tools, catalog, t.trace.TraceID, ordinal, path, src, size, digest, check, log)
+	}
+	if action == "voice" {
+		releaseVoice := s.markActive(voiceWorkshop.id)
+		defer releaseVoice()
+		tool, pkg := voicebridge.Discover(tools, catalog)
+		if tool != g.voice.Tool {
+			return "", errWechatProject
+		}
+		return voicebridge.Synthesize(ctx, g.voice, g.dir, pkg, portablebridge.Input{Validate: check, Watch: check}, raw, save)
 	}
 	if action == "synthesize" {
 		releaseTTS := s.markActive(ttsWorkshop.id)

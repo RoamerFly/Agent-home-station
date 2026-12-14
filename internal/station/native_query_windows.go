@@ -24,10 +24,13 @@ import (
 	"wechat-bot/internal/mediabridge"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workspacefs"
 )
 
 type nativeTurn struct {
+	voice        workshopApproval
+	voiceUsed    bool
 	media        workshopApproval
 	mediaUsed    bool
 	tts          workshopApproval
@@ -57,6 +60,7 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 	if err == nil && caller != "wechat" && a.Targets[caller] != "" {
 		t.native = &nativeTurn{live: live, approval: a, caller: caller}
 		t.native.media, _ = t.projectTools.readWorkshopApproval(mediaWorkshop, caller)
+		t.native.voice, _ = t.projectTools.readWorkshopApproval(voiceWorkshop, caller)
 		t.native.tts, _ = t.projectTools.readWorkshopApproval(ttsWorkshop, caller)
 		t.native.asr, _ = t.projectTools.readWorkshopApproval(asrWorkshop, caller)
 		t.native.document, _ = t.projectTools.readWorkshopApproval(documentWorkshop, caller)
@@ -99,6 +103,11 @@ func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	}
 	if t.native.mediaUsed {
 		if _, e := t.workspaceMediaPackage(); e != nil {
+			return e
+		}
+	}
+	if t.native.voiceUsed {
+		if _, e := t.speechPackage(voiceWorkshop); e != nil {
 			return e
 		}
 	}
@@ -184,6 +193,11 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	}
 	if _, e := t.workspaceMediaPackage(); e == nil {
 		tools = append(tools, mediabridge.Tool(t.native.media.Media))
+	}
+	if _, e := t.speechPackage(voiceWorkshop); e == nil {
+		if tool := voicebridge.Tool(t.native.voice.Voice, t.projectTools.voiceRoot(t.native.caller)); tool.Name != "" {
+			tools = append(tools, tool)
+		}
 	}
 	if _, e := t.speechPackage(ttsWorkshop); e == nil {
 		tools = append(tools, asrbridge.SpeechTool())

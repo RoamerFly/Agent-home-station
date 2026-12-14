@@ -11,8 +11,46 @@ import (
 	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/portablebridge"
+	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/websession"
 )
+
+const nativeVoiceRoute = "/api/local/project-tools/station-speech/native"
+
+var voiceWorkshop = workshop{"station-speech", "registered-voice", ">=0.1.3 <0.2.0", "登记声线合成"}
+
+func (k workshop) nativeSpeech() bool { return k.speech() || k == voiceWorkshop }
+
+func (s *localProjectTools) voiceRoot(caller string) string {
+	if caller == "wechat" {
+		return filepath.Join(s.home.root, "WeChat Projects")
+	}
+	return filepath.Join(s.home.root, "home")
+}
+func (s *localProjectTools) voiceReviewRoute(owner *websession.Store, mux *http.ServeMux) {
+	s.workshopApprovalRoute(voiceWorkshop, nativeVoiceRoute, owner, mux)
+	mux.HandleFunc("POST "+nativeVoiceRoute+"/inspect", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Source string `json:"source"`
+		}
+		if !websession.Decode(w, r, &q) {
+			return
+		}
+		dir := s.options.CatalogDirectory
+		catalog, e := pluginhost.DiscoverTools(dir)
+		if e != nil {
+			websession.Fail(w, 409, voicebridge.ErrAccess.Error())
+			return
+		}
+		tool, _ := voicebridge.Discover(dir, catalog)
+		review, e := voicebridge.Inspect(r.Context(), tool, q.Source)
+		if e != nil {
+			websession.Fail(w, 409, e.Error())
+			return
+		}
+		websession.Respond(w, 200, review)
+	}))
+}
 
 const nativeASRRoute = "/api/local/project-tools/audio-cpp/native"
 
@@ -88,6 +126,13 @@ func (s *localProjectTools) speechPackage(kind workshop, a workshopApproval, pro
 	if e != nil {
 		return portablebridge.Package{}, asrbridge.ErrAccess
 	}
+	if kind == voiceWorkshop {
+		tool, pkg := voicebridge.Discover(dir, catalog)
+		if tool.Descriptor != a.Manifest || tool != a.Voice.Tool || !a.Voice.Allowed(s.voiceRoot(a.Caller)) {
+			return portablebridge.Package{}, voicebridge.ErrAccess
+		}
+		return pkg, nil
+	}
 	tool, pkg := asrbridge.Discover(dir, catalog)
 	if tool != a.speechApproval(kind).Tool || tool.Descriptor != a.Manifest {
 		return portablebridge.Package{}, asrbridge.ErrAccess
@@ -101,11 +146,14 @@ func (t *localToolSet) speechPackage(kind workshop) (portablebridge.Package, err
 		return portablebridge.Package{}, asrbridge.ErrAccess
 	}
 	original := n.asr
-	if kind == ttsWorkshop {
+	if kind == ttsWorkshop || kind == voiceWorkshop {
 		if !t.nativeWritable() || !slices.Contains(n.approval.Writes[n.caller], "server_write") {
 			return portablebridge.Package{}, asrbridge.ErrAccess
 		}
 		original = n.tts
+		if kind == voiceWorkshop {
+			original = n.voice
+		}
 	}
 	if original.Manifest == "" || t.inspectOnly || t.publicUseOnly || !n.live() || n.caller != projectCaller(t.creatorApp) || t.projectPaused() {
 		return portablebridge.Package{}, asrbridge.ErrAccess
@@ -122,6 +170,9 @@ func (t *localToolSet) callWorkspaceSpeech(ctx context.Context, name string, raw
 		return "", e
 	}
 	kind := asrWorkshop
+	if name == nativeVoiceName {
+		kind = voiceWorkshop
+	}
 	if name == nativeSpeechName {
 		kind = ttsWorkshop
 	}
@@ -129,11 +180,13 @@ func (t *localToolSet) callWorkspaceSpeech(ctx context.Context, name string, raw
 	if e != nil {
 		return "", e
 	}
-	release := t.projectTools.markActive(asrWorkshop.id)
+	release := t.projectTools.markActive(kind.id)
 	defer release()
 	n := t.native
 	n.used = true
-	if kind == ttsWorkshop {
+	if kind == voiceWorkshop {
+		n.voiceUsed = true
+	} else if kind == ttsWorkshop {
 		n.ttsUsed = true
 	} else {
 		n.asrUsed = true
@@ -146,6 +199,12 @@ func (t *localToolSet) callWorkspaceSpeech(ctx context.Context, name string, raw
 		return e
 	}
 	in := portablebridge.Input{Access: access, Version: n.approval.Targets[n.caller], Root: "projects", Validate: t.ValidateGenerationSources, Watch: watch}
+	if kind == voiceWorkshop {
+		if t.traceID == "" {
+			return "", errDirectoryDenied
+		}
+		return voicebridge.Synthesize(ctx, n.voice.Voice, t.projectTools.voiceRoot(n.caller), pkg, in, raw, t.productWriter(ctx, kind, n.voice))
+	}
 	if kind == ttsWorkshop {
 		if t.traceID == "" {
 			return "", errDirectoryDenied
