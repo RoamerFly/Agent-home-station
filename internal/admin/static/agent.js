@@ -2,7 +2,7 @@
  'use strict';
  const $=s=>document.querySelector(s), api=(...args)=>window.WechatAdmin.api(...args);
  const state={settings:null,workspace:null,busy:false,dirty:false};
- const ids={station_originals:'agent-station-originals',read_conversations:'agent-read-conversations',external_owner_only:'agent-external-owner-only',cross_conversation:'agent-cross-conversation'};
+ const ids={station_forward:'agent-station-forward',station_originals:'agent-station-originals',read_conversations:'agent-read-conversations',external_owner_only:'agent-external-owner-only',cross_conversation:'agent-cross-conversation'};
  const actions={rename:'修改群名',my_name:'修改自己的群名片',mute:'设置消息免打扰',clear_announcement:'清空群公告',recall:'撤回本账号消息',add_members:'邀请成员',remove_members:'移出成员',leave:'退出群聊'};
  const labels={expired:'已过期',submitting:'提交中',pending:'待执行',waiting:'等待中',running:'执行中',waiting_delivery:'交付中',completed:'已完成',stopped:'已结束',cancelled:'已取消',needs_review:'续办已停止',failed:'执行失败'};
  const lines=id=>$(id).value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);

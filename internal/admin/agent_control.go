@@ -26,6 +26,7 @@ import (
 type agentSettings struct {
 	Revision          int               `json:"revision"`
 	Enabled           bool              `json:"enabled"`
+	StationForward    bool              `json:"station_forward"`
 	StationOriginals  bool              `json:"station_originals"`
 	ReadConversations bool              `json:"read_conversations"`
 	TasksEnabled      bool              `json:"tasks_enabled"`

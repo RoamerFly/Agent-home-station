@@ -86,11 +86,25 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 		return errScheduleChanged
 	}
 	target := t.Reminder.Target
+	send := linuxnative.ToolSend{ThreadID: target, Kind: "text", Text: t.Reminder.Text}
+	if a := t.Attachment; a != nil {
+		send.Kind, send.Text, send.SourceID = a.Kind, "", a.Upload
+	}
 	native, ok := s.m.native.(nativeTools)
 	if !ok {
 		return s.transition(&t, "needs_review", "当前微信服务不支持回执查询")
 	}
 	key := "reminder-" + t.ID
+	send.IdempotencyKey = key
+	check := func() error {
+		if s.liveKind(ctx, target, send.Kind) != nil || s.checkOrigin(ctx, store, t) != nil {
+			return errScheduleAccess
+		}
+		if t.Attachment != nil {
+			return s.validateAttachment(ctx, store, t)
+		}
+		return nil
+	}
 	var status linuxnative.ToolStatus
 	var err error
 	if t.State == "waiting" {
@@ -100,7 +114,7 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 		if time.Now().Before(t.Reminder.Due) {
 			return errScheduleChanged
 		}
-		if s.live(ctx, target) != nil || s.checkOrigin(ctx, store, t) != nil {
+		if check() != nil {
 			if ctx.Err() != nil {
 				return s.transition(&t, "paused", "权限核对中断，请核对后改期")
 			}
@@ -111,10 +125,10 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 			if err = s.transition(&t, "waiting_delivery", "已锁定本条消息，正在提交或核对回执"); err != nil {
 				return err
 			}
-			if s.live(ctx, target) != nil || s.checkOrigin(ctx, store, t) != nil {
+			if check() != nil {
 				return s.transition(&t, "stopped", "提交前未能核对登录、授权或原消息，未发送")
 			}
-			status, err = s.m.submitWechat(ctx, native, linuxnative.ToolSend{ThreadID: target, Kind: "text", Text: t.Reminder.Text, IdempotencyKey: key})
+			status, err = s.m.submitWechat(ctx, native, send)
 		} else if err != nil {
 			return s.transition(&t, "paused", "原发送编号暂时无法核对，未提交，请核对后改期")
 		}
@@ -132,8 +146,14 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 	}
 	state, result := "waiting_delivery", "尚无可验证回执，只核对原发送，不重复提交"
 	if err == nil && status.ThreadID == target && status.ID != "" && (status.AccountID == "" || status.AccountID == s.account) &&
-		(status.Kind == "" || status.Kind == "text") && (t.Reminder.Job == "" || t.Reminder.Job == status.ID) {
+		matchesScheduledReceipt(send, status) && (t.Reminder.Job == "" || t.Reminder.Job == status.ID) {
 		t.Reminder.Job = status.ID
+		if send.Kind == "voice" {
+			status = scheduledVoiceReceipt(t.Attachment, status)
+			if status.State == "partial" {
+				result = "语音分段回执不完整，只核对原任务"
+			}
+		}
 		switch status.State {
 		case "accepted":
 			if status.ServerID != "" {

@@ -21,15 +21,16 @@ type stationSchedule struct {
 	ai                   DesktopAI
 }
 type scheduledText struct {
-	ID          string           `json:"id"`
-	State       string           `json:"state"`
-	Updated     time.Time        `json:"updated"`
-	Title       string           `json:"title"`
-	Reminder    reminderSpec     `json:"reminder"`
-	LastResult  string           `json:"last_result,omitempty"`
-	Next        time.Time        `json:"next"`
-	Origin      *scheduledOrigin `json:"origin,omitempty"`
-	Fingerprint string           `json:"fingerprint"`
+	ID          string               `json:"id"`
+	State       string               `json:"state"`
+	Updated     time.Time            `json:"updated"`
+	Title       string               `json:"title"`
+	Reminder    reminderSpec         `json:"reminder"`
+	LastResult  string               `json:"last_result,omitempty"`
+	Next        time.Time            `json:"next"`
+	Origin      *scheduledOrigin     `json:"origin,omitempty"`
+	Attachment  *scheduledAttachment `json:"attachment,omitempty"`
+	Fingerprint string               `json:"fingerprint"`
 }
 type scheduledOrigin struct {
 	Thread, Sender, Trace, Event, Hash, Pin, Epoch, MessageTime string
@@ -126,7 +127,11 @@ func (s *stationSchedule) list() ([]scheduledText, error) {
 	return items, nil
 }
 func (t scheduledText) public() map[string]any {
-	return map[string]any{"station": true, "id": t.ID, "state": t.State, "updated": t.Updated, "title": t.Title, "requested_text": t.Reminder.Text, "reminder": t.Reminder, "last_result": t.LastResult, "due_at": t.Reminder.Due, "from_agent": t.Origin != nil}
+	out := map[string]any{"station": true, "id": t.ID, "state": t.State, "updated": t.Updated, "title": t.Title, "requested_text": t.Reminder.Text, "reminder": t.Reminder, "last_result": t.LastResult, "due_at": t.Reminder.Due, "from_agent": t.Origin != nil}
+	if a := t.Attachment; a != nil {
+		out["attachment"] = map[string]any{"kind": a.Kind, "filename": a.Name, "bytes": a.Bytes, "variant": a.Variant, "sha256": a.Hash, "source_thread_id": a.Thread, "accepted_parts": a.AcceptedParts, "total_parts": a.TotalParts}
+	}
+	return out
 }
 func (t scheduledText) active() bool {
 	switch t.State {
@@ -137,6 +142,9 @@ func (t scheduledText) active() bool {
 }
 
 func (s *stationSchedule) live(ctx context.Context, target string) error {
+	return s.liveKind(ctx, target, "text")
+}
+func (s *stationSchedule) liveKind(ctx context.Context, target, kind string) error {
 	if !s.current() || ctx.Err() != nil {
 		return errScheduleChanged
 	}
@@ -146,7 +154,7 @@ func (s *stationSchedule) live(ctx context.Context, target string) error {
 	cfg := m.config
 	m.mu.Unlock()
 	settings := m.agent.config()
-	if lease == nil || lease.ctx.Err() != nil || !cfg.Enabled || !cfg.linked() || *cfg.AI != s.ai || !cfg.Companion.Enabled || !cfg.Companion.Permissions.ReplyText || !settings.Enabled || !settings.TasksEnabled || !validID(target) || m.draining() || m.checkWechatSubmission(ctx) != nil {
+	if lease == nil || lease.ctx.Err() != nil || !cfg.Enabled || !cfg.linked() || *cfg.AI != s.ai || !cfg.Companion.Enabled || !canSendScheduled(cfg, kind) || !settings.Enabled || !settings.TasksEnabled || !validID(target) || m.draining() || m.checkWechatSubmission(ctx) != nil {
 		return errScheduleAccess
 	}
 	if ok, e := m.authorizeConversation(ctx, target); e != nil || !ok {
@@ -161,6 +169,12 @@ func (s *stationSchedule) checkOrigin(ctx context.Context, store *companion.Stor
 	o := t.Origin
 	if o == nil {
 		return nil
+	}
+	if t.Attachment != nil {
+		cfg := s.m.agent.config()
+		if !cfg.StationOriginals || !cfg.StationForward {
+			return errScheduleAccess
+		}
 	}
 	if store == nil || o.Sender != t.Reminder.Target || o.Pin == "" || o.Epoch == "" {
 		return errScheduleAccess
@@ -241,6 +255,9 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 			}
 		}
 		if c.Text != nil {
+			if t.Attachment != nil {
+				return empty, errors.New("附件任务只允许修改标题和时间")
+			}
 			if strings.TrimSpace(*c.Text) == "" || len(*c.Text) > 4096 {
 				return empty, errors.New("请输入消息，微信单条文字最多 4096 个 UTF-8 字节")
 			}

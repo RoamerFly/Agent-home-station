@@ -54,10 +54,11 @@ type stationOriginal struct {
 	scope, thread, event string
 	revision, index      int
 	authorize            func(context.Context) error
+	playableVoice        bool
 }
 type originalInfo struct {
-	filename, kind string
-	media          linuxnative.VerifiedIncomingMedia
+	filename, kind, binding string
+	media                   linuxnative.VerifiedIncomingMedia
 }
 
 var errOriginal = errors.New("无法核对当前来源的附件，请检查登录、授权、收件记录和消息版本")
@@ -150,7 +151,18 @@ func (o stationOriginal) withOriginal(ctx context.Context, use func(*os.File, or
 		c := o.m.config
 		return c.linked() && !c.ConnectionPaused && c.Companion.Permissions.Remember && stationMediaEnabled(c, before.Kind) && o.scope == o.m.desktopRoundScopeLocked()
 	}}
-	media, err := n.StreamVerifiedIncomingMedia(ctx, before.Message, before.Kind, 512<<20, writer)
+	var media linuxnative.VerifiedIncomingMedia
+	if o.playableVoice && before.Kind == "voice" {
+		voice, ok := n.(interface {
+			StreamVerifiedPlayableVoice(context.Context, string, int64, io.Writer) (linuxnative.VerifiedIncomingMedia, error)
+		})
+		if !ok {
+			return errOriginalTransfer
+		}
+		media, err = voice.StreamVerifiedPlayableVoice(ctx, before.Message, 512<<20, writer)
+	} else {
+		media, err = n.StreamVerifiedIncomingMedia(ctx, before.Message, before.Kind, 512<<20, writer)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -171,5 +183,5 @@ func (o stationOriginal) withOriginal(ctx context.Context, use func(*os.File, or
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return errOriginalTransfer
 	}
-	return use(f, originalInfo{filename: before.Filename, kind: before.Kind, media: media})
+	return use(f, originalInfo{filename: before.Filename, kind: before.Kind, media: media, binding: before.AssetID()})
 }

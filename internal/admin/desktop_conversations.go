@@ -140,7 +140,7 @@ func (a *stationConversationAccess) checkHistory(ctx context.Context) error {
 }
 func (a *stationConversationAccess) RequestScopedMemory() bool { return a.read }
 func (a *stationConversationAccess) EphemeralToolResult(name string) bool {
-	return name == "wechat_conversations" || name == "wechat_read" || name == "wechat_message_read" || name == "tool_output_read" || name == "wechat_file_read" || name == "agent_reminder" || name == "agent_clock"
+	return name == "wechat_conversations" || name == "wechat_read" || name == "wechat_message_read" || name == "tool_output_read" || name == "wechat_file_read" || name == "wechat_forward_file" || name == "agent_reminder" || name == "agent_clock"
 }
 func (a *stationConversationAccess) AgentContext(context.Context) string {
 	if a.pin == "" {
@@ -189,7 +189,9 @@ func (a *stationConversationAccess) Call(ctx context.Context, name string, args 
 	a.epoch = epoch
 	var value any
 	var err error
-	if name == "agent_reminder" || name == "agent_clock" {
+	if name == "wechat_forward_file" {
+		value, err = a.forwardToOwner(ctx, args)
+	} else if name == "agent_reminder" || name == "agent_clock" {
 		value, err = a.scheduleTool(ctx, name, args)
 	} else {
 		value, err = a.historyQuery(ctx, name, args)

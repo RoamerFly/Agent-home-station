@@ -59,13 +59,81 @@
        notice.textContent='已请求浏览器保存 · '+(({original:'原件',encoded:'微信编码语音',standard:'标准图片',normal:'普通视频',normal_cdn_rendition:'平台转码视频'})[variant]||'平台版本')+' · '+data.size+' 字节';
       }catch(error){if(p.alive())notice.textContent=error.message}finally{action.disabled=false}
      });
-     const notice=el(row,'span','从微信获取到本机，不交给模型。','hint');
+     button(row,'转发…',()=>forwardAttachment(scope,e,index,m.filename||label));
+     const notice=el(row,'span','下载到本机无需授权模型。','hint');
      notice.setAttribute('role','status');
     }
    }
    el(p.body,'pre',e.text,'readable-full-text');
    if(e.role==='user'&&e.revision>0)button(p.body,'更正关系',()=>correctRelationship(scope,e));
   } catch(error){if(p.alive())status.textContent=error.message}
+ }
+ async function forwardAttachment(scope,event,index,label){
+  const panel=window.WechatDialogs.open({title:'转发附件',subtitle:'核对接收会话后提交。定时转发会先暂存附件，到期时再次核对权限和来源。'});
+  const account=window.WechatAccountContext?.id;
+  el(panel.body,'strong',label);
+  const status=el(panel.body,'p','正在读取可接收的会话…','hint');
+  status.setAttribute('role','status');
+  try{
+   const {station_schedule:schedule}=await api('/api/agent');
+   if(!panel.alive())return;
+   if(account!==window.WechatAccountContext?.id||!schedule||!scope.endsWith('.'+schedule.source_scope))throw new Error('账号或 AI 来源已切换，请返回会话重新选择。');
+   if(!schedule.targets?.length)throw new Error('请先配置回复范围。');
+   const form=el(panel.body,'form',undefined,'reminder-editor');
+   const target=el(el(form,'label','接收会话'),'select');
+   target.required=true;
+   target.add(new Option('请选择联系人或群聊',''));
+   for(const id of schedule.targets){
+    const name=window.WechatNames.display(id);
+    target.add(new Option(name&&name!==id?name+' · '+id:id,id));
+   }
+   const mode=el(el(form,'label','转发时间'),'select');
+   mode.add(new Option('立即转发','now'));
+   mode.add(new Option('定时转发','later'));
+   const date=field(form,'发送时间（本机时区）','','datetime-local');
+   const summary=el(form,'p','','hint');
+   const send=el(form,'button','确认转发','primary');
+   send.type='submit';
+   function refresh(){
+    const later=mode.value==='later';
+    date.parentElement.hidden=!later;
+    date.required=later;
+    send.disabled=!target.value;
+    send.textContent=later?'确认定时转发':'确认立即转发';
+    summary.textContent=target.value?'接收会话 · '+target.selectedOptions[0].text:'';
+   }
+   mode.addEventListener('change',refresh);
+   target.addEventListener('change',refresh);
+   refresh();
+   status.textContent='需保持 Agent 运行和工作站连接。已提交微信的消息不能通过取消任务撤回。';
+   const key=crypto.randomUUID();
+   form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    if(send.disabled||!form.reportValidity())return;
+    if(account!==window.WechatAccountContext?.id){status.textContent='账号已切换，请重新打开来源。';return}
+    const data={request_key:key,expected_revision:event.revision,media_index:index,target_thread_id:target.value,immediate:mode.value==='now'};
+    if(!data.immediate){
+     const due=new Date(date.value);
+     if(!(due.getTime()>Date.now())){status.textContent='请选择未来的发送时间。';return}
+     data.run_at=due.toISOString();
+    }
+    send.disabled=target.disabled=mode.disabled=date.disabled=true;
+    status.textContent='正在核对附件和接收会话，请稍候…';
+    try{
+     const url='/api/memory/'+encodeURIComponent(scope)+'/sources/'+encodeURIComponent(event.id)+'/forward';
+     const item=await api(url,{method:'POST',json:data});
+     if(!panel.alive())return;
+     form.replaceChildren();
+     status.textContent=item.state==='waiting'?'已加入待发队列，请在「提醒任务」查看进度和微信回执。':'该任务已有记录，请在「提醒任务」核对状态。';
+     el(form,'p',item.attachment.filename+' · '+item.attachment.bytes+' 字节 · '+item.reminder.target);
+    }catch(error){
+     if(!panel.alive())return;
+     status.textContent=error.message+' 如提交结果不明，请先核对「提醒任务」。';
+     target.disabled=mode.disabled=date.disabled=false;
+     refresh();
+    }
+   });
+  }catch(error){if(panel.alive())status.textContent=error.message}
  }
  function memoryChanged(scope){
   window.dispatchEvent(new CustomEvent('wechat-admin:memory-repaired',{detail:{scope}}));

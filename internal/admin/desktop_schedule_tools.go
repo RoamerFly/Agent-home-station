@@ -71,18 +71,10 @@ func (a *stationConversationAccess) scheduleTool(ctx context.Context, name strin
 		if a.trace.IsGroup && r.Destination == "current" {
 			return nil, argumentError("$.destination", "此来源的提醒仅发起人本人私聊可收，请确认私聊目标")
 		}
-		if a.trace.FreshRoundRetry || a.trace.FreshRoundLineage {
-			return nil, errScheduleAccess
+		origin, e = a.scheduleOrigin(ctx)
+		if e != nil {
+			return nil, e
 		}
-		ref, ok := a.store.SourceForInput(a.trace)
-		if !ok || ref.EventID == "" {
-			return nil, errScheduleAccess
-		}
-		ev, e := a.store.ReadEvent(ctx, []string{companion.ScopeID("wechat", a.trace.Account, a.trace.Thread)}, ref.EventID)
-		if e != nil || ev.Role != "user" || ev.Trace != a.trace.TraceID || ev.Sender != a.trace.Sender || ev.Source == nil {
-			return nil, errScheduleAccess
-		}
-		origin = &scheduledOrigin{Thread: a.trace.Thread, Sender: a.trace.Sender, Trace: a.trace.TraceID, Event: ev.ID, Revision: ev.Revision, Hash: ev.Hash, Pin: a.MemoryResultAuthorization(), Epoch: a.epoch, MessageTime: a.trace.MessageTime}
 		r.Target = a.trace.Sender
 	}
 	t, e := queue.change(ctx, r.scheduleChange, origin, a.trace.Sender)
@@ -90,4 +82,19 @@ func (a *stationConversationAccess) scheduleTool(ctx context.Context, name strin
 		return nil, e
 	}
 	return t.public(), nil
+}
+
+func (a *stationConversationAccess) scheduleOrigin(ctx context.Context) (*scheduledOrigin, error) {
+	if a.trace.FreshRoundRetry || a.trace.FreshRoundLineage {
+		return nil, errScheduleAccess
+	}
+	ref, ok := a.store.SourceForInput(a.trace)
+	if !ok || ref.EventID == "" {
+		return nil, errScheduleAccess
+	}
+	ev, e := a.store.ReadEvent(ctx, []string{companion.ScopeID("wechat", a.trace.Account, a.trace.Thread)}, ref.EventID)
+	if e != nil || ev.Role != "user" || ev.Trace != a.trace.TraceID || ev.Sender != a.trace.Sender || ev.Source == nil {
+		return nil, errScheduleAccess
+	}
+	return &scheduledOrigin{Thread: a.trace.Thread, Sender: a.trace.Sender, Trace: a.trace.TraceID, Event: ev.ID, Revision: ev.Revision, Hash: ev.Hash, Pin: a.MemoryResultAuthorization(), Epoch: a.epoch, MessageTime: a.trace.MessageTime}, nil
 }

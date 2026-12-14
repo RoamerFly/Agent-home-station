@@ -15,7 +15,7 @@
  function showSchedule(schedule){
   state.schedule=schedule;
   $('#station-reminder-new').hidden=!schedule;
-  $('#reminder-hint').textContent=schedule?'工作站模式 · 仅显示本来源的定时消息。需保持 Agent 运行和工作站连接。离线错过的消息可改期，已提交的消息只核对回执。':reminderHint;
+  $('#reminder-hint').textContent=schedule?'工作站模式 · 仅显示本来源的定时消息和附件转发。需保持 Agent 运行和工作站连接。离线错过的消息可改期，已提交的消息只核对回执。':reminderHint;
  }
  function reminderStatus(t, tasks){
   if(t.station){
@@ -52,7 +52,7 @@
    const status = reminderStatus(item, tasks);
    node(head, 'small', status.label, status.completed ? 'reminder-completed' : '');
    const daily = item.reminder?.daily;
-   node(card, 'p', '类型：' + (daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
+   node(card, 'p', '类型：' + (item.attachment?'附件转发':daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
    const due = item.reminder?.due_at || item.next;
    if (due && (!daily || ['waiting','pending'].includes(item.state))) node(card, 'p', item.station?'到期（本机时间） · '+new Date(due).toLocaleString('zh-CN'):(daily ? '下次执行（北京时间）：' : '到期：') + time(due));
    const followUp = item.reminder?.follow_up_task_id && tasks.get(item.reminder.follow_up_task_id);
@@ -60,7 +60,13 @@
    if (item.reminder?.result_group) {
     node(card, 'p', '发送到：' + window.WechatNames.display(item.reminder.result_group), 'hint');
    }
-   node(card, 'p', item.requested_text || item.checkpoint || '未记录提醒内容');
+   if(item.attachment){
+    const a=item.attachment;
+    const variant=({original:'原件',standard:'标准图片',normal:a.kind==='voice'?'可播放语音':'普通视频',normal_cdn_rendition:'平台转码视频'})[a.variant]||a.kind;
+    node(card,'p',a.filename+' · '+variant+' · '+a.bytes+' 字节');
+    node(card,'p','来源会话 · '+window.WechatNames.display(a.source_thread_id),'hint');
+    if(a.total_parts)node(card,'p','语音分段已受理 '+a.accepted_parts+' / '+a.total_parts,'hint');
+   }else node(card, 'p', item.requested_text || item.checkpoint || '未记录提醒内容');
    if (item.last_result) node(card, 'p', item.last_result, 'hint');
    if (followUp && daily) node(card, 'p', '最近一轮：' + time(followUp.daily_occurrence?.scheduled_at) + ' · ' + reminderStatus(followUp, tasks).label, 'hint');
    else if (followUp?.checkpoint) node(card, 'p', followUp.checkpoint, 'hint');
@@ -109,7 +115,7 @@
  function renderStationReminder(card,actions,item){
   const target=item.reminder.target;
   const name=window.WechatNames.display(target);
-  const info=node(card,'p','接收会话 · '+(name&&name!==target?name+' · ':'')+target+(item.from_agent?' · 本人提醒':' · 手动创建'),'hint');
+  const info=node(card,'p','接收会话 · '+(name&&name!==target?name+' · ':'')+target+(item.from_agent?' · Agent 创建':' · 手动创建'),'hint');
   card.insertBefore(info,actions);
   if(item.reminder.job_id)card.insertBefore(node(card,'p','任务编号 '+item.reminder.job_id+(item.reminder.server_id?' · 受理编号 '+item.reminder.server_id:''),'hint'),actions);
   function action(label,key){
@@ -125,7 +131,7 @@
    });
   }
   if(['waiting','paused','expired'].includes(item.state)){
-   action('修改时间和内容','edit');
+   action(item.attachment?'修改时间和标题':'修改时间和内容','edit');
    if(item.state==='waiting')action('暂停','pause');
    if(item.state==='paused')action('恢复','resume');
    action('取消任务','cancel');
@@ -178,7 +184,7 @@
   if (daily) field('daily_timezone', '时区', {value:daily.timezone, max:64, required:true});
   if (item.reminder) {
    field('title', '标题', {value:item.title, max:120, required:true});
-   field('text', '提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:650, required:true});
+   if(!item.attachment)field('text', '提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:650, required:true});
    if (item.reminder.kind === 'execute' && item.owner_requested) {
     const group = item.reminder.result_group;
     field('delivery_group', '投递群名（留空发回原会话）', {value:group ? window.WechatNames.display(group) : '', max:128});

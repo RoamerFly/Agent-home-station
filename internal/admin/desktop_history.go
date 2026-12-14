@@ -18,6 +18,9 @@ func (a *stationConversationAccess) historyTools() []mcptools.Tool {
 	}
 	if a.m.agent != nil && a.m.agent.config().StationOriginals {
 		tools = append(tools, stationOriginalTool())
+		if cfg := a.m.agent.config(); cfg.StationForward && cfg.TasksEnabled {
+			tools = append(tools, stationForwardTool())
+		}
 	}
 	return tools
 }
