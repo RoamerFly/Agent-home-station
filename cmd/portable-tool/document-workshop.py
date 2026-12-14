@@ -14,6 +14,13 @@ from document_logic import (DocumentError, MAX_FILE_BYTES, basic_verify, file_di
                             reconstruct, revise_title, text_content)
 from owner_io import select_file
 import portable_pdf
+import portable_ocr
+
+
+def ocr_result(evidence):
+    if evidence.get("partial"):
+        return dict(ok=False, error=evidence["error"], partial=True, evidence=evidence)
+    return dict(ok=True, evidence=evidence)
 
 
 def process(args):
@@ -23,7 +30,11 @@ def process(args):
     if source.stat().st_size > MAX_FILE_BYTES:
         raise DocumentError("document_too_large")
     ext = source.suffix.lower()
-    if ext not in (".xlsx", ".docx", ".txt", ".json", ".pdf"):
+    recognizing = args.action == "ocr"
+    if recognizing and not args.output:
+        evidence = portable_ocr.recognize_file(source, args)
+        return ocr_result(evidence)
+    if not recognizing and ext not in (".xlsx", ".docx", ".txt", ".json", ".pdf"):
         raise DocumentError("document_format_unsupported")
     if args.action == "inspect":
         if ext == ".pdf":
@@ -50,14 +61,22 @@ def process(args):
     target = args.output.absolute()
     exporting = args.action == "export-pdf"
     extracting = args.action == "extract-text"
-    suffix = ".pdf" if exporting else ".txt" if extracting else ".docx"
+    suffix = ".pdf" if exporting else ".txt" if extracting or recognizing else ".docx"
     if not target.parent.is_dir() or target.suffix.lower() != suffix or os.path.isreserved(target):
         raise DocumentError("document_output_path_invalid")
     if os.path.lexists(target):
         raise DocumentError("document_output_exists")
     fingerprint = file_digest(source)
     with tempfile.TemporaryDirectory(prefix=".document-", dir=target.parent) as temp:
-        if extracting:
+        if recognizing:
+            evidence = portable_ocr.recognize_file(source, args)
+            if fingerprint != evidence["input_sha256"]:
+                raise DocumentError("document_input_changed")
+            if evidence.get("partial"):
+                return ocr_result(evidence)
+            staged = Path(temp) / "result.txt"
+            proof = portable_ocr.save_text(staged, evidence)
+        elif extracting:
             if ext != ".pdf":
                 raise DocumentError("document_pdf_required")
             staged = Path(temp) / "result.txt"
@@ -80,7 +99,7 @@ def process(args):
             layout = json.loads(data) if ext == ".json" else {
                 "blocks": [{"kind": "paragraph", "text": line} for line in data.splitlines()]}
             product = reconstruct(layout, Path(temp), "result.docx", title=args.title, title_font_size_pt=args.size)
-        if not exporting and not extracting:
+        if suffix == ".docx":
             staged = Path(product["path"])
             proof = basic_verify(staged, [args.title] if args.action == "create" and args.title else [])
             if not proof["ok"] or proof["sha256"] != product["sha256"]:
@@ -96,7 +115,9 @@ def process(args):
         except FileExistsError:
             raise DocumentError("document_output_exists") from None
         result = dict(ok=True, input_sha256=fingerprint, output=str(target), verification=proof)
-        if not exporting and not extracting:
+        if recognizing:
+            result["evidence"] = evidence
+        if suffix == ".docx":
             result["title_font_size_pt"] = args.size
         return result
 
@@ -104,11 +125,11 @@ def process(args):
 def parse():
     parser = argparse.ArgumentParser(prog="Tool.exe", description="文档工坊 · 读取、生成和校验本地文档")
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("inspect", "create", "revise-title", "verify", "export-pdf", "extract-text"):
+    for name in ("inspect", "create", "revise-title", "verify", "export-pdf", "extract-text", "ocr"):
         cmd = actions.add_parser(name)
         cmd.add_argument("--input", type=Path, required=True)
-        if name in ("inspect", "extract-text"):
-            cmd.add_argument("--start-page", type=int, default=1 if name == "extract-text" else None, help="PDF 起始页，从 1 开始")
+        if name in ("inspect", "extract-text", "ocr"):
+            cmd.add_argument("--start-page", type=int, default=None if name == "inspect" else 1, help="PDF 起始页，从 1 开始")
             cmd.add_argument("--page-limit", type=int, help="PDF 连续读取页数")
         if name == "inspect":
             cmd.add_argument("--offset", type=int, default=0)
@@ -116,6 +137,13 @@ def parse():
             cmd.add_argument("--layout", action="store_true")
             cmd.add_argument("--start-block", type=int)
             cmd.add_argument("--block-limit", type=int)
+        elif name == "ocr":
+            cmd.add_argument("--output", type=Path, help="可选，另存为新 TXT")
+            cmd.add_argument("--language", choices=portable_ocr.LANGUAGES, default="chi_sim+eng")
+            cmd.add_argument("--dpi", type=int, default=200, help="PDF 页面渲染分辨率，96 至 300")
+            cmd.add_argument("--psm", type=int, choices=(*range(3, 12), 13), default=6, help="Tesseract 页面分割模式")
+            cmd.add_argument("--timeout", type=float, default=90, help="每页每个处理步骤的超时秒数")
+            cmd.add_argument("--layout", action="store_true", help="附带词和行的位置、置信度")
         elif name == "verify":
             cmd.add_argument("--expect", action="append", default=[])
         else:
@@ -127,17 +155,46 @@ def parse():
     return parser.parse_args()
 
 
+def interactive_ocr(source):
+    first, count = 1, None
+    if source.suffix.lower() == ".pdf":
+        first = int(input("起始页，回车从第 1 页开始  ").strip() or "1")
+        limit = input("识别页数，回车直到末页  ").strip()
+        count = int(limit) if limit else None
+    output = None
+    if input("输入 S 另存为 TXT，回车只预览  ").strip().lower() == "s":
+        output = select_file(True, "txt", "UTF-8 文本", "*.txt", source.stem + "-识别.txt")
+    print("正在本机识别中英文。结果可能有误，请对照原件检查。")
+    result = process(argparse.Namespace(action="ocr", input=source, output=output, language="chi_sim+eng",
+                                        psm=6, dpi=200, timeout=90, start_page=first, page_limit=count, layout=False))
+    for page in result["evidence"]["pages"]:
+        print("第", page["source_page"], "页")
+        print(page["text"] or "未识别出文字。")
+    if result.get("partial"):
+        print("识别中断，未保存不完整文件。请从第", result["evidence"]["next_page"], "页继续。")
+        raise DocumentError(result["error"])
+    if output:
+        print("已保存", result["output"])
+
+
 def interactive():
     pdf = portable_pdf.available()
-    source = select_file(False, "docx", "Word / Excel / TXT" + (" / PDF" if pdf else ""),
-                         "*.docx;*.xlsx;*.txt" + (";*.pdf" if pdf else ""))
+    ocr = portable_ocr.available()
+    source = select_file(False, "docx", "Word / Excel / TXT" + (" / PDF" if pdf else "") + (" / 图片" if ocr else ""),
+                         "*.docx;*.xlsx;*.txt" + (";*.pdf" if pdf else "") + (";*.png;*.jpg;*.jpeg;*.bmp" if ocr else ""))
+    if source.suffix.lower() in portable_ocr.SIGNATURES:
+        return interactive_ocr(source)
     if source.suffix.lower() == ".txt":
         args = argparse.Namespace(action="create", input=source, title=input("新文档标题（可留空）  "), size=None)
     else:
         args = argparse.Namespace(action="inspect", input=source, offset=0, limit=1500, layout=False,
                                   start_block=None, block_limit=None, start_page=None, page_limit=None)
         if source.suffix.lower() == ".pdf":
-            if input("输入 T 提取文字另存为 TXT，回车逐页阅读  ").strip().lower() == "t":
+            hint = "输入 R 识别扫描件，" if ocr else ""
+            choice = input(hint + "输入 T 提取文字另存为 TXT，回车逐页阅读  ").strip().lower()
+            if ocr and choice == "r":
+                return interactive_ocr(source)
+            if choice == "t":
                 first = int(input("起始页，回车从第 1 页开始  ").strip() or "1")
                 count = input("提取页数，回车直到末页  ").strip()
                 target = select_file(True, "txt", "UTF-8 文本", "*.txt", source.stem + "-文字.txt")
@@ -199,6 +256,13 @@ def main():
         code = str(exc) if isinstance(exc, DocumentError) else "document_invalid_file_or_arguments"
         if console:
             print({"document_output_exists": "输出文件已存在，请换一个文件名。",
+                   "document_ocr_unavailable": "请使用带 OCR 的完整文档工坊包。",
+                   "document_ocr_format": "请使用 PNG、JPEG、BMP 或 PDF。",
+                   "document_ocr_empty": "未识别出文字，没有保存空文件。",
+                   "document_ocr_failed": "识别失败，请检查图片与随包语言文件。",
+                   "document_ocr_timeout": "处理超时，可缩小页数或用命令行调整超时。",
+                   "document_raster_size": "页面过大，请用命令行降低 --dpi 后重试。",
+                   "document_raster_failed": "无法渲染此页，请检查原文件和页码。",
                    "document_pdf_invalid": "PDF 无法读取，请检查文件是否完整。",
                    "document_pdf_encrypted": "此 PDF 已加密，请先提供已解密的副本。",
                    "document_requires_optional_runtime": "请使用含 PDF 支持的完整文档工坊包。",

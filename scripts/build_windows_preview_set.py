@@ -80,12 +80,12 @@ def build_base(work, output, revision):
     return row
 
 
-def build_one(work, output, revision, kind, key, label, runtime, document_runtime=None):
+def build_one(work, output, revision, kind, key, label, runtime, document_runtime=None, document_ocr=False):
     root = work / key
     pdf = document_runtime if key == "document-workshop" else None
     if pdf is not None:
-        label = "文档工坊（DOCX、XLSX、PDF）"
-    meta = build(kind, key, root, runtime if key == "wechat" else None, pdf)
+        label = "文档工坊（DOCX、XLSX、PDF、OCR）" if document_ocr else "文档工坊（DOCX、XLSX、PDF）"
+    meta = build(kind, key, root, runtime if key == "wechat" else None, pdf, document_ocr and pdf is not None)
     app = kind == "application"
     descriptor = "app.json" if app else "plugin.json"
     doc = json.loads((root / descriptor).read_bytes())
@@ -120,6 +120,8 @@ def guide(rows, revision):
     docs = ("文档工坊含独立 PDF 文字提取和 DOCX 导出，扫描件 OCR 另需环境。" if
             any(r["id"] == "document-workshop" and "PDF" in r["name"] for r in rows)
             else "文档基础包不含 OCR、PDF 转换或字体资源。")
+    if any(r["id"] == "document-workshop" and "OCR" in r["name"] for r in rows):
+        docs = "文档工坊含 PDF 查读与导出、图片及扫描 PDF 离线中英文 OCR。识别结果请对照原文检查。"
     old_names = []
     for item in migration_index(rows):
         choices = "<br>".join(f"{r['purpose']} `{r['archive']}`" for r in item["replacements"])
@@ -243,7 +245,9 @@ def build_installer(directory):
                    env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
 
 
-def assemble(output, runtime, document_runtime=None):
+def assemble(output, runtime, document_runtime=None, document_ocr=False):
+    if document_ocr and document_runtime is None:
+        raise ValueError("--document-ocr requires --document-runtime")
     revision, modified = source_state()
     if os.name != "nt" or modified:
         raise ValueError("Use clean Windows sources")
@@ -259,7 +263,7 @@ def assemble(output, runtime, document_runtime=None):
         for kind, components in (("application", APPS), ("tool", TOOLS)):
             for key, label in components.items():
                 print("Building", key, flush=True)
-                rows.append(build_one(work, candidate, revision, kind, key, label, runtime, document_runtime))
+                rows.append(build_one(work, candidate, revision, kind, key, label, runtime, document_runtime, document_ocr))
         write_json(candidate / "组件兼容性.json", dict(source_revision=revision, platform="windows-amd64",
                                                   channel="development-preview", components=rows,
                                                   legacy_tools=migration_index(rows)))
@@ -278,5 +282,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--wechat-runtime", type=Path, required=True)
     parser.add_argument("--document-runtime", type=Path)
+    parser.add_argument("--document-ocr", action="store_true")
     options = parser.parse_args()
-    assemble(options.output, options.wechat_runtime, options.document_runtime)
+    assemble(options.output, options.wechat_runtime, options.document_runtime, options.document_ocr)

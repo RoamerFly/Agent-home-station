@@ -59,7 +59,9 @@ LEGACY_TOOLS = {
 }
 
 
-def plan(kind, key, wechat_runtime=None, document_runtime=None):
+def plan(kind, key, wechat_runtime=None, document_runtime=None, document_ocr=False):
+    if document_ocr and document_runtime is None:
+        raise ValueError("--document-ocr requires --document-runtime")
     if document_runtime is not None and (kind, key) != ("tool", "document-workshop"):
         raise ValueError("Only document-workshop accepts a document runtime")
     if wechat_runtime is not None and (kind, key) != ("application", "wechat"):
@@ -72,6 +74,7 @@ def plan(kind, key, wechat_runtime=None, document_runtime=None):
     if key not in entries:
         raise ValueError("This component has no independent Windows build target")
     return {**({"document_pdf": True} if document_runtime is not None else {}),
+            **({"document_ocr": True} if document_ocr else {}),
             "target": kind, "id": key, "entrypoint": entries[key][1],
             "applications": [key] if kind == "application" else [],
             "public_tools": [key] if kind == "tool" else [],
@@ -835,7 +838,39 @@ def build_adapter_tool(selected, output):
                 executable_sha256=doc["files"][entry])
 
 
-def stage_document_pdf(source, root):
+def stage_document_ocr(source, root, manifest):
+    """Only the two selected languages, inference dependencies and licensed raster files."""
+    names = {
+        "libarchive-13.dll", "libb2-1.dll", "libbz2-1.dll", "libcrypto-3-x64.dll",
+        "libdeflate.dll", "libexpat-1.dll", "libgcc_s_seh-1.dll", "libgif-7.dll",
+        "libiconv-2.dll", "libjbig-0.dll", "libjpeg-8.dll", "libleptonica-6.dll",
+        "libLerc.dll", "liblz4.dll", "liblzma-5.dll", "libopenjp2-7.dll",
+        "libpng16-16.dll", "libsharpyuv-0.dll", "libstdc++-6.dll", "libtesseract-5.dll",
+        "libtiff-6.dll", "libwebp-7.dll", "libwebpmux-3.dll", "libwinpthread-1.dll",
+        "libzstd.dll", "tesseract.exe", "zlib1.dll", "LICENSE",
+        "doc/LICENSE", "tessdata/chi_sim.traineddata", "tessdata/eng.traineddata", "tessdata/configs/tsv",
+        "doc/AUTHORS", "doc/README.md",
+    }
+    expected = {"tesseract/" + name for name in names}
+    expected.update(key for key in manifest["files"] if key.startswith("pdf-raster/"))
+    files = {name: manifest["files"].get(name) for name in expected}
+    signature = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    if signature != "0de6727097ddbdc41b0d88c0fe4eedffa88973546ad35ceaed80bb9ad8ba4585":
+        raise ValueError("Expected reviewed Tesseract 5.4, Chinese/English data and PDFium 159")
+    added = []
+    for name, sha in sorted(files.items()):
+        data = (source / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise ValueError("OCR dependency changed during packaging")
+        dest = "runtime/ocr/" + name
+        target = root / dest
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        added.append(dest)
+    return added
+
+
+def stage_document_pdf(source, root, include_ocr=False):
     """Select only the reviewed offline Python modules, notices and OFL font."""
     from prepare_document_runtime import verify_runtime
     source = source.absolute()
@@ -855,6 +890,8 @@ def stage_document_pdf(source, root):
     # and the font on disk so readers and the font renderer can open them.
     modules = "runtime/pdf/modules.zip"
     added = [modules]
+    if include_ocr:
+        added.extend(stage_document_ocr(source, root, manifest))
     (root / modules).parent.mkdir()
     with zipfile.ZipFile(root / modules, "x") as archive:
         for name, sha in sorted(files.items()):
@@ -915,11 +952,14 @@ def build_portable_tool(selected, output, document_runtime=None):
         if key == "document-workshop":
             (root / "runtime/portable_pdf.py").write_bytes((wrapper / "portable_pdf.py").read_bytes())
             extra.append("runtime/portable_pdf.py")
+            (root / "runtime/portable_ocr.py").write_bytes((wrapper / "portable_ocr.py").read_bytes())
+            extra.append("runtime/portable_ocr.py")
             if document_runtime is not None:
-                extra.extend(stage_document_pdf(document_runtime, root))
-                doc["version"] = "0.1.17"
+                ocr = selected.get("document_ocr", False)
+                extra.extend(stage_document_pdf(document_runtime, root, ocr))
+                doc["version"] = "0.1.18" if ocr else "0.1.17"
                 guide.write_text(guide.read_text(encoding="utf8").replace(
-                    "Windows x64 独立版", "Windows x64 独立版（含 PDF 文字提取与 DOCX 导出）", 1), encoding="utf8")
+                    "Windows x64 独立版", "Windows x64 独立版（含 PDF 和离线 OCR）" if ocr else "Windows x64 独立版（含 PDF 文字提取与 DOCX 导出）", 1), encoding="utf8")
             # The MCP transport still requires the host's approved converter.
             # Do not advertise the local owner's CLI as a host permission.
             caps = json.loads((root / "capabilities.json").read_bytes())
@@ -942,8 +982,8 @@ def build_portable_tool(selected, output, document_runtime=None):
                 executable_sha256=doc["files"][entry])
 
 
-def build(kind, key, output, wechat_runtime=None, document_runtime=None):
-    selected = plan(kind, key, wechat_runtime, document_runtime)
+def build(kind, key, output, wechat_runtime=None, document_runtime=None, document_ocr=False):
+    selected = plan(kind, key, wechat_runtime, document_runtime, document_ocr)
     if os.name != "nt":
         raise ValueError("This build requires Windows")
     output = Path(os.path.abspath(output))
@@ -1020,13 +1060,16 @@ def main():
     parser.add_argument("--id", required=True)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--wechat-runtime", type=Path)
+    parser.add_argument("--document-ocr", action="store_true", help="附加中文和英文 OCR 与 PDF 页面渲染")
     parser.add_argument("--document-runtime", type=Path, help="已审查的离线 PDF 依赖目录")
     parser.add_argument("--plan", action="store_true")
     args = parser.parse_args()
     if not args.plan and not args.output:
         parser.error("Specify a new --output directory")
     try:
-        result = plan(args.kind, args.id, args.wechat_runtime, args.document_runtime) if args.plan else build(args.kind, args.id, args.output, args.wechat_runtime, args.document_runtime)
+        result = (plan(args.kind, args.id, args.wechat_runtime, args.document_runtime, args.document_ocr)
+                  if args.plan else build(args.kind, args.id, args.output, args.wechat_runtime,
+                                          args.document_runtime, args.document_ocr))
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     print(json.dumps(result))
