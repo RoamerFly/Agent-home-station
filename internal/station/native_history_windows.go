@@ -43,6 +43,9 @@ func (s *localProjectTools) indexLegacyProject(ctx context.Context, old projectA
 		return
 	}
 	for caller := range old.Writes {
+		if caller == "wechat" {
+			continue
+		}
 		origin := in
 		if caller != "station" {
 			origin.Thread = companion.LocalCreatorThread(in.Sender, caller)

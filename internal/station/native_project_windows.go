@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/hostfile"
@@ -55,23 +56,28 @@ type projectBuild struct {
 }
 
 type projectApproval struct {
-	Writes   map[string][]string `json:"writes,omitempty"`
-	Revision string              `json:"revision"`
-	Owner    string              `json:"owner"`
-	Build    projectBuild        `json:"build"`
-	Targets  map[string]string   `json:"targets"` // caller -> exact directory registry version
+	// WeChat roots are derived from each verified incoming conversation, never
+	// from the local chat workspace. Pin the earliest eligible message.
+	WechatSince string              `json:"wechat_since,omitempty"`
+	Writes      map[string][]string `json:"writes,omitempty"`
+	Revision    string              `json:"revision"`
+	Owner       string              `json:"owner"`
+	Build       projectBuild        `json:"build"`
+	Targets     map[string]string   `json:"targets"` // caller -> exact directory registry version
 }
 
 type projectReview struct {
-	ProcessEnabled bool                `json:"process_enabled,omitempty"`
-	TaskControls   bool                `json:"task_controls,omitempty"`
-	Writes         map[string][]string `json:"writes,omitempty"`
-	Revision       string              `json:"revision"`
-	Candidate      *projectBuild       `json:"candidate,omitempty"`
-	Approved       *projectBuild       `json:"approved,omitempty"`
-	Targets        []string            `json:"targets"`
-	Active         []string            `json:"active"`
-	Review         string              `json:"review,omitempty"`
+	WechatAvailable bool                 `json:"wechat_available,omitempty"`
+	WechatWrites    []wechatProjectEntry `json:"wechat_writes,omitempty"`
+	ProcessEnabled  bool                 `json:"process_enabled,omitempty"`
+	TaskControls    bool                 `json:"task_controls,omitempty"`
+	Writes          map[string][]string  `json:"writes,omitempty"`
+	Revision        string               `json:"revision"`
+	Candidate       *projectBuild        `json:"candidate,omitempty"`
+	Approved        *projectBuild        `json:"approved,omitempty"`
+	Targets         []string             `json:"targets"`
+	Active          []string             `json:"active"`
+	Review          string               `json:"review,omitempty"`
 }
 
 type projectDecision struct {
@@ -219,11 +225,14 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 	if candidate == nil && len(a.Targets) == 0 && a.Revision == "" {
 		return
 	}
-	v := &projectReview{Revision: a.Revision, Candidate: candidate, ProcessEnabled: s.grants.View().Process}
+	v := &projectReview{WechatAvailable: candidate != nil && pluginhost.DependencyCompatible(">=0.1.21 <0.2.0", candidate.Version), Revision: a.Revision, Candidate: candidate, ProcessEnabled: s.grants.View().Process}
 	view.NativeProject = v
 	_, key := s.projectOwner()
 	if key != "" && candidate != nil {
 		v.Review = localCheckpointKey(key, a.Revision, *candidate)
+	}
+	if key != "" {
+		v.WechatWrites, _ = s.wechatProjectHistory(key, "", nil, nil)
 	}
 	if len(a.Targets) == 0 {
 		return
@@ -233,9 +242,17 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 	v.Writes = a.Writes
 	for caller, version := range a.Targets {
 		v.Targets = append(v.Targets, caller)
-		if key != "" && key == a.Owner && candidate != nil && *candidate == a.Build && version != "" && projectProbe(ctx, s.projectAccess(a, caller), version) == version {
-			v.Active = append(v.Active, caller)
+		if key == "" || key != a.Owner || candidate == nil || *candidate != a.Build || version == "" {
+			continue
 		}
+		if caller == "wechat" {
+			if version != a.WechatSince || !v.WechatAvailable {
+				continue
+			}
+		} else if projectProbe(ctx, s.projectAccess(a, caller), version) != version {
+			continue
+		}
+		v.Active = append(v.Active, caller)
 	}
 	slices.Sort(v.Active)
 	slices.Sort(v.Targets)
@@ -256,6 +273,9 @@ func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjec
 // A fresh session for each decision also invalidates earlier in-flight turns.
 func (s *localProjectTools) retireProject(a projectApproval) {
 	for caller := range a.Targets {
+		if caller == "wechat" {
+			continue
+		}
 		access := s.projectAccess(a, caller)
 		access.Caller, access.Session = "local-owner", ""
 		_ = access.Change("projects", "", nil, true)
@@ -307,15 +327,23 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 				return errDirectoryDenied
 			}
 			for i, op := range ops {
-				if !candidate.permits(op) || slices.Contains(ops[:i], op) {
+				if !candidate.permits(op) || slices.Contains(ops[:i], op) || caller == "wechat" && !wechatFileRight(op) {
 					return errDirectoryDenied
 				}
 			}
 		}
 		next.Writes = d.Writes
 		for _, caller := range d.Targets {
-			if next.Targets[caller] != "" || !slices.Contains([]string{"station", "bilibili", "douyin"}, caller) {
+			if next.Targets[caller] != "" || !slices.Contains([]string{"station", "bilibili", "douyin", "wechat"}, caller) {
 				return errDirectoryDenied
+			}
+			if caller == "wechat" {
+				if !pluginhost.DependencyCompatible(">=0.1.21 <0.2.0", candidate.Version) {
+					return errDirectoryDenied
+				}
+				next.WechatSince = time.Now().UTC().Format(time.RFC3339Nano)
+				next.Targets[caller] = next.WechatSince
+				continue
 			}
 			rights := []string{"list", "read", "search"}
 			for _, op := range d.Writes[caller] {

@@ -38,7 +38,8 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 	}
 	a, err := t.projectTools.readProjectApproval()
 	caller := projectCaller(t.creatorApp)
-	if err == nil && a.Targets[caller] != "" {
+	// WeChat must bind the actual inbound message and conversation policy.
+	if err == nil && caller != "wechat" && a.Targets[caller] != "" {
 		t.native = &nativeTurn{live: live, approval: a, caller: caller}
 	}
 }

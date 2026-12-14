@@ -527,7 +527,7 @@
     const projectFiles = document.createElement("details");
     const projectDraft = apps.projectDrafts.get(id) || {};
     projectFiles.append(appElement("summary", "项目文件授权（默认关闭）"),
-      appElement("p", "需先绑定微信本人，启用项目开发工具、家目录和文件权限。仅本人在允许回复的会话中直接发起请求时生效。每个会话使用独立目录，群内答复对群成员可见。"),
+      appElement("p", "需先绑定微信本人，开启家目录和文件权限。使用独立项目工具时，请在「项目目录授权」勾选微信并批准。仅本人在允许回复的会话中直接发起请求时生效。每个会话使用独立目录，群内答复对群成员可见。"),
       appElement("p", "清空读取列表会同时撤销对应写入和账号读取。保存变更后需重新启用接收。"));
     const projectField = (key, title, hint) => {
       const input = document.createElement("textarea");
@@ -9082,11 +9082,12 @@
     const { candidate, approved, targets, active, review, writes, process_enabled: processEnabled } = tool.native_project;
     const operations = projectOperations;
     const box = appElement("div", "", "project-tool-permissions native-project-settings");
-    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音" };
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "工作站微信" };
     const busy = current.loading || Boolean(current.applying);
     const line = (value) => box.append(appElement("span", value));
     box.append(appElement("strong", "独立工具 · 项目目录授权"));
     line("选中入口即可列出、读取和搜索该入口的 projects 目录。调用时还需主人登录、目录授权和对应应用可用。");
+    if (tool.native_project.wechat_available) line("微信还需绑定本人，在微信的「项目文件授权」填写会话 ID。只有本人在获准会话发来的新消息能使用各自的 projects。写入需两处同时允许，群内答复对群成员可见。");
     if (candidate?.can_write) line("写入权限按入口另选。新建不会覆盖同名文件，编辑前须核对原文件的完整摘要。");
     if (candidate?.can_delete || candidate?.can_restore) line("要让 Agent 能撤销删除，请同时勾选对应的原位恢复。恢复需要原删除任务号和同一次批准，已有同名内容时会停止。");
     if (candidate?.can_delete_tree || candidate?.can_restore_tree) line("目录权限单独选择，默认只处理空目录。回收和原位恢复要求项目与工作站数据在同一卷。");
@@ -9159,12 +9160,14 @@
           return input;
         };
         for (const [id, label] of Object.entries(labels)) {
+          if (id === "wechat" && !tool.native_project.wechat_available) continue;
           const row = appElement("div", "", "native-project-scope");
-          const target = check(row, label + " · " + (id === "station" ? "projects" : "Workbenches/" + id + "/projects"), id, active?.includes(id) === true);
+          const target = check(row, label + " · " + (id === "wechat" ? "各会话的 projects" : id === "station" ? "projects" : "Workbenches/" + id + "/projects"), id, active?.includes(id) === true);
           inputs.push(target);
           if (candidate.can_write) {
             const options = appElement("div", "", "native-project-rights");
             const checks = Object.entries(operations).filter(([op]) =>
+              (id !== "wechat" || ["server_mkdir", "server_write", "server_edit", "server_copy", "server_move", "server_rename", "server_delete", "server_restore"].includes(op)) &&
               (op !== "server_delete" || candidate.can_delete) && (op !== "server_restore" || candidate.can_restore) &&
               (op !== "delete_directory" || candidate.can_delete_tree) && (op !== "restore_directory" || candidate.can_restore_tree) &&
               (candidate.can_transfer || !["server_copy", "server_move", "server_rename", "copy_directory", "move_directory", "rename_directory"].includes(op)) &&
@@ -9200,13 +9203,25 @@
     }
     if (actions.childElementCount) box.append(actions);
     for (const id of active || []) {
-      if (writes?.[id]?.length && !busy) box.append(nativeProjectTasks(tool.native_project, id, labels[id]));
+      if (id !== "wechat" && writes?.[id]?.length && !busy) box.append(nativeProjectTasks(tool.native_project, id, labels[id]));
+    }
+    if (tool.native_project.wechat_writes?.length) {
+      const log = appElement("details", "");
+      log.append(appElement("summary", "微信项目写入记录"),
+        appElement("p", "目录位置相对工作站家目录。结果未核实时请先检查文件，避免重复提交。"));
+      const states = { completed: "已完成", failed: "未完成", cancelled: "已取消", rejected: "未受理" };
+      for (const row of [...tool.native_project.wechat_writes].reverse()) {
+        const path = row.source ? row.source + " → " + row.path : row.path;
+        log.append(appElement("p", [new Date(row.time).toLocaleString(), operations[row.operation], row.root, path,
+          states[row.state] || "结果待核实", row.task].join(" · ")));
+      }
+      box.append(log);
     }
     if (tool.native_project.revision && !busy) {
       const history = appElement("details", "");
       history.append(appElement("summary", "旧授权下的写入任务"),
         appElement("p", "主人可核对仍有来源记录的旧任务。历史结果不代表文件现状。要放弃分段暂存，请核对首次写入任务。复制的后续批次可定位首次记录。"));
-      for (const [id, label] of Object.entries(labels)) history.append(nativeProjectTasks(tool.native_project, id, label, true));
+      for (const [id, label] of Object.entries(labels)) if (id !== "wechat") history.append(nativeProjectTasks(tool.native_project, id, label, true));
       box.append(history);
     }
     return box;

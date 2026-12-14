@@ -16,6 +16,12 @@ func (h *localChatService) projectTaskRoutes(*websession.Store, *http.ServeMux) 
 
 type projectReview struct{}
 
+func (*stationAttachmentTools) wechatFileStamp(context.Context) string          { return "" }
+func (*stationAttachmentTools) listWechatFiles(context.Context) []mcptools.Tool { return nil }
+func (*stationAttachmentTools) callWechatFile(context.Context, string, json.RawMessage) (string, error) {
+	return "", errWechatProject
+}
+
 type nativeTurn struct{}
 
 func (t *localToolSet) nativeWritable() bool { return false }

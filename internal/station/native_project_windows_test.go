@@ -76,7 +76,7 @@ func TestNativeProjectApproval(t *testing.T) {
 	if code, _ := f.request("PUT", nativeProjectRoute, d, false); code != 403 {
 		t.Fatal(code)
 	}
-	save(projectDecision{Action: "approve", Review: v.Review, Targets: []string{"wechat"}}, 409)
+	save(projectDecision{Action: "approve", Review: v.Review, Targets: []string{"unknown"}}, 409)
 	save(d, 200)
 	save(d, 409)
 	if has(before) {

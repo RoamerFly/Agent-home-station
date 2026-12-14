@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -32,7 +33,7 @@ type stationLegacyReadCursor struct {
 // Imported conversation evidence must be looked up under current authority
 // in the turn that uses it. It cannot be replayed from a generation checkpoint.
 func (*stationAttachmentTools) EphemeralToolResult(name string) bool {
-	return name == localCheckoutName || wechatProjectPermission(name) != "" || name == "wechat_read_legacy" || name == stationWechatCrossToolName || name == stationWechatForwardToolName
+	return strings.HasPrefix(name, wechatFilePrefix) || name == localCheckoutName || wechatProjectPermission(name) != "" || name == "wechat_read_legacy" || name == stationWechatCrossToolName || name == stationWechatForwardToolName
 }
 
 // Bind generated drafts to the history grant whenever imported evidence can
@@ -44,6 +45,9 @@ func (t *stationAttachmentTools) MemoryResultAuthorization() string {
 	// checked again from its original input without retaining file contents.
 	if g, err := t.wechatProjectGrant(context.Background()); err == nil {
 		cross = "project-" + localCheckpointKey(cross, g.version, g.event, g.eventRevision)
+	}
+	if pin := t.wechatFileStamp(context.Background()); pin != "" {
+		cross = "native-project-" + localCheckpointKey(cross, pin)
 	}
 	if !t.legacyMemoryAvailable(context.Background()) {
 		return cross

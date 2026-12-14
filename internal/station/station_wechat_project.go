@@ -25,6 +25,13 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
+const wechatFilePrefix = "wechat_project_"
+
+type wechatFileTurn struct {
+	listed, used string
+	ordinal      int
+}
+
 var errWechatProject = errors.New("微信项目文件授权、消息来源或工具版本无效，请重新核对")
 
 // Policy maps belong to one immutable worker run. Policy changes block the run
@@ -58,6 +65,12 @@ func wechatProjectPermission(name string) string {
 }
 
 func (t *stationAttachmentTools) wechatProjectGrant(ctx context.Context) (*wechatProjectGrant, error) {
+	return t.wechatFileGrant(ctx, false)
+}
+
+// Both adapters require the original visible owner message, the current
+// conversation policy and a live home grant. Only the legacy one needs Python.
+func (t *stationAttachmentTools) wechatFileGrant(ctx context.Context, independent bool) (*wechatProjectGrant, error) {
 	s, in := t.projectScope, t.trace
 	if s == nil || s.worker == nil || s.grants == nil || t.store == nil || t.native == nil || t.blocked == nil || t.projects == nil ||
 		in.Channel != "wechat" || in.Mode != "direct" || !in.Directed || in.HistoricalReview || in.BackgroundResult || in.ConversationDelivery ||
@@ -92,7 +105,23 @@ func (t *stationAttachmentTools) wechatProjectGrant(ctx context.Context) (*wecha
 		return nil, errWechatProject
 	}
 	grants, err := s.grants.load()
-	if err != nil || !grants.Files || !t.projects.runtimeReady() {
+	if err != nil || !grants.Files {
+		return nil, errWechatProject
+	}
+	account := localCheckpointKey("wechat-project-account", b.Fish, b.Owner, t.crossConnection, in.Account)
+	root := filepath.Join(t.projects.home.root, "WeChat Projects", account[:32], "conversations")
+	if rel, e := filepath.Rel(root, t.projects.home.dataDir); e == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return nil, errWechatProject
+	}
+	directory := filepath.Join(root, localCheckpointKey(account, in.Thread)[:32])
+	g := &wechatProjectGrant{grantsRevision: grants.Revision, ownerRevision: state.Revision, accountRoot: root,
+		event: localCheckpointKey(source.EventID, event.Hash), eventRevision: event.Revision,
+		home: localWorkspaceGrant{FishID: b.Fish, OwnerID: b.Owner, Revision: record.LocalOwner.Revision, Directory: directory}}
+	if independent {
+		g.version = localCheckpointKey("wechat-native-files-v1", directory, state.Revision, b.Sender, record.LocalOwner.Revision, grants.Revision, s.reply[in.Thread], s.read[in.Thread], s.write[in.Thread])
+		return g, nil
+	}
+	if !t.projects.runtimeReady() {
 		return nil, errWechatProject
 	}
 	host, err := t.projects.forFish(record.FishID)
@@ -107,16 +136,8 @@ func (t *stationAttachmentTools) wechatProjectGrant(ctx context.Context) (*wecha
 	if err != nil {
 		return nil, errWechatProject
 	}
-	account := localCheckpointKey("wechat-project-account", b.Fish, b.Owner, t.crossConnection, in.Account)
-	root := filepath.Join(t.projects.home.root, "WeChat Projects", account[:32], "conversations")
-	if rel, e := filepath.Rel(root, t.projects.home.dataDir); e == nil && (rel == "." || filepath.IsLocal(rel)) {
-		return nil, errWechatProject
-	}
-	directory := filepath.Join(root, localCheckpointKey(account, in.Thread)[:32])
-	g := &wechatProjectGrant{host: host, installed: installed, configRevision: cfg.Revision, grantsRevision: grants.Revision,
-		ownerRevision: state.Revision, accountRoot: root, global: !in.IsGroup && t.scopeAllowed(in, s.account),
-		event: localCheckpointKey(source.EventID, event.Hash), eventRevision: event.Revision,
-		home: localWorkspaceGrant{FishID: b.Fish, OwnerID: b.Owner, Revision: record.LocalOwner.Revision, Directory: directory}}
+	g.host, g.installed, g.configRevision = host, installed, cfg.Revision
+	g.global = !in.IsGroup && t.scopeAllowed(in, s.account)
 	write := t.scopeAllowed(in, s.write)
 	for _, tool := range catalog {
 		permission := wechatProjectPermission(tool.Name)
@@ -150,6 +171,9 @@ func (t *stationAttachmentTools) ValidateGenerationSources(ctx context.Context) 
 		if !proof.current(ctx, t) {
 			return errAudioAccess
 		}
+	}
+	if t.fileTurn.used != "" && t.fileTurn.used != t.wechatFileStamp(ctx) {
+		return errWechatProject
 	}
 	if t.projectUsed != nil {
 		return t.projectUsed.check(ctx, t)

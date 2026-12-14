@@ -19,21 +19,31 @@ import (
 )
 
 func TestWechatProjectInstalledWorkspace(t *testing.T) {
-	testWechatProjectInstalled(t, false)
+	testWechatProjectInstalled(t, false, false)
 }
 
 func TestWechatProjectSources(t *testing.T) {
-	testWechatProjectInstalled(t, true)
+	testWechatProjectInstalled(t, true, false)
 }
 
-func testWechatProjectInstalled(t *testing.T, sources bool) {
-	if os.Getenv("AHS_LOCAL_PROJECT_TOOL_RUNTIME_ROOT") == "" {
+func TestWechatIndependentProject(t *testing.T) { testWechatProjectInstalled(t, false, true) }
+
+func testWechatProjectInstalled(t *testing.T, sources, independent bool) {
+	if !independent && os.Getenv("AHS_LOCAL_PROJECT_TOOL_RUNTIME_ROOT") == "" {
 		t.Skip("Windows isolated project runtime required")
 	}
 	f := localChatFixture(t)
 	ctx := t.Context()
 	chat := f.handler.chat
-	chat.projectTools.options = localProjectToolWindowsOptionsFor(t, projectplugin.ID)
+	if independent {
+		root := os.Getenv("AHS_NATIVE_PREVIEW_ROOT")
+		if root == "" {
+			t.Skip("use the Windows project tool preview")
+		}
+		chat.projectTools.options.CatalogDirectory = filepath.Join(root, "publictools")
+	} else {
+		chat.projectTools.options = localProjectToolWindowsOptionsFor(t, projectplugin.ID)
+	}
 	record, err := f.handler.home.identity.Read()
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +93,10 @@ func testWechatProjectInstalled(t *testing.T, sources bool) {
 	denied("server_status", "{}")
 	scope.read = allowed
 	denied("server_status", "{}")
+	if independent {
+		testWechatFiles(t, f, a, trace, original)
+		return
+	}
 	route := "/api/local/project-tools/" + projectplugin.ID
 	view := localProjectToolByID(t, f, projectplugin.ID)
 	if view["installed"] != true {
