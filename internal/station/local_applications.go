@@ -27,8 +27,7 @@ func (h *localChatService) attachApplications(registry apphost.Registry) (apphos
 		return apphost.Registry{}, nil, err
 	}
 	h.creator = &creatorAutomation{chat: h,
-		bilibili: creatorAutomationLane{wake: make(chan struct{}, 1)}, douyin: creatorAutomationLane{wake: make(chan struct{}, 1)},
-		scanPage: map[string]int{}}
+		bilibili: creatorAutomationLane{wake: make(chan struct{}, 1)}, douyin: creatorAutomationLane{wake: make(chan struct{}, 1)}}
 	apps := []stationhost.Attachment{{Mount: func(owner *websession.Store, mux *http.ServeMux) {
 		h.home.appPersonaRoutes(owner, mux, registry)
 		h.home.bilibiliRoutes(owner, mux, registry)

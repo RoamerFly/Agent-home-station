@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS creator_keyword_filter(
 CREATE TABLE IF NOT EXISTS bili_danmaku_settings(
  scope TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL, since INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bili_comment_scan(
+ scope TEXT PRIMARY KEY, revision INTEGER NOT NULL, page INTEGER NOT NULL, position INTEGER NOT NULL,
+ next_work TEXT NOT NULL, updated INTEGER NOT NULL, incomplete BOOLEAN NOT NULL
+);
 CREATE TABLE IF NOT EXISTS bili_danmaku_batch(
  scope TEXT PRIMARY KEY, data TEXT NOT NULL
 );

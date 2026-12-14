@@ -173,7 +173,7 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 		}
 	})
 	f.handler.home.biliWorkbench = b
-	c := &creatorAutomation{chat: f.handler.chat, scanPage: map[string]int{}}
+	c := &creatorAutomation{chat: f.handler.chat}
 	ctx := t.Context()
 	a, err := c.account(ctx, "bilibili")
 	if err != nil {
@@ -208,8 +208,14 @@ func TestCreatorBiliScanSkipsClosedWorksAndKeepsCheckingLatest(t *testing.T) {
 	if err != nil || due == nil || len(due.Comments) != 1 || due.Comments[0].Work != open {
 		t.Fatalf("unexpected round: %+v %v", due, err)
 	}
-	c.scanPage[a.Scope] = 6
-	if _, err := c.collect(ctx, db, a, "", false); err != nil || openReads != 2 {
+	if _, err := c.collect(ctx, db, a, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if openReads != 2 {
+		t.Fatalf("first scan: %d", openReads)
+	}
+	c = &creatorAutomation{chat: f.handler.chat}
+	if _, err := c.collect(ctx, db, a, "", false); err != nil || openReads != 3 {
 		t.Fatalf("newest work missing while scanning older page: reads=%d %v", openReads, err)
 	}
 }

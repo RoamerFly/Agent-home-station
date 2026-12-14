@@ -1160,7 +1160,7 @@
         }
         if (scope !== roundScope() || roundAccess()) return;
         if (cursors) state.expanded = "";
-        roundPage = {scope, trail, next:result.next};
+        roundPage = {scope, trail, next:result.next, scan:result.comment_scan, scanWarning:result.scan_warning};
         state.platformRetryAt = result.platform_retry_at;
         state.platformStatus = result.platform_status;
         if (result.settings && (!state.automation || result.settings.revision >= state.automation.revision)) {
@@ -1361,6 +1361,16 @@
         }) : null, localDouyin ? null : scan,
         localDouyin ? button("互动通知授权", "quiet", () => openAccount("douyin-notices")) :
         douyin ? button("评论工作台授权", "quiet", () => openAccount("douyin-comment-workbench")) : null));
+      if (!standalone && !douyin && roundPage?.scope === roundScope() && (state.automation?.likes || state.automation?.replies)) {
+        const pos = roundPage.scan;
+        if (roundPage.scanWarning) content.append(element("p", "cw-status", roundPage.scanWarning));
+        if (pos) {
+          const next = pos.page === 1 && pos.position === 1 ? "下轮从最新作品开始" :
+            "下次先检查最新作品，再从第 " + pos.page + " 页第 " + pos.position + " 项继续";
+          content.append(element("p", "cw-status", "自动扫描 · " + prettyTime(pos.updated) + " · " + next +
+            (pos.incomplete ? "。部分作品未读完整，下一轮重新检查。" : "")));
+        }
+      }
       const rows = element("div", "cw-round-list", element("div", "cw-round-head",
         ...["作品", "回合时间", "状态", "互动统计"].map((value) => element("span", "", value))));
       const source = localDouyin ? localDouyin.noticeRounds(state.notices?.items, state.works)

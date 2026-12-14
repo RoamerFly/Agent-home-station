@@ -23,7 +23,6 @@ type creatorAutomation struct {
 	chat            *localChatService
 	bilibili        creatorAutomationLane
 	douyin          creatorAutomationLane
-	scanPage        map[string]int
 	biliCleanupJobs biliCleanupJobs
 	biliReviewJobs  biliReviewJobs
 	biliDanmaku     biliDanmakuWorker
@@ -206,6 +205,14 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux, 
 		}
 		out := map[string]any{"rounds": result, "settings": settings, "next": next, "limit": limit, "has_more": next != ""}
 		if app == "bilibili" {
+			if settings.Likes || settings.Replies {
+				pos, readErr := creatorledger.ReadBiliScan(ctx, db, a.Scope, settings.Revision)
+				if readErr != nil {
+					out["scan_warning"] = "本机自动扫描位置暂不可读"
+				} else if pos.Updated != 0 {
+					out["comment_scan"] = pos
+				}
+			}
 			if pause, active := c.chat.home.biliWorkbench.platformBackoff(time.Now()); active {
 				out["platform_retry_at"], out["platform_status"] = pause.Until, pause.Status
 			}
@@ -511,11 +518,7 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 		}
 		if biliCommentsClosed(err) {
 			result.Closed = append(result.Closed, item.BVID)
-			_, writeErr := db.ExecContext(ctx, `UPDATE event SET
-like_state=CASE WHEN like_state='queued' THEN 'comments_closed' ELSE like_state END,
-reply_state=CASE WHEN reply_state='queued' THEN 'comments_closed' ELSE reply_state END
-WHERE scope=? AND work=? AND id NOT LIKE 'dm:%' AND (like_state='queued' OR reply_state='queued')`, a.Scope, item.BVID)
-			return writeErr
+			return creatorledger.CloseBiliComments(ctx, db, a.Scope, item.BVID)
 		}
 		return err
 	}
@@ -523,74 +526,25 @@ WHERE scope=? AND work=? AND id NOT LIKE 'dm:%' AND (like_state='queued' OR repl
 		err := collectWork(biliWorkItem{BVID: work})
 		return result, err
 	}
-	const worksBatch = 6
-	var first []biliWorkItem
-	var firstMore, firstRead bool
-	readPage := func(page int) ([]biliWorkItem, bool, error) {
-		if page == 1 && firstRead {
-			return first, firstMore, nil
-		}
-		out, err := b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: page, PageSize: worksBatch}, a.Cookie, a.ID, a.Nav)
-		if err != nil {
-			return nil, false, err
-		}
-		result := biliMap(out)
-		items, _ := result["items"].([]biliWorkItem)
-		more := result["has_more"] == true
-		if page == 1 {
-			first, firstMore, firstRead = items, more, true
-		}
-		return items, more, nil
-	}
-	cursor := 0
-	if !manual {
-		cursor = c.scanPage[a.Scope]
-		if cursor > 0 {
-			latest, _, err := readPage(1)
+	scanner := creatorledger.BiliScanner{
+		Page: func(page, size int) ([]string, bool, error) {
+			out, err := b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: page, PageSize: size}, a.Cookie, a.ID, a.Nav)
 			if err != nil {
-				return result, err
+				return nil, false, err
 			}
-			if len(latest) != 0 {
-				if err := collectWork(latest[0]); err != nil && (ctx.Err() != nil || b.creatorPlatformPaused()) {
-					return result, err
-				}
+			data := biliMap(out)
+			items, _ := data["items"].([]biliWorkItem)
+			ids := make([]string, 0, len(items))
+			for _, item := range items {
+				ids = append(ids, item.BVID)
 			}
-		}
+			return ids, data["has_more"] == true, nil
+		},
+		Visit:  func(id string) error { return collectWork(biliWorkItem{BVID: id}) },
+		Paused: b.creatorPlatformPaused,
 	}
-	// Recheck the newest work every automatic tick; rotate through the rest.
-	for {
-		items, more, err := readPage(cursor/worksBatch + 1)
-		if err != nil {
-			return result, err
-		}
-		inspected := 0
-		for i, item := range items {
-			if i < cursor%worksBatch {
-				continue
-			}
-			if err := collectWork(item); err != nil && (manual || ctx.Err() != nil || b.creatorPlatformPaused()) {
-				return result, err
-			}
-			if !manual {
-				c.scanPage[a.Scope] = cursor/worksBatch*worksBatch + i + 1
-				inspected++
-				if inspected >= 2 && i+1 < len(items) {
-					return result, nil
-				}
-			}
-		}
-		if !more {
-			if !manual {
-				c.scanPage[a.Scope] = 0
-			}
-			return result, nil
-		}
-		if !manual {
-			c.scanPage[a.Scope] = (cursor/worksBatch + 1) * worksBatch
-			return result, nil
-		}
-		cursor += worksBatch
-	}
+	err := scanner.Scan(ctx, db, a.Scope, manual)
+	return result, err
 }
 
 func (b *biliWorkbench) creatorPlatformPaused() bool {
