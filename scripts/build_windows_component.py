@@ -534,7 +534,7 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 1. 将本工作台放到 `applications`，把项目开发工具 0.1.23 放在同级 `publictools\project-development`，也可用助手登记外部工具。登录本应用，保存工作站连接或独立 AI 设置。
 2. 进入「总览与聊天」的「项目文件」，核对工具版本、路径和可信来源给出的 Tool.exe SHA-256。填写本机项目文件夹完整路径。仅选择确实要给当前模型处理的目录。不要选择包含个人资料、登录数据或密钥的目录。
-3. 默认可列目录、读取和搜索。新建目录、新建文件、编辑、复制、重命名、移动、回收和恢复要单独选择。文件整理、编辑、回收和恢复需要同时勾选读取。确认后，模型可以直接在授权范围内操作，文件内容可发给当前模型。独立版聊天不开放项目进程、永久删除或整目录回收。
+3. 默认可列目录、读取和搜索。新建目录、新建文件、编辑、复制、重命名、移动、回收和恢复要单独选择。文件整理、编辑、回收和恢复需要同时勾选读取。确认后，模型可以直接在授权范围内操作，文件内容可发给当前模型。独立版聊天不开放项目进程和永久删除。
 4. 如需在独立 B 站或抖音中查读文档，请把项目开发和文档工坊两个完整目录放进 `publictools`。在「总览与聊天 → 项目文件」选择项目目录，勾选「读取文件」。展开文档工坊核对版本、路径和两份清单摘要，确认信任后勾选文档查读，再点「确认授权」。新授权会替换此工作台的上次项目授权。试着让助手读取 `报告.docx` 的前 500 字，带 OCR 的版本还可识别扫描 PDF。提取内容会返回当前模型。工作站的授权不会自动授予单独运行的工作台。
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
@@ -570,6 +570,12 @@ $state = Join-Path $env:LOCALAPPDATA "AgentHome\\Workbenches\\{key}\\Private\\Pr
 """
         settings = "模型与语音" if key == "wechat" else "角色及设置"
         text += f"""
+### 授权项目目录操作
+
+在「项目文件」中选择项目根目录，先允许列出目录和读取文件，再逐项选择复制目录、目录改名、移动目录、回收目录或恢复目录。处理非空目录还需单独勾选「允许处理非空目录及其内容」。只授权普通文件不会允许这些目录操作。
+
+例如，允许复制目录和处理非空目录后，可以要求 Agent 把项目中的 `资料` 目录复制为 `资料备份`。Agent 先预览目录清单，再按原版本提交。目标路径必须尚不存在。回收目录和恢复目录需要项目与工作台任务数据在同一卷，恢复时保留原授权、回收任务编号及目录摘要。修改授权或更新工具前先完成需要的恢复。
+
 ### 安装和检查公共工具
 
 1. 打开「{settings} → 本机公共工具」，查看当前工作台使用的 `publictools` 目录。缺少这个目录时，可按显示的路径新建。
@@ -1091,15 +1097,15 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.2"
             if wechat_runtime is not None:
-                version = "0.2.32"
+                version = "0.2.33"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.35"
+            version = "0.2.36"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.64"
+            version = "0.2.65"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

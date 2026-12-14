@@ -7,11 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
 )
+
+// DirectoryRecord keeps only the reviewed item count and scope, not names
+// or contents from a preview.
+type DirectoryRecord struct {
+	Recursive bool `json:"recursive"`
+	Entries   int  `json:"entries"`
+}
 
 type Chat struct {
 	Rights
@@ -38,8 +47,19 @@ func (g Chat) invoke(ctx context.Context, caller, tools string, catalog pluginho
 	if IsWrite(op) {
 		req.Action = "submit"
 		var body map[string]json.RawMessage
-		if json.Unmarshal(params, &body) != nil || body["permanent"] != nil || body["directory"] != nil || body["confirmation"] != nil || (!generated && body["upload"] != nil) || body["transfer"] != nil || body["resume_from"] != nil {
-			return "", errors.New("只允许已授权的普通文件操作")
+		if json.Unmarshal(params, &body) != nil || body["permanent"] != nil || body["confirmation"] != nil || (!generated && body["upload"] != nil) || body["transfer"] != nil || body["resume_from"] != nil || body["batch"] != nil {
+			return "", errors.New("只允许已授权的项目文件或目录操作")
+		}
+		if raw := body["directory"]; raw != nil {
+			var tree struct {
+				Recursive *bool `json:"recursive"`
+				Entries   int   `json:"entries"`
+			}
+			if !g.directory(op) || tooltask.Decode(raw, &tree) != nil || tree.Recursive == nil || tree.Entries < 1 || *tree.Recursive && !slices.Contains(g.Ops, "recursive") {
+				return "", errors.New("请核对目录预览及非空目录授权")
+			}
+		} else if g.directory(op) && !slices.Contains(g.Ops, strings.TrimPrefix(op, "server_")+"_file") {
+			return "", errors.New("本操作只允许目录，请提供目录预览结果")
 		}
 	}
 	access := g.Access(caller)

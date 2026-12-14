@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
@@ -70,6 +69,7 @@ type projectRequest struct {
 	Ops            []string                `json:"operations"`
 	Program        projectProgram          `json:"approval"`
 	Before         string                  `json:"before"`
+	Replacement    string                  `json:"replacement,omitempty"`
 }
 
 func (s *Store) projectProgram() (projectProgram, pluginhost.ToolCatalog, error) {
@@ -81,12 +81,20 @@ func (s *Store) projectAccess(g projectGrant) projecttask.Access {
 }
 
 func (s *Store) projectVersion(ctx context.Context, g projectGrant) (string, error) {
-	r := s.projectAccess(g).Query(ctx, tooltask.Request{Protocol: tooltask.Protocol, Caller: s.app, Tool: projecttask.ID, TaskID: "check", Action: "query", Operation: "server_status", Parameters: json.RawMessage("{}")})
-	page, ok := r.Result.(agenthost.DirectoryPage)
-	if !ok || r.State != "completed" || len(page.Directories) != 1 || page.Directories[0].ID != "work" || r.Authorization == "" {
+	v, err := projectbridge.WorkVersion(ctx, s.projectAccess(g))
+	if err != nil {
 		return "", errProjectChanged
 	}
-	return r.Authorization, nil
+	return v, nil
+}
+
+// A dialog may replace only the grant it inspected. A different login or
+// model scope must not learn the previous grant ID, paths or selected tools.
+func (g projectGrant) replacement() string {
+	if g.ID == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("replace-project:"+g.ID)))
 }
 
 func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
@@ -210,6 +218,17 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if e != nil || cfg.Revision == "" || cfg.Revision != q.Revision {
 		return nil, errChatChanged
 	}
+	// Local review and revocation must survive a missing tool or a disconnected station.
+	if q.Action == "saved" {
+		if e := s.record(projectRecord, &live, nil); e != nil {
+			return nil, e
+		}
+		if live.ID == "" || live.History != history || live.Revision != cfg.Revision || q.Project != "" && live.ID != q.Project {
+			return map[string]any{}, nil
+		}
+		p, catalog, _ := s.projectProgram()
+		return map[string]any{"previous": live.ID, "directory": live.Directory, "operations": live.Ops, "version": live.Program.Version, "reason": projectbridge.Review(ctx, s.projectAccess(live), live.Authorization, live.Program, p, catalog)}, nil
+	}
 	pin, e := s.chatIdentity(ctx, cfg)
 	if e != nil {
 		return nil, e
@@ -266,7 +285,16 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		if e = s.record(projectRecord, &live, nil); e != nil {
 			return nil, e
 		}
-		if live.ID != "" && live.Base == base && live.Program == p && s.projectCurrent(ctx, live) == nil {
+		out["replacement"] = live.replacement()
+		if live.ID != "" && live.Base == base && live.History == history && live.Revision == cfg.Revision {
+			out["previous"] = live.ID
+			out["directory"] = live.Directory
+			out["operations"] = live.Ops
+			out["version"] = live.Program.Version
+			if reason := projectbridge.Review(ctx, s.projectAccess(live), live.Authorization, live.Program, p, catalog); reason != "" {
+				out["reason"] = reason
+				return out, nil
+			}
 			if live.RVC.Tool.Descriptor != "" {
 				out["rvc_previous"] = live.RVC
 				out["rvc_changed"] = live.RVC.Confirm(rvc, live.Directory, live.allows(rvcbridge.Name), false) != nil
@@ -290,9 +318,6 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 			out["document_enabled"] = live.Document.Descriptor != ""
 			out["document_output_enabled"] = live.DocumentOutput.Descriptor != ""
 			out["document_changed"] = live.DocumentOutput.Descriptor != "" && live.DocumentOutput != doc || live.Document.Descriptor != "" && live.Document != doc
-			out["previous"] = live.ID
-			out["directory"] = live.Directory
-			out["operations"] = live.Ops
 		}
 		return out, nil
 	}
@@ -350,6 +375,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	g.Authorization, e = s.projectVersion(ctx, g)
 	if e == nil {
 		e = s.record(projectRecord, &live, func() error {
+			if q.Replacement != live.replacement() {
+				return errors.New("项目授权已在其他窗口变化，请重新打开项目文件核对")
+			}
 			if live.ID != "" && s.projectAccess(live).Change("work", "", nil, true) != nil {
 				return errProjectChanged
 			}

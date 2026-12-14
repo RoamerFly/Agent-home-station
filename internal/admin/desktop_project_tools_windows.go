@@ -385,53 +385,54 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 	if s.grant.ID == "" {
 		return s.extraTools(), nil
 	}
+	prog, catalog, err := projectbridge.Discover(s.host.tools)
+	if err != nil || projectbridge.Review(ctx, s.grant.Access("wechat"), s.grant.Authorization, s.grant.Program, prog, catalog) != "" {
+		return s.extraTools(), nil
+	}
 	tools := s.grant.Tools()
 	for i := range tools {
 		tools[i].Name = projectPrefix + strings.TrimPrefix(tools[i].Name, "server_")
-		tools[i].Description = "本机主人指定的私聊项目。" + strings.ReplaceAll(tools[i].Description, "server_read", projectPrefix+"read")
+		tools[i].Description = "本机主人指定的私聊项目。" + strings.ReplaceAll(tools[i].Description, "server_", projectPrefix)
 	}
 	if s.rvcAllowed() || s.voiceAllowed() || s.grant.speechAllowed() || s.grant.audioAllowed() || s.grant.outputAllowed() {
-		prog, catalog, e := projectbridge.Discover(s.host.tools)
-		if e == nil && prog == s.grant.Program {
-			if s.rvcAllowed() {
-				if a, _ := rvcbridge.Discover(s.host.tools, catalog); s.grant.RVC.Confirm(a, s.grant.Directory, true, false) == nil {
-					tool := rvcbridge.Tool(s.grant.RVC)
-					tool.Name = privateRVCTool
+		if s.rvcAllowed() {
+			if a, _ := rvcbridge.Discover(s.host.tools, catalog); s.grant.RVC.Confirm(a, s.grant.Directory, true, false) == nil {
+				tool := rvcbridge.Tool(s.grant.RVC)
+				tool.Name = privateRVCTool
+				tool.Description = "只限当前可信私聊的授权项目。" + tool.Description
+				tools = append(tools, tool)
+			}
+		}
+		if s.voiceAllowed() {
+			if a, _ := voicebridge.Discover(s.host.tools, catalog); a == s.grant.Voice.Tool {
+				if tool := voicebridge.Tool(s.grant.Voice, s.grant.Directory); tool.Name != "" {
+					tool.Name = privateVoiceTool
 					tool.Description = "只限当前可信私聊的授权项目。" + tool.Description
 					tools = append(tools, tool)
 				}
 			}
-			if s.voiceAllowed() {
-				if a, _ := voicebridge.Discover(s.host.tools, catalog); a == s.grant.Voice.Tool {
-					if tool := voicebridge.Tool(s.grant.Voice, s.grant.Directory); tool.Name != "" {
-						tool.Name = privateVoiceTool
-						tool.Description = "只限当前可信私聊的授权项目。" + tool.Description
-						tools = append(tools, tool)
-					}
-				}
-			}
-			if s.grant.speechAllowed() {
-				if a, _ := asrbridge.Discover(s.host.tools, catalog); a == s.grant.TTS.Tool {
-					tool := asrbridge.SpeechTool()
-					tool.Name = privateTTSTool
-					tool.Description = "仅当前可信私聊的授权项目，保存后不会发送文件。" + tool.Description
-					tools = append(tools, tool)
-				}
-			}
-			if s.grant.outputAllowed() {
-				if doc, _ := documentbridge.Discover(s.host.tools, catalog); doc == s.grant.DocumentOutput {
-					tool := documentbridge.OutputTool(doc.PDF, doc.OCR)
-					tool.Name = privateDocumentOutputTool
-					tool.Description = "仅限当前可信私聊授权项目，在本机另存文档，不发送文件。" + tool.Description
-					tools = append(tools, tool)
-				}
-			}
-			if a, _ := audiobridge.Discover(s.host.tools, catalog); s.grant.audioAllowed() && a == s.grant.Audio {
-				tool := audiobridge.Tool()
-				tool.Name = privateAudioTool
-				tool.Description = "仅限当前可信私聊授权项目，保存至本机，不发送文件。" + tool.Description
+		}
+		if s.grant.speechAllowed() {
+			if a, _ := asrbridge.Discover(s.host.tools, catalog); a == s.grant.TTS.Tool {
+				tool := asrbridge.SpeechTool()
+				tool.Name = privateTTSTool
+				tool.Description = "仅当前可信私聊的授权项目，保存后不会发送文件。" + tool.Description
 				tools = append(tools, tool)
 			}
+		}
+		if s.grant.outputAllowed() {
+			if doc, _ := documentbridge.Discover(s.host.tools, catalog); doc == s.grant.DocumentOutput {
+				tool := documentbridge.OutputTool(doc.PDF, doc.OCR)
+				tool.Name = privateDocumentOutputTool
+				tool.Description = "仅限当前可信私聊授权项目，在本机另存文档，不发送文件。" + tool.Description
+				tools = append(tools, tool)
+			}
+		}
+		if a, _ := audiobridge.Discover(s.host.tools, catalog); s.grant.audioAllowed() && a == s.grant.Audio {
+			tool := audiobridge.Tool()
+			tool.Name = privateAudioTool
+			tool.Description = "仅限当前可信私聊授权项目，保存至本机，不发送文件。" + tool.Description
+			tools = append(tools, tool)
 		}
 	}
 	if _, err := s.mediaPackage(); err == nil && s.grant.Media.Confirm(s.grant.Media.Tool, s.grant.Directory, true) == nil {
@@ -490,14 +491,15 @@ func (s *projectSession) Call(ctx context.Context, name string, args json.RawMes
 }
 
 type projectEvent struct {
-	Time      time.Time `json:"time"`
-	Thread    string    `json:"thread"`
-	Task      string    `json:"task"`
-	Operation string    `json:"operation"`
-	Path      string    `json:"path"`
-	Source    string    `json:"source,omitempty"`
-	State     string    `json:"state"`
-	Error     string    `json:"error,omitempty"`
+	Time      time.Time                      `json:"time"`
+	Thread    string                         `json:"thread"`
+	Task      string                         `json:"task"`
+	Operation string                         `json:"operation"`
+	Directory *projectbridge.DirectoryRecord `json:"directory,omitempty"`
+	Path      string                         `json:"path"`
+	Source    string                         `json:"source,omitempty"`
+	State     string                         `json:"state"`
+	Error     string                         `json:"error,omitempty"`
 }
 
 func (p *desktopProjects) history() string {
@@ -525,14 +527,17 @@ func (s *projectSession) log(req tooltask.Request, receipt *tooltask.Receipt) er
 	if e != nil {
 		return e
 	}
-	var args struct{ Path, Source string }
+	var args struct {
+		Path, Source string
+		Directory    *projectbridge.DirectoryRecord
+	}
 	if json.Unmarshal(req.Parameters, &args) != nil {
 		return errDesktopProject
 	}
 	i := slices.IndexFunc(rows, func(r projectEvent) bool { return r.Task == req.TaskID })
 	if i < 0 {
 		i = len(rows)
-		rows = append(rows, projectEvent{Time: time.Now().UTC(), Thread: s.trace.Thread, Task: req.TaskID, Operation: req.Operation, Path: args.Path, Source: args.Source, State: "pending"})
+		rows = append(rows, projectEvent{Time: time.Now().UTC(), Thread: s.trace.Thread, Task: req.TaskID, Operation: req.Operation, Directory: args.Directory, Path: args.Path, Source: args.Source, State: "pending"})
 	}
 	r := &rows[i]
 	if r.Path != args.Path || r.Operation != req.Operation || r.Source != args.Source || r.Thread != s.trace.Thread {

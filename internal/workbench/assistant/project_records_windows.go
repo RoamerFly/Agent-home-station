@@ -7,24 +7,29 @@ import (
 	"time"
 
 	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/workbench/projectbridge"
 )
 
 // Keep a separate local owner index. Neither raw file contents nor generated
 // text enter this record. An interrupted call stays visibly unconfirmed.
 type projectEntry struct {
-	Task      string    `json:"task"`
-	Time      time.Time `json:"time"`
-	Operation string    `json:"operation"`
-	Path      string    `json:"path"`
-	Source    string    `json:"source,omitempty"`
-	State     string    `json:"state"`
-	Error     string    `json:"error,omitempty"`
-	Digest    string    `json:"sha256,omitempty"`
-	Grant     string    `json:"grant"`
+	Task      string                         `json:"task"`
+	Time      time.Time                      `json:"time"`
+	Operation string                         `json:"operation"`
+	Directory *projectbridge.DirectoryRecord `json:"directory,omitempty"`
+	Path      string                         `json:"path"`
+	Source    string                         `json:"source,omitempty"`
+	State     string                         `json:"state"`
+	Error     string                         `json:"error,omitempty"`
+	Digest    string                         `json:"sha256,omitempty"`
+	Grant     string                         `json:"grant"`
 }
 
 func (s *Store) logProjectChange(g projectGrant, req tooltask.Request, r *tooltask.Receipt) error {
-	var in struct{ Path, Source string }
+	var in struct {
+		Path, Source string
+		Directory    *projectbridge.DirectoryRecord
+	}
 	if json.Unmarshal(req.Parameters, &in) != nil || g.History == "" {
 		return errProjectChanged
 	}
@@ -32,7 +37,7 @@ func (s *Store) logProjectChange(g projectGrant, req tooltask.Request, r *toolta
 	return s.record(g.History, &rows, func() error {
 		i := slices.IndexFunc(rows, func(row projectEntry) bool { return row.Task == req.TaskID })
 		if i < 0 {
-			rows = append(rows, projectEntry{Task: req.TaskID, Time: time.Now().UTC(), Operation: req.Operation, Path: in.Path, Source: in.Source, State: "pending", Grant: g.ID})
+			rows = append(rows, projectEntry{Task: req.TaskID, Time: time.Now().UTC(), Operation: req.Operation, Directory: in.Directory, Path: in.Path, Source: in.Source, State: "pending", Grant: g.ID})
 			i = len(rows) - 1
 		}
 		row := &rows[i]

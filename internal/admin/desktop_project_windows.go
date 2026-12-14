@@ -249,7 +249,7 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	audio, _ := audiobridge.Discover(p.tools, catalog)
 	doc, _ := documentbridge.Discover(p.tools, catalog)
 	if q.Action == "status" {
-		out := map[string]any{"previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
+		out := map[string]any{"active": false, "approved_version": old.Program.Version, "previous": old.ID, "thread": old.Thread, "directory": old.Directory, "operations": old.Ops, "owners": pol.Owners, "approval": prog, "write": pol.Write, "running": pol.Running, "source": pol.AI.Source}
 		if rvc.Descriptor != "" && pol.Write {
 			out["rvc"] = rvc
 		}
@@ -303,13 +303,23 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		switch {
 		case loginErr != nil:
 			out["warning"] = "请先在本账号登录微信"
+		case old.ID != "" && !slices.Contains(pol.Owners, old.Thread):
+			out["warning"] = "原私聊已不在当前账号的项目授权范围内"
+		case old.ID != "" && p.binding(pol.Pin) != old.Pin:
+			out["warning"] = "登录、AI 来源或工作区权限已变化"
+		case old.ID != "":
+			out["pin"] = pol.Pin
+			if reason := projectbridge.Review(ctx, old.Access("wechat"), old.Authorization, old.Program, prog, catalog); reason != "" {
+				out["warning"] = reason
+			} else {
+				out["active"] = true
+			}
 		case toolErr != nil:
 			out["warning"] = toolErr.Error()
 		case len(pol.Owners) == 0:
 			out["warning"] = "请先保存角色引擎、私聊回复范围、可信用户、高权限会话和工作区读取权限"
 		default:
 			out["pin"] = pol.Pin
-			out["active"] = old.ID != "" && old.Program == prog && slices.Contains(pol.Owners, old.Thread) && p.binding(pol.Pin) == old.Pin
 		}
 		return out, nil
 	}

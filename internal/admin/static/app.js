@@ -377,7 +377,7 @@
     }catch(e){if(id===comfyRequest)info.textContent=e.message}
   });
   window.addEventListener('wechat-admin:logout',resetComfy);
-  const projectLabels={list:'浏览目录',read:'读取文件',search:'搜索',mkdir:'创建目录',create:'新建文件',edit:'编辑文件',copy_file:'复制',move_file:'移动',rename_file:'改名',delete_file:'回收',restore_file:'恢复'};
+  const projectLabels={list:'浏览目录',read:'读取文件',search:'搜索',mkdir:'创建目录',create:'新建文件',edit:'编辑文件',copy_file:'复制文件',move_file:'移动文件',rename_file:'文件改名',delete_file:'回收文件',restore_file:'恢复文件',copy_directory:'复制目录',move_directory:'移动目录',rename_directory:'目录改名',delete_directory:'回收目录',restore_directory:'恢复目录',recursive:'允许处理非空目录及其内容'};
   let projectSnapshot=null,projectRequest=0;
   function speechPermission(key,right){
     const panel=$('#project-'+key),source=$('#project-'+key+'-source'),toggle=$('#project-'+key+'-enable'),info=$('#project-'+key+'-info');
@@ -586,7 +586,7 @@
         const names={write:'新建文件',delete:'回收',restore:'恢复',copy:'复制',move:'移动',rename:'改名',...projectLabels};
         for(const row of v.slice().reverse()){
           const li=document.createElement('li'),op=row.operation.replace(/^server_/,'');
-          li.textContent=[new Date(row.time).toLocaleString(),row.thread,names[op]||op,row.source,row.path,row.state==='pending'?'待核对':row.state==='completed'?'已完成':'未完成',row.error].filter(Boolean).join(' · ');
+          li.textContent=[new Date(row.time).toLocaleString(),row.thread,row.directory?projectLabels[op+'_directory']:names[op]||op,row.source,row.path,row.directory?'清单 '+row.directory.entries+' 项':'',row.task,row.state==='pending'?'待核对':row.state==='completed'?'已完成':'未完成',row.error].filter(Boolean).join(' · ');
           list.append(li);
         }
         info.textContent=v.length?'待核对的操作请先检查文件，避免重复提交。':'暂无文件变更记录。';return;
@@ -595,7 +595,7 @@
       const source=v.source==='station'?'工作站 AI':'独立 AI';
       $('#project-revoke').hidden=!v.previous;
       if(v.previous){
-        info.textContent=[v.active?'已授权':'请撤销后重新核对',v.thread,v.directory,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.rvc_selected?(v.rvc_ready?'RVC · '+v.rvc_selected.map(rvcLabel).join('、')+'，调用时复核模型':'RVC 已变化，请撤销后重新核对'):'',v.voice_ids?(v.voice_ready?'登记声线 · '+v.voice_ids.split(',').join('、'):'声线授权已变化，请撤销后重新核对'):'',v.media_approved?(v.media_ready?'媒体服务 · '+Object.keys(mediaLabels).filter(k=>v.media_approved[k]).map(k=>mediaLabels[k]).join('、'):'媒体服务已变化，请撤销后重新授权'):'',v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.warning].filter(Boolean).join(' · ');
+        info.textContent=[v.active?'项目文件已授权':'原项目授权已失效',v.warning,v.thread,v.directory,'项目工具 '+v.approved_version,(v.operations||[]).map(op=>projectLabels[op]).join('、'),v.rvc_selected?(v.rvc_ready?'RVC · '+v.rvc_selected.map(rvcLabel).join('、')+'，调用时复核模型':'RVC 已变化，请撤销后重新核对'):'',v.voice_ids?(v.voice_ready?'登记声线 · '+v.voice_ids.split(',').join('、'):'声线授权已变化，请撤销后重新核对'):'',v.media_approved?(v.media_ready?'媒体服务 · '+Object.keys(mediaLabels).filter(k=>v.media_approved[k]).map(k=>mediaLabels[k]).join('、'):'媒体服务已变化，请撤销后重新授权'):'',v.tts_enabled?(v.tts_ready?'已授权合成语音，调用时复核资源':'合成工具已变化，请重新核对'):'',v.asr_enabled?(v.asr_ready?'已授权本机语音转写，调用时复核资源':'转写工具已变化，请重新核对'):'',v.document_output_enabled?(v.document_output_ready?'文档另存已授权':'文档另存需重新授权'):'',v.audio_enabled?(v.audio_ready?'音频剪辑已授权':'音频工坊已变化或不可用，请撤销后重新授权'):'',v.document_enabled?(v.document_ready?'文档查读已授权':'文档工坊已变化或不可用，请撤销后重新授权'):'',source,v.active?'':'请撤销后重新核对'].filter(Boolean).join(' · ');
         return;
       }
       if(v.warning||v.running){info.textContent=v.warning||'请先暂停 Agent，再检查权限。';return}

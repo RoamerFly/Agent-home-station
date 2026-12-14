@@ -37,7 +37,10 @@ class ProjectChat(Model):
             if step < len(self.server.plan):
                 name, arguments = self.server.plan[step]
                 if name == "server_copy":
-                    arguments["resource_version"] = self.server.results[-1]["result"]["resource_version"]
+                    snapshot = self.server.results[-1]["result"]
+                    arguments["resource_version"] = snapshot["resource_version"]
+                    if "directory" in snapshot:
+                        arguments.update(directory=snapshot["directory"], expected_sha256=snapshot["expected_sha256"])
                 if name == "server_restore":
                     arguments["restore_id"] = self.server.results[-1]["task_id"]
                 self.server.step += 1
@@ -54,14 +57,19 @@ def exercise(page, folder, model):
     target = folder / "样例"
     target.mkdir()
     file = target / "sample.txt"
+    (target / "source").mkdir()
+    (target / "source/demo.txt").write_bytes(b"fixture")
     old = sha256(b"sample").hexdigest()
     model.plan = [("server_write", {"path": file.name, "content": "sample"}),
                   ("server_read", {"path": file.name, "include_sha256": True}),
-                  ("server_edit", {"path": file.name, "content": "updated", "expected_sha256": old})]
+                  ("server_edit", {"path": file.name, "content": "updated", "expected_sha256": old}),
+                  ("server_copy_preview", {"path": "source", "recursive": True}),
+                  ("server_copy", {"source": "source", "path": "backup"})]
     click(page, "角色及设置")
     page.locator("#endpoint").fill(f"http://127.0.0.1:{model.server_port}/v1")
     page.locator("#model").fill("fixture")
     click(page, "保存设置")
+    expect(page.locator("#endpoint")).not_to_be_visible()
     account(page)
     connect(page, "first", "101")
     click(page, "总览与聊天")
@@ -70,18 +78,38 @@ def exercise(page, folder, model):
     project.click()
     dialog = page.get_by_role("dialog", name="项目文件授权")
     dialog.get_by_label("项目目录").fill(str(target))
-    for op in ("新建文件", "编辑文件"):
+    for op in ("新建文件", "编辑文件", "复制目录", "允许处理非空目录及其内容"):
         dialog.get_by_label(op, exact=True).check()
     click(page, "确认授权")
     expect(project).to_have_attribute("aria-pressed", "true", timeout=12000)
     send(page, "处理样例", "项目操作已核对")
-    assert file.read_bytes() == b"updated" and len(model.results) == 3
+    assert file.read_bytes() == b"updated" and len(model.results) == 5
+    assert (target / "backup/demo.txt").read_bytes() == b"fixture"
     assert model.results[1]["result"]["file_sha256"] == old
     names = {t["function"]["name"] for t in model.calls[0]["tools"]}
-    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit"}
+    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit", "server_copy_preview", "server_copy"}
     assert str(target) not in json.dumps(model.calls, ensure_ascii=False)
     project.click()
+    click(page, "操作记录")
+    expect(dialog).to_contain_text("复制目录 · backup · 已完成")
+    click(page, "关闭")
+    project.click()
+    click(page, "退出项目会话")
+    expect(project).to_have_attribute("aria-pressed", "false")
+    project.click()
+    expect(dialog).to_contain_text("上次授权")
+    click(page, "继续上次会话")
+    expect(project).to_have_attribute("aria-pressed", "true")
+    project.click()
+    click(page, "退出项目会话")
+    tool = folder / "publictools" / "project-development"
+    (tool / "plugin.json").rename(folder / "removed-descriptor.json")
+    project.click()
+    expect(dialog).to_contain_text(str(target))
+    expect(dialog).to_contain_text("publictools")
+    expect(dialog.get_by_role("button", name="继续上次会话")).to_have_count(0)
     click(page, "撤销授权")
+    expect(dialog).not_to_be_visible()
     expect(project).to_have_attribute("aria-pressed", "false")
     send(page, "撤销后", "普通对话")
     assert "tools" not in model.calls[-1] and "updated" not in str(model.calls[-1])
@@ -156,4 +184,4 @@ if __name__ == "__main__":
                 server.shutdown()
                 worker.join()
                 browser.close()
-    print("Project chat passed", "Douyin connected copy/recycle/restore/records" if options.douyin else "Bilibili independent create/read/edit/revoke")
+    print("Project chat passed", "Douyin connected copy/recycle/restore/records" if options.douyin else "Bilibili independent create/read/edit/copy directory/resume/revoke")

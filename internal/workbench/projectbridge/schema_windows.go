@@ -2,6 +2,8 @@ package projectbridge
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 
 	"wechat-bot/internal/mcptools"
 )
@@ -17,15 +19,15 @@ func Operation(right string) string {
 		return "server_" + right
 	case "create":
 		return "server_write"
-	case "copy_file":
+	case "copy_file", "copy_directory":
 		return "server_copy"
-	case "rename_file":
+	case "rename_file", "rename_directory":
 		return "server_rename"
-	case "move_file":
+	case "move_file", "move_directory":
 		return "server_move"
-	case "delete_file":
+	case "delete_file", "delete_directory":
 		return "server_delete"
-	case "restore_file":
+	case "restore_file", "restore_directory":
 		return "server_restore"
 	}
 	return ""
@@ -41,8 +43,13 @@ func (g Rights) Allows(op string) bool {
 	if g.ID == "" || op == "" {
 		return false
 	}
-	if op == "server_status" {
+	switch op {
+	case "server_status":
 		return true
+	case "server_copy_preview":
+		return g.directory("server_copy") || g.directory("server_move") || g.directory("server_rename")
+	case "server_delete_preview":
+		return g.directory("server_delete")
 	}
 	for _, right := range g.Ops {
 		if Operation(right) == op {
@@ -50,6 +57,10 @@ func (g Rights) Allows(op string) bool {
 		}
 	}
 	return false
+}
+
+func (g Rights) directory(op string) bool {
+	return slices.Contains(g.Ops, strings.TrimPrefix(op, "server_")+"_directory")
 }
 
 func (g Rights) Tools() []mcptools.Tool {
@@ -81,11 +92,64 @@ func (g Rights) Tools() []mcptools.Tool {
 	add("server_mkdir", "新建项目子目录。", path+`,"parents":{"type":"boolean"}`, "path")
 	add("server_write", "新建文件，已有文件不会被覆盖。", path+","+content, "path", "content")
 	add("server_edit", "按文件摘要编辑。默认替换全文，offset 和 length 按字节指定替换范围。", path+","+content+","+expected+","+offsets, "path", "content", "expected_sha256")
-	const origin = `"source":{"type":"string"},"resource_version":{"type":"string","description":"server_read 返回的源文件版本"}`
-	for _, item := range [][2]string{{"server_copy", "复制文件"}, {"server_rename", "同目录内改名"}, {"server_move", "移到另一个目录"}} {
-		add(item[0], item[1]+"。先用 server_read 获取 source 完整摘要和版本。path 是尚不存在的目标文件相对路径。", path+","+expected+","+origin, "source", "path", "expected_sha256", "resource_version")
+	const digest = `"expected_sha256":{"type":"string","description":"文件的 file_sha256 或目录预览的 expected_sha256"}`
+	const origin = `"source":{"type":"string"},"resource_version":{"type":"string"}`
+	recursive := `"recursive":{"type":"boolean","enum":[false]}`
+	scope := "仅限空目录。"
+	if slices.Contains(g.Ops, "recursive") {
+		recursive = `"recursive":{"type":"boolean"}`
+		scope = "非空目录须明确传 recursive=true。"
 	}
-	add("server_delete", "仅回收普通文件，保留可恢复副本。记录回执中的 restore_id。", path+","+expected, "path", "expected_sha256")
-	add("server_restore", "使用回收回执，在原路径恢复普通文件。", path+","+expected+`,"restore_id":{"type":"string"}`, "path", "expected_sha256", "restore_id")
+	preview := path + "," + recursive + "," + page
+	add("server_copy_preview", "预览复制、移动或改名的源目录。"+scope+"用 limit 和 cursor 分页核对完整 manifest。", preview, "path", "recursive")
+	add("server_delete_preview", "只读预览待回收目录。"+scope+"用 limit 和 cursor 分页核对完整 manifest。", preview, "path", "recursive")
+	for _, item := range [][2]string{{"server_copy", "复制"}, {"server_rename", "同目录改名"}, {"server_move", "移动到另一目录"}, {"server_delete", "回收并保留恢复副本"}, {"server_restore", "按回收回执原位恢复"}} {
+		op := item[0]
+		if !g.Allows(op) {
+			continue
+		}
+		props := path + "," + digest
+		required := []string{"path", "expected_sha256"}
+		transfer := op != "server_delete" && op != "server_restore"
+		desc := item[1] + "。"
+		if transfer {
+			props += "," + origin
+			required = append(required, "source", "resource_version")
+			desc += "path 是尚不存在的目标相对路径。"
+		}
+		if op == "server_restore" {
+			props += `,"restore_id":{"type":"string"}`
+			required = append(required, "restore_id")
+			desc += "沿用原回收任务的 path、expected_sha256 和 restore_id。"
+		}
+		if op == "server_delete" {
+			desc += "记录回收回执和任务编号以便恢复。"
+		}
+		file := slices.Contains(g.Ops, strings.TrimPrefix(op, "server_")+"_file")
+		if file {
+			if op == "server_restore" {
+				desc += "恢复文件时省略 directory。"
+			} else {
+				desc += "文件先用 server_read 取完整摘要和版本，省略 directory。"
+			}
+		}
+		if g.directory(op) {
+			props += `,"directory":{"type":"object","properties":{` + recursive + `,"entries":{"type":"integer","minimum":1}},"required":["recursive","entries"],"additionalProperties":false}`
+			if !file {
+				required = append(required, "directory")
+				desc += "仅允许目录。"
+			}
+			switch op {
+			case "server_delete":
+				desc += "目录先用 server_delete_preview 逐页核对，沿用 path、directory、expected_sha256。"
+			case "server_restore":
+				desc += "目录须沿用原回收时的 directory。"
+			default:
+				desc += "目录先用 server_copy_preview 逐页核对，沿用 source、directory、expected_sha256、resource_version。"
+			}
+			desc += scope
+		}
+		add(op, desc, props, required...)
+	}
 	return tools
 }

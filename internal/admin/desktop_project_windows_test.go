@@ -46,6 +46,7 @@ func TestDesktopProjectSession(t *testing.T) {
 	a.PrivilegedThreads = []string{"*"}
 	a.OwnerIDs = []string{"owner"}
 	m := &Manager{native: native, dir: dir, bridge: projectTestBridge{windowsBridge{dir}}, config: cfg, agent: &agentControl{settings: a}, execution: &wechatExecution{ctx: ctx, cancel: cancel, client: native, scope: native.login}}
+	defer m.Close()
 	p := m.bridge.projects(m).(*desktopProjects)
 	m.projects = p
 	in := companion.Input{Channel: "wechat", Thread: "owner", Sender: "owner", TraceID: "trace", Account: "test", MessageTime: time.Now().Add(time.Second).Format(time.RFC3339Nano)}
@@ -56,7 +57,12 @@ func TestDesktopProjectSession(t *testing.T) {
 	m.config.Enabled = true
 	session := p.session()
 	session.SetTrace(in)
-	if tools, err := session.List(ctx); err != nil || len(tools) != 2 {
+	// A saved grant without an installed program is still bound to its
+	// intended conversation, but must not advertise unusable operations.
+	if session.MemoryResultAuthorization() == "" {
+		t.Fatal("missing trace binding")
+	}
+	if tools, err := session.List(ctx); err != nil || len(tools) != 0 {
 		t.Fatal(tools, err)
 	}
 	for _, change := range []func(*companion.Input){
@@ -157,6 +163,18 @@ func TestDesktopProjectSession(t *testing.T) {
 		if _, e = p.action(ctx, q); e != nil {
 			t.Fatal(e)
 		}
+		status := func(active bool) {
+			t.Helper()
+			raw, err := p.action(ctx, desktopApproval{Action: "status"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view := raw.(map[string]any)
+			if view["active"] != active || !active && view["warning"] == nil {
+				t.Fatalf("incorrect project status, expected active=%v", active)
+			}
+		}
+		status(true)
 		m.config.Enabled = true
 		input := in
 		input.MessageTime = time.Now().Add(time.Second).Format(time.RFC3339Nano)
@@ -242,6 +260,19 @@ func TestDesktopProjectSession(t *testing.T) {
 		g, e := p.load()
 		if e != nil {
 			t.Fatal(e)
+		}
+		if e = g.Access("wechat").Change("work", "", []string{"read"}, false); e != nil {
+			t.Fatal(e)
+		}
+		status(false)
+		listed, err := s.List(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range listed {
+			if strings.HasPrefix(tool.Name, projectPrefix) {
+				t.Fatal("advertised stale project access")
+			}
 		}
 		if _, e = p.action(ctx, desktopApproval{Action: "revoke", Previous: g.ID}); e != nil {
 			t.Fatal(e)

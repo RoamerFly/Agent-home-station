@@ -5,7 +5,7 @@
 window.createWorkbenchChat = function(host,api,files) {
   const {state,ui}=host;
   const douyin=host.app==="douyin";
-  let revision="",scope="",readCache=false,sequence=0,active,project="",projectDialog,projectSummary="";
+  let revision="",scope="",historyChecked=false,readCache=false,sequence=0,active,project="",projectDialog,projectSummary="";
   let external=false,publicID="",publicLabel="",comfyID="",comfyLabel="";
   function reset(){
     if(publicID)void api("chat/public",{action:"revoke",public:publicID}).catch(()=>{});
@@ -21,6 +21,7 @@ window.createWorkbenchChat = function(host,api,files) {
     active?.abort();
     active=null;
     scope="";
+    historyChecked=false;
     state.chat=[];
     state.chatDraft="";
     state.chatRequest=null;
@@ -71,6 +72,7 @@ window.createWorkbenchChat = function(host,api,files) {
       host.error("chat-history",e);
     }finally{
       if(sequence===ticket){
+        historyChecked=true;
         state.busy.delete("chat-history");
         redraw();
       }
@@ -464,9 +466,12 @@ window.createWorkbenchChat = function(host,api,files) {
         const names={server_mkdir:"新建目录",server_write:"新建文件",server_edit:"编辑文件",server_copy:"复制文件",server_move:"移动文件",server_rename:"重命名",server_delete:"回收文件",server_restore:"恢复文件"};
         for(const item of data.items||[]){
           const stateLabel={completed:"已完成",pending:"待核对",partial:"部分完成",failed:"失败",rejected:"已拒绝",cancelled:"已取消"}[item.state]||"待核对";
-          const details=element("details","readonly",element("summary","",names[item.operation]+" · "+item.path+" · "+stateLabel),
+          const directoryNames={server_copy:"复制目录",server_rename:"目录改名",server_move:"移动目录",server_delete:"回收目录",server_restore:"恢复目录"};
+          const label=item.directory?directoryNames[item.operation]:names[item.operation];
+          const details=element("details","readonly",element("summary","",label+" · "+item.path+" · "+stateLabel),
             element("p","",ui.prettyTime(item.time)+(item.source?" · 来源 "+item.source:"")),
             element("p","","任务编号 "+item.task));
+          if(item.directory)details.append(element("p","","清单 "+item.directory.entries+" 项"+(item.directory.recursive?" · 含子项":" · 空目录")));
           if(item.error)details.append(element("p","",item.error));
           if(item.sha256)details.append(element("p","","SHA-256 "+item.sha256));
           if(item.operation==="server_delete")details.append(element("p","","回收成功时，任务编号即恢复编号。会话编号 "+item.grant+"。撤权后可按 README.md 核对副本。"));
@@ -490,17 +495,45 @@ window.createWorkbenchChat = function(host,api,files) {
         if(dialog.open)switchProject("");
       }));
     }
+    const rights=[["list","列出目录"],["read","读取文件"],["search","搜索"],["mkdir","新建目录"],
+      ["create","新建文件"],["edit","编辑文件"],["copy_file","复制文件"],["rename_file","重命名"],["move_file","移动文件"],["delete_file","回收文件"],["restore_file","恢复文件"],
+      ["copy_directory","复制目录"],["rename_directory","目录改名"],["move_directory","移动目录"],["delete_directory","回收目录"],["restore_directory","恢复目录"],["recursive","允许处理非空目录及其内容"]];
+    function savedSummary(info){
+      const labels=rights.filter(([key])=>info.operations?.includes(key)).map(([,label])=>label);
+      return element("div","readonly",element("strong","","上次授权 · 项目工具 "+info.version),
+        element("div","",info.directory),element("div","",labels.join("、")));
+    }
+    async function reviewSaved(message){
+      const initial=message;
+      try{
+        const info=await api("chat/project",query("saved"));
+        if(!dialog.open)return;
+        if(info.previous){
+          if(!project){
+            body.prepend(savedSummary(info));
+            actions.prepend(revoke(info.previous));
+          }
+          if(info.reason)message=info.reason+"。请重新核对后授权。";
+        }else if(project)message="本次授权已撤销或已被替换，请退出项目会话。";
+      }catch(e){message=e.message;}
+      if(!dialog.open||!body.isConnected)return;
+      if(project&&message===initial)status.textContent=message;
+      else error(Error(message));
+    }
     if(project){
       body.append(element("div","readonly",projectSummary));
-      status.textContent="退出后回到普通会话。撤销会同时停止后续项目调用，保留已完成的文件和本机记录。";
       actions.prepend(button("退出项目会话","primary",()=>switchProject("")),revoke(project));
+      await reviewSaved("退出后回到普通会话。撤销会停止后续项目调用，保留已完成的文件和本机记录。");
       return;
     }
-    if(!scope){status.textContent="请先核对 AI 来源。仍可查看当前登录的项目操作记录。";return;}
+    if(!scope){await reviewSaved("请先核对 AI 来源。仍可查看本次登录的操作记录和撤销已保存的授权。");return;}
     records.disabled=true;
     try{
-      const info=await api("chat/project",query("inspect"));
+      let info;
+      try{info=await api("chat/project",query("inspect"));}
+      catch(e){await reviewSaved(e.message);return;}
       if(!dialog.open)return;
+      if(info.previous)body.append(savedSummary(info));
       const tool=info.approval;
       const path=element("input");
       path.type="text";
@@ -510,8 +543,6 @@ window.createWorkbenchChat = function(host,api,files) {
       path.value=info.directory||"";
       const field=(name,control)=>element("div","cw-field",element("span","",name),control);
       const options=element("div","cw-project-rights");
-      const rights=[["list","列出目录"],["read","读取文件"],["search","搜索"],["mkdir","新建目录"],
-        ["create","新建文件"],["edit","编辑文件"],["copy_file","复制文件"],["rename_file","重命名"],["move_file","移动文件"],["delete_file","回收文件"],["restore_file","恢复文件"]];
       const mediaNames={image:"图片分析",audio:"WAV 听辨",transcribe:"服务端语音转写"};
       const mediaLabels=approval=>Object.entries(mediaNames).filter(([key])=>approval?.[key]).map(([,label])=>label);
       const rvcLabel=v=>(v.mode==="convert"?"换声 ":"分离 ")+v.id;
@@ -525,6 +556,7 @@ window.createWorkbenchChat = function(host,api,files) {
       }
       body.append(element("p","muted","仅授权当前账号和当前 AI 会话。所选文件内容可能发送给当前模型，允许写入后会直接修改项目。"),
         field("项目目录",path),field("允许的操作",options),
+        element("p","muted","目录操作需要列出目录和读取文件权限。默认只处理空目录。回收和恢复须在同一项目授权内进行。"),
         field("项目工具 "+tool.version,element("div","readonly",tool.program,element("br"),"SHA-256 "+tool.sha256)));
       const {document:doc,audio}=info;
       const extra=(pkg,name,title,required,hint)=>{
@@ -742,8 +774,15 @@ window.createWorkbenchChat = function(host,api,files) {
         };
       };
       const media=mediaPermission();
-      const changed=info.rvc_changed||info.voice_changed||info.media_changed||info.document_changed||info.audio_changed||info.asr_changed||info.tts_changed;
-      status.textContent=changed?"上次授权的工具已变化或不可用。请核对后重新授权，也可只使用项目开发工具。":"请核对目录与工具来源。新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
+      const invalid=[["rvc","RVC"],["voice","登记声线"],["media","媒体服务"],["document","文档工坊"],
+        ["audio","音频工坊"],["asr","语音转写"],["tts","语音合成"]].filter(([key])=>info[key+"_changed"]).map(([,label])=>label);
+      const changed=info.reason||invalid.length;
+      if(changed){
+        status.className="cw-status error";
+        status.textContent=(info.reason||invalid.join("、")+"已变化或不可用")+"。请核对目录、权限和工具后重新授权。";
+      }else{
+        status.textContent=(info.replacement&&!info.previous?"其他会话已有项目授权。":"")+"新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
+      }
       const grant=button("确认授权","primary",()=>run(async()=>{
         const directory=path.value.trim().replace(/^"|"$/g,""),operations=selected();
         if(!directory||!operations.length)throw Error("请填入项目目录并选择权限。");
@@ -751,7 +790,7 @@ window.createWorkbenchChat = function(host,api,files) {
         const useOutput=!!doc&&enableOutput.checked&&operations.includes("read")&&operations.includes("create");
         const useAudio=!!enableAudio?.checked&&operations.includes("read")&&operations.includes("create");
         const useMedia=media(),useVoice=voice(),useRvc=rvc();
-        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,rvc:useRvc,voice:useVoice,media:useMedia,asr:transcript(),tts:synthesis(),document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
+        const result=await api("chat/project",query("grant",{directory,operations,replacement:info.replacement,approval:tool,rvc:useRvc,voice:useVoice,media:useMedia,asr:transcript(),tts:synthesis(),document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
         if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput,!!transcript(),!!synthesis(),useMedia,useVoice,useRvc));
       }));
       if(info.previous){
@@ -791,7 +830,7 @@ window.createWorkbenchChat = function(host,api,files) {
     access.disabled=!linked||!revision||!!active||!!project;
     const projectButton=ui.button("项目文件","cw-auto-control",projectAccess);
     projectButton.setAttribute("aria-pressed",String(!!project));
-    projectButton.disabled=!project&&(!linked||!!active||state.busy.has("chat-history"));
+    projectButton.disabled=!project&&(!linked||!historyChecked||!!active||state.busy.has("chat-history"));
     projectButton.title=project?projectSummary:"单独授权当前账号访问项目目录";
     if(project)header.querySelector("p").textContent=readCache?"项目文件与"+resources:"项目文件 · 已授权";
     header.insertBefore(projectButton,header.lastElementChild);

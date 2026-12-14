@@ -72,18 +72,36 @@ func (p Program) Validate(base, tools, dir string, ops []string, catalog pluginh
 		return errors.New("请选择独立的项目目录，避开程序、账号和配置目录")
 	}
 	tool, _ := catalog.ProjectForTask()
-	for _, right := range ops {
-		op := Operation(right)
-		if op == "" || !slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
+	supports := func(op string) bool {
+		return slices.ContainsFunc(tool.Capabilities, func(c pluginhost.CatalogCapability) bool {
 			return c.ID == op && c.Discoverable && c.Implementation == "ready"
-		}) ||
+		})
+	}
+	hasDirectory := false
+	for _, right := range ops {
+		if right == "recursive" {
+			continue
+		}
+		op := Operation(right)
+		if op == "" || !supports(op) ||
 			IsWrite(op) && !slices.Contains(tool.Permissions, "workspace.write") {
 			return errors.New("当前工具不支持所选权限，请核对版本")
+		}
+		if strings.HasSuffix(right, "_directory") {
+			hasDirectory = true
+			if !slices.Contains(ops, "list") || !slices.Contains(ops, "read") {
+				return errors.New("整理目录还需允许列出目录和读取文件")
+			}
+			if op == "server_delete" && !supports("server_delete_preview") || op != "server_restore" && op != "server_delete" && !supports("server_copy_preview") {
+				return errors.New("请更新项目开发工具以支持目录预览")
+			}
 		}
 		if slices.Contains([]string{"edit", "delete_file", "restore_file", "copy_file", "move_file", "rename_file"}, right) && !slices.Contains(ops, "read") {
 			return errors.New("编辑、整理、回收与恢复还需允许读取")
 		}
 	}
-
+	if slices.Contains(ops, "recursive") && !hasDirectory {
+		return errors.New("处理非空目录前请选择允许的目录操作")
+	}
 	return nil
 }
