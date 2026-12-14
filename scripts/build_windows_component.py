@@ -21,8 +21,10 @@ APPLICATIONS = {
     "wechat": ("微信工作台", "WeChat.exe"),
 }
 TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": ("音频工坊", "Tool.exe"),
-         "document-workshop": ("文档工坊", "Tool.exe")}
-PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15"}
+         "document-workshop": ("文档工坊", "Tool.exe"), "web-search": ("网络搜索", "Tool.exe"),
+         "share-reader": ("分享内容读取", "Tool.exe")}
+PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
+                  "web-search": "0.3.9", "share-reader": "0.1.14"}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
 PROJECT_VERSION = "0.1.20"
@@ -720,7 +722,15 @@ def build_portable_tool(selected, output):
                         "./cmd/portable-tool"], cwd=SOURCE, check=True,
                        env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
         (root / "runtime/standalone.py").write_bytes((wrapper / (key + ".py")).read_bytes())
-        (root / "runtime/owner_io.py").write_bytes((wrapper / "owner_io.py").read_bytes())
+        if key in ("web-search", "share-reader"):
+            extra = ["runtime/public_read.py", "runtime/ReadPublic.exe"]
+            (root / extra[0]).write_bytes((wrapper / "public_read.py").read_bytes())
+            subprocess.run(["go", "build", "-trimpath", "-buildvcs=true", "-ldflags=-s -w",
+                            "-o", str(root / extra[1]), "./cmd/public-reader"], cwd=SOURCE, check=True,
+                           env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
+        else:
+            extra = ["runtime/owner_io.py"]
+            (root / extra[0]).write_bytes((wrapper / "owner_io.py").read_bytes())
         guide = root / "README.md"
         guide.write_bytes((wrapper / (key + ".md")).read_bytes() + b"\n" + guide.read_bytes())
         doc.update(version=PORTABLE_TOOLS[key], release_channel=CHANNEL, source_revision=revision,
@@ -734,7 +744,7 @@ def build_portable_tool(selected, output):
                 elif item["id"] == "document.inspect":
                     item["description"] = "读取已授权的 DOCX、XLSX。基础包不提供 PDF 和图片识别。"
             write_json(root / "capabilities.json", caps)
-        for name in (entry, "runtime/standalone.py", "runtime/owner_io.py", "README.md", "capabilities.json"):
+        for name in (entry, "runtime/standalone.py", *extra, "README.md", "capabilities.json"):
             doc["files"][name] = digest(root / name)
         write_json(root / "plugin.json", doc)
         report = check_component(root)
