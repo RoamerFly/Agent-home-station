@@ -11,6 +11,7 @@ import zipfile
 from prepare_windows_python import prepare
 
 from check_portable_release import check_component, digest, is_link
+from stage_plugin_catalog import stage
 from windows_component_catalog import PLATFORM
 
 SOURCE = Path(__file__).resolve().parents[1]
@@ -19,7 +20,8 @@ APPLICATIONS = {
     "douyin": ("抖音工作台", "Douyin.exe"),
     "wechat": ("微信工作台", "WeChat.exe"),
 }
-TOOLS = {"project-development": ("项目开发", "Tool.exe")}
+TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": ("音频工坊", "Tool.exe")}
+PORTABLE_TOOLS = {"audio-workshop": "0.1.3"}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"
 PROJECT_VERSION = "0.1.20"
@@ -699,6 +701,41 @@ def wechat_overlay(temp, runtime):
     return overlay, "\n\n## 微信原生服务许可与声明\n\n" + "\n\n".join(notices)
 
 
+def build_portable_tool(selected, output):
+    """Add an owner CLI to a single verified MCP package, retaining its hosted interface."""
+    key = selected["id"]
+    revision, modified = source_state()
+    with tempfile.TemporaryDirectory(prefix=".tool-build-", dir=output.parent) as temp:
+        catalog = Path(temp) / "publictools"
+        stage(SOURCE / "plugins", catalog, selected=key)
+        root = catalog / key
+        doc = json.loads((root / "plugin.json").read_bytes())
+        if doc["runtime"] != {"transport": "mcp-stdio", "entrypoint": "runtime/main.py"}:
+            raise ValueError("Unexpected managed tool entrypoint")
+        wrapper = SOURCE / "cmd/portable-tool"
+        prepare(root / "runtime/python", SOURCE / "temp/windows-runtime-downloads")
+        entry = selected["entrypoint"]
+        subprocess.run(["go", "build", "-trimpath", "-buildvcs=true", "-o", str(root / entry),
+                        "./cmd/portable-tool"], cwd=SOURCE, check=True,
+                       env=dict(os.environ, GOOS="windows", GOARCH="amd64"))
+        (root / "runtime/standalone.py").write_bytes((wrapper / (key + ".py")).read_bytes())
+        guide = root / "README.md"
+        guide.write_bytes((wrapper / (key + ".md")).read_bytes() + b"\n" + guide.read_bytes())
+        doc.update(version=PORTABLE_TOOLS[key], release_channel=CHANNEL, source_revision=revision,
+                   source_modified=modified, standalone={"mode": "cli", "entrypoint": entry})
+        for name in (entry, "runtime/standalone.py", "README.md"):
+            doc["files"][name] = digest(root / name)
+        write_json(root / "plugin.json", doc)
+        report = check_component(root)
+        if not report["ok"] or report["summary"]["public_tools"] != 1:
+            raise ValueError("Tool package failed verification: " + str(report["errors"]))
+        if source_state() != (revision, modified):
+            raise ValueError("Source revision changed while compiling")
+        root.rename(output)
+    return dict(selected, version=doc["version"], source_revision=revision, source_modified=modified,
+                executable_sha256=doc["files"][entry])
+
+
 def build(kind, key, output, wechat_runtime=None):
     selected = plan(kind, key, wechat_runtime)
     if os.name != "nt":
@@ -707,6 +744,8 @@ def build(kind, key, output, wechat_runtime=None):
     if output.exists() or any(is_link(p) for p in (output, *output.parents)):
         raise ValueError("Select a new, non-linked output directory")
     output.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "tool" and key in PORTABLE_TOOLS:
+        return build_portable_tool(selected, output)
     app = kind == "application"
     name, exe = (APPLICATIONS if app else TOOLS)[key]
     revision, modified = source_state()

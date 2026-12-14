@@ -177,7 +177,7 @@ def validate_package(root, descriptor, ids, duplicates, errors):
 
 
 def check_component(root: Path):
-    """Check one unpacked native preview, without requiring station files."""
+    """Check one unpacked Windows preview, without requiring station files."""
     errors, warnings = [], []
     report = {"schema_version": 1, "ok": False, "errors": errors, "warnings": warnings,
               "summary": {"applications": 0, "public_tools": 0, "application_files": 0, "public_tool_files": 0},
@@ -185,6 +185,37 @@ def check_component(root: Path):
     try:
         if any(is_link(part) for part in (root, *root.parents)) or not root.is_dir():
             raise ValueError("missing_or_linked_directory")
+        if (root / "runtime").is_dir() and (root / "plugin.json").is_file():
+            row = validate_package(root, "plugin.json", set(), set(), errors)
+            if row is None:
+                return report
+            if not requires_python(row) or row.get("delivery") != "standalone":
+                raise ValueError("expected_standalone_package")
+            inspect_python(row, errors, warnings, required=True)
+            if errors:
+                return report
+            doc = load_json(root / "plugin.json", errors)
+            runtime = load_json(root / PYTHON_MARKER, errors)
+            if not doc or not runtime or doc.get("release_channel") != "development-preview" or (
+                    not re.fullmatch("[0-9a-f]{40}", str(doc.get("source_revision", "")))
+                    or type(doc.get("source_modified")) is not bool):
+                raise ValueError("invalid_preview_identity")
+            names = {"plugin.json", PYTHON_MARKER, *doc["files"]}
+            names.update("runtime/python/" + name for name in runtime["files"])
+            if "runtime/standalone.py" not in doc["files"]:
+                raise ValueError("missing_standalone_script")
+            for path in root.rglob("*"):
+                if is_link(path) or SENSITIVE_NAME.search(path.name):
+                    raise ValueError("unexpected_component_member")
+                if not path.is_dir() and path.relative_to(root).as_posix() not in names:
+                    raise ValueError("unexpected_component_member")
+            row.update(release_channel=doc["release_channel"], source_revision=doc["source_revision"],
+                       source_modified=doc["source_modified"])
+            report["public_tools"].append(row)
+            report["summary"].update(public_tools=1, public_tool_files=len(names))
+            check_dependencies([row], [], errors, warnings)
+            report["ok"] = not errors
+            return report
         entries = list(root.iterdir())
         if any(is_link(p) or not p.is_file() or SENSITIVE_NAME.search(p.name) for p in entries):
             raise ValueError("unexpected_component_member")
