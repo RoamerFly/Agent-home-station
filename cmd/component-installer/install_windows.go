@@ -27,6 +27,7 @@ const indexName = "组件兼容性.json"
 type component struct {
 	Members                                                      map[string]member
 	input                                                        *os.Root
+	taskRoot                                                     string
 	ID, Kind, Name, Archive, Folder, Entrypoint, Version, SHA256 string
 	Bytes                                                        int64
 	Protocol                                                     int `json:"host_protocol"`
@@ -172,11 +173,6 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 	if len(rows) == 0 || dest == "" {
 		return errors.New("请选择组件和目标位置")
 	}
-	for _, r := range rows {
-		if len(r.Dependencies) > 0 {
-			return fmt.Errorf("%s 有未确认的依赖，请检查兼容清单", r.Name)
-		}
-	}
 	target, err := filepath.Abs(dest)
 	if err != nil {
 		return err
@@ -189,6 +185,7 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 		if err != nil {
 			return errors.New("补装请选择已有根目录")
 		}
+		defer base.Close()
 		validRoot := false
 		for _, name := range []string{"applications", "publictools"} {
 			if child, e := workspacefs.OpenExistingDirectory(base, name); e == nil {
@@ -201,23 +198,30 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 			validRoot = true
 		}
 		if !validRoot {
-			base.Close()
 			return errors.New("未找到工作站或组件根目录，请选择 applications 或 publictools 的上一级")
 		}
+		group := filepath.Dir(filepath.FromSlash(rows[0].Folder))
+		parent, err := workspacefs.EnsureDirectory(base, group)
+		if err != nil {
+			return err
+		}
+		defer parent.Close()
+		unlock, err := componentrefs.Lock(parent)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		if h, e := workspacefs.OpenExistingDirectory(base, historyPath(rows[0], "")); e == nil {
 			j, readErr := readJournal(h, rows[0].ID)
 			h.Close()
 			if readErr != nil || j.Pending != nil || j.Removed != nil {
-				base.Close()
 				return errors.New("此组件有待恢复记录，请用检查目录查看，未重新安装")
 			}
 		} else if !os.IsNotExist(e) {
-			base.Close()
 			return e
 		}
-		installed, err := inventory(base)
+		installed, err := dependencyInventory(base, rows[0].ID)
 		if err != nil {
-			base.Close()
 			return err
 		}
 		if child, e := workspacefs.OpenExistingDirectory(base, rows[0].ID); e == nil {
@@ -227,16 +231,11 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 			child.Close()
 		}
 		if matches := occurrences(installed, rows[0].ID); len(matches) > 0 {
-			base.Close()
 			return fmt.Errorf("已发现同一组件 %s。请先检查版本或目录位置，未重复安装", strings.Join(matches, "、"))
 		}
-		group := filepath.Dir(filepath.FromSlash(rows[0].Folder))
-		parent, err := workspacefs.EnsureDirectory(base, group)
-		base.Close()
-		if err != nil {
+		if err = checkRequired(rows, installed); err != nil {
 			return err
 		}
-		defer parent.Close()
 		refs, e := componentrefs.Load(parent)
 		if e != nil {
 			return e
@@ -245,6 +244,9 @@ func install(source *os.Root, dest string, rows []component, add bool) error {
 			return errors.New("已登记外部组件，请先解除，未重复安装")
 		}
 		return stageAndPublish(source, parent, rows[0].ID, rows, true)
+	}
+	if err = checkRequired(rows, nil); err != nil {
+		return err
 	}
 	parent, err := workspacefs.OpenPath(filepath.Dir(target))
 	if err != nil {

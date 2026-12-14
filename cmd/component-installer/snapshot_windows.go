@@ -210,7 +210,7 @@ func checkIdle(base string, componentDir string, entry string) error {
 		}
 		rel = strings.ToLower(rel)
 		if strings.HasPrefix(rel, strings.ToLower(componentDir)+`\`) || strings.HasPrefix(rel, `applications\`) || strings.HasPrefix(rel, `publictools\`) || strings.HasPrefix(rel, `data\main_setting\runtime\`) || filepath.Base(rel) == rel {
-			return fmt.Errorf("本目录中的 %s 仍在运行。请先等待任务结束或在原程序取消，再退出并重试", name)
+			return fmt.Errorf("%w，本目录中的 %s 仍在运行。请先等待任务结束或在原程序取消，再退出并重试", busyProcess, name)
 		}
 	}
 }

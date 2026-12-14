@@ -29,6 +29,7 @@ type declaration struct {
 type found struct {
 	declaration
 	kind, path, problem string
+	disabled, external  bool
 }
 
 var safeID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)

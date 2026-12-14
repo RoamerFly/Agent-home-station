@@ -32,11 +32,16 @@ func run(args []string, reader *bufio.Reader) error {
 	dest := f.String("to", "", "新目录完整路径，补装时为已有工作站或组合根目录")
 	add := f.Bool("add", false, "补装一个未安装的工作台或工具")
 	list := f.Bool("list", false, "仅列出组件")
-	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用、rebind 恢复搬迁后的登记")
+	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用、rebind 恢复搬迁后的登记、tasks 检查任务")
+	taskRoot := f.String("task-root", "", "自选的项目 --state 目录、.jobs 目录或插件账本目录")
+	wait := f.Duration("wait", 0, "自动等待任务结束及程序退出，例如 2m。默认不等待")
 	inspect := f.String("inspect", "", "检查根目录中的安装位置和版本")
 	from := f.String("from", "", "同批 ZIP 或已解压的组件文件夹，恢复搬迁时填原组合根目录")
 	if err = f.Parse(args); err != nil {
 		return err
+	}
+	if *wait < 0 || (*wait != 0 || *taskRoot != "") && *action != "tasks" && *action != "update" && *action != "rollback" && *action != "remove" {
+		return errors.New("请为 tasks、update、rollback 或 remove 指定任务目录和非负等待时间")
 	}
 	if f.NArg() != 0 {
 		return errors.New("参数无效")
@@ -70,7 +75,7 @@ func run(args []string, reader *bufio.Reader) error {
 		return strings.Trim(strings.TrimSpace(v), "\"")
 	}
 	if interactive {
-		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序\n10 原位登记，11 解除登记，12 停用，13 启用，14 恢复搬迁后的登记 ") {
+		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序\n10 原位登记，11 解除登记，12 停用，13 启用，14 恢复搬迁后的登记，15 检查任务 ") {
 		case "":
 		case "2":
 			*add = true
@@ -98,6 +103,8 @@ func run(args []string, reader *bufio.Reader) error {
 			*action = "disable"
 		case "13":
 			*action = "enable"
+		case "15":
+			*action = "tasks"
 		case "14":
 			*action = "rebind"
 			*from = ask("搬迁前组合根目录的完整路径（原位置可以已不存在） ")
@@ -186,6 +193,11 @@ func run(args []string, reader *bufio.Reader) error {
 		if rows[0].input != nil {
 			fmt.Println("原程序位置", filepath.Clean(rows[0].input.Name()))
 		}
+		if interactive && (*action == "unregister" || *action == "disable") {
+			if err = previewImpact(root, rows[0], *action); err != nil {
+				return err
+			}
+		}
 		fmt.Println("只改变当前组合的发现和接入状态，不移动原程序或数据，不授予执行权限，不停止已有进程。")
 		if interactive && !strings.EqualFold(ask("输入 Y 确认 "), "y") {
 			return errors.New("已取消")
@@ -200,24 +212,42 @@ func run(args []string, reader *bufio.Reader) error {
 		if len(rows) != 1 {
 			return errors.New("每次只切换一个工作台或工具")
 		}
+		if *action == "tasks" || *action == "update" || *action == "rollback" || *action == "remove" {
+			if rows[0].Kind == "station" {
+				return errors.New("请选择独立工作台或工具")
+			}
+			var prompt func(string) string
+			if interactive {
+				prompt = ask
+				switch rows[0].ID {
+				case "project-development":
+					*taskRoot = ask("如用过独立项目工具，可拖入 --state 目录。回车只查默认位置 ")
+				case "rvc", "station-speech":
+					*taskRoot = ask("如有独立任务，可拖入配置文件旁的 .jobs 目录。回车只查默认位置 ")
+				}
+			}
+			if *taskRoot != "" {
+				rows[0].taskRoot, err = filepath.Abs(*taskRoot)
+				if err != nil {
+					return err
+				}
+			}
+			if err = reviewActivity(root, rows[0], *wait, prompt); err != nil {
+				return err
+			}
+			if *action == "tasks" {
+				return nil
+			}
+		}
 		label := map[string]string{"update": "更新至本批", "rollback": "回退至上个版本", "recover": "恢复中断前的程序", "remove": "移出并保留原程序", "restore": "恢复移出的程序"}[*action]
 		if label == "" {
 			return errors.New("请选择 update、rollback、recover、remove 或 restore")
 		}
 		fmt.Printf("%s %s → %s\n", label, rows[0].Name, filepath.Join(root, rows[0].Folder))
 		fmt.Println("请先在原应用中处理未结束的任务并退出。只切换程序目录，保留数据和原程序。")
-		if *action == "remove" && interactive {
-			base, e := workspacefs.OpenPath(root)
-			if e != nil {
-				return e
-			}
-			items, e := inventory(base)
-			base.Close()
-			if e != nil {
-				return e
-			}
-			if e = checkDependents(items, rows[0].ID); e != nil {
-				return e
+		if interactive && *action != "recover" {
+			if err = previewImpact(root, rows[0], *action); err != nil {
+				return err
 			}
 		}
 		if interactive && !strings.EqualFold(ask("输入 Y 确认 "), "y") {

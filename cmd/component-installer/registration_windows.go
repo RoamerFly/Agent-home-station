@@ -71,6 +71,15 @@ func manage(dest string, c component, action string) error {
 			if c.Kind == "application" {
 				descriptor = "app.json"
 			}
+			if len(c.Dependencies) > 0 {
+				available, e := dependencyInventory(base, c.ID)
+				if e != nil {
+					return e
+				}
+				if e = checkRequired([]component{c}, available); e != nil {
+					return e
+				}
+			}
 			item.Directory = filepath.Clean(c.input.Name())
 			item.Manifest = c.Members[descriptor].SHA256
 			item.Python = c.Members["runtime/python/runtime-manifest.json"].SHA256
@@ -79,11 +88,20 @@ func manage(dest string, c component, action string) error {
 			if !external {
 				return errors.New("没有该组件的外部登记")
 			}
-			if err = checkDependents(items, c.ID); err != nil {
+			if err = previewImpact(dest, c, action); err != nil {
 				return err
 			}
-			delete(refs, c.ID)
+			if item.Disabled {
+				refs[c.ID] = componentrefs.Entry{Disabled: true}
+			} else {
+				delete(refs, c.ID)
+			}
 		case "disable", "enable":
+			if action == "disable" && !item.Disabled {
+				if err = previewImpact(dest, c, action); err != nil {
+					return err
+				}
+			}
 			if external {
 				if len(matches) > 0 {
 					return errors.New("同一组件同时有外部登记和本地目录，请先解决重复")

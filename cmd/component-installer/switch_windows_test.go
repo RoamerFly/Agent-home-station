@@ -69,6 +69,34 @@ func TestProgramSwitchRecoveryAndRemoval(t *testing.T) {
 	if _, err = base.Lstat(active); !os.IsNotExist(err) {
 		t.Fatal("removed program still in discovery path")
 	}
+	// An owner may link another copy while the old local version is removed.
+	external := filepath.Join(t.TempDir(), "external")
+	if err = os.Mkdir(external, 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte(doc)
+	ex := c
+	ex.Members = map[string]member{}
+	for file, b := range map[string][]byte{"plugin.json": content, "Tool.exe": fixture} {
+		if err = os.WriteFile(filepath.Join(external, file), b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		ex.Members[file] = member{int64(len(b)), fmt.Sprintf("%x", sha256.Sum256(b))}
+	}
+	ex.input, err = workspacefs.OpenPath(external)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ex.input.Close()
+	if err = manage(dir, ex, "register"); err != nil {
+		t.Fatal(err)
+	}
+	if err = switchProgram(nil, dir, c, "restore"); err == nil {
+		t.Fatal("restored over an external registration")
+	}
+	if err = manage(dir, ex, "unregister"); err != nil {
+		t.Fatal(err)
+	}
 	if err = switchProgram(nil, dir, c, "restore"); err != nil {
 		t.Fatal(err)
 	}

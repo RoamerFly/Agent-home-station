@@ -87,10 +87,19 @@ func decode(path string, b []byte) (Entries, error) {
 	}
 	return entries, nil
 }
-func Edit(root *os.Root, fn func(Entries) error) error {
+
+// Lock serializes program placement with changes to external registrations.
+func Lock(root *os.Root) (func(), error) {
 	unlock, err := hostfile.TryLock(filepath.Join(root.Name(), filename+".lock"))
 	if err != nil {
-		return errors.New("组件登记正在使用或不可写")
+		return nil, errors.New("组件登记正在使用或不可写")
+	}
+	return unlock, nil
+}
+func Edit(root *os.Root, fn func(Entries) error) error {
+	unlock, err := Lock(root)
+	if err != nil {
+		return err
 	}
 	defer unlock()
 	entries, err := Load(root)

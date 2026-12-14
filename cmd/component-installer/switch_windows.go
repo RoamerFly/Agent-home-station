@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workspacefs"
 )
@@ -128,7 +129,7 @@ func (j *journal) swap(base, history *os.Root, c component, t transition, rollba
 	active := filepath.FromSlash(c.Folder)
 	backup := historyPath(c, t.Before.Name)
 	incoming := historyPath(c, t.After.Name)
-	if err := checkIdle(base.Name(), active, c.Entrypoint); err != nil {
+	if _, err := activityCheck(base, c, false); err != nil {
 		return err
 	}
 	if _, err := base.Lstat(backup); !os.IsNotExist(err) {
@@ -191,9 +192,6 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 	if c.Kind == "station" || !safeID.MatchString(c.ID) || c.Folder != groupFor(c.Kind)+"/"+c.ID {
 		return errors.New("只支持单个工作台或公共工具，基础工作站请在新目录试用")
 	}
-	if len(c.Dependencies) != 0 {
-		return errors.New("需先核对组件依赖")
-	}
 	base, err := workspacefs.OpenPath(dest)
 	if err != nil {
 		return err
@@ -205,7 +203,26 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 		return errors.New("请选择已有组合的根目录")
 	}
 	defer group.Close()
-	if err = checkIdle(dest, active, c.Entrypoint); err != nil {
+	unlock, err := componentrefs.Lock(group)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	refs, err := componentrefs.Load(group)
+	if err != nil {
+		return err
+	}
+	if refs[c.ID].Directory != "" {
+		return fmt.Errorf("%s 已有外部登记。请先用选项 11 解除登记，原程序和备份均未移动", c.ID)
+	}
+	// Restoring the original program can itself be needed to resolve an
+	// interrupted job. Never start a new version to handle an old receipt.
+	if action == "recover" || action == "restore" {
+		err = checkIdle(dest, active, c.Entrypoint)
+	} else {
+		_, err = activityCheck(base, c, false)
+	}
+	if err != nil {
 		return err
 	}
 	history, err := workspacefs.EnsureDirectory(base, historyPath(c, ""))
@@ -228,7 +245,7 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 	if j.Pending != nil {
 		return errors.New("上次切换中断，请先选择恢复中断")
 	}
-	items, err := inventory(base)
+	items, err := dependencyInventory(base, c.ID)
 	if err != nil {
 		return err
 	}
@@ -238,6 +255,16 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 		}
 		if matches := occurrences(items, c.ID); len(matches) > 1 || len(matches) == 1 && !strings.EqualFold(itemsPath(items, c.ID), active) {
 			return errors.New("已有其他同名组件，请先检查目录")
+		}
+		if err = checkVersionImpact(items, c.ID, j.Active.Version); err != nil {
+			return err
+		}
+		path := historyPath(c, j.Removed.Name)
+		if _, e := base.Lstat(path); os.IsNotExist(e) {
+			path = active
+		}
+		if err = checkStoredRequirements(base, path, c, items); err != nil {
+			return err
 		}
 		return j.restoreRemoved(base, history, c)
 	}
@@ -258,7 +285,7 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 		if err = checkDependents(items, c.ID); err != nil {
 			return err
 		}
-		if err = checkIdle(dest, active, c.Entrypoint); err != nil {
+		if _, err = activityCheck(base, c, false); err != nil {
 			return err
 		}
 		j.Active = current
@@ -281,10 +308,22 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 			return errors.New("没有可回退的记录")
 		}
 		t.After = j.Backups[len(j.Backups)-1]
+		if err = checkStoredRequirements(base, historyPath(c, t.After.Name), c, items); err != nil {
+			return err
+		}
+		if err = checkVersionImpact(items, c.ID, t.After.Tree.Version); err != nil {
+			return err
+		}
 		if err = ensureMatch(base, historyPath(c, t.After.Name), c, t.After.Tree); err != nil {
 			return err
 		}
 	case "update":
+		if err = checkRequired([]component{c}, items); err != nil {
+			return err
+		}
+		if err = checkVersionImpact(items, c.ID, c.Version); err != nil {
+			return err
+		}
 		if err = versionCheck(c.Version, current.Version); err != nil {
 			return err
 		}
@@ -351,25 +390,5 @@ func (j *journal) restoreRemoved(base, history *os.Root, c component) error {
 }
 
 func checkDependents(items []found, id string) error {
-	for _, item := range items {
-		if item.ID == id || item.ID == "" {
-			continue
-		}
-		for group, list := range [][]json.RawMessage{item.Required, item.Optional} {
-			for _, raw := range list {
-				var dep struct{ ID string }
-				if json.Unmarshal(raw, &dep.ID) != nil && json.Unmarshal(raw, &dep) != nil || dep.ID == "" {
-					return fmt.Errorf("无法核对 %s 的依赖，暂不移除", item.path)
-				}
-				if dep.ID != id {
-					continue
-				}
-				if group == 0 {
-					return fmt.Errorf("%s 依赖此组件，请先处理依赖关系", item.path)
-				}
-				fmt.Println(item.path, "在移除后不能调用本项可选能力")
-			}
-		}
-	}
-	return nil
+	return checkVersionImpact(items, id, "")
 }
