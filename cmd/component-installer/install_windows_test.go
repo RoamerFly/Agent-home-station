@@ -7,8 +7,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"wechat-bot/internal/componentrefs"
 )
+
+func TestComponentNextStep(t *testing.T) {
+	app := component{ID: "wechat", Kind: "application", Entrypoint: "WeChat.exe"}
+	empty := componentrefs.Entry{}
+	if s := app.nextStep(empty, false); !strings.Contains(s, "不继承") || !strings.Contains(s, app.Entrypoint) {
+		t.Fatal(s)
+	}
+	if s := app.nextStep(componentrefs.Entry{Disabled: true}, false); !strings.Contains(s, "已停用") || strings.Contains(s, app.Entrypoint) {
+		t.Fatal(s)
+	}
+	tool := component{ID: "comfyui", Kind: "tool", Requirements: []string{"本机服务"}}
+	if s := tool.nextStep(componentrefs.Entry{Directory: "external"}, false); !strings.Contains(s, "已登记") || !strings.Contains(s, "本机服务") {
+		t.Fatal(s)
+	}
+	if s := tool.nextStep(empty, true); !strings.Contains(s, "已发现") || strings.Contains(s, "已安装") {
+		t.Fatal(s)
+	}
+}
 
 func TestNewRootAndAddition(t *testing.T) {
 	dir := t.TempDir()

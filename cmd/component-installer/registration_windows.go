@@ -221,7 +221,7 @@ func (c catalog) rebind(old, dest string) error {
 	return nil
 }
 
-func (c catalog) inspectLinks(base *os.Root) error {
+func (c catalog) inspectLinks(base *os.Root, states map[string]componentrefs.Entry) error {
 	for _, kind := range []string{"application", "tool"} {
 		root, e := workspacefs.OpenExistingDirectory(base, groupFor(kind))
 		if os.IsNotExist(e) {
@@ -236,6 +236,7 @@ func (c catalog) inspectLinks(base *os.Root) error {
 			return e
 		}
 		for id, r := range refs {
+			states[filepath.Join(groupFor(kind), id)] = r
 			if r.Disabled {
 				fmt.Println(id, "已在本组合停用")
 			}
@@ -249,16 +250,21 @@ func (c catalog) inspectLinks(base *os.Root) error {
 			}
 			ext, err := r.Open(descriptor)
 			if err != nil {
-				fmt.Println("  无法核对外部目录，请先解除再登记")
+				fmt.Println("  【故障】无法核对外部目录，请先解除再登记")
 				continue
 			}
 			row, ok := c.lookup(id)
 			if !ok || row.Kind != kind || row.Members[descriptor].SHA256 != r.Manifest {
 				fmt.Println("  其他批次登记，请使用对应的安装助手核对")
 			} else if err = copyMembers(ext, nil, row); err != nil {
-				fmt.Println("  文件核对失败", err)
+				fmt.Println("  【故障】文件核对失败", err)
 			} else {
 				fmt.Println("  程序文件已核对，未授予执行权限")
+				if _, e := base.Lstat(filepath.Join(groupFor(kind), id)); os.IsNotExist(e) {
+					fmt.Println("  " + row.nextStep(r, false))
+				} else {
+					fmt.Println("  【冲突】本地有同名位置或无法核实，先检查本地目录。")
+				}
 			}
 			ext.Close()
 		}
