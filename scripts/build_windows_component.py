@@ -29,12 +29,12 @@ TOOLS = {"project-development": ("项目开发", "Tool.exe"), "audio-workshop": 
          "audio-cpp": ("audio.cpp 语音引擎", "Tool.exe"),
          "station-speech": ("本机语音", "Tool.exe"), "rvc": ("RVC 换声与分离", "Tool.exe"),
          "yue": ("YuE 作曲", "Tool.exe")}
-ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.2", "desktop", "run-obs.ps1"),
+ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.3", "desktop", "run-obs.ps1"),
                  "comfyui": ("comfy-tool", "0.1.4", "cli", "run-service.ps1"),
                  "audio-cpp": ("audio-tool", "0.1.3", "cli", "run-audio-cpp.ps1"),
                  "station-speech": ("speech-tool", "0.1.3", "cli", "run-speech.ps1"),
                  "rvc": ("rvc-tool", "0.1.3", "cli", "run-rvc.ps1"),
-                 "yue": ("yue-tool", "0.1.2", "cli", "run-service.ps1")}
+                 "yue": ("yue-tool", "0.1.3", "cli", "run-service.ps1")}
 PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.15",
                   "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4",
                   "media-understanding": "0.2.6"}

@@ -329,6 +329,21 @@ func prompt(reader *bufio.Reader) ([]string, error) {
 	return args, nil
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--offline-check" {
+		exe, err := os.Executable()
+		if err != nil {
+			os.Exit(1)
+		}
+		for mode, name := range map[stationyue.Mode]string{stationyue.ModeOriginal: "audio_yue2_text_to_music.json", stationyue.ModeCover: "audio_yue2_music_cover.json"} {
+			b, err := workflow.ReadRegular(filepath.Join(filepath.Dir(exe), "workflows", name), 1<<20)
+			if err != nil || !json.Valid(b) || workflow.Digest(b) != pins[mode] {
+				fmt.Fprintln(os.Stderr, "工作流核对失败", name)
+				os.Exit(1)
+			}
+		}
+		fmt.Println(`{"component":"yue","offline":true}`)
+		return
+	}
 	argv := os.Args[1:]
 	interactive := len(argv) == 0
 	var err error

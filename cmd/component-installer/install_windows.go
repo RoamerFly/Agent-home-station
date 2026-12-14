@@ -28,6 +28,7 @@ type component struct {
 	Members                                                      map[string]member
 	input                                                        *os.Root
 	taskRoot                                                     string
+	verifyStart                                                  bool
 	ID, Kind, Name, Archive, Folder, Entrypoint, Version, SHA256 string
 	Bytes                                                        int64
 	Protocol                                                     int `json:"host_protocol"`

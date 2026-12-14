@@ -294,6 +294,9 @@ func reviewActivity(dest string, c component, wait time.Duration, ask func(strin
 		if !errors.Is(e, busyJobs) && !errors.Is(e, busyProcess) {
 			return e
 		}
+		if wait == 0 && ask == nil {
+			return e
+		}
 		fmt.Println(e)
 		if wait > 0 {
 			deadline := time.Now().Add(wait)
@@ -309,9 +312,6 @@ func reviewActivity(dest string, c component, wait time.Duration, ask func(strin
 				}
 			}
 			return fmt.Errorf("等待结束，请稍后重试。%w", e)
-		}
-		if ask == nil {
-			return e
 		}
 		prompt := "在原程序等待或取消任务并退出后输入 R 复查，W 自动等待，回车稍后再做"
 		if len(a.ownerJobs) > 0 {

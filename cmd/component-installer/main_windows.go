@@ -32,13 +32,17 @@ func run(args []string, reader *bufio.Reader) error {
 	dest := f.String("to", "", "新目录完整路径，补装时为已有工作站或组合根目录")
 	add := f.Bool("add", false, "补装一个未安装的工作台或工具")
 	list := f.Bool("list", false, "仅列出组件")
-	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用、rebind 恢复搬迁后的登记、tasks 检查任务")
+	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用、rebind 恢复搬迁后的登记、tasks 检查任务、health 离线自检")
+	verify := f.Bool("verify-start", false, "更新后运行本批程序的临时副本进行离线自检，失败自动恢复原程序")
 	taskRoot := f.String("task-root", "", "自选的项目 --state 目录、.jobs 目录或插件账本目录")
 	wait := f.Duration("wait", 0, "自动等待任务结束及程序退出，例如 2m。默认不等待")
 	inspect := f.String("inspect", "", "检查根目录中的安装位置和版本")
 	from := f.String("from", "", "同批 ZIP 或已解压的组件文件夹，恢复搬迁时填原组合根目录")
 	if err = f.Parse(args); err != nil {
 		return err
+	}
+	if *verify && *action != "update" {
+		return errors.New("--verify-start 仅用于 update，单独自检请用 --action health")
 	}
 	if *wait < 0 || (*wait != 0 || *taskRoot != "") && *action != "tasks" && *action != "update" && *action != "rollback" && *action != "remove" {
 		return errors.New("请为 tasks、update、rollback 或 remove 指定任务目录和非负等待时间")
@@ -75,7 +79,7 @@ func run(args []string, reader *bufio.Reader) error {
 		return strings.Trim(strings.TrimSpace(v), "\"")
 	}
 	if interactive {
-		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序\n10 原位登记，11 解除登记，12 停用，13 启用，14 恢复搬迁后的登记，15 检查任务 ") {
+		switch ask("\n回车新装，2 补装，3 检查目录，4 从 ZIP 或程序目录安装，5 更新，6 回退，7 恢复中断，8 移出，9 恢复移出的程序\n10 原位登记，11 解除登记，12 停用，13 启用，14 恢复搬迁后的登记，15 检查任务\n16 离线自检，17 更新并自检（失败自动恢复） ") {
 		case "":
 		case "2":
 			*add = true
@@ -105,6 +109,10 @@ func run(args []string, reader *bufio.Reader) error {
 			*action = "enable"
 		case "15":
 			*action = "tasks"
+		case "16":
+			*action = "health"
+		case "17":
+			*action, *verify = "update", true
 		case "14":
 			*action = "rebind"
 			*from = ask("搬迁前组合根目录的完整路径（原位置可以已不存在） ")
@@ -211,6 +219,21 @@ func run(args []string, reader *bufio.Reader) error {
 	if *action != "" {
 		if len(rows) != 1 {
 			return errors.New("每次只切换一个工作台或工具")
+		}
+		if *action == "health" || *verify {
+			if rows[0].Kind == "station" {
+				return errors.New("自检请选择一个工作台或公共工具")
+			}
+			fmt.Println("将按本批清单核对文件，运行临时副本做离线自检。使用样例数据，不连接账号、模型服务或平台。")
+			if *action == "health" {
+				fmt.Println("自检组件", rows[0].Name, filepath.Join(root, rows[0].Folder))
+				if interactive && !strings.EqualFold(ask("输入 Y 确认 "), "y") {
+					return errors.New("已取消")
+				}
+				return checkInstalled(root, rows[0])
+			}
+			rows[0].verifyStart = true
+			fmt.Println("若自检失败，将自动恢复切换前的程序。")
 		}
 		if *action == "tasks" || *action == "update" || *action == "rollback" || *action == "remove" {
 			if rows[0].Kind == "station" {

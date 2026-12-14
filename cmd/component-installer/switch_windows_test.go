@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"wechat-bot/internal/workspacefs"
@@ -18,13 +19,13 @@ func TestProgramSwitchRecoveryAndRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer base.Close()
-	c := component{ID: "demo", Kind: "tool", Folder: "publictools/demo", Entrypoint: "Tool.exe", Protocol: 1}
+	c := component{ID: "audio-cpp", Kind: "tool", Folder: "publictools/audio-cpp", Entrypoint: "Tool.exe", Protocol: 1}
 	active := filepath.FromSlash(c.Folder)
 	if err = base.MkdirAll(active, 0700); err != nil {
 		t.Fatal(err)
 	}
 	fixture := []byte("fixture")
-	doc := fmt.Sprintf(`{"id":"demo","host_protocol":1,"version":"1.0.0","source_revision":"1234567890123456789012345678901234567890","standalone":{"entrypoint":"Tool.exe"},"release_channel":"development-preview","files":{"Tool.exe":"%x"}}`, sha256.Sum256(fixture))
+	doc := fmt.Sprintf(`{"id":"audio-cpp","host_protocol":1,"version":"1.0.0","source_revision":"1234567890123456789012345678901234567890","standalone":{"entrypoint":"Tool.exe"},"release_channel":"development-preview","files":{"Tool.exe":"%x"}}`, sha256.Sum256(fixture))
 	for name, data := range map[string][]byte{"plugin.json": []byte(doc), "Tool.exe": fixture} {
 		if err = base.WriteFile(filepath.Join(active, name), data, 0600); err != nil {
 			t.Fatal(err)
@@ -47,6 +48,48 @@ func TestProgramSwitchRecoveryAndRemoval(t *testing.T) {
 		t.Fatal("missing incoming version accepted")
 	}
 	if err = ensureMatch(base, active, c, current); err != nil {
+		t.Fatal(err)
+	}
+	// A package may have valid hashes but fail to launch. Keep the
+	// pre-update program and any separate data, even after both renames.
+	failed := freshName()
+	if err = history.Mkdir(failed, 0700); err != nil {
+		t.Fatal(err)
+	}
+	nextBytes := []byte("synthetic invalid executable")
+	nextDoc := strings.Replace(doc, fmt.Sprintf("%x", sha256.Sum256(fixture)), fmt.Sprintf("%x", sha256.Sum256(nextBytes)), 1)
+	nextDoc = strings.Replace(nextDoc, "1.0.0", "1.0.1", 1)
+	probe := c
+	probe.verifyStart = true
+	probe.Version = "1.0.1"
+	probe.Members = map[string]member{}
+	for name, data := range map[string][]byte{"Tool.exe": nextBytes, "plugin.json": []byte(nextDoc)} {
+		probe.Members[name] = member{int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data))}
+		if err = history.WriteFile(filepath.Join(failed, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next, err := snapshotAt(history, failed, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = base.WriteFile("receipt.txt", []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	j.Active = current
+	if err = j.swap(base, history, probe, transition{old, stored{failed, next}}, false); err == nil || !strings.Contains(err.Error(), "已恢复原程序") || !strings.Contains(err.Error(), "无法完成启动或样例任务") {
+		t.Fatal(err)
+	}
+	if err = ensureMatch(base, active, c, current); err != nil {
+		t.Fatal(err)
+	}
+	if saved, e := readJournal(history, c.ID); e != nil || saved.Pending != nil || saved.Active != current || len(saved.Backups) != 0 {
+		t.Fatal(saved, e)
+	}
+	if b, e := base.ReadFile("receipt.txt"); e != nil || string(b) != "keep" {
+		t.Fatal(e)
+	}
+	if err = checkInstalled(dir, probe); err == nil || !strings.Contains(err.Error(), "未启动自检") {
 		t.Fatal(err)
 	}
 	// Simulate interruption between the two renames with only the journal durable.

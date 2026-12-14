@@ -67,6 +67,17 @@ func capture(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--offline-check" {
+		for _, name := range []string{"index.html", "preview.css", "preview.js", "local-home.css", "obs-panel.js"} {
+			data, err := fs.ReadFile(panel{}, name)
+			if err != nil || len(data) == 0 {
+				fmt.Fprintln(os.Stderr, "缺少预览界面资源", name)
+				os.Exit(1)
+			}
+		}
+		fmt.Println(`{"component":"obs-preview","offline":true}`)
+		return
+	}
 	var control io.Reader
 	if len(os.Args) == 2 && os.Args[1] == "--serve" {
 		control = os.Stdin

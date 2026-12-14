@@ -146,6 +146,13 @@ func (j *journal) swap(base, history *os.Root, c component, t transition, rollba
 	if err == nil {
 		err = ensureMatch(base, active, c, t.After.Tree)
 	}
+	// Leave Pending durable until the selected batch passes its startup check.
+	if err == nil && c.verifyStart && !rollback {
+		err = offlineCheck(base, c)
+		if err == nil {
+			err = ensureMatch(base, active, c, t.After.Tree)
+		}
+	}
 	if err == nil {
 		next := *j
 		next.Pending = nil
@@ -211,6 +218,9 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 	refs, err := componentrefs.Load(group)
 	if err != nil {
 		return err
+	}
+	if c.verifyStart && refs[c.ID].Disabled {
+		return errors.New("组件已停用，不启动自检。可选 5 仅更新程序，或启用后再自检")
 	}
 	if refs[c.ID].Directory != "" {
 		return fmt.Errorf("%s 已有外部登记。请先用选项 11 解除登记，原程序和备份均未移动", c.ID)
