@@ -199,6 +199,11 @@ func (s *Sender) Events(ctx context.Context, after string) (EventPage, error) {
 	if len(page.Items) > 100 || page.NextCursor != strconv.FormatInt(previous, 10) {
 		return EventPage{}, errors.New("invalid native page cursor")
 	}
+	if len(page.Items) > 0 {
+		if err := verifyExecution(ctx); err != nil {
+			return EventPage{}, err
+		}
+	}
 	return page, nil
 }
 
@@ -212,6 +217,9 @@ func (s *Sender) Message(ctx context.Context, id string) (Message, error) {
 	}
 	if message.ID != id || message.AccountID != s.account {
 		return Message{}, errors.New("native message identity mismatch")
+	}
+	if err := verifyExecution(ctx); err != nil {
+		return Message{}, err
 	}
 	return message, nil
 }

@@ -7815,3 +7815,79 @@ index 8cf822c..9cf2543 100644
      }
      #[test]
      fn files_project_safe_metadata_without_cdn_credentials() {
+diff --git a/packages/native-client-rust/crates/wechat-core/src/runtime.rs b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
+index c318c00..482c932 100644
+--- a/packages/native-client-rust/crates/wechat-core/src/runtime.rs
++++ b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
+@@ -450,7 +450,8 @@ impl Core {
+     }
+     pub fn account_status(&self, account: &str) -> Result<Value> {
+         let record = self.store.account(account)?;
+-        let saved = self.account_state(account).is_ok();
++        let current = self.account_state(account).ok();
++        let saved = current.is_some();
+         let auth = saved
+             && self
+                 .store
+@@ -459,6 +460,17 @@ impl Core {
+                 == Some(self.ownership_generation.as_bytes());
+         let desired = self.store.runtime(account, "desired")?.unwrap_or_default();
+         let auto_connect = self.store.runtime(account, "auto-connect")?.as_deref() != Some(b"0");
++        // Local registry slots and aliases can differ across desktop installs.
++        // Only a validated login in this daemon generation can supply a scope.
++        let execution_scope = current
++            .filter(|s| auth && desired == b"connected" && s.uin != 0 && !s.own_username.is_empty())
++            .map(|s| {
++                let mut hash = Sha256::new();
++                hash.update(b"agent-home/wechat/executor/v1\0");
++                hash.update(s.uin.to_be_bytes());
++                hash.update(s.own_username.as_bytes());
++                format!("{:x}", hash.finalize())
++            });
+         let incoming = if auth && desired == b"connected" {
+             if self.push_connected(account) {
+                 "native_push"
+@@ -469,7 +481,7 @@ impl Core {
+             "disconnected"
+         };
+         Ok(
+-            json!({"id":record.id,"storageMode":record.storage_mode,"schemaCompatibility":record.schema_compatibility,"authenticated":auth,"connection":if auth&&desired==b"connected"{"online"}else if saved&&auto_connect&&desired==b"connected"{"reconnecting"}else{"disconnected"},"incomingTransport":incoming,"pendingProjectionBatches":self.store.pending_sync_count(account)?,"pendingCursorProjection":self.store.pending_cursor_projection(account)?,"pendingReadProjections":self.store.pending_reads(account)?,"pendingRecallProjections":self.store.pending_recall_projections(account)?,"pendingMessageRecalls":self.store.pending_message_recalls(account)?,"pendingSavedLoginProjection":self.store.runtime(account,"saved-login-projection-needed")?.is_some()||self.store.runtime(account,"saved-login-publication")?.is_some(),"profileRecoveryPending":self.store.runtime(account,"profile-recovery-pending")?.is_some(),"nativeRuntime":true,"alias":self.store.account_alias(account)?,"autoConnect":auto_connect}),
++            json!({"id":record.id,"storageMode":record.storage_mode,"schemaCompatibility":record.schema_compatibility,"authenticated":auth,"connection":if auth&&desired==b"connected"{"online"}else if saved&&auto_connect&&desired==b"connected"{"reconnecting"}else{"disconnected"},"incomingTransport":incoming,"pendingProjectionBatches":self.store.pending_sync_count(account)?,"pendingCursorProjection":self.store.pending_cursor_projection(account)?,"pendingReadProjections":self.store.pending_reads(account)?,"pendingRecallProjections":self.store.pending_recall_projections(account)?,"pendingMessageRecalls":self.store.pending_message_recalls(account)?,"pendingSavedLoginProjection":self.store.runtime(account,"saved-login-projection-needed")?.is_some()||self.store.runtime(account,"saved-login-publication")?.is_some(),"profileRecoveryPending":self.store.runtime(account,"profile-recovery-pending")?.is_some(),"nativeRuntime":true,"executionScope":execution_scope,"alias":self.store.account_alias(account)?,"autoConnect":auto_connect}),
+         )
+     }
+     pub fn disconnect(&self, account: &str) -> Result<()> {
+@@ -2048,6 +2060,34 @@ mod tests {
+         assert_eq!(saved.len(), 32);
+     }
+     #[test]
++    fn execution_scope_depends_on_validated_login_not_registry_slot() {
++        let scope = |slot: &str, username: &str| {
++            let temp = tempfile::tempdir().unwrap();
++            let store = Arc::new(Store::open(&temp.path().join("data")).unwrap());
++            store.create_account(slot).unwrap();
++            let core = Core::new(store.clone(), None).unwrap();
++            let mut login = state();
++            login.own_username = username.to_string();
++            core.restore_credentials(slot, &serde_json::to_vec(&login).unwrap())
++                .unwrap();
++            store.put_runtime(slot, "desired", b"connected").unwrap();
++            assert!(core.account_status(slot).unwrap()["executionScope"].is_null());
++            store
++                .mark_validated_if_active(slot, &core.ownership_generation)
++                .unwrap();
++            let result = core.account_status(slot).unwrap();
++            let id = result["executionScope"].as_str().unwrap().to_string();
++            assert_eq!(id.len(), 64);
++            assert!(!result.to_string().contains(username));
++            core.logout_local(slot).unwrap();
++            assert!(core.account_status(slot).unwrap()["executionScope"].is_null());
++            id
++        };
++        let first = scope("desktop", "synthetic_user_a");
++        assert_eq!(first, scope("second", "synthetic_user_a"));
++        assert_ne!(first, scope("desktop", "synthetic_user_b"));
++    }
++    #[test]
+     fn disabled_auto_connect_reports_disconnected_until_explicitly_validated() {
+         let temp = tempfile::tempdir().unwrap();
+         let root = temp.path().join("data");

@@ -141,13 +141,25 @@ func (m *Manager) commitDesktopAI(old, c Config) error {
 func (m *Manager) currentWorkerStateDir() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.workerStateDir(m.config)
+	return m.stateDirFor(m.config, m.executionEpoch)
 }
 func (m *Manager) workerStateDir(c Config) string {
-	if c.AI == nil || c.AI.Revision == "" {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stateDirFor(c, m.executionEpoch)
+}
+func (m *Manager) stateDirFor(c Config, epoch string) string {
+	rev := ""
+	if c.AI != nil {
+		rev = c.AI.Revision
+	}
+	if epoch != "" {
+		return filepath.Join(m.stateDir, fmt.Sprintf("owner-%x", sha256.Sum256([]byte(epoch+"\x00"+rev))))
+	}
+	if rev == "" {
 		return m.stateDir
 	}
-	return filepath.Join(m.stateDir, fmt.Sprintf("ai-%x", sha256.Sum256([]byte(c.AI.Revision))))
+	return filepath.Join(m.stateDir, fmt.Sprintf("ai-%x", sha256.Sum256([]byte(rev))))
 }
 
 type stationTextModel struct {

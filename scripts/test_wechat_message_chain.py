@@ -1,5 +1,6 @@
 """Synthetic Windows desktop run. Both upstreams exist only in a temporary Go overlay."""
 import argparse
+import hashlib
 import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -58,6 +59,7 @@ def compile_test(root, endpoint):
 class Platform:
     def __init__(self, account="desktop"):
         self.account = account
+        self.scope = hashlib.sha256(("synthetic/" + account).encode()).hexdigest()
         self.events = []
         self.messages = {}
         self.sends = []
@@ -93,7 +95,7 @@ class Platform:
             return 200, dict(choices=[dict(message=dict(role="assistant", content=answer), finish_reason="stop")],
                              usage=dict(prompt_tokens=40, completion_tokens=8, total_tokens=48))
         assert headers["Authorization"] == "Bearer " + TOKEN
-        account = dict(id=self.account, authenticated=True, connection="online")
+        account = dict(id=self.account, authenticated=True, connection="online", executionScope=self.scope)
         if path == "/v1/status":
             return 200, dict(serverId="local-synthetic")
         if path == "/v1/accounts":

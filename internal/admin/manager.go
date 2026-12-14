@@ -109,6 +109,8 @@ type BotStatus struct {
 	LastEvent string `json:"last_event"`
 }
 type Manager struct {
+	execution           *wechatExecution
+	executionEpoch      string
 	bridge              desktopBridge
 	enrollment          enrollmentRuntime
 	packageMu           sync.Mutex
@@ -322,6 +324,13 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 			m.processes.Close()
 		}
 	}()
+	if _, ok := native.(executionIdentity); mobileRetired && ok {
+		binding, err := m.readWechatBinding()
+		if err != nil {
+			return nil, err
+		}
+		m.executionEpoch = binding.Epoch
+	}
 	if err := m.ensurePersonaDocument(c.Companion); err != nil {
 		return nil, err
 	}
@@ -734,6 +743,18 @@ func (m *Manager) start(c Config) {
 		if ctx.Err() != nil {
 			return
 		}
+		ctx, release, err := m.claimWechatExecution(ctx)
+		if err != nil {
+			if errors.Is(err, errAccountBusy) {
+				m.setState("account_busy")
+				m.log("wechat_account_in_use")
+			} else {
+				m.setState("identity_unverified")
+				m.log("wechat_identity_unverified")
+			}
+			return
+		}
+		defer release()
 		if c.linked() {
 			m.runStationText(ctx, c)
 			return
