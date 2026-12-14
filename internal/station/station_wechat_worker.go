@@ -24,7 +24,6 @@ import (
 	"wechat-bot/internal/linuxnative"
 	"wechat-bot/internal/pluginruntime"
 	"wechat-bot/internal/stationservices"
-	"wechat-bot/internal/workbench/wechatcoord"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -103,8 +102,7 @@ func (policy stationWechatPolicy) groupPolicy() wechatapp.GroupPolicy {
 const stationWechatPolicyLimit = 128 << 10
 
 type stationWechatWorker struct {
-	loginMu          sync.RWMutex
-	execution        atomic.Pointer[stationLogin]
+	execution        wechatapp.WorkerExecution
 	canvasMu         sync.Mutex
 	connectionID     string
 	host             *stationWechat
@@ -924,9 +922,6 @@ func (s *stationWechat) runWorker(ctx context.Context, run *wechatapp.WorkerRun,
 	}
 	guarded, queue, release, err := station.claimExecution(ctx, run, native)
 	if err != nil {
-		if ctx.Err() == nil && (errors.Is(err, wechatcoord.ErrBusy) || errors.Is(err, wechatcoord.ErrChanged)) {
-			run.BlockExecution(errors.Is(err, wechatcoord.ErrBusy))
-		}
 		return err
 	}
 	defer release()

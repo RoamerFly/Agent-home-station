@@ -1574,8 +1574,11 @@ func TestLocalWechatLegacyImportKeepsEvidenceWithoutReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		worker := &stationWechatWorker{runtimeDir: runtimeDir}
-		raw, err := os.ReadFile(filepath.Join(worker.executionQueue(binding.Epoch), "checkpoint.json"))
+		queue := filepath.Join(runtimeDir, "queue")
+		if binding.Epoch != "" {
+			queue = filepath.Join(queue, "login-"+binding.Epoch)
+		}
+		raw, err := os.ReadFile(filepath.Join(queue, "checkpoint.json"))
 		if err == nil && bytes.Contains(raw, []byte("receiver-dataset")) {
 			break
 		}

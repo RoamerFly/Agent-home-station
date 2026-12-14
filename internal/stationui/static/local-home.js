@@ -1344,16 +1344,21 @@
     const note = appElement("small", readOnly ? "当前只读取本机保存的证据，未确认的发送仍待核对。" : "核对只查询原任务。停止作用于本回合的剩余投递，已接受的消息保留。");
     const connection = "/api/apps/wechat/connections/" + encodeURIComponent(id);
     const base = connection + "/receipts";
-    let source;
-    if (readOnly) {
-      source = document.createElement("select");
-      source.setAttribute("aria-label", "投递记录来源");
-      for (const [value, label] of [["", "本机投递"], ["agent", "旧助手投递"], ["management", "旧管理页投递"]]) {
-        const option = appElement("option", label);
-        option.value = value;
-        source.append(option);
-      }
+    const initialNote = note.textContent;
+    const source = document.createElement("select");
+    source.setAttribute("aria-label", "投递记录来源");
+    const origins = [["", "当前投递"], ["handoff", "换端前的投递"]];
+    if (readOnly) origins.push(["agent", "旧助手投递"], ["management", "旧管理页投递"]);
+    for (const [value, label] of origins) {
+      const option = appElement("option", label);
+      option.value = value;
+      source.append(option);
     }
+    const batch = document.createElement("select");
+    batch.setAttribute("aria-label", "按保存时间选择交接批次");
+    batch.hidden = true;
+    const historyURL = connection + "/delivery-history";
+    const historyNote = "按本机保存时间排列。以下状态记录于换端前，仅供查阅。";
     let after = "", snapshot = "", loading = false;
     function describe(item) {
       const labels = { accepted: "微信已接受", not_submitted: "待发送", submitted_pending: "等待微信回执", submission_unknown: "发送结果待核对", failed: "发送失败", cancelled: "已取消" };
@@ -1365,6 +1370,10 @@
       if ((item.cancel_requested || item.state === "cancelled") && item.state !== "accepted") {
         status = item.state === "cancelled" && !pending && !item.parts_incomplete ? "已取消" : "正在停止，等待回执";
       }
+      if (item.lookup === "handoff_snapshot") {
+        if (status === "待发送") status = "当时未提交";
+        if (status === "正在停止，等待回执") status = "已请求停止，结果待核对";
+      }
       const parts = [];
       if (accepted) parts.push(`已接受 ${accepted} 段`);
       if (pending) parts.push(`待核对 ${pending} 段`);
@@ -1375,8 +1384,11 @@
     function append(item) {
       const row = appElement("div", "", "work-record");
       const text = appElement("small", describe(item));
-      if (readOnly) {
+      if (readOnly || source.value || item.lookup === "handoff_snapshot") {
         row.append(text, appElement("small", item.idempotency_key, "publication-reference"));
+        if (item.lookup === "handoff_snapshot" && item.server_id) {
+          row.append(appElement("small", "微信回执编号 " + item.server_id, "publication-reference"));
+        }
         records.append(row);
         return;
       }
@@ -1560,46 +1572,74 @@
       renderRecall();
       row.append(text, check, stop, resume, recall); records.append(row);
     }
-    const more = appSetupButton("查看投递记录", async () => {
+    const more = appSetupButton("查看投递记录", loadPage);
+    function resetPage() {
+      after = ""; snapshot = "";
+      records.replaceChildren();
+      more.textContent = "查看投递记录";
+    }
+    async function loadPage() {
       if (loading) return;
       loading = true; more.disabled = true; more.textContent = "正在读取…";
-      if (source) source.disabled = true;
+      source.disabled = batch.disabled = true;
+      const origin = source.value;
+      const history = origin === "handoff";
       try {
-        const origin = source?.value;
-        const endpoint = origin ? connection + "/legacy-import/receipts" : base;
+        if (history && !batch.value) {
+          const index = await request(historyURL);
+          note.textContent = historyNote + (index.skipped ? ` 有 ${index.skipped} 份记录无法核对，已跳过。` : "");
+          for (const [i, row] of (index.batches || []).entries()) {
+            const option = appElement("option", `第 ${i + 1} 批 · ${workDate(row.saved)}`);
+            option.value = row.id;
+            batch.append(option);
+          }
+          batch.hidden = !batch.value;
+          if (!batch.value) {
+            records.replaceChildren(appElement("small", "此连接没有可查看的换端前记录。"));
+            more.textContent = "刷新批次";
+            return;
+          }
+        }
+        const endpoint = history ? historyURL : origin ? connection + "/legacy-import/receipts" : base;
         const query = new URLSearchParams({ limit: "20", after });
-        if (origin) query.set("origin", origin);
+        if (history) query.set("batch", batch.value);
+        else if (origin) query.set("origin", origin);
         const result = await request(endpoint + "?" + query);
         if (after && snapshot !== (result.snapshot || "")) {
-          after = ""; snapshot = "";
+          resetPage();
           note.textContent = "投递记录已更新，请重新查看。";
           more.textContent = "重新查看";
           return;
         }
         if (!after) records.replaceChildren();
         for (const item of result.items || []) append(item);
-        if (!records.children.length) records.append(appElement("small", "此连接还没有当前投递记录。"));
+        if (!records.children.length) records.append(appElement("small", history ? "此批次没有投递记录。" : "此来源没有投递记录。"));
         snapshot = result.snapshot || ""; after = result.next_after || "";
-        if (!readOnly) note.textContent = "仅含当前连接队列保存的记录；旧版导入回执仍可按原编号查询。";
+        if (!origin) note.textContent = initialNote;
+        if (history && !note.textContent.startsWith(historyNote)) note.textContent = historyNote;
         more.textContent = after ? "继续查看" : "重新查看";
       } catch (error) {
-        if (source?.value && error.status === 404) records.replaceChildren(appElement("small", "此连接没有这类投递归档。"));
+        resetPage();
+        if (history) { batch.replaceChildren(); batch.hidden = true; }
+        if (origin && error.status === 404) records.append(appElement("small", "此连接没有这类投递归档。"));
         else appFeedback(error.message, true);
         more.textContent = "重新查看";
       } finally {
         loading = false; more.disabled = false;
-        if (source) source.disabled = false;
+        source.disabled = batch.disabled = false;
       }
-    });
-    if (source) {
-      source.addEventListener("change", () => {
-        after = ""; snapshot = "";
-        records.replaceChildren();
-        note.textContent = "当前只读取本机保存的证据，未确认的发送仍待核对。";
-        more.textContent = "查看投递记录";
-      });
-      panel.append(source);
     }
+    source.addEventListener("change", () => {
+      resetPage();
+      batch.replaceChildren(); batch.hidden = true;
+      note.textContent = source.value === "handoff" ? historyNote : initialNote;
+      loadPage();
+    });
+    batch.addEventListener("change", () => {
+      resetPage();
+      loadPage();
+    });
+    panel.append(source, batch);
     panel.append(note, records, more);
     return panel;
   }

@@ -31,7 +31,7 @@ func ReadBinding(privateDir string) (Binding, error) {
 	if err != nil {
 		return b, err
 	}
-	if json.Unmarshal(data, &b) != nil || len(b.Digest) != 64 || !validEpoch(b.Epoch) {
+	if json.Unmarshal(data, &b) != nil || len(b.Digest) != 64 || !ValidEpoch(b.Epoch) {
 		return b, ErrChanged
 	}
 	return b, nil
@@ -72,7 +72,8 @@ func Bind(privateDir, dir, digest string, carry func(old, next string) error) (B
 	return b, hostfile.WritePrivate(path, []byte(owner()))
 }
 
-func validEpoch(s string) bool {
+// ValidEpoch recognizes the original queue or a crypto/rand.Text handoff ID.
+func ValidEpoch(s string) bool {
 	if s == "" {
 		return true
 	}

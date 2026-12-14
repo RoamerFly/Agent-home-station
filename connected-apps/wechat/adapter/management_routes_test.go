@@ -23,7 +23,7 @@ func TestManagementRoutesKeepArchiveReadOnly(t *testing.T) {
 	active, archive, unprotected := http.NewServeMux(), http.NewServeMux(), http.NewServeMux()
 	evidence := ArchiveManagementHandlers{
 		ListLegacyReceipts: called, ReadLegacyReceipt: called, ReadRelocationReceipt: called,
-		ReadLegacySurf: called,
+		ReadLegacySurf: called, DeliveryHistory: called,
 	}
 	handlers := ManagementHandlers{
 		Contacts: called, SubmitRecall: called, CancelDelivery: called, ResumeDelivery: called,
@@ -37,6 +37,7 @@ func TestManagementRoutesKeepArchiveReadOnly(t *testing.T) {
 		method, path string
 		archiveCode  int
 	}{
+		{http.MethodGet, "/delivery-history", http.StatusNoContent},
 		{http.MethodGet, "/legacy-import/receipts", http.StatusNoContent},
 		{http.MethodGet, "/legacy-import/receipts/original", http.StatusNoContent},
 		{http.MethodGet, "/legacy-import/relocation/receipts/original", http.StatusNoContent},

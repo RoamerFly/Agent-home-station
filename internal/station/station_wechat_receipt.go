@@ -3,13 +3,62 @@ package station
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
+	"strconv"
+
+	"wechat-bot/internal/websession"
 
 	wechatapp "wechat-bot/connected-apps/wechat/adapter"
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/identity"
 )
+
+func (s *stationWechat) deliveryHistory(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := r.PathValue("connection")
+	if !artifactID(id, "wechat-") {
+		websession.Fail(w, 404, "未找到该连接")
+		return
+	}
+	q := r.URL.Query()
+	batch, after := q.Get("batch"), q.Get("after")
+	limit := 30
+	var err error
+	if raw := q.Get("limit"); raw != "" {
+		limit, err = strconv.Atoi(raw)
+	}
+	if err != nil || limit < 1 || batch != "" && !legacyMemoryDigestValid(batch) || after != "" && (batch == "" || !identity.ValidPathID(after)) {
+		websession.Fail(w, 400, "请重新选择交接批次和分页位置")
+		return
+	}
+	worker, err := s.worker(id, false)
+	if err != nil || worker == nil {
+		websession.Fail(w, 404, "未找到该连接的本机记录")
+		return
+	}
+	h, err := wechatapp.ReadWorkerHistory(r.Context(), worker.runtimeStateDir(), id, batch, after, limit)
+	if errors.Is(err, apphost.ErrNotFound) {
+		websession.Fail(w, 404, "找不到此批次，请刷新后重新选择")
+		return
+	}
+	if err != nil {
+		websession.Fail(w, 503, "无法读取本机交接记录")
+		return
+	}
+	if batch == "" {
+		websession.Respond(w, 200, h)
+		return
+	}
+	page := apphost.ReceiptPage{Items: []apphost.Receipt{}, Coverage: "previous_worker_checkpoint", Snapshot: h.Page.Snapshot, NextAfter: h.Page.NextAfter}
+	for _, key := range h.Page.Keys {
+		row := wechatapp.StoredWorkerReceipt(s.connectionRef(id, h.Account), key, h.Page.Records[key])
+		row.Lookup = "handoff_snapshot"
+		page.Items = append(page.Items, row)
+	}
+	websession.Respond(w, 200, page)
+}
 
 func (s *stationWechat) ListReceipts(ctx context.Context, id, after string, limit int) (page apphost.ReceiptPage, resultErr error) {
 	if !artifactID(id, "wechat-") || after != "" && !identity.ValidPathID(after) || limit < 1 {

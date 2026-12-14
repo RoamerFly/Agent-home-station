@@ -510,8 +510,8 @@ p.publication-authorization-note,
 .delivery-records .work-records { grid-template-columns: minmax(0, 1fr); }
 .delivery-records .work-record { min-width: 0; }
 .delivery-records-offline { flex-basis: 100%; }
-.delivery-records-offline > select { display: block; margin-block: var(--s-1); max-width: 100%; }
-.delivery-records-offline > small { display: block; margin-bottom: var(--s-1); }
+.delivery-records > select:not([hidden]) { display: block; margin-block: var(--s-1); max-width: 100%; }
+.delivery-records > small { display: block; margin-bottom: var(--s-1); }
 .delivery-records-offline .work-record { display: grid; gap: 2px; padding-block: var(--s-1); }
 .delivery-records-offline > .button { margin-top: var(--s-1); }
 .delivery-recall { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1); flex: 1 1 100%; min-width: 0; max-width: 100%; }

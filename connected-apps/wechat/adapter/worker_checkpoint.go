@@ -36,6 +36,10 @@ func openWorkerCheckpoint(runtimeDir string) (*os.File, error) {
 		}
 		defer queue.Close()
 	}
+	return openQueueFile(queue)
+}
+
+func openQueueFile(queue *os.Root) (*os.File, error) {
 	const name = "messages-v2.json"
 	info, err := queue.Lstat(name)
 	if err != nil {
@@ -55,6 +59,10 @@ func WorkerCheckpointAccount(runtimeDir, connectionID string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return checkpointAccount(f, connectionID)
+}
+
+func checkpointAccount(f *os.File, connectionID string) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, bot.MaxDeliveryCheckpointBytes+1))
 	var header struct {
 		Version int
