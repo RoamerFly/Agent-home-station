@@ -17,11 +17,6 @@ func biliCommentID(row map[string]any, field string) string { return biliplatfor
 
 func biliCommentAuthor(row map[string]any) string { return bilibili.Author(row) }
 
-func validBiliThreadRoot(root map[string]any, work biliOwnContent, id string) bool {
-	return biliCommentID(root, "rpid") == id && biliString(root["oid"]) == work.OID &&
-		biliString(root["type"]) == work.Type && biliCommentID(root, "root") == "0"
-}
-
 func (b *biliWorkbench) creatorThread(ctx context.Context, cookie string, work biliOwnContent, rootID string) (map[string]any, []map[string]any, error) {
 	return biliplatform.Thread(ctx, b.platformReader(cookie), work.OID, work.Type, rootID)
 }

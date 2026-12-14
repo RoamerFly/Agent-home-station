@@ -41,6 +41,7 @@ type deliveryItem struct {
 	bilibili.Outcome
 }
 type deliveryRound struct {
+	Direct    bool           `json:"direct,omitempty"`
 	Danmaku   bool           `json:"danmaku,omitempty"`
 	DMBatch   string         `json:"dm_batch,omitempty"`
 	Automatic bool           `json:"automatic,omitempty"`
@@ -223,7 +224,12 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 			return nil
 		})
 	case "preview", "confirm":
-		if !q.target("1").valid() || in.Operation == "" && (len(in.Drafts) == 0 || in.Comment != "") {
+		if !q.target("1").valid() || in.Operation == "" && len(in.Drafts) == 0 {
+			return out, errApproval
+		}
+		// Only the inline editor names one explicit reply target. A batch
+		// containing one row must still use the automatic eligibility rules.
+		if in.Operation == "" && in.Comment != "" && (in.Batch || len(in.Drafts) != 1 || in.Drafts[0].ID != in.Comment) {
 			return out, errApproval
 		}
 		if len(b.Rounds) > 0 && b.Rounds[0].State == "running" {
@@ -240,7 +246,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 	if err != nil {
 		return out, err
 	}
-	r := deliveryRound{Work: q.Work, Batch: in.Operation != "" && in.Comment == "" || in.Operation == "" && (in.Batch || len(in.Drafts) > 1), Operation: in.Operation, State: "running", Checked: set.Checked}
+	r := deliveryRound{Work: q.Work, Direct: in.Operation == "" && in.Comment != "", Batch: in.Operation != "" && in.Comment == "" || in.Operation == "" && (in.Batch || len(in.Drafts) > 1), Operation: in.Operation, State: "running", Checked: set.Checked}
 	var guard func() error
 	if r.Batch {
 		v, e := s.interaction(q)
@@ -279,8 +285,16 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 		}
 	} else {
 		rows := map[string]bilibili.ReviewTarget{}
-		for _, t := range set.Items {
+		if r.Direct {
+			t, ok := set.Targets[in.Comment]
+			if !ok || t.ID != in.Comment || t.Text == "" && t.Pictures <= t.RootPictures {
+				return out, errors.New("无法核对选中的评论，请刷新楼层后再试")
+			}
 			rows[t.ID] = t
+		} else {
+			for _, t := range set.Items {
+				rows[t.ID] = t
+			}
 		}
 		skip := b.blocked(q.Work)
 
@@ -435,7 +449,7 @@ func (s *reviewer) dispatch(ctx context.Context, lib deliveryLibrary, q reviewRe
 			finish("failed", err.Error())
 			return
 		}
-		input := bilibili.Submission{Operation: r.Operation, MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
+		input := bilibili.Submission{Manual: r.Direct, Operation: r.Operation, MID: q.Account, Login: q.Login, Work: q.Work, AID: set.AID, ID: it.ID, Root: it.Root, Identity: it.Identity, Text: it.Draft}
 		var claim *bilicoord.Reservation
 		result := lib.Submit(ctx, input, func() error {
 			if err := check(); err != nil {

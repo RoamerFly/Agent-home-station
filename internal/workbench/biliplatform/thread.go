@@ -22,76 +22,78 @@ func biliCommentID(row map[string]any, field string) string {
 	return biliString(row[field])
 }
 
-func validRoot(root map[string]any, oid, kind, id string) bool {
-	return biliCommentID(root, "rpid") == id && biliString(root["oid"]) == oid &&
-		biliString(root["type"]) == kind && biliCommentID(root, "root") == "0"
+// ValidRoot rejects inconsistent string and numeric IDs in the same row.
+func ValidRoot(root map[string]any, oid, kind, id string) bool {
+	return commentBelongs(root, oid, kind, id, "0")
 }
 
-func Thread(ctx context.Context, get Get, oid, kind, rootID string) (map[string]any, []map[string]any, error) {
-	return thread(ctx, get, oid, kind, rootID, false)
+func commentBelongs(row map[string]any, oid, kind, id, root string) bool {
+	return biliInteger.MatchString(id) && biliCommentID(row, "rpid") == id && matches(row, "rpid", id) &&
+		biliCommentID(row, "root") == root && matches(row, "root", root) &&
+		biliString(row["oid"]) == oid && matches(row, "oid", oid) && biliString(row["type"]) == kind && matches(row, "type", kind)
 }
 
-// VerifiedThread checks every page before declaring an owner reply absent.
+// VerifiedThread is the video entry point. Dynamic posts keep their own
+// wrapper ID and comment type when they go through Thread.
 func VerifiedThread(ctx context.Context, get Get, oid, rootID string) (map[string]any, []map[string]any, error) {
-	return thread(ctx, get, oid, "1", rootID, true)
+	return Thread(ctx, get, oid, "1", rootID)
 }
 
-func thread(ctx context.Context, get Get, oid, kind, rootID string, strict bool) (map[string]any, []map[string]any, error) {
+// Thread returns only a complete floor. A partial read cannot prove that a
+// reply is absent, that a conversation is unanswered or that deletion is safe.
+func Thread(ctx context.Context, get Get, oid, kind, rootID string) (map[string]any, []map[string]any, error) {
 	var root map[string]any
 	total := -1
 	rows := []map[string]any{}
-	seen := map[string]bool{}
+	seen := map[string]bool{rootID: true}
 	for page := 1; ; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		q := url.Values{"oid": {oid}, "type": {kind}, "root": {rootID}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(PageSize)}}
 		data, err := get(ctx, "/x/v2/reply/reply", q)
 		if err != nil {
-			return nil, nil, err
-		}
-		rootValue, rootReturned := data["root"]
-		pageRows, _ := data["replies"].([]any)
-		if page == 1 && rootReturned && rootValue == nil && len(pageRows) == 0 {
-			return nil, nil, ErrMissing
-		}
-		root = biliMap(rootValue)
-		if !validRoot(root, oid, kind, rootID) {
-			return nil, nil, errors.New("主评论与该视频不匹配")
-		}
-		if strict {
-			n, err := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
-			if err != nil || n < 0 || total >= 0 && total != n || data["replies"] != nil && pageRows == nil {
-				return nil, nil, errors.New("楼层数据已变化，请刷新评论")
-			}
-			if count := biliString(root["rcount"]); count != "" && count != strconv.Itoa(n) {
-				return nil, nil, errors.New("楼层回复数量不符")
-			}
-			if len(pageRows) != min(PageSize, n-len(rows)) {
+			if page > 1 && (TargetMissing(err) || errors.Is(err, ErrMissing)) {
 				return nil, nil, ErrIncompleteList
 			}
-			total = n
+			return nil, nil, err
 		}
-		before := len(rows)
-		for _, value := range pageRows {
-			item := biliMap(value)
-			id := biliCommentID(item, "rpid")
-			if !biliInteger.MatchString(id) || strict && id == rootID || seen[id] || biliCommentID(item, "root") != rootID ||
-				biliString(item["oid"]) != oid || biliString(item["type"]) != kind {
-				if strict {
-					return nil, nil, errors.New("楼层回复不匹配")
-				}
-				continue
+		value, returned := data["root"]
+		items, ok := data["replies"].([]any)
+		if !ok && data["replies"] != nil {
+			return nil, nil, ErrIncompleteList
+		}
+		meta := biliMap(data["page"])
+		n, err := strconv.Atoi(biliString(meta["count"]))
+		if value == nil {
+			if page == 1 && returned && len(items) == 0 && err == nil && n == 0 {
+				return nil, nil, ErrMissing
+			}
+			return nil, nil, ErrIncompleteList
+		}
+		live := biliMap(value)
+		if !ValidRoot(live, oid, kind, rootID) {
+			return nil, nil, errors.New("主评论与当前作品不匹配，请刷新评论")
+		}
+		if err != nil || n < 0 || total >= 0 && n != total || !matches(meta, "num", strconv.Itoa(page)) ||
+			!matches(live, "rcount", strconv.Itoa(n)) || len(items) != min(PageSize, n-len(rows)) {
+			return nil, nil, ErrIncompleteList
+		}
+		if page > 1 && bilibili.Author(live) != bilibili.Author(root) {
+			return nil, nil, ErrIncompleteList
+		}
+		total, root = n, live
+		for _, value := range items {
+			row := biliMap(value)
+			id := biliCommentID(row, "rpid")
+			if seen[id] || !commentBelongs(row, oid, kind, id, rootID) || !matches(row, "parent", biliCommentID(row, "parent")) {
+				return nil, nil, ErrIncompleteList
 			}
 			seen[id] = true
-			rows = append(rows, item)
+			rows = append(rows, row)
 		}
-		count, countErr := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
-		if countErr == nil && page*PageSize >= count || countErr != nil && len(pageRows) < PageSize {
-			if strict && len(rows) != total {
-				return nil, nil, errors.New("楼层回复读取不完整")
-			}
+		if len(rows) == total {
 			return root, rows, nil
-		}
-		if before == len(rows) {
-			return nil, nil, errors.New("B 站评论楼层分页未前进")
 		}
 	}
 }

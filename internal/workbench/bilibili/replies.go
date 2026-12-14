@@ -90,6 +90,9 @@ func (x ReplyIndex) Target(id string, reply, automatic bool, message string) (ma
 		return nil, false, errors.New("目标评论作者不可核对或为本账号")
 	}
 	if reply {
+		if !x.Complete() {
+			return nil, false, errors.New("楼层作者信息不完整，请刷新评论后再回复")
+		}
 		for _, child := range x.replies[id] {
 			if automatic || strings.TrimSpace(nested(child, "content", "message")) == strings.TrimSpace(message) {
 				return row, true, nil

@@ -118,7 +118,7 @@ func TestBiliCoordinateVideoWrite(t *testing.T) {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1DEMO00001","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":101,"oid":42,"type":1,"root":0,"mid":201}}}`
+			return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":101,"oid":42,"type":1,"root":0,"mid":201}}}`
 		case "/x/v2/reply/add":
 			posts++
 			if lease, err := bilicoord.Acquire(base, mid); !errors.Is(err, bilicoord.ErrBusy) {

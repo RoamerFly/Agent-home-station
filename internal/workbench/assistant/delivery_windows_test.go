@@ -35,6 +35,42 @@ func (l *testDelivery) Submit(ctx context.Context, in bilibili.Submission, reser
 		return bilibili.Outcome{State: "accepted", ReplyID: "999"}
 	}
 }
+
+type directDelivery struct{ *testDelivery }
+
+func (l directDelivery) Review(ctx context.Context, mid, login, work string) (bilibili.ReviewSet, error) {
+	set, err := l.testDelivery.Review(ctx, mid, login, work)
+	set.Targets = map[string]bilibili.ReviewTarget{"13": {ID: "13", Root: "11", Text: "third party", Identity: "unique"}}
+	return set, err
+}
+
+func TestDirectReplyPreview(t *testing.T) {
+	lib := directDelivery{&testDelivery{}}
+	s := New(t.TempDir(), "bilibili")
+	s.ActiveAccount = func() (string, error) { return "109", nil }
+	r := &reviewer{s, lib, t.Context()}
+	q := reviewRequest{Action: "preview", Account: "109", Login: "login", Work: "BV1DEMO00001"}
+	d, err := r.draft(q.target("13"), &Draft{Text: "指定回复"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := deliveryRequest{reviewRequest: q, Drafts: []selection{{"13", d.Revision}}}
+	for _, tc := range []struct {
+		comment string
+		batch   bool
+	}{{"", false}, {"11", false}, {"13", true}} {
+		in.Comment, in.Batch = tc.comment, tc.batch
+		if _, err := r.delivery(t.Context(), lib, in); err == nil {
+			t.Fatalf("unexpected preview %+v", tc)
+		}
+	}
+	in.Comment, in.Batch = "13", false
+	p, err := r.delivery(t.Context(), lib, in)
+	if err != nil || !p.Round.Direct || p.Round.Batch || len(p.Round.Items) != 1 || p.Round.Items[0].ID != "13" || p.Round.Items[0].Root != "11" || p.Proof == "" {
+		t.Fatalf("%+v %v", p, err)
+	}
+}
+
 func TestDeliveryApprovalAndCancel(t *testing.T) {
 	root := t.TempDir()
 	lib := &testDelivery{reserved: make(chan struct{}), resume: make(chan struct{})}

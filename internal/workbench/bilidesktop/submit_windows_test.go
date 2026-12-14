@@ -54,6 +54,9 @@ func TestLiveTargetAndReceipts(t *testing.T) {
 					t.Fatal("incorrect reaction request")
 				}
 			}
+			if in.Manual && (r.ParseForm() != nil || r.PostForm.Get("root") != "101" || r.PostForm.Get("parent") != "202" || r.PostForm.Get("message") != "reply") {
+				t.Fatal("manual reply sent to wrong parent")
+			}
 			posts++
 			if reserved != posts {
 				t.Fatal("POST without durable reservation")
@@ -102,10 +105,29 @@ func TestLiveTargetAndReceipts(t *testing.T) {
 	check("uncertain", 6)
 	body = `{"code":0,"data":{"rpid":103}}`
 	check("uncertain", 7)
+	in.Operation = ""
+	in.ID = "202"
+	snap.Threads = map[string][]map[string]any{"101": {{"rpid": "202", "mid": "333", "parent": "101", "root": "101", "content": map[string]any{"message": "guest"}}}}
+	set, err = snap.Review(a.MID)
+	if err != nil || len(set.Items) != 1 || set.Targets["202"].Identity == "" {
+		t.Fatal("invalid fixture", err)
+	}
+	in.Identity = set.Targets["202"].Identity
+	raw = strings.Replace(answered, `"mid":101`, `"mid":333,"content":{"message":"guest"}`, 1)
+	check("unavailable", 7)
+	in.Manual = true
+	third := raw
+	raw = strings.Replace(third, "guest", "changed", 1)
+	check("unavailable", 7)
+	raw = strings.Replace(strings.Replace(third, `"count":1`, `"count":2`, 1), `]}}`, `,{"oid":777,"type":1,"rpid":203,"root":101,"parent":202,"mid":101,"content":{"message":"reply"}}]}}`, 1)
+	check("matched", 7)
+	raw = third
+	body = `{"code":0,"data":{"rpid":888}}`
+	check("accepted", 8)
 	code = 429
-	check("not_submitted", 8)
+	check("not_submitted", 9)
 	before := total
-	check("not_submitted", 8)
+	check("not_submitted", 9)
 	if total != before {
 		t.Fatal("rate limit ignored")
 	}

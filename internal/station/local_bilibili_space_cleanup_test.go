@@ -32,7 +32,7 @@ func TestBiliSpaceCleanupManualDeleteVerifiesAuthorAndKeepsHistory(t *testing.T)
 		case "/x/v2/reply":
 			return `{"code":0,"data":{"replies":[` + root + `]}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":` + root + `,"replies":` + children + `}}`
+			return `{"code":0,"data":{"page":{"count":3},"root":` + root + `,"replies":` + children + `}}`
 		case biliCleanupRelationPath:
 			query := r.URL.Query()
 			if query.Get("w_rid") == "" || query.Get("wts") == "" {

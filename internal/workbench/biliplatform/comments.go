@@ -43,7 +43,7 @@ func ReadComments(ctx context.Context, get Get, aid string) ([]CommentThread, er
 			row := biliMap(value)
 			root := ID(row, "rpid")
 			count, e := strconv.Atoi(biliString(row["rcount"]))
-			if !biliInteger.MatchString(root) || seen[root] || !validRoot(row, aid, "1", root) || e != nil || count < 0 {
+			if !biliInteger.MatchString(root) || seen[root] || !ValidRoot(row, aid, "1", root) || e != nil || count < 0 {
 				return nil, ErrIncompleteList
 			}
 			seen[root] = true

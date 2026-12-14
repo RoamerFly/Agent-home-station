@@ -579,7 +579,7 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	}
 	if in.Action == "thread" && in.Kind == "video" && in.Page == 1 {
 		rows, _ := data["replies"].([]any)
-		emptyThread := err == nil && len(rows) == 0 && validBiliThreadRoot(biliMap(data["root"]), content, in.Root)
+		emptyThread := err == nil && len(rows) == 0 && biliplatform.ValidRoot(biliMap(data["root"]), content.OID, content.Type, in.Root)
 		var pause biliBackoff
 		if emptyThread || errors.As(err, &pause) {
 			if local := b.recentBiliThreadReplies(ctx, mid, bvid, in.Root, time.Now()); len(local) > 0 {
@@ -618,34 +618,21 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	if csrf == "" {
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
 	}
-	var live map[string]any
-	target := in.Root
-	if in.Target != "" || in.expectedMID != "" {
-		row, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
-		if err != nil {
+	live, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
+	if err != nil {
+		return nil, err
+	}
+	if in.verifyCleanup != nil {
+		if err := in.verifyCleanup(live); err != nil {
 			return nil, err
 		}
-		if in.verifyCleanup != nil {
-			if err := in.verifyCleanup(row); err != nil {
-				return nil, err
-			}
-		}
-		if already {
-			return map[string]any{"already_replied": true}, nil
-		}
-		live = row
-		if in.Target != "" {
-			target = in.Target
-		}
-	} else {
-		thread, err := b.api(ctx, "/x/v2/reply/reply", url.Values{"oid": {content.OID}, "type": {content.Type}, "root": {in.Root}, "pn": {"1"}, "ps": {"1"}}, cookie, false)
-		if err != nil {
-			return nil, err
-		}
-		live = biliMap(thread["root"])
-		if !validBiliThreadRoot(live, content, in.Root) {
-			return nil, errors.New("主评论与该视频不匹配")
-		}
+	}
+	if already {
+		return map[string]any{"already_replied": true}, nil
+	}
+	target := in.Target
+	if target == "" {
+		target = in.Root
 	}
 	if in.Action == "like" && biliplatform.MatchReaction(biliString(live["action"]), in.Liked) {
 		matched := map[string]any{"already_liked": in.Liked, "already_unliked": !in.Liked}

@@ -37,7 +37,7 @@ func TestBiliCleanupJobResumesAndBlocksOnlyAfterVerifiedScope(t *testing.T) {
 			}
 			return "{\"code\":0,\"data\":{\"replies\":[" + rows[oid] + "]}}"
 		case "/x/v2/reply/reply":
-			return "{\"code\":0,\"data\":{\"root\":" + rows[oid] + ",\"replies\":[]}}"
+			return "{\"code\":0,\"data\":{\"page\":{\"count\":0},\"root\":" + rows[oid] + ",\"replies\":[]}}"
 		case biliCleanupRelationPath:
 			return "{\"code\":0,\"data\":{\"relation\":{\"mid\":0,\"attribute\":0},\"be_relation\":{\"mid\":123,\"attribute\":128}}}"
 		case "/x/v2/reply/del":

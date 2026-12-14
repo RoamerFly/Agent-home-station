@@ -96,6 +96,21 @@ func (l *Library) Submit(ctx context.Context, in bilibili.Submission, reserve fu
 			return bilibili.Outcome{State: "matched", Reason: "平台状态已符合要求，未重复提交"}
 		}
 	case "":
+		if in.Manual {
+			t, ok := targets.Targets[in.ID]
+			if !ok || t.Root != in.Root || t.Identity != in.Identity || t.Missing || t.Text == "" && t.Pictures <= t.RootPictures {
+				return unavailable("选中的评论已变化，请刷新后重新确认")
+			}
+			_, duplicate, err := bilibili.IndexReplies(a.MID, root, children).Target(in.ID, true, false, in.Text)
+			if err != nil {
+				return unsent(err.Error())
+			}
+			if duplicate {
+				return bilibili.Outcome{State: "matched", Reason: "本账号已向该评论发送相同回复，未重复提交"}
+			}
+			write.Action, write.Message = "reply", in.Text
+			break
+		}
 		valid := false
 		for _, item := range targets.Items {
 			if item.ID == in.ID && item.Identity == in.Identity {

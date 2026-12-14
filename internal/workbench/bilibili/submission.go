@@ -6,6 +6,7 @@ const (
 )
 
 type Submission struct {
+	Manual                   bool
 	Operation                string
 	MID, Login, Work, AID    string
 	ID, Root, Identity, Text string

@@ -105,7 +105,7 @@ func TestBiliWorkbenchDynamicCommentLikeTargetsWrapper(t *testing.T) {
 			if r.URL.Query().Get("oid") != "9007199254740997" || r.URL.Query().Get("type") != "17" {
 				t.Fatal("read original instead of own wrapper")
 			}
-			return `{"code":0,"data":{"root":{"rpid":9007199254740995,"oid":9007199254740997,"type":17,"root":0}}}`
+			return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":9007199254740995,"oid":9007199254740997,"type":17,"root":0,"mid":901}}}`
 		case "/x/v2/reply/action":
 			posts++
 			_ = r.ParseForm()
@@ -153,7 +153,7 @@ func TestBiliWorkbenchManualReplyTargetsAnyVerifiedThreadMember(t *testing.T) {
 			if r.URL.Query().Get("ps") != "20" {
 				t.Fatal("thread request must use the provider's page size")
 			}
-			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":999},
+			return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":999},
 				"replies":[{"rpid":9007199254740993,"oid":42,"type":1,"root":100,"parent":100,"mid":888}]}}`
 		case "/x/v2/reply/add":
 			posts++
@@ -188,17 +188,21 @@ func TestBiliWorkbenchManualReplyTargetsAnyVerifiedThreadMember(t *testing.T) {
 func TestBiliThreadCanShowAcceptedReplyReceiptDuringListDelay(t *testing.T) {
 	const posted = "9007199254740993"
 	const root = `{"rpid":100,"oid":42,"type":1,"root":0,"mid":999,"rcount":1}`
-	visible := false
+	submitted, visible := false, false
 	b := ownBiliFixture(t, func(r *http.Request) string {
 		switch r.URL.Path {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
+			if !submitted {
+				return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":999,"rcount":0},"replies":[]}}`
+			}
 			if visible {
-				return `{"code":0,"data":{"root":` + root + `,"replies":[{"rpid":` + posted + `,"root":100,"parent":100,"oid":42,"type":1,"mid":123,"content":{"message":"合成回复"}}]}}`
+				return `{"code":0,"data":{"page":{"count":1},"root":` + root + `,"replies":[{"rpid":` + posted + `,"root":100,"parent":100,"oid":42,"type":1,"mid":123,"content":{"message":"合成回复"}}]}}`
 			}
 			return `{"code":0,"data":{"root":` + root + `,"replies":null}}`
 		case "/x/v2/reply/add":
+			submitted = true
 			return `{"code":0,"data":{"rpid":` + posted + `}}`
 		case "/x/v2/reply/del":
 			return `{"code":0,"data":{}}`
@@ -266,7 +270,7 @@ func TestBiliWorkbenchReadFailureCanRetrySameOperation(t *testing.T) {
 			if reads == 1 {
 				return `{"code":-509,"message":"合成读取暂不可用"}`
 			}
-			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":999}}}`
+			return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":999}}}`
 		case "/x/v2/reply/action":
 			posts++
 			return `{"code":0,"data":{}}`
@@ -452,7 +456,7 @@ func TestBiliDeleteOwnWorkCommentVerifiesThreadAndKeepsReceipt(t *testing.T) {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":10,"oid":42,"type":1,"root":0,"mid":555},"replies":[
+			return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":10,"oid":42,"type":1,"root":0,"mid":555},"replies":[
 {"rpid":11,"oid":42,"type":1,"root":10,"parent":10,"mid":999}]}}`
 		case "/x/v2/reply/del":
 			_ = r.ParseForm()

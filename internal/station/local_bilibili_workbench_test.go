@@ -116,7 +116,7 @@ func TestBiliWorkbenchDefaultVideoReplySharesReviewState(t *testing.T) {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[
+			return `{"code":0,"data":{"page":{"count":5},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[
 {"rpid":101,"oid":42,"type":1,"root":100,"parent":100,"mid":123},
 {"rpid":102,"oid":42,"type":1,"root":100,"parent":101,"mid":901},
 {"rpid":103,"oid":42,"type":1,"root":100,"parent":101,"mid":902},
@@ -196,7 +196,7 @@ func TestBiliWorkbenchLoginReplyReplayAndPrecision(t *testing.T) {
 		case "/x/web-interface/view":
 			payload = `{"code":0,"data":{"aid":42,"owner":{"mid":123},"bvid":"BV1GJ411x7h7","title":"测试"}}`
 		case "/x/v2/reply/reply":
-			payload = `{"code":0,"data":{"root":{"rpid":9007199254740993,"oid":42,"type":1,"root":0}}}`
+			payload = `{"code":0,"data":{"page":{"count":0},"root":{"rpid":9007199254740993,"oid":42,"type":1,"root":0,"mid":901}}}`
 		case "/x/v2/reply/add":
 			posts++
 			_ = r.ParseForm()
@@ -240,7 +240,7 @@ func TestBiliWorkbenchClosedCommentsAndReopenedRetry(t *testing.T) {
 		case "/x/v2/reply":
 			return fmt.Sprintf(`{"code":%d,"message":"UP主已关闭评论区"}`, readCode)
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":2,"oid":42,"type":1,"root":0,"mid":321},"replies":[]}}`
+			return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":2,"oid":42,"type":1,"root":0,"mid":321},"replies":[]}}`
 		case "/x/v2/reply/action":
 			writes++
 			if writes == 1 {
@@ -285,7 +285,7 @@ func TestBiliWorkbenchUncertainLikeNeverReplays(t *testing.T) {
 		}
 		payload := `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		if r.URL.Path == "/x/v2/reply/reply" {
-			payload = `{"code":0,"data":{"root":{"rpid":9007199254740993,"oid":42,"type":1,"root":0}}}`
+			payload = `{"code":0,"data":{"page":{"count":0},"root":{"rpid":9007199254740993,"oid":42,"type":1,"root":0,"mid":901}}}`
 		}
 		if r.URL.Path == "/x/web-interface/nav" {
 			payload = `{"code":0,"data":{"isLogin":true,"mid":123}}`

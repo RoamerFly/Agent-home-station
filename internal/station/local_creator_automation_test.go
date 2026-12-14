@@ -403,7 +403,7 @@ func TestCreatorBiliRoundUsesOneModelAndSendsOnlyVerifiedParent(t *testing.T) {
 			details++
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"cid":43,"owner":{"mid":123},"title":"合成作品标题","desc":"合成作品简介"}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":999,"content":{"message":"合成主评论"}},"replies":[
+			return `{"code":0,"data":{"page":{"count":2},"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":999,"content":{"message":"合成主评论"}},"replies":[
 {"rpid":300,"oid":42,"type":1,"root":200,"parent":200,"mid":123,"content":{"message":"合成号主上游回复"}},
 {"rpid":400,"oid":42,"type":1,"root":200,"parent":300,"mid":888,"content":{"message":"合成子评论"}}]}}`
 		case "/x/v2/reply/action":
@@ -881,7 +881,7 @@ func TestBiliReviewDirectSendExcludesLaterBatch(t *testing.T) {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
+			return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
 		case "/x/v2/reply/add":
 			_ = req.ParseForm()
 			if req.Form.Get("parent") != "100" || req.Form.Get("message") != "合成单发" {
@@ -1076,7 +1076,7 @@ func TestBiliRoundSkipsTargetMissingFromVerifiedThread(t *testing.T) {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
+			return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":901},"replies":[]}}`
 		default:
 			t.Errorf("unexpected platform operation: %s", r.URL.Path)
 			return ""
@@ -1286,7 +1286,7 @@ func TestBiliRoundSkips12006WhenTargetDisappearsDuringSubmission(t *testing.T) {
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply/reply":
-			return `{"code":0,"data":{"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":123},"replies":[{"rpid":101,"oid":42,"type":1,"root":100,"parent":100,"mid":901}]}}`
+			return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":100,"oid":42,"type":1,"root":0,"mid":123},"replies":[{"rpid":101,"oid":42,"type":1,"root":100,"parent":100,"mid":901}]}}`
 		case "/x/v2/reply/add":
 			return `{"code":12006,"message":"没有该评论"}`
 		default:

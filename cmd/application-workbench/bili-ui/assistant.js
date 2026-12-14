@@ -318,7 +318,7 @@ $("sendDraft").onclick=async()=>{
       finally{entry.saving=false;}
       return;
     }
-    await host.sendSavedReview(entry.work,[{id:entry.item.id,draft:text,editor:text,version:revision}]);
+    await host.sendSavedReview(entry.work,[{manual:true,id:entry.item.id,draft:text,editor:text,version:revision}]);
   }finally{
     fields.forEach(field=>field.disabled=false);
     updateSend();
