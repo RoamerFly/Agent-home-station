@@ -21,6 +21,7 @@ import (
 	"wechat-bot/internal/portablebridge"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
+	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
@@ -31,6 +32,7 @@ var errProjectTool = projectbridge.ErrTool
 
 type projectProgram = projectbridge.Program
 type projectGrant struct {
+	Voice                   voicebridge.Approval
 	Media                   mediabridge.Approval
 	TTS                     asrbridge.Approval
 	ASR                     asrbridge.Approval
@@ -46,6 +48,7 @@ type projectGrant struct {
 	Ops                     []string
 }
 type projectRequest struct {
+	Voice          voicebridge.Approval    `json:"voice,omitempty"`
 	Media          mediabridge.Approval    `json:"media,omitempty"`
 	TTS            asrbridge.Approval      `json:"tts,omitempty"`
 	ASR            asrbridge.Approval      `json:"asr,omitempty"`
@@ -85,7 +88,7 @@ func (s *Store) projectVersion(ctx context.Context, g projectGrant) (string, err
 
 func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
 	var live projectGrant
-	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Media != g.Media || live.TTS != g.TTS || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
+	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.Voice != g.Voice || live.Media != g.Media || live.TTS != g.TTS || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
 		return errProjectChanged
 	}
 	v, e := s.projectVersion(ctx, g)
@@ -106,6 +109,12 @@ func (s *Store) projectSession(ctx context.Context, base, token string) (project
 	p, catalog, e := s.projectProgram()
 	if e != nil || p != g.Program {
 		return projectGrant{}, "", errProjectTool
+	}
+	if g.Voice.Tool.Descriptor != "" {
+		tool, _ := voicebridge.Discover(s.ProjectTools, catalog)
+		if e := g.Voice.Confirm(tool, g.Directory, g.allows(voicebridge.Name)); e != nil {
+			return projectGrant{}, "", e
+		}
 	}
 	if g.Media.Tool.Descriptor != "" {
 		tool, _ := mediabridge.Discover(s.ProjectTools, catalog)
@@ -206,6 +215,10 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	}
 	asr, _ := asrbridge.Discover(s.ProjectTools, catalog)
 	media, _ := mediabridge.Discover(s.ProjectTools, catalog)
+	voice, _ := voicebridge.Discover(s.ProjectTools, catalog)
+	if q.Action == "inspect-voice" {
+		return voicebridge.Inspect(ctx, voice, q.Resources)
+	}
 	if q.Action == "inspect-media" {
 		return mediabridge.Inspect(media, q.Resources)
 	}
@@ -219,6 +232,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	audio, _ := audiobridge.Discover(s.ProjectTools, catalog)
 	if q.Action == "inspect" {
 		out := map[string]any{"approval": p}
+		if voice.Descriptor != "" {
+			out["voice"] = voice
+		}
 		if media.Descriptor != "" {
 			out["media"] = media
 		}
@@ -235,6 +251,10 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 			return nil, e
 		}
 		if live.ID != "" && live.Base == base && live.Program == p && s.projectCurrent(ctx, live) == nil {
+			if live.Voice.Tool.Descriptor != "" {
+				out["voice_previous"] = live.Voice
+				out["voice_changed"] = live.Voice.Confirm(voice, live.Directory, live.allows(voicebridge.Name)) != nil
+			}
 			if live.Media.Tool.Descriptor != "" {
 				out["media_previous"] = live.Media
 				out["media_changed"] = live.Media.Confirm(media, live.Directory, live.allows(mediabridge.Name)) != nil
@@ -260,6 +280,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errProjectChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if err := q.Voice.Confirm(voice, dir, slices.Contains(q.Ops, "create")); err != nil {
+		return nil, err
+	}
 	if err := q.Media.Confirm(media, dir, slices.Contains(q.Ops, "read")); err != nil {
 		return nil, err
 	}
@@ -295,7 +318,7 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 	if !lib.ChatAccount(owner, q.Login) {
 		return nil, errChatChanged
 	}
-	g := projectGrant{Media: q.Media, TTS: q.TTS, ASR: q.ASR, Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
+	g := projectGrant{Voice: q.Voice, Media: q.Media, TTS: q.TTS, ASR: q.ASR, Program: p, Audio: q.Audio, DocumentOutput: q.DocumentOutput, Document: q.Document, Directory: dir, History: history, Base: base, Pin: pin, Revision: cfg.Revision, ID: fmt.Sprintf("%x", sha256.Sum256([]byte(rand.Text()))), Ops: q.Ops}
 	access := s.projectAccess(g)
 	local := projecttask.Access{Caller: "local-owner", State: access.State}
 	if local.Change("work", dir, slices.Clone(q.Ops), false) != nil || access.Change("work", "", slices.Clone(q.Ops), false) != nil {
@@ -338,6 +361,12 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		if op == mediabridge.Name {
 			if a, _ := mediabridge.Discover(s.ProjectTools, current); a != g.Media.Tool {
 				return mediabridge.ErrAccess
+			}
+		}
+		if op == voicebridge.Name {
+			a, _ := voicebridge.Discover(s.ProjectTools, current)
+			if a != g.Voice.Tool {
+				return voicebridge.ErrAccess
 			}
 		}
 		if op == asrbridge.SpeechName {
@@ -403,6 +432,13 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 	}
 	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
 		return chat.CreateProduct(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, path, src, size, digest, validate, log)
+	}
+	if op == voicebridge.Name {
+		a, pkg := voicebridge.Discover(s.ProjectTools, catalog)
+		if a != g.Voice.Tool {
+			return "", voicebridge.ErrAccess
+		}
+		return voicebridge.Synthesize(ctx, g.Voice, g.Directory, pkg, portablebridge.Input{Validate: validate, Watch: check}, params, save)
 	}
 	if op == asrbridge.SpeechName {
 		a, pkg := asrbridge.Discover(s.ProjectTools, catalog)

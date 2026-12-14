@@ -22,6 +22,7 @@ import (
 	"wechat-bot/internal/mediaspec"
 	"wechat-bot/internal/ownerjob"
 	"wechat-bot/internal/strictjson"
+	"wechat-bot/internal/voiceregistry"
 )
 
 type options struct {
@@ -92,21 +93,21 @@ func run(o options) (result, error) {
 	case "register":
 		return result{}, register(o.config, o.out)
 	}
-	r, raw, err := load(o.config, false)
+	r, raw, err := voiceregistry.Load(o.config, false)
 	if err != nil {
 		return nil, err
 	}
 	if o.action == "voices" {
-		if err = r.verify(o.config, false, ""); err != nil {
+		if err = r.Verify(o.config, false, ""); err != nil {
 			return nil, err
 		}
-		voices := []profile{}
+		voices := []voiceregistry.Profile{}
 		for _, v := range r.Voices {
-			voices = append(voices, v.view())
+			voices = append(voices, v.View())
 		}
 		return result{"voices": voices, "device": r.Device}, nil
 	}
-	var v voice
+	var v voiceregistry.Voice
 	for _, item := range r.Voices {
 		if item.ID == o.id {
 			v = item
@@ -116,11 +117,11 @@ func run(o options) (result, error) {
 	if v.ID == "" {
 		return nil, errors.New("请指定已登记的精确声线编号")
 	}
-	p := v.view()
+	p := v.View()
 	if o.lang == "" {
 		o.lang = p.Language
 	}
-	if o.timeout < 0 || !language.MatchString(o.lang) || strings.TrimSpace(o.text) == "" || !utf8.ValidString(o.text) || strings.ContainsRune(o.text, 0) {
+	if o.timeout < 0 || !voiceregistry.ValidLanguage(o.lang) || strings.TrimSpace(o.text) == "" || !utf8.ValidString(o.text) || strings.ContainsRune(o.text, 0) {
 		return nil, errors.New("请检查合成文本、语言和超时")
 	}
 	if math.IsNaN(o.speed) || o.speed < p.Min || o.speed > p.Max {
@@ -132,7 +133,7 @@ func run(o options) (result, error) {
 	if _, err = os.Lstat(o.out); !os.IsNotExist(err) {
 		return nil, errors.New("输出已存在或无法访问")
 	}
-	if err = r.verify(o.config, false, o.id); err != nil {
+	if err = r.Verify(o.config, false, o.id); err != nil {
 		return nil, err
 	}
 	work, err := os.MkdirTemp(filepath.Dir(o.out), ".speech-")
@@ -158,7 +159,7 @@ func run(o options) (result, error) {
 	go j.Watch(ctx, interrupt)
 	output := filepath.Join(work, "speech.wav")
 	receipt, err := infer(ctx, r, v, o, output)
-	if err == nil && r.verify(o.config, false, v.ID) != nil {
+	if err == nil && r.Verify(o.config, false, v.ID) != nil {
 		err = errors.New("声线资源已变化，已停止交付")
 	}
 	var publish func() error
@@ -201,7 +202,7 @@ func run(o options) (result, error) {
 	return res, nil
 }
 
-func infer(ctx context.Context, r registration, v voice, o options, out string) (mediaspec.GPTSoVITSResult, error) {
+func infer(ctx context.Context, r voiceregistry.Registration, v voiceregistry.Voice, o options, out string) (mediaspec.GPTSoVITSResult, error) {
 	var q mediaspec.GPTSoVITSResult
 	params := filepath.Join(filepath.Dir(out), "parameters.json")
 	b, err := json.Marshal(result{"speed_factor": o.speed})
@@ -230,7 +231,7 @@ func infer(ctx context.Context, r registration, v voice, o options, out string) 
 		return q, errors.New("合成失败，请检查 GPT-SoVITS v2、专用 Python、设备和模型")
 	}
 	log = bytes.TrimSpace(log)
-	prompt, err := promptText(v.Prompt)
+	prompt, err := voiceregistry.PromptText(v.Prompt)
 	if err != nil || strictjson.DecodeKnownFields(log[bytes.LastIndexByte(log, '\n')+1:], &q) != nil ||
 		!strings.EqualFold(q.Output, out) || !strings.EqualFold(q.GPT, v.GPT) || !strings.EqualFold(q.SoVITS, v.SoVITS) || q.GPTSHA256 != v.GPTSHA256 || q.SoVITSSHA256 != v.SoVITSSHA256 ||
 		q.ReferenceSHA256 != v.ReferenceSHA256 || q.PromptSHA256 != mediaspec.SpeechSHA256([]byte(prompt)) || q.TextSHA256 != mediaspec.SpeechSHA256([]byte(o.text)) || q.Device != r.Device || q.Version != "v2" || q.WeChatSends != 0 {

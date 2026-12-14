@@ -7,18 +7,15 @@ import sys
 import tempfile
 
 
-def exercise(package):
-    exe = package.resolve() / "Tool.exe"
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp) / "语音 测试"
-        root.mkdir()
-        shutil.copyfile(package / "runtime/control/gpt_sovits.py", root / "runner.py")
-        for model in ("chinese-roberta-wwm-ext-large", "chinese-hubert-base"):
-            (root / model).mkdir()
-            (root / model / "config.json").write_text("{}")
-        tts = root / "GPT_SoVITS/TTS_infer_pack"
-        tts.mkdir(parents=True)
-        (tts / "TTS.py").write_text("""
+def prepare_fixture(package, root):
+    root.mkdir()
+    shutil.copyfile(package / "runtime/control/gpt_sovits.py", root / "runner.py")
+    for model in ("chinese-roberta-wwm-ext-large", "chinese-hubert-base"):
+        (root / model).mkdir()
+        (root / model / "config.json").write_text("{}")
+    tts = root / "GPT_SoVITS/TTS_infer_pack"
+    tts.mkdir(parents=True)
+    (tts / "TTS.py").write_text("""
 from types import SimpleNamespace
 import time
 torchaudio = SimpleNamespace(load=None)
@@ -34,9 +31,9 @@ class TTS:
             time.sleep(30)
         yield 16000, bytes(3200)
 """)
-        (root / "torch.py").write_text("")
-        (root / "numpy.py").write_text("def concatenate(chunks): return chunks[0]")
-        (root / "soundfile.py").write_text("""
+    (root / "torch.py").write_text("")
+    (root / "numpy.py").write_text("def concatenate(chunks): return chunks[0]")
+    (root / "soundfile.py").write_text("""
 import wave
 from types import SimpleNamespace
 def write(path, data, rate, subtype):
@@ -46,14 +43,21 @@ def write(path, data, rate, subtype):
 def info(path):
     return SimpleNamespace(frames=1600, duration=0.1)
 """)
-        for name in ("a.ckpt", "b.pth", "sample.wav", "prompt.txt"):
-            (root / name).write_text("synthetic", "utf8")
-        row = dict(id="demo", label="测试", gpt="a.ckpt", sovits="b.pth", reference="sample.wav",
-                   prompt="prompt.txt", text_language="all_zh", prompt_language="all_zh")
-        settings = dict(schema_version=1, enabled=True, device="cpu", python=sys.executable,
-                        project=".", base_models=".", packages=".", media=".", nltk_data=".",
-                        runner="runner.py", voices=[row])
-        (root / "draft.json").write_text(json.dumps(settings), "utf8")
+    for name in ("a.ckpt", "b.pth", "sample.wav", "prompt.txt"):
+        (root / name).write_text("synthetic", "utf8")
+    row = dict(id="demo", label="测试", gpt="a.ckpt", sovits="b.pth", reference="sample.wav",
+               prompt="prompt.txt", text_language="all_zh", prompt_language="all_zh")
+    settings = dict(schema_version=1, enabled=True, device="cpu", python=sys.executable,
+                    project=".", base_models=".", packages=".", media=".", nltk_data=".",
+                    runner="runner.py", voices=[row, dict(row, id="private-voice", label="未授权样例")])
+    (root / "draft.json").write_text(json.dumps(settings), "utf8")
+
+
+def exercise(package):
+    exe = package.resolve() / "Tool.exe"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "语音 测试"
+        prepare_fixture(package, root)
 
         def command(action, *args):
             config = "draft.json" if action == "register" else "mine.json"

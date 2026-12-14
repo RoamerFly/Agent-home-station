@@ -436,7 +436,7 @@ window.createWorkbenchChat = function(host,api,files) {
         ["create","新建文件"],["edit","编辑文件"],["copy_file","复制文件"],["rename_file","重命名"],["move_file","移动文件"],["delete_file","回收文件"],["restore_file","恢复文件"]];
       const mediaNames={image:"图片分析",audio:"WAV 听辨",transcribe:"服务端语音转写"};
       const mediaLabels=approval=>Object.entries(mediaNames).filter(([key])=>approval?.[key]).map(([,label])=>label);
-      const summary=(directory,ops,docs,audio,output,asr,tts,media)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[],output?["文档另存"]:[],asr?["本机语音转写"]:[],tts?["合成语音"]:[],mediaLabels(media)).join("、");
+      const summary=(directory,ops,docs,audio,output,asr,tts,media,voice)=>directory+" · "+rights.filter(([key])=>ops.includes(key)).map(([,label])=>label).concat(docs?["文档查读"]:[],audio?["音频剪辑"]:[],output?["文档另存"]:[],asr?["本机语音转写"]:[],tts?["audio.cpp 合成"]:[],mediaLabels(media),voice?["登记声线 "+voice.voice_ids.split(",").join("、")]:[]).join("、");
       const selected=()=>Array.from(options.querySelectorAll("input:checked"),i=>i.value);
       for(const [key,label] of rights){
         const box=element("input");
@@ -527,6 +527,62 @@ window.createWorkbenchChat = function(host,api,files) {
         return ()=>toggle.checked?approval:undefined;
       };
       const transcript=speechPermission(false),synthesis=speechPermission(true);
+      const voicePermission=()=>{
+        if(!info.voice)return ()=>undefined;
+        const source=element("input"),review=element("div","cw-shared-role");
+        source.type="text";source.autocomplete="off";
+        source.value=info.voice_previous?.source||"";
+        source.placeholder="填写工具已登记的 JSON 完整路径";
+        source.setAttribute("aria-label","GPT-SoVITS 声线登记文件");
+        let approved;
+        function sync(){
+          for(const box of review.querySelectorAll("input")){
+            box.disabled=!selected().includes("create");
+            if(box.disabled)box.checked=false;
+          }
+        }
+        function clear(){
+          approved=undefined;
+          review.replaceChildren();
+        }
+        source.addEventListener("input",clear);
+        path.addEventListener("input",clear);
+        options.addEventListener("change",sync);
+        const check=button("核对登记声线","quiet",()=>run(async()=>{
+          clear();
+          const chosen=source.value,projectPath=path.value;
+          status.textContent="正在核对声线、权重和参考文件…";
+          const data=await api("chat/project",query("inspect-voice",{resources:chosen.trim().replace(/^"|"$/g,"")}));
+          if(!dialog.open||chosen!==source.value||projectPath!==path.value)return;
+          approved=data.approval;
+          review.append(element("div","readonly","GPT-SoVITS v2 · "+data.device+" · "+data.project),
+            element("details","readonly",element("summary","","核对程序和登记摘要"),
+              element("div","","工具 "+approved.tool.version+" · "+approved.tool.directory),
+              element("div","","工具清单 SHA-256 · "+approved.tool.descriptor),
+              element("div","","运行器 · "+data.runner),
+              element("div","","Python · "+data.python+" · SHA-256 "+approved.python_sha256),
+              element("div","","登记文件 · "+approved.source+" · SHA-256 "+approved.config_sha256)));
+          for(const v of data.voices){
+            const box=element("input");
+            box.type="checkbox";box.value=v.voice_id;
+            review.append(element("div","cw-project-rights",element("label","",box,"允许 "+v.label+" · "+v.voice_id)),
+              element("div","readonly",v.text_language+" · 语速 "+v.speed_min+" 至 "+v.speed_max));
+          }
+          sync();
+          status.className="cw-status";
+          status.textContent="请允许新建文件，只勾选你有权使用的声线。";
+        }));
+        body.append(field("登记声线合成 · GPT-SoVITS",source),
+          element("p","muted","需允许新建文件。合成时会运行登记的本机程序，请使用可信资源并放在项目外。AI 能看到已选声线编号、语言和语速范围。只另存新 WAV，不会自动发送。"),
+          check,review);
+        if(info.voice_previous)body.append(element("p","muted","上次允许的声线编号为 "+info.voice_previous.voice_ids.split(",").join("、")+"。新授权请重新勾选。"));
+        return ()=>{
+          if(!approved||!selected().includes("create"))return;
+          const ids=Array.from(review.querySelectorAll("input:checked"),box=>box.value);
+          if(ids.length)return {...approved,voice_ids:ids.join(",")};
+        };
+      };
+      const voice=voicePermission();
       const mediaPermission=()=>{
         if(!info.media)return ()=>undefined;
         const source=element("input"),review=element("div","cw-shared-role");
@@ -582,7 +638,7 @@ window.createWorkbenchChat = function(host,api,files) {
         };
       };
       const media=mediaPermission();
-      const changed=info.media_changed||info.document_changed||info.audio_changed||info.asr_changed||info.tts_changed;
+      const changed=info.voice_changed||info.media_changed||info.document_changed||info.audio_changed||info.asr_changed||info.tts_changed;
       status.textContent=changed?"上次授权的工具已变化或不可用。请核对后重新授权，也可只使用项目开发工具。":"请核对目录与工具来源。新授权会替换本工作台上次的项目授权，使用单独的聊天记录。";
       const grant=button("确认授权","primary",()=>run(async()=>{
         const directory=path.value.trim().replace(/^"|"$/g,""),operations=selected();
@@ -590,12 +646,12 @@ window.createWorkbenchChat = function(host,api,files) {
         const useDocument=!!enableDoc?.checked&&operations.includes("read");
         const useOutput=!!doc&&enableOutput.checked&&operations.includes("read")&&operations.includes("create");
         const useAudio=!!enableAudio?.checked&&operations.includes("read")&&operations.includes("create");
-        const useMedia=media();
-        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,media:useMedia,asr:transcript(),tts:synthesis(),document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
-        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput,!!transcript(),!!synthesis(),useMedia));
+        const useMedia=media(),useVoice=voice();
+        const result=await api("chat/project",query("grant",{directory,operations,approval:tool,voice:useVoice,media:useMedia,asr:transcript(),tts:synthesis(),document_output:useOutput?doc:undefined,audio:useAudio?audio:undefined,document:useDocument?doc:undefined}));
+        if(dialog.open)switchProject(result.project,summary(directory,operations,useDocument,useAudio,useOutput,!!transcript(),!!synthesis(),useMedia,useVoice));
       }));
       if(info.previous){
-        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled,info.document_output_enabled,info.asr_enabled,info.tts_enabled,info.media_previous)));
+        const resume=button("继续上次会话","quiet",()=>switchProject(info.previous,summary(info.directory,info.operations,info.document_enabled,info.audio_enabled,info.document_output_enabled,info.asr_enabled,info.tts_enabled,info.media_previous,info.voice_previous)));
         body.addEventListener("input",()=>resume.remove());
         path.addEventListener("input",()=>{
           for(const box of options.querySelectorAll("input"))box.checked=["list","read","search"].includes(box.value);

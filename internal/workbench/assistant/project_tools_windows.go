@@ -7,6 +7,7 @@ import (
 	"wechat-bot/internal/documentbridge"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/mediabridge"
+	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
 )
 
@@ -14,6 +15,9 @@ func (g projectGrant) rights() projectbridge.Rights {
 	return projectbridge.Rights{ID: g.ID, Ops: g.Ops}
 }
 func (g projectGrant) allows(op string) bool {
+	if op == voicebridge.Name {
+		return g.Voice.Allowed(g.Directory) && g.rights().Allows("server_write")
+	}
 	if op == mediabridge.Name {
 		return g.Media.Allowed(g.Directory) && g.rights().Allows("server_read")
 	}
@@ -36,6 +40,11 @@ func (g projectGrant) allows(op string) bool {
 }
 func (g projectGrant) tools() []mcptools.Tool {
 	tools := g.rights().Tools()
+	if g.allows(voicebridge.Name) {
+		if tool := voicebridge.Tool(g.Voice, g.Directory); tool.Name != "" {
+			tools = append(tools, tool)
+		}
+	}
 	if g.allows(mediabridge.Name) {
 		tools = append(tools, mediabridge.Tool(g.Media))
 	}
