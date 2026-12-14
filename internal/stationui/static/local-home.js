@@ -7604,6 +7604,7 @@
   }
   function projectToolStatus(tool) {
     if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
+    if (!tool?.installed && tool?.native_document?.approved) return [tool.native_document.active ? "主聊天已授权" : "文档工坊待复核", componentPreviewNote(tool) || "未找到已批准的独立包。"];
     if (!tool?.installed && tool?.native_project?.approved) return [tool.native_project.active?.length ? "独立工具已授权" : "独立工具待复核", componentPreviewNote(tool) || "未找到已批准的独立包。"];
     if (!tool?.installed && tool?.native) return [tool.native.verified ? "独立预览" : "独立包异常", componentPreviewNote(tool) + "。工作站未获调用授权。"];
     if (tool?.business_state === "unavailable") return ["安装状态未知", tool.reason];
@@ -8912,8 +8913,10 @@
     projectToolsFeedback("");
     renderProjectTools();
     try {
-      await request("/api/local/project-tools/project-development/native", {
-        method: "PUT", body: JSON.stringify({ revision: tool.native_project.revision, ...decision })
+      const documentTool = tool.id === "document-workshop";
+      const permission = documentTool ? tool.native_document : tool.native_project;
+      await request(documentTool ? "/api/local/project-tools/document-workshop/native" : "/api/local/project-tools/project-development/native", {
+        method: "PUT", body: JSON.stringify({ revision: permission.revision, ...decision })
       });
       if (current !== projectTools) return;
       projectToolsFeedback(decision.action === "disable" ? "已停用独立工具。" : "已保存授权，新请求按所选范围调用。");
@@ -9079,6 +9082,41 @@
     container.append(button(label + (retired ? " · 查看旧任务" : includesRuns ? " · 查看项目任务" : " · 查看写入任务"), () => load("")), notice, rows, more);
     return container;
   }
+  function nativeDocumentSettings(tool, current) {
+    const { review, approved, active, manifest } = tool.native_document;
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const busy = current.loading || Boolean(current.applying);
+    box.append(appElement("strong", "独立文档工坊 · 主聊天只读"),
+      appElement("span", "仅处理主聊天 projects 目录中的文件副本。识别在本机完成，提取的文字会返回当前聊天模型。"));
+    if (approved && !active) box.append(appElement("span", "上次批准已失效，请核对项目权限和文档工坊版本。"));
+    if (manifest) box.append(appElement("span", "工具清单 SHA-256 · " + manifest),
+      appElement("span", "Python 清单 SHA-256 · " + tool.native_document.python_sha256));
+    if (!manifest) box.append(appElement("span", "请检查独立包是否完整，目录中只保留一个版本。"));
+    else if (!review) box.append(appElement("span", "请先在「项目开发」中批准主聊天访问 projects，再刷新工具列表。"));
+    if (review && !active) {
+      const label = appElement("label", "");
+      const trust = appElement("input", "");
+      trust.type = "checkbox";
+      trust.disabled = busy;
+      label.append(trust, document.createTextNode(" 我已核对并信任此版本的文档工坊和随包运行环境"));
+      const allow = appElement("button", "批准主聊天查读", "button compact primary");
+      allow.type = "button";
+      allow.disabled = true;
+      trust.addEventListener("change", () => { allow.disabled = busy || !trust.checked; });
+      allow.addEventListener("click", () => {
+        if (!allow.disabled) void saveNativeProject(tool, { action: "approve", review });
+      });
+      box.append(label, allow);
+    }
+    if (approved) {
+      const stop = appElement("button", "停用文档查读", "button compact secondary");
+      stop.type = "button";
+      stop.disabled = busy;
+      stop.addEventListener("click", () => { void saveNativeProject(tool, { action: "disable" }); });
+      box.append(stop);
+    }
+    return box;
+  }
   function nativeProjectSettings(tool, current) {
     const { candidate, approved, targets, active, review, writes, process_enabled: processEnabled } = tool.native_project;
     const operations = projectOperations;
@@ -9238,7 +9276,8 @@
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
       if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
-      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved)) {
+      if (tool.native_document) detail.append(nativeDocumentSettings(tool, current));
+      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_document?.approved)) {
         card.append(detail);
         return card;
       }
@@ -9342,7 +9381,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.catalog_state === "duplicate")) : [];
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_document?.approved || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
       }

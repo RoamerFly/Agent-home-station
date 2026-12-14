@@ -424,6 +424,29 @@ type readParams struct {
 	Encoding        string `json:"encoding,omitempty"`
 }
 
+// OpenRead pins one file for a host-side read-only handoff. Use the
+// same visibility, registry and path checks as a server_read query.
+func (a Access) OpenRead(ctx context.Context, expected, root, path, resource string) (*localinput.File, string, error) {
+	w, err := a.snapshot()
+	if err != nil || expected == "" {
+		return nil, "", tooltask.ErrDenied
+	}
+	p, err := agenthost.PageDirectories(w.scope, w.directories, agenthost.DirectoryQuery{})
+	g, ok := w.roots[root]
+	if err != nil || p.Version != expected || !ok || !slices.Contains(g.Allow, "read") {
+		return nil, "", tooltask.ErrDenied
+	}
+	f, rev, err := g.openFile(expected, path)
+	if err != nil {
+		return nil, "", err
+	}
+	if resource != "" && resource != rev || a.checkRevision(ctx, w.revision) != nil {
+		f.Close()
+		return nil, "", tooltask.ErrChanged
+	}
+	return f, rev, nil
+}
+
 func (g selectedRoot) read(version string, raw json.RawMessage, check func() error) (any, any, error) {
 	var p readParams
 	if tooltask.Decode(raw, &p) != nil || p.Offset < 0 || p.Length != nil && *p.Length < 0 || p.PageBytes != nil && *p.PageBytes < 1 || p.Encoding != "" && p.Encoding != "base64" && p.Encoding != "utf8" {

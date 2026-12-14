@@ -291,10 +291,18 @@ go build -trimpath -tags workbench_bilibili -ldflags "-X main.applicationID=bili
 5. 在已选入口新发起一次请求，例如「用独立项目开发工具列出 projects 中的文件」。有新建权限时，也可以试「用独立项目开发工具在 projects 中新建 测试.txt，内容写入 你好，再读取并比对」。已存在同名文件时换个名字。编辑必须提供原文件完整 SHA-256，冲突时重新读取。原有家目录工具与 Python 适配器的授权单独管理。微信和后台续办不使用这份批准。
 6. 换包前先核对原任务及未完成上传，再点「停用独立工具」。缺件、同 ID 冲突、内容变更、目录被替换时会拒绝调用，仍可撤销旧批准。替换后刷新并重新核对版本。回退时也请先停用，移出新目录，放回完整的旧包后再重新核准。请勿用旧包打开新版私有任务目录。
 
+### 用主聊天查读项目文档
+
+1. 将 `project-development` 和 `document-workshop` 两个完整目录放进工作站的 `publictools`。先在「项目工具 → 公共工具 → 项目开发」批准主聊天查读 `projects`。只读文档不需要授予写入或隔离运行权限。
+2. 回到「公共工具」，打开「文档工坊」。核对工具和 Python 两份清单的 SHA-256，确认信任后点「批准主聊天查读」。如已有未完成的项目写入任务，无需为开启文档查读而重新批准项目开发工具。
+3. 把文件放进主聊天家目录的 `projects`。发起新对话请求，例如「请阅读 报告.docx 的前 500 字」或「识别 扫描件.pdf 的第 2 页」。扫描识别需要带 OCR 的文档工坊。识别在本机完成，提取的文字会交给当前聊天模型。
+4. 在文档工坊点「停用文档查读」可单独撤销。更换工具或运行环境版本、重新批准项目目录后，请重新核对文档工坊授权。
+
 工作站前台的 Agent 可按当前授权发现以下入口。
 
 | 入口 | 用法 |
 | --- | --- |
+| `project_workspace_document` | 主聊天按 `projects` 相对路径用 `inspect` 分段读取 DOCX、XLSX、PDF，或用 `ocr` 识别图片和扫描 PDF。续读时附上原 `resource_version`。单个文件最大 128 MiB。仅使用已批准的独立工具和临时副本。 |
 | `project_workspace_query` | 查授权、列目录、分段读取和搜索。编辑或删除前用 `server_read` 加 `include_sha256=true` 获取原文件完整摘要。用 `server_delete_preview` 核对目录回收清单或已获准的永久删除目标。 |
 | `project_workspace_change` | 只列出本入口获准的写操作。参数格式沿用下文的 `server_mkdir`、`server_write`、`server_edit` 和文件或目录 `server_delete`、`server_restore`，传 `operation` 和 `parameters`。路径从本入口项目根开始。新建和编辑可传 `upload` 分段提交，按 `continuation` 续写。工作站绑定调用方和任务号。 |
 | `project_workspace_task` | 用之前返回的 `task_id` 查看同一入口、同一批准版本下仍可见的任务回执。`action` 默认为 `status`。工具自 0.1.17 起还支持 `cancel` 和 `recover`。重启后仍可查询，恢复原请求不会重新写入。历史回执只说明原任务的结果，如需确认当前内容请重新读取。 |

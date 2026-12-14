@@ -15,6 +15,11 @@ import (
 func (h *localChatService) projectTaskRoutes(*websession.Store, *http.ServeMux) {}
 
 type projectReview struct{}
+type documentReview struct{}
+
+func (*localToolSet) callWorkspaceDocument(context.Context, json.RawMessage) (string, error) {
+	return "", errDirectoryDenied
+}
 
 func (*stationAttachmentTools) wechatFileStamp(context.Context) string          { return "" }
 func (*stationAttachmentTools) listWechatFiles(context.Context) []mcptools.Tool { return nil }

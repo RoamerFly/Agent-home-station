@@ -25,11 +25,13 @@ import (
 )
 
 type nativeTurn struct {
-	taskIDs  map[string]bool
-	live     func() bool
-	approval projectApproval
-	caller   string
-	used     bool
+	document     documentApproval
+	documentUsed bool
+	taskIDs      map[string]bool
+	live         func() bool
+	approval     projectApproval
+	caller       string
+	used         bool
 }
 
 func (t *localToolSet) bindNativeProject(live func() bool) {
@@ -41,6 +43,9 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 	// WeChat must bind the actual inbound message and conversation policy.
 	if err == nil && caller != "wechat" && a.Targets[caller] != "" {
 		t.native = &nativeTurn{live: live, approval: a, caller: caller}
+		if caller == "station" {
+			t.native.document, _ = t.projectTools.readDocumentApproval()
+		}
 	}
 }
 
@@ -75,6 +80,11 @@ func (t *localToolSet) nativeAccess(ctx context.Context) (projecttask.Access, st
 func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	if t.native == nil || !t.native.used {
 		return nil
+	}
+	if t.native.documentUsed {
+		if _, err := t.documentPackage(true); err != nil {
+			return err
+		}
 	}
 	for id := range t.native.taskIDs {
 		if !t.projectTaskVisible(ctx, id) {
@@ -130,6 +140,9 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	tools := t.nativeChangeTools()
 	if t.inspectOnly || t.projectPaused() {
 		return tools
+	}
+	if p, err := t.documentPackage(false); err == nil {
+		tools = append(tools, workspaceDocumentTool(p))
 	}
 	ops := projectQueries
 	fields, info := "", ""

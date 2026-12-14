@@ -213,6 +213,10 @@ func projectProbe(ctx context.Context, access projecttask.Access, expected strin
 }
 
 func (s *localProjectTools) reviewProject(ctx context.Context, view *localProjectToolView, p discoveredToolPackage) {
+	if view.ID == documentPackage {
+		s.reviewDocument(ctx, view, p)
+		return
+	}
 	if view.ID != projecttask.ID {
 		return
 	}
@@ -397,6 +401,7 @@ func (s *localProjectTools) decideProject(ctx context.Context, d projectDecision
 }
 
 func (s *localProjectTools) projectApprovalRoutes(owner *websession.Store, mux *http.ServeMux) {
+	s.documentApprovalRoute(owner, mux)
 	mux.HandleFunc("PUT "+nativeProjectRoute, owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		var d projectDecision
 		if !websession.Decode(w, r, &d) {
