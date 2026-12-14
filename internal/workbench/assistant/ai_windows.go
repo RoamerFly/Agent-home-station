@@ -16,6 +16,7 @@ import (
 	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/obslaunch"
 	"wechat-bot/internal/workbench/bilibili"
+	"wechat-bot/internal/workbench/projectbridge"
 	"wechat-bot/internal/workbenchlink"
 )
 
@@ -398,10 +399,16 @@ func (s *Store) registerSettings(mux *http.ServeMux) {
 		saved(err, false)
 		respond(w, cfg.public(), err)
 	})
-}
-
-func (s *Store) Register(mux *http.ServeMux) {
-	s.registerSettings(mux)
+	mux.HandleFunc("POST /api/tool-inventory", func(w http.ResponseWriter, r *http.Request) {
+		var q struct{}
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		if !readRequest(r, &q) {
+			http.Error(w, "请重新读取本机工具", 400)
+			return
+		}
+		catalog, err := projectbridge.InspectTools(s.ProjectTools, false)
+		respond(w, catalog, err)
+	})
 	mux.HandleFunc("POST /api/obs-preview", func(w http.ResponseWriter, r *http.Request) {
 		var q obslaunch.Request
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
@@ -412,6 +419,10 @@ func (s *Store) Register(mux *http.ServeMux) {
 		result, e := obslaunch.Handle(r.Context(), s.ProjectTools, q, func() bool { return r.Context().Err() == nil })
 		respond(w, result, e)
 	})
+}
+
+func (s *Store) Register(mux *http.ServeMux) {
+	s.registerSettings(mux)
 	mux.HandleFunc("POST /api/draft", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Target Target `json:"target"`

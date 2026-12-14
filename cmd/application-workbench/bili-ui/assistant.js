@@ -83,11 +83,38 @@ function settings({intro,form,appRole,count,controls,cleanup,interests}) {
       if(!leaveDraft())return;
       if(leaving("settings","account")===false)return;
       host.openAccount();
-    })),interests,obsPreviewControls());
+    })),interests,toolInventory(),obsPreviewControls());
   page=element("div","cw-page",intro,cleanup,element("div","cw-settings",form,preview));
   wireSettings();
   showAccount();
   return page;
+}
+function toolInventory(){
+  const info=element("p","cw-status");
+  info.setAttribute("role","status");
+  const rows=element("div","cw-shared-role");
+  const refresh=button("刷新工具清单","quiet",load);
+  const view=element("details","cw-account-details",element("summary","","本机公共工具"),
+    element("p","muted","把工具包解压到下方目录，每个工具放一层。查看清单不会启动工具或授予权限。"),
+    tools(refresh),info,rows);
+  view.addEventListener("toggle",()=>{if(view.open)void load();});
+  async function load(){
+    if(refresh.disabled)return;
+    refresh.disabled=true;
+    info.textContent="正在读取本机工具…";
+    rows.replaceChildren();
+    try{
+      const result=await request("tool-inventory",{});
+      info.textContent="已识别 "+result.tools.length+" 个工具，"+result.issues.length+" 条提示";
+      rows.append(element("p","cw-message-body",result.root));
+      for(const issue of result.issues) rows.append(element("p","cw-status error",issue));
+      for(const item of result.tools) rows.append(element("div","",
+        element("strong","",item.id+" · "+item.version),
+        element("div","muted",item.directory),element("div","",item.use)));
+    }catch(e){info.textContent=e.message;}
+    finally{refresh.disabled=false;}
+  }
+  return view;
 }
 function obsPreviewControls(){
   const info=element("p","cw-status","只读本机节目画面。可分别打开多个窗口，密码仅在各自窗口中使用。");

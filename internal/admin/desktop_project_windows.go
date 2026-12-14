@@ -170,6 +170,9 @@ func (p *desktopProjects) handle(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, data)
 }
 func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, error) {
+	if q.Action == "inventory" {
+		return projectbridge.InspectTools(p.tools, true)
+	}
 	if q.Action == "external-page" {
 		return p.externalPage(ctx, q)
 	}

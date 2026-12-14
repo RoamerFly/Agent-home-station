@@ -535,6 +535,13 @@
 </div>
 <label class="switch-row" for="desktop-ai-character"><span>使用微信角色引擎</span><input id="desktop-ai-character" type="checkbox"><span aria-hidden="true" class="switch"></span></label>
 <p id="desktop-ai-note" class="hint" role="status"></p>
+<details id="desktop-inventory">
+<summary>本机公共工具</summary>
+<p class="hint">把工具包解压到下方目录，每个工具放一层。查看清单不会启动工具或授予权限。</p>
+<button type="button" class="secondary" id="inventory-refresh">刷新工具清单</button>
+<p class="hint" id="inventory-status" role="status"></p>
+<div id="inventory-list"></div>
+</details>
 <details id="desktop-public">
 <summary>可信私聊的公开联网</summary>
 <p class="hint">先保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent 后为每位联系人单独选择工具，只对授权后的新私聊生效。无需开放项目文件。</p>

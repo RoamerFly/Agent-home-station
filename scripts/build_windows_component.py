@@ -567,6 +567,15 @@ $state = Join-Path $env:LOCALAPPDATA "AgentHome\\Workbenches\\{key}\\Private\\Pr
 .\\Tool.exe --state $state --caller {key} --session $session --inspect-trash "回收任务编号"
 ~~~
 
+"""
+        settings = "模型与语音" if key == "wechat" else "角色及设置"
+        text += f"""
+### 安装和检查公共工具
+
+1. 打开「{settings} → 本机公共工具」，查看当前工作台使用的 `publictools` 目录。缺少这个目录时，可按显示的路径新建。
+2. 把下载的工具 ZIP 解压到该目录。例如项目开发工具的清单应位于 `publictools/project-development/plugin.json`。保留工具包内的文件结构，同一工具只放一个版本。
+3. 点「刷新工具清单」核对工具版本、使用入口和安装提示。查看清单不会启动程序或授予权限。
+
 ### 命令行接入
 """
         scope = ("平台账号操作仅限桌面窗口，命令行评论工具只读取指定的离线文件。" if key == "bilibili" else
@@ -1082,15 +1091,15 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.2"
             if wechat_runtime is not None:
-                version = "0.2.31"
+                version = "0.2.32"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.34"
+            version = "0.2.35"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.63"
+            version = "0.2.64"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

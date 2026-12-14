@@ -69,6 +69,32 @@
   async function savePersonaDocument(){if(state.saving)return;state.saving=true;const button=$('#save-companion');setLoading(button,true,'保存中…');try{const content=$('#companion-persona-document').value;if(!content.trim())throw new Error('角色文档不能为空。');const result=await api('/api/persona-document',{method:'POST',json:{content,revision:state.personaRevision}});state.personaRevision=result.revision;state.personaDirty=false;if(state.config?.companion)state.config.companion.persona=content;$('#unsaved-bar').hidden=!state.dirty;notice('角色文档已保存并应用。');await refreshStatus()}catch(err){notice(err.message,true)}finally{setLoading(button,false);state.saving=false}}
   function setModelValue(value){const select=$('#model');if(value&&![...select.options].some(o=>o.value===value)){const o=document.createElement('option');o.value=value;o.textContent=value;select.append(o)}select.value=value;}
   async function refreshModels(){const button=$('#model-refresh');setLoading(button,true,'获取中…');try{const r=await api('/api/model/models');const selected=$('#model').value;$('#model').replaceChildren();for(const id of r.items||[]){const o=document.createElement('option');o.value=id;o.textContent=id;$('#model').append(o)}setModelValue(selected);notice('模型列表已更新。')}catch(e){notice(e.message)}finally{setLoading(button,false)}}
+  async function readToolInventory(){
+    const refresh=$('#inventory-refresh'),info=$('#inventory-status'),list=$('#inventory-list');
+    if(refresh.disabled)return;
+    refresh.disabled=true;
+    info.textContent='正在读取本机工具…';
+    list.replaceChildren();
+    const line=(text,tag='p')=>{
+      const node=document.createElement(tag);
+      node.textContent=text;
+      node.style.overflowWrap='anywhere';
+      list.append(node);
+    };
+    try{
+      const result=await api('/api/desktop-project',{method:'POST',json:{action:'inventory'}});
+      info.textContent='已识别 '+result.tools.length+' 个工具，'+result.issues.length+' 条提示';
+      line(result.root);
+      for(const issue of result.issues)line(issue);
+      for(const item of result.tools){
+        line(item.id+' · '+item.version,'strong');
+        line(item.directory+' · '+item.use);
+      }
+    }catch(e){info.textContent=e.message;}
+    finally{refresh.disabled=false;}
+  }
+  $('#desktop-inventory').addEventListener('toggle',event=>{if(event.target.open)void readToolInventory();});
+  $('#inventory-refresh').onclick=readToolInventory;
   const readerLabels={web:'检索网页与读取订阅',share:'解析公开分享链接'};
   let publicRequest=0;
   function resetPublic(){
