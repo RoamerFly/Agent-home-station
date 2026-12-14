@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"testing"
-	creatorassets "wechat-bot/internal/stationui/static"
 )
 
 func TestDouyinDesktopRoutes(t *testing.T) {
@@ -39,15 +38,5 @@ func TestDouyinDesktopRoutes(t *testing.T) {
 	if e != nil || err != nil || len(js) == 0 || !bytes.Equal(js, shared) {
 		t.Fatal("missing shared editor")
 	}
-	for _, name := range []string{"creator-workbench.html", "creator-workbench.js", "creator-workbench-account.js", "creator-workbench-player.js", "creator-workbench.css"} {
-		asset := "assets/" + name
-		if name == "creator-workbench.html" {
-			asset = "index.html"
-		}
-		got, e := fs.ReadFile(douyinDesktop{}, asset)
-		want, err := creatorassets.Files.ReadFile(name)
-		if e != nil || err != nil || len(want) == 0 || !bytes.Equal(got, want) {
-			t.Fatal(name, e, err)
-		}
-	}
+	checkCreatorConsole(t, douyinDesktop{})
 }

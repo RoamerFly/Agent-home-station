@@ -8,6 +8,7 @@ import (
 )
 
 func TestDesktopArgumentRouting(t *testing.T) {
+	checkCreatorConsole(t, creatorDesktop{})
 	saved := openDesktop
 	defer func() { openDesktop = saved }()
 	var calls []bool

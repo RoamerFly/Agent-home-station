@@ -101,6 +101,16 @@ def exercise(root, pw, browser, desktop, admin, primary, output):
             wait_state(get, "account_busy")
             assert not primary.polls and not primary.sends
             expect(page.locator("#status-label")).to_contain_text("另一工作台", timeout=10000)
+            expect(page.locator("#bot-detail")).to_contain_text("请先停止另一端")
+            expect(page.locator("#status-dot")).to_have_class("status-dot warn")
+            for width in (1280, 1440):
+                page.set_viewport_size({"width": width, "height": 920})
+                assert page.locator("#bot-state").evaluate("""el => {
+                    const label = el.parentElement.querySelector('.metric-label');
+                    const range = document.createRange();
+                    range.selectNodeContents(label);
+                    return range.getClientRects().length === 1 && el.scrollWidth <= el.clientWidth + 1;
+                }"""), f"Agent metric wraps at {width}"
             page.screenshot(path=output / "account-busy.png", animations="disabled")
             start(other_get, other_post, other)
             peer.incoming(FRIEND, "双端同一账号")

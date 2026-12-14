@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -48,6 +49,15 @@ def check(exe, folder, output, browser, restart, native):
         page.goto(url, wait_until="commit")
         expect(page.locator("#account-select")).to_be_visible()
         assert parts.fragment not in page.url
+        if not restart:
+            # The desktop bootstrap is the only allowed addition to the original console.
+            static = Path(__file__).resolve().parents[1] / "internal/admin/static"
+            html, count = re.subn(rb'<script src="/desktop\.js" data-offline="[^"]*"></script>',
+                                  b"", api.get(base + "/").body())
+            assert count == 1 and html == (static / "index.html").read_bytes(), "desktop console markup drift"
+            for asset in ("app.css", "console.css", "workbench.css", "app.js", "accounts.js", "workbench.js"):
+                response = api.get(base + "/assets/" + asset)
+                assert response.ok and response.body() == (static / asset).read_bytes(), asset
         assert api.post(base + "/desktop-entry", headers=headers).status == 403
         assert api.post(base + "/api/canvas", headers={"Origin": base}, data={}).status == 403
         assert api.get(base + "/local-home").status == 404
