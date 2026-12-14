@@ -104,18 +104,36 @@ func explicitCorrectionToPriorInput(in companion.Input, m linuxnative.Message) b
 	return false
 }
 
-func explicitCorrectionEvent(in companion.Input, event companion.ConversationEvent) bool {
+// The requester can withdraw the pending explanation without cancelling
+// the attachment. Limit review to the matching sender's unsent caption.
+func captionCorrection(in companion.Input, m linuxnative.Message) bool {
+	if !messageAffectsInput(in, m) || m.ResolvedQuote != nil && !quotedOriginal(in, m) {
+		return false
+	}
+	text := strings.TrimSpace(m.Body)
+	for _, phrase := range []string{"不用介绍了", "不用说明了", "不要介绍了", "别发介绍了", "不用解释了"} {
+		if strings.HasPrefix(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *utterancePlan) correction(m linuxnative.Message) bool {
+	return explicitCorrectionToPriorInput(p.Input, m) || p.MediaCaption && p.Index < len(p.Messages) && captionCorrection(p.Input, m)
+}
+func (p *utterancePlan) correctionEvent(event companion.ConversationEvent) bool {
 	m := linuxnative.Message{ID: event.MessageID, SenderID: event.Sender, Body: event.Text}
 	if event.ReplyTo != nil {
 		m.ResolvedQuote = &linuxnative.Message{ID: event.ReplyTo.MessageID, ServerID: event.ReplyTo.ServerID, SenderID: event.ReplyTo.Sender}
 	}
-	return explicitCorrectionToPriorInput(in, m)
+	return p.correction(m)
 }
 
 func (w *Worker) correctionPlan(m linuxnative.Message) *utterancePlan {
 	var quoted, recent *utterancePlan
 	for _, p := range w.runtime.Plans {
-		if p.State == "stopped" || p.Input.Thread != m.ThreadID || !explicitCorrectionToPriorInput(p.Input, m) {
+		if p.State == "stopped" || p.Input.Thread != m.ThreadID || !p.correction(m) {
 			continue
 		}
 		if quotedOriginal(p.Input, m) {
@@ -180,7 +198,7 @@ func (p *utterancePlan) finishUpdateCheck() {
 func (p *utterancePlan) retainExplicitCorrections() {
 	kept := p.Updates[:0]
 	for _, event := range p.Updates {
-		if explicitCorrectionEvent(p.Input, event) {
+		if p.correctionEvent(event) {
 			kept = append(kept, event)
 			continue
 		}
@@ -295,7 +313,7 @@ func (w *Worker) noticeConversationMessage(m linuxnative.Message, eligible bool)
 				}
 				continue
 			}
-			if !explicitCorrectionToPriorInput(r.Input, m) {
+			if !explicitCorrectionToPriorInput(r.Input, m) && !captionCorrection(r.Input, m) {
 				continue
 			}
 			seen := false

@@ -56,7 +56,8 @@ def compile_test(root, endpoint):
 
 
 class Platform:
-    def __init__(self):
+    def __init__(self, account="desktop"):
+        self.account = account
         self.events = []
         self.messages = {}
         self.sends = []
@@ -71,7 +72,7 @@ class Platform:
     def incoming(self, thread, text):
         index = str(len(self.events) + 1)
         key = "incoming-" + index
-        self.messages[key] = dict(id=key, accountId="desktop", threadId=thread, senderId=FRIEND,
+        self.messages[key] = dict(id=key, accountId=self.account, threadId=thread, senderId=FRIEND,
                                   type=1, body="/ai " + text, direction="incoming", serverId="400" + index,
                                   createdAt=datetime.datetime.now(datetime.timezone.utc).isoformat())
         self.events.append(dict(cursor=index, kind="message.committed",
@@ -92,12 +93,12 @@ class Platform:
             return 200, dict(choices=[dict(message=dict(role="assistant", content=answer), finish_reason="stop")],
                              usage=dict(prompt_tokens=40, completion_tokens=8, total_tokens=48))
         assert headers["Authorization"] == "Bearer " + TOKEN
-        account = dict(id="desktop", authenticated=True, connection="online")
+        account = dict(id=self.account, authenticated=True, connection="online")
         if path == "/v1/status":
             return 200, dict(serverId="local-synthetic")
         if path == "/v1/accounts":
             return 200, dict(items=[account])
-        route = path.removeprefix("/v1/accounts/desktop")
+        route = path.removeprefix("/v1/accounts/" + self.account)
         if route == "":
             return 200, account
         if route == "/events":
@@ -128,7 +129,7 @@ class Platform:
         if route == "/sends" and method == "POST":
             self.sends.append((headers["Idempotency-Key"], body))
             n = str(len(self.sends))
-            return 202, dict(id="fixture-" + n, destination=body["threadId"], accountId="desktop", kind="text",
+            return 202, dict(id="fixture-" + n, destination=body["threadId"], accountId=self.account, kind="text",
                              state="accepted", serverId="600" + n, clientId="500" + n)
         self.unhandled.add((method, route))
         return 404, {}

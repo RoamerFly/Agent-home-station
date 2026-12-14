@@ -119,6 +119,13 @@ func (w *Worker) acceptTextMemoryAt(c *companion.Engine, input companion.Input, 
 	return c.Store.Accepted(input, text, c.Config, fallback)
 }
 
+// Only allocate a key for new intents. Persisted submissions, including those
+// created before account scoping, must keep their original lookup key.
+func textDeliveryKey(account, thread, trace string, bubble int) string {
+	identity := fmt.Sprintf("%q/%q/%q/%d", account, thread, trace, bubble)
+	return "bot-" + messageHash(identity)[:48]
+}
+
 func (w *Worker) sendText(ctx context.Context, input companion.Input, bubble int, text string) (sending.Receipt, error) {
 	if w.inputRoundClosed(input) {
 		return sending.Receipt{}, errors.New("round_manually_closed")
@@ -164,7 +171,7 @@ func (w *Worker) sendText(ctx context.Context, input companion.Input, bubble int
 		return sending.Receipt{}, replyAdmissionFailure(err)
 	}
 	d := &delivery{Trace: input.TraceID, Thread: input.Thread, Text: text, Bubble: bubble, Created: time.Now().UTC(), State: "prepared", Input: input}
-	d.Key = "bot-" + messageHash(input.Thread + "|" + input.TraceID + fmt.Sprint(bubble))[:48]
+	d.Key = textDeliveryKey(w.runtime.Account, input.Thread, input.TraceID, bubble)
 	if input.QuoteServerID != "" && input.TraceID != "" && (w.config.Options.QuoteReplies || input.QuoteSharedMessage || input.ReplyContext != nil && input.ReplyContext.QuoteRequired) && !w.priorReplyToOriginal(input) {
 		d.Quote = replyQuote(input)
 	}
@@ -488,7 +495,9 @@ func (w *Worker) reconcileDeliveries(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if w.roundClosed(d.Thread, d.Trace) || w.inputRoundClosed(d.Input) {
+		// An inactive task may still have a submitted intent. Keep the
+		// read-only cancellation path below reachable for its late receipt.
+		if w.roundClosed(d.Thread, d.Trace) || w.manuallyClosedInput(d.Input) {
 			continue
 		}
 		if d.State == "accepted" || d.State == "stopped" || d.State == "awaiting_evidence" {

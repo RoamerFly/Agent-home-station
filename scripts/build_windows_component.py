@@ -189,6 +189,8 @@ def instructions(name, exe, key, app, version, *, native=False):
 
 在「设置 → 模型与语音」按账号选择 AI 来源。独立配置只使用本账号的接口和密钥，不能继承工作站人格。连接工作站时，在配套工作站保存模型并允许微信连接，再到这里检查连接、按需勾选继承工作站人格，保存并应用。检查连接不调用模型。授权限本次主人会话，断开后请重新授权和保存。连接只支持文字回复，角色引擎使用单独记录。切换来源后核对回复范围，再启动 Agent。模型调用可能收费，启动后可能自动发送。
 
+多账号可在右上角分别选择来源。发送结果待核对时，请先在「活动 → 执行回合」查看进度，避免手动重复发送。切换 AI 来源后，重新启动该账号的 Agent 可按原编号继续查询已提交且待核对的文字回执。旧回复不会作为新任务发送。附件和已暂停核对的记录仍需单独确认。
+
 本机数据和浏览器资料在 `%LOCALAPPDATA%/AgentHome/Workbenches/wechat`。配置和画布等文件未全部加密，请勿分享数据目录。
 升级或回退前先关闭窗口，备份本机数据，再整体替换程序文件夹。不要覆盖正式版微信目录。
 """
@@ -714,7 +716,7 @@ def build(kind, key, output, wechat_runtime=None):
         if key == "wechat":
             version = "0.2.0"
             if wechat_runtime is not None:
-                version = "0.2.3"
+                version = "0.2.4"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])

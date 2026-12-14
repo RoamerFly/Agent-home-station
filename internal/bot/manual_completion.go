@@ -150,7 +150,11 @@ func inputBelongsToRound(in companion.Input, thread, trace string) bool {
 }
 
 func (w *Worker) inputRoundClosed(in companion.Input) bool {
-	return w.roundClosed(in.Thread, in.TraceID) || in.TaskID != "" && !w.taskActive(in) ||
+	return w.manuallyClosedInput(in) || in.TaskID != "" && !w.taskActive(in)
+}
+
+func (w *Worker) manuallyClosedInput(in companion.Input) bool {
+	return w.roundClosed(in.Thread, in.TraceID) ||
 		!in.ExplicitRoundRetry && in.OriginTraceID != "" && w.roundClosed(inputOriginThread(in), in.OriginTraceID)
 }
 

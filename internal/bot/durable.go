@@ -52,18 +52,19 @@ func (w *Worker) ownerModelReview(id string) bool {
 }
 
 type runtimeState struct {
-	SendGates    map[string]time.Time `json:"send_gates,omitempty"`
-	ClosedRounds map[string]bool      `json:"closed_rounds,omitempty"`
-	Recalls      []*recallIntent      `json:"recalls,omitempty"`
-	Wakes        []*conversationWake  `json:"conversation_wakes,omitempty"`
-	Plans        []*utterancePlan     `json:"utterance_plans,omitempty"`
-	Version      int                  `json:"version"`
-	Server       string               `json:"server"`
-	Account      string               `json:"account"`
-	Inbox        []inboxItem          `json:"inbox"`
-	Deliveries   []*delivery          `json:"deliveries"`
-	Media        []*mediaDelivery     `json:"media,omitempty"`
-	MediaReplies []*mediaReply        `json:"media_replies,omitempty"`
+	ReceiptChecks []textReceiptCheck   `json:"receipt_checks,omitempty"`
+	SendGates     map[string]time.Time `json:"send_gates,omitempty"`
+	ClosedRounds  map[string]bool      `json:"closed_rounds,omitempty"`
+	Recalls       []*recallIntent      `json:"recalls,omitempty"`
+	Wakes         []*conversationWake  `json:"conversation_wakes,omitempty"`
+	Plans         []*utterancePlan     `json:"utterance_plans,omitempty"`
+	Version       int                  `json:"version"`
+	Server        string               `json:"server"`
+	Account       string               `json:"account"`
+	Inbox         []inboxItem          `json:"inbox"`
+	Deliveries    []*delivery          `json:"deliveries"`
+	Media         []*mediaDelivery     `json:"media,omitempty"`
+	MediaReplies  []*mediaReply        `json:"media_replies,omitempty"`
 }
 
 func atomicState(path string, value any) error {
@@ -710,6 +711,13 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 		w.reconcileMedia(ctx)
 		w.reconcileMediaReplies(ctx)
 		w.reconcileDeliveries(ctx)
+		if w.persistErr != nil {
+			return w.persistErr
+		}
+		w.checkPreviousReceipts(ctx)
+		if w.persistErr != nil {
+			return w.persistErr
+		}
 		w.reconcileUtterancePlans(ctx)
 		if w.persistErr != nil {
 			return w.persistErr

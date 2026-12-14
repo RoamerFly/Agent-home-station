@@ -156,10 +156,11 @@ func LegacyDeliveryEvidence(raw, cursor []byte, account string) (server string, 
 func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *string) (map[string]DeliveryEvidence, error) {
 	out := make(map[string]DeliveryEvidence, len(keys))
 	var snapshot struct {
-		Version    int    `json:"version"`
-		Account    string `json:"account"`
-		Server     string `json:"server"`
-		Deliveries []*struct {
+		ReceiptChecks []textReceiptCheck `json:"receipt_checks"`
+		Version       int                `json:"version"`
+		Account       string             `json:"account"`
+		Server        string             `json:"server"`
+		Deliveries    []*struct {
 			deliveryCheckpointIdentity
 			Thread        string   `json:"thread"`
 			Reason        string   `json:"reason"`
@@ -197,6 +198,15 @@ func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *s
 		}
 		out[key] = row
 		return nil
+	}
+	for _, r := range snapshot.ReceiptChecks {
+		if !hasKey(r.Key) {
+			continue
+		}
+		status := linuxnative.ToolStatus{Kind: "text", ID: r.ID, ThreadID: r.Thread, State: r.State, ServerID: r.ServerID}
+		if err := add(r.Key, DeliveryEvidence{Trace: r.Trace, Status: status}); err != nil {
+			return nil, err
+		}
 	}
 	for _, d := range snapshot.Deliveries {
 		if d == nil {
