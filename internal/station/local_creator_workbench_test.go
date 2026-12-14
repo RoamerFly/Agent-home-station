@@ -13,6 +13,7 @@ import (
 
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 func TestCreatorCommentReceiptKeepsFirstSeen(t *testing.T) {
@@ -270,11 +271,11 @@ func TestBiliReplyMentionsPreserveNamesAndOwnerThroughRound(t *testing.T) {
 	defer db.Close()
 	now := time.Now()
 	event := biliEvent(work, "100", "100", mid, row)
-	if err := collectCreatorComments(ctx, db, "scope", []creatorComment{event}, now); err != nil {
+	if err := creatorledger.Collect(ctx, db, "scope", []creatorComment{event}, now); err != nil {
 		t.Fatal(err)
 	}
 	round := creatorRound{ID: localCheckpointKey("creator-window-v1", "scope", work, "100")}
-	if err := creatorRoundComments(ctx, db, "scope", &round); err != nil || len(round.Comments) != 1 {
+	if err := creatorledger.LoadComments(ctx, db, "scope", &round); err != nil || len(round.Comments) != 1 {
 		t.Fatalf("could not reload stored comment: %+v %v", round, err)
 	}
 	a := creatorPlatformAccount{App: "bilibili", ID: mid}

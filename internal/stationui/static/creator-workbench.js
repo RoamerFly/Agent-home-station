@@ -1082,8 +1082,11 @@
       return prettyTime(data.updated) + " 同步至第 " + data.pages + " 页，本机共 " + (data.items?.length || 0) +
         " 条。" + more + note;
     }
-    let roundTimer, roundLoad;
-    function loadRounds({ fresh = false } = {}) {
+    let roundTimer, roundLoad, roundPage;
+    function roundScope() {
+      return JSON.stringify([state.day, state.account?.mid, state.account?.revision]);
+    }
+    function loadRounds({ fresh = false, cursors } = {}) {
       if (localDouyin) {
         clearTimeout(roundTimer);
         const login = state.account?.revision;
@@ -1098,22 +1101,41 @@
       }
       if (standalone) return standalone.enter("rounds");
       if (roundLoad) return fresh ? roundLoad.then(() => loadRounds()) : roundLoad;
-      roundLoad = readRounds().finally(() => { roundLoad = undefined; });
+      roundLoad = readRounds(cursors).finally(() => { roundLoad = undefined; });
       return roundLoad;
     }
-    async function readRounds() {
+    async function readRounds(cursors) {
       clearTimeout(roundTimer);
-      if (roundAccess()) {
+      const scope = roundScope();
+      if (roundPage?.scope !== scope || roundAccess()) {
+        roundPage = null;
         state.groups = [];
         state.roundsLoaded = false;
+      }
+      if (roundAccess()) {
         error("rounds");
         if (state.page === "rounds") render();
         return;
       }
       const day = state.day;
       await run("rounds", async () => {
-        const result = await request(appURL + "/creator-rounds?" + new URLSearchParams({ date: day }));
-        if (day !== state.day) return;
+        const trail = cursors || roundPage?.trail || [""];
+        const query = new URLSearchParams({date:day});
+        if (trail.at(-1)) query.set("after", trail.at(-1));
+        let result;
+        try {
+          result = await request(appURL + "/creator-rounds?" + query);
+        } catch (e) {
+          if (!trail.at(-1) || e.status !== 400 || scope !== roundScope()) throw e;
+          // An emptied round can be removed when the owner queues a manual batch.
+          roundPage = null;
+          state.groups = [];
+          state.expanded = "";
+          throw Error("回合列表已变化，请刷新后从当天第一页继续查看。");
+        }
+        if (scope !== roundScope() || roundAccess()) return;
+        if (cursors) state.expanded = "";
+        roundPage = {scope, trail, next:result.next};
         state.platformRetryAt = result.platform_retry_at;
         state.platformStatus = result.platform_status;
         if (result.settings && (!state.automation || result.settings.revision >= state.automation.revision)) {
@@ -1130,7 +1152,7 @@
         }));
         state.roundsLoaded = true;
       });
-      if (day !== state.day) {
+      if (scope !== roundScope()) {
         roundTimer = setTimeout(() => { if (state.page === "rounds") void loadRounds(); }, 0);
       } else if (state.page === "rounds" && !document.hidden) {
         const active = state.groups.some((group) => group.state === "running") || state.automation?.likes || state.automation?.replies || state.automation?.danmaku_likes;
@@ -1259,7 +1281,7 @@
           }
         }
       });
-      if (!state.errors.has(name)) await loadRounds({ fresh: true });
+      if (!state.errors.get(name)) await loadRounds({ fresh: true });
     }
 
     function rounds() {
@@ -1340,8 +1362,18 @@
         if (expanded) rows.append(roundDetail(group, work));
       }
       standalone?.moreRounds(groups, rows);
+      const paged = !standalone && !localDouyin && !access && roundPage?.scope === roundScope() &&
+        (roundPage.next || roundPage.trail.length > 1);
+      if (paged) {
+        const {trail, next} = roundPage;
+        const previous = button("上一页", "quiet", () => void loadRounds({cursors:trail.slice(0, -1)}));
+        const more = button("下一页", "quiet", () => void loadRounds({cursors:[...trail, next]}));
+        previous.disabled = state.busy.has("rounds") || trail.length === 1;
+        more.disabled = state.busy.has("rounds") || !next;
+        content.append(element("div", "cw-tools", previous, element("small", "", "第 " + trail.length + " 页 · 本页符合筛选 " + groups.length + " 条"), more));
+      }
       if (!groups.length && !access && !state.errors.get("rounds")) {
-        rows.append(blank(state.busy.has("rounds") ? "正在读取评论记录…" : "当前范围内没有执行回合。"));
+        rows.append(blank(state.busy.has("rounds") ? "正在读取评论记录…" : paged ? "本页没有符合筛选的回合，可以翻页查看。" : "当前范围内没有执行回合。"));
       }
       const notice = access || (paused
         ? "B 站暂缓评论请求（HTTP " + state.platformStatus + "）。工作台将在 " + prettyTime(state.platformRetryAt) + " 后重新检查。"
@@ -2841,6 +2873,7 @@
         if (batchReview) column.append(message("review-save-" + key));
         if (work.reviewRound && !waiting) {
           column.append(button("查看已排队回合", "quiet", () => {
+            roundPage = null;
             state.day = dateKey.format(timestamp(work.reviewRound.start));
             state.workFilter = work.id;
             state.statusFilter = "";

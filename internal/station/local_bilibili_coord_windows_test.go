@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"wechat-bot/internal/workbench/bilicoord"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 func TestBiliShareLegacyInteractions(t *testing.T) {
@@ -96,10 +97,10 @@ func TestBiliShareLegacyInteractions(t *testing.T) {
 		t.Fatal(err)
 	}
 	event := creatorComment{Work: work, ID: "102"}
-	if err = settleSharedOutcome(ctx, db, scope, "old", event, "reply_state", "accepted"); err != nil {
+	if err = creatorledger.SettleSharedOutcome(ctx, db, scope, "old", event, "reply_state", "accepted"); err != nil {
 		t.Fatal(err)
 	}
-	if err = settleSharedOutcome(ctx, db, scope, "old", event, "like_state", "manual_unliked"); err != nil {
+	if err = creatorledger.SettleSharedOutcome(ctx, db, scope, "old", event, "like_state", "manual_unliked"); err != nil {
 		t.Fatal(err)
 	}
 	var like, reply string

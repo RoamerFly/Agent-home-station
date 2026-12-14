@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/mediadecode"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 func TestBiliImageOnlyMainCommentEntersCreatorRounds(t *testing.T) {
@@ -46,7 +47,7 @@ func TestBiliImageOnlyMainCommentEntersCreatorRounds(t *testing.T) {
 	if err := db.QueryRow("SELECT round FROM event WHERE scope='fixture' AND id='100'").Scan(&round.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := creatorRoundComments(t.Context(), db, "fixture", &round); err != nil {
+	if err := creatorledger.LoadComments(t.Context(), db, "fixture", &round); err != nil {
 		t.Fatal(err)
 	}
 	a := creatorPlatformAccount{App: "bilibili", ID: "123"}

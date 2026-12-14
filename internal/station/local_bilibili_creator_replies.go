@@ -21,12 +21,6 @@ type creatorReplyDraft struct {
 	Text string `json:"text"`
 }
 
-type creatorMention struct {
-	Name         string `json:"name"`
-	AccountID    string `json:"account_id,omitempty"`
-	AccountOwner bool   `json:"account_owner"`
-}
-
 type creatorCommentExcerpt struct {
 	ID               string           `json:"id,omitempty"`
 	Author           string           `json:"author,omitempty"`

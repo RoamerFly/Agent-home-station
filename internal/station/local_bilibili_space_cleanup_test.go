@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 func TestBiliSpaceCleanupManualDeleteVerifiesAuthorAndKeepsHistory(t *testing.T) {
@@ -255,7 +257,7 @@ INSERT INTO bili_cleanup_log VALUES ('bili','902','Synthetic',10,2000);`)
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := retireBiliAutomaticCleanup(ctx, db); err != nil {
+		if err := creatorledger.RetireBiliAutomaticCleanup(ctx, db); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,11 +274,11 @@ INSERT INTO bili_cleanup_log VALUES ('bili','902','Synthetic',10,2000);`)
 	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM bili_cleanup_target WHERE state='queued'").Scan(&queued); err != nil || queued != 0 {
 		t.Fatalf("cleanup items still queued: %d %v", queued, err)
 	}
-	settings, err := readCreatorSettings(ctx, db, "bili")
+	settings, err := creatorledger.ReadSettings(ctx, db, "bili")
 	if err != nil || !settings.Likes || !settings.Replies || settings.Revision != 7 {
 		t.Fatalf("other settings changed: %+v %v", settings, err)
 	}
-	round, err := dueCreatorRound(ctx, db, "bili", settings, time.Now())
+	round, err := creatorledger.Due(ctx, db, "bili", settings, time.Now())
 	if err != nil || round == nil || round.ID != "mixed" || len(round.Comments) != 1 ||
 		round.Comments[0].Like != "queued" || round.Comments[0].Reply != "queued" {
 		t.Fatalf("mixed round lost unrelated work: %+v %v", round, err)

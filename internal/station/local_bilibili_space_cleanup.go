@@ -160,31 +160,6 @@ var (
 	errBiliCleanupThread  = errors.New("主评论带有楼中楼，需单独勾选确认")
 )
 
-// Only legacy Bilibili cleanup records identify these rounds. Leave mixed rounds and the four-field deletion log intact.
-func retireBiliAutomaticCleanup(ctx context.Context, db *sql.DB) error {
-	var version int
-	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version >= 1 {
-		return err
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE round SET state='hidden',next=0,reason='空间清理改为手动'
- WHERE manual=0 AND state<>'hidden'
- AND EXISTS (SELECT 1 FROM event e JOIN bili_cleanup_target c ON c.scope=e.scope AND c.work=e.work AND c.id=e.id
-             WHERE e.scope=round.scope AND e.round=round.id)
- AND NOT EXISTS (SELECT 1 FROM event e WHERE e.scope=round.scope AND e.round=round.id
-                 AND (e.like_state<>'off' OR e.reply_state NOT IN ('off','deleted') OR e.draft<>'' OR e.operation<>''));
- UPDATE bili_cleanup_target SET state='retired' WHERE state='queued';
- UPDATE bili_cleanup_config SET enabled=0 WHERE enabled<>0;
- PRAGMA user_version=1;`); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func biliCleanupHistory(ctx context.Context, db *sql.DB, scope string, offset int) ([]biliCleanupRecord, error) {
 	rows, err := db.QueryContext(ctx, `SELECT uid,name,sent_at,deleted_at FROM bili_cleanup_log
  WHERE scope=? ORDER BY deleted_at DESC,rowid DESC LIMIT 51 OFFSET ?`, scope, offset)

@@ -15,6 +15,8 @@ import (
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/stationbrowser"
+
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 var errCreatorRoundProgress = errors.New("正在补齐作品识别记录")
@@ -88,7 +90,7 @@ func (c *creatorAutomation) collectDouyin(ctx context.Context, db *sql.DB, a cre
 			Author: "抖音互动通知", CanLike: true, CanReply: true})
 	}
 	return creatorCommentScan{NoticeBatches: page.PagesRead, HasMore: page.HasMore, Progress: page.Progress},
-		collectCreatorComments(ctx, db, a.Scope, events, time.Now())
+		creatorledger.Collect(ctx, db, a.Scope, events, time.Now())
 }
 
 type verifiedCreatorDouyinReply struct {
@@ -145,8 +147,8 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 	notice := localDouyinNoticeProof{record: a.Douyin, profile: a.Profile}
 	byWork := map[string][]creatorComment{}
 	for _, event := range round.Comments {
-		if event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) ||
-			event.Reply == "queued" && (event.Operation != "" || creatorActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())) {
+		if event.Like == "queued" && creatorledger.ActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now()) ||
+			event.Reply == "queued" && (event.Operation != "" || creatorledger.ActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())) {
 			byWork[event.Work] = append(byWork[event.Work], event)
 		}
 	}
@@ -156,8 +158,8 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 		for _, event := range events {
 			// A persisted job is checked directly so the input transcript and
 			// target proofs need not be loaded again after an uncertain send.
-			wantReply := event.Reply == "queued" && creatorActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())
-			wantLike := event.Like == "queued" && creatorActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now())
+			wantReply := event.Reply == "queued" && creatorledger.ActionEnabled(round.Manual, event.ReplyAfter, setting.Replies, time.Now())
+			wantLike := event.Like == "queued" && creatorledger.ActionEnabled(round.Manual, event.LikeAfter, setting.Likes, time.Now())
 			if wantReply && !a.Douyin.RepliesEnabled {
 				deferred = errors.New("抖音评论回复许可已关闭")
 				wantReply = false
@@ -176,14 +178,14 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 				return err
 			}
 			if !found || evidence.round.WorkID != work {
-				if err := skipCreatorComment(ctx, db, a.Scope, event); err != nil {
+				if err := creatorledger.SkipComment(ctx, db, a.Scope, event); err != nil {
 					return err
 				}
 				continue
 			}
 			in, candidates, source, ok := creatorNoticeRelationInput(evidence)
 			if !ok {
-				if err := skipCreatorComment(ctx, db, a.Scope, event); err != nil {
+				if err := creatorledger.SkipComment(ctx, db, a.Scope, event); err != nil {
 					return err
 				}
 				continue
@@ -194,7 +196,7 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 				continue
 			}
 			if !allowed {
-				if err := skipCreatorComment(ctx, db, a.Scope, event); err != nil {
+				if err := creatorledger.SkipComment(ctx, db, a.Scope, event); err != nil {
 					return err
 				}
 				continue
@@ -216,7 +218,7 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 					continue
 				}
 				if state := shared[relation.CID].Reply; state != "" {
-					if err := saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", state); err != nil {
+					if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", state); err != nil {
 						return err
 					}
 					continue
@@ -275,7 +277,7 @@ func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *
 		if err := c.douyinCheck(ctx, a); err != nil {
 			return err
 		}
-		queued, err := creatorActionQueued(ctx, ledger, a.Scope, round.ID, event, "like_state")
+		queued, err := creatorledger.ActionQueued(ctx, ledger, a.Scope, round.ID, event, "like_state")
 		if err != nil {
 			return err
 		}
@@ -300,7 +302,7 @@ func (c *creatorAutomation) likeDouyinRoundComment(ctx context.Context, ledger *
 	if err != nil {
 		return err
 	}
-	return saveCreatorOutcome(ctx, ledger, a.Scope, event, "like_state", state)
+	return creatorledger.SaveOutcome(ctx, ledger, a.Scope, event, "like_state", state)
 }
 
 func (c *creatorAutomation) douyinLikeTarget(ctx context.Context, fish, owner string, record localDouyinWebRecord, creatorAccount string, input localDouyinAutoCommentLikeInput) (string, error) {
@@ -520,7 +522,7 @@ AND (operation<>'' OR reply_state IN ('accepted','uncertain')))`, a.Scope, event
 		return err
 	}
 	if priorReply {
-		return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", "skipped")
+		return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", "skipped")
 	}
 	m := c.chat.home.douyinWeb
 	accessor := &localDouyinWebObservation{home: c.chat.home}
@@ -592,10 +594,10 @@ AND (operation<>'' OR reply_state IN ('accepted','uncertain')))`, a.Scope, event
 		if priorOrigin.CreatorRound != round.ID || saved.Draft.Text != draft.Text {
 			priorView, err := host.Action(ctx, actor, prior.ID, "status")
 			if err == nil && priorView.State == "applied" {
-				if err := saveCreatorOutcome(ctx, db, a.Scope, event, "draft", saved.Draft.Text); err != nil {
+				if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, "draft", saved.Draft.Text); err != nil {
 					return err
 				}
-				return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", "accepted")
+				return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", "accepted")
 			}
 			return errors.New("该抖音评论已有原回复作业，请核对原作业回执")
 		}
@@ -609,7 +611,7 @@ AND (operation<>'' OR reply_state IN ('accepted','uncertain')))`, a.Scope, event
 	} else {
 		return err
 	}
-	if err := saveCreatorOutcome(ctx, db, a.Scope, event, "operation", event.Operation); err != nil {
+	if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, "operation", event.Operation); err != nil {
 		return err
 	}
 	return c.continueCreatorDouyinJob(ctx, db, a, event, fresh, true)
@@ -666,7 +668,7 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 		state = "failed"
 	case "draft", "waiting", "pending", "retry_wait":
 		if !allowSubmit && slices.Contains(view.AvailableActions, "submit") {
-			return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", "skipped")
+			return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", "skipped")
 		}
 		if view.NextAttemptAt == "" {
 			return fmt.Errorf("抖音回复作业尚未提交：%s", view.Diagnostic)
@@ -676,7 +678,7 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 	if view.NextAttemptAt != "" && slices.Contains(view.AvailableActions, "resume") {
 		return errCreatorRoundProgress
 	}
-	return saveCreatorOutcome(ctx, db, a.Scope, event, "reply_state", state)
+	return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", state)
 }
 
 func (c *creatorAutomation) validateDouyinCreatorReply(ctx context.Context, job pluginhost.Job, draft apphost.InteractionDraft, origin localDouyinNoticeReplyOrigin) error {

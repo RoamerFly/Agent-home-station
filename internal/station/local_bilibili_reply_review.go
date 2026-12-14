@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 func (c *creatorAutomation) respondCreatorReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, pending ...string) {
@@ -225,7 +226,7 @@ func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, ev
 		return err
 	}
 	defer tx.Rollback()
-	if err := saveCollectedCreatorComments(ctx, tx, scope, events, time.Now()); err != nil {
+	if err := creatorledger.CollectTx(ctx, tx, scope, events, time.Now()); err != nil {
 		return err
 	}
 	ids := make([]string, 0, len(targets))
@@ -239,7 +240,7 @@ func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, ev
  draft=CASE WHEN reply_state='review' THEN draft ELSE '' END,reply_state='review'
  WHERE scope=? AND work=? AND can_reply AND operation=''
  AND reply_state IN ('off','queued','failed','skipped','comments_closed','review','cancelled','unavailable','filtered')
- AND NOT `+creatorKeywordMatchSQL+`
+ AND NOT `+creatorledger.KeywordMatchSQL+`
  AND (reply_state<>'queued' OR EXISTS(SELECT 1 FROM round WHERE id=e.round AND NOT manual))
  AND id IN (SELECT value FROM json_each(?))`, scope, workID, string(known)); err != nil {
 		return err
@@ -286,7 +287,7 @@ func queueCreatorApprovedReplies(ctx context.Context, db *sql.DB, scope, work st
 	}
 	defer tx.Rollback()
 	id := creatorApprovedRoundID(scope, work, now)
-	held := "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation='' AND NOT " + creatorKeywordMatchSQL
+	held := "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation='' AND NOT " + creatorledger.KeywordMatchSQL
 	if douyin {
 		held = "e.scope=? AND e.work=? AND e.root=? AND e.reply_state='review' AND e.operation='' AND EXISTS(SELECT 1 FROM douyin_review_target t WHERE t.scope=e.scope AND t.work=e.work AND t.id=e.id)"
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 const biliDanmakuRoute = "/api/local/apps/bilibili/danmaku-likes"
@@ -43,7 +44,7 @@ type biliDanmakuWorker struct {
 	autoCursor                            int
 }
 
-func readBiliDanmakuBatch(ctx context.Context, db creatorSettingsReader, scope string) (biliDanmakuBatch, error) {
+func readBiliDanmakuBatch(ctx context.Context, db creatorledger.SettingsReader, scope string) (biliDanmakuBatch, error) {
 	var job biliDanmakuBatch
 	var raw string
 	err := db.QueryRowContext(ctx, "SELECT data FROM bili_danmaku_batch WHERE scope=?", scope).Scan(&raw)
@@ -137,7 +138,7 @@ func (c *creatorAutomation) biliDanmakuRoutes(owner *websession.Store, mux *http
 			}
 			c.requestWake("bilibili")
 		}
-		setting, err := readCreatorSettings(ctx, db, a.Scope)
+		setting, err := creatorledger.ReadSettings(ctx, db, a.Scope)
 		if err != nil {
 			websession.Fail(w, 503, "弹幕点赞设置暂不可读")
 			return
@@ -288,7 +289,7 @@ func (c *creatorAutomation) stepBiliDanmaku(parent context.Context) {
 	if err != nil {
 		return
 	}
-	setting, err := readCreatorSettings(ctx, db, a.Scope)
+	setting, err := creatorledger.ReadSettings(ctx, db, a.Scope)
 	manual := job.State == "scanning"
 	now := time.Now()
 	if err != nil || manual && now.Before(worker.manualAt) || !manual && (!setting.DanmakuLikes || now.Before(worker.autoAt)) {
@@ -357,7 +358,7 @@ func (c *creatorAutomation) stepBiliDanmaku(parent context.Context) {
 	index := worker.autoCursor % len(worker.autoWorks)
 	worker.autoCursor = (index + 1) % len(worker.autoWorks)
 	events, _, _ := b.collectBiliDanmaku(ctx, a, worker.autoWorks[index], "", setting.DanmakuSince, now.Unix()+1)
-	if len(events) > 0 && b.interestAccountCurrent(c.chat.home, a) && collectCreatorComments(ctx, db, a.Scope, events, now) == nil {
+	if len(events) > 0 && b.interestAccountCurrent(c.chat.home, a) && creatorledger.Collect(ctx, db, a.Scope, events, now) == nil {
 		c.requestWake("bilibili")
 	}
 }
@@ -441,7 +442,7 @@ func queueBiliDanmakuBatch(ctx context.Context, tx *sql.Tx, scope string, job bi
 	if len(events) == 0 {
 		return nil
 	}
-	if err := saveCollectedCreatorComments(ctx, tx, scope, events, now); err != nil {
+	if err := creatorledger.CollectTx(ctx, tx, scope, events, now); err != nil {
 		return err
 	}
 	work := events[0].Work
@@ -490,12 +491,12 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 			return false, err
 		}
 		if !round.Manual {
-			setting, err := readCreatorSettings(ctx, db, a.Scope)
+			setting, err := creatorledger.ReadSettings(ctx, db, a.Scope)
 			if err != nil || !setting.DanmakuLikes || event.Time < setting.DanmakuSince {
 				return false, err
 			}
 		}
-		return creatorActionQueued(ctx, db, a.Scope, round.ID, event, "like_state")
+		return creatorledger.ActionQueued(ctx, db, a.Scope, round.ID, event, "like_state")
 	}
 	if queued, err := check(); err != nil || !queued {
 		return err
@@ -509,7 +510,7 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 		permit = p
 		defer permit.Close()
 		if permit.Prior() == "accepted" {
-			return saveCreatorOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
+			return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
 		}
 	}
 	liked, err := b.danmakuLiked(ctx, a.Cookie, cid, id)
@@ -517,7 +518,7 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 		return err
 	}
 	if liked {
-		return saveCreatorOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
+		return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
 	}
 	csrf := biliCookieValue(a.Cookie, "bili_jct")
 	if csrf == "" {
@@ -541,7 +542,7 @@ func (c *creatorAutomation) performBiliDanmaku(ctx context.Context, db *sql.DB, 
 		}
 	}
 	if already {
-		return saveCreatorOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
+		return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "like_state", "accepted")
 	}
 	if err != nil {
 		return fmt.Errorf("弹幕点赞暂未确认：%w", err)

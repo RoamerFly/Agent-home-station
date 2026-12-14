@@ -15,6 +15,7 @@ import (
 
 	"wechat-bot/internal/stationbrowser"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/creatorledger"
 	"wechat-bot/internal/workbench/douyincoord"
 )
 
@@ -366,7 +367,7 @@ ORDER BY r.sequence DESC`, scope, work.ID, in.Target, in.Target)
 	now := time.Now()
 	observed, _ := time.Parse(time.RFC3339Nano, evidence.round.ObservedAt)
 	event := creatorComment{ID: evidence.round.NoticeID, Root: in.Target, Work: work.ID, Seen: observed.Unix(), CanLike: true, CanReply: true}
-	if err := collectCreatorComments(ctx, ledger, a.Scope, []creatorComment{event}, now); err != nil {
+	if err := creatorledger.Collect(ctx, ledger, a.Scope, []creatorComment{event}, now); err != nil {
 		return nil, err
 	}
 	if err := queueCreatorDouyinManualReply(ctx, ledger, a.Scope, work.ID, in.Target, text, now); err != nil {

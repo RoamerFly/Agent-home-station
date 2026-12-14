@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 var errLocalDouyinLikeCancelled = errors.New("评论点赞批量任务已取消")
@@ -344,7 +345,7 @@ func (m *localDouyinWebLogin) commentLikeStep(ctx context.Context, mode string) 
 			return false, openErr
 		}
 		scope := localCheckpointKey("creator-automation-v1", fish, owner, "douyin", record.NoticeAccount)
-		settings, settingsErr := readCreatorSettings(ctx, db, scope)
+		settings, settingsErr := creatorledger.ReadSettings(ctx, db, scope)
 		_ = db.Close()
 		if settingsErr != nil || settings.Likes {
 			return false, settingsErr

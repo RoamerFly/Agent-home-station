@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"wechat-bot/internal/workbench/bilicoord"
+
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 func biliDanmakuFixtureRow(id uint64, when time.Time, sender string) []byte {
@@ -119,17 +121,17 @@ func TestBiliDanmakuOwnRoundsAndBatchReceipts(t *testing.T) {
 		{Work: work, ID: "dm:88:200", Time: now.Unix() - 1, Danmaku: true, CanLike: true},
 		{Work: work, ID: "dm:88:201", Time: now.Unix(), Danmaku: true, CanLike: true},
 	}
-	if err := collectCreatorComments(ctx, db, a.Scope, events, now); err != nil {
+	if err := creatorledger.Collect(ctx, db, a.Scope, events, now); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := queueCreatorManualRound(ctx, db, a.Scope, work, true, false, now); err != nil || n != 0 {
+	if n, err := creatorledger.QueueManual(ctx, db, a.Scope, work, true, false, now); err != nil || n != 0 {
 		t.Fatalf("comment operation selected danmaku: %d %v", n, err)
 	}
-	settings, err := readCreatorSettings(ctx, db, a.Scope)
+	settings, err := creatorledger.ReadSettings(ctx, db, a.Scope)
 	if err != nil || !settings.DanmakuLikes || settings.Likes {
 		t.Fatalf("settings leaked between interaction types: %+v %v", settings, err)
 	}
-	round, err := dueCreatorRound(ctx, db, a.Scope, settings, now)
+	round, err := creatorledger.Due(ctx, db, a.Scope, settings, now)
 	if err != nil || round == nil || len(round.Comments) != 2 || !round.Comments[0].Danmaku || round.Comments[0].Like != "off" || round.Comments[1].Like != "queued" {
 		t.Fatalf("unexpected automatic round: %+v %v", round, err)
 	}
@@ -150,7 +152,7 @@ func TestBiliDanmakuOwnRoundsAndBatchReceipts(t *testing.T) {
 	}
 	job.Works = []string{work}
 	c.recordBiliDanmakuScan(ctx, db, a.Scope, job, nil, events, false, nil)
-	round, err = dueCreatorRound(ctx, db, a.Scope, settings, time.Now().Add(time.Minute))
+	round, err = creatorledger.Due(ctx, db, a.Scope, settings, time.Now().Add(time.Minute))
 	if err != nil || round == nil || !round.Manual || len(round.Comments) != 2 {
 		t.Fatalf("unexpected historical round: %+v %v", round, err)
 	}
