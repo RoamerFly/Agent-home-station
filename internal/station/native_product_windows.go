@@ -16,6 +16,18 @@ func workspaceDocumentOutputTool(p discoveredToolPackage) mcptools.Tool {
 	return documentbridge.OutputTool(p.Files["runtime/pdf/modules.zip"] != "", p.Files["runtime/ocr/tesseract/tesseract.exe"] != "")
 }
 
+func (t *localToolSet) productWriter(ctx context.Context, kind workshop, approved workshopApproval) portablebridge.Save {
+	return func(path string, src io.Reader, size int64, digest string) (string, error) {
+		id := localCheckpointKey(kind.stem+"-product", t.nativeGrantKey(), approved.Revision, t.traceID, path, digest)
+		return projecttask.SaveProduct(ctx, id, path, src, size, digest, func(_ int64, args json.RawMessage) (string, error) {
+			body, e := json.Marshal(map[string]any{"operation": "server_write", "parameters": args})
+			if e != nil {
+				return "", e
+			}
+			return t.callNativeChange(ctx, nativeChangeName, body)
+		})
+	}
+}
 func (t *localToolSet) callWorkspaceProduct(ctx context.Context, name string, raw json.RawMessage) (string, error) {
 	access, _, err := t.nativeAccess(ctx)
 	if err != nil || t.traceID == "" {
@@ -47,16 +59,7 @@ func (t *localToolSet) callWorkspaceProduct(ctx context.Context, name string, ra
 	}
 	pkg := portablebridge.Package{Directory: p.directory, Files: p.Files}
 	in := portablebridge.Input{Access: access, Version: n.approval.Targets[n.caller], Root: "projects", Python: approved.Python, Validate: validate, Watch: watch}
-	save := func(path string, src io.Reader, size int64, digest string) (string, error) {
-		id := localCheckpointKey(kind.stem+"-product", t.nativeGrantKey(), approved.Revision, t.traceID, path, digest)
-		return projecttask.SaveProduct(ctx, id, path, src, size, digest, func(_ int64, args json.RawMessage) (string, error) {
-			body, e := json.Marshal(map[string]any{"operation": "server_write", "parameters": args})
-			if e != nil {
-				return "", e
-			}
-			return t.callNativeChange(ctx, nativeChangeName, body)
-		})
-	}
+	save := t.productWriter(ctx, kind, approved)
 	if kind == documentOutputWorkshop {
 		return documentbridge.Package(pkg).Output(ctx, in, raw, save)
 	}

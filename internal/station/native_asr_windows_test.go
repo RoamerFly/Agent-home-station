@@ -20,13 +20,19 @@ func asrRoot(t *testing.T) string {
 	}
 	return base
 }
-func grantTranscript(t *testing.T, f *localHomeFixture, callers ...string) {
+func grantSpeech(t *testing.T, f *localHomeFixture, synthesis bool, callers ...string) {
 	t.Helper()
-	p := localProjectToolByID(t, f, "project-development")["native_project"].(map[string]any)
-	if code, b := f.request("PUT", nativeProjectRoute, projectDecision{Action: "approve", Targets: callers, Review: p["review"].(string)}, true); code != 200 {
-		t.Fatal(code, b)
+	route, field := nativeASRRoute, "native_asr"
+	if synthesis {
+		route, field = nativeTTSRoute, "native_tts"
+		allowProductWrite(t, f, callers...)
+	} else {
+		p := localProjectToolByID(t, f, "project-development")["native_project"].(map[string]any)
+		if code, b := f.request("PUT", nativeProjectRoute, projectDecision{Action: "approve", Targets: callers, Review: p["review"].(string)}, true); code != 200 {
+			t.Fatal(code, b)
+		}
 	}
-	code, info := f.request("POST", nativeASRRoute+"/inspect", map[string]string{"source": os.Getenv("AHS_ASR_RESOURCES")}, true)
+	code, info := f.request("POST", route+"/inspect", map[string]string{"source": os.Getenv("AHS_ASR_RESOURCES")}, true)
 	if code != 200 {
 		t.Fatal(code, info)
 	}
@@ -36,11 +42,17 @@ func grantTranscript(t *testing.T, f *localHomeFixture, callers ...string) {
 		t.Fatal(e)
 	}
 	for _, caller := range callers {
-		scope := workshopTestScope(t, f, asrWorkshop.id, "native_asr", caller)
+		scope := workshopTestScope(t, f, asrWorkshop.id, field, caller)
 		if scope.Review == "" {
 			t.Fatal("no reader", caller)
 		}
-		if code, b := f.request("PUT", nativeASRRoute, workshopDecision{Action: "approve", Caller: caller, Review: scope.Review, ASR: a}, true); code != 200 {
+		d := workshopDecision{Action: "approve", Caller: caller, Review: scope.Review}
+		if synthesis {
+			d.TTS = a
+		} else {
+			d.ASR = a
+		}
+		if code, b := f.request("PUT", route, d, true); code != 200 {
 			t.Fatal(caller, code, b)
 		}
 	}
@@ -60,7 +72,7 @@ func TestStationTranscript(t *testing.T) {
 	base := asrRoot(t)
 	f := registeredCreatorFixture(t, "bilibili", "douyin")
 	f.handler.chat.projectTools.options.CatalogDirectory = filepath.Join(base, "publictools")
-	grantTranscript(t, f, "station", "bilibili", "douyin")
+	grantSpeech(t, f, false, "station", "bilibili", "douyin")
 	for _, caller := range []string{"station", "bilibili", "douyin"} {
 		var x *localToolSet
 		if caller == "station" {
@@ -91,7 +103,7 @@ func TestStationWechatTranscript(t *testing.T) {
 	t.Setenv("AHS_NATIVE_PREVIEW_ROOT", asrRoot(t))
 	testWechatProjectInstalled(t, false, func(t *testing.T, f *localHomeFixture, a *stationAttachmentTools, trace func(string, string, string, time.Time) companion.Input, in companion.Input) {
 		a.projectScope.write = nil
-		grantTranscript(t, f, "wechat")
+		grantSpeech(t, f, false, "wechat")
 		name := wechatFilePrefix + "transcribe"
 		checkPublicListing(t, a, name, false)
 		a.SetTrace(trace("fixture-room@chatroom", in.Sender, "asr-group", time.Now().UTC()))
@@ -106,5 +118,71 @@ func TestStationWechatTranscript(t *testing.T) {
 			t.Fatal(e)
 		}
 		runTranscript(t, a, g.dir, name)
+	})
+}
+
+func verifyLocalSpeech(t *testing.T, x companion.ToolAccess, dir, name string) {
+	t.Helper()
+	if _, e := x.Call(t.Context(), name, []byte(`{"text":"你好","output":"../outside.wav"}`)); e == nil {
+		t.Fatal("traversal")
+	}
+	out, e := x.Call(t.Context(), name, []byte(`{"text":"你好。","output":"本机.wav"}`))
+	if e != nil || !strings.Contains(out, "task_id") {
+		t.Fatal(e, out)
+	}
+	if st, e := os.Stat(filepath.Join(dir, "本机.wav")); e != nil || st.Size() <= 44 {
+		t.Fatal(e)
+	}
+}
+func TestStationSpeechProduct(t *testing.T) {
+	base := asrRoot(t)
+	f := registeredCreatorFixture(t, "bilibili", "douyin")
+	f.handler.chat.projectTools.options.CatalogDirectory = filepath.Join(base, "publictools")
+	grantSpeech(t, f, true, "station", "bilibili", "douyin")
+	for _, caller := range []string{"station", "bilibili", "douyin"} {
+		var x *localToolSet
+		if caller == "station" {
+			x = noticeToolSet(t, f, "tts-main", true)
+		} else {
+			x = creatorDirectoryTools(t, f, caller, "tts-"+caller)
+		}
+		x.bindNativeProject(func() bool { return true })
+		checkPublicListing(t, x, nativeSpeechName, true)
+		checkPublicListing(t, x, nativeTranscriptName, false)
+		if caller != "station" {
+			continue
+		}
+		grant, e := x.fileGrant(t.Context())
+		if e != nil {
+			t.Fatal(e)
+		}
+		verifyLocalSpeech(t, x, filepath.Join(grant.Directory, "projects"), nativeSpeechName)
+		row := workshopTestScope(t, f, ttsWorkshop.id, "native_tts", caller)
+		if code, b := f.request("PUT", nativeTTSRoute, workshopDecision{Action: "disable", Caller: caller, Revision: row.Revision}, true); code != 200 {
+			t.Fatal(code, b)
+		}
+		if x.ValidateGenerationSources(t.Context()) == nil {
+			t.Fatal("revoked speech")
+		}
+	}
+}
+func TestStationWechatSpeechProduct(t *testing.T) {
+	t.Setenv("AHS_NATIVE_PREVIEW_ROOT", asrRoot(t))
+	testWechatProjectInstalled(t, false, func(t *testing.T, f *localHomeFixture, a *stationAttachmentTools, trace func(string, string, string, time.Time) companion.Input, in companion.Input) {
+		grantSpeech(t, f, true, "wechat")
+		name := wechatFilePrefix + "synthesize"
+		checkPublicListing(t, a, name, false)
+		a.SetTrace(trace("fixture-room@chatroom", in.Sender, "tts-group", time.Now().UTC()))
+		checkPublicListing(t, a, name, false)
+		a.SetTrace(trace(in.Sender, in.Sender, "tts-owner", time.Now().UTC()))
+		checkPublicListing(t, a, name, true)
+		if _, e := a.Call(t.Context(), wechatFilePrefix+"status", []byte("{}")); e != nil {
+			t.Fatal(e)
+		}
+		g, e := a.wechatFiles(t.Context())
+		if e != nil {
+			t.Fatal(e)
+		}
+		verifyLocalSpeech(t, a, g.dir, name)
 	})
 }

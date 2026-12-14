@@ -38,6 +38,7 @@ var audioWorkshop = workshop{audioPackage, "audio", ">=0.1.4 <0.2.0", "音频工
 // Workshop permission is narrower than project access and has its own
 // revision. Changing it must not retire in-flight project write tasks.
 type workshopApproval struct {
+	TTS      asrbridge.Approval `json:"tts,omitzero"`
 	ASR      asrbridge.Approval `json:"asr,omitzero"`
 	Since    string             `json:"since,omitempty"`
 	Caller   string             `json:"caller,omitempty"`
@@ -105,7 +106,7 @@ func validWorkshop(kind workshop, p discoveredToolPackage) bool {
 	if kind.reader() && p.Files["runtime/ReadPublic.exe"] == "" {
 		return false
 	}
-	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && (kind == asrWorkshop || p.Files["runtime/standalone.py"] != "") && pluginhost.DependencyCompatible(kind.versions, p.Version)
+	return p.ID == kind.id && p.standalone && p.Status == "ready" && p.Files["Tool.exe"] != "" && (kind.speech() || p.Files["runtime/standalone.py"] != "") && pluginhost.DependencyCompatible(kind.versions, p.Version)
 }
 
 func (s *localProjectTools) workshopProjects(ctx context.Context, kind workshop) map[string]string {
@@ -156,10 +157,10 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 	show := false
 	var projects map[string]string
 	if v.CatalogState != "duplicate" && validWorkshop(kind, p) && v.Native != nil && v.Native.Verified && v.Native.DependenciesReady {
-		if kind != asrWorkshop {
+		if !kind.speech() {
 			r.Python, _ = documentbridge.Runtime(p.directory)
 		}
-		if r.Python != "" || kind == asrWorkshop {
+		if r.Python != "" || kind.speech() {
 			r.Manifest = p.digest
 			projects = s.workshopProjects(ctx, kind)
 			show = true
@@ -168,8 +169,8 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 	for _, caller := range []string{"station", "bilibili", "douyin", "wechat"} {
 		a, err := s.readWorkshopApproval(kind, caller)
 		scope := workshopScope{Caller: caller, Revision: a.Revision, Approved: a.Manifest, Unavailable: err != nil}
-		if kind == asrWorkshop {
-			scope.Resources = a.ASR.Source
+		if kind.speech() {
+			scope.Resources = a.speechApproval(kind).Source
 		}
 		if a.Manifest != "" || err != nil {
 			show = true
@@ -177,8 +178,9 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 		if project := projects[caller]; project != "" && err == nil {
 			scope.Review = workshopReviewKey(kind, caller, project, a.Revision, p.digest, r.Python)
 			scope.Active = a.Project == project && a.Manifest == p.digest && a.Python == r.Python
-			if kind == asrWorkshop && scope.Active {
-				scope.Active = a.ASR.Tool.Directory == p.directory && a.ASR.Tool.Descriptor == p.digest
+			if kind.speech() && scope.Active {
+				tool := a.speechApproval(kind).Tool
+				scope.Active = tool.Directory == p.directory && tool.Descriptor == p.digest
 			}
 			if scope.Active {
 				v.Native.StationAuthorized = true
@@ -206,6 +208,8 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 			v.NativeAudio = r
 		case asrWorkshop:
 			v.NativeASR = r
+		case ttsWorkshop:
+			v.NativeTTS = r
 		default:
 			if kind.reader() {
 				v.NativeReader = r
@@ -215,6 +219,7 @@ func (s *localProjectTools) reviewWorkshop(ctx context.Context, kind workshop, v
 }
 
 type workshopDecision struct {
+	TTS      asrbridge.Approval `json:"tts,omitzero"`
 	ASR      asrbridge.Approval `json:"asr,omitzero"`
 	Caller   string             `json:"caller,omitempty"`
 	Revision string             `json:"revision"`
@@ -254,20 +259,28 @@ func (s *localProjectTools) decideWorkshop(ctx context.Context, kind workshop, d
 		}
 		v := nativePreview(p, "plugin.json")
 		project := s.workshopProjects(ctx, kind)[d.Caller]
-		if kind == asrWorkshop {
-			checked, e := s.inspectASR(ctx, d.ASR.Source)
-			if e != nil || checked != d.ASR || checked.Tool.Descriptor != p.digest || !s.separateASR(checked, d.Caller) {
+		if kind.speech() {
+			chosen := d.ASR
+			if kind == ttsWorkshop {
+				chosen = d.TTS
+			}
+			checked, e := s.inspectSpeech(ctx, kind, chosen.Source)
+			if e != nil || checked != chosen || checked.Tool.Descriptor != p.digest || !s.separateSpeech(checked, d.Caller) {
 				return errDirectoryDenied
 			}
-			next.ASR = checked
+			if kind == ttsWorkshop {
+				next.TTS = checked
+			} else {
+				next.ASR = checked
+			}
 		} else {
 			next.Python, _ = documentbridge.Runtime(p.directory)
 		}
-		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || (kind != asrWorkshop && next.Python == "") || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
+		if v == nil || !v.Verified || !v.DependenciesReady || project == "" || (!kind.speech() && next.Python == "") || d.Review != workshopReviewKey(kind, d.Caller, project, a.Revision, p.digest, next.Python) {
 			return errDirectoryDenied
 		}
 		next.Project, next.Manifest = project, p.digest
-		if d.Caller == "wechat" || kind.reader() || kind == asrWorkshop {
+		if d.Caller == "wechat" || kind.reader() || kind.speech() {
 			next.Since = time.Now().UTC().Format(time.RFC3339Nano)
 		}
 	case "disable":

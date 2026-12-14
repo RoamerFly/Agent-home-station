@@ -22,6 +22,7 @@ import (
 const (
 	nativeWebName            = "public_web"
 	nativeShareName          = "public_share"
+	nativeSpeechName         = "project_workspace_synthesize"
 	nativeTranscriptName     = "project_workspace_transcribe"
 	nativeDocumentOutputName = "project_workspace_document_output"
 	nativeAudioName          = "project_workspace_audio"
@@ -381,8 +382,8 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	if name == nativeAudioName || name == nativeDocumentOutputName {
 		return t.callWorkspaceProduct(ctx, name, raw)
 	}
-	if name == nativeTranscriptName {
-		return t.callWorkspaceTranscript(ctx, raw)
+	if name == nativeSpeechName || name == nativeTranscriptName {
+		return t.callWorkspaceSpeech(ctx, name, raw)
 	}
 	if name == nativeDocumentName {
 		return t.callWorkspaceDocument(ctx, raw)

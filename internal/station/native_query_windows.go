@@ -27,6 +27,8 @@ import (
 )
 
 type nativeTurn struct {
+	tts          workshopApproval
+	ttsUsed      bool
 	asr          workshopApproval
 	asrUsed      bool
 	output       workshopApproval
@@ -51,6 +53,7 @@ func (t *localToolSet) bindNativeProject(live func() bool) {
 	// WeChat must bind the actual inbound message and conversation policy.
 	if err == nil && caller != "wechat" && a.Targets[caller] != "" {
 		t.native = &nativeTurn{live: live, approval: a, caller: caller}
+		t.native.tts, _ = t.projectTools.readWorkshopApproval(ttsWorkshop, caller)
 		t.native.asr, _ = t.projectTools.readWorkshopApproval(asrWorkshop, caller)
 		t.native.document, _ = t.projectTools.readWorkshopApproval(documentWorkshop, caller)
 		t.native.output, _ = t.projectTools.readWorkshopApproval(documentOutputWorkshop, caller)
@@ -90,8 +93,13 @@ func (t *localToolSet) validateNativeProject(ctx context.Context) error {
 	if t.native == nil || !t.native.used {
 		return nil
 	}
+	if t.native.ttsUsed {
+		if _, e := t.speechPackage(ttsWorkshop); e != nil {
+			return e
+		}
+	}
 	if t.native.asrUsed {
-		if _, err := t.transcriptPackage(); err != nil {
+		if _, err := t.speechPackage(asrWorkshop); err != nil {
 			return err
 		}
 	}
@@ -165,7 +173,10 @@ func (t *localToolSet) nativeProjectTools(ctx context.Context) []mcptools.Tool {
 	if t.inspectOnly || t.projectPaused() {
 		return tools
 	}
-	if _, err := t.transcriptPackage(); err == nil {
+	if _, e := t.speechPackage(ttsWorkshop); e == nil {
+		tools = append(tools, asrbridge.SpeechTool())
+	}
+	if _, err := t.speechPackage(asrWorkshop); err == nil {
 		tools = append(tools, asrbridge.Tool())
 	}
 	if p, err := t.workshopPackage(documentOutputWorkshop, false); err == nil {
