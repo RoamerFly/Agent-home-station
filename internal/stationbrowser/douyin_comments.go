@@ -34,6 +34,9 @@ type DouyinComment struct {
 	// In-memory verdict only. Never infer ownership from names or missing data.
 	Ownership    string `json:"-"`
 	AlreadyLiked bool   `json:"-"`
+	// Missing flags and unverified parent links cannot establish a negative observation.
+	LikeKnown    bool   `json:"-"`
+	DirectParent string `json:"-"`
 }
 
 // DouyinCommentPage is deliberately explicit about incomplete reads.  When

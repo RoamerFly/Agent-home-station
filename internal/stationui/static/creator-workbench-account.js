@@ -167,12 +167,40 @@
       receiptPage = { revision: account.revision, rows, index: 0, partial: result.partial_catalog, unreadable: result.unreadable };
       keepOpen.add(douyin ? "douyin-history" : "bili-interactions");
     }
+    function receiptControls(item, info) {
+      const note = element("input");
+      note.placeholder = "本机备注";
+      note.setAttribute("aria-label", "评论 " + item.id + " 的本机备注");
+      note.value = item.draft ?? item.note ?? "";
+      note.addEventListener("input", () => { item.draft = note.value; item.saved = false; });
+      const message = element("small", "cw-status", item.saved ? "备注已保存" : "");
+      message.setAttribute("role", "status");
+      async function update(action) {
+        if (receiptPage !== info || !isActive() || getAccount()?.revision !== info.revision) return;
+        const saving = action === "note-receipt";
+        message.textContent = saving ? "正在保存…" : "正在核对本人作品和原评论…";
+        const result = await localDouyin.interact({
+          action, revision:info.revision, work_id:item.work, comment_id:item.id, version:item.version,
+          note:saving ? note.value : undefined
+        });
+        if (receiptPage !== info || !isActive() || getAccount()?.revision !== info.revision) return;
+        if (item.work !== result.work || item.id !== result.id) throw Error("互动记录已变化，请重新查看。");
+        info.rows[info.rows.indexOf(item)] = {...result, saved:saving, draft:saving ? undefined : item.draft};
+      }
+      return element("div", "cw-account-content",
+        item.checked ? element("small", "", new Date(item.checked).toLocaleString() + " · " + item.observation) : null,
+        element("div", "cw-tools",
+          action(item.checked ? "重新核对" : "联网核对", () => update("inspect-receipt"), "quiet"),
+          item.more ? action("继续核对回复", () => update("continue-receipt"), "quiet") : null),
+        element("div", "cw-tools", note, action("保存备注", () => update("note-receipt"), "quiet")), message);
+    }
     function pendingPanel(account) {
       const info = receiptPage;
       if (!info || info.revision !== account.revision) return null;
       const size = 8, start = info.index * size, total = info.rows.length;
       const panel = element("div", "cw-account-content",
         element("p", "cw-status", total ? "待核对 " + total + " 条。定位只读取本机缓存，不会重发。" : "已读取的记录中没有待核对项。"));
+      if (localDouyin && total) panel.append(element("small", "muted", "联网核对只读取当前评论和楼中楼，无法证明原操作是否成功。备注保存在本机，原回执和防重状态保持不变。"));
       if (info.partial) panel.append(element("p", "muted", "仅列出已同步的作品，可继续同步作品后查看。"));
       if (info.unreadable) panel.append(element("p", "cw-status", info.unreadable + " 份作品记录无法读取，未计入本页。"));
       for (const item of info.rows.slice(start, start + size)) {
@@ -182,7 +210,8 @@
           element("strong", "", label + "待核对"),
           element("p", "muted", "作品 " + item.work + " · " + (dm ? "弹幕 " : "评论 ") + item.id),
           dm ? element("small", "", "请在执行回合或平台核对弹幕。") :
-            action("定位原评论", () => openReceipt(item, info.revision), "quiet")));
+            action("定位原评论", () => openReceipt(item, info.revision), "quiet"),
+          localDouyin && item.version ? receiptControls(item, info) : null));
       }
       if (total > size) panel.append(element("div", "cw-tools",
         action("上一页", () => { info.index--; }, "quiet", !start),

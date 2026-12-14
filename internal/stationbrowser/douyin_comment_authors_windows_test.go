@@ -70,3 +70,27 @@ func TestDouyinCommentAuthorEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectReplyAndMissingLikeFlag(t *testing.T) {
+	for _, v := range []struct {
+		flag, parent string
+		known, liked bool
+	}{{"", "0", false, false}, {`,"user_digged":0`, "200", true, false}, {`,"user_digged":true`, "200", true, true}} {
+		raw := []byte(`{"status_code":0,"comments":[{"cid":"201","aweme_id":"300","reply_id":"100","reply_to_reply_id":"` + v.parent + `","text":"hello","user":{"uid":"42","sec_uid":"author"}` + v.flag + `}]}`)
+		rows, err := parseDouyinCommentRelations(raw, "300", "100")
+		if err != nil || len(rows) != 1 {
+			t.Fatal(err, rows)
+		}
+		a := dyAuthors{}
+		a.add(rows, "100")
+		out := []DouyinComment{{ID: "201", AuthorID: "author", RootCommentID: "100", Text: "hello"}}
+		a.apply(out, DouyinCommentsRequest{CreatorAccount: creatorWorksDigest("42"), RootCommentID: "100"})
+		parent := v.parent
+		if parent == "0" {
+			parent = "100"
+		}
+		if out[0].Ownership != "self" || out[0].DirectParent != parent || out[0].AlreadyLiked != v.liked || out[0].LikeKnown != v.known {
+			t.Fatal(out)
+		}
+	}
+}

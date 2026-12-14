@@ -8,8 +8,8 @@ import (
 )
 
 type dyAuthorEvidence struct {
-	uid, sec, body string
-	liked          bool
+	uid, sec, body, parent string
+	liked, likeKnown       bool
 }
 type dyAuthors map[string]dyAuthorEvidence
 
@@ -18,7 +18,11 @@ func (a dyAuthors) add(rows []DouyinCommentRelation, root string) {
 		if (root == "" && row.ReplyID != "0") || (root != "" && row.ReplyID != root) {
 			continue
 		}
-		v := dyAuthorEvidence{row.AuthorUID, row.SecUID, strings.TrimSpace(row.Text), row.Liked}
+		parent := row.ReplyToReplyID
+		if parent == "0" {
+			parent = root
+		}
+		v := dyAuthorEvidence{uid: row.AuthorUID, sec: row.SecUID, body: strings.TrimSpace(row.Text), parent: parent, liked: row.Liked, likeKnown: row.LikeKnown}
 		if prior, ok := a[row.CID]; ok && prior != v {
 			v = dyAuthorEvidence{}
 		}
@@ -37,6 +41,7 @@ func (a dyAuthors) apply(rows []DouyinComment, req DouyinCommentsRequest) {
 			rows[i].Ownership = "self"
 		}
 		rows[i].AlreadyLiked = v.liked
+		rows[i].LikeKnown, rows[i].DirectParent = v.likeKnown, v.parent
 	}
 }
 

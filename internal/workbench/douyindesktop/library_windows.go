@@ -91,6 +91,7 @@ type request struct {
 	AllowReplies bool   `json:"allow_replies"`
 	Confirm      bool   `json:"confirm"`
 	Comment      string `json:"comment_id"`
+	Note         string `json:"note"`
 	Proof        string `json:"proof"`
 	Version      string `json:"version"`
 	Draft        string `json:"draft_revision"`
@@ -294,7 +295,7 @@ func (l *Library) handle(ctx context.Context, q request) (any, error) {
 		defer l.profileUse.Unlock()
 	}
 	switch q.Action {
-	case "pending", "locate":
+	case "pending", "locate", "inspect-receipt", "note-receipt", "continue-receipt":
 		return l.pendingReceipts(ctx, q)
 	case "history":
 		return l.importHistory(ctx, q)

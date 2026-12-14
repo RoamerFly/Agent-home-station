@@ -9,6 +9,8 @@ import (
 	"wechat-bot/internal/workbench/reviewdata"
 )
 
+var errNotCached = errors.New("本机未找到这条评论，请先刷新作品、评论和对应楼层，或到平台核对")
+
 // The creator identity and reachable works come only from the active profile.
 // Never enumerate other accounts' hashed cache filenames.
 func (l *Library) pendingReceipts(ctx context.Context, q request) (any, error) {
@@ -23,22 +25,32 @@ func (l *Library) pendingReceipts(ctx context.Context, q request) (any, error) {
 	if len(c.Keys) == 0 {
 		return nil, errors.New("请先同步本人作品，再查看待核对记录")
 	}
-	var details []reviewdata.PendingReceipt
+	var details []pendingDetail
 	unreadable := 0
 	for _, w := range c.Works {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !numeric.MatchString(w.ID) || q.Action == "locate" && w.ID != q.Work {
+		if !numeric.MatchString(w.ID) || q.Action != "pending" && w.ID != q.Work {
 			continue
 		}
 		_, book, e := l.interactions(w.ID)
 		if e != nil {
-			if q.Action == "locate" {
+			if q.Action != "pending" {
 				return nil, e
 			}
 			unreadable++
 			continue
+		}
+		reviews := receiptReviews{}
+		if q.Action != "locate" {
+			if e := l.read(reviewFile(owner, w.ID), &reviews); e != nil {
+				if q.Action != "pending" {
+					return nil, e
+				}
+				unreadable++
+				continue
+			}
 		}
 		for id, r := range book {
 			p := reviewdata.PendingReceipt{Work: w.ID, ID: id, Like: r.Current.Like == "uncertain", Reply: r.Current.Reply == "uncertain"}
@@ -46,11 +58,14 @@ func (l *Library) pendingReceipts(ctx context.Context, q request) (any, error) {
 				continue
 			}
 			if q.Action == "pending" {
-				details = append(details, p)
+				details = append(details, detailFor(q.Revision, p, r.Current, reviews[id]))
 				continue
 			}
 			if id != q.Comment {
 				continue
+			}
+			if q.Action != "locate" {
+				return l.reviewReceipt(ctx, q, c, w, p, r.Current, reviews)
 			}
 			if w.Kind == "unknown" {
 				return nil, errTarget
@@ -62,7 +77,7 @@ func (l *Library) pendingReceipts(ctx context.Context, q request) (any, error) {
 			return map[string]string{"root": root}, nil
 		}
 	}
-	if q.Action == "locate" {
+	if q.Action != "pending" {
 		return nil, errTarget
 	}
 	return map[string]any{"details": details, "pending": len(details), "partial_catalog": !c.Complete, "unreadable": unreadable}, nil
@@ -102,7 +117,7 @@ func (l *Library) locateComment(ctx context.Context, workID, target string) (str
 			return "", err
 		}
 	}
-	return "", errors.New("本机未找到这条评论，请先刷新作品、评论和对应楼层，或到平台核对")
+	return "", errNotCached
 }
 
 // Older books were named by a one-way digest of account/work. Only
