@@ -21,16 +21,18 @@ type stationSchedule struct {
 	ai                   DesktopAI
 }
 type scheduledText struct {
-	ID          string               `json:"id"`
-	State       string               `json:"state"`
-	Updated     time.Time            `json:"updated"`
-	Title       string               `json:"title"`
-	Reminder    reminderSpec         `json:"reminder"`
-	LastResult  string               `json:"last_result,omitempty"`
-	Next        time.Time            `json:"next"`
-	Origin      *scheduledOrigin     `json:"origin,omitempty"`
-	Attachment  *scheduledAttachment `json:"attachment,omitempty"`
-	Fingerprint string               `json:"fingerprint"`
+	ID          string                   `json:"id"`
+	State       string                   `json:"state"`
+	Updated     time.Time                `json:"updated"`
+	Title       string                   `json:"title"`
+	Reminder    reminderSpec             `json:"reminder"`
+	LastResult  string                   `json:"last_result,omitempty"`
+	Next        time.Time                `json:"next"`
+	Origin      *scheduledOrigin         `json:"origin,omitempty"`
+	Attachment  *scheduledAttachment     `json:"attachment,omitempty"`
+	Occurrence  *dailyReminderOccurrence `json:"daily_occurrence,omitempty"`
+	Generated   string                   `json:"generated,omitempty"`
+	Fingerprint string                   `json:"fingerprint"`
 }
 type scheduledOrigin struct {
 	Thread, Sender, Trace, Event, Hash, Pin, Epoch, MessageTime string
@@ -45,6 +47,7 @@ type scheduleChange struct {
 	Action string `json:"action"`
 	ID     string `json:"id"`
 	Target string `json:"target"`
+	Kind   string `json:"kind,omitempty"`
 	Key    string `json:"request_key"`
 	Scope  string `json:"source_scope"`
 }
@@ -128,6 +131,12 @@ func (s *stationSchedule) list() ([]scheduledText, error) {
 }
 func (t scheduledText) public() map[string]any {
 	out := map[string]any{"station": true, "id": t.ID, "state": t.State, "updated": t.Updated, "title": t.Title, "requested_text": t.Reminder.Text, "reminder": t.Reminder, "last_result": t.LastResult, "due_at": t.Reminder.Due, "from_agent": t.Origin != nil}
+	if t.Occurrence != nil {
+		out["daily_occurrence"] = t.Occurrence
+	}
+	if t.Generated != "" {
+		out["generated"] = t.Generated
+	}
 	if a := t.Attachment; a != nil {
 		out["attachment"] = map[string]any{"kind": a.Kind, "filename": a.Name, "bytes": a.Bytes, "variant": a.Variant, "sha256": a.Hash, "source_thread_id": a.Thread, "accepted_parts": a.AcceptedParts, "total_parts": a.TotalParts}
 	}
@@ -135,7 +144,7 @@ func (t scheduledText) public() map[string]any {
 }
 func (t scheduledText) active() bool {
 	switch t.State {
-	case "waiting", "paused", "waiting_delivery", "needs_review":
+	case "waiting", "paused", "waiting_delivery", "generating", "needs_review":
 		return true
 	}
 	return false
@@ -197,6 +206,15 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 	if c.Scope != s.scope || !s.current() {
 		return empty, errScheduleChanged
 	}
+	if c.Kind != "" && (c.Action != "create" || c.Kind != "notify" && c.Kind != "execute") {
+		return empty, errors.New("请在创建时选择发送固定文字或让工作站 AI 到时执行")
+	}
+	if c.Daily != nil && (c.Action != "create" && c.Action != "update" || c.RunAt != "" || c.Delay != nil) {
+		return empty, errors.New("每日时间和单次到期时间只能选择一种")
+	}
+	if c.Kind == "notify" {
+		c.Kind = ""
+	} // Preserve earlier one-shot request fingerprints.
 	if c.Action == "create" {
 		if c.Key == "" || c.Text == nil || c.ID != "" {
 			return empty, errors.New("请指定消息内容与本次请求编号")
@@ -228,16 +246,31 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 			return old, nil
 		}
 		t = scheduledText{ID: id, Title: "定时消息", State: "waiting", Reminder: reminderSpec{Kind: "notify", Target: c.Target}, Origin: origin, Fingerprint: fp}
+		if c.Kind == "execute" {
+			t.Reminder.Kind = "execute"
+			t.Title = "定时执行"
+		}
 	} else if !exists || t.State == "deleted" || c.ExpectedUpdated == nil || !c.ExpectedUpdated.Equal(t.Updated) || actor != "" && (t.Origin == nil || t.Origin.Sender != actor) {
 		return empty, errScheduleChanged
 	}
+	if t.Occurrence != nil && c.Action != "check" {
+		return empty, errors.New("请在原每日计划上操作")
+	}
 	hasTime := c.RunAt != "" || c.Delay != nil
+	if t.Reminder.Daily != nil && hasTime || c.Daily != nil && c.Action != "create" && t.Reminder.Daily == nil {
+		return empty, errors.New("修改时间时请保持原计划的重复方式")
+	}
 	switch c.Action {
 	case "create", "update":
 		if t.State != "waiting" && t.State != "paused" && t.State != "expired" {
 			return empty, errScheduleChanged
 		}
-		if c.Action == "create" || hasTime {
+		if c.Daily != nil {
+			t.Reminder.Daily = c.Daily
+			if err := t.nextDaily(q, now); err != nil {
+				return empty, err
+			}
+		} else if c.Action == "create" || hasTime {
 			due, err := reminderDue(c.RunAt, c.Delay)
 			if err != nil {
 				return empty, err
@@ -276,19 +309,38 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 		if t.State != "paused" {
 			return empty, errScheduleChanged
 		}
-		if !t.Reminder.Due.After(now) {
+		if t.Reminder.Daily != nil {
+			if err := t.nextDaily(q, now); err != nil {
+				return empty, err
+			}
+			t.LastResult = ""
+		} else if !t.Reminder.Due.After(now) {
 			return empty, errors.New("原时间已过，请先修改时间")
 		}
 		t.State = "waiting"
 	case "cancel":
-		if t.State != "waiting" && t.State != "paused" && t.State != "expired" {
+		if t.State != "generating" && t.State != "waiting" && t.State != "paused" && t.State != "expired" {
 			return empty, errScheduleChanged
 		}
 		t.State = "cancelled"
 		t.LastResult = "已取消，未提交"
+		if t.Reminder.Daily != nil {
+			t.LastResult = "已取消后续计划，已提交的轮次只核对回执"
+		}
 	case "delete":
 		if t.active() {
 			return empty, errScheduleChanged
+		}
+		if t.Reminder.Daily != nil {
+			for id, child := range q.Items {
+				if child.Occurrence == nil || child.Occurrence.ScheduleID != t.ID {
+					continue
+				}
+				if child.active() {
+					return empty, errors.New("仍有每日发送待核对，暂不能删除记录")
+				}
+				delete(q.Items, id)
+			}
 		}
 		t = scheduledText{ID: t.ID, Fingerprint: t.Fingerprint, State: "deleted"}
 	case "check":
@@ -298,6 +350,12 @@ func (s *stationSchedule) change(ctx context.Context, c scheduleChange, origin *
 		t.Next = now
 	default:
 		return empty, errScheduleChanged
+	}
+	if t.Reminder.Daily != nil && (c.Action == "cancel" || c.Action == "pause" || c.Action == "update") {
+		if child, ok := q.Items[t.Reminder.FollowUpTaskID]; ok && (child.State == "waiting" || child.State == "generating") {
+			child.State, child.LastResult, child.Updated = "cancelled", "每日计划已变更，本轮未提交", now
+			q.Items[child.ID] = child
+		}
 	}
 	t.Updated = now
 	if e = s.save(q, t); e != nil {

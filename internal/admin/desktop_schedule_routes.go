@@ -36,8 +36,8 @@ func (s *Server) changeStationSchedule(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, errScheduleChanged.Error())
 		return
 	}
-	if c.Daily != nil || c.DeliveryGroup != nil || c.Action != "create" && c.Target != "" {
-		fail(w, 400, "已有任务不能更换接收人，仅支持单次文字消息")
+	if c.DeliveryGroup != nil || c.Action != "create" && c.Target != "" {
+		fail(w, 400, "请在创建时指定接收会话，已有任务不能更换接收人")
 		return
 	}
 	t, e := q.change(r.Context(), c, nil, "")

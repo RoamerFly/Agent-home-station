@@ -15,11 +15,11 @@
  function showSchedule(schedule){
   state.schedule=schedule;
   $('#station-reminder-new').hidden=!schedule;
-  $('#reminder-hint').textContent=schedule?'工作站模式 · 仅显示本来源的定时消息和附件转发。需保持 Agent 运行和工作站连接。离线错过的消息可改期，已提交的消息只核对回执。':reminderHint;
+  $('#reminder-hint').textContent=schedule?'工作站模式 · 仅显示本来源的定时消息和附件转发。需保持 Agent 运行和工作站连接。离线错过的单次任务可改期，每日任务跳过错过的时段。已提交的消息只核对回执。':reminderHint;
  }
  function reminderStatus(t, tasks){
   if(t.station){
-   const label=({waiting:'等待发送',paused:'已暂停',expired:'已过期',waiting_delivery:'待核对回执',completed:'微信已受理',cancelled:'已取消',failed:'发送失败',stopped:'已停止',needs_review:'待核对'})[t.state];
+   const label=({waiting:t.reminder?.kind==='execute'?'等待执行':'等待发送',generating:'工作站 AI 执行中',paused:'已暂停',expired:'已过期',waiting_delivery:'待核对回执',completed:'微信已受理',cancelled:'已取消',failed:'发送失败',stopped:'已停止',needs_review:'待核对'})[t.state];
    return {label:label||t.state,completed:t.state==='completed'};
   }
   let status = t.state;
@@ -35,6 +35,7 @@
  }
  function renderReminders() {
   const box = $('#reminder-list');
+  const expanded = new Set([...box.querySelectorAll('details[open][data-schedule]')].map(row=>row.dataset.schedule));
   box.replaceChildren();
   const all = state.reminders.slice();
   const tasks = new Map(all.map(item => [item.id, item]));
@@ -67,12 +68,34 @@
     node(card,'p','来源会话 · '+window.WechatNames.display(a.source_thread_id),'hint');
     if(a.total_parts)node(card,'p','语音分段已受理 '+a.accepted_parts+' / '+a.total_parts,'hint');
    }else node(card, 'p', item.requested_text || item.checkpoint || '未记录提醒内容');
+   if(item.station && item.reminder.kind==='execute'){
+    node(card,'p','到时使用工作站 AI · '+(item.from_agent?'按授权查阅微信会话，仅回复本人':'仅使用任务内容'),'hint');
+    if(item.generated)node(card,'p','执行结果 · '+item.generated);
+   }
    if (item.last_result) node(card, 'p', item.last_result, 'hint');
    if (followUp && daily) node(card, 'p', '最近一轮：' + time(followUp.daily_occurrence?.scheduled_at) + ' · ' + reminderStatus(followUp, tasks).label, 'hint');
    else if (followUp?.checkpoint) node(card, 'p', followUp.checkpoint, 'hint');
    const actions = node(card, 'div', undefined, 'inline-actions');
    if(item.station){
     renderStationReminder(card,actions,item);
+    if(daily){
+     const rounds=all.filter(row=>row.daily_occurrence?.schedule_id===item.id)
+      .sort((a,b)=>Date.parse(b.daily_occurrence.scheduled_at)-Date.parse(a.daily_occurrence.scheduled_at));
+     if(rounds.length){
+      const history=node(card,'details');
+      history.dataset.schedule=item.id;
+      history.open=expanded.has(item.id);
+      node(history,'summary','执行记录和回执 · '+rounds.length+' 次');
+      for(const round of rounds){
+       const row=node(history,'div');
+       node(row,'strong',time(round.daily_occurrence.scheduled_at)+' · '+reminderStatus(round,tasks).label);
+       node(row,'p',round.requested_text);
+       if(round.generated)node(row,'p',round.generated);
+       if(round.last_result)node(row,'p',round.last_result,'hint');
+       renderStationReminder(row,node(row,'div',undefined,'inline-actions'),round);
+      }
+     }
+    }
     continue;
    }
    const target = daily ? item : followUp || item;
@@ -130,11 +153,16 @@
     }catch(error){$('#reminder-state').textContent=error.message;b.disabled=false}
    });
   }
+  if(item.daily_occurrence){
+   if(item.state==='waiting_delivery')action('核对回执','check');
+   return;
+  }
+  if(item.state==='generating')action('取消执行','cancel');
   if(['waiting','paused','expired'].includes(item.state)){
    action(item.attachment?'修改时间和标题':'修改时间和内容','edit');
    if(item.state==='waiting')action('暂停','pause');
    if(item.state==='paused')action('恢复','resume');
-   action('取消任务','cancel');
+   action(item.reminder.daily?'取消每日计划':'取消任务','cancel');
   }
   if(item.state==='waiting_delivery')action('核对回执','check');
   if(['completed','cancelled','failed','stopped','expired'].includes(item.state))action('删除记录','delete');
@@ -178,13 +206,36 @@
   const date = new Date(due);
   const localDue = Number.isFinite(date.getTime()) ? new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16) : '';
   const daily = item.reminder?.daily;
-  const timeInput = daily
-   ? field('daily_time', '每日执行时间', {type:'time', value:daily.time, required:true})
-   : field('run_at', '到期时间（本机时区）', {type:'datetime-local', value:localDue, required:true});
-  if (daily) field('daily_timezone', '时区', {value:daily.timezone, max:64, required:true});
+  let frequency,kind;
+  if(item.creating){
+   kind=node(node(form,'label','到时操作'),'select');
+   kind.add(new Option('发送固定文字','notify'));
+   kind.add(new Option('让工作站 AI 执行并发送结果','execute'));
+   const tip=node(form,'p','工作站 AI 将按任务内容生成文字，直接发给所选会话，可能产生模型费用。手动任务不读取微信历史。','hint');
+   tip.hidden=true;
+   kind.addEventListener('change',()=>{tip.hidden=kind.value!=='execute'});
+   frequency=node(node(form,'label','重复方式'),'select');
+   frequency.add(new Option('单次','once'));
+   frequency.add(new Option('每日','daily'));
+  }
+  const onceInput=!daily && field('run_at', '到期时间（本机时区）', {type:'datetime-local', value:localDue, required:true});
+  const timeInput=(daily||item.creating) ? field('daily_time', '每日执行时间', {type:'time', value:daily?.time||localDue.slice(11), required:true}) : onceInput;
+  if (daily || item.creating) field('daily_timezone', '时区', {value:daily?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone||'Asia/Shanghai', max:64, required:true});
+  if(frequency){
+   const showTimes=()=>{
+    for(const [name,{input,error}] of fields){
+     if(!['run_at','daily_time','daily_timezone'].includes(name))continue;
+     input.disabled=(name==='run_at')===(frequency.value==='daily');
+     input.parentElement.hidden=input.disabled;
+     error.hidden=true;
+    }
+   };
+   frequency.addEventListener('change',showTimes);
+   showTimes();
+  }
   if (item.reminder) {
    field('title', '标题', {value:item.title, max:120, required:true});
-   if(!item.attachment)field('text', '提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:650, required:true});
+   if(!item.attachment)field('text', item.creating?'提醒内容或执行指令':item.reminder.kind==='execute'?'执行指令':'提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:650, required:true});
    if (item.reminder.kind === 'execute' && item.owner_requested) {
     const group = item.reminder.result_group;
     field('delivery_group', '投递群名（留空发回原会话）', {value:group ? window.WechatNames.display(group) : '', max:128});
@@ -211,15 +262,19 @@
    event.preventDefault();
    const payload = {action:item.creating?'create':'update'};
    if(item.station)payload.source_scope=item.scope;
-   if(item.creating){payload.target=recipient.value;payload.request_key=requestKey}
+   if(item.creating){
+    payload.target=recipient.value;payload.request_key=requestKey;payload.kind=kind.value;
+    if(kind.value==='execute'&&!window.confirm('确定'+(frequency.value==='daily'?'每天':'到时')+'调用工作站 AI 并把生成结果发送到「'+recipient.selectedOptions[0].text+'」？可能产生模型费用。'))return;
+   }
    else if(item.station)payload.id=item.id;
    if (item.reminder) payload.expected_updated = item.updated;
    for (const [name, {input, initial, error}] of fields) {
     error.hidden = true;
     input.removeAttribute('aria-invalid');
+    if (input.disabled) continue;
     if (item.creating || input.value !== initial) payload[name] = name === 'run_at' ? new Date(input.value).toISOString() : input.value;
    }
-   if (daily && ('daily_time' in payload || 'daily_timezone' in payload)) {
+   if ((daily||frequency?.value==='daily') && ('daily_time' in payload || 'daily_timezone' in payload)) {
     payload.daily = {time: fields.get('daily_time').input.value, timezone: fields.get('daily_timezone').input.value};
     delete payload.daily_time;
     delete payload.daily_timezone;

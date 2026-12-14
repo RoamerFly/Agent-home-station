@@ -12,6 +12,17 @@ import (
 
 func (s *stationSchedule) run(ctx context.Context, store *companion.Store) {
 	started := time.Now()
+	// Model calls can take longer than a send. Let the same scheduler keep
+	// handling fixed messages, calendar changes and outstanding receipts.
+	ctx, cancelRun := context.WithCancel(ctx)
+	var generated chan error
+	var generatingID string
+	defer func() {
+		cancelRun()
+		if generated != nil {
+			<-generated
+		}
+	}()
 	for ctx.Err() == nil && s.current() {
 		items, err := s.list()
 		if err != nil {
@@ -20,33 +31,54 @@ func (s *stationSchedule) run(ctx context.Context, store *companion.Store) {
 		}
 		var next scheduledText
 		for _, t := range items {
-			if t.State != "waiting" && t.State != "waiting_delivery" {
+			if generated != nil && (t.ID == generatingID || t.needsModel() || t.State == "generating") {
+				continue
+			}
+			if t.State != "waiting" && t.State != "waiting_delivery" && t.State != "generating" {
 				continue
 			}
 			if next.ID == "" || t.Next.Before(next.Next) {
 				next = t
 			}
 		}
-		if next.ID == "" {
-			select {
-			case <-ctx.Done():
-				return
-			case <-s.m.reminderWake:
-				continue
+		var due <-chan time.Time
+		var timer *time.Timer
+		if next.ID != "" {
+			timer = time.NewTimer(time.Until(next.Next))
+			due = timer.C
+		}
+		stopTimer := func() {
+			if timer != nil {
+				timer.Stop()
 			}
 		}
-		timer := time.NewTimer(time.Until(next.Next))
 		select {
 		case <-ctx.Done():
-			timer.Stop()
+			stopTimer()
 			return
 		case <-s.m.reminderWake:
-			timer.Stop()
+			stopTimer()
 			continue
-		case <-timer.C:
+		case err = <-generated:
+			generated = nil
+			stopTimer()
+			if err != nil && !errors.Is(err, errScheduleChanged) {
+				s.m.log("station_reminder_storage_failed")
+				return
+			}
+			continue
+		case <-due:
 		}
 		if s.m.draining() {
 			return
+		}
+		if next.needsModel() {
+			generatingID = next.ID
+			generated = make(chan error, 1)
+			go func(task scheduledText, done chan<- error) {
+				done <- s.process(ctx, store, task, started)
+			}(next, generated)
+			continue
 		}
 		call, cancel := context.WithTimeout(ctx, 30*time.Second)
 		err = s.process(call, store, next, started)
@@ -74,6 +106,20 @@ func (s *stationSchedule) transition(t *scheduledText, state, result string) err
 		return errScheduleChanged
 	}
 	t.State, t.LastResult, t.Updated = state, result, time.Now().UTC()
+	if slot := t.Occurrence; slot != nil {
+		// A held one-shot cannot be edited independently of its parent.
+		if state == "paused" || state == "needs_review" {
+			state = "failed"
+			t.State = state
+		}
+		if state == "stopped" || state == "failed" && t.Reminder.Attempts == 0 {
+			parent := q.Items[slot.ScheduleID]
+			if parent.State == "waiting" && parent.Reminder.FollowUpTaskID == t.ID {
+				parent.State, parent.LastResult, parent.Updated = "paused", "本轮未能执行，请核对后恢复计划", t.Updated
+				q.Items[parent.ID] = parent
+			}
+		}
+	}
 	if state == "waiting_delivery" {
 		t.Reminder.Attempts++
 		t.Next = t.Updated.Add(bot.DeliveryRetryBackoff(t.Reminder.Attempts))
@@ -82,11 +128,23 @@ func (s *stationSchedule) transition(t *scheduledText, state, result string) err
 }
 
 func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t scheduledText, started time.Time) error {
-	if ctx.Err() != nil || !s.current() || time.Now().Before(t.Next) || t.State != "waiting" && t.State != "waiting_delivery" {
+	if ctx.Err() != nil || !s.current() || time.Now().Before(t.Next) {
 		return errScheduleChanged
+	}
+	if t.State == "generating" {
+		return s.transition(&t, "failed", "上次生成中断，未自动重复调用模型")
+	}
+	if t.State != "waiting" && t.State != "waiting_delivery" {
+		return errScheduleChanged
+	}
+	if t.Reminder.Daily != nil {
+		return s.advanceDaily(t, started, time.Now().UTC())
 	}
 	target := t.Reminder.Target
 	send := linuxnative.ToolSend{ThreadID: target, Kind: "text", Text: t.Reminder.Text}
+	if t.Reminder.Kind == "execute" {
+		send.Text = t.Generated
+	}
 	if a := t.Attachment; a != nil {
 		send.Kind, send.Text, send.SourceID = a.Kind, "", a.Upload
 	}
@@ -97,6 +155,9 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 	key := "reminder-" + t.ID
 	send.IdempotencyKey = key
 	check := func() error {
+		if t.Occurrence != nil && !time.Now().Before(t.Occurrence.ExpiresAt) {
+			return errScheduleAccess
+		}
 		if s.liveKind(ctx, target, send.Kind) != nil || s.checkOrigin(ctx, store, t) != nil {
 			return errScheduleAccess
 		}
@@ -108,7 +169,10 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 	var status linuxnative.ToolStatus
 	var err error
 	if t.State == "waiting" {
-		if t.Reminder.Due.Before(started) {
+		if t.Reminder.Due.Before(started) || t.Occurrence != nil && !time.Now().Before(t.Occurrence.ExpiresAt) {
+			if t.Occurrence != nil {
+				return s.transition(&t, "expired", "本轮已过期，未补发")
+			}
 			return s.transition(&t, "expired", "离线期间已过期，请重新选择发送时间")
 		}
 		if time.Now().Before(t.Reminder.Due) {
@@ -122,6 +186,16 @@ func (s *stationSchedule) process(ctx context.Context, store *companion.Store, t
 		}
 		status, err = native.LookupSend(ctx, key)
 		if errors.Is(err, linuxnative.ErrToolNotFound) {
+			if t.needsModel() {
+				if err = s.transition(&t, "generating", "正在使用工作站 AI 执行"); err != nil {
+					return err
+				}
+				text, e := s.generate(ctx, store, t)
+				if e != nil || check() != nil {
+					return s.transition(&t, "failed", "工作站 AI 未能返回可投递的文字或授权已变化，未发送")
+				}
+				t.Generated, send.Text = text, text
+			}
 			if err = s.transition(&t, "waiting_delivery", "已锁定本条消息，正在提交或核对回执"); err != nil {
 				return err
 			}
