@@ -9,6 +9,7 @@ import (
 
 func TestDesktopArgumentRouting(t *testing.T) {
 	checkCreatorConsole(t, creatorDesktop{})
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	saved := openDesktop
 	defer func() { openDesktop = saved }()
 	var calls []bool

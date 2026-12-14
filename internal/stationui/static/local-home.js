@@ -3163,6 +3163,24 @@
     }
     return rows;
   }
+  function addWorkbenchWindow(card, record) {
+    if (!record?.window_open) return;
+    const button = appElement("button", "切到独立窗口", "button compact secondary app-window-action");
+    button.type = "button";
+    button.setAttribute("aria-label", "切到" + (record.name || record.id) + "独立窗口");
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await request("/api/local/apps/" + encodeURIComponent(record.id) + "/activate", { method: "POST" });
+        appFeedback("已通知独立工作台。若窗口未前置，请在任务栏选择它。");
+      } catch (error) {
+        appFeedback(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    card.append(button);
+  }
   function appPowerSwitch(record) {
     if (!record || !["wechat", "douyin", "bilibili"].includes(record.id)) return null;
     const control = appElement("label", "", "app-power-control");
@@ -3248,8 +3266,9 @@
       if (inactive) {
         const previewBody = appElement("div", "", "app-card-entry");
         previewBody.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"),
-          appElement("span", missing ? "将应用包解压到 applications 目录后刷新" : source?.native?.verified ? "请按包内说明独立运行" : record.source_available ? "已发现源码，请重启工作站核对登记" : "未登记工作台，请检查应用包", "app-card-footer"));
+          appElement("span", source?.window_open ? "独立工作台正在运行" : missing ? "将应用包解压到 applications 目录后刷新" : source?.native?.verified ? "请按包内说明独立运行" : record.source_available ? "已发现源码，请重启工作站核对登记" : "未登记工作台，请检查应用包", "app-card-footer"));
         card.append(previewBody);
+        addWorkbenchWindow(card, source);
         cards.push(card);
         continue;
       }
@@ -3257,10 +3276,11 @@
       open.type = "button"; open.setAttribute("aria-label", "打开" + label + "工作台");
       if (!["wechat", "douyin", "bilibili"].includes(record.id)) open.setAttribute("aria-controls", "app-configuration");
       open.dataset.app = record.id;
-      const foot = appElement("span", "打开工作台  ›", "app-card-footer");
+      const foot = appElement("span", source?.window_open ? "打开内置工作台  ›" : "打开工作台  ›", "app-card-footer");
       open.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"), foot); card.append(open);
       const power = appPowerSwitch(record);
       if (power) card.append(power);
+      addWorkbenchWindow(card, source);
       open.addEventListener("click", () => {
         if (record.id === "wechat") {
           openLegacyWechatConsole();

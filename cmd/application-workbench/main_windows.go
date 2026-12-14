@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/workbench/desktop"
 )
 
 var applicationID string // set by go build -ldflags "-X main.applicationID=bilibili"
@@ -41,7 +42,10 @@ func run(id, exe string, args []string, out, diagnostic io.Writer) error {
 		return errors.New("构建时未指定有效工作台")
 	}
 	if openDesktop != nil && id == desktopApp && (len(args) == 0 || len(args) == 1 && args[0] == "--desktop-stdio") {
-		return openDesktop(id, len(args) != 0, out)
+		if len(args) != 0 {
+			return openDesktop(id, true, out)
+		}
+		return desktop.SingleWindow(id, func() error { return openDesktop(id, false, out) })
 	}
 	options := flag.NewFlagSet(id, flag.ContinueOnError)
 	options.SetOutput(diagnostic)

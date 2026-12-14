@@ -14,6 +14,7 @@ import (
 	"wechat-bot/internal/fishidentity"
 	"wechat-bot/internal/packagecheckout"
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/workbench/desktop"
 	"wechat-bot/internal/workspacefs"
 
 	"wechat-bot/internal/websession"
@@ -66,13 +67,14 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 				catalogState = native.catalogState()
 			}
 			mounted := h.workbenchMounted(id)
-			if !mounted && id != "wechat" && catalogState == "missing" && installState != "installed" && installState != "conflict" && !detached {
+			window := desktop.AppWindow(id, false)
+			if !window && !mounted && id != "wechat" && catalogState == "missing" && installState != "installed" && installState != "conflict" && !detached {
 				continue
 			}
 			row := map[string]any{
 				"id": id, "name": contract.Package.Name, "version": contract.Package.Version,
 				"digest": contract.Digest, "source_available": sourceErr == nil, "state": "source_only",
-				"install_state": installState, "catalog_state": catalogState, "workbench_mounted": mounted,
+				"install_state": installState, "catalog_state": catalogState, "workbench_mounted": mounted, "window_open": window,
 			}
 			if h.artifacts != nil && h.artifacts.chat != nil {
 				row["switch"] = h.artifacts.chat.applicationSwitch(id)
@@ -95,6 +97,18 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 			rows = append(rows, row)
 		}
 		websession.Respond(w, http.StatusOK, map[string]any{"applications": rows})
+	}))
+	mux.HandleFunc("POST /api/local/apps/{app}/activate", s.Protect(func(w http.ResponseWriter, r *http.Request) {
+		record, err := h.identity.Read()
+		if err != nil || record.LocalOwner == nil || !record.LocalOwner.HomeAccess {
+			websession.Fail(w, http.StatusForbidden, "请先登录工作站")
+			return
+		}
+		if !desktop.AppWindow(r.PathValue("app"), true) {
+			websession.Fail(w, http.StatusConflict, "找不到已打开的独立窗口，请刷新应用列表")
+			return
+		}
+		websession.Respond(w, http.StatusOK, map[string]bool{"window_open": true})
 	}))
 	mux.HandleFunc("POST /api/local/apps/{app}/install", s.Protect(h.installAppSource))
 }

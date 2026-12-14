@@ -10,6 +10,7 @@ import (
 )
 
 func TestDouyinDesktopRoutes(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
 	saved := openDesktop
 	defer func() { openDesktop = saved }()
 	calls := 0

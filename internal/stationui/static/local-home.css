@@ -1273,6 +1273,11 @@ body.is-home-ready.standalone-workbench #app-configuration {
 .is-home-ready .app-card-entry .app-evidence { grid-area: evidence; min-width: 0; }
 .is-home-ready .app-card-entry .app-card-version { grid-area: version; min-width: 0; }
 .is-home-ready .app-card-entry .app-card-footer { grid-area: footer; }
+.is-home-ready .app-window-action {
+  grid-column: 1 / -1;
+  justify-self: center;
+  margin: var(--s-2) var(--s-3);
+}
 .is-home-ready .app-card-entry .app-evidence {
   grid-template-columns: 3em minmax(0, 1fr);
   margin: 0 var(--s-4) var(--s-2) 0;

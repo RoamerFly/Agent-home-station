@@ -226,7 +226,7 @@ def instructions(name, exe, key, app, version, *, native=False):
                    if native else "此包不附带微信原生服务，微信连接显示服务不可用，暂不能扫码登录或收发消息。")
         text = f"""# {name} · Windows x64 {mode}桌面预览 {version}
 
-保留整个 `wechat` 文件夹，双击 WeChat.exe。需要本机 Microsoft Edge，无需运行工作站或安装 Python。
+保留整个 `wechat` 文件夹，双击 WeChat.exe。再次双击会唤起已有窗口，最小化后也可这样恢复。需要本机 Microsoft Edge，无需运行工作站或安装 Python。
 窗口沿用工作站“打开微信工作台”的原版控制台。可在“总览 → 流程画布”修改名称并保存，关闭后重新打开可继续编辑。
 通过左侧会话、活动、工具、角色和设置查看本机独立数据。{service}请勿用正式账号、密钥或会话测试。
 
@@ -295,7 +295,7 @@ def instructions(name, exe, key, app, version, *, native=False):
     if key == "douyin":
         text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
 
-保留整个 `douyin` 文件夹，双击 Douyin.exe。使用本机 Microsoft Edge，无需安装工作站、B 站工作台或 Python。
+保留整个 `douyin` 文件夹，双击 Douyin.exe。再次双击会唤起已有窗口，最小化后也可这样恢复。使用本机 Microsoft Edge，无需安装工作站、B 站工作台或 Python。
 
 1. 进入「角色及设置 → 管理账号与授权 → 打开抖音登录」。在专属窗口完成创作者中心登录，保持窗口打开，回到工作台点击「确认登录并读取公开作品」。
 2. 按需打开「读取作品评论」。进入「作品与发布」，点击「同步作品」从首页更新，点击「继续同步作品」读取下一页，或点「同步剩余作品」逐页读到末尾。每页自动保存，可点「本页后暂停」。离开公开作品页也会在当前页后暂停。再次打开时可从已保存的位置继续。
@@ -391,7 +391,7 @@ def instructions(name, exe, key, app, version, *, native=False):
     if key == "bilibili":
         text = f"""# {name} · Windows x64 桌面及命令行预览 {version}
 
-保留整个文件夹，双击 Bilibili.exe。桌面窗口使用本机 Microsoft Edge。可先点「查看示例」了解操作，再点「打开评论文件」选择 JSON。进入「作品与发布」，左边选作品，右边按时间或热度查看评论。点「查看回复」展开楼中楼，点「加载更多」继续阅读。关闭窗口后程序自动退出。
+保留整个文件夹，双击 Bilibili.exe。再次双击会唤起已有窗口，最小化后也可这样恢复。桌面窗口使用本机 Microsoft Edge。可先点「查看示例」了解操作，再点「打开评论文件」选择 JSON。进入「作品与发布」，左边选作品，右边按时间或热度查看评论。点「查看回复」展开楼中楼，点「加载更多」继续阅读。关闭窗口后程序自动退出。
 可离线浏览、手写草稿和用独立 AI 或工作站 AI 生成回复建议。打开文件无需 Python 或常驻工作站。
 
 ## 连接本人账号
@@ -1080,17 +1080,17 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         version = VERSION if app else PROJECT_VERSION
         notices = ""
         if key == "wechat":
-            version = "0.2.0"
+            version = "0.2.1"
             if wechat_runtime is not None:
-                version = "0.2.29"
+                version = "0.2.30"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.33"
+            version = "0.2.34"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.57"
+            version = "0.2.58"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

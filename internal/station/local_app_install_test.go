@@ -11,6 +11,21 @@ import (
 	"wechat-bot/internal/pluginhost"
 )
 
+func TestActivateWorkbenchDoesNotLaunchMissingApp(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	f, _ := localAppInstallFixture(t)
+	const path = "/api/local/apps/wechat/activate"
+	if status, _ := f.request("POST", path, nil, false); status != http.StatusForbidden {
+		t.Fatal("missing CSRF", status)
+	}
+	if status, _ := f.request("POST", path, nil, true); status != http.StatusConflict {
+		t.Fatal("absent window", status)
+	}
+	if row := localCatalogApplication(t, f); row["window_open"] != false {
+		t.Fatal("unexpected window", row)
+	}
+}
+
 func localCatalogApplication(t *testing.T, f *localHomeFixture) map[string]any {
 	t.Helper()
 	code, catalog := f.request("GET", "/api/local/apps/catalog", nil, false)

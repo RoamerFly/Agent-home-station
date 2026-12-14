@@ -31,7 +31,7 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.57")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.58")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
         instructions = (self.out / "README.md").read_text("utf8")
@@ -45,7 +45,7 @@ class SingleComponentTests(unittest.TestCase):
         self.assertNotIn("图形界面和 AI 设置尚未接入", instructions)
 
     def test_douyin_desktop(self):
-        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.33")
+        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.34")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
         guide = (self.out / "README.md").read_text("utf8")
@@ -174,7 +174,7 @@ class SingleComponentTests(unittest.TestCase):
         self.assertFalse(check_component(self.out)["ok"])
 
     def test_application_discovery_is_independent_of_delegated_operations(self):
-        self.assertEqual(self.preview("application", "wechat")["version"], "0.2.0")
+        self.assertEqual(self.preview("application", "wechat")["version"], "0.2.1")
         guide = (self.out / "README.md").read_text("utf8")
         self.assertIn("双击 WeChat.exe", guide)
         self.assertIn("不附带微信原生服务", guide)

@@ -13,7 +13,17 @@
   notice.className = "cw-status error";
   notice.setAttribute("role", "alert");
   function report(text="") { notice.textContent=text; }
-  post("/session").then(r=>r.text()).catch(()=>{}).finally(()=>report("本机连接已断开，请重新打开工作台。"));
+  async function watchWindow(response) {
+    const marker = response.headers.get("X-Workbench-Window");
+    if (!marker) return response.text();
+    const reader = response.body.getReader();
+    const title = document.title;
+    document.title = title + " · " + marker;
+    try { await reader.read(); }
+    finally { document.title = title; }
+    while (!(await reader.read()).done) {}
+  }
+  post("/session").then(watchWindow).catch(()=>{}).finally(()=>report("本机连接已断开，请重新打开工作台。"));
 
   async function api(path, data, signal) {
     const res=await post("/api/"+path,JSON.stringify(data),signal);

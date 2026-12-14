@@ -24,8 +24,18 @@
       }
     });
   }
+  async function watchWindow(response) {
+    const marker = response.headers.get("X-Workbench-Window");
+    if (!marker) return response.text();
+    const reader = response.body.getReader();
+    const title = document.title;
+    document.title = title + " · " + marker;
+    try { await reader.read(); }
+    finally { document.title = title; }
+    while (!(await reader.read()).done) {}
+  }
   const session = await fetch("/session", {method: "POST"});
-  if (session.ok) await session.text();
+  if (session.ok) await watchWindow(session);
 })().catch(() => {
   const message = document.querySelector("#notice") || document.body;
   if (message) {

@@ -8,7 +8,17 @@
   const post=(path,body,signal)=>fetch(path,{signal,method:"POST",credentials:"omit",headers:{"X-Workbench":token},body});
   const root=document.querySelector("#creator-workbench");
   const ready=document.querySelector("#creator-startup-status");
-  post("/session").then(r=>r.text()).catch(()=>{}).finally(()=>{
+  async function watchWindow(response) {
+    const marker = response.headers.get("X-Workbench-Window");
+    if (!marker) return response.text();
+    const reader = response.body.getReader();
+    const title = document.title;
+    document.title = title + " · " + marker;
+    try { await reader.read(); }
+    finally { document.title = title; }
+    while (!(await reader.read()).done) {}
+  }
+  post("/session").then(watchWindow).catch(()=>{}).finally(()=>{
     const notice=document.createElement("p");
     notice.className="cw-status error";
     notice.textContent="本机连接已断开，请重新打开工作台。";

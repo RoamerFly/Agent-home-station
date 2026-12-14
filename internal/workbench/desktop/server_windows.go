@@ -89,6 +89,16 @@ func RunWithHandler(id string, control io.Reader, output io.Writer, factory func
 			mu.Unlock()
 		}()
 		w.Header().Set("Content-Type", "text/plain")
+		if control == nil && (id == "bilibili" || id == "douyin" || id == "wechat") {
+			marker := rand.Text()[:12]
+			w.Header().Set("X-Workbench-Window", marker)
+			if http.NewResponseController(w).Flush() != nil {
+				return
+			}
+			if h := registerWindow(r.Context(), id, marker); h != 0 {
+				defer windows.CloseHandle(h)
+			}
+		}
 		fmt.Fprintln(w, "ready")
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			return
