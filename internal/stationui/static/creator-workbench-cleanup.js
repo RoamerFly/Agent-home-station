@@ -111,6 +111,83 @@
     moreLog.dataset.focusKey = "space-cleanup-history-more";
     const refreshLog = button("刷新记录", "quiet", () => void readHistory(false));
     refreshLog.dataset.focusKey = "space-cleanup-history-refresh";
+    const reviewDialog = standalone ? element("dialog", "cw-cleanup") : null;
+    const reviewButton = standalone ? button("待核对的清理记录", "quiet", () => {
+      const {viewer, revision} = getContext();
+      if (!viewer) return;
+      const current = () => reviewDialog.open && getContext().viewer === viewer && getContext().revision === revision;
+      const results = element("div", "cw-cleanup-results");
+      const status = element("small", "cw-cleanup-status");
+      status.setAttribute("role", "status");
+      const footer = element("footer", "cw-tools cw-cleanup-footer");
+      const saved = () => !Array.from(results.querySelectorAll("input")).some(field => field.value !== field.defaultValue)
+        || window.confirm("有尚未保存的本机备注，放弃修改吗？");
+      const close = button("关闭", "quiet", () => { if (saved()) reviewDialog.close(); });
+      reviewDialog.setAttribute("aria-label", "待核对的清理记录");
+      reviewDialog.oncancel = event => { if (!saved()) event.preventDefault(); };
+      reviewDialog.replaceChildren(element("header", "cw-titleline", element("h2", "", "待核对的清理记录"), close),
+        element("small", "", "这里列出本机尚未核实的删除和拉黑操作。联网核对只查询当前状态，无法证明原操作是否成功。备注保存在本机，不会重试或改变回执。"),
+        status, results, footer);
+      reviewDialog.showModal();
+      const pageSize = 10;
+      function rowView(row) {
+        const note = element("input");
+        note.placeholder = "本机备注";
+        note.setAttribute("aria-label", "评论 " + row.target + " 的本机备注");
+        note.value = note.defaultValue = row.note;
+        const observed = element("small");
+        const feedback = element("small", "cw-cleanup-status");
+        feedback.setAttribute("role", "status");
+        const inspect = button("联网核对", "quiet", () => void act("inspect"));
+        const save = button("保存备注", "quiet", () => void act("note"));
+        function display() {
+          observed.textContent = row.checked ? new Date(row.checked).toLocaleString() + " · " + row.observed : "尚未联网核对";
+        }
+        async function act(action) {
+          if (!current() || inspect.disabled) return;
+          inspect.disabled = save.disabled = note.disabled = true;
+          feedback.textContent = action === "inspect" ? "正在查询 B 站…" : "正在保存…";
+          try {
+            const result = await bili(action, {account_mid:viewer, id:row.id, proof:row.proof,
+              note:action === "note" ? note.value : undefined});
+            if (!current() || !results.contains(feedback)) return;
+            if (String(result.account_mid) !== viewer || result.item?.id !== row.id) throw Error("清理记录已变化，请重新打开。");
+            row = result.item;
+            if (action === "note") note.value = note.defaultValue = row.note;
+            display();
+            feedback.textContent = action === "note" ? "备注已保存" : "";
+          } catch (e) { feedback.textContent = e.message; }
+          finally { inspect.disabled = save.disabled = note.disabled = false; }
+        }
+        display();
+        return element("div", "cw-cleanup-row", inspect, element("div", "",
+          element("strong", "", (row.block ? "拉黑用户" : "删除评论") + " · " + (row.name || "名称未知") + " · UID " + row.uid),
+          element("small", "", row.bvid + " · 主评论 " + row.root + " · 目标 " + row.target),
+          element("small", "", new Date(row.at).toLocaleString() + (row.state === "accepted" ? " · 已受理，移除待核实" : " · 未收到明确回执")),
+          observed, element("div", "cw-tools", note, save), feedback));
+      }
+      async function page(offset) {
+        if (!current() || !saved()) return;
+        status.textContent = "正在读取本机清理记录…";
+        results.replaceChildren();
+        footer.replaceChildren();
+        try {
+          const data = await bili("pending", {account_mid:viewer, offset, page_size:pageSize});
+          if (!current() || !reviewDialog.contains(results)) return;
+          if (String(data.account_mid) !== viewer) throw Error("账号已变化，请重新打开。");
+          results.replaceChildren(...data.items.map(rowView));
+          results.scrollTop = 0;
+          status.textContent = data.total ? "第 " + (offset + 1) + "–" + data.next + " 条，共 " + data.total + " 条" : "暂无待核对的清理记录。";
+          if (offset) footer.append(button("上一页", "quiet", () => void page(Math.max(0, offset - pageSize))));
+          if (data.has_more) footer.append(button("下一页", "quiet", () => void page(data.next)));
+        } catch (e) {
+          status.textContent = e.message;
+          footer.append(button("重新读取", "quiet", () => void page(0)));
+        }
+      }
+      reviewDialog.dataset.login = revision;
+      void page(0);
+    }) : null;
     const openCleanup = button("打开清理工具", "", open);
     openCleanup.dataset.focusKey = "space-cleanup";
     const sectionTitle = element("h3", "", "空间清理");
@@ -118,7 +195,7 @@
     const section = element("section", "cw-panel cw-cleanup-settings",
       element("div", "cw-titleline", sectionTitle, openCleanup), settingsJobStatus,
       element("div", "cw-cleanup-log", element("h4", "", "历史清理用户"),
-        logStatus, log, element("div", "cw-tools", refreshLog, moreLog)));
+        logStatus, log, element("div", "cw-tools", refreshLog, moreLog, reviewButton)));
     section.setAttribute("aria-labelledby", sectionTitle.id);
 
     const start = button("开始检索", "", () => void scan(false));
@@ -210,6 +287,14 @@
     }
 
     function syncSettings(visible) {
+      if (reviewButton) {
+        const context = getContext();
+        reviewButton.disabled = !context.viewer;
+        if (reviewDialog.open && (!visible || !context.viewer || reviewDialog.dataset.login !== String(context.revision))) {
+          reviewDialog.close();
+          reviewDialog.replaceChildren();
+        }
+      }
       const changed = settingsVisible !== visible || jobAccount !== getContext().viewer;
       settingsVisible = visible;
       syncHistory(visible);
@@ -609,6 +694,6 @@
       }
     }
 
-    return { dialog, confirmation, section, syncCatalog, syncSettings };
+    return { dialog, confirmation, reviewDialog, section, syncCatalog, syncSettings };
   };
 })();

@@ -46,9 +46,12 @@ type cleanupInput struct {
 	UID      string   `json:"uid"`
 	Block    bool     `json:"block_after"`
 	Offset   int      `json:"offset"`
+	Note     string   `json:"note"`
 }
 type cleanupReceipt struct {
 	Job, Work, Root, Target, UID, Name, State string
+	Observation, Note                         string
+	Checked                                   int64
 	At                                        int64
 }
 type cleanupData struct {
@@ -133,6 +136,8 @@ func (l *Library) RegisterCleanup(lifetime context.Context, mux *http.ServeMux) 
 
 func (l *Library) cleanupRequest(ctx, lifetime context.Context, a account, q cleanupInput) (any, error) {
 	switch q.Action {
+	case "pending", "inspect", "note":
+		return l.reviewCleanup(ctx, a, q)
 	case "history":
 		d, e := l.cleanupState(ctx, a.MID, nil)
 		if e != nil {

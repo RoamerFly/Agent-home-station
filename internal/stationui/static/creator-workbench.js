@@ -352,6 +352,7 @@
       bili: standalone ? standalone.cleanup : bili,
       getContext: () => ({
         viewer: connected() ? String(state.account.mid || "") : "",
+        revision: state.account?.revision,
         works: standalone ? state.works.filter(work => work.account && work.account === state.account.mid) : state.works,
         loaded: state.workLoaded,
         loading: standalone ? standalone.syncing() : state.busy.has("works"),
@@ -368,6 +369,7 @@
     });
     root.replaceChildren(rail, main);
     if (cleanup) root.append(cleanup.dialog, cleanup.confirmation);
+    if (cleanup?.reviewDialog) root.append(cleanup.reviewDialog);
     const cancelRoundDialog = element("dialog", "cw-cleanup cw-cleanup-confirm");
     const cancelRoundTitle = element("h3", "", "取消执行回合");
     cancelRoundTitle.id = "cw-cancel-round-title";
