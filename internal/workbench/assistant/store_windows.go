@@ -16,6 +16,7 @@ import (
 )
 
 type Store struct {
+	comfy          atomic.Pointer[comfyGrant]
 	public         atomic.Pointer[publicGrant]
 	dir, base, app string
 	ProjectTools   string

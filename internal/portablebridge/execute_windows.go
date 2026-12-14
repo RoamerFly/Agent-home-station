@@ -155,6 +155,15 @@ func (p Package) ExecutePublic(ctx context.Context, python string, args []string
 	return p.run(ctx, tmp, python, args, validate, watch)
 }
 
+// ExecuteNative runs a verified CLI beside caller-owned temporary input and
+// receipt files. Callers must use a fresh private directory and remove it.
+func (p Package) ExecuteNative(ctx context.Context, tmp string, args []string, validate, watch func(context.Context) error) ([]byte, error, error) {
+	if !p.native || validate == nil || watch == nil {
+		return nil, nil, ErrAccess
+	}
+	return p.run(ctx, tmp, "", args, validate, watch)
+}
+
 func (p Package) run(ctx context.Context, tmp, python string, args []string, validate, watch func(context.Context) error) ([]byte, error, error) {
 	dir := filepath.Join(tmp, "tool")
 	if err := stageTool(ctx, p, dir, python); err != nil {

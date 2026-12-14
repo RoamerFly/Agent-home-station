@@ -6,10 +6,12 @@ window.createWorkbenchChat = function(host,api,files) {
   const {state,ui}=host;
   const douyin=host.app==="douyin";
   let revision="",scope="",readCache=false,sequence=0,active,project="",projectDialog,projectSummary="";
-  let publicID="",publicLabel="";
+  let publicID="",publicLabel="",comfyID="",comfyLabel="";
   function reset(){
     if(publicID)void api("chat/public",{action:"revoke",public:publicID}).catch(()=>{});
     publicID=publicLabel="";
+    if(comfyID)void api("chat/comfy",{action:"revoke",comfy:comfyID}).catch(()=>{});
+    comfyID=comfyLabel="";
     archive=null;
     projectDialog?.close();
     project="";
@@ -38,7 +40,7 @@ window.createWorkbenchChat = function(host,api,files) {
   }
   function query(action,extra={}){
     return {action,account:state.account?.mid||"",login:state.account?.revision||"",revision,
-      scope,read_cache:readCache,project,...(publicID&&(action==="history"||action==="send")?{public:publicID}:{}),...extra};
+      scope,read_cache:readCache,project,...(publicID&&(action==="history"||action==="send")?{public:publicID}:{}),...(comfyID&&["history","send","jobs"].includes(action)?{comfy:comfyID}:{}),...extra};
   }
   function accept(result,older=false){
     if(scope&&result.scope!==scope){
@@ -142,7 +144,7 @@ window.createWorkbenchChat = function(host,api,files) {
     const page=archive;
     const {element,button,prettyTime}=ui;
     const label=item=>[item.source==="station"?"工作站 AI":"独立 AI",item.model,
-      item.inherit?"已继承人格":"",item.read_cache?"可读取本机作品":"",item.public?"公开联网":"",item.project?"项目文件":item.read_cache||item.public?"":"仅对话"].filter(Boolean).join(" · ");
+      item.inherit?"已继承人格":"",item.read_cache?"可读取本机作品":"",item.public?"公开联网":"",item.comfy?"ComfyUI":"",item.project?"项目文件":item.read_cache||item.public||item.comfy?"":"仅对话"].filter(Boolean).join(" · ");
     const actions=element("div","cw-tools");
     if(page.selected)actions.append(button("会话列表","quiet",()=>{
       if(page.busy)return;
@@ -195,6 +197,100 @@ window.createWorkbenchChat = function(host,api,files) {
     state.chatDraft=draft;
     redraw();
     void loadChat();
+  }
+  async function comfyAccess(){
+    if(projectDialog)return;
+    const {element,button}=ui,base=scope,id=comfyID;
+    const dialog=projectDialog=element("dialog","cw-project-dialog cw-panel");
+    const title=element("h3","cw-side-heading",id?"ComfyUI 任务":"本机 ComfyUI");
+    dialog.setAttribute("aria-label",title.textContent);
+    const status=element("p","cw-status");
+    status.setAttribute("role","status");
+    const body=element("div","cw-shared-role"),close=button("关闭","quiet",()=>dialog.close());
+    const actions=element("div","cw-tools",close);
+    dialog.append(title,body,status,actions);
+    host.panel.closest(".cw").append(dialog);
+    dialog.addEventListener("close",()=>{dialog.remove();if(projectDialog===dialog)projectDialog=null;},{once:true});
+    dialog.showModal();
+    function switchComfy(token,label){
+      const draft=state.chatDraft,previous=project,summary=projectSummary;
+      reset();
+      project=previous;projectSummary=summary;
+      comfyID=token;comfyLabel=label;
+      state.chatDraft=draft;
+      redraw();
+      void loadChat();
+    }
+    if(id){
+      const stop=button("关闭授权","quiet",async()=>{
+        try{
+          await api("chat/comfy",{action:"revoke",comfy:id});
+          if(comfyID===id){comfyID="";switchComfy("","");}
+        }catch(e){status.textContent=e.message;}
+      });
+      actions.prepend(stop);
+      body.append(element("p","",comfyLabel));
+      status.textContent="关闭授权后，后端仍会执行已提交的任务。";
+      try{
+        const jobs=await api("chat/comfy",query("jobs"));
+        if(!dialog.open||scope!==base)return;
+        const labels={submitted:"已提交",unknown:"待核对",not_accepted:"未受理",not_started:"未提交",completed:"已完成",failed:"失败",cancelled:"已取消",in_progress:"运行中",pending:"排队中"};
+        for(const job of jobs)body.append(element("div","readonly",
+          element("div","",job.workflow+" · "+(labels[job.state]||job.state)+" · "+ui.prettyTime(job.started)),
+          element("div","","任务编号 "+job.task_id)));
+        body.append(element("p","",jobs.length?"这里显示上次记录。可在聊天中指定编号查询进度、请求取消或导出。":"当前授权下暂无任务。"));
+      }catch(e){status.textContent=e.message;}
+      return;
+    }
+    const port=element("input"),dir=element("input");
+    port.type="number";port.min="1";port.max="65535";port.required=true;port.value="8188";
+    dir.placeholder="留空使用内置模板";
+    const rows=element("div","cw-shared-role");
+    body.append(element("label","cw-field",element("span","","本机端口 127.0.0.1"),port),element("label","cw-field",element("span","","工作流目录"),dir),rows);
+    const selected=new Map();
+    let stamp="",generation=0;
+    const options=()=>({port:Number(port.value),directory:dir.value.trim()});
+    const grant=button("允许所选工作流","primary",async()=>{
+      if(!selected.size||!stamp||base!==scope)return;
+      grant.disabled=inspect.disabled=port.disabled=dir.disabled=true;
+      rows.querySelectorAll("input").forEach(el=>el.disabled=true);
+      try{
+        const result=await api("chat/comfy",query("grant",{...options(),stamp,selected:[...selected.keys()]}));
+        if(!dialog.open||scope!==base){await api("chat/comfy",{action:"revoke",comfy:result.comfy});return;}
+        switchComfy(result.comfy,"127.0.0.1:"+port.value+" · "+[...selected.values()].join("、"));
+      }catch(e){invalidate();status.textContent=e.message;port.disabled=dir.disabled=false;}
+    });
+    function invalidate(){
+      generation++;stamp="";selected.clear();rows.replaceChildren();grant.disabled=true;inspect.disabled=false;
+      status.textContent="仅选择可信的本机服务和工作流。模型可查看参数、提交任务、查询和请求取消。"+(project?"成品仅在允许新建时可另存到项目。":"如需保存成品，请先到「项目文件」授权新建。");
+    }
+    const inspect=button("核对工作流","quiet",async()=>{
+      if(!port.reportValidity())return;
+      invalidate();
+      const step=generation;
+      inspect.disabled=true;
+      try{
+        const data=await api("chat/comfy",query("inspect",options()));
+        if(!dialog.open||scope!==base||generation!==step)return;
+        const {tool,backend,workflows}=data.info;
+        stamp=data.stamp;
+        rows.append(element("details","readonly",element("summary","","进程 "+backend.PID+" · 工具 "+tool.version),
+          element("div","",tool.directory),element("div","","清单 SHA-256 · "+tool.descriptor)));
+        for(const w of workflows){
+          const box=element("input");
+          box.type="checkbox";
+          box.onchange=()=>{if(box.checked)selected.set(w.id,w.label);else selected.delete(w.id);grant.disabled=!selected.size;};
+          const details=element("details","readonly",element("summary","",w.id+" · 参数与指纹"),
+            element("div","","ComfyUI "+w.comfyui_version+" · "+w.fingerprint));
+          for(const p of w.parameters)details.append(element("div","",p.label+" ("+p.id+") · "+p.kind+(p.required?" · 必填":"")+(p.enum?.length?" · "+p.enum.join("、"):"")+(p.minimum!=null?" · 最小 "+p.minimum:"")+(p.maximum!=null?" · 最大 "+p.maximum:"")+(p.max_length?" · 最长 "+p.max_length:"")));
+          rows.append(element("div","cw-project-rights",element("label","",box,w.label+" · "+(w.output_kind==="video"?"视频":"图片"))),details);
+        }
+      }catch(e){if(step===generation)status.textContent=e.message;}
+      finally{if(step===generation)inspect.disabled=false;}
+    });
+    port.oninput=dir.oninput=invalidate;
+    actions.prepend(inspect,grant);
+    invalidate();
   }
   async function publicAccess(){
     if(projectDialog)return;
@@ -487,13 +583,22 @@ window.createWorkbenchChat = function(host,api,files) {
     internet.title=publicID?publicLabel+" · 点击停用":"选择并核对公开读取工具";
     if(publicID)header.querySelector("p").textContent=[project?"项目文件":"",readCache?resources:"","已联网"].filter(Boolean).join(" · ");
     header.insertBefore(internet,header.lastElementChild);
+    const comfy=ui.button(comfyID?"生成任务":"ComfyUI","cw-auto-control",comfyAccess);
+    comfy.setAttribute("aria-pressed",String(!!comfyID));
+    comfy.disabled=!comfyID&&(!!publicID||!scope||!!active||state.busy.has("chat-history"));
+    comfy.title=publicID?"请先关闭联网":comfyID?comfyLabel+" · 查看任务或关闭授权":"核对本机 ComfyUI 工作流";
+    if(comfyID){
+      internet.disabled=projectButton.disabled=access.disabled=true;
+      internet.title=projectButton.title="请先在生成任务中关闭授权";
+    }
+    header.insertBefore(comfy,header.lastElementChild);
     access.title=project?"请先退出项目会话再切换作品读取权限":linked?"切换"+resources+"的只读权限":douyin?"请先登录抖音账号":"请先登录 B 站账号";
     const history=ui.button("历史会话","quiet",()=>void readArchive());
     history.disabled=!!active||(douyin&&(!state.account||!!state.account.attempt_id));
     header.insertBefore(history,header.lastElementChild);
     header.insertBefore(access,header.lastElementChild);
     if(!state.chat.length){
-      const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":publicID?"已允许"+publicLabel+"。请说明要查找的资料或提供公开链接。":project?"可以先问我能操作哪些文件，再按项目内的相对路径交代任务。":readCache?
+      const hint=!revision?"在「角色及设置」保存 AI 来源后即可聊天。":comfyID?"已允许 "+comfyLabel+"。可以查看工作流参数，或按任务编号查询进度。":publicID?"已允许"+publicLabel+"。请说明要查找的资料或提供公开链接。":project?"可以先问我能操作哪些文件，再按项目内的相对路径交代任务。":readCache?
         (douyin?"试试问我已同步哪些作品。"+(withComments?"也可以指定作品分析主评论或楼中楼。":"如需分析评论，请在账号与授权开启评论读取。"):"试试问我最近同步了哪些视频，或让我们一起分析某个视频下的评论。"):"聊聊新作品和创作思路。对话会交给当前模型，可能产生费用。";
       log.replaceChildren(ui.blank(hint),files());
     }

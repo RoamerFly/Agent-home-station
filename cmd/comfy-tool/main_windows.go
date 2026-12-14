@@ -38,6 +38,7 @@ type receipt struct {
 
 type options struct {
 	action, root, id, inputs, ticket, out string
+	fingerprint, backend                  string
 	port, index                           int
 	timeout                               time.Duration
 }
@@ -53,6 +54,8 @@ func parse(args []string) (options, error) {
 		flags.StringVar(&p.root, "workflows", "", "已批准的工作流目录，留空使用内置模板")
 	}
 	if p.action == "run" {
+		flags.StringVar(&p.fingerprint, "expected-fingerprint", "", "已核对的工作流指纹")
+		flags.StringVar(&p.backend, "expected-backend", "", "已核对的进程编号和创建时间")
 		flags.IntVar(&p.port, "port", 8188, "本机 ComfyUI 端口")
 		flags.StringVar(&p.id, "workflow", "", "工作流 ID")
 		flags.StringVar(&p.inputs, "inputs", "", "JSON 参数文件")
@@ -90,6 +93,9 @@ func catalog(dir string) ([]workflow.Workflow, error) {
 }
 
 func submit(ctx context.Context, p options, w workflow.Workflow) (result, error) {
+	if p.fingerprint != "" && p.fingerprint != w.Fingerprint {
+		return nil, errors.New("工作流已改变，请重新授权")
+	}
 	inputs := map[string]json.RawMessage{}
 	if p.inputs != "" {
 		if err := ownerio.LoadJSON(p.inputs, &inputs); err != nil || inputs == nil {
@@ -126,6 +132,9 @@ func submit(ctx context.Context, p options, w workflow.Workflow) (result, error)
 	t.Backend, err = comfyui.LocalListener(uint16(p.port))
 	if err != nil {
 		return nil, errors.New("未找到只监听本机 127.0.0.1 的 ComfyUI，请检查端口")
+	}
+	if p.backend != "" && p.backend != fmt.Sprintf("%d:%d", t.Backend.PID, t.Backend.Created) {
+		return nil, errors.New("后端已改变，请重新授权")
 	}
 	c, err := comfyui.NewOwnedClient(t.Backend.Port, t.Backend.Verify)
 	if err != nil {

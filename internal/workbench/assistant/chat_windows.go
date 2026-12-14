@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"wechat-bot/internal/comfybridge"
 	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/mcptools"
@@ -33,6 +34,8 @@ type chatRequest struct {
 	grant     projectGrant
 	Public    string `json:"public,omitempty"`
 	network   *publicGrant
+	Comfy     string `json:"comfy,omitempty"`
+	local     *comfyGrant
 	Scope     string `json:"scope"`
 	ID        string `json:"request_id"`
 	Text      string `json:"text"`
@@ -46,6 +49,7 @@ type chatLine struct {
 	Reads []string  `json:"reads,omitempty"`
 }
 type chatPage struct {
+	owner  string
 	Scope  string     `json:"scope"`
 	Items  []chatLine `json:"items"`
 	Cursor int        `json:"next_cursor"`
@@ -74,6 +78,7 @@ func (s *Store) registerChat(lifetime context.Context, mux *http.ServeMux, lib c
 	s.registerArchive(mux, lib)
 	s.registerProjects(mux, lib)
 	s.registerPublic(mux, lib)
+	s.registerComfy(mux, lib)
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
 		var q chatRequest
 		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
@@ -147,6 +152,14 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 	if err != nil {
 		return out, err
 	}
+	out.owner = chatScope(s.app, q.Account, q.Login, cfg.Source, cfg.Revision, pin, false)
+	if q.Comfy != "" {
+		g := s.comfy.Load()
+		if q.network != nil || g == nil || g.id != q.Comfy || g.base != scope || g.owner != out.owner {
+			return out, comfybridge.ErrAccess
+		}
+		q.local, scope = g, g.scope
+	}
 	if (q.Action == "send" || q.Cursor != 0) && scope != q.Scope {
 		return out, errChatChanged
 	}
@@ -157,6 +170,9 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		current, e := s.read()
 		if e != nil || current != cfg || !lib.ChatAccount(q.Account, q.Login) {
 			return errChatChanged
+		}
+		if q.local != nil && s.comfy.Load() != q.local {
+			return comfybridge.ErrAccess
 		}
 		if q.network != nil && s.public.Load() != q.network {
 			return publicbridge.ErrAccess
@@ -196,7 +212,7 @@ func (s *Store) chat(ctx context.Context, lib chatLibrary, q chatRequest) (chatP
 		}
 		if !seen {
 			start := time.Now().UTC()
-			task := generation{ChatSession: scope, ChatPublic: q.network != nil, ChatCache: q.ReadCache, ChatProject: grant.ID != "", ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
+			task := generation{ChatSession: scope, ChatPublic: q.network != nil, ChatComfy: q.local != nil, ChatCache: q.ReadCache, ChatProject: grant.ID != "", ID: rand.Text(), Application: s.app, Target: Target{Scope: "chat", Account: q.Account}, Source: cfg.Source, Model: cfg.Model, Revision: cfg.Revision, Started: start}
 			if cfg.Source == "station" {
 				task.Model = ""
 			}
@@ -288,6 +304,9 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 		input.Tools = lib.ChatTools()
 	}
 	input.Tools = append(input.Tools, q.grant.tools()...)
+	if q.local != nil {
+		input.Tools = append(input.Tools, comfybridge.Tool(q.grant.allows("server_write")))
+	}
 	if q.network != nil {
 		input.Tools = append(input.Tools, q.network.readers.Tools()...)
 	}
@@ -365,7 +384,9 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 			}
 			var result string
 			var e error
-			if workbenchlink.IsPublicTool(d.Tool) {
+			if d.Tool == comfybridge.Name {
+				result, e = s.comfyCall(ctx, q, pin, cfg, len(reads), d.Arguments, check)
+			} else if workbenchlink.IsPublicTool(d.Tool) {
 				result, e = s.publicCall(ctx, q, pin, cfg, d.Tool, d.Arguments, check)
 			} else if q.Account == "" {
 				return "", nil, errChatChanged
@@ -383,6 +404,9 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 				return "", nil, err
 			}
 			label := "本人视频"
+			if d.Tool == comfybridge.Name {
+				label = "ComfyUI"
+			}
 			if d.Tool == publicbridge.Web {
 				label = "公开检索"
 			}

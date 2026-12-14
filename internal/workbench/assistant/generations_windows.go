@@ -15,6 +15,7 @@ import (
 // This is a receipt for a generation, not conversation history. Keep only
 // references and measured counts. Never add comment, role or answer text.
 type generation struct {
+	ChatComfy   bool                `json:"chat_comfy,omitempty"`
 	ChatPublic  bool                `json:"chat_public,omitempty"`
 	ChatSession string              `json:"chat_session,omitempty"`
 	ChatCache   bool                `json:"chat_cache,omitempty"`
