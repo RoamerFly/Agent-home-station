@@ -204,7 +204,7 @@ def check_component(root: Path):
                   and row["runtime"]["entrypoint"] == "runtime/managed-service.json"
                   and (row["id"], row["standalone"]["mode"]) in {
                       ("obs-preview", "desktop"), ("comfyui", "cli"), ("audio-cpp", "cli"),
-                      ("station-speech", "cli")}):
+                      ("station-speech", "cli"), ("rvc", "cli")}):
                 extra = set()
             else:
                 raise ValueError("expected_standalone_package")
