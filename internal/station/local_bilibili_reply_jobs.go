@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"wechat-bot/internal/workbench/biliplatform"
 )
 
 type biliReviewStatus struct {
@@ -106,6 +108,8 @@ func (c *creatorAutomation) runBiliReplyReview(a creatorPlatformAccount, work st
 	switch {
 	case errors.As(err, &pause):
 		status.Notice, status.RetryAt = pause.Error(), &pause.Until
+	case errors.Is(err, biliplatform.ErrIncompleteList) && status.Phase == "scanning":
+		status.Notice = "主评论或楼中楼未能完整核对，已保留原评论和草稿。本次尚未生成新草稿，请稍后重试。"
 	case biliCommentsClosed(err):
 		status.Notice = "B 站已关闭该作品的评论区"
 	case errors.Is(err, context.DeadlineExceeded):

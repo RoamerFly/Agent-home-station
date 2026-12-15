@@ -31,6 +31,7 @@ func ReadCommentArea(ctx context.Context, get Get, aid, kind string) ([]CommentT
 	var threads []CommentThread
 	seen := map[string]bool{}
 	total := -1
+	aggregate := -1
 	for page := 1; ; page++ {
 		path, params, _, err := CommentPage(aid, kind, "comments", "", "", page, PageSize)
 		if err != nil {
@@ -40,13 +41,26 @@ func ReadCommentArea(ctx context.Context, get Get, aid, kind string) ([]CommentT
 		if err != nil {
 			return nil, err
 		}
-		n, err := strconv.Atoi(biliString(biliMap(data["page"])["count"]))
+		meta := biliMap(data["page"])
+		n, err := strconv.Atoi(biliString(meta["count"]))
+		all := -1
+		if raw, present := meta["acount"]; present {
+			var parseErr error
+			all, parseErr = strconv.Atoi(biliString(raw))
+			if parseErr != nil || all < n {
+				return nil, ErrIncompleteList
+			}
+		}
 		rows, ok := data["replies"].([]any)
 		if err != nil || n < 0 || total >= 0 && n != total || !ok && data["replies"] != nil {
 			return nil, ErrIncompleteList
 		}
 		total = n
-		if len(rows) != min(PageSize, total-len(threads)) {
+		if !matches(meta, "num", strconv.Itoa(page)) || page > 1 && all != aggregate || len(rows) > min(PageSize, total-len(threads)) {
+			return nil, ErrIncompleteList
+		}
+		aggregate = all
+		if _, present := data["replies"]; !present && total > len(threads) {
 			return nil, ErrIncompleteList
 		}
 		for _, value := range rows {
@@ -80,7 +94,18 @@ func ReadCommentArea(ctx context.Context, get Get, aid, kind string) ([]CommentT
 			}
 			threads = append(threads, thread)
 		}
-		if len(threads) == total {
+		// /x/v2/reply paginates roots, but count can include every floor.
+		// Count only the distinct, fully verified replies fetched above, never
+		// inline previews. A full page may still have a next page of roots.
+		if len(threads) == total || len(rows) < PageSize {
+			// Without a separately reported aggregate, do not let replies
+			// compensate for missing roots in a legacy root-only result.
+			if len(threads) != total && (aggregate < 0 || len(seen) != total) {
+				return nil, ErrIncompleteList
+			}
+			if aggregate >= 0 && aggregate != len(seen) {
+				return nil, ErrIncompleteList
+			}
 			return threads, nil
 		}
 	}

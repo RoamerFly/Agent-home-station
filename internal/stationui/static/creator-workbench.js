@@ -2265,7 +2265,7 @@
       const phases = { checking: "正在核对 B 站账号", waiting: "正在等待评论读取",
         scanning: "正在检查未回复的评论", understanding: "正在读取作品解读", drafting: "正在生成回复草稿" };
       const title = running ? (phases[job.phase] || "正在生成回复草稿")
-        : ready ? "已保存 " + ready + " 条草稿" : job.state === "completed" && !items.length ? "当前没有可生成草稿的未回复评论" : "目前没有可审核的草稿";
+        : ready ? "已保存 " + ready + " 条草稿" : job.state === "failed" && job.phase === "scanning" ? "评论扫描未完成" : job.state === "completed" && !items.length ? "当前没有可生成草稿的未回复评论" : "目前没有可审核的草稿";
       const summary = element("div", "cw-review-progress-text", element("strong", "", title),
         running && job.total ? element("span", "", "已处理 " + job.processed + " / " + job.total + " 条")
           : !running && missing ? element("span", "", "还有 " + missing + " 条待补写") : null);
