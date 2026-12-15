@@ -1,0 +1,110 @@
+# Windows 工作站与独立工作台全面功能检查计划
+
+本轮按 [模块化改造总计划](Windows工作站与应用工作台独立运行改造计划.md) 的六阶段和十项目标复核。检查日期为 2026-12-15。每份结果指明源码、预览包或正式服务，换版后按改动范围补测。
+
+## 验收顺序
+
+1. 核对 Git 工作树、远端分支、组合版清单和预览包的 source_revision。记录安装目录、原账号在线情况、Bot 状态、未决回执数量和最早时间。只保存统计。
+2. 在临时目录使用合成账号、模拟平台与回环模型。设置 AGENT_STATION_URL 为 disabled，管理端测试进程默认禁用本机站点，专项测试显式指定自己的临时服务。若发生真实服务连接，停止相关测试，核对副作用并修复隔离。
+3. 按下表验证正常使用、拒绝、取消、中断、重启和旧版升级。失败时保存首个错误、适用版本和最小复现命令。修复后复测同路径及受影响入口。
+4. 只读核对正式版。未核实的回执不重发，来源不明的历史任务不按文件名认领。不得以缓存可见推断同步或外发成功。
+5. 汇总未通过和未执行项。出现越权、丢失、重复发送、跨账号或持久化恢复错误时暂停替换。实际写入平台、付费服务、公开发行和破坏性环境试验分开安排。
+
+## 十项目标检查表
+
+| 项目 | 复现方法与通过条件 |
+| --- | --- |
+| 01 基础工作站 | 仅装基础包，双击、重复启动、初始化、保存家目录、聊天、附件、重启。身份一致，历史可读，旧授权不能越权。 |
+| 02 公共工具 | 逐包读取清单、离线自检、查看真实依赖和授权。文档、音频用临时样本回读。其余工具分别检查缺服务、缺模型、任务状态与取消。旧名称提供替代路径。 |
+| 03 独立工作台 | 微信、B 站、抖音分别启动、退出，再混合启动。关闭工作站后独立配置仍可用，已断开的授权不可调用。 |
+| 04 应用内工具 | 微信分私聊、仅提及群、社交群，检查接收、沉默、提醒、安静时段、撤销与未知回执。B 站验证主楼和楼中楼计数、空页、重复页、错账号、草稿与重启。抖音核对本人作品、通知证明、回复权限、暂停和旧任务。 |
+| 05 分包交付 | 按兼容清单核对基础包、3 个工作台、13 个工具的文件名、大小与 SHA256。从上个预览逐项升级并回退。发行下载另验。 |
+| 06 目录与迁移 | 移动组合目录，检查登记恢复、版本冲突、缺件、旧配置和数据保留。升级前后比对原件和回滚清单。 |
+| 07 新手安装与更新 | 按说明仅装基础站，再增装单个工作台和工具。核对重复解压、错放、升级中断、卸载后保留数据和重新登记。 |
+| 08 公共工具职责 | 逐个核对可执行入口、调用者、配置、资源和日志的归属。缺环境时说明实际依赖，不隐式切换旧插件或其他账号。 |
+| 09 文件权限 | 工作站与三个工作台分别测试授权交集、撤权、路径越界、共享目录及程序替换。拒绝读取凭据或其他会话数据。 |
+| 10 项目开发与文件操作 | 真实临时文件和目录执行检索、分段读写、复制、移动、改名、取消、恢复、回收和冲突处理。核对摘要、游标和操作记录。 |
+| 补充项 AI 来源 | 独立与连接两种模式各跑合成会话，切换账号、配置、角色、授权。独立模式不继承工作站人格。验证历史关联重试、来源变化、工具回执和计量。 |
+| 补充项 组合与恢复 | 五包混用，断连、重新授权、重启、回滚、移除及恢复。并发任务、跨账号、结果未知、模型中断各自验证，保留未决记录。 |
+
+## 可复现命令
+
+在开发工作树根目录使用 PowerShell。先检查本地测试环境与依赖，以下命令不包含正式部署操作。
+
+```powershell
+$env:AGENT_STATION_URL = 'disabled'
+python scripts/check_repository.py
+go test -timeout 30m ./...
+go vet ./...
+git ls-files 'internal/*/static/*.js' | ForEach-Object { node --check $_; if ($LASTEXITCODE) { throw $_ } }
+python -X utf8 scripts/test_build_windows_component.py
+python -X utf8 scripts/test_update_windows_release.py
+python -X utf8 scripts/test_audit_creator_ledger.py
+python -X utf8 scripts/test_windows_component_tasks.py --station-catalog
+```
+
+设置 $previous 和 $current 为上一版和本版预览目录，$ledger 为待查 rounds.sqlite 的绝对路径。
+
+```powershell
+python -X utf8 scripts/test_windows_preview_upgrade.py --previous $previous --current $current
+python -X utf8 scripts/test_windows_workbenches_together.py --station (Get-Item "$current/AgentHomeStation*.zip").FullName --bilibili (Get-Item "$current/App-bilibili*.zip").FullName --douyin (Get-Item "$current/App-douyin*.zip").FullName --wechat (Get-Item "$current/App-wechat*.zip").FullName --project-development (Get-Item "$current/Tool-project-development*.zip").FullName
+python -X utf8 scripts/audit_creator_ledger.py $ledger
+```
+
+账本检查退出码 0 表示所查字段正常，1 表示关系或草稿异常，2 表示无法核验，3 表示存在需人工核对的互动。该脚本只读本地记录，无法证明平台受理。
+
+## 2026-12-15 执行结果
+
+**暂缓替换正式版。** 组合版保持 `28a7cd3e`。本轮先在开发树修复并进行全仓基线检查，再按失败项分组复测。最新预览为 `dist/previews/Windows-x64-96a4b60b`。初次全仓检查与后续定向复测跨越多个源码版本，不能据此声明最终版本全仓通过。
+
+| 范围 | 已取得的证据 | 还需补验 |
+| --- | --- | --- |
+| 安装与恢复 | 17 个 ZIP、组件大小和 20 份文件摘要相符。由 28a7cd3e 升级至 96a4b60b，三应用离线自检、回滚、移除和恢复通过。 | 干净 Windows、跨机器迁移、物理断电、正式发行下载。 |
+| 工作站与工作台 | 基础站、微信、B 站、抖音和项目工具在隔离目录验证独立退出、站点重启、重新授权和九次回环调用。 | 三款工作台全流程人工操作、所有专用资源权限、旧版无关联任务。 |
+| 文件工具 | 临时项目中通过四个入口的权限交集、LPAC 隔离执行、分页、撤权、崩溃恢复、分段复制、回收、恢复和清理。 | 跨盘实机中断、其他设备和外部服务自行创建的任务。 |
+| 记忆及微信 | 原关联重试与换来源拒绝、静默时段等待、群规则、取消、回执丢失恢复、下载中断、待发复核、240 个合成场景复测通过。 | 真实模型判断、平台受理、手机可见或播放情况。 |
+| 创作者与操作记录 | 只读审计未发现缺回合、串账号或作品、缺身份和空草稿。仍有历史点赞待核对，未补发。正式微信原生登录及 Bot 在线，原有待核回执未重试。 | 只覆盖账本已有范围。未为缺失账号推断通过，未修改历史回执。 |
+| 仓库与构建 | 全仓 vet、50 个静态 JS 文件语法、8 项组件构建测试、18 项更新脚本测试及 2 项账本审计测试通过。 | 全仓 Go 测试首次执行有四个包失败，管理端和工作站达到十分钟时限。分组重跑结果见下。 |
+
+### 测试隔离事件
+
+管理端的语音测试沿默认回环地址连接了本机工作站，触发本地语音合成。已停止相关测试，任务回执为 cancelled，未发现新增 WAV 成品。管理端测试进程现将站点地址初始化为 disabled，模拟服务用临时地址覆盖。已验证默认禁用、语音迁移、管理端与工作站会话分离。保留故障记录，不将本次接触正式服务计入隔离通过证据。
+
+### 仍未通过的用例
+
+下列为顶层用例名，子用例不重复计数。按包运行 `go test -timeout 30m ./internal/包名 -run '^用例名$'`。修复时保留账号、来源、通知凭据和授权校验。未实测的模型行为不能根据提示词断言直接判定。
+
+#### admin（6 项）
+
+优先复核群消息引用、附件读取失败后的处理和视频号摘要。随后查录音转写、主人请求身份、任务展示及公开搜索回退。
+
+- [ ] `TestParentGroupMessageAvailabilityRoutesAndRetainsOriginalSource`
+- [ ] `TestParentGroupPreferredChannelsSummaryCreatesSourceBoundPlanWithoutSending`
+- [ ] `TestCachedRecordingTranscriptionUsesAuthorizedStationAudio`
+- [ ] `TestOwnerRequestIsAuthenticatedIdempotentAndUsesProductionInput`
+- [ ] `TestPluginTaskPublicProjectionPreservesPrivateRecoveryOrigin`
+- [ ] `TestConfiguredDeepSeekMayUseBoundPublicSearchFallback`
+
+#### station（8 项）
+
+抖音通用互动与通知绑定规则冲突。旧场景在创建任务时即被拒绝，后续暂停、取消、恢复和并发分支缺少有效覆盖。通知专用入口、无通知证据拒绝及旧任务只读检查已通过。为上述旧场景补带授权的合成通知，再复测后续分支。保留对通用回复的拒绝。
+
+- [ ] `TestSurfActionFollowupWaitsReopensAndResumesOriginal`
+- [ ] `TestSurfActionFollowupUnknownKeepsMissingRemoteIDUnqueriedAfterReconstruction`
+- [ ] `TestSurfActionFollowupPauseAndRevokeBlockEffect`
+- [ ] `TestSurfActionFollowupConcurrentLeaseAndCancellation`
+- [ ] `TestSurfActionFollowupQueryRechecksSource`
+- [ ] `TestSurfActionFollowupShutdownKeepsOriginalCheckpoint`
+- [ ] `TestStationSurfAppsReplyNeedsCurrentReadAndPauseBlocksSubmit`
+- [ ] `TestStationSurfAppsNormalModelReplyPacingAndUnknown`
+
+#### companion（6 项）
+
+复核工具发现、歌曲版本与声线约束、提醒和群共享策略。逐项对比当前提示和实际工具可见范围。
+
+- [ ] `TestNativeContextKeepsCommonGuidanceCurrentRequestAndStableSongPolicy`
+- [ ] `TestFirstNativeDecisionCanUseAuthorizedPublicSearch`
+- [ ] `TestLocalConversationPolicyKeepsSourcesWithoutApplicationProtocols`
+- [ ] `TestNativeChitchatDoesNotLoadPluginProviderTutorials`
+- [ ] `TestMusicDiscoveryRetainsExactProviderWorkflowAndVoiceConstraints`
+- [ ] `TestHostedGroupNoteAndSharePolicyReachModelWithinOneTurn`
