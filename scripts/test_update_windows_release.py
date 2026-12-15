@@ -7,12 +7,44 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+import update_windows_release as updater
 from unittest.mock import patch
 
 from update_windows_release import EXE, MIGRATION, SERVER, SOURCE_MANIFEST, BotConsole, Replacement, describe_port_blockers, payload, probe_health, restore_bot_state, stop_release_for_update, update, verify_source_lineage
 
 
 class UpdateTests(unittest.TestCase):
+    def test_native_overlay_preserves_legacy_dependencies_and_refuses_stale_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, new = root / SOURCE_MANIFEST.parent, root / "approved"
+            for folder in [old, new]:
+                folder.mkdir(parents=True)
+            (root / "scripts").mkdir()
+            patchfile = root / "research/patches/native-client-local-integration.patch"
+            patchfile.parent.mkdir(parents=True)
+            patchfile.write_bytes(b"fixture")
+            for folder, content in [(old, b"old"), (new, b"new")]:
+                (folder / "wx.exe").write_bytes(content)
+                hashes = {"wx.exe": updater.digest(folder / "wx.exe")}
+                if folder == old:
+                    (old / "test.dll").write_bytes(b"dll")
+                    hashes["test.dll"] = updater.digest(old / "test.dll")
+                updater.write_json(folder / SOURCE_MANIFEST.name, {
+                    "files": hashes, "native_commit": "same", "native_sha256": hashes["wx.exe"],
+                    "platform": "windows-x64", "schema_version": 1, "native_patch_sha256": updater.digest(patchfile)})
+            updater.write_json(root / "scripts/wechat_native_windows_x64.json", hashes)
+            with patch.object(updater, "SCRIPTS", root / "scripts"):
+                with self.assertRaisesRegex(ValueError, "executionScope"):
+                    updater.station_native(root, None, root)
+                staged = updater.station_native(root, new, root)
+                self.assertEqual((staged / "wx.exe").read_bytes(), b"new")
+                self.assertEqual((staged / "test.dll").read_bytes(), b"dll")
+                self.assertEqual((old / "wx.exe").read_bytes(), b"old")
+                (staged / "wx.exe").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "member mismatch"):
+                    updater.verified_native(staged)
+
     def test_divergent_source_is_rejected_before_stopping_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -238,6 +270,9 @@ class UpdateTests(unittest.TestCase):
                 with patch("update_windows_release.urllib.request.build_opener", return_value=retry):
                     self.assertTrue(probe_health(release, None, 2, "desktop", require_login=True))
                     self.assertEqual(retry.attempts, 2)
+                    with self.assertRaisesRegex(RuntimeError, "executionScope"):
+                        retry.attempts = 1
+                        probe_health(release, None, 0.1, "desktop", require_scope=True)
 
     def test_failed_replacement_restores_and_restarts_previous_release(self):
         with tempfile.TemporaryDirectory() as directory:
