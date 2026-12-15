@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -65,6 +66,8 @@ type reviewJob struct {
 	reviewStatus
 	Scope reviewScope
 	IDs   []string
+	// The target and reserved draft revision are durable before contacting the model.
+	PendingID, PendingRevision string
 }
 type reviewRow struct {
 	bilibili.ReviewTarget
@@ -159,11 +162,7 @@ func (s *reviewer) status(q reviewRequest) (reviewJob, error) {
 		return j, errStorage
 	}
 	defer release()
-	err = s.change(q, j.ID, func(v *reviewJob) {
-		v.State = "interrupted"
-		v.Notice = "上次生成已中断。请核对已保存草稿后继续。"
-		j = *v
-	})
+	j, err = s.finishReview(q, j.ID, nil, true)
 	if errors.Is(err, errConflict) {
 		err = s.record(q.name()+".bin", &j, nil)
 	}
@@ -420,6 +419,81 @@ func (s *reviewer) check(ctx context.Context, q reviewRequest, j reviewJob, set 
 	return nil
 }
 
+// The caller holds the job lease. Reconcile only the exact draft version we
+// reserved. A manual edit or another job cannot advance this cursor.
+func (s *reviewer) finishReview(q reviewRequest, id string, cause error, interrupted bool) (reviewJob, error) {
+	var j reviewJob
+	err := s.withState(func(dir *os.Root) error {
+		return s.recordLocked(dir, q.name()+".bin", &j, func() error {
+			if j.ID != id || j.State != "running" {
+				return errConflict
+			}
+			if j.PendingID != "" && j.PendingRevision != "" {
+				var d Draft
+				if err := s.recordLocked(dir, "draft-"+q.target(j.PendingID).digest()+".bin", &d, nil); err != nil {
+					return err
+				}
+				if d.Revision == j.PendingRevision && j.Processed < j.Total {
+					j.Processed++
+				}
+			}
+			j.PendingID, j.PendingRevision = "", ""
+			switch {
+			case j.Stopping:
+				j.State, j.Notice = "cancelled", "已停止生成，已保存的草稿保留。"
+			case j.Total > 0 && j.Processed == j.Total:
+				j.State = "completed"
+			case interrupted || errors.Is(cause, context.Canceled):
+				j.State, j.Notice = "interrupted", "上次生成已中断。请核对已保存草稿后继续。"
+			case cause != nil:
+				j.State, j.Notice = "failed", cause.Error()
+			default:
+				j.State = "completed"
+			}
+			j.Stopping = false
+			return nil
+		})
+	})
+	return j, err
+}
+
+// Serialize the final cancellation/config check and the draft write with
+// changes from other windows. No model or network access inside the lock.
+func (s *reviewer) saveReviewDraft(ctx context.Context, q reviewRequest, id string, row reviewRow, revision, text string) error {
+	target := q.target(row.ID)
+	if !s.allowed(target) {
+		return errReviewStale
+	}
+	if err := s.rememberDraft(target); err != nil {
+		return err
+	}
+	return s.withState(func(dir *os.Root) error {
+		var j reviewJob
+		var cfg settings
+		var filter interaction
+		if s.recordLocked(dir, q.name()+".bin", &j, nil) != nil || s.recordLocked(dir, "model.bin", &cfg, nil) != nil || s.recordLocked(dir, q.controls(), &filter, nil) != nil {
+			return errStorage
+		}
+		if j.ID != id || j.State != "running" || j.Stopping {
+			return context.Canceled
+		}
+		if j.PendingID != row.ID || revision == "" || j.PendingRevision != revision || j.Scope.Login != q.Login || cfg.Revision != j.Scope.Revision || !s.sameFilter(j.Scope, filter) {
+			return errReviewStale
+		}
+		var d Draft
+		return s.recordLocked(dir, "draft-"+target.digest()+".bin", &d, func() error {
+			if d.Revision != row.Version {
+				return errConflict
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			d = Draft{Revision: revision, Text: text}
+			return nil
+		})
+	})
+}
+
 func (s *reviewer) work(q reviewRequest, j reviewJob, set bilibili.ReviewSet, rows []reviewRow, release func()) {
 	defer release()
 	ctx, cancel := context.WithCancelCause(s.lifetime)
@@ -454,6 +528,19 @@ func (s *reviewer) work(q reviewRequest, j reviewJob, set bilibili.ReviewSet, ro
 			if d.Revision != row.Version {
 				return errConflict
 			}
+			revision := rand.Text()
+			if err = s.change(q, j.ID, func(now *reviewJob) {
+				if !now.Stopping {
+					now.PendingID, now.PendingRevision = row.ID, revision
+				} else {
+					revision = ""
+				}
+			}); err != nil {
+				return err
+			}
+			if revision == "" {
+				return context.Canceled
+			}
 			call, stop := context.WithTimeout(ctx, 5*time.Minute)
 			pin := interaction{Config: j.Scope.Revision, Station: j.Scope.Station, Persona: j.Scope.Persona, UseReading: j.Reading}
 			answer, err := s.replyDraft(call, q, set, row.ReviewTarget, pin, j.reading)
@@ -464,10 +551,10 @@ func (s *reviewer) work(q reviewRequest, j reviewJob, set bilibili.ReviewSet, ro
 			if err := s.check(ctx, q, j, set); err != nil {
 				return err
 			}
-			if _, err = s.draft(target, &Draft{Revision: row.Version, Text: answer.Text}); err != nil {
+			if err = s.saveReviewDraft(ctx, q, j.ID, row, revision, answer.Text); err != nil {
 				return err
 			}
-			if err = s.change(q, j.ID, func(now *reviewJob) { now.Processed++ }); err != nil {
+			if err = s.change(q, j.ID, func(now *reviewJob) { now.Processed++; now.PendingID, now.PendingRevision = "", "" }); err != nil {
 				return err
 			}
 		}
@@ -479,14 +566,5 @@ func (s *reviewer) work(q reviewRequest, j reviewJob, set bilibili.ReviewSet, ro
 	}
 	// A failed final write is also recoverable: the lease is released and
 	// status() reports interruption, retaining the individual saved drafts.
-	_ = s.change(q, j.ID, func(now *reviewJob) {
-		switch {
-		case now.Stopping || errors.Is(err, context.Canceled):
-			now.State, now.Notice = "cancelled", "已停止生成，已保存的草稿保留。"
-		case err != nil:
-			now.State, now.Notice = "failed", err.Error()
-		default:
-			now.State = "completed"
-		}
-	})
+	_, _ = s.finishReview(q, j.ID, err, false)
 }

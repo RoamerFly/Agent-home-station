@@ -189,3 +189,93 @@ func TestReviewAfterLostExecutor(t *testing.T) {
 		t.Fatal(j, err)
 	}
 }
+
+func TestReviewDurableCursor(t *testing.T) {
+	for _, app := range []string{"bilibili", "douyin"} {
+		for _, scenario := range []string{"before", "saved", "last", "edited", "stopping", "changed", "cancelAfterSave"} {
+			t.Run(app+"/"+scenario, func(t *testing.T) {
+				root := t.TempDir()
+				q := reviewRequest{Account: "109", Login: "session", Work: "BV1DEMO00001"}
+				if app == "douyin" {
+					q.Work = "11"
+				}
+				open := func() *reviewer {
+					s := New(root, app)
+					s.ActiveAccount = func() (string, error) { return q.Account, nil }
+					return &reviewer{s, sampleReview{}, t.Context()}
+				}
+				r := open()
+				var cfg settings
+				if err := r.record("model.bin", &cfg, func() error { cfg.Revision = "original"; return nil }); err != nil {
+					t.Fatal(err)
+				}
+				var disk reviewJob
+				if err := r.record(q.name()+".bin", &disk, func() error {
+					disk.ID, disk.State, disk.Total = "batch", "running", 2
+					if scenario == "last" {
+						disk.Total = 1
+					}
+					disk.Scope.Login, disk.Scope.Revision = q.Login, cfg.Revision
+					disk.PendingID, disk.PendingRevision = "11", "reserved"
+					disk.Stopping = scenario == "stopping"
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var row reviewRow
+				row.ID = "11"
+				if scenario == "changed" {
+					if err := r.ChangeAccount(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				wantState, wantText, count := "interrupted", "", 0
+				if scenario != "before" {
+					err := r.saveReviewDraft(t.Context(), q, disk.ID, row, "reserved", "generated")
+					switch scenario {
+					case "changed":
+						if !errors.Is(err, errReviewStale) {
+							t.Fatal(err)
+						}
+					case "stopping":
+						if !errors.Is(err, context.Canceled) {
+							t.Fatal(err)
+						}
+						wantState = "cancelled"
+					default:
+						if err != nil {
+							t.Fatal(err)
+						}
+						wantText, count = "generated", 1
+						switch scenario {
+						case "last":
+							wantState = "completed"
+						case "edited":
+							if _, err := r.draft(q.target("11"), &Draft{Revision: "reserved", Text: "manual"}); err != nil {
+								t.Fatal(err)
+							}
+							wantText, count = "manual", 0
+						case "cancelAfterSave":
+							if err := r.change(q, disk.ID, func(v *reviewJob) { v.Stopping = true }); err != nil {
+								t.Fatal(err)
+							}
+							wantState = "cancelled"
+						}
+					}
+				}
+				// Reopen twice without a worker. A crash can precede either progress write.
+				for range 2 {
+					restarted := open()
+					j, err := restarted.status(q)
+					if err != nil || j.State != wantState || j.Processed != count || j.Stopping || j.PendingID != "" || j.PendingRevision != "" {
+						t.Fatal(j, err)
+					}
+					d, err := restarted.draft(q.target("11"), nil)
+					if err != nil || d.Text != wantText {
+						t.Fatal(d, err)
+					}
+				}
+			})
+		}
+	}
+}

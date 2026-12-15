@@ -57,6 +57,10 @@ var errChanged = errors.New("AI 配置已经变化，请重新打开设置核对
 // Always read the last durable revision while holding the cross-process lock.
 // Keep network I/O outside the lock, including model catalogue probes.
 func (s *Store) record(name string, out any, update func() error) error {
+	return s.withState(func(dir *os.Root) error { return s.recordLocked(dir, name, out, update) })
+}
+
+func (s *Store) withState(fn func(*os.Root) error) error {
 	dir, err := workspacefs.EnsurePath(s.dir)
 	if err != nil {
 		return errStorage
@@ -67,6 +71,11 @@ func (s *Store) record(name string, out any, update func() error) error {
 		return errStorage
 	}
 	defer release()
+	return fn(dir)
+}
+
+// recordLocked is only used under this store's state.lock.
+func (s *Store) recordLocked(dir *os.Root, name string, out any, update func() error) error {
 	path := filepath.Join(s.dir, name)
 	if st, e := dir.Lstat(name); e == nil {
 		if !st.Mode().IsRegular() {
