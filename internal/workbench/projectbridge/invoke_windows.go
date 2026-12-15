@@ -22,6 +22,13 @@ type DirectoryRecord struct {
 	Entries   int  `json:"entries"`
 }
 
+// CopyProbe distinguishes a progress check from a resumable page in history.
+func CopyProbe(req tooltask.Request) bool {
+	type mode struct{ Probe bool }
+	var p struct{ Transfer, Batch mode }
+	return req.Operation == "server_copy" && json.Unmarshal(req.Parameters, &p) == nil && (p.Transfer.Probe || p.Batch.Probe)
+}
+
 type Chat struct {
 	Rights
 	State, Authorization string
@@ -40,6 +47,14 @@ func (g Chat) invoke(ctx context.Context, caller, tools string, catalog pluginho
 		return "", errors.New("请重新核对项目授权")
 	}
 	task := fmt.Sprintf("chat-%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%d", g.ID, turn, ordinal))))
+	if op == "server_copy" || op == "server_copy_step" {
+		var err error
+		params, err = g.copyParams(ctx, caller, task, op, params)
+		if err != nil {
+			return "", err
+		}
+		op = "server_copy"
+	}
 	req := tooltask.Request{Protocol: tooltask.Protocol, TaskID: task, Caller: caller, Tool: projecttask.ID, Action: "query", Operation: op, Parameters: params}
 	if op != "server_status" {
 		req.Resources = []string{"work"}
@@ -47,7 +62,7 @@ func (g Chat) invoke(ctx context.Context, caller, tools string, catalog pluginho
 	if IsWrite(op) {
 		req.Action = "submit"
 		var body map[string]json.RawMessage
-		if json.Unmarshal(params, &body) != nil || body["permanent"] != nil || body["confirmation"] != nil || (!generated && body["upload"] != nil) || body["transfer"] != nil || body["resume_from"] != nil || body["batch"] != nil {
+		if json.Unmarshal(params, &body) != nil || body["permanent"] != nil || body["confirmation"] != nil || (!generated && body["upload"] != nil) || body["resume_from"] != nil || op != "server_copy" && (body["transfer"] != nil || body["batch"] != nil) {
 			return "", errors.New("只允许已授权的项目文件或目录操作")
 		}
 		if raw := body["directory"]; raw != nil {
@@ -88,4 +103,54 @@ func (g Chat) invoke(ctx context.Context, caller, tools string, catalog pluginho
 		return "", e
 	}
 	return reply.String(), nil
+}
+
+// A chat may choose the page size, never the staging key, offset or prefix.
+func (g Chat) copyParams(ctx context.Context, caller, task, op string, raw json.RawMessage) (json.RawMessage, error) {
+	if op == "server_copy_step" {
+		var step struct {
+			ID      string `json:"task_id"`
+			Action  string `json:"action"`
+			Bytes   *int64 `json:"page_bytes"`
+			Entries *int   `json:"page_entries"`
+		}
+		if tooltask.Decode(raw, &step) != nil || !strings.HasPrefix(step.ID, "chat-") {
+			return nil, tooltask.ErrInvalid
+		}
+		probe := tooltask.Request{Protocol: tooltask.Protocol, TaskID: step.ID, Caller: caller, Tool: projecttask.ID, Action: "status"}
+		prior, err := g.Access(caller).ChangeTask(ctx, probe, g.Authorization, strings.ToLower(g.Program.SHA256))
+		if err != nil || prior.TaskID != step.ID || prior.Caller != caller || prior.Tool != projecttask.ID {
+			return nil, tooltask.ErrChanged
+		}
+		return projecttask.CopyStep(prior, step.Action, step.Bytes, step.Entries)
+	}
+	var body map[string]json.RawMessage
+	if tooltask.Decode(raw, &body) != nil {
+		return nil, tooltask.ErrInvalid
+	}
+	for key := range body {
+		switch key {
+		case "path", "source", "expected_sha256", "resource_version", "directory", "total_bytes", "page_bytes", "page_entries":
+		default:
+			return nil, tooltask.ErrInvalid
+		}
+	}
+	if body["page_entries"] != nil {
+		var entries int
+		if body["directory"] == nil || body["page_bytes"] != nil || body["total_bytes"] != nil || json.Unmarshal(body["page_entries"], &entries) != nil || entries < 1 {
+			return nil, tooltask.ErrInvalid
+		}
+		body["batch"], _ = json.Marshal(map[string]any{"id": task, "page_entries": entries})
+		delete(body, "page_entries")
+	} else if body["page_bytes"] != nil || body["total_bytes"] != nil {
+		var size int64
+		var total *int64
+		if body["directory"] != nil || json.Unmarshal(body["page_bytes"], &size) != nil || size < 1 || json.Unmarshal(body["total_bytes"], &total) != nil || total == nil || *total < 0 {
+			return nil, tooltask.ErrInvalid
+		}
+		body["transfer"], _ = json.Marshal(map[string]any{"id": task, "page_bytes": size, "total_bytes": *total})
+		delete(body, "page_bytes")
+		delete(body, "total_bytes")
+	}
+	return json.Marshal(body)
 }

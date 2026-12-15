@@ -129,7 +129,7 @@ func TestDesktopProjectSession(t *testing.T) {
 		if view["warning"] != nil {
 			t.Fatal(view["warning"])
 		}
-		q := desktopApproval{Action: "grant", Program: view["approval"].(projectbridge.Program), Directory: root, Thread: "owner", Ops: []string{"read", "create"}, Pin: view["pin"].(string)}
+		q := desktopApproval{Action: "grant", Program: view["approval"].(projectbridge.Program), Directory: root, Thread: "owner", Ops: []string{"list", "read", "create", "copy_file", "copy_directory", "recursive"}, Pin: view["pin"].(string)}
 		if docs != "" {
 			doc, ok := view["document"].(documentbridge.Approval)
 			if !ok || doc.Descriptor == "" || !doc.OCR {
@@ -195,6 +195,39 @@ func TestDesktopProjectSession(t *testing.T) {
 		raw, e = s.Call(ctx, "desktop_project_read", []byte(`{"path":"`+file+`"}`))
 		if e != nil || !strings.Contains(raw, "synthetic-text") {
 			t.Fatal(e, raw)
+		}
+		type params = map[string]any
+		call := func(op string, args params, want string) params {
+			t.Helper()
+			payload, _ := json.Marshal(args)
+			reply, err := s.Call(ctx, "desktop_project_"+op, payload)
+			var r params
+			if err != nil || json.Unmarshal([]byte(reply), &r) != nil || r["state"] != want {
+				t.Fatal(op, err, reply)
+			}
+			return r
+		}
+		info := call("read", params{"path": file, "include_sha256": true}, "completed")["result"].(params)
+		copyName := source + "-copy.txt"
+		part := call("copy", params{"source": file, "path": copyName, "resource_version": info["resource_version"], "expected_sha256": info["file_sha256"], "total_bytes": len(data), "page_bytes": 2}, "partial")
+		if _, err := os.Stat(filepath.Join(root, copyName)); !os.IsNotExist(err) {
+			t.Fatal("partial target visible")
+		}
+		call("copy_step", params{"task_id": part["task_id"], "action": "continue_copy", "page_bytes": len(data)}, "completed")
+		folder := source + "-folder"
+		if err := os.Mkdir(filepath.Join(root, folder), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, folder, file), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		pre := call("copy_preview", params{"path": folder, "recursive": true}, "completed")["result"].(params)
+		first := call("copy", params{"source": folder, "path": folder + "-copy", "directory": pre["directory"], "resource_version": pre["resource_version"], "expected_sha256": pre["expected_sha256"], "page_entries": 1}, "partial")
+		call("copy_step", params{"task_id": first["task_id"], "action": "continue_copy"}, "completed")
+		for _, name := range []string{copyName, filepath.Join(folder+"-copy", file)} {
+			if out, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(out) != string(data) {
+				t.Fatal("copy mismatch", name, err)
+			}
 		}
 		if _, e = s.Call(ctx, "desktop_project_delete", []byte("{}")); e == nil {
 			t.Fatal("delete accepted")
@@ -288,7 +321,7 @@ func TestDesktopProjectSession(t *testing.T) {
 		}
 	}
 	rows, e := p.records()
-	expected := 2
+	expected := 10
 	if audio {
 		expected += 2
 	}

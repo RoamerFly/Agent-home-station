@@ -13,6 +13,8 @@ import (
 // Keep a separate local owner index. Neither raw file contents nor generated
 // text enter this record. An interrupted call stays visibly unconfirmed.
 type projectEntry struct {
+	Probe     bool                           `json:"probe,omitempty"`
+	Progress  *tooltask.Progress             `json:"progress,omitempty"`
 	Task      string                         `json:"task"`
 	Time      time.Time                      `json:"time"`
 	Operation string                         `json:"operation"`
@@ -37,7 +39,7 @@ func (s *Store) logProjectChange(g projectGrant, req tooltask.Request, r *toolta
 	return s.record(g.History, &rows, func() error {
 		i := slices.IndexFunc(rows, func(row projectEntry) bool { return row.Task == req.TaskID })
 		if i < 0 {
-			rows = append(rows, projectEntry{Task: req.TaskID, Time: time.Now().UTC(), Operation: req.Operation, Directory: in.Directory, Path: in.Path, Source: in.Source, State: "pending", Grant: g.ID})
+			rows = append(rows, projectEntry{Task: req.TaskID, Time: time.Now().UTC(), Operation: req.Operation, Probe: projectbridge.CopyProbe(req), Directory: in.Directory, Path: in.Path, Source: in.Source, State: "pending", Grant: g.ID})
 			i = len(rows) - 1
 		}
 		row := &rows[i]
@@ -45,6 +47,9 @@ func (s *Store) logProjectChange(g projectGrant, req tooltask.Request, r *toolta
 			return errConflict
 		}
 		if r != nil && row.State != "completed" {
+			if req.Operation == "server_copy" && r.Progress.Unit != "" {
+				row.Progress = &r.Progress
+			}
 			row.State, row.Error = r.State, r.ErrorCode
 			if len(r.Artifacts) > 0 {
 				row.Digest = r.Artifacts[0].SHA256

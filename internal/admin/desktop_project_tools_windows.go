@@ -491,6 +491,8 @@ func (s *projectSession) Call(ctx context.Context, name string, args json.RawMes
 }
 
 type projectEvent struct {
+	Probe     bool                           `json:"probe,omitempty"`
+	Progress  *tooltask.Progress             `json:"progress,omitempty"`
 	Time      time.Time                      `json:"time"`
 	Thread    string                         `json:"thread"`
 	Task      string                         `json:"task"`
@@ -537,13 +539,16 @@ func (s *projectSession) log(req tooltask.Request, receipt *tooltask.Receipt) er
 	i := slices.IndexFunc(rows, func(r projectEvent) bool { return r.Task == req.TaskID })
 	if i < 0 {
 		i = len(rows)
-		rows = append(rows, projectEvent{Time: time.Now().UTC(), Thread: s.trace.Thread, Task: req.TaskID, Operation: req.Operation, Directory: args.Directory, Path: args.Path, Source: args.Source, State: "pending"})
+		rows = append(rows, projectEvent{Time: time.Now().UTC(), Thread: s.trace.Thread, Task: req.TaskID, Operation: req.Operation, Probe: projectbridge.CopyProbe(req), Directory: args.Directory, Path: args.Path, Source: args.Source, State: "pending"})
 	}
 	r := &rows[i]
 	if r.Path != args.Path || r.Operation != req.Operation || r.Source != args.Source || r.Thread != s.trace.Thread {
 		return errors.New("本轮已有其他文件操作，请核对记录并重新发起")
 	}
 	if receipt != nil && r.State != "completed" {
+		if req.Operation == "server_copy" && receipt.Progress.Unit != "" {
+			r.Progress = &receipt.Progress
+		}
 		r.State = receipt.State
 		r.Error = receipt.ErrorCode
 	}

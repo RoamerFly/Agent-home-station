@@ -586,7 +586,7 @@
         const names={write:'新建文件',delete:'回收',restore:'恢复',copy:'复制',move:'移动',rename:'改名',...projectLabels};
         for(const row of v.slice().reverse()){
           const li=document.createElement('li'),op=row.operation.replace(/^server_/,'');
-          li.textContent=[new Date(row.time).toLocaleString(),row.thread,row.directory?projectLabels[op+'_directory']:names[op]||op,row.source,row.path,row.directory?'清单 '+row.directory.entries+' 项':'',row.task,row.state==='pending'?'待核对':row.state==='completed'?'已完成':'未完成',row.error].filter(Boolean).join(' · ');
+          li.textContent=[new Date(row.time).toLocaleString(),row.thread,row.probe?'核对进度（续传请用原复制编号）':row.directory?projectLabels[op+'_directory']:names[op]||op,row.source,row.path,row.directory?'清单 '+row.directory.entries+' 项':'',row.progress?row.progress.processed+' / '+row.progress.total+(row.progress.unit==='entries'?' 项':' 字节'):'',row.task,({pending:'待核对',completed:'已完成',partial:'部分完成',cancelled:'已取消'})[row.state]||'未完成',row.error].filter(Boolean).join(' · ');
           list.append(li);
         }
         info.textContent=v.length?'待核对的操作请先检查文件，避免重复提交。':'暂无文件变更记录。';return;

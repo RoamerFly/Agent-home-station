@@ -580,6 +580,8 @@ $state = Join-Path $env:LOCALAPPDATA "AgentHome\\Workbenches\\{key}\\Private\\Pr
 
 例如，允许复制目录和处理非空目录后，可以要求 Agent 把项目中的 `资料` 目录复制为 `资料备份`。Agent 先预览目录清单，再按原版本提交。目标路径必须尚不存在。回收目录和恢复目录需要项目与工作台任务数据在同一卷，恢复时保留原授权、回收任务编号及目录摘要。修改授权或更新工具前先完成需要的恢复。
 
+大文件可要求「每批复制 8 MiB，先做一批」，目录可要求「每批复制 50 项」。在操作记录查看进度和任务编号。需要继续时，把最近一次实际复制的任务编号交给 Agent，可要求核对进度、调整下一批大小、继续或取消暂存。查询本身不会推进复制，请保留原编号。部分完成时目标尚未生成。请在切换账号、变更授权或升级工具前完成或取消暂存。
+
 ### 安装和检查公共工具
 
 1. 打开「{settings} → 本机公共工具」，查看当前工作台使用的 `publictools` 目录。缺少这个目录时，可按显示的路径新建。
@@ -1101,15 +1103,15 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.2"
             if wechat_runtime is not None:
-                version = "0.2.35"
+                version = "0.2.36"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.37"
+            version = "0.2.38"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.67"
+            version = "0.2.68"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

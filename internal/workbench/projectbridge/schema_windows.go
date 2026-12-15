@@ -34,7 +34,7 @@ func Operation(right string) string {
 }
 func IsWrite(op string) bool {
 	switch op {
-	case "server_write", "server_mkdir", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
+	case "server_copy_step", "server_write", "server_mkdir", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
 		return true
 	}
 	return false
@@ -46,6 +46,8 @@ func (g Rights) Allows(op string) bool {
 	switch op {
 	case "server_status":
 		return true
+	case "server_copy_step":
+		return g.Allows("server_copy")
 	case "server_copy_preview":
 		return g.directory("server_copy") || g.directory("server_move") || g.directory("server_rename")
 	case "server_delete_preview":
@@ -148,6 +150,22 @@ func (g Rights) Tools() []mcptools.Tool {
 				desc += "目录先用 server_copy_preview 逐页核对，沿用 source、directory、expected_sha256、resource_version。"
 			}
 			desc += scope
+		}
+		if op == "server_copy" {
+			pages := ""
+			if file {
+				pages += `,"page_bytes":{"type":"integer","minimum":1}`
+				props += `,"total_bytes":{"type":"integer","minimum":0}` + pages
+				desc += "大文件可同时指定 total_bytes 和 page_bytes 按字节分段。"
+			}
+			if g.directory(op) {
+				entries := `,"page_entries":{"type":"integer","minimum":1}`
+				pages += entries
+				props += entries
+				desc += "目录可指定 page_entries 分批复制。"
+			}
+			desc += "partial 仅表示暂存，记录 task_id，用 server_copy_step 续办。"
+			add("server_copy_step", "按原复制回执查询暂存进度、继续或按用户要求放弃暂存。仅用原 partial 的 task_id，查询后仍用原编号，继续后用最新 partial 编号。仅继续时可调整对应批量。", `"task_id":{"type":"string"},"action":{"type":"string","enum":["probe_copy","continue_copy","abort_copy"]}`+pages, "task_id", "action")
 		}
 		add(op, desc, props, required...)
 	}

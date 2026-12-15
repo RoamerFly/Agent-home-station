@@ -31,6 +31,21 @@ func TestDirectoryRights(t *testing.T) {
 	}
 }
 
+func TestCopyChatRejectsStagingOverrides(t *testing.T) {
+	g := Chat{Rights: Rights{ID: "grant", Ops: []string{"read"}}}
+	if g.Allows("server_copy_step") {
+		t.Fatal("read permission allowed copy control")
+	}
+	for _, raw := range []string{`{"transfer":{"id":"foreign"}}`, `{"batch":{"id":"foreign"}}`, `{"page_bytes":1}`, `{"page_entries":1}`, `{"total_bytes":2,"page_bytes":0}`, `{"directory":{},"page_entries":1,"page_bytes":1}`} {
+		if _, err := g.copyParams(t.Context(), "wechat", "chat-test", "server_copy", json.RawMessage(raw)); err == nil {
+			t.Fatal(raw)
+		}
+	}
+	if _, err := g.copyParams(t.Context(), "wechat", "chat-test", "server_copy_step", json.RawMessage(`{"task_id":"chat-test","action":"continue_copy","path":"other"}`)); err == nil {
+		t.Fatal("changed path")
+	}
+}
+
 func TestProjectDirectoryRoundTrip(t *testing.T) {
 	tools := os.Getenv("AHS_TEST_PROJECT_TOOLS")
 	if tools == "" {
@@ -70,13 +85,13 @@ func TestProjectDirectoryRoundTrip(t *testing.T) {
 	check := func(context.Context) error { return nil }
 	log := func(tooltask.Request, *tooltask.Receipt) error { return nil }
 	type params = map[string]any
-	run := func(op string, args params) params {
+	call := func(op string, args params, want string) params {
 		t.Helper()
 		n++
 		data, _ := json.Marshal(args)
 		raw, err := g.Invoke(ctx, a.Caller, tools, catalog, "turn", n, op, data, check, log)
 		var result params
-		if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result["state"] != "completed" {
+		if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result["state"] != want {
 			t.Fatalf("%s %v %s", op, err, raw)
 		}
 		return result
@@ -86,6 +101,23 @@ func TestProjectDirectoryRoundTrip(t *testing.T) {
 		return nil
 	}); err == nil {
 		t.Fatal("unexpected file permission")
+	}
+	run := func(op string, args params) params { return call(op, args, "completed") }
+	pre := run("server_copy_preview", params{"path": "source", "recursive": true})["result"].(params)
+	start := params{"path": "split", "source": "source", "directory": pre["directory"], "resource_version": pre["resource_version"], "expected_sha256": pre["expected_sha256"], "page_entries": 1}
+	first := call("server_copy", start, "partial")
+	if _, err := os.Stat(filepath.Join(root, "split")); !os.IsNotExist(err) {
+		t.Fatal("partial copy published")
+	}
+	call("server_copy_step", params{"task_id": first["task_id"], "action": "probe_copy"}, "partial")
+	call("server_copy_step", params{"task_id": first["task_id"], "action": "abort_copy"}, "cancelled")
+	if _, err := os.Stat(filepath.Join(root, "split")); !os.IsNotExist(err) {
+		t.Fatal("cancelled copy published")
+	}
+	next := call("server_copy", start, "partial")
+	run("server_copy_step", params{"task_id": next["task_id"], "action": "continue_copy", "page_entries": 5})
+	if data, err := os.ReadFile(filepath.Join(root, "split/sub/demo.txt")); err != nil || string(data) != "contents" {
+		t.Fatal("bad copy", err)
 	}
 	for _, step := range [][3]string{{"server_copy", "source", "copy"}, {"server_rename", "copy", "renamed"}, {"server_move", "renamed", "target/moved"}} {
 		preview := run("server_copy_preview", params{"path": step[1], "recursive": true})["result"].(map[string]any)

@@ -467,10 +467,11 @@ window.createWorkbenchChat = function(host,api,files) {
         for(const item of data.items||[]){
           const stateLabel={completed:"已完成",pending:"待核对",partial:"部分完成",failed:"失败",rejected:"已拒绝",cancelled:"已取消"}[item.state]||"待核对";
           const directoryNames={server_copy:"复制目录",server_rename:"目录改名",server_move:"移动目录",server_delete:"回收目录",server_restore:"恢复目录"};
-          const label=item.directory?directoryNames[item.operation]:names[item.operation];
+          const label=item.probe?"核对进度（续传请用原复制编号）":item.directory?directoryNames[item.operation]:names[item.operation];
           const details=element("details","readonly",element("summary","",label+" · "+item.path+" · "+stateLabel),
             element("p","",ui.prettyTime(item.time)+(item.source?" · 来源 "+item.source:"")),
             element("p","","任务编号 "+item.task));
+          if(item.progress)details.append(element("p","","本次核对 "+item.progress.processed+" / "+item.progress.total+(item.progress.unit==="entries"?" 项":" 字节")));
           if(item.directory)details.append(element("p","","清单 "+item.directory.entries+" 项"+(item.directory.recursive?" · 含子项":" · 空目录")));
           if(item.error)details.append(element("p","",item.error));
           if(item.sha256)details.append(element("p","","SHA-256 "+item.sha256));

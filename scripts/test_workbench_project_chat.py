@@ -31,7 +31,7 @@ class ProjectChat(Model):
             if last["role"] == "tool":
                 receipt = json.loads(text)
                 self.server.results.append(receipt)
-                if receipt.get("state") != "completed":
+                if receipt.get("state") not in ("completed", "partial"):
                     self.reply(dict(choices=[dict(message={"content": "操作被拒绝"}, finish_reason="stop")]))
                     return
             if step < len(self.server.plan):
@@ -41,6 +41,8 @@ class ProjectChat(Model):
                     arguments["resource_version"] = snapshot["resource_version"]
                     if "directory" in snapshot:
                         arguments.update(directory=snapshot["directory"], expected_sha256=snapshot["expected_sha256"])
+                if name == "server_copy_step":
+                    arguments["task_id"] = self.server.results[-1]["task_id"]
                 if name == "server_restore":
                     arguments["restore_id"] = self.server.results[-1]["task_id"]
                 self.server.step += 1
@@ -87,7 +89,7 @@ def exercise(page, folder, model):
     assert (target / "backup/demo.txt").read_bytes() == b"fixture"
     assert model.results[1]["result"]["file_sha256"] == old
     names = {t["function"]["name"] for t in model.calls[0]["tools"]}
-    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit", "server_copy_preview", "server_copy"}
+    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit", "server_copy_preview", "server_copy", "server_copy_step"}
     assert str(target) not in json.dumps(model.calls, ensure_ascii=False)
     project.click()
     click(page, "操作记录")
@@ -121,6 +123,8 @@ def connected(page, folder, model):
     target.mkdir()
     content = b"synthetic"
     (target / "sample.txt").write_bytes(content)
+    (target / "docs").mkdir()
+    (target / "docs/note.txt").write_bytes(content)
     digest = sha256(content).hexdigest()
     model.plan = [("server_read", {"path": "sample.txt", "include_sha256": True}),
                   ("server_copy", {"source": "sample.txt", "path": "copy.txt", "expected_sha256": digest}),
@@ -142,16 +146,23 @@ def connected(page, folder, model):
         click(page, "项目文件")
         dialog = page.get_by_role("dialog", name="项目文件授权")
         dialog.get_by_label("项目目录").fill(str(target))
-        for op in ("复制文件", "回收文件", "恢复文件"):
+        for op in ("复制文件", "回收文件", "恢复文件", "复制目录", "允许处理非空目录及其内容"):
             dialog.get_by_label(op, exact=True).check()
         click(page, "确认授权")
         expect(page.get_by_role("button", name="项目文件", exact=True)).to_have_attribute("aria-pressed", "true")
         send(page, "处理样例", "项目操作已核对")
         assert (target / "copy.txt").read_bytes() == content and len(model.results) == 4
+        model.plan.extend([("server_copy_preview", {"path":"docs","recursive":True}),
+                           ("server_copy", {"source":"docs","path":"backup","page_entries":1}),
+                           ("server_copy_step", {"action":"continue_copy","page_entries":4})])
+        send(page, "处理样例")
+        expect(page.locator(".cw-chat-log .assistant").filter(has_text="项目操作已核对")).to_have_count(2, timeout=20000)
+        assert model.results[5]["state"] == "partial" and (target / "backup/note.txt").read_bytes() == content
         assert "工作站合成角色" in model.calls[0]["messages"][0]["content"]
         click(page, "项目文件")
         click(page, "操作记录")
-        expect(dialog.locator("details")).to_have_count(3)
+        expect(dialog.locator("details")).to_have_count(5)
+        expect(dialog).to_contain_text("复制目录 · backup · 部分完成")
         expect(dialog).to_contain_text(model.results[2]["task_id"])
         click(page, "关闭")
         click(page, "项目文件")
@@ -184,4 +195,4 @@ if __name__ == "__main__":
                 server.shutdown()
                 worker.join()
                 browser.close()
-    print("Project chat passed", "Douyin connected copy/recycle/restore/records" if options.douyin else "Bilibili independent create/read/edit/copy directory/resume/revoke")
+    print("Project chat passed", "Douyin connected copy/recycle/restore/directory continuation/records" if options.douyin else "Bilibili independent create/read/edit/copy directory/resume/revoke")
