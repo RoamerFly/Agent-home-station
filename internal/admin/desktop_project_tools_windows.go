@@ -181,8 +181,8 @@ func (s *projectSession) check(ctx context.Context) error {
 	if err := s.checkIdentity(ctx); err != nil {
 		return err
 	}
-	prog, _, e := projectbridge.Discover(s.host.tools)
-	if e != nil || prog != s.grant.Program {
+	prog, catalog, e := projectbridge.Discover(s.host.tools)
+	if e != nil || prog != s.grant.Program || !projectbridge.SeparatePackages(s.grant.Directory, catalog) {
 		return errDesktopProject
 	}
 	return s.ValidateGenerationSources(ctx)
@@ -230,7 +230,7 @@ func (s *projectSession) prepareProduct(ctx context.Context, name string, args j
 	}
 	p := s.host
 	program, catalog, e := projectbridge.Discover(p.tools)
-	if e != nil || program != s.grant.Program {
+	if e != nil || program != s.grant.Program || !projectbridge.SeparatePackages(s.grant.Directory, catalog) {
 		return "", errDesktopProject
 	}
 	approval, pkg := discover(p.tools, catalog)
@@ -242,7 +242,7 @@ func (s *projectSession) prepareProduct(ctx context.Context, name string, args j
 			return e
 		}
 		prog, current, e := projectbridge.Discover(p.tools)
-		if e != nil || prog != s.grant.Program {
+		if e != nil || prog != s.grant.Program || !projectbridge.SeparatePackages(s.grant.Directory, current) {
 			return errDesktopProject
 		}
 		live, _ := discover(p.tools, current)
@@ -282,7 +282,7 @@ func (s *projectSession) mediaPackage() (portablebridge.Package, error) {
 		return portablebridge.Package{}, mediabridge.ErrAccess
 	}
 	program, catalog, e := projectbridge.Discover(s.host.tools)
-	if e != nil || program != g.Program {
+	if e != nil || program != g.Program || !projectbridge.SeparatePackages(s.grant.Directory, catalog) {
 		return portablebridge.Package{}, errDesktopProject
 	}
 	a, pkg := mediabridge.Discover(s.host.tools, catalog)
@@ -313,7 +313,7 @@ func (s *projectSession) asrPackage() (portablebridge.Package, error) {
 		return portablebridge.Package{}, errDesktopProject
 	}
 	program, catalog, e := projectbridge.Discover(s.host.tools)
-	if e != nil || program != g.Program {
+	if e != nil || program != g.Program || !projectbridge.SeparatePackages(s.grant.Directory, catalog) {
 		return portablebridge.Package{}, errDesktopProject
 	}
 	approval, pkg := asrbridge.Discover(s.host.tools, catalog)
@@ -350,7 +350,7 @@ func (s *projectSession) documentPackage() (documentbridge.Package, error) {
 	}
 	p := s.host
 	program, catalog, err := projectbridge.Discover(p.tools)
-	if err != nil || program != s.grant.Program {
+	if err != nil || program != s.grant.Program || !projectbridge.SeparatePackages(s.grant.Directory, catalog) {
 		return documentbridge.Package{}, errDesktopProject
 	}
 	doc, pkg := documentbridge.Discover(p.tools, catalog)
@@ -386,7 +386,7 @@ func (s *projectSession) List(ctx context.Context) ([]mcptools.Tool, error) {
 		return s.extraTools(), nil
 	}
 	prog, catalog, err := projectbridge.Discover(s.host.tools)
-	if err != nil || projectbridge.Review(ctx, s.grant.Access("wechat"), s.grant.Authorization, s.grant.Program, prog, catalog) != "" {
+	if err != nil || !projectbridge.SeparatePackages(s.grant.Directory, catalog) || projectbridge.Review(ctx, s.grant.Access("wechat"), s.grant.Authorization, s.grant.Program, prog, catalog) != "" {
 		return s.extraTools(), nil
 	}
 	tools := s.grant.Tools()
@@ -483,8 +483,27 @@ func (s *projectSession) Call(ctx context.Context, name string, args json.RawMes
 	}
 	p := s.host
 	prog, catalog, err := projectbridge.Discover(p.tools)
-	if err != nil || prog != s.grant.Program {
+	if err != nil || prog != s.grant.Program || !projectbridge.SeparatePackages(s.grant.Directory, catalog) {
 		return "", errDesktopProject
+	}
+	if op == "server_staged_tasks" {
+		tools, err := s.List(ctx)
+		if err != nil {
+			return "", err
+		}
+		p.mu.Lock()
+		rows, err := p.records()
+		p.mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		var records []projectbridge.StageRecord
+		for _, r := range rows {
+			if r.Grant == s.grant.ID && r.Thread == s.trace.Thread && !r.Cleared {
+				records = append(records, projectbridge.StageRecord{Stage: r.Stage, Task: r.Task, Operation: r.Operation, Path: r.Path, State: r.State, Progress: r.Progress, Probe: r.Probe})
+			}
+		}
+		return s.grant.Tasks(ctx, "wechat", args, records, tools, s.check)
 	}
 	s.ordinal++
 	return s.grant.Invoke(ctx, "wechat", p.tools, catalog, s.trace.TraceID, s.ordinal, op, args, s.check, s.log)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	sb "wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/creatorcoord"
 	"wechat-bot/internal/workbench/reviewdata"
 )
 
@@ -149,11 +150,15 @@ func (l *Library) autoAction(ctx context.Context, q request) (any, error) {
 	now := time.Now()
 	a := l.auto
 	if a == nil {
+		release, err := creatorcoord.Claim(l.base, "douyin", s.NoticeAccount)
+		if err != nil {
+			return nil, err
+		}
 		life, cancel := context.WithCancel(l.life)
 		a = &autoRun{ctx: life, cancel: cancel, login: s.Revision, since: now.Unix(), wake: make(chan struct{}, 1), seen: map[string]bool{}}
 		l.auto = a
 		l.autoView = autoStatus{Next: now.Add(autoInterval).Unix()}
-		go l.watchNotices(a)
+		go func() { defer release(); l.watchNotices(a) }()
 	}
 	life, cancel := context.WithCancel(a.ctx)
 	g := &autoGrant{ctx: life, cancel: cancel, since: now.Unix(), reply: reply, model: model}

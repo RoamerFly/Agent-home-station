@@ -110,7 +110,8 @@ function toolInventory(){
       for(const issue of result.issues) rows.append(element("p","cw-status error",issue));
       for(const item of result.tools) rows.append(element("div","",
         element("strong","",item.id+" · "+item.version),
-        element("div","muted",item.directory),element("div","",item.use)));
+        element("div","muted",item.directory),element("div","",item.use),
+        item.resources ? element("div","muted",item.resources) : null));
     }catch(e){info.textContent=e.message;}
     finally{refresh.disabled=false;}
   }

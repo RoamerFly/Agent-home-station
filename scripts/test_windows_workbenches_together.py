@@ -86,7 +86,8 @@ def exercise(browser, model, root):
         for restart in (False, True):
             with launch(browser, root / "bilibili/Bilibili.exe", root) as bili, \
                     launch(browser, root / "douyin/Douyin.exe", root) as douyin, \
-                    wechat(browser, root) as wx:
+                    ExitStack() as wx_stack:
+                wx = wx_stack.enter_context(wechat(browser, root))
                 if not restart:
                     configure(bili, "蓝窗角色", None, True)
                     configure(douyin, "黑窗角色", None, True)
@@ -106,14 +107,19 @@ def exercise(browser, model, root):
                 wx.locator('.main-nav[data-section="wechat"]').click()
                 wx.locator('.subnav-link[data-section="provider"]').click()
                 expect(wx.locator("#desktop-ai-inherit")).to_be_checked()
+                wx_stack.close()
                 station.locator("#bili-ai-revoke").click()
                 expect(station.locator("#bili-ai-grant")).to_be_visible()
                 send(bili, "撤权后这条不能发出")
                 expect(bili.locator(".cw-chat")).to_contain_text("请先核对工作站连接和授权")
+                assert "黑窗第一条" in chat(douyin, model, "黑窗角色", "independent", False, "黑窗第二条")
+                wx = wx_stack.enter_context(wechat(browser, root))
+                wx.locator('.main-nav[data-section="wechat"]').click()
+                wx.locator('.subnav-link[data-section="provider"]').click()
+                expect(wx.locator("#desktop-ai-inherit")).to_be_checked()
                 wx.locator("#desktop-ai-probe").click()
                 expect(wx.locator("#desktop-ai-result")).to_contain_text("已连接")
-                assert len(model.calls) == 3
-                assert "黑窗第一条" in chat(douyin, model, "黑窗角色", "independent", False, "黑窗第二条")
+                assert len(model.calls) == 4
                 expect(station.locator("#douyin-ai-revoke")).to_be_visible()
                 configure(douyin, "黑窗角色", None)
                 configure(bili, "蓝窗角色", endpoint)
@@ -158,7 +164,7 @@ def main():
         finally:
             browser.close()
             model.shutdown()
-    print("PASS four ZIPs, concurrent desktops, restart, per-app revocation and AI switch, station exit, seven same-model loopback calls")
+    print("PASS four ZIPs, concurrent desktops, WeChat-only restart, per-app revocation and AI switch, station exit, seven same-model loopback calls")
 
 
 if __name__ == "__main__":

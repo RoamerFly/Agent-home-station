@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"wechat-bot/internal/bot"
 	"wechat-bot/internal/linuxnative"
@@ -148,22 +147,7 @@ func (w *WorkerExecution) claimExecution(parent context.Context, run *WorkerRun,
 	verify := func(check context.Context) error { return verifySender(check, native) }
 	native.GuardChanges(func(check context.Context) (func(), error) { return admit(check, native) })
 	w.execution.Store(&stationLogin{native, admit})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if verify(ctx) != nil {
-					return
-				}
-			}
-		}
-	}()
+	done := wechatcoord.Monitor(ctx, verify)
 	return linuxnative.WithExecutionGuard(ctx, verify), executionQueue(runtimeDir, binding.Epoch), func() {
 		cancel()
 		<-done

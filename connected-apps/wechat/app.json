@@ -105,7 +105,7 @@
     "adapter/worker_checkpoint.go": "0b90d1880520bd8e47b5fb867d872ee8dbe0f45e3ffb7a467f6d9070bc47b96b",
     "adapter/worker_checkpoint_test.go": "e9a3bb1aaa15e49a7b3ee36493b54852156390548a38d38ae7734059977244a8",
     "adapter/worker_checkpoint_windows_test.go": "4bcdf45f600ccb5dc6d793738a1a5b19b739385ba0074d0cf1d90e0ef94c7e51",
-    "adapter/worker_execution.go": "9c7031c025cf2a312e3ca5403cc48d2de1fa1110ce39a1eaac4d2c545d57789d",
+    "adapter/worker_execution.go": "b2914c7eb6cdf34faccdd18e883bdcb26baaf41d79cec824e2fffe1e7d4ca5af",
     "adapter/worker_history.go": "b74ce70d15c1e6552c84bf1c1ff2b4a7d41541dd22bf53bd4a2020c1201a31ef",
     "adapter/write_guard.go": "38d0e40f0747b2245e54a2dba5784e98dc9cb1d88a2789dfe75d2c118138f923",
     "capabilities.json": "bbdeb872b36220639af35e56a1bf1a67356e8d0f55235b2b88378eaa55072ccb",

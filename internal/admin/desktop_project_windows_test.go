@@ -296,6 +296,10 @@ func TestDesktopProjectSession(t *testing.T) {
 		upload := params{"path": source + "-staged.txt", "content": "ab", "total_bytes": 4, "payload_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("abcd")))}
 		stage := call("write", upload, "partial")
 		old := stage["task_id"].(string)
+		tasks := call("staged_tasks", params{}, "completed")["tasks"].([]any)
+		if len(tasks) != 1 || tasks[0].(params)["task_id"] != old {
+			t.Fatal(tasks)
+		}
 		call("upload_step", params{"action": "append", "task_id": old, "content": "cd"}, "completed")
 		upload["path"] = source + "-orphan.txt"
 		orphan := call("write", upload, "partial")
@@ -322,6 +326,9 @@ func TestDesktopProjectSession(t *testing.T) {
 		}
 		if _, e = p.action(ctx, desktopApproval{Action: "revoke", Previous: g.ID}); e != nil {
 			t.Fatal(e)
+		}
+		if _, err := s.Call(ctx, "desktop_project_staged_tasks", []byte("{}")); err == nil {
+			t.Fatal("revoked task list")
 		}
 		if _, err := s.Call(ctx, "desktop_project_upload_step", []byte(`{"action":"append","task_id":"`+review.StagedTask+`","content":"cd"}`)); err == nil {
 			t.Fatal("revoked append")

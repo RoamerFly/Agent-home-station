@@ -3,7 +3,6 @@ package admin
 import (
 	"context"
 	"errors"
-	"time"
 
 	"wechat-bot/internal/bot"
 	"wechat-bot/internal/linuxnative"
@@ -87,22 +86,7 @@ func (m *Manager) claimWechatExecution(parent context.Context) (context.Context,
 	m.mu.Lock()
 	m.execution = lease
 	m.mu.Unlock()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if lease.verify(ctx) != nil {
-					return
-				}
-			}
-		}
-	}()
+	done := wechatcoord.Monitor(ctx, lease.verify)
 	return linuxnative.WithExecutionGuard(ctx, lease.verify), func() {
 		cancel(context.Canceled)
 		<-done

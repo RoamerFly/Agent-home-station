@@ -89,7 +89,7 @@ func (c *catalog) request(account string, page int) sb.DouyinCreatorWorksRequest
 	return douyincatalog.NextRequest(page, account, c.Keys[page-1])
 }
 func (l *Library) liveWorks(ctx context.Context, req sb.DouyinCreatorWorksRequest) (sb.DouyinCreatorWorksPage, error) {
-	page, e := l.web.works(ctx, l.profilePath(l.session.Profile), req, ctx.Err)
+	page, e := douyincatalog.Read(ctx, l.life, l.web.works, l.profilePath(l.session.Profile), req, ctx.Err)
 	if e != nil {
 		switch {
 		case errors.Is(e, sb.ErrCreatorWorksChanged):

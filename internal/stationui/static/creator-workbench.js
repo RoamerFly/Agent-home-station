@@ -1216,7 +1216,7 @@
         }
         if (scope !== roundScope() || roundAccess()) return;
         if (cursors) state.expanded = "";
-        roundPage = {scope, trail, next:result.next, scan:result.comment_scan, scanWarning:result.scan_warning};
+        roundPage = {scope, trail, next:result.next, scan:result.comment_scan, scanWarning:result.scan_warning, ownerWarning:result.owner_warning};
         state.platformRetryAt = result.platform_retry_at;
         state.platformStatus = result.platform_status;
         if (result.settings && (!state.automation || result.settings.revision >= state.automation.revision)) {
@@ -1421,6 +1421,9 @@
         }) : null, localDouyin ? null : scan,
         localDouyin ? button("互动通知授权", "quiet", () => openAccount("douyin-notices")) :
         douyin ? button("评论工作台授权", "quiet", () => openAccount("douyin-comment-workbench")) : null));
+      if (!standalone && roundPage?.scope === roundScope() && roundPage.ownerWarning) {
+        content.append(element("p", "cw-status", roundPage.ownerWarning));
+      }
       if (!standalone && !douyin && roundPage?.scope === roundScope() && (state.automation?.likes || state.automation?.replies)) {
         const pos = roundPage.scan;
         if (roundPage.scanWarning) content.append(element("p", "cw-status", roundPage.scanWarning));

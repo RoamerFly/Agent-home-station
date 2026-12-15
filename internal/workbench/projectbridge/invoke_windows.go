@@ -133,6 +133,9 @@ func (g Chat) copyParams(ctx context.Context, caller, task, op string, raw json.
 		if err != nil || prior.TaskID != step.ID || prior.Caller != caller || prior.Tool != projecttask.ID {
 			return nil, tooltask.ErrChanged
 		}
+		if prior.State != "partial" || prior.Operation != "server_copy" {
+			return nil, errors.New("找不到当前授权的可续传复制任务，请先核对项目任务列表和首次复制记录")
+		}
 		return projecttask.CopyStep(prior, step.Action, step.Bytes, step.Entries)
 	}
 	var body map[string]json.RawMessage

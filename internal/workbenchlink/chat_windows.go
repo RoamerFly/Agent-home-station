@@ -19,7 +19,7 @@ func IsPublicTool(name string) bool {
 }
 func IsProjectTool(name string) bool {
 	switch name {
-	case "project_workspace_rvc", "project_workspace_voice", "project_workspace_media", "project_workspace_synthesize", "project_workspace_transcribe", "project_workspace_document_output", "project_workspace_audio", "project_workspace_document", "server_status", "server_upload_step", "server_copy_step", "server_copy_preview", "server_delete_preview", "server_list", "server_search", "server_read", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
+	case "project_workspace_rvc", "project_workspace_voice", "project_workspace_media", "project_workspace_synthesize", "project_workspace_transcribe", "project_workspace_document_output", "project_workspace_audio", "project_workspace_document", "server_status", "server_upload_step", "server_staged_tasks", "server_copy_step", "server_copy_preview", "server_delete_preview", "server_list", "server_search", "server_read", "server_mkdir", "server_write", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
 		return true
 	}
 	return false

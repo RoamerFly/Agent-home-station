@@ -16,6 +16,7 @@ import (
 
 	"wechat-bot/internal/websession"
 	"wechat-bot/internal/workbench/biliplatform"
+	"wechat-bot/internal/workbench/creatorcoord"
 	"wechat-bot/internal/workbench/creatorledger"
 )
 
@@ -308,6 +309,11 @@ func (c *creatorAutomation) stepBiliDanmaku(parent context.Context) {
 	default:
 		return
 	}
+	release, err := creatorcoord.Local("bilibili", a.ID)
+	if err != nil {
+		return
+	}
+	defer release()
 	if worker.account.Scope != a.Scope || worker.account.Cookie != a.Cookie || now.After(worker.verifyAt) {
 		verified, err := c.account(ctx, "bilibili")
 		if err != nil || verified.Scope != a.Scope || verified.Cookie != a.Cookie {

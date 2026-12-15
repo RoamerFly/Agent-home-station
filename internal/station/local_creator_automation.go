@@ -11,11 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/creatorcoord"
 	"wechat-bot/internal/workbench/creatorledger"
 )
 
@@ -29,6 +31,7 @@ type creatorAutomation struct {
 }
 
 type creatorAutomationLane struct {
+	ownerWarning    atomic.Value
 	wake            chan struct{}
 	gateOnce        sync.Once
 	gate            chan struct{}
@@ -201,6 +204,9 @@ func (c *creatorAutomation) routes(owner *websession.Store, mux *http.ServeMux, 
 			return
 		}
 		out := map[string]any{"rounds": result, "settings": settings, "next": next, "limit": limit, "has_more": next != ""}
+		if c.lane(app).ownerWarning.Load() == a.Scope && a.Scope != "" {
+			out["owner_warning"] = creatorcoord.ErrBusy.Error()
+		}
 		if app == "bilibili" {
 			if settings.Likes || settings.Replies {
 				pos, readErr := creatorledger.ReadBiliScan(ctx, db, a.Scope, settings.Revision)
@@ -340,6 +346,11 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	var result creatorCommentScan
 	err := func() error {
 		defer func() { <-gate }()
+		release, claimErr := creatorcoord.Local(a.App, a.ID)
+		if claimErr != nil {
+			return claimErr
+		}
+		defer release()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -432,53 +443,52 @@ func (c *creatorAutomation) step(ctx context.Context, app string) (next time.Tim
 	if err != nil {
 		return
 	}
-	dir := creatorLedgerDir(c.chat.home.dataDir)
-	db, err := creatorledger.Open(ctx, dir)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	driver := creatorledger.Driver{
-		Idle: func(ctx context.Context) {
-			if !bili || b.onLatestWork == nil || !time.Now().After(lane.nextCatalog) {
-				return
-			}
-			lane.nextCatalog = time.Now().Add(5 * time.Minute)
-			if verified, err := c.account(ctx, app); err == nil && verified.Scope == a.Scope {
-				_, _ = b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: 1, PageSize: 1}, verified.Cookie, verified.ID, verified.Nav)
-			}
-		},
-		Scan: func(scan context.Context) error {
-			if bili {
-				if !c.canScanBiliComments(scan, db, a.Scope, time.Now()) {
-					return nil
+	next, err = creatorledger.RunAccount(ctx, a.App, a.ID, creatorLedgerDir(c.chat.home.dataDir), a.Scope, func(db *sql.DB) creatorledger.Driver {
+		return creatorledger.Driver{
+			Idle: func(ctx context.Context) {
+				if !bili || b.onLatestWork == nil || !time.Now().After(lane.nextCatalog) {
+					return
 				}
-				if a.Nav == nil {
-					verified, err := c.account(scan, app)
-					if err != nil {
-						return err
+				lane.nextCatalog = time.Now().Add(5 * time.Minute)
+				if verified, err := c.account(ctx, app); err == nil && verified.Scope == a.Scope {
+					_, _ = b.myWorks(ctx, biliWorkbenchInput{Kind: "video", Page: 1, PageSize: 1}, verified.Cookie, verified.ID, verified.Nav)
+				}
+			},
+			Scan: func(scan context.Context) error {
+				if bili {
+					if !c.canScanBiliComments(scan, db, a.Scope, time.Now()) {
+						return nil
 					}
-					if verified.Scope != a.Scope {
-						return errors.New("B 站账号已切换")
+					if a.Nav == nil {
+						verified, err := c.account(scan, app)
+						if err != nil {
+							return err
+						}
+						if verified.Scope != a.Scope {
+							return errors.New("B 站账号已切换")
+						}
+						a = verified
 					}
-					a = verified
 				}
-			}
-			_, scanErr := c.collect(scan, db, a, "", false)
-			if bili {
-				if pause, active := b.platformBackoff(time.Now()); active {
-					return pause
+				_, scanErr := c.collect(scan, db, a, "", false)
+				if bili {
+					if pause, active := b.platformBackoff(time.Now()); active {
+						return pause
+					}
+				} else if scanErr != nil && ctx.Err() == nil {
+					_, _ = db.ExecContext(ctx, "UPDATE round SET reason=? WHERE scope=? AND state='pending' AND attempts=0 AND reason=''", scanErr.Error(), a.Scope)
 				}
-			} else if scanErr != nil && ctx.Err() == nil {
-				_, _ = db.ExecContext(ctx, "UPDATE round SET reason=? WHERE scope=? AND state='pending' AND attempts=0 AND reason=''", scanErr.Error(), a.Scope)
-			}
-			return nil
-		},
-		Advance: func(ctx context.Context, s creatorAutomationSettings, r creatorRound) creatorledger.Result {
-			return c.advanceResult(ctx, db, a, s, r)
-		},
+				return nil
+			},
+			Advance: func(ctx context.Context, s creatorAutomationSettings, r creatorRound) creatorledger.Result {
+				return c.advanceResult(ctx, db, a, s, r)
+			},
+		}
+	})
+	lane.ownerWarning.Store("")
+	if errors.Is(err, creatorcoord.ErrBusy) {
+		lane.ownerWarning.Store(a.Scope)
 	}
-	next, _ = driver.Tick(ctx, db, dir, a.Scope)
 	return
 }
 

@@ -89,6 +89,7 @@
       for(const item of result.tools){
         line(item.id+' · '+item.version,'strong');
         line(item.directory+' · '+item.use);
+        if(item.resources)line(item.resources);
       }
     }catch(e){info.textContent=e.message;}
     finally{refresh.disabled=false;}

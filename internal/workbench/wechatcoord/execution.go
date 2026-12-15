@@ -142,3 +142,24 @@ func Verify(ctx context.Context, client Identity, scope string) error {
 	}
 	return nil
 }
+
+// Monitor keeps the login guarded until the owner cancels and joins the check.
+func Monitor(ctx context.Context, verify func(context.Context) error) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if verify(ctx) != nil {
+					return
+				}
+			}
+		}
+	}()
+	return done
+}

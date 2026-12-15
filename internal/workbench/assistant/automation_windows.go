@@ -15,6 +15,7 @@ import (
 
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workbench/bilibili"
+	"wechat-bot/internal/workbench/creatorcoord"
 	"wechat-bot/internal/workbenchlink"
 )
 
@@ -213,10 +214,16 @@ func (s *reviewer) control(ctx context.Context, lib autoLibrary, in interactionR
 	}
 	var release func()
 	if !old.active() && v.active() {
-		release, err = lease()
-		if err != nil {
+		local, e := lease()
+		if e != nil {
 			return nil, errors.New("上次互动正在停止，请稍后再试")
 		}
+		account, e := creatorcoord.Claim(s.base, "bilibili", q.Account)
+		if e != nil {
+			local()
+			return nil, e
+		}
+		release = func() { account(); local() }
 	}
 	var disk interaction
 	err = s.record(q.controls(), &disk, func() error {

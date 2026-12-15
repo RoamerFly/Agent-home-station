@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/hostfile"
+	"wechat-bot/internal/workbench/creatorcoord"
 )
 
 // Poll keeps the app's original startup grace period. A short write interval
@@ -209,4 +210,20 @@ func finish(ctx context.Context, db *sql.DB, scope string, r Round, result Resul
 		return none, nil
 	}
 	return time.Unix(next, 0), nil
+}
+
+// RunAccount acquires the shared platform identity before opening any private queue.
+// Keep ownership through receipt persistence and DB shutdown.
+func RunAccount(ctx context.Context, app, account, directory, scope string, configure func(*sql.DB) Driver) (time.Time, error) {
+	release, err := creatorcoord.Local(app, account)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer release()
+	db, err := Open(ctx, directory)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer db.Close()
+	return configure(db).Tick(ctx, db, directory, scope)
 }

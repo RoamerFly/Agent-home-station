@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,19 +18,13 @@ import (
 	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
-	"wechat-bot/internal/workbench/bilibili"
 	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbench/creatorledger"
 )
 
 // Cookie login is independent of the official publication OAuth grant.
 // Only the authenticated workstation owner can access this local controller.
-type videoPermit interface {
-	Prior() string
-	Reserve() error
-	Finish(string) error
-	Close()
-}
+type videoPermit = biliplatform.Permit
 
 type biliWorkbench struct {
 	receiptSnapshot    func(string) (creatorledger.SharedReceipts, error)
@@ -407,173 +400,35 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		normalized.Cookie = ""
 		normalized.BVID = bvid
 		args, _ := json.Marshal(normalized)
-		fp := sha256.Sum256(append([]byte(mid+"\x00"), args...))
-		fingerprint := hex.EncodeToString(fp[:])
-		if raw, err := os.ReadFile(path); err == nil {
-			var saved map[string]any
-			if json.Unmarshal(raw, &saved) != nil {
-				return nil, errors.New("原操作记录无法读取")
-			}
-			if saved["fingerprint"] != fingerprint {
-				return nil, errors.New("请求编号已用于其他操作或账号")
-			}
-			if saved["comments_closed"] != true {
-				// Older records used "accepted" for a target already gone.
-				// Keep the original idempotency key without granting a block.
-				if in.Action == "delete" && biliMap(saved["result"])["already_deleted"] == true {
-					markBiliDeleteMissing(saved)
-				}
-				return saved, nil
-			}
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, err
-			}
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return nil, err
-		}
-		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "target": in.Target, "account_mid": mid, "action": in.Action}
-		var permit videoPermit
-		if b.coordinate != nil {
-			work := bvid
-			if in.Kind == "dynamic" {
-				work = bilibili.DynamicWork(in.DynamicID)
-			}
-			permit, err = b.coordinate(mid, work, in)
-			if err != nil {
-				return nil, err
-			}
-			defer permit.Close()
-			if in.expectedMID != "" {
-				if prior := permit.Prior(); prior != "" {
-					return map[string]any{"state": "not_submitted", "existing_outcome": prior}, nil
-				}
-			}
-		}
-		if in.Action == "like" {
-			pending["liked"] = in.Liked
-		}
-		check := in.beforeWrite
-		started := false
-		in.beforeWrite = func() error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if permit != nil {
-				if err := permit.Reserve(); err != nil {
-					return err
-				}
-			}
-			if check != nil {
-				if err := check(); err != nil {
-					return err
-				}
-			}
-			raw, _ := json.Marshal(pending)
-			if err := hostfile.WritePrivate(path, raw); err != nil {
-				return errors.New("互动操作暂时无法登记")
-			}
-			started = true
-			return nil
-		}
-		data, err := b.write(ctx, in, content, cookie, mid)
-		missing := in.Action == "delete" && data["already_deleted"] == true
-		if permit != nil {
-			state := "accepted"
-			if missing {
-				state = "not_submitted"
-			} else if err != nil {
-				state = "uncertain"
+		job := biliplatform.Interaction{
+			Path: path, Args: args, MID: mid, BVID: bvid, Action: in.Action, Kind: in.Kind, DynamicID: in.DynamicID, Root: in.Root, Target: in.Target, RequestID: in.RequestID, Liked: in.Liked, Automatic: in.expectedMID != "",
+			Before: in.beforeWrite, After: in.afterHumanWrite,
+			Skipped: func(err error) bool {
+				return errors.Is(err, errBiliCleanupChanged) || errors.Is(err, errBiliCleanupThread)
+			},
+			Paused: func(err error) bool {
 				var pause biliBackoff
-				if !started || biliCommentsClosed(err) || biliCommentTargetUnavailable(err) || errors.As(err, &pause) || errors.Is(err, errBiliAppPaused) {
-					state = "not_submitted"
-				}
-			}
-			if e := permit.Finish(state); e != nil {
-				return nil, errors.New("本机互动记录写入失败，请先核对平台结果")
-			}
+				return errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)
+			},
+			Missing: biliCommentTargetUnavailable,
+			Write: func(before func() error) (map[string]any, error) {
+				in.beforeWrite = before
+				return b.write(ctx, in, content, cookie, mid)
+			},
 		}
-		if err != nil {
-			pending["error"] = err.Error()
-			if errors.Is(err, errBiliCleanupChanged) || errors.Is(err, errBiliCleanupThread) {
-				pending["cleanup_skipped"] = true
-			}
-			if biliCommentsClosed(err) {
-				pending["comments_closed"] = true
-				pending["state"] = "comments_closed"
-			}
-			if biliCommentTargetUnavailable(err) {
-				pending["target_unavailable"] = true
-			}
-			var pause biliBackoff
-			if started && (pending["target_unavailable"] == true || pending["comments_closed"] == true || errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)) {
-				// A platform precondition/rate rejection is definitive. The
-				// worker may retry after the published wait. Other submission
-				// errors retain the existing uncertain receipt.
-				if removeErr := os.Remove(path); removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-					started = false
-				}
-			}
-			if !started && pending["comments_closed"] == true {
-				return pending, nil
-			}
-			if !started {
-				pending["state"] = "not_submitted"
-				return pending, nil
-			}
-		} else if missing {
-			pending["result"] = data
-			markBiliDeleteMissing(pending)
-		} else {
-			pending["state"] = "accepted"
-			if !started {
-				pending["matched"] = true
-			}
-			pending["result"] = biliWire(data)
-			if in.verifyCleanup != nil {
-				cleanupRecord.DeletedAt = time.Now().UnixMilli()
-				pending["cleanup_record"] = cleanupRecord
-			}
+		if b.coordinate != nil {
+			job.Claim = func(work string) (videoPermit, error) { return b.coordinate(mid, work, in) }
 		}
-		raw, _ := json.Marshal(pending)
-		if err := hostfile.WritePrivate(path, raw); err != nil {
-			return nil, errors.New("平台操作已执行，回执保存失败；请先核对平台记录")
+		if in.verifyCleanup != nil {
+			job.Cleanup = func() any { cleanupRecord.DeletedAt = time.Now().UnixMilli(); return cleanupRecord }
 		}
-		if pending["state"] == "accepted" && in.afterHumanWrite != nil {
-			if err := in.afterHumanWrite(mid); err != nil {
-				pending["round_warning"] = "平台已接受操作，执行回合暂未同步"
-			}
-		}
-		return pending, nil
+		return job.Execute(ctx)
 	}
-	if in.Page == 0 {
-		in.Page = 1
+	path, q, page, err := biliplatform.CommentPage(content.OID, content.Type, in.Action, in.Root, in.Sort, in.Page, in.PageSize)
+	if err != nil {
+		return nil, err
 	}
-	if in.PageSize == 0 {
-		in.PageSize = biliCommentPageSize
-	}
-	if in.Page < 1 || in.PageSize < 1 || in.PageSize > biliCommentPageSize {
-		return nil, errors.New("页码需大于0，B站评论每页支持1至20条")
-	}
-	sort := "2" // Retain the old ordering for callers that did not choose one.
-	switch in.Sort {
-	case "":
-	case "hot":
-		sort = "1"
-	case "time":
-		sort = "0"
-	default:
-		return nil, errors.New("评论排序需选择热度或时间")
-	}
-	q := url.Values{"oid": {content.OID}, "type": {content.Type}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "sort": {sort}}
-	path := "/x/v2/reply"
-	if in.Action == "thread" {
-		if !biliInteger.MatchString(in.Root) {
-			return nil, errors.New("楼中楼需要主评论编号，每页最多20条")
-		}
-		q.Set("root", in.Root)
-		path += "/reply"
-	}
+	in.Page = page
 	data, err := b.api(ctx, path, q, cookie, false)
 	if biliCommentsClosed(err) {
 		return map[string]any{"comments_closed": true}, nil
@@ -603,13 +458,6 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		biliAddCommentMedia(biliMap(raw))
 	}
 	return biliWire(data), err
-}
-
-func markBiliDeleteMissing(receipt map[string]any) {
-	receipt["state"] = "not_submitted"
-	receipt["target_unavailable"] = true
-	receipt["error"] = "评论已不存在，未确认本次删除"
-	delete(receipt, "cleanup_record")
 }
 
 func (b *biliWorkbench) operationReceiptPath(requestID string) string {

@@ -3,6 +3,7 @@ package biliplatform
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 
@@ -31,7 +32,11 @@ func ReadCommentArea(ctx context.Context, get Get, aid, kind string) ([]CommentT
 	seen := map[string]bool{}
 	total := -1
 	for page := 1; ; page++ {
-		data, err := get(ctx, "/x/v2/reply", url.Values{"oid": {aid}, "type": {kind}, "sort": {"2"}, "pn": {strconv.Itoa(page)}, "ps": {strconv.Itoa(PageSize)}})
+		path, params, _, err := CommentPage(aid, kind, "comments", "", "", page, PageSize)
+		if err != nil {
+			return nil, err
+		}
+		data, err := get(ctx, path, params)
 		if err != nil {
 			return nil, err
 		}
@@ -79,4 +84,36 @@ func ReadCommentArea(ctx context.Context, get Get, aid, kind string) ([]CommentT
 			return threads, nil
 		}
 	}
+}
+
+func CommentPage(oid, kind, action, root, order string, page, size int) (string, url.Values, int, error) {
+	if page == 0 {
+		page = 1
+	}
+	if size == 0 {
+		size = PageSize
+	}
+	if page < 1 || size < 1 || size > PageSize {
+		return "", nil, 0, errors.New("页码需大于0，B站评论每页支持1至20条")
+	}
+	sort := "2" // Retain the old ordering for callers that did not choose one.
+	switch order {
+	case "":
+	case "hot":
+		sort = "1"
+	case "time":
+		sort = "0"
+	default:
+		return "", nil, 0, errors.New("评论排序需选择热度或时间")
+	}
+	q := url.Values{"oid": {oid}, "type": {kind}, "pn": {fmt.Sprint(page)}, "ps": {fmt.Sprint(size)}, "sort": {sort}}
+	path := "/x/v2/reply"
+	if action == "thread" {
+		if !biliInteger.MatchString(root) {
+			return "", nil, 0, errors.New("楼中楼需要主评论编号，每页最多20条")
+		}
+		q.Set("root", root)
+		path += "/reply"
+	}
+	return path, q, page, nil
 }

@@ -62,11 +62,22 @@ func overlapsProject(a, b string) bool {
 	return inside(a, b) || inside(b, a)
 }
 
+// A newly registered external package may overlap a previously approved
+// project. Recheck before exposing tools, reading inputs or committing output.
+func SeparatePackages(dir string, catalog pluginhost.ToolCatalog) bool {
+	for _, t := range catalog.Tools {
+		if t.External && !SeparateDirectory(dir, t.ProgramDirectory("")) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p Program) Validate(base, tools, dir string, ops []string, catalog pluginhost.ToolCatalog) error {
 	if !filepath.IsAbs(dir) || len(ops) == 0 {
 		return errors.New("请选择项目目录和允许的操作")
 	}
-	if overlapsProject(dir, filepath.Join(base, "AgentHome")) || overlapsProject(dir, tools) ||
+	if !SeparatePackages(dir, catalog) || overlapsProject(dir, filepath.Join(base, "AgentHome")) || overlapsProject(dir, tools) ||
 		overlapsProject(dir, filepath.Dir(p.Path)) || overlapsProject(dir, filepath.Join(filepath.Dir(tools), "applications")) ||
 		overlapsProject(dir, filepath.Join(filepath.Dir(tools), "data")) {
 		return errors.New("请选择独立的项目目录，避开程序、账号和配置目录")

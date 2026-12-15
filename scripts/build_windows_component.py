@@ -515,6 +515,8 @@ def instructions(name, exe, key, app, version, *, native=False):
     if app:
         if key in ("bilibili", "douyin"):
             text += r"""
+同一 Windows 用户下，同一平台账号的自动互动由一个进程执行。切换前请先在原窗口停止自动互动，等待当前回合结束。切换不会自动搬移草稿和回执。
+
 ### 核对未收到结果的评论操作
 
 在独立 B 站或抖音工作台打开「角色及设置 → 管理账号与授权 → 本机互动记录」。B 站点「核对互动记录」，抖音点「查看待核对记录」。按作品和评论编号查看哪些操作还没有明确结果，点「定位原评论」会打开作品，展开对应楼层并聚焦评论。此操作不会重新发送。
@@ -1105,19 +1107,27 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.2"
             if wechat_runtime is not None:
-                version = "0.2.37"
+                version = "0.2.38"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.39"
+            version = "0.2.40"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.69"
+            version = "0.2.70"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
         if app:
+            deps = subprocess.check_output(
+                ["go", "list", "-deps", *command[command.index("-tags"):], "./cmd/application-workbench"],
+                cwd=SOURCE, text=True, env=dict(os.environ, GOOS="windows", GOARCH="amd64")).splitlines()
+            desktops = {"wechat-bot/internal/workbench/" + name + "desktop"
+                        for name in ("bili", "douyin", "wechat")}
+            expected = "wechat-bot/internal/workbench/" + ("bili" if key == "bilibili" else key) + "desktop"
+            if "wechat-bot/internal/station" in deps or desktops.intersection(deps) != {expected}:
+                raise ValueError("工作台编译依赖越界或缺少独立入口 " + key)
             command.extend(["-ldflags", "-X main.applicationID=" + key, "./cmd/application-workbench"])
         else:
             command.extend(["-overlay", str(runner_overlay(Path(temp))), "./cmd/project-tool"])

@@ -46,6 +46,8 @@ func (g Rights) Allows(op string) bool {
 	switch op {
 	case "server_status":
 		return true
+	case "server_staged_tasks":
+		return g.Allows("server_copy") || g.Allows("server_upload_step")
 	case "server_upload_step":
 		return g.Allows("server_write") || g.Allows("server_edit")
 	case "server_copy_step":
@@ -89,6 +91,7 @@ func (g Rights) Tools() []mcptools.Tool {
 	const content = `"content":{"type":"string"},` + encoding
 	const offsets = `"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":0}`
 	const expected = `"expected_sha256":{"type":"string","description":"完整文件 file_sha256，不能用 page_sha256"}`
+	add("server_staged_tasks", "列出当前项目授权的分段任务和工具入口。重启后先按任务编号核对，未确认时不要自动重试。按 cursor 和 limit 续查。", page)
 	add("server_status", "列出本会话项目编号与实际权限。", page)
 	add("server_list", "分页列出项目目录内容。", path+","+page)
 	add("server_search", "递归搜索文件名或内容，内容搜索还要有读取权限。", path+","+page+","+content+`,"mode":{"type":"string","enum":["name","content"]},"exclude_dirs":{"type":"array","items":{"type":"string"}},"page_bytes":{"type":"integer","minimum":0},"max_files":{"type":"integer","minimum":0}`, "content")

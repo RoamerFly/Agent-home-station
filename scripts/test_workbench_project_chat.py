@@ -42,7 +42,8 @@ class ProjectChat(Model):
                     if "directory" in snapshot:
                         arguments.update(directory=snapshot["directory"], expected_sha256=snapshot["expected_sha256"])
                 if name in ("server_copy_step","server_upload_step"):
-                    arguments["task_id"] = self.server.results[-1]["task_id"]
+                    last_result = self.server.results[-1]
+                    arguments["task_id"] = last_result["tasks"][0]["task_id"] if "tasks" in last_result else last_result["task_id"]
                 if name == "server_restore":
                     arguments["restore_id"] = self.server.results[-1]["task_id"]
                 self.server.step += 1
@@ -89,8 +90,10 @@ def exercise(page, folder, model):
     assert (target / "backup/demo.txt").read_bytes() == b"fixture"
     assert model.results[1]["result"]["file_sha256"] == old
     names = {t["function"]["name"] for t in model.calls[0]["tools"]}
-    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit", "server_copy_preview", "server_copy", "server_copy_step", "server_upload_step"}
+    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit", "server_copy_preview", "server_copy", "server_copy_step", "server_upload_step", "server_staged_tasks"}
     assert str(target) not in json.dumps(model.calls, ensure_ascii=False)
+    model.plan.extend([("server_copy_preview", {"path":"source","recursive":True}),
+                       ("server_copy", {"source":"source","path":"resumed","page_entries":1})])
     model.plan.append(("server_write", dict(path="split.txt", content="ab", total_bytes=4,
                                            payload_sha256=sha256(b"abcd").hexdigest())))
     send(page, "处理样例")
@@ -113,13 +116,18 @@ def resumed(page, folder, model):
     expect(dialog).to_contain_text("复制目录 · backup · 已完成")
     expect(dialog).to_contain_text(model.results[-1]["task_id"])
     click(page, "关闭")
-    model.plan.extend([("server_upload_step", dict(action="append", content="cd")),
+    model.plan.extend([("server_staged_tasks", {"limit":1}),
+                       ("server_upload_step", dict(action="append", content="cd")),
+                       ("server_staged_tasks", {}),
+                       ("server_copy_step",dict(action="continue_copy",page_entries=10)),
                        ("server_edit", dict(path=file.name, content="xx", expected_sha256=sha256(b"updated").hexdigest(),
                                             total_bytes=4, payload_sha256=sha256(b"xxxx").hexdigest()))])
     send(page, "处理样例")
     expect(page.locator(".cw-chat-log .assistant").filter(has_text="项目操作已核对")).to_have_count(3, timeout=20000)
     assert (target / "split.txt").read_bytes() == b"abcd" and file.read_bytes() == b"updated"
-    assert [r["state"] for r in model.results[-3:]] == ["partial", "completed", "partial"]
+    assert (target / "resumed/demo.txt").read_bytes() == b"fixture"
+    assert model.results[-5]["next_cursor"] and model.results[-3]["tasks"][0]["path"] == "resumed"
+    assert model.results[-1]["state"] == "partial"
     project.click()
     click(page, "退出项目会话")
     tool = folder / "publictools" / "project-development"

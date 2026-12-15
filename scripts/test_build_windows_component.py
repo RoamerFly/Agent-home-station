@@ -22,7 +22,11 @@ class SingleComponentTests(unittest.TestCase):
         self.out = Path(temp.name) / "单组件"
 
     def preview(self, kind="tool", key="project-development"):
+        run = subprocess.run
+
         def compile_go(command, **kwargs):
+            if command[:2] == ["go", "list"]:
+                return run(command, **kwargs)
             self.assertEqual(command[:2], ["go", "build"])
             Path(command[command.index("-o") + 1]).write_bytes(pe())
 
@@ -31,7 +35,7 @@ class SingleComponentTests(unittest.TestCase):
             return builder.build(kind, key, self.out)
 
     def test_bilibili_app_owns_comment_capability(self):
-        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.69")
+        self.assertEqual(self.preview("application", "bilibili")["version"], "0.2.70")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list", "bilibili.comments"})
         instructions = (self.out / "README.md").read_text("utf8")
@@ -45,7 +49,7 @@ class SingleComponentTests(unittest.TestCase):
         self.assertNotIn("图形界面和 AI 设置尚未接入", instructions)
 
     def test_douyin_desktop(self):
-        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.39")
+        self.assertEqual(self.preview("application", "douyin")["version"], "0.2.40")
         row, = check_component(self.out)["applications"]
         self.assertEqual(set(row["capabilities"]), {"tools.list"})
         guide = (self.out / "README.md").read_text("utf8")

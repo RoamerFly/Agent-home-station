@@ -28,48 +28,9 @@ func (p *localDouyinWebObservation) readCreatorWorks(ctx context.Context, access
 	manager.mu.Lock()
 	read, service := manager.readWorks, manager.ctx
 	manager.mu.Unlock()
-	if read == nil {
-		return apphost.ObservationPage{}, apphost.ErrObservationBrowserUnavailable
-	}
-	readCtx, cancel := context.WithTimeout(ctx, stationbrowser.DouyinCreatorWorksTimeout(cursor.Request.Page))
-	defer cancel()
-	stop := context.AfterFunc(service, cancel)
-	defer stop()
-	if err := authorize(); err != nil {
+	result, err := cursor.Observe(ctx, service, read, access.profile, authorize, func() error { return p.creatorWorksAccountChanged(ctx, access) }, localDouyinWebReadError)
+	if err != nil {
 		return apphost.ObservationPage{}, err
-	}
-	result, err := read(readCtx, access.profile, cursor.Request, authorize)
-	if authErr := authorize(); authErr != nil {
-		return apphost.ObservationPage{}, authErr
-	}
-	switch {
-	case errors.Is(err, stationbrowser.ErrCreatorWorksAccountChanged):
-		return apphost.ObservationPage{}, p.creatorWorksAccountChanged(ctx, access)
-	case errors.Is(err, stationbrowser.ErrCreatorWorksListNotObserved):
-		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksListNotObserved
-	case errors.Is(err, stationbrowser.ErrCreatorWorksChanged):
-		return apphost.ObservationPage{}, apphost.ErrObservationWebSnapshotChanged
-	case errors.Is(err, stationbrowser.ErrCreatorWorksResponseTooLarge):
-		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksResponseTooLarge
-	case errors.Is(err, stationbrowser.ErrCreatorWorksOwnerUnverified):
-		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksOwnerUnverified
-	case errors.Is(err, stationbrowser.ErrCreatorWorksAccessRejected):
-		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksAccessRejected
-	case errors.Is(err, stationbrowser.ErrCreatorWorksResponseUnverified), errors.Is(err, stationbrowser.ErrCreatorWorksUnavailable):
-		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksResponseUnverified
-	case errors.Is(err, stationbrowser.ErrCreatorWorksNextUnavailable):
-		if summary := stationbrowser.CreatorWorksNextSummary(err); summary != "" {
-			return apphost.ObservationPage{}, apphost.NewObservationWorksNextFailure(summary)
-		}
-		return apphost.ObservationPage{}, apphost.ErrObservationDouyinWorksNextUnavailable
-	case err != nil:
-		return apphost.ObservationPage{}, localDouyinWebReadError(err)
-	}
-	if result.Account == "" || result.PageKey == "" || cursor.Offset > len(result.Works) {
-		return apphost.ObservationPage{}, apphost.ErrObservationWebSnapshotChanged
-	}
-	if cursor.Account != "" && cursor.Account != result.Account {
-		return apphost.ObservationPage{}, p.creatorWorksAccountChanged(ctx, access)
 	}
 	if err := p.admitCreatorAccount(ctx, access, result.Account); err != nil {
 		return apphost.ObservationPage{}, err
@@ -99,28 +60,9 @@ func (p *localDouyinWebObservation) readCreatorWorks(ctx context.Context, access
 	}
 	mediaFields := p.mediaFollowUps(ctx, access.record)
 	imagesReady := access.record.ImagesEnabled && slices.ContainsFunc(works, douyincatalog.HasImages) && p.creatorImagesReady(ctx)
-	for index, work := range works {
-		title := work.Title
-		if len([]rune(title)) > 160 {
-			title = string([]rune(title)[:160]) + "…"
-		}
-		if title == "" {
-			title = "作品 " + work.ID
-		}
-		fields := []apphost.ObservationField{apphost.ObservationPageText}
-		for _, field := range mediaFields {
-			if p.webObservationAllowed(access, ids[index], field) {
-				fields = append(fields, field)
-			}
-		}
-		if imagesReady && p.webObservationAllowed(access, ids[index], apphost.ObservationImages) {
-			fields = append(fields, apphost.ObservationImages)
-		}
-		page.Chunks = append(page.Chunks, apphost.ObservationChunk{Position: cursor.Offset + index, Text: title + " · " + work.Visibility,
-			SourceID: work.ID, SourceURL: stationbrowser.DouyinCreatorManageURL,
-			FollowUpContentID: ids[index], FollowUpField: apphost.ObservationPageText, FollowUpFields: fields})
-	}
-	return page, nil
+	return cursor.Present(page, works, ids, mediaFields, imagesReady, func(id string, field apphost.ObservationField) bool {
+		return p.webObservationAllowed(access, id, field)
+	})
 }
 
 func (p *localDouyinWebObservation) creatorWorksAccountChanged(ctx context.Context, access localDouyinWebAccess) error {
@@ -143,20 +85,7 @@ func (p *localDouyinWebObservation) recheckCreatorVideo(ctx context.Context, a l
 	m.mu.Lock()
 	read, service := m.readWorks, m.ctx
 	m.mu.Unlock()
-	if read == nil {
-		return apphost.ErrObservationBrowserUnavailable
-	}
-	readCtx, cancel := context.WithTimeout(ctx, stationbrowser.DouyinCreatorWorksTimeout(target.creatorPage.Page))
-	defer cancel()
-	stop := context.AfterFunc(service, cancel)
-	defer stop()
-	if err := authorize(); err != nil {
-		return err
-	}
-	page, err := read(readCtx, a.profile, target.creatorPage, authorize)
-	if denied := authorize(); denied != nil {
-		return denied
-	}
+	page, err := douyincatalog.Read(ctx, service, read, a.profile, target.creatorPage, authorize)
 	if errors.Is(err, stationbrowser.ErrCreatorWorksAccountChanged) || err == nil && page.Account != "" && page.Account != target.creatorAccount {
 		return p.admitCreatorAccount(ctx, a, "")
 	}

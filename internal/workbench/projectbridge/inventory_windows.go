@@ -20,6 +20,7 @@ type ToolInfo struct {
 	Version   string `json:"version"`
 	Directory string `json:"directory"`
 	Use       string `json:"use"`
+	Resources string `json:"resources,omitempty"`
 }
 
 func InspectTools(root string, wechat bool) (Inventory, error) {
@@ -42,7 +43,17 @@ func InspectTools(root string, wechat bool) (Inventory, error) {
 		if t.External {
 			dir = "已登记的外部目录"
 		}
-		out.Tools = append(out.Tools, ToolInfo{ID: t.ID, Version: t.Version, Directory: dir, Use: usage})
+		var resources string
+		if t.Status == "ready" {
+			resources = map[string]string{
+				"rvc":                 "按项目选择换声和分离模型",
+				"station-speech":      "仅可使用本次授权的已登记声线",
+				"audio-cpp":           "转写和合成分别授权，模型目录保持私有",
+				"comfyui":             "仅可调用已授权工作流，安装包不授予自定义节点目录权限",
+				"project-development": "只开放选定项目内的相对路径，分段任务按原授权续办",
+			}[t.ID]
+		}
+		out.Tools = append(out.Tools, ToolInfo{Resources: resources, ID: t.ID, Version: t.Version, Directory: dir, Use: usage})
 	}
 	for _, issue := range catalog.Issues {
 		out.Issues = append(out.Issues, explainIssue(issue))

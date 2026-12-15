@@ -120,7 +120,7 @@ func (s *Store) projectSession(ctx context.Context, base, token string) (project
 		return projectGrant{}, "", errProjectChanged
 	}
 	p, catalog, e := s.projectProgram()
-	if e != nil || p != g.Program {
+	if e != nil || p != g.Program || !projectbridge.SeparatePackages(g.Directory, catalog) {
 		return projectGrant{}, "", errProjectTool
 	}
 	if g.RVC.Tool.Descriptor != "" {
@@ -432,7 +432,7 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		return "", errProjectChanged
 	}
 	p, catalog, err := s.projectProgram()
-	if err != nil || p != g.Program {
+	if err != nil || p != g.Program || !projectbridge.SeparatePackages(g.Directory, catalog) {
 		return "", errProjectTool
 	}
 	chat := projectbridge.Chat{Rights: g.rights(), State: s.projectAccess(g).State, Authorization: g.Authorization, Program: p}
@@ -441,7 +441,7 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 			return e
 		}
 		now, current, e := s.projectProgram()
-		if e != nil || now != g.Program {
+		if e != nil || now != g.Program || !projectbridge.SeparatePackages(g.Directory, current) {
 			return errProjectTool
 		}
 		if op == mediabridge.Name {
@@ -568,6 +568,19 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 		}
 		in := portablebridge.Input{Access: s.projectAccess(g), Version: g.Authorization, Root: "work", Python: audio.Python, Validate: validate, Watch: check}
 		return audiobridge.Invoke(ctx, pkg, in, params, save)
+	}
+	if op == "server_staged_tasks" {
+		var rows []projectEntry
+		if s.record(g.History, &rows, nil) != nil {
+			return "", errProjectChanged
+		}
+		var records []projectbridge.StageRecord
+		for _, r := range rows {
+			if r.Grant == g.ID && !r.Cleared {
+				records = append(records, projectbridge.StageRecord{Stage: r.Stage, Task: r.Task, Operation: r.Operation, Path: r.Path, State: r.State, Progress: r.Progress, Probe: r.Probe})
+			}
+		}
+		return chat.Tasks(ctx, s.app, params, records, g.tools(), validate)
 	}
 	return chat.Invoke(ctx, s.app, s.ProjectTools, catalog, turn, ordinal, op, params, validate, log)
 }

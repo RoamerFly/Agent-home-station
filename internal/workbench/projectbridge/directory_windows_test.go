@@ -151,6 +151,15 @@ func TestProjectDirectoryRoundTrip(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "split")); !os.IsNotExist(err) {
 		t.Fatal("partial copy published")
 	}
+	for _, caller := range []string{"wechat", "douyin"} {
+		raw, _ := json.Marshal(params{"task_id": first["task_id"], "action": "continue_copy"})
+		if _, e := g.Invoke(ctx, caller, tools, catalog, "wrong-app", 1, "server_copy_step", raw, check, log); e == nil {
+			t.Fatal("cross-app continuation", caller)
+		}
+		if _, e := g.Tasks(ctx, caller, json.RawMessage(`{}`), nil, nil, check); e == nil {
+			t.Fatal("cross-app inventory", caller)
+		}
+	}
 	call("server_copy_step", params{"task_id": first["task_id"], "action": "probe_copy"}, "partial")
 	call("server_copy_step", params{"task_id": first["task_id"], "action": "abort_copy"}, "cancelled")
 	if _, err := os.Stat(filepath.Join(root, "split")); !os.IsNotExist(err) {

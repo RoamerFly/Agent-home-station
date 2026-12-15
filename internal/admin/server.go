@@ -18,7 +18,6 @@ import (
 	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/identity"
 	"wechat-bot/internal/linuxnative"
-	"wechat-bot/internal/station"
 	"wechat-bot/internal/stationui"
 	"wechat-bot/internal/websession"
 )
@@ -91,7 +90,7 @@ func newConsoleHandler(manager *Manager, auth *websession.Store, root, standalon
 		apphttp.Register(mux, s.auth, registry)
 		s.accounts.routes(mux)
 		if !standalone {
-			station.RegisterLegacyHomeRoutes(s.auth, mux, manager.fish, manager.managedRoot(), manager.dir)
+			s.registerLegacyHome(mux)
 		}
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]bool{"ok": true}) })
