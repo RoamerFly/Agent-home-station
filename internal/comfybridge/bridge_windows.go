@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"wechat-bot/internal/componentactivity"
 
 	"wechat-bot/internal/comfyui"
 	"wechat-bot/internal/comfyui/workflow"
@@ -68,6 +69,32 @@ func discover(root string) (portablebridge.Approval, portablebridge.Package) {
 		return portablebridge.Approval{}, portablebridge.Package{}
 	}
 	return portablebridge.DiscoverNative(root, "comfyui", ">=0.1.5 <0.2.0", c)
+}
+func (g Grant) lookup(root string, existing bool) (portablebridge.Approval, portablebridge.Package) {
+	if !existing {
+		if g.Music {
+			return discoverMusic(root)
+		}
+		return discover(root)
+	}
+	c, e := pluginhost.DiscoverTools(root)
+	if e != nil {
+		return portablebridge.Approval{}, portablebridge.Package{}
+	}
+	if g.Music {
+		return portablebridge.DiscoverWithFiles(root, "yue", ">=0.1.4 <0.2.0", c.ForExistingJobs("yue"), originalFile, coverFile)
+	}
+	return portablebridge.DiscoverNative(root, "comfyui", ">=0.1.5 <0.2.0", c.ForExistingJobs("comfyui"))
+}
+func (g Grant) Matches(root string, existing bool) bool {
+	current, _ := g.lookup(root, existing)
+	return current.Descriptor != "" && current == g.Tool
+}
+func (g Grant) SessionTool(root string, read, export bool) mcptools.Tool {
+	if !g.Matches(root, false) {
+		return JobsTool()
+	}
+	return g.ModelTool(read, export)
 }
 func (g Grant) args(args []string) []string {
 	if g.Directory != "" {
@@ -160,10 +187,28 @@ func (g Grant) owns(r Record) bool {
 	return false
 }
 func (g Grant) Jobs(store Ledger) ([]Job, error) {
+	release, err := componentactivity.Lock(g.Tool.Directory)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	rows, e := store(nil, false)
+	if e != nil {
+		return nil, e
+	}
 	jobs := []Job{}
 	for i := len(rows) - 1; i >= 0; i-- {
 		if g.owns(rows[i]) {
+			v := rows[i]
+			if len(v.Ticket) > 0 && string(v.Ticket) != "null" {
+				switch v.State {
+				case "completed", "failed", "cancelled", "not_accepted", "not_started":
+				default:
+					if err := componentactivity.RestorePending(g.Tool.Directory, v.Fingerprint, v.ID); err != nil {
+						return nil, err
+					}
+				}
+			}
 			jobs = append(jobs, rows[i].Job)
 		}
 	}
@@ -197,13 +242,20 @@ func (g Grant) InvokeWithInput(ctx context.Context, root, key string, raw []byte
 	if json.Unmarshal(raw, &q) != nil || validate(ctx) != nil || g.Backend.Verify() != nil {
 		return "", ErrAccess
 	}
-	lookup := discover
-	if g.Music {
-		lookup = discoverMusic
-	}
-	current, pkg := lookup(root)
+	existing := JobAction(raw)
+	current, pkg := g.lookup(root, existing)
 	if current.Descriptor == "" || current != g.Tool {
 		return "", ErrAccess
+	}
+	original := validate
+	validate = func(c context.Context) error {
+		if err := original(c); err != nil {
+			return err
+		}
+		if !g.Matches(root, existing) {
+			return ErrAccess
+		}
+		return nil
 	}
 	switch q.Action {
 	case "list":
@@ -310,6 +362,14 @@ func (g Grant) InvokeWithInput(ctx context.Context, root, key string, raw []byte
 			}
 		}
 	}
+	binding := job.Fingerprint
+	if q.Action == "run" {
+		done, e := componentactivity.Reserve(g.Tool.Directory, binding, job.ID, func() error { return validate(ctx) })
+		if e != nil {
+			return "", e
+		}
+		defer done()
+	}
 	data, fail, guard := pkg.ExecuteNative(ctx, tmp, args, validate, watch)
 	var out result
 	ok := json.Unmarshal(data, &out) == nil && out.OK && fail == nil && guard == nil
@@ -336,6 +396,11 @@ func (g Grant) InvokeWithInput(ctx context.Context, root, key string, raw []byte
 		}
 		if _, e = store(&job, false); e != nil {
 			return "", errors.New("保存回执失败，请在本机后端核对任务，勿重复提交")
+		}
+		if job.State == "not_started" || job.State == "not_accepted" {
+			if e = componentactivity.Set(g.Tool.Directory, binding, job.ID, false); e != nil {
+				return "", e
+			}
 		}
 		if guard != nil {
 			return "", guard
@@ -366,6 +431,11 @@ func (g Grant) InvokeWithInput(ctx context.Context, root, key string, raw []byte
 		job.State = out.State
 		if _, e = store(&job, false); e != nil {
 			return "", e
+		}
+		if out.State == "completed" || out.State == "failed" || out.State == "cancelled" {
+			if e = componentactivity.Set(g.Tool.Directory, binding, job.ID, false); e != nil {
+				return "", e
+			}
 		}
 		return encode(map[string]any{"task_id": job.ID, "state": out.State, "count": out.Count})
 	}

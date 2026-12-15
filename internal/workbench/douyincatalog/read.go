@@ -100,3 +100,24 @@ func (cursor Cursor) Present(page apphost.ObservationPage, works []stationbrowse
 	}
 	return page, nil
 }
+
+func RecheckVideo(ctx, service context.Context, read Reader, profile string, request stationbrowser.DouyinCreatorWorksRequest, account, video string, authorize func() error, changed func() error, translate func(error) error) error {
+	page, err := Read(ctx, service, read, profile, request, authorize)
+	if errors.Is(err, stationbrowser.ErrCreatorWorksAccountChanged) || err == nil && page.Account != "" && page.Account != account {
+		return changed()
+	}
+	if errors.Is(err, stationbrowser.ErrCreatorWorksChanged) || errors.Is(err, stationbrowser.ErrCreatorWorksUnavailable) || errors.Is(err, stationbrowser.ErrCreatorWorksNextUnavailable) {
+		return apphost.ErrObservationWebSnapshotChanged
+	}
+	if err != nil {
+		return translate(err)
+	}
+	if page.Account == account && page.PageKey != "" {
+		for _, work := range page.Works {
+			if work.ID == video && work.Video && work.Visibility == "公开" && !work.Reviewing {
+				return nil
+			}
+		}
+	}
+	return apphost.ErrObservationWebSnapshotChanged
+}

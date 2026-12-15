@@ -260,7 +260,7 @@ func (r *readerTurn) externalCheck(ctx context.Context) error {
 	if e != nil || a.Revision != g.Revision || g.Owner == "" || a.Owner != g.Owner || r.host.readerBinding(g.Approved.Program) != g.Owner || !r.host.mediaSourceAllowed(g.Approved.File) {
 		return externalbridge.ErrAccess
 	}
-	return g.Approved.Check(r.host.options.CatalogDirectory)
+	return g.Approved.CheckSession(r.host.options.CatalogDirectory)
 }
 func (r *readerTurn) callExternal(ctx context.Context, raw json.RawMessage) (string, error) {
 	if e := r.externalCheck(ctx); e != nil {

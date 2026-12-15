@@ -57,7 +57,13 @@ type config struct {
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func discover(root string) (portablebridge.Approval, portablebridge.Package, error) {
+	return discoverFor(root, false)
+}
+func discoverFor(root string, existing bool) (portablebridge.Approval, portablebridge.Package, error) {
 	c, e := pluginhost.DiscoverTools(root)
+	if existing {
+		c = c.ForExistingJobs("external-tools")
+	}
 	if e == nil {
 		a, p := portablebridge.Discover(root, "external-tools", ">=0.6.4 <0.7.0", c)
 		if a.Descriptor != "" && p.Files["runtime/ExternalHost.exe"] != "" && p.Files["runtime/main.py"] != "" && slices.ContainsFunc(c.Tools, func(v pluginhost.CatalogTool) bool {
@@ -192,7 +198,10 @@ func Inspect(root, path string) (Review, error) {
 	return r, nil
 }
 func (g Grant) pin(root string) (*localinput.File, portablebridge.Package, error) {
-	a, p, e := discover(root)
+	return g.pinFor(root, false)
+}
+func (g Grant) pinFor(root string, existing bool) (*localinput.File, portablebridge.Package, error) {
+	a, p, e := discoverFor(root, existing)
 	if e != nil || a != g.Program {
 		return nil, p, ErrAccess
 	}
@@ -205,6 +214,16 @@ func (g Grant) pin(root string) (*localinput.File, portablebridge.Package, error
 		return nil, p, ErrAccess
 	}
 	return f, p, nil
+}
+
+// CheckSession retains the original file and executable binding for existing
+// jobs. Invoke separately requires an enabled package for every new action.
+func (g Grant) CheckSession(root string) error {
+	f, _, e := g.pinFor(root, true)
+	if e == nil {
+		f.Close()
+	}
+	return e
 }
 func (g Grant) Check(root string) error {
 	f, _, e := g.pin(root)

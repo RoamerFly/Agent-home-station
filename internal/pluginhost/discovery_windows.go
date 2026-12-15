@@ -69,10 +69,15 @@ func (t CatalogTool) ProgramDirectory(group string) string {
 }
 
 type ToolCatalog struct {
-	pausedProject *CatalogTool
-	Tools         []CatalogTool  `json:"tools"`
-	Issues        []CatalogIssue `json:"issues"`
+	registeredDirs []string
+	pausedProject  *CatalogTool
+	pausedJobs     map[string]CatalogTool
+	Tools          []CatalogTool  `json:"tools"`
+	Issues         []CatalogIssue `json:"issues"`
 }
+
+// RegisteredDirectories also protects paused, conflicting and unavailable packages.
+func (c ToolCatalog) RegisteredDirectories() []string { return slices.Clone(c.registeredDirs) }
 
 func catalogLink(st os.FileInfo) bool {
 	data, ok := st.Sys().(*syscall.Win32FileAttributeData)
@@ -91,6 +96,15 @@ func (c ToolCatalog) ProjectForTask() (CatalogTool, bool) {
 		return *c.pausedProject, true
 	}
 	return CatalogTool{}, false
+}
+
+// ForExistingJobs is only for matching previously approved jobs. Keep
+// paused programs out of normal discovery and of approval selection.
+func (c ToolCatalog) ForExistingJobs(id string) ToolCatalog {
+	if row, ok := c.pausedJobs[id]; ok {
+		c.Tools = []CatalogTool{row}
+	}
+	return c
 }
 
 // DiscoverTools reads only descriptors and indexed members within the selected
@@ -161,6 +175,7 @@ func DiscoverTools(directory string) (ToolCatalog, error) {
 		if ref.Directory == "" {
 			continue
 		}
+		result.registeredDirs = append(result.registeredDirs, ref.Directory)
 		counts[id]++
 		external, e := ref.Open("plugin.json")
 		if e != nil {
@@ -186,6 +201,11 @@ func DiscoverTools(directory string) (ToolCatalog, error) {
 		if refs[row.ID].Disabled {
 			if row.ID == "project-development" && len(row.Dependencies) == 0 {
 				result.pausedProject = &row
+			} else if (row.ID == "external-tools" || row.ID == "comfyui" || row.ID == "yue") && len(row.Dependencies) == 0 {
+				if result.pausedJobs == nil {
+					result.pausedJobs = map[string]CatalogTool{}
+				}
+				result.pausedJobs[row.ID] = row
 			}
 			result.Issues = append(result.Issues, CatalogIssue{Directory: row.Directory, ID: row.ID, Code: "disabled"})
 			continue

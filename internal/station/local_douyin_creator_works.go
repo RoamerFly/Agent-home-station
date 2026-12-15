@@ -85,22 +85,5 @@ func (p *localDouyinWebObservation) recheckCreatorVideo(ctx context.Context, a l
 	m.mu.Lock()
 	read, service := m.readWorks, m.ctx
 	m.mu.Unlock()
-	page, err := douyincatalog.Read(ctx, service, read, a.profile, target.creatorPage, authorize)
-	if errors.Is(err, stationbrowser.ErrCreatorWorksAccountChanged) || err == nil && page.Account != "" && page.Account != target.creatorAccount {
-		return p.admitCreatorAccount(ctx, a, "")
-	}
-	if errors.Is(err, stationbrowser.ErrCreatorWorksChanged) || errors.Is(err, stationbrowser.ErrCreatorWorksUnavailable) || errors.Is(err, stationbrowser.ErrCreatorWorksNextUnavailable) {
-		return apphost.ErrObservationWebSnapshotChanged
-	}
-	if err != nil {
-		return localDouyinWebReadError(err)
-	}
-	if page.Account == target.creatorAccount && page.PageKey != "" {
-		for _, work := range page.Works {
-			if work.ID == target.videoID && work.Video && work.Visibility == "公开" && !work.Reviewing {
-				return nil
-			}
-		}
-	}
-	return apphost.ErrObservationWebSnapshotChanged
+	return douyincatalog.RecheckVideo(ctx, service, read, a.profile, target.creatorPage, target.creatorAccount, target.videoID, authorize, func() error { return p.admitCreatorAccount(ctx, a, "") }, localDouyinWebReadError)
 }

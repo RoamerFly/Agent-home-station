@@ -183,7 +183,7 @@ func (r *readerTurn) tools(ctx context.Context) []mcptools.Tool {
 	share, _ := r.check(ctx, "share-reader", true)
 	tools := (publicbridge.Readers{Web: web, Share: share}).Tools()
 	if r.external != nil && r.externalCheck(ctx) == nil {
-		t := r.external.grant.Approved.ModelTool()
+		t := r.external.grant.Approved.SessionTool(r.host.options.CatalogDirectory)
 		t.Name = nativeExternalName
 		tools = append(tools, t)
 	}

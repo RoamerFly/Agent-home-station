@@ -9,12 +9,30 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+	"wechat-bot/internal/componentactivity"
 
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/strictjson"
 )
 
 const Name = "registered_external"
+
+func (g Grant) SessionTool(root string) mcptools.Tool {
+	if g.Check(root) == nil {
+		return g.ModelTool()
+	}
+	actions := []string{"jobs", "poll"}
+	for _, v := range g.Entries {
+		if v.Action == "start" && v.Cancel {
+			actions = append(actions, "cancel")
+			break
+		}
+	}
+	schema, _ := json.Marshal(map[string]any{"type": "object", "properties": map[string]any{
+		"action": map[string]any{"type": "string", "enum": actions}, "task_id": map[string]string{"type": "string"}},
+		"required": []string{"action"}, "additionalProperties": false})
+	return mcptools.Tool{Name: Name, Description: "外部工具已停用。仅可用 jobs 查询本次授权的已有任务，按原编号 poll 或请求 cancel，不可新提交。", InputSchema: schema}
+}
 
 func (g Grant) ModelTool() mcptools.Tool {
 	actions := []string{"list"}
@@ -76,6 +94,11 @@ func (g Grant) find(id string) (Entry, bool) {
 	return Entry{}, false
 }
 func (g Grant) jobs(store Ledger) ([]Record, error) {
+	release, err := componentactivity.Lock(g.Program.Directory)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	rows, e := store(nil)
 	if e != nil {
 		return nil, e
@@ -84,7 +107,16 @@ func (g Grant) jobs(store Ledger) ([]Record, error) {
 	bind := g.binding()
 	for i := len(rows) - 1; i >= 0; i-- {
 		v := rows[i]
-		if _, ok := g.find(v.Entry); ok && v.Binding == bind {
+		if entry, ok := g.find(v.Entry); ok && v.Binding == bind {
+			if entry.Action == "start" && len(v.Ticket) > 0 && string(v.Ticket) != "null" {
+				switch v.State {
+				case "completed", "failed", "cancelled", "not_accepted", "not_started":
+				default:
+					if err := componentactivity.RestorePending(g.Program.Directory, v.Binding, v.ID); err != nil {
+						return nil, err
+					}
+				}
+			}
 			out = append(out, v)
 		}
 	}
@@ -147,7 +179,9 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 	if _, e := strictjson.Decode(raw); e != nil || strictjson.DecodeKnownFields(raw, &q) != nil || validate(ctx) != nil {
 		return "", ErrAccess
 	}
-	f, p, e := g.pin(root)
+	existing := q.Action == "jobs" || q.Action == "poll" || q.Action == "cancel"
+
+	f, p, e := g.pinFor(root, existing)
 	if e != nil {
 		return "", ErrAccess
 	}
@@ -193,6 +227,9 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 	ticket := filepath.Join(tmp, "task.json")
 	if resume {
 		if q.Action == "poll" && (record.State == "completed" || record.State == "failed") {
+			if e = componentactivity.Set(g.Program.Directory, record.Binding, record.ID, false); e != nil {
+				return "", e
+			}
 			return finished(record)
 		}
 		if record.State != "waiting" || len(record.Ticket) == 0 || q.Action == "cancel" && (!record.CanCancel || !entry.Cancel) {
@@ -230,7 +267,23 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 			return "", e
 		}
 	}
-	data, fail, guard := p.ExecutePublic(ctx, g.Program.Python, args, validate, watch)
+	guarded := func(c context.Context) error {
+		if e := validate(c); e != nil {
+			return e
+		}
+		if !existing {
+			return g.Check(root)
+		}
+		return nil
+	}
+	if q.Action == "start" {
+		done, e := componentactivity.Reserve(g.Program.Directory, record.Binding, record.ID, func() error { return guarded(ctx) })
+		if e != nil {
+			return "", e
+		}
+		defer done()
+	}
+	data, fail, guard := p.ExecutePublic(ctx, g.Program.Python, args, guarded, watch)
 	var out reply
 	valid := json.Unmarshal(data, &out) == nil && safeOutput(f, data)
 	if q.Action == "start" {
@@ -252,8 +305,13 @@ func (g Grant) Invoke(ctx context.Context, root, key string, raw []byte, store L
 		if e = write(store, record, false); e != nil {
 			return "", unknown
 		}
+		if record.State == "completed" || record.State == "failed" || record.State == "waiting" {
+			if e = componentactivity.Set(g.Program.Directory, record.Binding, record.ID, record.State == "waiting"); e != nil {
+				return "", e
+			}
+		}
 	}
-	if guard != nil || validate(ctx) != nil {
+	if guard != nil || guarded(ctx) != nil {
 		return "", ErrAccess
 	}
 	if q.Action == "start" {

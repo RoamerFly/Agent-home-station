@@ -10,10 +10,36 @@ import (
 	"strings"
 	"testing"
 
+	"wechat-bot/internal/componentrefs"
+	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/projecttask"
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/workbenchlink"
 )
+
+func TestDisabledExternalDirectory(t *testing.T) {
+	tools := t.TempDir()
+	parent := t.TempDir()
+	program := filepath.Join(parent, "offline")
+	root, err := os.OpenRoot(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := componentrefs.Edit(root, func(entries componentrefs.Entries) error {
+		entries["external-tools"] = componentrefs.Entry{Directory: program, Disabled: true, Manifest: strings.Repeat("a", 64)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := pluginhost.DiscoverTools(tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SeparatePackages(parent, catalog) || SeparatePackages(filepath.Join(program, "data"), catalog) || !SeparatePackages(filepath.Join(parent, "other"), catalog) {
+		t.Fatal("offline directory protection")
+	}
+}
 
 func TestDirectoryRights(t *testing.T) {
 	g := Chat{Rights: Rights{ID: "current", Ops: []string{"read", "list", "copy_directory", "delete_file"}}}

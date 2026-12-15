@@ -97,7 +97,7 @@ func (s *Store) publicSession(scope, id string) (*publicGrant, string, error) {
 		return nil, "", publicbridge.ErrAccess
 	}
 	if g.external != nil {
-		if e := g.external.Check(s.ProjectTools); e != nil {
+		if e := g.external.CheckSession(s.ProjectTools); e != nil {
 			return nil, "", e
 		}
 		return g, g.scope, nil
@@ -125,7 +125,7 @@ func (s *Store) publicCall(ctx context.Context, q chatRequest, pin chatPin, cfg 
 			if name != externalbridge.Name {
 				return externalbridge.ErrAccess
 			}
-			return x.Check(s.ProjectTools)
+			return x.CheckSession(s.ProjectTools)
 		}
 		available, err := publicbridge.Discover(s.ProjectTools)
 		if err != nil || !q.network.readers.Matches(available) {

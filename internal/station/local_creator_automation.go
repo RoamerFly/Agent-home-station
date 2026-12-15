@@ -642,16 +642,16 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 	for _, event := range events {
 		needsDraft = needsDraft || event.Draft == ""
 	}
-	if needsDraft {
-		check := func() error {
-			if a.App == "douyin" {
-				return c.douyinCheck(ctx, a)
-			}
-			if !c.chat.home.biliWorkbench.interestAccountCurrent(c.chat.home, a) {
-				return errors.New("B 站账号已变化")
-			}
-			return ctx.Err()
+	check := func() error {
+		if a.App == "douyin" {
+			return c.douyinCheck(ctx, a)
 		}
+		if !c.chat.home.biliWorkbench.interestAccountCurrent(c.chat.home, a) {
+			return errors.New("B 站账号已变化")
+		}
+		return ctx.Err()
+	}
+	if needsDraft {
 		interpretCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		work, _ = c.chat.loadCreatorUnderstanding(interpretCtx, a, work, true, check)
 		cancel()
@@ -660,76 +660,48 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 		}
 	}
 	threads := make(map[string]biliReplyThread)
-	for offset := 0; offset < len(events); offset += 30 {
-		batch := events[offset:min(offset+30, len(events))]
-		prompt := make([]creatorReplyTarget, 0, len(batch))
-		for _, event := range batch {
-			if event.Draft != "" {
-				continue
-			}
-			target := verifiedTargets[event.ID]
-			if target.ID == "" {
-				target = creatorReplyTarget{ID: event.ID, Text: event.Text, Author: creatorEvidenceText(event.Author, 100)}
-			}
-			if a.App == "bilibili" {
-				var err error
-				target, err = c.chat.home.biliWorkbench.replyTargetForEvent(ctx, a, event, threads)
-				if err != nil {
-					state := ""
-					switch {
-					case biliCommentTargetUnavailable(err):
-						if err := creatorledger.MarkBiliUnavailable(ctx, db, a.Scope, event); err != nil {
-							return err
-						}
-						continue
-					case errors.Is(err, errBiliReplyAlreadyAccepted):
-						state = "accepted"
-					case biliCommentsClosed(err):
-						state = "comments_closed"
-					case errors.Is(err, errBiliReplyTargetParent):
-						state = "skipped"
-					default:
-						return err
+	return creatorledger.PrepareDrafts(ctx, db, a.Scope, events, func(event creatorComment) (creatorReplyTarget, error) {
+		target := verifiedTargets[event.ID]
+		if target.ID == "" {
+			target = creatorReplyTarget{ID: event.ID, Text: event.Text, Author: creatorEvidenceText(event.Author, 100)}
+		}
+		if a.App == "bilibili" {
+			var err error
+			target, err = c.chat.home.biliWorkbench.replyTargetForEvent(ctx, a, event, threads)
+			if err != nil {
+				state := ""
+				switch {
+				case biliCommentTargetUnavailable(err):
+					if err := creatorledger.MarkBiliUnavailable(ctx, db, a.Scope, event); err != nil {
+						return creatorReplyTarget{}, err
 					}
-					if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", state); err != nil {
-						return err
-					}
-					continue
+					return creatorReplyTarget{}, nil
+				case errors.Is(err, errBiliReplyAlreadyAccepted):
+					state = "accepted"
+				case biliCommentsClosed(err):
+					state = "comments_closed"
+				case errors.Is(err, errBiliReplyTargetParent):
+					state = "skipped"
+				default:
+					return creatorReplyTarget{}, err
 				}
+				if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", state); err != nil {
+					return creatorReplyTarget{}, err
+				}
+				return creatorReplyTarget{}, nil
 			}
-			prompt = append(prompt, target)
 		}
-		if len(prompt) == 0 {
-			continue
+		return target, nil
+	}, func(prompt []creatorReplyTarget) ([]creatorReplyDraft, error) {
+		if err := check(); err != nil {
+			return nil, err
 		}
-		generated, err := generateCreatorReplies(ctx, c.chat, a, work, prompt, false)
+		replies, err := generateCreatorReplies(ctx, c.chat, a, work, prompt, false)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		byID := make(map[string]string, len(prompt))
-		for _, target := range prompt {
-			byID[target.ID] = ""
-		}
-		for _, reply := range generated {
-			byID[reply.ID] = reply.Text
-		}
-		for i := range batch {
-			event := &batch[i]
-			text, generatedForEvent := byID[event.ID]
-			if !generatedForEvent {
-				continue
-			}
-			event.Draft = text
-			field, value := "draft", event.Draft
-			if value == "" {
-				field, value = "reply_state", "skipped"
-			}
-			if err := creatorledger.SaveOutcome(ctx, db, a.Scope, *event, field, value); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+		return replies, check()
+	})
 }
 
 var errCreatorRoundActionWithdrawn = errors.New("回合操作已撤回")

@@ -95,7 +95,10 @@ func checkCreatorTasks(t *testing.T, root string, music bool) {
 			}))
 			defer model.Close()
 			s := &reviewer{New(t.TempDir(), app), chatFixture{}, ctx}
-			s.ProjectTools = filepath.Join(root, "publictools")
+			s.ProjectTools = filepath.Join(t.TempDir(), "publictools")
+			if e := os.CopyFS(s.ProjectTools, os.DirFS(filepath.Join(root, "publictools"))); e != nil {
+				t.Fatal(e)
+			}
 			cfg, e := s.configure(settings{Options: Options{Source: "independent", Provider: "compatible", Model: "fixture", Base: model.URL + "/v1", Thinking: "off"}}, false)
 			if e != nil {
 				t.Fatal(e)
@@ -177,7 +180,18 @@ func checkCreatorTasks(t *testing.T, root string, music bool) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			toolID := "comfyui"
+			if music {
+				toolID = "yue"
+			}
+			setTestPause(t, s.ProjectTools, toolID, true)
+			if _, e = s.comfyCall(ctx, q, chatPin{}, cfg, 91, []byte(args), ctxCheckComfy); e == nil {
+				t.Fatal("run while disabled")
+			}
 			for i, action := range []string{"status", "cancel", "export"} {
+				if action == "export" {
+					setTestPause(t, s.ProjectTools, toolID, false)
+				}
 				args, _ := json.Marshal(map[string]string{"action": action, "task_id": jobs[0].ID, "path": target})
 				out, e := s.comfyCall(ctx, q, chatPin{}, cfg, i+1, args, ctxCheckComfy)
 				if e != nil || action == "status" && !strings.Contains(out, "completed") || action == "cancel" && !strings.Contains(out, fmt.Sprintf(`"cancel_dispatched":%t`, music)) {

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"wechat-bot/internal/componentactivity"
 
 	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/hostfile"
@@ -215,6 +216,13 @@ func switchProgram(source *os.Root, dest string, c component, action string) err
 		return err
 	}
 	defer unlock()
+	if componentactivity.Supported(c.ID) {
+		release, e := componentactivity.Lock(filepath.Join(base.Name(), active))
+		if e != nil {
+			return e
+		}
+		defer release()
+	}
 	refs, err := componentrefs.Load(group)
 	if err != nil {
 		return err

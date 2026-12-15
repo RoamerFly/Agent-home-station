@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"wechat-bot/internal/componentactivity"
+	"wechat-bot/internal/componentrefs"
 
 	_ "modernc.org/sqlite"
 	"wechat-bot/internal/ownerjob"
@@ -25,6 +28,8 @@ var (
 )
 
 type activity struct {
+	serviceDir          string
+	tickets             []string
 	ledgers, unfinished int
 	ownerJobs           []ownerjob.Status
 	jobDirs             map[string]os.FileInfo
@@ -261,6 +266,35 @@ func (a *activity) collect(base *os.Root, c component) error {
 
 func activityCheck(base *os.Root, c component, report bool) (activity, error) {
 	var a activity
+	if componentactivity.Supported(c.ID) {
+		a.serviceDir = filepath.Join(base.Name(), filepath.FromSlash(c.Folder))
+		group, err := workspacefs.OpenExistingDirectory(base, "publictools")
+		if err == nil {
+			refs, e := componentrefs.Load(group)
+			group.Close()
+			if e != nil {
+				return a, e
+			}
+			if path := refs[c.ID].Directory; path != "" {
+				a.serviceDir = path
+			}
+		} else if !os.IsNotExist(err) {
+			return a, err
+		}
+		tickets, e := componentactivity.Tickets(a.serviceDir)
+		a.tickets = tickets
+		n := len(tickets)
+		if e != nil {
+			return a, e
+		}
+		a.unfinished += n
+		if n > 0 && report {
+			fmt.Printf("原服务有 %d 个任务待核对，请用原授权查询至结束。取消请求仍需核对最终状态。\n", n)
+			for _, id := range tickets {
+				fmt.Println("本机任务", id[:24], "切换检查编号", id)
+			}
+		}
+	}
 	if err := a.collect(base, c); err != nil {
 		return a, fmt.Errorf("任务状态无法核实，暂缓切换。%w", err)
 	}
@@ -344,7 +378,25 @@ func reviewActivity(dest string, c component, wait time.Duration, ask func(strin
 		if len(a.ownerJobs) > 0 {
 			prompt += "，C 请求取消指定本机任务"
 		}
+		if len(a.tickets) > 0 {
+			prompt += "，V 归档已在原服务确认结束的检查记录"
+		}
 		switch strings.ToLower(ask(prompt + " ")) {
+		case "v":
+			if len(a.tickets) == 0 {
+				return busyJobs
+			}
+			id := ask("请核对原应用与服务后，输入完整切换检查编号 ")
+			if !slices.Contains(a.tickets, id) {
+				return errors.New("未找到对应检查记录")
+			}
+			if ask("只归档这条切换检查记录，保留原任务与回执。确认原服务任务已结束请输入 已核实结束 ") != "已核实结束" {
+				return busyJobs
+			}
+			if err := componentactivity.Archive(a.serviceDir, id); err != nil {
+				return err
+			}
+			continue
 		case "r":
 			continue
 		case "w":

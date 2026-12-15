@@ -76,7 +76,7 @@ func (s *projectSession) SetTrace(in companion.Input) {
 		return
 	}
 	pin := p.binding(pol.Pin)
-	if useExternal && slices.Contains(pol.PublicOwners, in.Thread) && pin == ext.Pin && ext.Approved.Check(p.tools) == nil {
+	if useExternal && slices.Contains(pol.PublicOwners, in.Thread) && pin == ext.Pin && ext.Approved.CheckSession(p.tools) == nil {
 		s.external = ext
 	}
 	if canGenerate && slices.Contains(pol.PublicOwners, in.Thread) && pin == generation.Pin {
@@ -122,7 +122,7 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 	defer p.mu.Unlock()
 	if s.external.ID != "" {
 		grants, e := p.externalGrants()
-		if e != nil || !pol.Running || !slices.Contains(pol.PublicOwners, s.trace.Thread) || pin != s.external.Pin || grants[s.trace.Thread].ID != s.external.ID || s.external.Approved.Check(p.tools) != nil {
+		if e != nil || !pol.Running || !slices.Contains(pol.PublicOwners, s.trace.Thread) || pin != s.external.Pin || grants[s.trace.Thread].ID != s.external.ID || s.external.Approved.CheckSession(p.tools) != nil {
 			return errDesktopProject
 		}
 	}

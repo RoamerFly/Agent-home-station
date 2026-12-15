@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"wechat-bot/internal/componentactivity"
 
 	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/workspacefs"
@@ -56,6 +57,12 @@ func manage(dest string, c component, action string) error {
 		return err
 	}
 	defer group.Close()
+	var releaseJob func()
+	defer func() {
+		if releaseJob != nil {
+			releaseJob()
+		}
+	}()
 	return componentrefs.Edit(group, func(refs componentrefs.Entries) error {
 		item := refs[c.ID]
 		external := item.Directory != ""
@@ -85,6 +92,20 @@ func manage(dest string, c component, action string) error {
 			item.Python = c.Members["runtime/python/runtime-manifest.json"].SHA256
 			refs[c.ID] = item
 		case "unregister":
+			if external && componentactivity.Supported(c.ID) {
+				release, e := componentactivity.Lock(item.Directory)
+				if e != nil {
+					return e
+				}
+				releaseJob = release
+				n, e := componentactivity.Pending(item.Directory)
+				if e != nil {
+					return e
+				}
+				if n > 0 {
+					return busyJobs
+				}
+			}
 			if !external {
 				return errors.New("没有该组件的外部登记")
 			}

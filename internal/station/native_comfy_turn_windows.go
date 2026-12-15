@@ -122,8 +122,7 @@ func (r *readerTurn) checkWorkflow(ctx context.Context, w *nativeWorkflowTurn, f
 		return comfybridge.ErrAccess
 	}
 	if full {
-		scan := scanToolDirectory(r.host.options.CatalogDirectory)
-		if scan.conflicts[w.kind.id] || r.host.comfyOwner(scan.packages[w.kind.id]) != g.Owner {
+		if !g.Approved.Matches(r.host.options.CatalogDirectory, true) || r.host.readerBinding(g.Approved.Tool) != g.Owner {
 			return comfybridge.ErrAccess
 		}
 	}
@@ -135,7 +134,7 @@ func (r *readerTurn) appendWorkflow(ctx context.Context, w *nativeWorkflowTurn, 
 	}
 	tool := comfybridge.JobsTool()
 	if w.media {
-		tool = w.grant.Approved.ModelTool(w.reference(ctx, false) != nil, w.writer(ctx) != nil)
+		tool = w.grant.Approved.SessionTool(r.host.options.CatalogDirectory, w.reference(ctx, false) != nil, w.writer(ctx) != nil)
 	}
 	tool.Name = w.name()
 	return append(tools, tool)

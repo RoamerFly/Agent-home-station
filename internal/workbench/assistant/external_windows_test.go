@@ -12,10 +12,30 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"wechat-bot/internal/componentactivity"
+	"wechat-bot/internal/componentrefs"
 	"wechat-bot/internal/externalbridge"
 	"wechat-bot/internal/externalbridge/externaltest"
 )
 
+func setTestPause(t *testing.T, tools, id string, paused bool) {
+	t.Helper()
+	root, e := os.OpenRoot(tools)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer root.Close()
+	if e = componentrefs.Edit(root, func(rows componentrefs.Entries) error {
+		if paused {
+			rows[id] = componentrefs.Entry{Disabled: true}
+		} else {
+			delete(rows, id)
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+}
 func TestExternalChat(t *testing.T) {
 	root := os.Getenv("AHS_EXTERNAL_ROOT")
 	if root == "" {
@@ -53,7 +73,10 @@ func TestExternalChat(t *testing.T) {
 			}))
 			defer model.Close()
 			s := New(t.TempDir(), app)
-			s.ProjectTools = filepath.Join(root, "publictools")
+			s.ProjectTools = filepath.Join(t.TempDir(), "publictools")
+			if e := os.CopyFS(s.ProjectTools, os.DirFS(filepath.Join(root, "publictools"))); e != nil {
+				t.Fatal(e)
+			}
 			cfg, e := s.configure(settings{Options: Options{Source: "independent", Provider: "compatible", Model: "fixture", Base: model.URL + "/v1", Thinking: "off"}}, false)
 			if e != nil {
 				t.Fatal(e)
@@ -119,12 +142,30 @@ func TestExternalChat(t *testing.T) {
 				if _, e = call(2, start); e == nil || service.Starts.Load() != 1 {
 					t.Fatal("repeated submit")
 				}
+				program := q.network.external.Program.Directory
+				if n, e := componentactivity.Pending(program); e != nil || n != 1 {
+					t.Fatal("missing pending job", n, e)
+				}
+				setTestPause(t, s.ProjectTools, "external-tools", true)
+				if _, e = call(9, start); e == nil || service.Starts.Load() != 1 {
+					t.Fatal("submitted while paused")
+				}
+				if out, e = call(10, `{"action":"jobs"}`); e != nil || !strings.Contains(out, job.ID) {
+					t.Fatal("missing jobs", out, e)
+				}
+				if n, e := componentactivity.Pending(program); e != nil || n != 1 {
+					t.Fatal("unexpected activity after listing", n, e)
+				}
 				if out, e = call(3, `{"action":"cancel","task_id":"`+job.ID+`"}`); e != nil || !strings.Contains(out, "cancel_ack") {
 					t.Fatal("cancel", out, e)
 				}
 				if out, e = call(4, `{"action":"poll","task_id":"`+job.ID+`"}`); e != nil || !strings.Contains(out, "job-checked") {
 					t.Fatal("poll", out, e)
 				}
+				if n, e := componentactivity.Pending(program); e != nil || n != 0 {
+					t.Fatal("completed job left pending", n, e)
+				}
+				setTestPause(t, s.ProjectTools, "external-tools", false)
 			}
 			if e = os.WriteFile(service.File, []byte("{}"), 0600); e != nil {
 				t.Fatal(e)

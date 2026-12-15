@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"wechat-bot/internal/componentactivity"
 	"wechat-bot/internal/ownerjob"
 	"wechat-bot/internal/workspacefs"
 )
@@ -168,5 +169,55 @@ func TestVersionImpact(t *testing.T) {
 	rows[0].Optional, rows[0].Required = rows[0].Required, nil
 	if checkVersionImpact(rows, "demo", "2.0.0") != nil {
 		t.Fatal("optional requirement blocked switch")
+	}
+}
+
+func TestServiceSwitchBarrier(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	base := t.TempDir()
+	for _, id := range []string{"external-tools", "comfyui", "yue"} {
+		t.Run(id, func(t *testing.T) {
+			c := component{ID: id, Kind: "tool", Folder: "publictools/" + id, Entrypoint: "Tool.exe"}
+			dir := filepath.Join(base, c.Folder)
+			if e := os.MkdirAll(dir, 0700); e != nil {
+				t.Fatal(e)
+			}
+			done, e := componentactivity.Reserve(dir, "binding", strings.Repeat("a", 24), func() error { return nil })
+			if e != nil {
+				t.Fatal(e)
+			}
+			ids, e := componentactivity.Tickets(dir)
+			if e != nil || len(ids) != 1 || ids[0][:24] != strings.Repeat("a", 24) {
+				t.Fatal(ids, e)
+			}
+			if componentactivity.Archive(dir, ids[0]) == nil {
+				t.Fatal("archived live request")
+			}
+			done()
+			for _, action := range []string{"remove", "rollback", "update"} {
+				if e = switchProgram(nil, base, c, action); !errors.Is(e, busyJobs) {
+					t.Fatal(action, e)
+				}
+			}
+			if e = componentactivity.Archive(dir, "../invalid"); e == nil {
+				t.Fatal("accepted invalid id")
+			}
+			answers := []string{"v", ids[0], "已核实结束"}
+			if e = reviewActivity(base, c, 0, func(string) string { v := answers[0]; answers = answers[1:]; return v }); e != nil {
+				t.Fatal(e)
+			}
+			release, e := componentactivity.Lock(dir)
+			if e != nil {
+				t.Fatal(e)
+			}
+			e = componentactivity.RestorePending(dir, "binding", strings.Repeat("a", 24))
+			release()
+			if e != nil {
+				t.Fatal(e)
+			}
+			if n, e := componentactivity.Pending(dir); n != 0 || e != nil {
+				t.Fatal(n, e)
+			}
+		})
 	}
 }

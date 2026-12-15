@@ -65,6 +65,11 @@ func overlapsProject(a, b string) bool {
 // A newly registered external package may overlap a previously approved
 // project. Recheck before exposing tools, reading inputs or committing output.
 func SeparatePackages(dir string, catalog pluginhost.ToolCatalog) bool {
+	for _, registered := range catalog.RegisteredDirectories() {
+		if !SeparateDirectory(dir, registered) {
+			return false
+		}
+	}
 	for _, t := range catalog.Tools {
 		if t.External && !SeparateDirectory(dir, t.ProgramDirectory("")) {
 			return false

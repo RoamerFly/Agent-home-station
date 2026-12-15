@@ -152,12 +152,12 @@ func (s *projectSession) comfyExport() bool {
 func (s *projectSession) extraTools() []mcptools.Tool {
 	tools := s.publicTools()
 	if s.external.ID != "" {
-		t := s.external.Approved.ModelTool()
+		t := s.external.Approved.SessionTool(s.host.tools)
 		t.Name = privateExternalTool
 		tools = append(tools, t)
 	}
 	if s.comfy.ID != "" {
-		t := s.comfy.Approved.ModelTool(s.comfyInput() != nil, s.comfyExport())
+		t := s.comfy.Approved.SessionTool(s.host.tools, s.comfyInput() != nil, s.comfyExport())
 		t.Name = privateComfyTool
 		t.Description = "仅用于本次可信私聊，保存成品不会发送文件。" + t.Description
 		tools = append(tools, t)
