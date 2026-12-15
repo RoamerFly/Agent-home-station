@@ -7,6 +7,40 @@ from playwright.sync_api import expect, sync_playwright
 STATIC = Path(__file__).resolve().parents[1] / "internal/admin/static"
 
 
+def exercise_decision(page):
+    import re
+    html = (STATIC / "index.html").read_text(encoding="utf8")
+    page.set_content(re.sub(r"<script\b[^>]*>.*?</script>", "", html, flags=re.S))
+    page.evaluate("""() => {
+        window.WechatNames={display:(_id, fallback)=>fallback};
+        window.WechatAdmin={api:async()=>({items:[]}),notice:()=>{}};
+        document.querySelector('#app-view').hidden=false;
+    }""")
+    for name in ("controls.js", "refresh.js", "rounds.js", "dialogs.js"):
+        page.add_script_tag(path=str(STATIC / name))
+    logs = (STATIC / "logs.js").read_text(encoding="utf8")
+    page.add_script_tag(content=logs.replace("window.WechatActivity={", "window.WechatActivity={roundRow,"))
+    page.evaluate("""() => {
+        for (const reason of ['social_attention_silent','future_silent','model_chose_silence']) {
+            const [round]=WechatRounds.project(['message_received','model_usage','character_decision'].map((event,i)=>({
+                event, id:String(i), time:new Date(1760000000000+i*1000).toISOString(),
+                thread_id:'test@chatroom',source:'合成群聊',message_id:reason,
+                category:i?'decision':'received',status:['received','recorded','silent'][i],
+                reason:i===2?reason:undefined,usage_purpose:i===1?'social_attention_preflight':undefined
+            })));
+            WechatActivity.roundRow(document.body,round);
+        }
+    }""")
+    cards = page.locator(".round-card")
+    expect(cards.first.locator(".round-status")).to_have_text("已完成 · 未回复")
+    for i, text in enumerate(("群聊预判模型选择保持沉默，本条未回复", "角色选择保持沉默，未记录具体原因", "角色选择保持安静")):
+        cards.nth(i).locator(".round-summary").click()
+        dialog = page.locator("dialog[open]").last
+        expect(dialog).to_contain_text("已完成 · 未回复")
+        expect(dialog.locator(".round-step").last).to_contain_text(text)
+        page.keyboard.press("Escape")
+
+
 def exercise_controls(page):
     page.set_content('<div id="actions"></div><div id="panel"></div>')
     page.add_script_tag(path=str(STATIC / "controls.js"))
@@ -67,7 +101,10 @@ if __name__ == "__main__":
         try:
             tab = browser.new_page()
             tab.set_default_timeout(4000)
+            exercise_decision(tab)
+            tab = browser.new_page()
+            tab.set_default_timeout(4000)
             exercise_controls(tab)
         finally:
             browser.close()
-    print("PASS local Edge receipt stop, authorization failure, resume and rebuild controls")
+    print("PASS local Edge silent decision, receipt stop, authorization failure, resume and rebuild controls")

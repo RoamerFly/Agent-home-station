@@ -72,7 +72,17 @@
  const today=()=>dateKey(new Date().toISOString());
  $('#log-date').value=today();
  const {element: node, button} = window.WechatControls;
- function label(item){const failure=reviewFailure(item);if(failure?.stage==='source_validation')return '发送前来源或对象校验未通过';const value=reasons[item.reason]||events[item.event];return value||'运行状态已更新'}
+ Object.assign(reasons,{social_attention_silent:'群聊预判模型选择保持沉默，本条未回复'});
+ function roundResult(round){
+  if(round.system)return '运行记录';
+  return round.status==='silent'?round.lifecycle+' · 未回复':round.lifecycle;
+ }
+ function label(item){const failure=reviewFailure(item);if(failure?.stage==='source_validation')return '发送前来源或对象校验未通过';if(item.event==='character_decision'&&!reasons[item.reason]){
+   if(item.status==='silent')return '角色选择保持沉默，未记录具体原因';
+   if(item.status==='blocked')return '回复被拦截，未记录具体原因';
+   if(item.status==='wait')return '角色选择等待';
+  }
+  const value=reasons[item.reason]||events[item.event];return value||'运行状态已更新'}
   const tokenCount=value=>Number(value||0).toLocaleString('zh-CN');
   const cacheHitKnown=item=>item.cache_hit_reported===true||Number(item.cache_hit_tokens)>0;
   const elapsed=ms=>ms>=1000?(ms/1000).toFixed(ms<10000?1:0)+' 秒':ms+' 毫秒';
@@ -398,7 +408,7 @@
   });
  }
  function openRound(round){
-  const popup=window.WechatDialogs.open({title:round.source+' · 执行过程',subtitle:time(round.time)+' · '+round.lifecycle});
+  const popup=window.WechatDialogs.open({title:round.source+' · 执行过程',subtitle:time(round.time)+' · '+roundResult(round)});
   if(!round.system){
    const actions=node(popup.body,'div',undefined,'dialog-actions');
    const linked=window.WechatAdmin.getConfig?.()?.desktop_ai?.source==='station';
@@ -452,7 +462,7 @@
   node(overview,'span',preview,'round-preview');
   for(const sent of round.sent)if(sent.content)node(overview,'span','发送：'+sent.content,'round-preview round-sent');
   if(!round.batchSize&&round.received.length>1)node(overview,'small','本轮含 '+round.received.length+' 条消息');
-  const outcome=node(summary,'span',undefined,'round-outcome');node(outcome,'span',round.system?'运行记录':round.lifecycle,'round-status');
+  const outcome=node(summary,'span',undefined,'round-outcome');node(outcome,'span',roundResult(round),'round-status');
   if(round.status==='retrying_model')node(outcome,'small',roundStates.retrying_model);
   const usage=roundUsage(round),tools=roundTools(round);
   node(outcome,'small',[tools.calls?tools.calls+' 次工具':'',round.duration>=1000?(round.duration/1000).toFixed(round.duration<10000?1:0)+' 秒':''].filter(Boolean).join(' / '));
@@ -557,6 +567,6 @@
   const decision=round.timeline.findLast(e=>e.event==='character_decision');
   return decision&&round.status==='silent'?'自主评估 · '+label(decision):'自主发言评估';
  }
- window.WechatActivity={rounds,openRound,openConversation,openSend,roundForMessage,time,activitySummary,status:round=>round.system?'运行记录':window.WechatRounds.groupLabels[round.group],refresh:async()=>{await refresh(true);await loadDate()}};
+ window.WechatActivity={rounds,openRound,openConversation,openSend,roundForMessage,time,activitySummary,status:roundResult,refresh:async()=>{await refresh(true);await loadDate()}};
  window.addEventListener('wechat-admin:logout',()=>{epoch++;dateEpoch++;dateReady=false;dateItems=[];dateTaskStates={};dateSendStates={};datePlanStates={};$('#log-date').value=today();state.items=[];state.taskStates={};state.sendStates={};state.planStates={};state.inbox={loaded:false,states:{}};state.ready=false;$('#log-list').replaceChildren();$('#log-search').value=''});
 })();
