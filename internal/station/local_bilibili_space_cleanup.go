@@ -157,7 +157,7 @@ type biliCleanupRecord struct {
 
 var (
 	errBiliCleanupChanged = errors.New("评论作者或对方拉黑关系已变化，已跳过")
-	errBiliCleanupThread  = errors.New("主评论带有楼中楼，需单独勾选确认")
+	errBiliCleanupThread  = biliplatform.ErrCleanupThread
 )
 
 func biliCleanupHistory(ctx context.Context, db *sql.DB, scope string, offset int) ([]biliCleanupRecord, error) {

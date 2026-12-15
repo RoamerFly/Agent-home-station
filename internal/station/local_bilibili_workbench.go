@@ -470,7 +470,8 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 	if csrf == "" {
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
 	}
-	live, already, err := b.creatorCommentTarget(ctx, cookie, mid, content, in)
+	write := biliplatform.CommentWrite{Action: in.Action, OID: content.OID, Type: content.Type, Root: in.Root, Target: in.Target, Liked: in.Liked, Message: strings.TrimSpace(in.Message)}
+	live, already, err := write.LiveTarget(ctx, b.platformReader(cookie), mid, in.expectedMID != "", in.verifyCleanup != nil && !in.CleanupThread)
 	if err != nil {
 		return nil, err
 	}
@@ -479,7 +480,6 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 			return nil, err
 		}
 	}
-	write := biliplatform.CommentWrite{Action: in.Action, OID: content.OID, Type: content.Type, Root: in.Root, Target: in.Target, Liked: in.Liked, Message: strings.TrimSpace(in.Message)}
 	result, err := write.Submit(ctx, live, already, csrf, mid, in.beforeWrite, func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
 		return b.requestAPI(ctx, path, q, cookie, true, mid)
 	})

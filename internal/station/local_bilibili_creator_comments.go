@@ -88,20 +88,6 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 	return events, nil
 }
 
-func (b *biliWorkbench) creatorCommentTarget(ctx context.Context, cookie, mid string, work biliOwnContent, in biliWorkbenchInput) (map[string]any, bool, error) {
-	root, children, err := b.creatorThread(ctx, cookie, work, in.Root)
-	if err != nil {
-		return nil, false, err
-	}
-	if in.verifyCleanup != nil && in.Target == in.Root && !in.CleanupThread {
-		count, _ := strconv.Atoi(biliString(root["rcount"]))
-		if count > 0 || len(children) > 0 {
-			return nil, false, errBiliCleanupThread
-		}
-	}
-	return biliCreatorCommentTarget(mid, in, root, children)
-}
-
 var (
 	errBiliReplyTargetMissing = biliplatform.ErrMissing
 	errBiliReplyTargetParent  = bilibili.ErrParent

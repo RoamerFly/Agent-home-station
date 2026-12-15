@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"wechat-bot/internal/workbench/bilibili"
 )
 
 // CommentWrite describes the target already verified by the caller. Keep
@@ -16,6 +18,21 @@ type CommentWrite struct {
 	Root, Target string
 	Message      string
 	Liked        bool
+}
+
+var ErrCleanupThread = errors.New("主评论带有楼中楼，需单独勾选确认")
+
+// LiveTarget requires a complete floor before deciding that a reply is
+// missing or that a moderator can delete a root without its own confirmation.
+func (w CommentWrite) LiveTarget(ctx context.Context, get Get, mid string, automatic, protectChildren bool) (map[string]any, bool, error) {
+	root, children, err := Thread(ctx, get, w.OID, w.Type, w.Root)
+	if err != nil {
+		return nil, false, err
+	}
+	if protectChildren && w.Action == "delete" && (w.Target == "" || w.Target == w.Root) && len(children) > 0 {
+		return nil, false, ErrCleanupThread
+	}
+	return bilibili.IndexReplies(mid, root, children).Target(w.Target, w.Action == "reply", automatic, w.Message)
 }
 
 // Form runs before reserving a submission. Do not copy fields from other

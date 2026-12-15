@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workbench/bilibili"
 )
@@ -38,6 +39,19 @@ func (in Interaction) Execute(ctx context.Context) (map[string]any, error) {
 	mid, bvid, path, args := in.MID, in.BVID, in.Path, in.Args
 	fp := sha256.Sum256(append([]byte(mid+"\x00"), args...))
 	fingerprint := hex.EncodeToString(fp[:])
+	// Claim the request before reading its journal. The account lease alone
+	// cannot serialize two different accounts reusing the same request ID.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	unlock, err := hostfile.TryLock(path + ".lock")
+	if err != nil {
+		return nil, errors.New("暂时无法独占此操作记录，请稍后用原请求编号核对")
+	}
+	defer unlock()
 	raw, readErr := os.ReadFile(path)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return nil, errors.New("原操作记录无法读取")
@@ -61,9 +75,6 @@ func (in Interaction) Execute(ctx context.Context) (map[string]any, error) {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
 	}
 	pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "target": in.Target, "account_mid": mid, "action": in.Action}
 	var permit Permit

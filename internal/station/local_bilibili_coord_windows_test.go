@@ -1,15 +1,19 @@
 package station
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"wechat-bot/internal/workbench/bilicoord"
+	"wechat-bot/internal/workbench/biliplatform"
 	"wechat-bot/internal/workbench/creatorledger"
 )
 
@@ -289,5 +293,87 @@ func TestBiliObservedActionsAndMissingDeletion(t *testing.T) {
 	h, err := bilicoord.Read(base, "123")
 	if err != nil || h.Get(work, "101").Delete != "" {
 		t.Fatal("missing comment recorded as accepted", err)
+	}
+}
+
+// Exercise both the request journal and the real Windows account lease with
+// another process. No browser, credential or platform service is involved.
+func TestBiliProcessReplay(t *testing.T) {
+	mode := os.Getenv("BILI_SYNTHETIC_WORKER")
+	dir := os.Getenv("BILI_SYNTHETIC_ROOT")
+	if mode == "" {
+		dir = t.TempDir()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	job := func(mid, key string) biliplatform.Interaction {
+		b := biliWorkbench{dir: dir}
+		return biliplatform.Interaction{Path: b.operationReceiptPath(key), MID: mid, RequestID: key, Args: []byte("synthetic"), Action: "reply", Kind: "video", BVID: "BV1DEMO00001", Root: "101", Target: "101",
+			Claim: func(work string) (biliplatform.Permit, error) {
+				return videoCoordinator(dir)(mid, work, biliWorkbenchInput{Action: "reply", Target: "101"})
+			},
+			Write: func(func() error) (map[string]any, error) { t.Fatal("duplicate write"); return nil, nil }}
+	}
+	if mode == "compete" {
+		for _, input := range []biliplatform.Interaction{job("104", "one"), job("105", "one"), job("104", "two")} {
+			if _, err := input.Execute(ctx); err == nil {
+				t.Fatal("competing request admitted")
+			}
+		}
+		return
+	}
+	if mode == "crash" {
+		in := job("106", "crash")
+		in.Write = func(before func() error) (map[string]any, error) {
+			if err := before(); err != nil {
+				t.Fatal(err)
+			}
+			os.Exit(42)
+			return nil, nil
+		}
+		in.Execute(ctx)
+		t.Fatal("did not reach durable checkpoint")
+	}
+	if mode != "" {
+		t.Fatal("unknown helper mode")
+	}
+	child := func(kind string, code int) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBiliProcessReplay$")
+		cmd.Env = append(os.Environ(), "BILI_SYNTHETIC_WORKER="+kind, "BILI_SYNTHETIC_ROOT="+dir)
+		output, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code {
+			t.Fatalf("%s: %v %s", kind, err, output)
+		}
+	}
+	in := job("104", "one")
+	writes := 0
+	in.Write = func(before func() error) (map[string]any, error) {
+		child("compete", 0)
+		if err := before(); err != nil {
+			t.Fatal(err)
+		}
+		writes++
+		return map[string]any{"rpid": "123"}, nil
+	}
+	for _, request := range []biliplatform.Interaction{in, job("104", "one")} {
+		if result, err := request.Execute(ctx); err != nil || result["state"] != "accepted" {
+			t.Fatal(result, err)
+		}
+	}
+	if writes != 1 {
+		t.Fatal(writes)
+	}
+	if _, err := job("105", "one").Execute(ctx); err == nil {
+		t.Fatal("cross-account receipt reused")
+	}
+	child("crash", 42)
+	if result, err := job("106", "crash").Execute(ctx); err != nil || result["state"] != "unknown" {
+		t.Fatal(result, err)
+	}
+	retry := job("106", "another")
+	retry.Automatic = true
+	if result, err := retry.Execute(ctx); err != nil || result["existing_outcome"] != "uncertain" {
+		t.Fatal(result, err)
 	}
 }
