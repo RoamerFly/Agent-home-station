@@ -10,12 +10,23 @@ import (
 	"embed"
 	"encoding/hex"
 	"net/http"
+	"strings"
+	creatorassets "wechat-bot/internal/stationui/static"
 
 	"wechat-bot/internal/wechatui"
 )
 
-//go:embed static/*.html static/*.js static/*.css static/*.webp static/*.png
+//go:embed static/local-home.* static/obs-panel.js static/creator-workbench-entry.js static/night-sea.webp static/tide-atlas.webp static/whale-girl-cutout.png
 var files embed.FS
+
+// Only the station entry script is host-specific. The desktop applications
+// supply their own entry scripts and share this exact set of page resources.
+func readAsset(name string) ([]byte, error) {
+	if name != "creator-workbench-entry.js" && (strings.HasPrefix(name, "creator-workbench") || strings.HasPrefix(name, "publication-review.") || name == "whale-girl-cutout.webp") {
+		return creatorassets.Files.ReadFile(name)
+	}
+	return files.ReadFile("static/" + name)
+}
 
 type asset struct {
 	file        string
@@ -81,7 +92,7 @@ func ServeLegacy(w http.ResponseWriter, r *http.Request, path string) bool {
 var assetDigests = func() map[string]string {
 	digests := make(map[string]string, len(routes))
 	for route, entry := range routes {
-		data, err := files.ReadFile("static/" + entry.file)
+		data, err := readAsset(entry.file)
 		if err != nil {
 			continue
 		}
@@ -102,7 +113,7 @@ func serve(w http.ResponseWriter, r *http.Request, path string) bool {
 	if !ok {
 		return false
 	}
-	data, err := files.ReadFile("static/" + entry.file)
+	data, err := readAsset(entry.file)
 	if err != nil {
 		return false
 	}

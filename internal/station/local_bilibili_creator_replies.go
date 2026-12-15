@@ -327,7 +327,7 @@ func (b *biliWorkbench) respondBiliDrafts(w http.ResponseWriter, ctx context.Con
 var (
 	errCreatorDraftFormat     = creatorledger.ErrDraftFormat
 	errCreatorDraftMapping    = creatorledger.ErrDraftMapping
-	errCreatorDraftIncomplete = errors.New("评论草稿未全部生成")
+	errCreatorDraftIncomplete = creatorledger.ErrDraftIncomplete
 	errCreatorCommentImages   = errors.New("评论图片或动图暂未识别")
 )
 

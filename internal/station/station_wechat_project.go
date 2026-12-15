@@ -289,7 +289,7 @@ func (p *wechatProjectPolicy) Check(ctx context.Context, j pluginhost.Job, cap p
 func (p *wechatProjectPolicy) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, method string, raw json.RawMessage) (json.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.served || method != "wechat/workspace_request" || !strictjson.Matches(raw, map[string]any{"tool": p.row.Name, "operation": p.row.Operation, "arguments": p.args}) {
+	if p.served || !projectplugin.AllowsMethod(p.row.Permission, method) || !strictjson.Matches(raw, map[string]any{"tool": p.row.Name, "operation": p.row.Operation, "arguments": p.args}) {
 		return nil, errWechatProject
 	}
 	if err := p.Check(ctx, j, cap); err != nil {

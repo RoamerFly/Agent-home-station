@@ -24,6 +24,24 @@ func Capability(permission string) string {
 	return map[string]string{"workspace.read": "project.workspace_read", "workspace.write": "project.workspace_write", "process.execute": "project.workspace_execute"}[permission]
 }
 
+// WorkspaceMethod binds each host operation to its own permission. Hosts
+// advertise this only on project calls. Older peers use the single legacy RPC.
+func WorkspaceMethod(capability string) string {
+	switch capability {
+	case "project.workspace_read":
+		return "station/workspace/read"
+	case "project.workspace_write":
+		return "station/workspace/write"
+	case "project.workspace_execute":
+		return "station/workspace/execute"
+	}
+	return ""
+}
+func AllowsMethod(permission, method string) bool {
+	expected := WorkspaceMethod(Capability(permission))
+	return expected != "" && (method == expected || method == "wechat/workspace_request")
+}
+
 type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`

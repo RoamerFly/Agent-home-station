@@ -74,10 +74,10 @@ class Wire:
         self.outgoing.write(line + '\n')
         self.outgoing.flush()
 
-    def host(self, args):
+    def host(self, args, method):
         self.sequence += 1
         identity = 'project-workspace-' + str(self.sequence)
-        self.write({'jsonrpc': '2.0', 'id': identity, 'method': 'wechat/workspace_request', 'params': args})
+        self.write({'jsonrpc': '2.0', 'id': identity, 'method': method, 'params': args})
         response = self.read()
         if response.get('id') != identity or response.get('jsonrpc') != '2.0' or 'error' in response or not isinstance(response.get('result'), dict):
             raise ValueError('host_request_failed')
@@ -96,7 +96,7 @@ class Wire:
                 method = request.get('method')
                 if method == 'initialize':
                     initialized = True
-                    result = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'project-development', 'version': '0.2.6'}}
+                    result = {'protocolVersion': '2025-06-18', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'project-development', 'version': '0.2.7'}}
                 elif initialized and method == 'ping':
                     result = {}
                 elif initialized and method == 'tools/list':
@@ -106,7 +106,12 @@ class Wire:
                     call_id = params.get('_meta', {}).get('station/call_id')
                     if params.get('name') != {'workspace.read':'project.workspace_read','workspace.write':'project.workspace_write','process.execute':'project.workspace_execute'}.get(TOOLS.get(params.get('arguments', {}).get('tool'), {}).get('permission')) or not isinstance(call_id, str) or len(call_id) != 64:
                         raise ValueError('host_context_required')
-                    result = execute(params.get('arguments'), self.host)
+                    method = params['_meta'].get('station/workspace_method')
+                    if method is None:
+                        method = 'wechat/workspace_request'
+                    elif method != 'station/workspace/' + params['name'].split('_')[-1]:
+                        raise ValueError('workspace_method_mismatch')
+                    result = execute(params.get('arguments'), lambda args: self.host(args, method))
                 else:
                     raise ValueError('method_unavailable')
             except (ValueError, KeyError, TypeError) as e:

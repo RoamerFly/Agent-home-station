@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"wechat-bot/internal/componentactivity"
 
 	"wechat-bot/internal/workspacefs"
 )
@@ -184,5 +186,91 @@ func TestRequiredDependencyBlocksRemoval(t *testing.T) {
 		if checkDependents([]found{row}, "demo") == nil {
 			t.Fatal("required component removable")
 		}
+	}
+}
+
+func TestSwitchProcessExit(t *testing.T) {
+	c := component{ID: "external-tools", Kind: "tool", Folder: "publictools/external-tools", Entrypoint: "Tool.exe", Protocol: 1}
+	active := filepath.FromSlash(c.Folder)
+	if dir := os.Getenv("AHS_TEST_SWITCH_SANDBOX"); dir != "" {
+		base, e := workspacefs.OpenPath(dir)
+		if e != nil {
+			t.Fatal(e)
+		}
+		history, e := workspacefs.EnsureDirectory(base, historyPath(c, ""))
+		if e != nil {
+			t.Fatal(e)
+		}
+		stage := func(folder, version string) snapshot {
+			if e := base.MkdirAll(folder, 0700); e != nil {
+				t.Fatal(e)
+			}
+			body := []byte("synthetic-" + version)
+			doc := fmt.Sprintf(`{"id":"external-tools","host_protocol":1,"version":"%s","source_revision":"1234567890123456789012345678901234567890","standalone":{"entrypoint":"Tool.exe"},"release_channel":"development-preview","files":{"Tool.exe":"%x"}}`, version, sha256.Sum256(body))
+			for name, data := range map[string][]byte{"plugin.json": []byte(doc), "Tool.exe": body} {
+				if e := base.WriteFile(filepath.Join(folder, name), data, 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			tree, e := snapshotAt(base, folder, c)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return tree
+		}
+		old, next := freshName(), freshName()
+		orig := stage(active, "1.0.0")
+		j := journal{ID: c.ID, Active: orig, Pending: &transition{stored{old, orig}, stored{next, stage(historyPath(c, next), "1.0.1")}}}
+		if e = j.save(history); e != nil {
+			t.Fatal(e)
+		}
+		if os.Getenv("AHS_TEST_SWITCH_STEP") == "journal" {
+			os.Exit(71)
+		}
+		if e = base.Rename(active, historyPath(c, old)); e != nil {
+			t.Fatal(e)
+		}
+		if os.Getenv("AHS_TEST_SWITCH_STEP") == "backup" {
+			os.Exit(71)
+		}
+		if e = base.Rename(historyPath(c, next), active); e != nil {
+			t.Fatal(e)
+		}
+		os.Exit(71)
+	}
+	for _, step := range []string{"journal", "backup", "installed"} {
+		t.Run(step, func(t *testing.T) {
+			t.Setenv("LOCALAPPDATA", t.TempDir())
+			dir := t.TempDir()
+			child := exec.Command(os.Args[0], "-test.run=^TestSwitchProcessExit$")
+			child.Env = append(os.Environ(), "AHS_TEST_SWITCH_SANDBOX="+dir, "AHS_TEST_SWITCH_STEP="+step)
+			if output, e := child.CombinedOutput(); e == nil || child.ProcessState == nil || child.ProcessState.ExitCode() != 71 {
+				t.Fatalf("%v %s", e, output)
+			}
+			receipt := filepath.Join(dir, "receipt.txt")
+			if e := os.WriteFile(receipt, []byte("new"), 0600); e != nil {
+				t.Fatal(e)
+			}
+			program := filepath.Join(dir, active)
+			if step == "installed" {
+				if e := componentactivity.Set(program, "binding", "test", true); e != nil {
+					t.Fatal(e)
+				}
+				if e := switchProgram(nil, dir, c, "recover"); e == nil {
+					t.Fatal("replaced active program")
+				}
+				if e := componentactivity.Set(program, "binding", "test", false); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if e := switchProgram(nil, dir, c, "recover"); e != nil {
+				t.Fatal(e)
+			}
+			for path, want := range map[string]string{filepath.Join(program, "Tool.exe"): "synthetic-1.0.0", receipt: "new"} {
+				if data, e := os.ReadFile(path); e != nil || string(data) != want {
+					t.Fatal(path, e)
+				}
+			}
+		})
 	}
 }

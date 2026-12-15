@@ -7,6 +7,7 @@ import (
 
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/projectplugin"
 )
 
 // ServicePolicy is an optional, host-owned authority proxy. Plugins receive no
@@ -109,8 +110,7 @@ func serviceContext(ctx context.Context, policy CallPolicy, job pluginhost.Job, 
 			if p == "network" && job.Plugin == "external-tools" && cap.ID == "external.mcp_request" && method == "wechat/external_mcp" {
 				allowed = true
 			}
-			if job.Plugin == "project-development" && method == "wechat/workspace_request" &&
-				(cap.ID == "project.workspace_read" && p == "workspace.read" || cap.ID == "project.workspace_write" && p == "workspace.write" || cap.ID == "project.workspace_execute" && p == "process.execute") {
+			if job.Plugin == projectplugin.ID && cap.ID == projectplugin.Capability(p) && projectplugin.AllowsMethod(p, method) {
 				allowed = true
 			}
 			// Local transcription is a bounded host adapter for one verified

@@ -322,7 +322,7 @@ func (p *projectPluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap p
 func (p *projectPluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, method string, raw json.RawMessage) (json.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if method != "wechat/workspace_request" || p.requested || j.ID == "" {
+	if !projectplugin.AllowsMethod(p.tool.Permission, method) || p.requested || j.ID == "" {
 		return nil, errors.New("project_plugin_service_denied")
 	}
 	if err := p.Check(ctx, j, cap); err != nil {

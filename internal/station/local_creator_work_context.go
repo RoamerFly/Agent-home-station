@@ -9,21 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"wechat-bot/internal/workbench/creatorledger"
 
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/workspacefs"
 )
 
-type creatorWorkContext struct {
-	WorkID        string `json:"work_id"`
-	Title         string `json:"title"`
-	Description   string `json:"description"`
-	Recognition   string `json:"recognition"`
-	Audio         string `json:"audio,omitempty"`
-	Understanding string `json:"understanding,omitempty"`
-	OwnerNote     string `json:"-"`
-	SourceKey     string `json:"source_key,omitempty"`
-}
+type creatorWorkContext = creatorledger.WorkContext
 
 func creatorWorkContextPath(data string, account creatorPlatformAccount, work string) string {
 	scope := localCheckpointKey("creator-work-context-v1", account.Fish, account.Owner, account.App, account.ID)

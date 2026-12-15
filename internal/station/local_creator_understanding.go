@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+	"wechat-bot/internal/workbench/creatorledger"
 
 	"wechat-bot/internal/billing"
 	"wechat-bot/internal/companion"
@@ -23,14 +24,7 @@ type creatorUnderstandingRecord struct {
 }
 
 func creatorEvidenceText(text string, limit int) string {
-	text = strings.TrimSpace(text)
-	for i := range text {
-		if limit == 0 {
-			return text[:i] + "…"
-		}
-		limit--
-	}
-	return text
+	return creatorledger.EvidenceText(text, limit)
 }
 
 func creatorUnderstandingEvidence(work creatorWorkContext) []byte {

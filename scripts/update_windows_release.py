@@ -430,13 +430,13 @@ def restore_bot_state(release, before, timeout):
         raise RuntimeError("Cannot confirm the bot resumed after the release restart") from error
 
 
-def probe_health(release, process, timeout, account):
+def probe_health(release, process, timeout, account, *, require_login=False):
     token_path = physical(release / "data/applications/wechat/native/api-token")
     token = token_path.read_text(encoding="utf-8-sig").strip()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     last_check = "waiting for management services"
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and process.poll() is None:
+    while time.monotonic() < deadline and (process is None or process.poll() is None):
         try:
             for port in PORTS[:2]:
                 with opener.open(f"http://127.0.0.1:{port}/healthz", timeout=2) as response:
@@ -454,10 +454,13 @@ def probe_health(release, process, timeout, account):
                 try:
                     login = native_read(f"/v1/accounts/{account}")
                 except urllib.error.HTTPError as error:
-                    if error.code == 404:
-                        return False
-                    raise
-                return login.get("authenticated") is True and login.get("connection") == "online"
+                    if error.code != 404:
+                        raise
+                    login = {}
+                online = login.get("authenticated") is True and login.get("connection") == "online"
+                if online or not require_login:
+                    return online
+                last_check = "native account has not resumed its online session"
         except (OSError, ValueError):
             last_check = "a local health endpoint is unavailable"
         time.sleep(1)
@@ -475,9 +478,13 @@ def main():
     parser.add_argument("--keep-stopped", action="store_true", help="Apply and verify files without starting account services")
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--native-account", default="desktop")
+    parser.add_argument("--require-native-login", action="store_true",
+                        help="Require an online account before stopping and after restart, including rollback")
     args = parser.parse_args()
     if os.name != "nt" or args.timeout <= 0:
         parser.error("Windows and a positive timeout are required")
+    if args.require_native_login and (args.keep_stopped or not args.apply):
+        parser.error("--require-native-login requires --apply and a restart")
     if args.keep_stopped and not args.apply:
         parser.error("--keep-stopped requires --apply")
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.native_account):
@@ -541,6 +548,11 @@ def update(args, release, work):
     if not old_report["ok"]:
         raise ValueError("Existing release migration manifest is invalid")
     bot_before = None
+    health_options = {"require_login": True} if getattr(args, "require_native_login", False) else {}
+    if health_options:
+        if len(running_release_pids(release / EXE)) != 1:
+            raise RuntimeError("Cannot verify a running workstation for online update")
+        probe_health(release, None, args.timeout, args.native_account, **health_options)
     if args.keep_stopped:
         if running_release_pids(release / EXE):
             raise RuntimeError("Stop the workstation launcher before a keep-stopped update")
@@ -579,7 +591,7 @@ def update(args, release, work):
             write_json(work / "result.json", {"updated": True, "kept_stopped": True, "healthy": None, "native_login": None})
             return
         process = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup)
-        native_login = probe_health(release, process, args.timeout, args.native_account)
+        native_login = probe_health(release, process, args.timeout, args.native_account, **health_options)
         restore_bot_state(release, bot_before, args.timeout)
         write_json(work / "result.json", {"updated": True, "restarted": True,
                                           "healthy": True, "native_login": native_login})
@@ -600,7 +612,7 @@ def update(args, release, work):
         recovered = None
         try:
             recovered = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup)
-            native_login = probe_health(release, recovered, args.timeout, args.native_account)
+            native_login = probe_health(release, recovered, args.timeout, args.native_account, **health_options)
             restore_bot_state(release, bot_before, args.timeout)
             write_json(work / "result.json", {"updated": False, "rolled_back": True,
                                               "restarted": True, "healthy": True, "native_login": native_login})

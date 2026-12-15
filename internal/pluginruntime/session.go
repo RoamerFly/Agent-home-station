@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/projectplugin"
 )
 
 type session struct {
@@ -146,6 +147,9 @@ func (s *session) Call(ctx context.Context, c pluginhost.Invocation, tool string
 	_, _ = hash.Write(s.callSalt[:])
 	_, _ = hash.Write(bound)
 	meta["station/call_id"] = hex.EncodeToString(hash.Sum(nil))
+	if method := projectplugin.WorkspaceMethod(tool); method != "" {
+		meta["station/workspace_method"] = method
+	}
 	metadataBytes := 0
 	for key, raw := range metadata {
 		if !safeCallMetadataKey(key) || len(raw) == 0 || !json.Valid(raw) {

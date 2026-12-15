@@ -221,6 +221,24 @@ class UpdateTests(unittest.TestCase):
             with patch("update_windows_release.urllib.request.build_opener", return_value=Opener()):
                 self.assertFalse(probe_health(release, SimpleNamespace(poll=lambda: None), 1, "desktop"))
 
+                with self.assertRaisesRegex(RuntimeError, "online session"):
+                    probe_health(release, None, 0.1, "desktop", require_login=True)
+
+                class Reconnecting(Opener):
+                    attempts = 0
+
+                    def open(self, request, timeout):
+                        if not isinstance(request, str) and "/v1/accounts/" in request.full_url:
+                            self.attempts += 1
+                            if self.attempts == 2:
+                                return Response(b'{"authenticated":true,"connection":"online"}')
+                        return super().open(request, timeout)
+
+                retry = Reconnecting()
+                with patch("update_windows_release.urllib.request.build_opener", return_value=retry):
+                    self.assertTrue(probe_health(release, None, 2, "desktop", require_login=True))
+                    self.assertEqual(retry.attempts, 2)
+
     def test_failed_replacement_restores_and_restarts_previous_release(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

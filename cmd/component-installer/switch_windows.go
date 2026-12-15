@@ -101,6 +101,11 @@ func (j *journal) recover(base, history *os.Root, c component) error {
 			return err
 		}
 		if _, err := base.Lstat(active); err == nil {
+			// A new program may already have accepted work before the installer
+			// exited. Do not detach that program from its outstanding receipts.
+			if _, err = activityCheck(base, c, false); err != nil {
+				return err
+			}
 			if err = ensureMatch(base, active, c, t.After.Tree); err != nil {
 				return err
 			}
