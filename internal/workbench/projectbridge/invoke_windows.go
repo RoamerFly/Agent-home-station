@@ -22,11 +22,11 @@ type DirectoryRecord struct {
 	Entries   int  `json:"entries"`
 }
 
-// CopyProbe distinguishes a progress check from a resumable page in history.
-func CopyProbe(req tooltask.Request) bool {
+// ProgressProbe distinguishes a progress check from an actual write.
+func ProgressProbe(req tooltask.Request) bool {
 	type mode struct{ Probe bool }
-	var p struct{ Transfer, Batch mode }
-	return req.Operation == "server_copy" && json.Unmarshal(req.Parameters, &p) == nil && (p.Transfer.Probe || p.Batch.Probe)
+	var p struct{ Transfer, Batch, Upload mode }
+	return json.Unmarshal(req.Parameters, &p) == nil && (p.Transfer.Probe || p.Batch.Probe || p.Upload.Probe)
 }
 
 type Chat struct {
@@ -47,6 +47,17 @@ func (g Chat) invoke(ctx context.Context, caller, tools string, catalog pluginho
 		return "", errors.New("请重新核对项目授权")
 	}
 	task := fmt.Sprintf("chat-%x", sha256.Sum256([]byte(fmt.Sprintf("%s:%s:%d", g.ID, turn, ordinal))))
+	if !generated && (op == "server_write" || op == "server_edit" || op == "server_upload_step") {
+		var err error
+		op, params, err = g.uploadParams(ctx, caller, task, op, params)
+		if err != nil {
+			return "", err
+		}
+		if !g.Allows(op) {
+			return "", tooltask.ErrDenied
+		}
+		generated = true
+	}
 	if op == "server_copy" || op == "server_copy_step" {
 		var err error
 		params, err = g.copyParams(ctx, caller, task, op, params)

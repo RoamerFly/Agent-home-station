@@ -2,14 +2,17 @@ package admin
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"wechat-bot/internal/portablebridge"
+	"wechat-bot/internal/projecttask"
 
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/documentbridge"
@@ -290,6 +293,16 @@ func TestDesktopProjectSession(t *testing.T) {
 			}
 			m.config.AI.Revision = "test-" + source
 		}
+		upload := params{"path": source + "-staged.txt", "content": "ab", "total_bytes": 4, "payload_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("abcd")))}
+		stage := call("write", upload, "partial")
+		old := stage["task_id"].(string)
+		call("upload_step", params{"action": "append", "task_id": old, "content": "cd"}, "completed")
+		upload["path"] = source + "-orphan.txt"
+		orphan := call("write", upload, "partial")
+		review := desktopApproval{Action: "review-staging", StagedTask: orphan["task_id"].(string)}
+		if _, err := p.action(ctx, review); err == nil {
+			t.Fatal("live grant cleanup")
+		}
 		g, e := p.load()
 		if e != nil {
 			t.Fatal(e)
@@ -310,6 +323,32 @@ func TestDesktopProjectSession(t *testing.T) {
 		if _, e = p.action(ctx, desktopApproval{Action: "revoke", Previous: g.ID}); e != nil {
 			t.Fatal(e)
 		}
+		if _, err := s.Call(ctx, "desktop_project_upload_step", []byte(`{"action":"append","task_id":"`+review.StagedTask+`","content":"cd"}`)); err == nil {
+			t.Fatal("revoked append")
+		}
+		preview, err := p.action(ctx, review)
+		if err != nil {
+			t.Fatal(err)
+		}
+		staged := preview.(projecttask.CleanupPreview)
+		if staged.Bytes != 2 || staged.Confirmation == "" {
+			t.Fatal(staged)
+		}
+		review.Confirmation = "invalid"
+		if _, err := p.action(ctx, review); err == nil {
+			t.Fatal("invalid confirmation")
+		}
+		review.Confirmation = staged.Confirmation
+		result, err := p.action(ctx, review)
+		if err != nil || !result.(projecttask.CleanupPreview).Removed {
+			t.Fatal(result, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, source+"-orphan.txt")); !os.IsNotExist(err) {
+			t.Fatal("published revoked file")
+		}
+		if saved, err := os.ReadFile(filepath.Join(root, source+"-staged.txt")); err != nil || string(saved) != "abcd" {
+			t.Fatal("lost completed file")
+		}
 		if s.ValidateGenerationSources(ctx) == nil {
 			t.Fatal("stale response")
 		}
@@ -321,14 +360,14 @@ func TestDesktopProjectSession(t *testing.T) {
 		}
 	}
 	rows, e := p.records()
-	expected := 10
+	expected := 16
 	if audio {
 		expected += 2
 	}
 	if docs != "" {
 		expected += 2
 	}
-	if e != nil || len(rows) != expected || rows[expected-1].State != "completed" {
+	if e != nil || len(rows) != expected || !rows[expected-1].Cleared || rows[expected-1].State != "partial" || rows[expected-2].State != "completed" {
 		t.Fatal(e, rows)
 	}
 }

@@ -584,9 +584,27 @@
       if(action==='records'){
         const list=$('#project-events');list.replaceChildren();list.hidden=false;
         const names={write:'新建文件',delete:'回收',restore:'恢复',copy:'复制',move:'移动',rename:'改名',...projectLabels};
+        const closedStages=new Set(v.filter(r=>r.stage&&['completed','cancelled'].includes(r.state)).map(r=>r.stage));
         for(const row of v.slice().reverse()){
           const li=document.createElement('li'),op=row.operation.replace(/^server_/,'');
-          li.textContent=[new Date(row.time).toLocaleString(),row.thread,row.probe?'核对进度（续传请用原复制编号）':row.directory?projectLabels[op+'_directory']:names[op]||op,row.source,row.path,row.directory?'清单 '+row.directory.entries+' 项':'',row.progress?row.progress.processed+' / '+row.progress.total+(row.progress.unit==='entries'?' 项':' 字节'):'',row.task,({pending:'待核对',completed:'已完成',partial:'部分完成',cancelled:'已取消'})[row.state]||'未完成',row.error].filter(Boolean).join(' · ');
+          li.textContent=[new Date(row.time).toLocaleString(),row.thread,row.probe?'核对进度（复制续传请用原编号）':row.directory?projectLabels[op+'_directory']:names[op]||op,row.source,row.path,row.directory?'清单 '+row.directory.entries+' 项':'',row.progress?row.progress.processed+' / '+row.progress.total+(row.progress.unit==='entries'?' 项':' 字节'):'',row.task,({pending:'待核对',completed:'已完成',partial:'部分完成',cancelled:'已取消'})[row.state]||'未完成',row.error].filter(Boolean).join(' · ');
+          if(row.cleared)li.append(' · 暂存已清理');
+          else if(row.stage===row.task&&!closedStages.has(row.stage)&&row.grant&&row.grant!==projectSnapshot?.previous&&!row.probe&&['partial','pending'].includes(row.state)){
+            const review=document.createElement('button');
+            review.type='button';review.className='secondary';review.textContent='核对撤权暂存';
+            review.addEventListener('click',async()=>{
+              review.disabled=true;
+              const inspect=confirmation=>api('/api/desktop-project',{method:'POST',json:{action:'review-staging',staged_task:row.task,confirmation}});
+              try{
+                const preview=await inspect('');
+                if(!review.isConnected||!preview.confirmation||!window.confirm('清理 '+row.path+' 的 '+preview.bytes+' 字节私有暂存？原项目文件保持不变。'))return;
+                const result=await inspect(preview.confirmation);
+                if(result.removed)review.textContent='暂存已清理';
+              }catch(e){notice(e.message);}
+              finally{review.disabled=review.textContent==='暂存已清理';}
+            });
+            li.append(review);
+          }
           list.append(li);
         }
         info.textContent=v.length?'待核对的操作请先检查文件，避免重复提交。':'暂无文件变更记录。';return;

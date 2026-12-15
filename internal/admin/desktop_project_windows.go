@@ -50,6 +50,8 @@ type desktopGrant struct {
 	Since                  time.Time
 }
 type desktopApproval struct {
+	StagedTask     string                  `json:"staged_task,omitempty"`
+	Confirmation   string                  `json:"confirmation,omitempty"`
 	Server         string                  `json:"server,omitempty"`
 	Music          bool                    `json:"music,omitempty"`
 	RVC            rvcbridge.Approval      `json:"rvc,omitempty"`
@@ -193,6 +195,25 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 	old, e := p.load()
 	if e != nil {
 		return nil, e
+	}
+	if q.Action == "review-staging" {
+		entries, err := p.records()
+		if err != nil {
+			return nil, err
+		}
+		for i, row := range entries {
+			if !row.Cleared && row.Task == q.StagedTask && (row.State == "partial" || row.State == "pending") && !row.Probe {
+				result, err := projectbridge.ReviewStaging(ctx, m.dir, "wechat", old.ID, row.Grant, row.Task, q.Confirmation)
+				if err == nil && result.Removed {
+					entries[i].Cleared = true
+					if p.saveProjectRecords(entries) != nil {
+						return nil, errors.New("已清理暂存，操作记录更新失败")
+					}
+				}
+				return result, err
+			}
+		}
+		return nil, errDesktopProject
 	}
 	if q.Action == "records" {
 		return p.records()

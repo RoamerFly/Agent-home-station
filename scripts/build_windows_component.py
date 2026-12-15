@@ -582,6 +582,8 @@ $state = Join-Path $env:LOCALAPPDATA "AgentHome\\Workbenches\\{key}\\Private\\Pr
 
 大文件可要求「每批复制 8 MiB，先做一批」，目录可要求「每批复制 50 项」。在操作记录查看进度和任务编号。需要继续时，把最近一次实际复制的任务编号交给 Agent，可要求核对进度、调整下一批大小、继续或取消暂存。查询本身不会推进复制，请保留原编号。部分完成时目标尚未生成。请在切换账号、变更授权或升级工具前完成或取消暂存。
 
+分段新建和编辑须有待写入内容的完整 SHA256 和总字节数。编辑还要先查原文件摘要。续写时使用最新分段任务编号，可核对、追加下一段或放弃暂存。重启后沿用相同账号、AI 来源和原授权。撤权后不能继续写入。如有遗留暂存，主人在「操作记录」找到首次分段，选择「核对撤权暂存」，核对路径和实际字节数后再确认清理。已提交的文件不受影响。
+
 ### 安装和检查公共工具
 
 1. 打开「{settings} → 本机公共工具」，查看当前工作台使用的 `publictools` 目录。缺少这个目录时，可按显示的路径新建。
@@ -1103,15 +1105,15 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.2"
             if wechat_runtime is not None:
-                version = "0.2.36"
+                version = "0.2.37"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.38"
+            version = "0.2.39"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.68"
+            version = "0.2.69"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))

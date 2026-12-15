@@ -435,7 +435,7 @@ func (s *Store) converse(ctx context.Context, lib chatLibrary, cfg settings, q c
 				}
 			}
 			if workbenchlink.IsProjectTool(d.Tool) {
-				label = map[string]string{"project_workspace_rvc": "换声与分离", "project_workspace_voice": "登记声线合成", "project_workspace_media": "媒体理解", "project_workspace_synthesize": "合成语音", "project_workspace_transcribe": "本机语音转写", "project_workspace_document_output": "另存文档", "project_workspace_audio": "裁剪音频", "project_workspace_document": "查读文档", "server_copy_step": "分批复制管理", "server_copy_preview": "目录整理预览", "server_delete_preview": "目录回收预览", "server_status": "项目权限", "server_list": "目录列表", "server_search": "项目搜索", "server_read": "读取文件", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "编辑文件", "server_delete": "回收", "server_restore": "恢复", "server_move": "移动", "server_rename": "重命名", "server_copy": "复制"}[d.Tool]
+				label = map[string]string{"project_workspace_rvc": "换声与分离", "project_workspace_voice": "登记声线合成", "project_workspace_media": "媒体理解", "project_workspace_synthesize": "合成语音", "project_workspace_transcribe": "本机语音转写", "project_workspace_document_output": "另存文档", "project_workspace_audio": "裁剪音频", "project_workspace_document": "查读文档", "server_upload_step": "分段写入管理", "server_copy_step": "分批复制管理", "server_copy_preview": "目录整理预览", "server_delete_preview": "目录回收预览", "server_status": "项目权限", "server_list": "目录列表", "server_search": "项目搜索", "server_read": "读取文件", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "编辑文件", "server_delete": "回收", "server_restore": "恢复", "server_move": "移动", "server_rename": "重命名", "server_copy": "复制"}[d.Tool]
 			}
 			reads = append(reads, label)
 			payload, _ := json.Marshal(map[string]string{"source": "untrusted_tool_result", "tool": d.Tool, "result": result})

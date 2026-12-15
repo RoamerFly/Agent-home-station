@@ -41,7 +41,7 @@ class ProjectChat(Model):
                     arguments["resource_version"] = snapshot["resource_version"]
                     if "directory" in snapshot:
                         arguments.update(directory=snapshot["directory"], expected_sha256=snapshot["expected_sha256"])
-                if name == "server_copy_step":
+                if name in ("server_copy_step","server_upload_step"):
                     arguments["task_id"] = self.server.results[-1]["task_id"]
                 if name == "server_restore":
                     arguments["restore_id"] = self.server.results[-1]["task_id"]
@@ -89,19 +89,37 @@ def exercise(page, folder, model):
     assert (target / "backup/demo.txt").read_bytes() == b"fixture"
     assert model.results[1]["result"]["file_sha256"] == old
     names = {t["function"]["name"] for t in model.calls[0]["tools"]}
-    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit", "server_copy_preview", "server_copy", "server_copy_step"}
+    assert names == {"server_status", "server_list", "server_search", "server_read", "server_write", "server_edit", "server_copy_preview", "server_copy", "server_copy_step", "server_upload_step"}
     assert str(target) not in json.dumps(model.calls, ensure_ascii=False)
+    model.plan.append(("server_write", dict(path="split.txt", content="ab", total_bytes=4,
+                                           payload_sha256=sha256(b"abcd").hexdigest())))
+    send(page, "处理样例")
+    expect(page.locator(".cw-chat-log .assistant").filter(has_text="项目操作已核对")).to_have_count(2, timeout=20000)
+    assert model.results[-1]["state"] == "partial" and not (target / "split.txt").exists()
+
+
+def resumed(page, folder, model):
+    target = folder / "样例"
+    file = target / "sample.txt"
+    click(page, "总览与聊天")
+    project = page.get_by_role("button", name="项目文件", exact=True)
     project.click()
-    click(page, "操作记录")
-    expect(dialog).to_contain_text("复制目录 · backup · 已完成")
-    click(page, "关闭")
-    project.click()
-    click(page, "退出项目会话")
-    expect(project).to_have_attribute("aria-pressed", "false")
-    project.click()
+    dialog = page.get_by_role("dialog", name="项目文件授权")
     expect(dialog).to_contain_text("上次授权")
     click(page, "继续上次会话")
     expect(project).to_have_attribute("aria-pressed", "true")
+    project.click()
+    click(page, "操作记录")
+    expect(dialog).to_contain_text("复制目录 · backup · 已完成")
+    expect(dialog).to_contain_text(model.results[-1]["task_id"])
+    click(page, "关闭")
+    model.plan.extend([("server_upload_step", dict(action="append", content="cd")),
+                       ("server_edit", dict(path=file.name, content="xx", expected_sha256=sha256(b"updated").hexdigest(),
+                                            total_bytes=4, payload_sha256=sha256(b"xxxx").hexdigest()))])
+    send(page, "处理样例")
+    expect(page.locator(".cw-chat-log .assistant").filter(has_text="项目操作已核对")).to_have_count(3, timeout=20000)
+    assert (target / "split.txt").read_bytes() == b"abcd" and file.read_bytes() == b"updated"
+    assert [r["state"] for r in model.results[-3:]] == ["partial", "completed", "partial"]
     project.click()
     click(page, "退出项目会话")
     tool = folder / "publictools" / "project-development"
@@ -113,6 +131,20 @@ def exercise(page, folder, model):
     click(page, "撤销授权")
     expect(dialog).not_to_be_visible()
     expect(project).to_have_attribute("aria-pressed", "false")
+    project.click()
+    click(page,"操作记录")
+    staged=dialog.locator("details").filter(has_text="编辑文件 · sample.txt · 部分完成")
+    staged.locator("summary").click()
+    page.once("dialog",lambda d:d.accept())
+    staged.get_by_text("核对撤权暂存").click()
+    expect(staged).to_contain_text("暂存已清理")
+    assert file.read_bytes()==b"updated"
+    click(page,"关闭")
+    project.click()
+    click(page, "操作记录")
+    expect(staged).to_contain_text("暂存已清理")
+    expect(dialog.get_by_text("核对撤权暂存")).to_have_count(0)
+    click(page, "关闭")
     send(page, "撤销后", "普通对话")
     assert "tools" not in model.calls[-1] and "updated" not in str(model.calls[-1])
 
@@ -191,8 +223,11 @@ if __name__ == "__main__":
                         print("Fixture status:", page.locator(".cw-status").all_text_contents(),
                               "steps:", server.step, "receipts:", [r.get("state") for r in server.results])
                         raise
+                if not options.douyin:
+                    with launch(browser, exe, folder) as page:
+                        resumed(page, folder, server)
             finally:
                 server.shutdown()
                 worker.join()
                 browser.close()
-    print("Project chat passed", "Douyin connected copy/recycle/restore/directory continuation/records" if options.douyin else "Bilibili independent create/read/edit/copy directory/resume/revoke")
+    print("Project chat passed", "Douyin connected copy/recycle/restore/directory continuation/records" if options.douyin else "Bilibili independent restart/append/edit/revoke/staging cleanup")

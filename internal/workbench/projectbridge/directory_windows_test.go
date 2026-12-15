@@ -2,7 +2,9 @@ package projectbridge
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +48,21 @@ func TestCopyChatRejectsStagingOverrides(t *testing.T) {
 	}
 }
 
+func TestChatUploadRejectsOverrides(t *testing.T) {
+	g := Chat{Rights: Rights{ID: "test", Ops: []string{"read"}}}
+	if g.Allows("server_upload_step") {
+		t.Fatal("read-only access")
+	}
+	for _, raw := range []string{`{"path":"x","content":"text","upload":{"id":"foreign"}}`, `{"path":"x","content":"text","total_bytes":10}`, `{"path":"x","content":"text","offset":5}`} {
+		if _, _, err := g.uploadParams(t.Context(), "wechat", "chat-new", "server_write", json.RawMessage(raw)); err == nil {
+			t.Fatal(raw)
+		}
+	}
+	if _, _, err := g.uploadParams(t.Context(), "wechat", "chat-new", "server_upload_step", json.RawMessage(`{"action":"append","task_id":"chat-old","content":"a","path":"other"}`)); err == nil {
+		t.Fatal("path override")
+	}
+}
+
 func TestProjectDirectoryRoundTrip(t *testing.T) {
 	tools := os.Getenv("AHS_TEST_PROJECT_TOOLS")
 	if tools == "" {
@@ -66,7 +83,7 @@ func TestProjectDirectoryRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "source/sub/demo.txt"), []byte("contents"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	g := Chat{Rights: Rights{ID: strings.Repeat("d", 64), Ops: []string{"list", "read", "copy_directory", "move_directory", "rename_directory", "delete_directory", "restore_directory", "recursive"}}, Program: p, State: filepath.Join(dir, "tasks")}
+	g := Chat{Rights: Rights{ID: strings.Repeat("d", 64), Ops: []string{"list", "read", "create", "edit", "copy_directory", "move_directory", "rename_directory", "delete_directory", "restore_directory", "recursive"}}, Program: p, State: filepath.Join(dir, "tasks")}
 	if e := p.Validate(dir, tools, root, g.Ops, catalog); e != nil {
 		t.Fatal(e)
 	}
@@ -103,6 +120,31 @@ func TestProjectDirectoryRoundTrip(t *testing.T) {
 		t.Fatal("unexpected file permission")
 	}
 	run := func(op string, args params) params { return call(op, args, "completed") }
+	digest := func(v string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(v))) }
+	file := filepath.Join(root, "draft.txt")
+	firstWrite := call("server_write", params{"path": "draft.txt", "content": "甲", "total_bytes": 6, "payload_sha256": digest("甲乙")}, "partial")
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("published incomplete file")
+	}
+	// Reopen the tool and reconstruct the grant without retaining a live session.
+	saved, _ := json.Marshal(g)
+	g = Chat{}
+	if err := json.Unmarshal(saved, &g); err != nil {
+		t.Fatal(err)
+	}
+	checked := call("server_upload_step", params{"task_id": firstWrite["task_id"], "action": "probe"}, "partial")
+	run("server_upload_step", params{"task_id": checked["task_id"], "action": "append", "content": "乙"})
+	edit := params{"path": "draft.txt", "expected_sha256": digest("甲乙"), "offset": 3, "length": 3, "content": "ab", "total_bytes": 4, "payload_sha256": digest("abcd")}
+	stopped := call("server_edit", edit, "partial")
+	call("server_upload_step", params{"task_id": stopped["task_id"], "action": "abort"}, "cancelled")
+	if got, err := os.ReadFile(file); err != nil || string(got) != "甲乙" {
+		t.Fatal("changed after cancel", err)
+	}
+	secondWrite := call("server_edit", edit, "partial")
+	run("server_upload_step", params{"task_id": secondWrite["task_id"], "action": "append", "encoding": "base64", "content": "Y2Q="})
+	if got, err := os.ReadFile(file); err != nil || string(got) != "甲abcd" {
+		t.Fatal("wrong edit", string(got), err)
+	}
 	pre := run("server_copy_preview", params{"path": "source", "recursive": true})["result"].(params)
 	start := params{"path": "split", "source": "source", "directory": pre["directory"], "resource_version": pre["resource_version"], "expected_sha256": pre["expected_sha256"], "page_entries": 1}
 	first := call("server_copy", start, "partial")

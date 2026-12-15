@@ -49,6 +49,8 @@ type projectGrant struct {
 	Ops                     []string
 }
 type projectRequest struct {
+	StagedTask     string                  `json:"staged_task,omitempty"`
+	Confirmation   string                  `json:"confirmation,omitempty"`
 	RVC            rvcbridge.Approval      `json:"rvc,omitempty"`
 	Voice          voicebridge.Approval    `json:"voice,omitempty"`
 	Media          mediabridge.Approval    `json:"media,omitempty"`
@@ -211,8 +213,41 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errChatChanged
 	}
 	history := fmt.Sprintf("project-log-%x.bin", sha256.Sum256([]byte(s.app+"\x00"+owner+"\x00"+q.Login)))
+	if q.Action == "review-staging" {
+		var entries []projectEntry
+		if s.record(history, &entries, nil) != nil || s.record(projectRecord, &live, nil) != nil {
+			return nil, errProjectChanged
+		}
+		for _, row := range entries {
+			if !row.Cleared && row.Task == q.StagedTask && (row.State == "partial" || row.State == "pending") && !row.Probe {
+				result, err := projectbridge.ReviewStaging(ctx, s.dir, s.app, live.ID, row.Grant, row.Task, q.Confirmation)
+				if err == nil && result.Removed {
+					var updated []projectEntry
+					if s.record(history, &updated, func() error {
+						for i := range updated {
+							if updated[i].Task == row.Task && updated[i].Grant == row.Grant {
+								updated[i].Cleared = true
+								return nil
+							}
+						}
+						return errProjectChanged
+					}) != nil {
+						return nil, errors.New("已清理暂存，操作记录更新失败")
+					}
+				}
+				return result, err
+			}
+		}
+		return nil, errProjectChanged
+	}
 	if q.Action == "records" {
-		return s.projectRecords(history, q.Before)
+		if s.record(projectRecord, &live, nil) != nil {
+			return nil, errProjectChanged
+		}
+		if live.History != history {
+			live.ID = ""
+		}
+		return s.projectRecords(history, q.Before, live.ID)
 	}
 	cfg, e := s.read()
 	if e != nil || cfg.Revision == "" || cfg.Revision != q.Revision {

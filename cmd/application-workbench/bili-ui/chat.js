@@ -467,7 +467,7 @@ window.createWorkbenchChat = function(host,api,files) {
         for(const item of data.items||[]){
           const stateLabel={completed:"已完成",pending:"待核对",partial:"部分完成",failed:"失败",rejected:"已拒绝",cancelled:"已取消"}[item.state]||"待核对";
           const directoryNames={server_copy:"复制目录",server_rename:"目录改名",server_move:"移动目录",server_delete:"回收目录",server_restore:"恢复目录"};
-          const label=item.probe?"核对进度（续传请用原复制编号）":item.directory?directoryNames[item.operation]:names[item.operation];
+          const label=item.probe?"核对进度（复制续传请用原编号）":item.directory?directoryNames[item.operation]:names[item.operation];
           const details=element("details","readonly",element("summary","",label+" · "+item.path+" · "+stateLabel),
             element("p","",ui.prettyTime(item.time)+(item.source?" · 来源 "+item.source:"")),
             element("p","","任务编号 "+item.task));
@@ -476,6 +476,17 @@ window.createWorkbenchChat = function(host,api,files) {
           if(item.error)details.append(element("p","",item.error));
           if(item.sha256)details.append(element("p","","SHA-256 "+item.sha256));
           if(item.operation==="server_delete")details.append(element("p","","回收成功时，任务编号即恢复编号。会话编号 "+item.grant+"。撤权后可按 README.md 核对副本。"));
+          if(item.cleared)details.append(element("p","","暂存已清理"));
+          else if(item.grant!==data.live&&item.stage===item.task&&!data.closed?.[item.stage]&&!item.probe&&["partial","pending"].includes(item.state)){
+            const review=button("核对撤权暂存","quiet",()=>run(async()=>{
+              const inspect=confirmation=>api("chat/project",query("review-staging",{staged_task:item.task,confirmation}));
+              const preview=await inspect("");
+              if(!dialog.open||!preview.confirmation||!window.confirm("清理 "+item.path+" 的 "+preview.bytes+" 字节私有暂存？原项目文件保持不变。"))return;
+              const result=await inspect(preview.confirmation);
+              if(result.removed){review.disabled=true;review.textContent="暂存已清理";}
+            }));
+            details.append(review);
+          }
           rows.append(details);
         }
         before=data.before;

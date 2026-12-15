@@ -34,7 +34,7 @@ func Operation(right string) string {
 }
 func IsWrite(op string) bool {
 	switch op {
-	case "server_copy_step", "server_write", "server_mkdir", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
+	case "server_upload_step", "server_copy_step", "server_write", "server_mkdir", "server_edit", "server_delete", "server_restore", "server_copy", "server_rename", "server_move":
 		return true
 	}
 	return false
@@ -46,6 +46,8 @@ func (g Rights) Allows(op string) bool {
 	switch op {
 	case "server_status":
 		return true
+	case "server_upload_step":
+		return g.Allows("server_write") || g.Allows("server_edit")
 	case "server_copy_step":
 		return g.Allows("server_copy")
 	case "server_copy_preview":
@@ -92,8 +94,11 @@ func (g Rights) Tools() []mcptools.Tool {
 	add("server_search", "递归搜索文件名或内容，内容搜索还要有读取权限。", path+","+page+","+content+`,"mode":{"type":"string","enum":["name","content"]},"exclude_dirs":{"type":"array","items":{"type":"string"}},"page_bytes":{"type":"integer","minimum":0},"max_files":{"type":"integer","minimum":0}`, "content")
 	add("server_read", "按字节读取项目文件，编辑或回收前传 include_sha256=true。", path+","+offsets+","+encoding+`,"page_bytes":{"type":"integer","minimum":1},"include_sha256":{"type":"boolean"},"resource_version":{"type":"string"}`, "path")
 	add("server_mkdir", "新建项目子目录。", path+`,"parents":{"type":"boolean"}`, "path")
-	add("server_write", "新建文件，已有文件不会被覆盖。", path+","+content, "path", "content")
-	add("server_edit", "按文件摘要编辑。默认替换全文，offset 和 length 按字节指定替换范围。", path+","+content+","+expected+","+offsets, "path", "content", "expected_sha256")
+	const chunk = `,"total_bytes":{"type":"integer","minimum":1},"payload_sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"}`
+	const hint = "分段时首段同时提供替换内容的总字节 total_bytes 和完整 payload_sha256，不可猜测摘要。partial 仅暂存，用 server_upload_step 续办。"
+	add("server_upload_step", "用最新 partial 的 task_id 续写下一段（append 需 content）、核对（probe）或按用户要求取消暂存（abort）。核对与取消不传内容。仅 completed 表示已写入。", `"task_id":{"type":"string"},"action":{"type":"string","enum":["append","probe","abort"]},`+content, "task_id", "action")
+	add("server_write", "新建文件，已有文件不会被覆盖。"+hint, path+","+content+chunk, "path", "content")
+	add("server_edit", "按文件摘要编辑。默认替换全文，offset 和 length 按字节指定替换范围。"+hint, path+","+content+","+expected+","+offsets+chunk, "path", "content", "expected_sha256")
 	const digest = `"expected_sha256":{"type":"string","description":"文件的 file_sha256 或目录预览的 expected_sha256"}`
 	const origin = `"source":{"type":"string"},"resource_version":{"type":"string"}`
 	recursive := `"recursive":{"type":"boolean","enum":[false]}`
