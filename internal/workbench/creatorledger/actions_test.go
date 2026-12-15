@@ -69,3 +69,17 @@ func TestExistingJobSurvivesMissingNotice(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestCheckActionDoesNotExtendManualPermission(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if CheckAction(ctx, nil, "owner", true, "like_state", 0) != context.Canceled {
+		t.Fatal("cancelled action allowed")
+	}
+	if CheckAction(t.Context(), nil, "owner", true, "unexpected", 0) == nil {
+		t.Fatal("invalid action allowed")
+	}
+	if err := CheckAction(t.Context(), nil, "owner", true, "reply_state", 0); err != nil {
+		t.Fatal(err)
+	}
+}

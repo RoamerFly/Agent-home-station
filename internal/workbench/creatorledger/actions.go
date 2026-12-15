@@ -147,3 +147,24 @@ func (ops BiliActions) Process(ctx context.Context, db *sql.DB, scope string, r 
 	}
 	return first
 }
+
+// CheckAction rechecks live preferences immediately before a queued action.
+func CheckAction(ctx context.Context, db *sql.DB, scope string, manual bool, field string, after int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if field != "like_state" && field != "reply_state" {
+		return errors.New("未知的评论操作")
+	}
+	if manual && after == 0 {
+		return nil
+	}
+	s, err := ReadSettings(ctx, db, scope)
+	if err != nil {
+		return err
+	}
+	if !ActionEnabled(manual, after, field == "like_state" && s.Likes || field == "reply_state" && s.Replies, time.Now()) {
+		return errors.New("评论自动互动已关闭")
+	}
+	return nil
+}

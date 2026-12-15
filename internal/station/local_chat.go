@@ -486,6 +486,18 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request, active f
 		websession.Fail(w, 409, "同一请求编号的正文已变化，请使用新的请求编号")
 		return
 	}
+	// A retry may omit its parent. Replay the saved choice through both
+	// manifest and evidence checks, including after an interrupted admission.
+	if prior != nil && !request.Workbench && request.ContinueRequestID == "" {
+		manifest, err := h.readRequestManifest(in, request.RequestID)
+		if err != nil {
+			websession.Fail(w, 409, err.Error())
+			return
+		}
+		if manifest != nil {
+			request.ContinueRequestID = manifest.ContinueRequestID
+		}
+	}
 	media, err := h.bindRequestAttachments(in, request.RequestID, request.Text, request.ContinueRequestID, request.AppID, request.Attachments, request.ModelSelection, prior != nil)
 	if err != nil {
 		websession.Fail(w, 409, err.Error())

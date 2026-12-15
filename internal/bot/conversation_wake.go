@@ -119,7 +119,9 @@ func (w *Worker) tickConversationWake(ctx context.Context) bool {
 			// wakes may proceed only after that exact result is settled.
 			continue
 		}
-		if wake.Input.Mode == "proactive" && c.Config.Quiet(time.Now()) {
+		// ClaimConversationWake applies quiet hours to every deferred review,
+		// including those originating in a direct conversation.
+		if c.Config.Quiet(time.Now()) {
 			continue
 		}
 		in := wake.Input

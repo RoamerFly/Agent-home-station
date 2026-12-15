@@ -1,6 +1,8 @@
 package douyincatalog
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -89,5 +91,22 @@ func TestCursorWithinAndAcrossPages(t *testing.T) {
 	}
 	if c.Offset != 0 || c.Request != NextRequest(1, "owner", "first") {
 		t.Fatal(c)
+	}
+}
+
+func TestReadPageDeniedAccountReturnsNoSnapshot(t *testing.T) {
+	denied := errors.New("account not admitted")
+	read := func(context.Context, string, sb.DouyinCreatorWorksRequest, func() error) (sb.DouyinCreatorWorksPage, error) {
+		return sb.DouyinCreatorWorksPage{Account: "new", PageKey: "page", Works: []sb.DouyinCreatorWork{{ID: "1"}}}, nil
+	}
+	allow := func() error { return nil }
+	result, works, _, err := (Cursor{}).ReadPage(t.Context(), t.Context(), read, "profile", allow, allow, func(err error) error { return err }, func(account string) error {
+		if account != "new" {
+			t.Fatal(account)
+		}
+		return denied
+	})
+	if !errors.Is(err, denied) || result.Account != "" || len(result.Works) != 0 || len(works) != 0 {
+		t.Fatal(result, works, err)
 	}
 }

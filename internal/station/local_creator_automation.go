@@ -593,17 +593,7 @@ func (c *creatorAutomation) actionAllowed(ctx context.Context, db *sql.DB, a cre
 	if err != nil || owner.ID != a.Owner || owner.FishID != a.Fish || c.chat.stopping.Load() {
 		return errors.New("工作站身份或服务状态已变化")
 	}
-	if round.Manual && after == 0 {
-		return nil
-	}
-	s, err := creatorledger.ReadSettings(ctx, db, a.Scope)
-	if err != nil {
-		return err
-	}
-	if !creatorledger.ActionEnabled(round.Manual, after, field == "like_state" && s.Likes || field == "reply_state" && s.Replies, time.Now()) {
-		return errors.New("评论自动互动已关闭")
-	}
-	return nil
+	return creatorledger.CheckAction(ctx, db, a.Scope, round.Manual, field, after)
 }
 
 func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a creatorPlatformAccount, settings creatorAutomationSettings, round creatorRound) error {

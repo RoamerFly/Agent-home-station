@@ -479,48 +479,12 @@ func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, conten
 			return nil, err
 		}
 	}
-	if already {
-		return map[string]any{"already_replied": true}, nil
-	}
-	target := in.Target
-	if target == "" {
-		target = in.Root
-	}
-	if in.Action == "like" && biliplatform.MatchReaction(biliString(live["action"]), in.Liked) {
-		matched := map[string]any{"already_liked": in.Liked, "already_unliked": !in.Liked}
-		if count := biliString(live["like"]); count == "0" || biliInteger.MatchString(count) {
-			matched["like"] = count
-		}
-		return matched, nil
-	}
-	write := biliplatform.CommentWrite{Action: in.Action, OID: content.OID, Type: content.Type, Root: in.Root, Target: target, Liked: in.Liked, Message: strings.TrimSpace(in.Message)}
-	path, q, err := write.Form(csrf)
-	if err != nil {
-		return nil, err
-	}
-	if in.beforeWrite != nil {
-		if err := in.beforeWrite(); err != nil {
-			return nil, err
-		}
-	}
-	result, err := b.requestAPI(ctx, path, q, cookie, true, mid)
-	if in.Action == "delete" && biliplatform.TargetMissing(err) {
-		return map[string]any{"already_deleted": true}, nil
-	}
-	if in.Action != "reply" {
-		return result, err
-	}
-	if err == nil && result != nil {
-		reply := biliMap(result["reply"])
-		if reply == nil && biliInteger.MatchString(biliCommentID(result, "rpid")) {
-			reply = map[string]any{
-				"rpid_str": biliCommentID(result, "rpid"), "root_str": in.Root,
-				"parent_str": target, "ctime": time.Now().Unix(), "mid": mid,
-				"content": map[string]any{"message": strings.TrimSpace(in.Message)},
-			}
-			result["reply"] = reply
-		}
-		biliAddCommentMedia(reply)
+	write := biliplatform.CommentWrite{Action: in.Action, OID: content.OID, Type: content.Type, Root: in.Root, Target: in.Target, Liked: in.Liked, Message: strings.TrimSpace(in.Message)}
+	result, err := write.Submit(ctx, live, already, csrf, mid, in.beforeWrite, func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.requestAPI(ctx, path, q, cookie, true, mid)
+	})
+	if err == nil && in.Action == "reply" && result != nil && !already {
+		biliAddCommentMedia(biliMap(result["reply"]))
 	}
 	return result, err
 }

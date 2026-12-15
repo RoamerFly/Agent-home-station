@@ -1,9 +1,11 @@
 package biliplatform
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // CommentWrite describes the target already verified by the caller. Keep
@@ -58,4 +60,55 @@ func MatchReaction(action string, liked bool) bool {
 // relationship check. A comment operation never implies a relationship write.
 func CleanupBlockForm(author, csrf string) url.Values {
 	return url.Values{"fid": {author}, "act": {"5"}, "re_src": {"11"}, "csrf": {csrf}}
+}
+
+// Submit takes a freshly verified comment. Reserve only a real write, after
+// validating the form. Never retry a transport failure without a receipt.
+func (w CommentWrite) Submit(ctx context.Context, live map[string]any, already bool, csrf, mid string, reserve func() error, post func(context.Context, string, url.Values) (map[string]any, error)) (map[string]any, error) {
+	if already {
+		return map[string]any{"already_replied": true}, nil
+	}
+	target := w.Target
+	if target == "" {
+		target = w.Root
+		w.Target = target
+	}
+	if w.Action == "like" && MatchReaction(biliString(live["action"]), w.Liked) {
+		matched := map[string]any{"already_liked": w.Liked, "already_unliked": !w.Liked}
+		if count := biliString(live["like"]); count == "0" || biliInteger.MatchString(count) {
+			matched["like"] = count
+		}
+		return matched, nil
+	}
+	path, q, err := w.Form(csrf)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if reserve != nil {
+		if err := reserve(); err != nil {
+			return nil, err
+		}
+	}
+	result, err := post(ctx, path, q)
+	if w.Action == "delete" && TargetMissing(err) {
+		return map[string]any{"already_deleted": true}, nil
+	}
+	if w.Action != "reply" {
+		return result, err
+	}
+	if err == nil && result != nil {
+		reply := biliMap(result["reply"])
+		if reply == nil && biliInteger.MatchString(biliCommentID(result, "rpid")) {
+			reply = map[string]any{
+				"rpid_str": biliCommentID(result, "rpid"), "root_str": w.Root,
+				"parent_str": target, "ctime": time.Now().Unix(), "mid": mid,
+				"content": map[string]any{"message": w.Message},
+			}
+			result["reply"] = reply
+		}
+	}
+	return result, err
 }

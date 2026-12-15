@@ -28,14 +28,7 @@ func (p *localDouyinWebObservation) readCreatorWorks(ctx context.Context, access
 	manager.mu.Lock()
 	read, service := manager.readWorks, manager.ctx
 	manager.mu.Unlock()
-	result, err := cursor.Observe(ctx, service, read, access.profile, authorize, func() error { return p.creatorWorksAccountChanged(ctx, access) }, localDouyinWebReadError)
-	if err != nil {
-		return apphost.ObservationPage{}, err
-	}
-	if err := p.admitCreatorAccount(ctx, access, result.Account); err != nil {
-		return apphost.ObservationPage{}, err
-	}
-	works, page, err := cursor.Slice(result)
+	result, works, page, err := cursor.ReadPage(ctx, service, read, access.profile, authorize, func() error { return p.creatorWorksAccountChanged(ctx, access) }, localDouyinWebReadError, func(account string) error { return p.admitCreatorAccount(ctx, access, account) })
 	if err != nil {
 		return apphost.ObservationPage{}, err
 	}

@@ -173,7 +173,7 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 		}
 	}
 	if tools.memoryLinked {
-		prompt += "需要关联的跨来源原文时，用 app_memory 的 linked_sources、search、read 查询。"
+		prompt += "主人已明确关联先前回复。需要跨来源原文时，先用 app_memory 的 linked_sources 核对来源，再用 search、read 查询。"
 	}
 	engine, err := companion.New(c, store, model, prompt)
 	if err != nil {

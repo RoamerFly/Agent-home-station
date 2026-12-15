@@ -121,3 +121,19 @@ func RecheckVideo(ctx, service context.Context, read Reader, profile string, req
 	}
 	return apphost.ErrObservationWebSnapshotChanged
 }
+
+// ReadPage admits the observed account before exposing any part of a page.
+func (cursor Cursor) ReadPage(ctx, life context.Context, read Reader, profile string, authorize func() error, changed func() error, translate func(error) error, admit func(string) error) (stationbrowser.DouyinCreatorWorksPage, []stationbrowser.DouyinCreatorWork, apphost.ObservationPage, error) {
+	result, err := cursor.Observe(ctx, life, read, profile, authorize, changed, translate)
+	if err == nil {
+		err = admit(result.Account)
+	}
+	if err != nil {
+		return stationbrowser.DouyinCreatorWorksPage{}, nil, apphost.ObservationPage{}, err
+	}
+	works, page, err := cursor.Slice(result)
+	if err != nil {
+		return stationbrowser.DouyinCreatorWorksPage{}, nil, apphost.ObservationPage{}, err
+	}
+	return result, works, page, nil
+}
