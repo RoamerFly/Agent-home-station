@@ -193,7 +193,7 @@ func TestMusicDiscoveryRetainsExactProviderWorkflowAndVoiceConstraints(t *testin
 			cover = tool.Description
 		}
 	}
-	for _, detail := range []string{"voice_library_list/read", "voice_profile_id", "never silently use a default", "THIS conversation", "song/artist/version"} {
+	for _, detail := range []string{"voice_library_list/read", "voice_profile_id", "never silently choose another voice", "current conversation cache", "exact original asset"} {
 		if !strings.Contains(cover, detail) {
 			t.Errorf("cover source/voice constraint missing %q", detail)
 		}

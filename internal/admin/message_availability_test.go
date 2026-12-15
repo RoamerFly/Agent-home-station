@@ -233,9 +233,9 @@ func TestParentGroupMessageAvailabilityRoutesAndRetainsOriginalSource(t *testing
 				report = reason
 				cancel()
 				return nil
-			}, Channel: "wechat", StateDir: filepath.Join(f.dir, "availability-worker"), AllowedThreads: []string{msg.ThreadID}, PollInterval: time.Millisecond, Options: &options, Analyzer: mediaUnderstanding{manager: f.manager}, GroupRules: map[string]bot.GroupRule{msg.ThreadID: {Mode: "mention"}}, Record: func(record bot.Record) {
+			}, Channel: "wechat", StateDir: filepath.Join(f.dir, "availability-worker"), AllowedThreads: []string{msg.ThreadID}, PollInterval: time.Millisecond, Options: &options, Analyzer: mediaUnderstanding{manager: f.manager}, GroupRules: map[string]bot.GroupRule{msg.ThreadID: {Mode: "social"}}, Record: func(record bot.Record) {
 				f.manager.record(record)
-				if record.MessageID == msg.ID && record.Event == "group_input_read_failed" {
+				if record.MessageID == msg.ID && record.Event == "media_observation_incomplete" {
 					incomplete.Store(true)
 				}
 				if record.MessageID == msg.ID && record.Status == "silent" {
@@ -256,17 +256,17 @@ func TestParentGroupMessageAvailabilityRoutesAndRetainsOriginalSource(t *testing
 			isCard := kind == "location-card" || kind == "miniprogram-card" || kind == "forwarded-conversation"
 			failed := !isPlain && kind != "file" && !isCard
 			if failed {
-				if !incomplete.Load() || report == "" || settled.Load() || calls != 0 || packet != nil {
-					t.Fatalf("failed read incorrectly reached group: report=%q calls=%d", report, calls)
+				if !incomplete.Load() || report != "" || !settled.Load() || calls != 1 || packet == nil || !strings.Contains(all, "incomplete") {
+					t.Fatalf("incomplete media evidence: event=%t silent=%t calls=%d incomplete=%t", incomplete.Load(), settled.Load(), calls, strings.Contains(all, "incomplete"))
 				}
 			} else if incomplete.Load() || report != "" || !settled.Load() || calls != 1 || packet == nil {
 				t.Fatal("readable message did not reach one decision", calls)
 			}
 			wantDownloads := int32(0)
 			switch kind {
-			case "file", "sticker-unavailable":
+			case "file", "sticker-unavailable", "sticker":
 				wantDownloads = 1
-			case "file-unavailable":
+			case "file-unavailable", "image":
 				wantDownloads = 2
 			}
 			if downloads := n.downloads.Load(); downloads != wantDownloads {
@@ -307,7 +307,7 @@ func TestParentGroupMessageAvailabilityRoutesAndRetainsOriginalSource(t *testing
 					t.Fatal("unavailable media became evidence or uploader became voice speaker")
 				}
 			}
-			if kind == "sticker-unavailable" && !strings.Contains(report, "sticker_download_unavailable") {
+			if kind == "sticker-unavailable" && !strings.Contains(all, "sticker_download_unavailable") {
 				t.Fatal("sticker download failure became a successful observation")
 			}
 			if kind == "quoted" {
@@ -417,15 +417,25 @@ func TestParentGroupPreferredChannelsSummaryCreatesSourceBoundPlanWithoutSending
 				reported.Store(true)
 				cancel()
 				return nil
-			}, Channel: "wechat", StateDir: dir, AllowedThreads: []string{msg.ThreadID}, PollInterval: time.Millisecond, Options: &options, Analyzer: analyzer, GroupRules: map[string]bot.GroupRule{msg.ThreadID: {Mode: "mention"}}, Record: func(record bot.Record) {
-				recordsMu.Lock()
-				reasons = append(reasons, record.Event+":"+record.Reason)
-				recordsMu.Unlock()
-				if record.Event == "utterance_plan_queued" && record.MessageID == msg.ID {
-					planned.Store(true)
-					cancel()
-				}
-			}}, n, engine, n)
+			}, Channel: "wechat", StateDir: dir, PreferredGroupShare: func(m linuxnative.Message) bool { return m.ID == msg.ID && m.ThreadID == msg.ThreadID },
+				ReadPreferredGroupShare: func(ctx context.Context, in companion.Input, m linuxnative.Message) (string, bot.MediaObservationEvidence, error) {
+					if in.Source == nil {
+						return "", bot.MediaObservationEvidence{}, errors.New("missing authorized source")
+					}
+					text, err := analyzer.Analyze(companion.WithMediaSource(ctx, *in.Source), m)
+					if err != nil {
+						return "", bot.MediaObservationEvidence{}, err
+					}
+					return text, bot.MediaObservationEvidence{Parts: []companion.ObservationPart{{Kind: companion.ObservationVisualFrames, Excerpt: text}}}, nil
+				}, AllowedThreads: []string{msg.ThreadID}, PollInterval: time.Millisecond, Options: &options, Analyzer: analyzer, GroupRules: map[string]bot.GroupRule{msg.ThreadID: {Mode: "social"}}, Record: func(record bot.Record) {
+					recordsMu.Lock()
+					reasons = append(reasons, record.Event+":"+record.Reason)
+					recordsMu.Unlock()
+					if record.Event == "utterance_plan_queued" && record.MessageID == msg.ID {
+						planned.Store(true)
+						cancel()
+					}
+				}}, n, engine, n)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -446,7 +456,7 @@ func TestParentGroupPreferredChannelsSummaryCreatesSourceBoundPlanWithoutSending
 				defer recordsMu.Unlock()
 				t.Fatal("preferred unmentioned Channels card did not become a reply plan", planned.Load(), observerCalls, reasons)
 			}
-			if packet["conversation_preferences"] != "分享默认总结发送" || packet["mode"] != "social" || packet["directed"] != false {
+			if packet["conversation_preferences"] != "分享默认总结发送" || packet["mode"] != "direct" || packet["group_share_summary"] != true || packet["directed"] != false {
 				t.Fatal("preference missing, or an explicit mention/request was fabricated")
 			}
 			media, ok := packet["media_observations"].([]any)

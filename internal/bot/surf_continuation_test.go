@@ -92,8 +92,11 @@ func TestCaptionReviewSeesAcceptedVideoAndKeepsTextForDelivery(t *testing.T) {
 	if len(m.turns) == 0 {
 		t.Fatal("missing caption review")
 	}
-	json.Unmarshal([]byte(m.turns[0]["content"]), &data)
-	if data.Kind != "review_delivered_media_caption" || len(data.Media) != 1 || data.Media[0].State != "accepted" {
+	// A new explicit correction takes priority over ordinary caption review.
+	if err := json.Unmarshal([]byte(m.turns[0]["content"]), &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.Kind != "explicit_self_correction_check" || len(data.Media) != 1 || data.Media[0] != (companion.DeliveredAttachment{Kind: "video", Title: "合成视频", State: "accepted"}) {
 		t.Fatal("missing verified media context", data)
 	}
 	readyPlans(w)

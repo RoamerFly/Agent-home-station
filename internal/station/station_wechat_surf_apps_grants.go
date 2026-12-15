@@ -109,6 +109,10 @@ func (s *stationWechat) surfAppScopes(ctx context.Context) map[string]stationSur
 		_, stable := entry.Provider.(apphost.InteractionResourceProvider)
 		if provider, ok := entry.Provider.(apphost.InteractionProvider); ok && stable {
 			for _, kind := range []string{"like", "reply_comment"} {
+				// Douyin only accepts replies bound to a verified creator notification.
+				if target.AppID == "douyin" && kind == "reply_comment" {
+					continue
+				}
 				grant, err := provider.GrantInteraction(ctx, apphost.InteractionDraft{Target: target.ConnectionRef, Kind: kind})
 				if err == nil && grant.Allowed && grant.Version != "" {
 					scope.Actions[kind] = grant.Version
@@ -196,6 +200,10 @@ func publicSurfAppScope(scope stationSurfAppScope) map[string]any {
 	slices.Sort(fields)
 	actions := make([]string, 0, len(scope.Actions))
 	for action := range scope.Actions {
+		// A saved scope can predate the creator notification requirement.
+		if scope.Target.AppID == "douyin" && action == "reply_comment" {
+			continue
+		}
 		actions = append(actions, action)
 	}
 	slices.Sort(actions)
