@@ -64,7 +64,7 @@ func TestGroupCreationUsesFishWorkspaceWithoutOwnerIdentity(t *testing.T) {
 	setTask := func(state string) {
 		f.manager.agent.mu.Lock()
 		defer f.manager.agent.mu.Unlock()
-		f.manager.agent.data.Tasks[p.trace.TaskID] = agentTask{ID: p.trace.TaskID, Account: p.trace.Account, Thread: p.trace.Thread, State: state}
+		f.manager.agent.data.Tasks[p.trace.TaskID] = agentTask{ID: p.trace.TaskID, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, State: state}
 	}
 	setTask("running")
 	copy, err := p.checkoutPluginSource(t.Context(), json.RawMessage(`{"plugin_id":"project-development"}`))

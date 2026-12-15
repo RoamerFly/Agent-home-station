@@ -114,7 +114,7 @@ func TestLocalWechatAccountSetupUsesOwnerAndExactNativeIdentity(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 	jar, _ := cookiejar.New(nil)
-	f := &localHomeFixture{t: t, server: server, client: &http.Client{Jar: jar}}
+	f := &localHomeFixture{t: t, handler: handler, server: server, client: &http.Client{Jar: jar}}
 	const connections = "/api/apps/wechat/connections"
 	in := map[string]string{"request_id": key}
 	expect := func(method, path string, value any, csrf bool, want int) map[string]any {

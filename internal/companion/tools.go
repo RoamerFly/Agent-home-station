@@ -796,6 +796,11 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 		callKey := response.Tool + "|" + string(canonical)
 		operationKey := readOperationKey(response.Tool, compact, string(canonical))
 		blockedResult := ""
+		if response.Tool == "web_media_download" {
+			if raw, ok := compact["url"].(string); ok && unverifiedMediaFile(raw, knownURLs) {
+				blockedResult = "未找到该媒体文件的来源，请先查询并使用返回的完整链接。"
+			}
+		}
 		if isReadOnlyRecoveryTool(response.Tool) && readParameterRepairs[operationKey] >= 3 {
 			blockedResult = "同一页的参数已三次校验失败；请换来源、页码或使用已有内容。"
 		} else if isReadOnlyRecoveryTool(response.Tool) && failedReadOnlyCalls[callKey] {

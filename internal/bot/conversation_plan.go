@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -119,8 +120,29 @@ func captionCorrection(in companion.Input, m linuxnative.Message) bool {
 	return false
 }
 
+var replyControl = regexp.MustCompile(`^(?:请)?(?:先|暂时)?(?:(?:别|不要|不用)(?:再|继续)?(?:讲|说|发|回复|回答)(?:了)?|停一下|等等|稍?等一下(?:再说|再发)?|简单说|简短点|长话短说|改发文件[，,]不用发语音|不用发语音[，,]发文件|(?:那个|这个)?问题(?:已经)?解决了|我(?:已经)?找到答案了(?:[，,](?:咱们|我们)?聊点别的吧?)?)$`)
+
+// A short direction about the current answer can request a review without
+// naming a previous message. Never use it to reopen a completed turn or to
+// cancel a native delivery. The review still requires model evidence.
+func pendingReplyDirection(in companion.Input, m linuxnative.Message) bool {
+	if !messageAffectsInput(in, m) || m.ResolvedQuote != nil && !quotedOriginal(in, m) || m.ThreadID != "" && in.Thread != m.ThreadID {
+		return false
+	}
+	text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Body), "/ai "))
+	text = strings.TrimRight(text, "。！!，, ")
+	return replyControl.MatchString(text)
+}
+
+func reviewRunningReply(in companion.Input, m linuxnative.Message) bool {
+	return explicitCorrectionToPriorInput(in, m) || pendingReplyDirection(in, m)
+}
+
 func (p *utterancePlan) correction(m linuxnative.Message) bool {
-	return explicitCorrectionToPriorInput(p.Input, m) || p.MediaCaption && p.Index < len(p.Messages) && captionCorrection(p.Input, m)
+	if explicitCorrectionToPriorInput(p.Input, m) {
+		return true
+	}
+	return p.Index < len(p.Messages) && (pendingReplyDirection(p.Input, m) || p.MediaCaption && captionCorrection(p.Input, m))
 }
 func (p *utterancePlan) correctionEvent(event companion.ConversationEvent) bool {
 	m := linuxnative.Message{ID: event.MessageID, SenderID: event.Sender, Body: event.Text}
@@ -158,7 +180,7 @@ func (w *Worker) hasExplicitCorrectionTarget(m linuxnative.Message) bool {
 	}
 	if w.generation != nil {
 		if job := w.generation.jobs[m.ThreadID]; job != nil {
-			return explicitCorrectionToPriorInput(job.input, m)
+			return reviewRunningReply(job.input, m)
 		}
 	}
 	return false

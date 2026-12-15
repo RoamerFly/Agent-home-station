@@ -155,6 +155,9 @@ func (w *Worker) loadRuntime(server string) error {
 	if len(s.Inbox) > 5000 || len(s.Deliveries) > 3000 || len(s.Media) > 1000 || len(s.MediaReplies) > 1000 {
 		return errors.New("persistent queue exceeds bound")
 	}
+	// A verified checkpoint starts a new recovery attempt. A prior host
+	// acknowledgment error does not describe this loaded queue.
+	w.persistErr = nil
 	w.runtime = &s
 	// Preserve autonomous-surf provenance across legacy wake chains on restart.
 	for _, p := range s.Plans {

@@ -484,7 +484,15 @@ func (w *Worker) reconcileMedia(ctx context.Context) {
 		if ctx.Err() != nil || w.persistErr != nil {
 			return
 		}
-		if w.roundClosed(d.Input.Thread, d.Trace) || w.inputRoundClosed(d.Input) {
+		if w.roundClosed(d.Input.Thread, d.Trace) || w.manuallyClosedInput(d.Input) {
+			continue
+		}
+		if d.Input.TaskID != "" && !w.taskActive(d.Input) {
+			// Only a local, unsubmitted intent is known safe to close here.
+			// Keep native jobs and uncertain submissions for receipt reconciliation.
+			if w.persistErr == nil && d.State == "prepared" && d.ID == "" && d.CrossRequester == "" && !d.DeferredSource {
+				w.cancelMedia(n, d, true, "task_cancelled_before_delivery")
+			}
 			continue
 		}
 		// The receipt journal may have committed just before a crash while this

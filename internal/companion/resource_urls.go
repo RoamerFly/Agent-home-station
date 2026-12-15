@@ -122,3 +122,13 @@ func currentMetadataOnly(turns []map[string]string) bool {
 	}
 	return false
 }
+
+// Public player pages may be retried by saved tasks. A direct media file
+// needs an exact source from the request, a verified memory or a tool result.
+var directMediaFile = regexp.MustCompile(`(?i)\.(mp3|wav|flac|aac|ogg|opus|m4a|amr|mp4|mov|mkv|webm|avi|m4v|jpg|jpeg|png|webp|gif)$`)
+
+func unverifiedMediaFile(raw string, known map[string]bool) bool {
+	key := resourceURL(raw)
+	u, err := url.Parse(key)
+	return err == nil && directMediaFile.MatchString(u.Path) && !known[key]
+}

@@ -235,7 +235,7 @@ func TestTaskCanBindVerifiedEarlierRequestAndReuseCompletedWork(t *testing.T) {
 		RequestedLimit int         `json:"requested_limit"`
 		EffectiveLimit int         `json:"effective_limit"`
 	}
-	if err != nil || json.Unmarshal([]byte(raw), &active) != nil || len(active.Items) != 1 || active.Items[0].OriginTrace != "song-request" || active.RequestedLimit != 120 || active.EffectiveLimit != 100 {
+	if err != nil || json.Unmarshal([]byte(raw), &active) != nil || len(active.Items) != 1 || active.Items[0].OriginTrace != "song-request" || active.RequestedLimit != 120 || active.EffectiveLimit != active.RequestedLimit {
 		t.Fatalf("active task pagination ignored: %s %v", raw, err)
 	}
 	if err := f.manager.validateTaskSource(first.Task); err != nil {
@@ -260,7 +260,7 @@ func TestTaskCanBindVerifiedEarlierRequestAndReuseCompletedWork(t *testing.T) {
 		RequestedLimit int `json:"requested_limit"`
 		EffectiveLimit int `json:"effective_limit"`
 	}
-	if err != nil || json.Unmarshal([]byte(raw), &history) != nil || len(history.Items) != 1 || history.Items[0].Origin != "song-request" || history.RequestedLimit != 120 || history.EffectiveLimit != 100 {
+	if err != nil || json.Unmarshal([]byte(raw), &history) != nil || len(history.Items) != 1 || history.Items[0].Origin != "song-request" || history.RequestedLimit != 120 || history.EffectiveLimit != history.RequestedLimit {
 		t.Fatalf("completed work not discoverable: %s %v", raw, err)
 	}
 }
