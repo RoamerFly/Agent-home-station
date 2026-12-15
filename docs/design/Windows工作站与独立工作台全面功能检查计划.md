@@ -55,7 +55,17 @@ python -X utf8 scripts/audit_creator_ledger.py $ledger
 
 ## 2026-12-15 执行结果
 
-**暂缓替换正式版。** 组合版保持 `28a7cd3e`。本轮先在开发树修复并进行全仓基线检查，再按失败项分组复测。最新预览为 `dist/previews/Windows-x64-96a4b60b`。初次全仓检查与后续定向复测跨越多个源码版本，不能据此声明最终版本全仓通过。
+**22 时 17 分已完成本机组合版更新。** 功能提交 `97bd1aa5`，从 `28a7cd3e` 原位更新。原清单 20 个失败用例已分组通过，新增的视频配文回归也已通过。全仓初测和分组复测跨多个提交，以下记录不能作为最终提交全仓一次通过的证明。
+
+### 更新前后的实测
+
+- 从 `96a4b60b` 升级至 `dist/previews/Windows-x64-97bd1aa5`。基础工作站、微信 0.2.43、B 站 0.2.73、抖音 0.2.42 和 13 个公共工具共 17 个压缩包，清单、文件大小和 20 份摘要一致。三应用逐项升级、回滚、移除和恢复通过。与项目开发工具五包混用，独立退出、站点重启、重新授权及 9 次回环调用通过。
+- 正式组合版沿用原有目录，通过源提交、内核和迁移检查。回滚清单对应的 5 份备份都存在。重启后 8080、8082、6174 可用，原生账号在线，执行身份有效，Bot 已启用并运行。更新器同步检查了 9 个已安装工具，正式目录含 3 应用及 16 工具，校验无警告。更新计划中所有 EXE 摘要一致。管理日志、创作者工作台和工作站首页脚本与本次源码一致。
+- 更新前后微信已受理、停止、待核三种状态的数量相同，4 条待核记录的重试次数均为 0。只读审计覆盖的创作者账本中，回合、评论、草稿和已受理回复计数相同，关系、范围、身份、空草稿错误均为 0。仍有 1 条历史点赞待核，未重试。该项审计退出码为 3，不能据此认定平台受理。
+- 另发现 10 条 11 月的 ComfyUI 本地作业仍标为运行中。记录缺少可直接核对的 prompt_id，未根据本机实时队列推断完成情况，未取消或重放。既有任务、真实外发、真实模型与跨设备验收仍按下表边界处理。
+- 本轮对话引擎与 Bot 整包通过。新增复测覆盖明确更正优先于普通配文复核，检查原视频的已受理凭据及仅投递一次配文。全仓 vet、仓库检查、50 份静态 JS 语法及 28 项构建、更新和审计脚本测试通过。复测使用合成平台及回环服务，不调用计费模型。
+
+### 前序基线与边界
 
 | 范围 | 已取得的证据 | 还需补验 |
 | --- | --- | --- |
@@ -70,41 +80,41 @@ python -X utf8 scripts/audit_creator_ledger.py $ledger
 
 管理端的语音测试沿默认回环地址连接了本机工作站，触发本地语音合成。已停止相关测试，任务回执为 cancelled，未发现新增 WAV 成品。管理端测试进程现将站点地址初始化为 disabled，模拟服务用临时地址覆盖。已验证默认禁用、语音迁移、管理端与工作站会话分离。保留故障记录，不将本次接触正式服务计入隔离通过证据。
 
-### 仍未通过的用例
+### 初次失败的 20 项及复测结果
 
 下列为顶层用例名，子用例不重复计数。按包运行 `go test -timeout 30m ./internal/包名 -run '^用例名$'`。修复时保留账号、来源、通知凭据和授权校验。未实测的模型行为不能根据提示词断言直接判定。
 
 #### admin（6 项）
 
-优先复核群消息引用、附件读取失败后的处理和视频号摘要。随后查录音转写、主人请求身份、任务展示及公开搜索回退。
+按群授权与原始来源复测附件缺失和视频号摘要，转写经会话接口验证。主人请求、任务编号与私有恢复来源分离，备用搜索要求同一作业相同参数的主服务失败证据。
 
-- [ ] `TestParentGroupMessageAvailabilityRoutesAndRetainsOriginalSource`
-- [ ] `TestParentGroupPreferredChannelsSummaryCreatesSourceBoundPlanWithoutSending`
-- [ ] `TestCachedRecordingTranscriptionUsesAuthorizedStationAudio`
-- [ ] `TestOwnerRequestIsAuthenticatedIdempotentAndUsesProductionInput`
-- [ ] `TestPluginTaskPublicProjectionPreservesPrivateRecoveryOrigin`
-- [ ] `TestConfiguredDeepSeekMayUseBoundPublicSearchFallback`
+- [x] `TestParentGroupMessageAvailabilityRoutesAndRetainsOriginalSource`
+- [x] `TestParentGroupPreferredChannelsSummaryCreatesSourceBoundPlanWithoutSending`
+- [x] `TestCachedRecordingTranscriptionUsesAuthorizedStationAudio`
+- [x] `TestOwnerRequestIsAuthenticatedIdempotentAndUsesProductionInput`
+- [x] `TestPluginTaskPublicProjectionPreservesPrivateRecoveryOrigin`
+- [x] `TestConfiguredDeepSeekMayUseBoundPublicSearchFallback`
 
 #### station（8 项）
 
-抖音通用互动与通知绑定规则冲突。旧场景在创建任务时即被拒绝，后续暂停、取消、恢复和并发分支缺少有效覆盖。通知专用入口、无通知证据拒绝及旧任务只读检查已通过。为上述旧场景补带授权的合成通知，再复测后续分支。保留对通用回复的拒绝。
+抖音通用互动与通知绑定规则冲突。旧场景在创建任务时即被拒绝，后续暂停、取消、恢复和并发分支缺少有效覆盖。通知专用入口、无通知证据拒绝及旧任务只读检查已通过。将通用回复生命周期放在独立的合成应用中验证，使用临时协调目录、合成创作者身份和原有浏览器模拟。抖音入口单独验证通知绑定、拒绝通用回复和隐藏旧授权里的回复选项。测试期间曾在本机协调目录生成合成账号的一对记录及锁文件，按账号、作品摘要和生成时间定位后已移入测试临时目录。
 
-- [ ] `TestSurfActionFollowupWaitsReopensAndResumesOriginal`
-- [ ] `TestSurfActionFollowupUnknownKeepsMissingRemoteIDUnqueriedAfterReconstruction`
-- [ ] `TestSurfActionFollowupPauseAndRevokeBlockEffect`
-- [ ] `TestSurfActionFollowupConcurrentLeaseAndCancellation`
-- [ ] `TestSurfActionFollowupQueryRechecksSource`
-- [ ] `TestSurfActionFollowupShutdownKeepsOriginalCheckpoint`
-- [ ] `TestStationSurfAppsReplyNeedsCurrentReadAndPauseBlocksSubmit`
-- [ ] `TestStationSurfAppsNormalModelReplyPacingAndUnknown`
+- [x] `TestSurfActionFollowupWaitsReopensAndResumesOriginal`
+- [x] `TestSurfActionFollowupUnknownKeepsMissingRemoteIDUnqueriedAfterReconstruction`
+- [x] `TestSurfActionFollowupPauseAndRevokeBlockEffect`
+- [x] `TestSurfActionFollowupConcurrentLeaseAndCancellation`
+- [x] `TestSurfActionFollowupQueryRechecksSource`
+- [x] `TestSurfActionFollowupShutdownKeepsOriginalCheckpoint`
+- [x] `TestStationSurfAppsReplyNeedsCurrentReadAndPauseBlocksSubmit`
+- [x] `TestStationSurfAppsNormalModelReplyPacingAndUnknown`
 
 #### companion（6 项）
 
-复核工具发现、歌曲版本与声线约束、提醒和群共享策略。逐项对比当前提示和实际工具可见范围。
+已核对工具发现、歌曲版本与声线约束、提醒和群共享策略。合成模型检查可见提示和工具范围。
 
-- [ ] `TestNativeContextKeepsCommonGuidanceCurrentRequestAndStableSongPolicy`
-- [ ] `TestFirstNativeDecisionCanUseAuthorizedPublicSearch`
-- [ ] `TestLocalConversationPolicyKeepsSourcesWithoutApplicationProtocols`
-- [ ] `TestNativeChitchatDoesNotLoadPluginProviderTutorials`
-- [ ] `TestMusicDiscoveryRetainsExactProviderWorkflowAndVoiceConstraints`
-- [ ] `TestHostedGroupNoteAndSharePolicyReachModelWithinOneTurn`
+- [x] `TestNativeContextKeepsCommonGuidanceCurrentRequestAndStableSongPolicy`
+- [x] `TestFirstNativeDecisionCanUseAuthorizedPublicSearch`
+- [x] `TestLocalConversationPolicyKeepsSourcesWithoutApplicationProtocols`
+- [x] `TestNativeChitchatDoesNotLoadPluginProviderTutorials`
+- [x] `TestMusicDiscoveryRetainsExactProviderWorkflowAndVoiceConstraints`
+- [x] `TestHostedGroupNoteAndSharePolicyReachModelWithinOneTurn`
