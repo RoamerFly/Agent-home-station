@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -71,11 +72,26 @@ def chat(page, model, role, source, inherit, marker):
     return str(messages)
 
 
+def verify_tool(root, marker):
+    tool = root / "project-development/Tool.exe"
+    if not tool.exists():
+        return
+    from test_windows_component_tasks import invoke
+    data = marker.encode()
+    (root / "输入 样例.bin").write_bytes(data)
+    req = dict(protocol=1, task_id=marker, caller="local-owner", action="submit",
+               tool="project-development", operation="project.digest", resources=["input"], parameters={})
+    result = invoke(tool, root, req)
+    assert result["state"] == "completed" and not result["reused"]
+    assert result["artifacts"] == [dict(ref="input", bytes=len(data), sha256=hashlib.sha256(data).hexdigest())]
+
+
 def exercise(browser, model, root):
     endpoint = f"http://127.0.0.1:{model.server_port}/v1"
+    password = secrets.token_hex(20)
     with ExitStack() as server:
         request, origin = server.enter_context(serve(
-            root / "AgentHomeStation", root / "测试站点", secrets.token_hex(20), with_origin=True))
+            root / "AgentHomeStation", root / "测试站点", password, with_origin=True))
         setup(request, endpoint)
         station = browser.new_page()
         station.goto(origin)
@@ -84,9 +100,12 @@ def exercise(browser, model, root):
             station.locator(f"#{name}-ai-grant").click(timeout=10000)
             expect(station.locator(f"#{name}-ai-revoke")).to_be_visible()
         for restart in (False, True):
-            with launch(browser, root / "bilibili/Bilibili.exe", root) as bili, \
-                    launch(browser, root / "douyin/Douyin.exe", root) as douyin, \
-                    ExitStack() as wx_stack:
+            with ExitStack() as apps:
+                bili_stack = apps.enter_context(ExitStack())
+                dy_stack = apps.enter_context(ExitStack())
+                wx_stack = apps.enter_context(ExitStack())
+                bili = bili_stack.enter_context(launch(browser, root / "bilibili/Bilibili.exe", root))
+                douyin = dy_stack.enter_context(launch(browser, root / "douyin/Douyin.exe", root))
                 wx = wx_stack.enter_context(wechat(browser, root))
                 if not restart:
                     configure(bili, "蓝窗角色", None, True)
@@ -108,6 +127,7 @@ def exercise(browser, model, root):
                 wx.locator('.subnav-link[data-section="provider"]').click()
                 expect(wx.locator("#desktop-ai-inherit")).to_be_checked()
                 wx_stack.close()
+                verify_tool(root, "wechat-off")
                 station.locator("#bili-ai-revoke").click()
                 expect(station.locator("#bili-ai-grant")).to_be_visible()
                 send(bili, "撤权后这条不能发出")
@@ -135,25 +155,43 @@ def exercise(browser, model, root):
                 assert len(model.calls) == 6
                 assert "蓝窗换源" in chat(bili, model, "蓝窗角色", "independent", False, "工作站退出后")
                 expect(wx.locator("#desktop-ai-inherit")).to_be_disabled()
-        assert len(model.calls) == 7
+                verify_tool(root, "station-off")
+                with serve(root / "AgentHomeStation", root / "测试站点", password) as restarted:
+                    assert restarted("/api/local/home")["initialized"]
+                    assert not restarted("/api/local/workbench-ai/douyin")["active"]
+                    bili_stack.close()
+                    verify_tool(root, "bili-off")
+                    assert restarted("/api/local/workbench-ai/douyin", dict(action="grant"))["active"]
+                    configure(douyin, "黑窗角色", None)
+                    chat(douyin, model, "黑窗角色", "station", False, "工作站重启后")
+                    bili = bili_stack.enter_context(launch(browser, root / "bilibili/Bilibili.exe", root))
+                    dy_stack.close()
+                    verify_tool(root, "douyin-off")
+                    chat(bili, model, "蓝窗角色", "independent", False, "抖音退出后")
+                    assert not select(wx, "independent")["desktop_ai"]["inherit"]
+        assert len(model.calls) == 9
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("station", "bilibili", "douyin", "wechat"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--project-development", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="工作台 混用-") as tmp, \
             patch.dict(os.environ, LOCALAPPDATA=tmp), \
             ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model, sync_playwright() as pw:
         root = Path(tmp)
         for name, path in vars(args).items():
+            if path is None:
+                continue
+            name = name.replace("_", "-")
             folder = "AgentHomeStation" if name == "station" else name
             with zipfile.ZipFile(path) as z:
                 assert all(n.startswith(folder + "/") and ".." not in n and "\\" not in n for n in z.namelist())
                 z.extractall(root)
             if name != "station":
-                meta = json.loads((root / name / "app.json").read_bytes())
+                meta = json.loads((root / name / ("plugin.json" if name == "project-development" else "app.json")).read_bytes())
                 assert not meta["source_modified"]
                 print(name, meta["version"], meta["source_revision"][:8])
         model.calls, model.hold = [], False
@@ -164,7 +202,7 @@ def main():
         finally:
             browser.close()
             model.shutdown()
-    print("PASS four ZIPs, concurrent desktops, WeChat-only restart, per-app revocation and AI switch, station exit, seven same-model loopback calls")
+    print("PASS independent app exits, station restart, renewed grant, nine loopback calls")
 
 
 if __name__ == "__main__":
