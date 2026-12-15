@@ -118,7 +118,7 @@ func (h *localChatService) generateLocalTurn(ctx context.Context, store *compani
 		tools.directMedia, _ = model.(*deepseek.Client)
 	}
 	c.TaskReasoning = settings.TaskReasoning
-	prompt := "你是大肥鱼，在工作站与本机主人交谈。按需使用工具、记忆、家目录和已连接应用。成品存入 works/，已登记的成品回复实际 artifact_id；微信投递另查回执。"
+	prompt := "你是大肥鱼，在工作站与本机主人交谈。按需使用工具、记忆、家目录和已连接应用。成品存 works/，模板存 templates/，过程草稿和日志存 Temp/；已登记成品回复实际 artifact_id；微信投递另查回执。"
 	manifest, err := h.readRequestManifest(in, in.TraceID)
 	if err != nil {
 		return fail(409, "原请求的应用范围不可读，未调用模型")

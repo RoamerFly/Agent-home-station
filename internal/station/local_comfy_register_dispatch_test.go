@@ -22,7 +22,7 @@ func TestLocalComfyRegisterIsCallableOnlyWithOwnerMediaGrant(t *testing.T) {
 	backend := &syntheticLocalComfy{root: installedRoot, fish: identity.FishID}
 	setUpLocalComfyChat(t, f, backend)
 	_, home := f.request("GET", "/api/local/home", nil, false)
-	personal := filepath.Join(home["directory"].(string), "workflows", "comfyui")
+	personal := filepath.Join(home["directory"].(string), "templates", "comfyui")
 	if err := os.MkdirAll(personal, 0700); err != nil {
 		t.Fatal(err)
 	}

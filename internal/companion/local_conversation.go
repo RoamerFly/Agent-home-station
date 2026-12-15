@@ -80,6 +80,24 @@ func localConversationScope(in Input) (string, error) {
 	return ScopeID(LocalChannel, in.Account, in.Thread), nil
 }
 
+// LocalConversationCount counts exactly the visible events returned by
+// LocalConversationPage. It lets the host report a clear operation without
+// paging through private message bodies.
+func (s *Store) LocalConversationCount(ctx context.Context, in Input) (int, error) {
+	scope, err := localConversationScope(in)
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return 0, errors.New("memory database closed")
+	}
+	var count int
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events e WHERE e.scope=? AND e.suppressed=0 AND NOT EXISTS(SELECT 1 FROM source_conflicts sc WHERE sc.event_id=e.id) AND NOT EXISTS(SELECT 1 FROM memory_blocks b WHERE b.scope=e.scope AND b.event_id=e.id)`, scope).Scan(&count)
+	return count, err
+}
+
 // LocalConversationPage returns the newest page first, with each page displayed
 // in chronological order. It reads SQLite originals, rather than the bounded
 // active context, and never returns forgotten/suppressed events.

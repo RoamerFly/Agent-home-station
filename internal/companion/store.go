@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 )
 
+var ErrMemoryScopeNotFound = errors.New("memory scope not found")
+
 type Turn struct {
 	RequestScoped     bool               `json:"request_scoped,omitempty"`
 	UserTextState     string             `json:"user_text_state,omitempty"`
@@ -512,7 +514,7 @@ func (s *Store) Read(id string, c Config, now time.Time) (Scope, error) {
 	defer s.mu.Unlock()
 	scope, ok := s.data.Scopes[id]
 	if !ok {
-		return Scope{}, errors.New("memory scope not found")
+		return Scope{}, ErrMemoryScopeNotFound
 	}
 	return prune(copyScope(scope), c, now), nil
 }

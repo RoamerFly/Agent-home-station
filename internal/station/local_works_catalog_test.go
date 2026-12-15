@@ -108,17 +108,17 @@ func TestLocalWorksCatalogAndRecoverableManagement(t *testing.T) {
 		}
 		cursor = next
 	}
-	for _, path := range []string{"home/works/a.txt|workspace", "home/works/b.txt|workspace", "wechat/music/output/song.flac|workspace", "douyin/works/clip.mp4|workspace", "home/projects/design.json|workspace", "已登记成品/a.txt|snapshot"} {
+	for _, path := range []string{"home/works/a.txt|workspace", "home/works/b.txt|workspace", "wechat/music/output/song.flac|workspace", "douyin/works/clip.mp4|workspace", "已登记成品/a.txt|snapshot"} {
 		if seen[path] == nil {
 			t.Fatalf("missing %s in %#v", path, seen)
 		}
 	}
-	for _, path := range []string{"wechat/messages/private.mp4|workspace", "douyin/works/config.json|workspace"} {
+	for _, path := range []string{"wechat/messages/private.mp4|workspace", "douyin/works/config.json|workspace", "home/projects/design.json|workspace"} {
 		if seen[path] != nil {
 			t.Fatalf("private file listed: %s", path)
 		}
 	}
-	if len(seen) != 6 {
+	if len(seen) != 5 {
 		t.Fatalf("unexpected catalog entries: %#v", seen)
 	}
 	registered := seen["已登记成品/a.txt|snapshot"]
@@ -128,9 +128,6 @@ func TestLocalWorksCatalogAndRecoverableManagement(t *testing.T) {
 	work := seen["home/works/a.txt|workspace"]
 	if work["can_rename"] != true || work["can_trash"] != true || work["can_reveal"] != true {
 		t.Fatal("work is not manageable", work)
-	}
-	if seen["home/projects/design.json|workspace"]["can_rename"] != false {
-		t.Fatal("project config was mutable")
 	}
 	if seen["wechat/music/output/song.flac|workspace"]["can_trash"] != true {
 		t.Fatal("completed output was not manageable")

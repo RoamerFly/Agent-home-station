@@ -1,24 +1,65 @@
 package station
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"wechat-bot/internal/comfyui"
 	"wechat-bot/internal/companion"
 )
 
-func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
-	f := localComfyFixture(t)
+func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
+	f, registration := comfyDeploymentFixture(t)
+	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, result)
+	}
 	record, err := f.handler.home.identity.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
-	writeLocalComfyChatWorkflow(t, root)
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewNRGBA(image.Rect(0, 0, 48, 24))); err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID,
+		image: comfyui.Image{Data: pngBytes.Bytes(), SHA256: localComfyDigest(pngBytes.Bytes()), Width: 48, Height: 24}}
+	setUpLocalComfyChat(t, f, backend)
+	const route = "/api/local/project-tools/comfyui/action"
+	code, started := f.request("POST", route, map[string]any{"request_id": "comfy-complete-run", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}, true)
+	if code != http.StatusOK {
+		t.Fatalf("start: %d %#v", code, started)
+	}
+	jobID, _ := started["result"].(map[string]any)["job_id"].(string)
+	backend.state = comfyui.Completed
+	statusRequest := map[string]any{"request_id": "comfy-complete-status", "action": "job", "job_id": jobID}
+	code, settled := f.request("POST", route, statusRequest, true)
+	if code != http.StatusOK || settled["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
+		t.Fatalf("completed output not published: %d %#v fetches=%d", code, settled, backend.fetches)
+	}
+	code, again := f.request("POST", route, statusRequest, true)
+	if code != http.StatusOK || again["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
+		t.Fatalf("status published twice: %d %#v fetches=%d", code, again, backend.fetches)
+	}
+}
+
+func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
+	f, registration := comfyDeploymentFixture(t)
+	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, result)
+	}
+	record, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := registration.Workflows
 	backend := &syntheticLocalComfy{root: root, fish: record.FishID}
 	setUpLocalComfyChat(t, f, backend)
 	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
@@ -38,6 +79,24 @@ func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 		t.Fatalf("direct run did not return project job: %#v", result)
 	}
 	jobID, _ := view["job_id"].(string)
+	// Read-only status is available while a foreground render or chat turn holds
+	// the conversation lock, and the latest job can be discovered by itself.
+	f.handler.chat.turn.Lock()
+	code, latest := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-latest", "action": "jobs"}, true)
+	if code != http.StatusOK {
+		f.handler.chat.turn.Unlock()
+		t.Fatalf("latest job blocked by chat turn: %d %#v", code, latest)
+	}
+	latestView, _ := latest["result"].(map[string]any)
+	if latestView["job_id"] != jobID {
+		f.handler.chat.turn.Unlock()
+		t.Fatalf("latest job not selected: %#v", latestView)
+	}
+	code, statusWhileBusy := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-status-busy", "action": "job", "job_id": jobID}, true)
+	f.handler.chat.turn.Unlock()
+	if code != http.StatusOK || statusWhileBusy["result"] == nil {
+		t.Fatalf("status blocked by chat turn: %d %#v", code, statusWhileBusy)
+	}
 	code, repeated := f.request("POST", route, request, true)
 	if code != http.StatusOK || repeated["reused"] != true || backend.submits != 1 {
 		t.Fatalf("same request repeated a model or job: %d %#v submits=%d", code, repeated, backend.submits)
@@ -61,6 +120,24 @@ func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 	code, catalog := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-workflows-1", "action": "workflows"}, true)
 	if code != http.StatusOK || !strings.Contains(fmt.Sprint(catalog["result"]), "Offline smoke") {
 		t.Fatalf("direct workflows: %d %#v", code, catalog)
+	}
+	fileArgs := map[string]any{"action": "write", "root": "home", "path": "Temp/comfy-self-repair.json", "content": `{"model":"actual-file.safetensors"}`}
+	code, written := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-file-write-1", "action": "files", "arguments": fileArgs}, true)
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(written["result"]), "sha256") {
+		t.Fatalf("direct file write: %d %#v", code, written)
+	}
+	code, read := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-file-read-1", "action": "files", "arguments": map[string]any{"action": "read", "root": "home", "path": "Temp/comfy-self-repair.json"}}, true)
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(read["result"]), "actual-file.safetensors") {
+		t.Fatalf("direct file read: %d %#v", code, read)
+	}
+	var starter localComfyWorkflowRegistry
+	rawStarter, _ := localComfyStarters.ReadFile("comfy_starters/registry.json")
+	if err := json.Unmarshal(rawStarter, &starter); err != nil {
+		t.Fatal(err)
+	}
+	code, registered := f.request("POST", route, map[string]any{"request_id": "wechat-comfy-register-1", "action": "register", "arguments": starter.Workflows[0]}, true)
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(registered["result"]), "registered") {
+		t.Fatalf("direct workflow registration: %d %#v", code, registered)
 	}
 	if backend.submits != 1 {
 		t.Fatal("read-only calls re-submitted job")

@@ -51,7 +51,10 @@ func (s *localProjectTools) comfySetup(ctx context.Context, fish string) (localC
 	if err != nil {
 		return deployment, nil, err
 	}
-	custom := filepath.Join(home, "workflows", "comfyui")
+	custom, err := localComfyPersonalTemplateRoot(ctx, home)
+	if err != nil {
+		return deployment, nil, err
+	}
 	if err := localComfyInstallStarters(custom); err != nil {
 		return deployment, nil, err
 	}
@@ -105,7 +108,7 @@ func (t *localToolSet) localComfyTools(ctx context.Context) []mcptools.Tool {
 }
 
 func localComfyWorkflowTool() mcptools.Tool {
-	return mcptools.NewTool(localComfyListTool, "列出可用 ComfyUI 工作流及参数。新图写入 home/workflows/comfyui，再用 project_comfy_register 登记。", `{"type":"object","additionalProperties":false}`)
+	return mcptools.NewTool(localComfyListTool, "列出可用 ComfyUI 工作流及参数。新图写入 home/templates/comfyui，再用 project_comfy_register 登记。", `{"type":"object","additionalProperties":false}`)
 }
 
 func localComfyModelTool() mcptools.Tool {
@@ -125,7 +128,7 @@ func localComfyStartToolSpec() mcptools.Tool {
 }
 
 func localComfyJobToolSpec() mcptools.Tool {
-	return mcptools.NewTool(localComfyJobTool, "查询原 ComfyUI 任务或取消。使用先前返回的 job_id。查询取得成品后，在回复中保留作品编号，界面可供主人下载。", `{"type":"object","properties":{"job_id":{"type":"string"},"action":{"type":"string","enum":["status","cancel"]}},"required":["job_id","action"],"additionalProperties":false}`)
+	return mcptools.NewTool(localComfyJobTool, "按 job_id 查询或取消 ComfyUI 任务。status 返回队列位置、当前节点和可取得的节点采样步数；node_percent 仅指当前节点，不代表整段视频。没有采样数据时仍返回真实运行状态，不推算剩余时间。完成后返回作品编号。", `{"type":"object","properties":{"job_id":{"type":"string"},"action":{"type":"string","enum":["status","cancel"]}},"required":["job_id","action"],"additionalProperties":false}`)
 }
 
 type localComfyInvocation struct {
@@ -193,8 +196,12 @@ func (t *localToolSet) callLocalComfy(ctx context.Context, name string, raw json
 		if err != nil {
 			return "", err
 		}
+		personal, err := localComfyPersonalTemplateRoot(ctx, home)
+		if err != nil {
+			return "", err
+		}
 		return localProcessJSON(map[string]any{"workflows": localComfyWorkflowViews(e.workflows),
-			"personal_workflow_directory": filepath.Join(home, "workflows", "comfyui"),
+			"personal_workflow_directory": personal,
 			"personal_registry_format":    "registry.json: {schema_version:1,comfyui_version:<version>,workflows:[{id,label,graph:<filename.json>,sha256:<graph bytes SHA-256>,save_node:<node ID>,parameters:[{id,label,kind,node,input,minimum?,maximum?,max_length?,enum?}]}]}. Use server_write to create graph and registry in personal_workflow_directory, then call project_comfy_workflows again. Existing job outputs are unchanged."})
 	}
 	return e.start(ctx, raw)
@@ -273,6 +280,10 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		view := comfyJobView(job)
 		if startErr != nil && job.State == "pending" {
 			view["reason"], view["next_step"] = localComfyStartupFailure(startErr)
+		} else if errors.Is(startErr, comfyui.ErrRejected) {
+			view["reason"] = "workflow_validation_failed"
+			view["validation"] = startErr.Error()
+			view["next_step"] = "用 project_comfy_models 和 project_comfy_files 查看实际模型文件与工作流；修正文件名后用 project_comfy_register 更新登记，再提交新作业。"
 		}
 		value, err := localProcessJSON(view)
 		return value, "registered", err

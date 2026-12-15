@@ -127,7 +127,7 @@ func TestLocalHomeWithoutWeChatPreservesIdentityAndAuthorization(t *testing.T) {
 		t.Fatalf("local initialize: %d %#v", code, first)
 	}
 	home, _ := first["directory"].(string)
-	for _, child := range []string{"Connected Apps", "Project Tools", "diary", "projects", "works", "scratch"} {
+	for _, child := range []string{"Connected Apps", "Project Tools", "diary", "projects", "works", "templates", "Temp", "scratch"} {
 		if info, err := os.Stat(filepath.Join(home, child)); err != nil || !info.IsDir() {
 			t.Fatalf("missing home child %s: %v", child, err)
 		}

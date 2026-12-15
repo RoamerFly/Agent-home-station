@@ -31,6 +31,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		JobID      string                     `json:"job_id"`
 		JobAction  string                     `json:"job_action"`
 		Title      string                     `json:"title"`
+		Arguments  json.RawMessage            `json:"arguments"`
 	}
 	if !websession.Decode(w, r, &request) {
 		return
@@ -48,6 +49,20 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tool, args = localComfyListTool, json.RawMessage(`{}`)
+	case "models", "files", "register":
+		if request.WorkflowID != "" || request.JobID != "" || request.Title != "" || len(request.Inputs) != 0 || len(request.Arguments) == 0 {
+			websession.Fail(w, http.StatusBadRequest, "ComfyUI 文件或模型参数无效")
+			return
+		}
+		switch request.Action {
+		case "models":
+			tool = localComfyModelsTool
+		case "files":
+			tool = localComfyFilesTool
+		case "register":
+			tool = localComfyRegisterTool
+		}
+		args = request.Arguments
 	case "run":
 		if request.WorkflowID == "" || request.JobID != "" {
 			websession.Fail(w, http.StatusBadRequest, "请指定 ComfyUI 工作流")
@@ -56,8 +71,8 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		tool = localComfyStartTool
 		args, _ = json.Marshal(map[string]any{"workflow_id": request.WorkflowID, "inputs": request.Inputs, "title": request.Title})
 	case "job":
-		if request.JobID == "" || request.WorkflowID != "" || request.Title != "" || len(request.Inputs) != 0 {
-			websession.Fail(w, http.StatusBadRequest, "请指定 ComfyUI 作业编号")
+		if request.WorkflowID != "" || request.Title != "" || len(request.Inputs) != 0 {
+			websession.Fail(w, http.StatusBadRequest, "ComfyUI 作业参数无效")
 			return
 		}
 		if request.JobAction == "" {
@@ -69,11 +84,41 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		}
 		tool = localComfyJobTool
 		args, _ = json.Marshal(map[string]string{"job_id": request.JobID, "action": request.JobAction})
+	case "jobs":
+		if request.JobID != "" || request.WorkflowID != "" || request.Title != "" || len(request.Inputs) != 0 {
+			websession.Fail(w, http.StatusBadRequest, "ComfyUI 作业列表不需要其他参数")
+			return
+		}
 	default:
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 操作无效")
 		return
 	}
+	var pendingView map[string]any
+	if request.Action == "jobs" || request.Action == "job" && request.JobAction == "status" {
+		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID)
+		if err != nil {
+			websession.Fail(w, http.StatusConflict, "ComfyUI 作业查询失败："+comfyDirectReason(err))
+			return
+		}
+		// Active progress remains readable without the foreground chat lock.
+		// Terminal backend results enter the normal checkpointed tool path below
+		// so the artifact is registered before the job reports completion.
+		if request.Action == "job" && request.JobAction == "status" {
+			if _, pending := view["persisted_state"]; pending {
+				pendingView = view
+			}
+		}
+		if pendingView == nil {
+			websession.Respond(w, http.StatusOK, map[string]any{"result": view})
+			return
+		}
+	}
 	if !h.tryForegroundTurn(r.Context()) {
+		if pendingView != nil {
+			pendingView["state"] = "running"
+			websession.Respond(w, http.StatusOK, map[string]any{"result": pendingView})
+			return
+		}
 		websession.Fail(w, http.StatusConflict, "当前工作站会话正在处理，请稍后查询原作业")
 		return
 	}

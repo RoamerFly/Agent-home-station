@@ -252,6 +252,8 @@ func (h *localChatService) conversation() (*companion.Store, companion.Input, er
 
 func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/local/chat", s.Protect(h.history))
+	mux.HandleFunc("POST /api/local/chat/clear", s.Protect(h.clearHistory))
+	mux.HandleFunc("POST /api/local/chat/compress", s.Protect(h.compressHistory))
 	mux.HandleFunc("POST /api/local/chat/attachments", s.Protect(h.uploadAttachment))
 	mux.HandleFunc("GET /api/local/chat/attachments/{id}/{mode}", s.Protect(h.serveAttachment))
 	mux.HandleFunc("POST /api/local/project-tools/comfyui/action", s.Protect(h.comfyDirect))

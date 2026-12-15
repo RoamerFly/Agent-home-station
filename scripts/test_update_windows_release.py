@@ -9,10 +9,40 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from update_windows_release import EXE, MIGRATION, SERVER, BotConsole, Replacement, describe_port_blockers, payload, probe_health, restore_bot_state, stop_release_for_update, update
+from update_windows_release import EXE, MIGRATION, SERVER, SOURCE_MANIFEST, BotConsole, Replacement, describe_port_blockers, payload, probe_health, restore_bot_state, stop_release_for_update, update, verify_source_lineage
 
 
 class UpdateTests(unittest.TestCase):
+    def test_divergent_source_is_rejected_before_stopping_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release, candidate, work = root / "release", root / "candidate", root / "work"
+            for path, commit in ((release, "a" * 40), (candidate, "b" * 40)):
+                manifest = path / SOURCE_MANIFEST
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text(json.dumps({"source_commit": commit}), encoding="utf-8")
+            with (
+                patch("update_windows_release.subprocess.run", return_value=SimpleNamespace(returncode=1)) as git,
+                patch("update_windows_release.check", return_value={}),
+                patch("update_windows_release.validate", return_value={"ok": True}),
+                patch("update_windows_release.stop_release_for_update") as stop,
+            ):
+                with self.assertRaisesRegex(ValueError, "merge the branches"):
+                    update(SimpleNamespace(candidate=candidate, apply=True, keep_stopped=False), release, work)
+            self.assertEqual(git.call_args.args[0][-2:], ["a" * 40, "b" * 40])
+            stop.assert_not_called()
+
+    def test_descendant_source_is_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release, candidate = root / "release", root / "candidate"
+            for path, commit in ((release, "a" * 40), (candidate, "b" * 40)):
+                manifest = path / SOURCE_MANIFEST
+                manifest.parent.mkdir(parents=True)
+                manifest.write_text(json.dumps({"source_commit": commit}), encoding="utf-8")
+            with patch("update_windows_release.subprocess.run", return_value=SimpleNamespace(returncode=0)):
+                verify_source_lineage(release, candidate)
+
     def test_bot_state_uses_local_session_and_csrf_without_persisting_credentials(self):
         release = Path(tempfile.gettempdir()) / "synthetic-release"
 

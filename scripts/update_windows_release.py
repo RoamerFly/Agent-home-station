@@ -27,6 +27,7 @@ SCRIPTS = Path(__file__).resolve().parent
 EXE = "AgentHomeStation.exe"
 SERVER = Path("data/main_setting/runtime/agent-home-station-server.exe")
 MIGRATION = Path("data/main_setting/registry/migration-manifest.json")
+SOURCE_MANIFEST = Path("applications/wechat/runtime/windows-x64/windows-native-manifest.json")
 PORTS = (8080, 8082, 6174)
 MANUAL_DELETION = Path("E:/待删除")
 BOT_CONSOLE = "http://127.0.0.1:8080"
@@ -49,6 +50,29 @@ def physical(path):
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def verify_source_lineage(release, candidate):
+    """Require a new source build to include the code already in the release."""
+    current_path = release / SOURCE_MANIFEST
+    candidate_path = candidate / SOURCE_MANIFEST
+    if not current_path.is_file() or not candidate_path.is_file():
+        return
+    current = json.loads(current_path.read_text(encoding="utf-8-sig"))
+    incoming = json.loads(candidate_path.read_text(encoding="utf-8-sig"))
+    old = current.get("source_commit", "")
+    new = incoming.get("source_commit", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", old) or not re.fullmatch(r"[0-9a-fA-F]{40}", new):
+        raise ValueError("Release source commit is missing or invalid")
+    if old == new:
+        return
+    check = subprocess.run(["git", "-C", str(SCRIPTS.parent), "merge-base", "--is-ancestor", old, new],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           text=True, check=False)
+    if check.returncode == 1:
+        raise ValueError(f"Candidate source {new} does not include installed source {old}; merge the branches before updating")
+    if check.returncode != 0:
+        raise RuntimeError(f"Unable to verify release source lineage: {check.stderr.strip()}")
 
 
 def check_active_paths(release, sources):
@@ -496,6 +520,7 @@ def update(args, release, work):
     write_json(work / "candidate-migration.json", candidate_migration)
     if not candidate_migration["ok"]:
         raise ValueError("Candidate migration manifest is invalid")
+    verify_source_lineage(release, candidate)
     files = payload(candidate, release)
     check_active_paths(release, files.values())
     write_json(work / "plan.json", {str(path): digest(physical(source)) for path, source in files.items()})

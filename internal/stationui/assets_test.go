@@ -41,3 +41,19 @@ func TestLegacyAliasIsStillAvailable(t *testing.T) {
 		t.Fatalf("legacy alias was not served: status=%d bytes=%d", res.Code, res.Body.Len())
 	}
 }
+
+func TestHomeChatDoesNotExposeApplicationRoleToggle(t *testing.T) {
+	for _, path := range []string{"/", "/assets/local-home.js"} {
+		res := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		mux := http.NewServeMux()
+		Register(mux)
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("station asset %s: status=%d", path, res.Code)
+		}
+		if strings.Contains(res.Body.String(), "chat-douyin-role") {
+			t.Fatalf("station asset %s restored the removed home-chat app role toggle", path)
+		}
+	}
+}

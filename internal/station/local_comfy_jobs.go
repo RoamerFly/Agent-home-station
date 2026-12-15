@@ -88,6 +88,15 @@ func (e localComfyInvocation) jobAction(ctx context.Context, raw json.RawMessage
 			return err
 		}
 		view, err = e.reconcile(ctx, client, job, args, ref, state, count)
+		if err == nil && (state == comfyui.Pending || state == comfyui.Running) && !job.CancelRequested {
+			if tracker, ok := client.(interface {
+				Progress(context.Context, comfyui.JobRef) (comfyui.JobProgress, error)
+			}); ok {
+				if progress, progressErr := tracker.Progress(ctx, ref); progressErr == nil {
+					view["progress"] = progress
+				}
+			}
+		}
 		if err == nil {
 			switch view["state"] {
 			case "completed", "failed", "cancelled", "artifact_unavailable":

@@ -28,7 +28,10 @@ func (s *localProjectTools) comfyRegister(ctx context.Context, fish string, raw 
 	if err != nil {
 		return "", err
 	}
-	root := filepath.Join(home, "workflows", "comfyui")
+	root, err := localComfyPersonalTemplateRoot(ctx, home)
+	if err != nil {
+		return "", err
+	}
 	if !localComfySafeDirectory(root) || !localComfyGraphName(record.Graph) {
 		return "", errors.New("请先在大肥鱼工作区写入工作流图文件")
 	}

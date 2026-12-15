@@ -53,6 +53,36 @@ func TestDeliveryWorkingRuleMergesAndSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestComfyWorkflowGuideMovesPersonalTemplatesWithoutOverwritingCustomGuide(t *testing.T) {
+	f := setup(t)
+	old := "# ComfyUI 工作流\n先用 station_comfy(workflows/models) 查现有工作流和模型。需开发时用 project_checkout_plugin(comfyui) 或 project_create 建工作目录；server_status 查可读写 roots，server_list/read/search 浏览授权模型库。在授权的 data/resources/comfyui/workflows 写 API graph JSON，用 project_comfy_register(id,label,graph,save_node,parameters) 登记，复查 workflows，再 run/job。自定义节点放 custom_nodes 独立子目录，服务重启后查节点清单；草稿和 README 留在自己工作区。\n"
+	d, err := f.manager.workspace.Read("shared", "comfyui-workflow.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.manager.workspace.Write("shared", "comfyui-workflow.md", old, d.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.manager.initializeWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = f.manager.workspace.Read("shared", "comfyui-workflow.md")
+	if err != nil || !strings.Contains(d.Content, "个人图放自己的 templates/comfyui") || !strings.Contains(d.Content, "配方和日志存 Temp") {
+		t.Fatalf("managed guide was not updated: %v %s", err, d.Content)
+	}
+	custom := d.Content + "\n主人自定义说明。\n"
+	if _, err := f.manager.workspace.Write("shared", "comfyui-workflow.md", custom, d.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.manager.initializeWorkspace(); err != nil {
+		t.Fatal(err)
+	}
+	d, err = f.manager.workspace.Read("shared", "comfyui-workflow.md")
+	if err != nil || d.Content != custom {
+		t.Fatalf("custom guide changed: %v %s", err, d.Content)
+	}
+}
+
 func TestAutonomousMediaRepairReportIsPrivateAndDoesNotGrantOwnerIdentity(t *testing.T) {
 	f, p := trustedAgent(t)
 	in := p.trace

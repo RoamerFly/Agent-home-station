@@ -345,21 +345,24 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		return "", toolInputError("station_comfy_not_authorized")
 	}
 	var in struct {
-		Action          string                     `json:"action"`
-		WorkflowID      string                     `json:"workflow_id"`
-		Inputs          map[string]json.RawMessage `json:"inputs"`
-		JobID           string                     `json:"job_id"`
-		JobAction       string                     `json:"job_action"`
-		ArtifactID      string                     `json:"artifact_id"`
-		Category        string                     `json:"category"`
-		Offset          int                        `json:"offset"`
-		Limit           int                        `json:"limit"`
-		Goal            string                     `json:"goal"`
-		SourceMessageID string                     `json:"source_message_id"`
-		SourcePath      string                     `json:"source_path"`
-		OwnMini         bool                       `json:"own_mini"`
-		FishHome        bool                       `json:"fish_home"`
-		DurationSeconds float64                    `json:"duration_seconds"`
+		Action               string                     `json:"action"`
+		WorkflowID           string                     `json:"workflow_id"`
+		Inputs               map[string]json.RawMessage `json:"inputs"`
+		JobID                string                     `json:"job_id"`
+		JobAction            string                     `json:"job_action"`
+		ArtifactID           string                     `json:"artifact_id"`
+		Category             string                     `json:"category"`
+		Offset               int                        `json:"offset"`
+		Limit                int                        `json:"limit"`
+		Goal                 string                     `json:"goal"`
+		SourceMessageID      string                     `json:"source_message_id"`
+		SourcePath           string                     `json:"source_path"`
+		SourceVideoMessageID string                     `json:"source_video_message_id"`
+		SourceVideoPath      string                     `json:"source_video_path"`
+		OwnMini              bool                       `json:"own_mini"`
+		FishHome             bool                       `json:"fish_home"`
+		DurationSeconds      float64                    `json:"duration_seconds"`
+		Arguments            json.RawMessage            `json:"arguments"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -378,7 +381,11 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if in.Offset < 0 || in.Limit < 0 || len(in.Category) > 32 {
 			return "", toolInputError("station_comfy_arguments_invalid")
 		}
-		instruction = fmt.Sprintf("只调用本机 project_comfy_models，参数 category=%q, offset=%d, limit=%d。返回模型名称和下一页位置，不发送微信。", in.Category, in.Offset, in.Limit)
+		in.Arguments, _ = json.Marshal(map[string]any{"category": in.Category, "offset": in.Offset, "limit": in.Limit})
+	case "files", "register":
+		if len(in.Arguments) == 0 || !json.Valid(in.Arguments) {
+			return "", toolInputError("station_comfy_arguments_invalid")
+		}
 	case "author":
 		if strings.TrimSpace(in.Goal) == "" || len(in.Goal) > 4000 {
 			return "", toolInputError("station_comfy_goal_required")
@@ -431,6 +438,33 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 				in.Inputs = map[string]json.RawMessage{}
 			}
 			in.Inputs[imageInput], _ = json.Marshal(staged.Filename)
+		}
+		videoInput := stationComfyVideoInput(in.WorkflowID)
+		if videoInput == "" && (in.SourceVideoMessageID != "" || in.SourceVideoPath != "") {
+			return "", toolInputError("station_comfy_video_workflow_required")
+		}
+		if videoInput != "" && in.Inputs[videoInput] == nil && in.SourceVideoMessageID == "" && in.SourceVideoPath == "" {
+			in.SourceVideoMessageID = stationComfyCurrentVideo(p.trace)
+		}
+		if in.SourceVideoMessageID != "" || in.SourceVideoPath != "" {
+			if videoInput == "" || in.Inputs[videoInput] != nil || in.SourceVideoMessageID != "" && in.SourceVideoPath != "" {
+				return "", toolInputError("station_comfy_video_input_ambiguous")
+			}
+			upload, _ := json.Marshal(map[string]any{"action": "upload", "source_message_id": in.SourceVideoMessageID, "source_path": in.SourceVideoPath, "fish_home": in.FishHome})
+			result, err := p.callStationComfy(ctx, upload)
+			if err != nil {
+				return "", err
+			}
+			var staged struct {
+				Filename string `json:"filename"`
+			}
+			if json.Unmarshal([]byte(result), &staged) != nil || staged.Filename == "" || !strings.HasSuffix(staged.Filename, ".mp4") {
+				return "", toolInputError("station_comfy_video_stage_failed")
+			}
+			if in.Inputs == nil {
+				in.Inputs = map[string]json.RawMessage{}
+			}
+			in.Inputs[videoInput], _ = json.Marshal(staged.Filename)
 		}
 		if strings.HasPrefix(in.WorkflowID, "h3-") {
 			// A conversation can request a 15-second finished film made from
@@ -540,8 +574,8 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		}
 		result, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/input", map[string]string{"data_base64": base64.StdEncoding.EncodeToString(data), "sha256": hex.EncodeToString(digest[:])})
 		return string(result), err
-	case "job":
-		if in.JobID == "" || len(in.JobID) > 128 || !validID(in.JobID) {
+	case "job", "status":
+		if in.JobID != "" && (len(in.JobID) > 128 || !validID(in.JobID)) {
 			return "", toolInputError("station_comfy_job_required")
 		}
 		if in.JobAction == "" {
@@ -550,7 +584,10 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if in.JobAction != "status" && in.JobAction != "cancel" {
 			return "", toolInputError("station_comfy_job_action_invalid")
 		}
-		instruction = "只调用本机 project_comfy_job，对 job_id=" + in.JobID + " 执行 " + in.JobAction + "，返回实际状态。不发送到微信。"
+		if in.JobAction == "cancel" && in.JobID == "" {
+			return "", toolInputError("station_comfy_job_required")
+		}
+		instruction = "查询 ComfyUI 作业状态和进度。"
 	case "attach":
 		if !strings.HasPrefix(in.ArtifactID, "work-") || len(in.ArtifactID) != len("work-")+64 || !validID(in.ArtifactID) {
 			return "", toolInputError("station_comfy_artifact_required")
@@ -567,20 +604,35 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return "", err
 	}
-	if in.Action == "run" || in.Action == "job" || in.Action == "workflows" {
+	if in.Action == "run" || in.Action == "job" || in.Action == "status" || in.Action == "workflows" || in.Action == "models" || in.Action == "files" || in.Action == "register" {
 		requestID := "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw))
-		if in.Action != "run" && !(in.Action == "job" && in.JobAction == "cancel") {
+		readOnlyFile := false
+		if in.Action == "files" {
+			var file struct {
+				Action string `json:"action"`
+			}
+			_ = json.Unmarshal(in.Arguments, &file)
+			readOnlyFile = file.Action == "list" || file.Action == "read"
+		}
+		if in.Action == "workflows" || in.Action == "models" || readOnlyFile || ((in.Action == "job" || in.Action == "status") && in.JobAction != "cancel") {
 			// Status and catalog are read-only snapshots. A later poll must
 			// observe new state instead of replaying the first result.
 			requestID = "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw), fmt.Sprint(time.Now().UnixNano()))
 		}
-		request := map[string]any{"request_id": requestID, "action": in.Action}
+		requestAction := in.Action
+		if requestAction == "status" {
+			requestAction = "job"
+		}
+		request := map[string]any{"request_id": requestID, "action": requestAction}
 		if in.Action == "run" {
 			request["workflow_id"], request["inputs"] = in.WorkflowID, in.Inputs
 		}
-		if in.Action == "job" {
+		if in.Action == "job" || in.Action == "status" {
 			request["job_id"] = in.JobID
 			request["job_action"] = in.JobAction
+		}
+		if in.Action == "models" || in.Action == "files" || in.Action == "register" {
+			request["arguments"] = in.Arguments
 		}
 		data, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/action", request)
 		if err != nil {
@@ -628,6 +680,37 @@ func stationComfyImageInput(workflowID string) string {
 		return "input_image_1"
 	}
 	return ""
+}
+
+func stationComfyVideoInput(workflowID string) string {
+	switch workflowID {
+	case "h3-reference-video", "h3-universal-single", "h3-universal-multi":
+		return "input_video"
+	}
+	return ""
+}
+
+func stationComfyCurrentVideo(in companion.Input) string {
+	var selected, occurred string
+	captionAt, _ := time.Parse(time.RFC3339Nano, in.MessageTime)
+	beforeCaption := func(at string) bool {
+		if captionAt.IsZero() || at == "" {
+			return true
+		}
+		stamp, err := time.Parse(time.RFC3339Nano, at)
+		return err == nil && !stamp.After(captionAt) && captionAt.Sub(stamp) <= 10*time.Minute
+	}
+	for _, media := range in.IncomingMedia {
+		if media.Kind == "video" && media.Source.MessageID != "" && media.Source.Thread == in.Thread && beforeCaption(media.Source.OccurredAt) && (selected == "" || media.Source.OccurredAt >= occurred) {
+			selected, occurred = media.Source.MessageID, media.Source.OccurredAt
+		}
+	}
+	for _, event := range in.UnreadMessages {
+		if event.Source != nil && event.Source.MessageType == 43 && event.Source.Thread == in.Thread && event.Sender == in.Sender && event.Source.MessageID != "" && beforeCaption(event.Source.OccurredAt) && (selected == "" || event.Source.OccurredAt >= occurred) {
+			selected, occurred = event.Source.MessageID, event.Source.OccurredAt
+		}
+	}
+	return selected
 }
 
 func stationComfyCurrentImage(in companion.Input) string {
