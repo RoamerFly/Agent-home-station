@@ -195,10 +195,9 @@ func TestNativeComponentCatalog(t *testing.T) {
 		expected := []any{op}
 		version, _ := v["version"].(string)
 		previewPatch := func(minor int) int {
-			for i := 0; i <= 20; i++ {
-				if version == fmt.Sprintf("0.%d.%d", minor, i) {
-					return i
-				}
+			var patch int
+			if _, err := fmt.Sscanf(version, fmt.Sprintf("0.%d.%%d", minor), &patch); err == nil && version == fmt.Sprintf("0.%d.%d", minor, patch) && patch >= 0 {
+				return patch
 			}
 			return -1
 		}

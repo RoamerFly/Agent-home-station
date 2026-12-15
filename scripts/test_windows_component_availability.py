@@ -64,8 +64,13 @@ def verify_comment_download(browser, static):
     page.close()
 
 
-BILI_PREVIEWS = {f"0.2.{i}" for i in range(39)}
-PROJECT_PREVIEWS = {f"0.1.{i}": i for i in range(23)}
+def preview_patch(version, minor=1):
+    prefix = f"0.{minor}."
+    if isinstance(version, str) and version.startswith(prefix):
+        patch = version[len(prefix):]
+        if patch.isascii() and patch.isdecimal() and str(int(patch)) == patch:
+            return int(patch)
+    return -1
 
 
 def verify_ui(origin, offline, capabilities, version):
@@ -88,13 +93,13 @@ def verify_ui(origin, offline, capabilities, version):
         expect(dialog).to_contain_text("文件摘要")
         if "server_delete_preview" in capabilities:
             expect(dialog).to_contain_text("预览目录删除")
-        expect(dialog.get_by_text("永久删除（需单独授权）", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 8))
-        expect(dialog.get_by_text("目录复制续传", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 12))
-        expect(dialog.get_by_text("文件复制续传", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 11))
+        expect(dialog.get_by_text("永久删除（需单独授权）", exact=False)).to_have_count(int(preview_patch(version) >= 8))
+        expect(dialog.get_by_text("目录复制续传", exact=False)).to_have_count(int(preview_patch(version) >= 12))
+        expect(dialog.get_by_text("文件复制续传", exact=False)).to_have_count(int(preview_patch(version) >= 11))
         if "server_copy_preview" in capabilities:
             expect(dialog).to_contain_text("预览并复制目录")
-        expect(dialog.get_by_text("重命名、同卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) == 13))
-        expect(dialog.get_by_text("重命名、同卷与跨卷移动", exact=False)).to_have_count(int(PROJECT_PREVIEWS.get(version, -1) >= 14))
+        expect(dialog.get_by_text("重命名、同卷移动", exact=False)).to_have_count(int(preview_patch(version) == 13))
+        expect(dialog.get_by_text("重命名、同卷与跨卷移动", exact=False)).to_have_count(int(preview_patch(version) >= 14))
         if "server_windows_process" in capabilities:
             expect(dialog).to_contain_text("隔离执行程序")
             expect(dialog).to_contain_text("读取进程输出")
@@ -121,12 +126,12 @@ def verify_ui(origin, offline, capabilities, version):
             page.locator("#tool-dialog-refresh").click()
             expect(dialog.get_by_label("主聊天 · projects")).to_be_checked()
             expect(dialog.get_by_label("我信任此版本")).not_to_be_checked()
-            if PROJECT_PREVIEWS.get(version, -1) >= 16:
+            if preview_patch(version) >= 16:
                 expect(dialog.get_by_label("B 站 · 编辑文件")).to_be_disabled()
-                if PROJECT_PREVIEWS[version] >= 21:
+                if preview_patch(version) >= 21:
                     expect(dialog.get_by_label("主聊天 · 复制文件")).not_to_be_checked()
                     expect(dialog.get_by_label("主聊天 · 移动目录")).not_to_be_checked()
-                if PROJECT_PREVIEWS[version] >= 22:
+                if preview_patch(version) >= 22:
                     expect(dialog.get_by_label("主聊天 · 在临时副本中隔离运行")).not_to_be_checked()
                     expect(dialog.get_by_label("B 站 · 在临时副本中隔离运行")).to_have_count(0)
                 create = dialog.get_by_label("主聊天 · 新建文件")
@@ -134,7 +139,7 @@ def verify_ui(origin, offline, capabilities, version):
                 create.check()
                 recycle = dialog.get_by_label("主聊天 · 可恢复删除文件")
                 restore = dialog.get_by_label("主聊天 · 原位恢复文件")
-                if PROJECT_PREVIEWS[version] >= 18:
+                if preview_patch(version) >= 18:
                     expect(recycle).not_to_be_checked()
                     expect(restore).not_to_be_checked()
                     expect(dialog.get_by_label("B 站 · 可恢复删除文件")).to_be_disabled()
@@ -147,7 +152,7 @@ def verify_ui(origin, offline, capabilities, version):
                 tree = dialog.get_by_label("主聊天 · 可恢复删除目录")
                 undo_tree = dialog.get_by_label("主聊天 · 原位恢复目录")
                 recursive = dialog.get_by_label("主聊天 · 允许递归处理目录")
-                if PROJECT_PREVIEWS[version] >= 19:
+                if preview_patch(version) >= 19:
                     expect(tree).not_to_be_checked()
                     expect(undo_tree).not_to_be_checked()
                     expect(recursive).to_be_disabled()
@@ -170,7 +175,7 @@ def verify_ui(origin, offline, capabilities, version):
                 purge_recursive = dialog.get_by_label("主聊天 · 允许递归永久删除")
                 warning = dialog.get_by_label("我了解永久删除无法恢复")
                 save = dialog.get_by_role("button", name="批准所选读写权限")
-                if PROJECT_PREVIEWS[version] >= 20:
+                if preview_patch(version) >= 20:
                     expect(purge).not_to_be_checked()
                     expect(purge_tree).not_to_be_checked()
                     expect(purge_recursive).to_be_disabled()
@@ -191,18 +196,18 @@ def verify_ui(origin, offline, capabilities, version):
                 else:
                     expect(purge).to_have_count(0)
                 save.click()
-                expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件")
+                expect(dialog).to_contain_text("主聊天上次批准 · 新建文件")
                 expect(create).to_be_checked()
-                if PROJECT_PREVIEWS[version] >= 18:
-                    expect(dialog).to_contain_text("主聊天上次批准写入 · 新建文件、可恢复删除文件、原位恢复文件")
+                if preview_patch(version) >= 18:
+                    expect(dialog).to_contain_text("主聊天上次批准 · 新建文件、可恢复删除文件、原位恢复文件")
                     expect(recycle).to_be_checked()
                     expect(restore).to_be_checked()
-                if PROJECT_PREVIEWS[version] >= 19:
+                if preview_patch(version) >= 19:
                     expect(tree).to_be_checked()
                     expect(undo_tree).to_be_checked()
                     expect(recursive).to_be_checked()
                     expect(dialog.get_by_label("B 站 · 允许递归处理目录")).to_be_disabled()
-                if PROJECT_PREVIEWS[version] >= 20:
+                if preview_patch(version) >= 20:
                     expect(purge).to_be_checked()
                     expect(purge_tree).to_be_checked()
                     expect(purge_recursive).to_be_checked()
@@ -210,7 +215,7 @@ def verify_ui(origin, offline, capabilities, version):
                     expect(dialog.get_by_label("B 站 · 永久删除文件")).not_to_be_checked()
                 dialog.get_by_role("button", name="主聊天 · 查看写入任务").click()
                 expect(dialog).to_contain_text("当前授权下还没有写入任务")
-                if PROJECT_PREVIEWS.get(version, -1) >= 17:
+                if preview_patch(version) >= 17:
                     # The actual empty owner endpoint above is separate from these
                     # synthetic in-flight, cancellation and recovery UI states.
                     endpoint = "**/api/local/project-tools/project-development/tasks"
@@ -248,20 +253,20 @@ def verify_ui(origin, offline, capabilities, version):
                 dialog.get_by_label("主聊天 · projects").uncheck()
                 expect(create).to_be_disabled()
                 expect(create).not_to_be_checked()
-                if PROJECT_PREVIEWS[version] >= 18:
+                if preview_patch(version) >= 18:
                     expect(recycle).not_to_be_checked()
                     expect(restore).not_to_be_checked()
-                if PROJECT_PREVIEWS[version] >= 19:
+                if preview_patch(version) >= 19:
                     expect(recursive).to_be_disabled()
                     expect(recursive).not_to_be_checked()
-                if PROJECT_PREVIEWS[version] >= 20:
+                if preview_patch(version) >= 20:
                     expect(purge).not_to_be_checked()
                     expect(purge_tree).not_to_be_checked()
                     expect(purge_recursive).not_to_be_checked()
             dialog.get_by_role("button", name="停用独立工具").click()
             expect(dialog).to_contain_text("未获调用授权")
             expect(dialog.get_by_label("主聊天 · projects")).not_to_be_checked()
-            if PROJECT_PREVIEWS.get(version, -1) >= 16:
+            if preview_patch(version) >= 16:
                 dialog.get_by_text("旧授权下的写入任务", exact=True).click()
                 archive = dialog.get_by_role("button", name="主聊天 · 查看旧任务")
                 archive.click()
@@ -381,7 +386,7 @@ def verify(previews, ui):
                 for row in rows:
                     check_preview(row, repaired or row["id"] != "wechat", "tools.list")
                     if row["id"] == "bilibili":
-                        offline = row["native"]["version"] in BILI_PREVIEWS
+                        offline = preview_patch(row["native"]["version"], 2) >= 0
                     if row["switch"] != "not_registered" or row["workbench_mounted"]:
                         raise RuntimeError("preview exposed a workbench")
                     if row["source_available"] or row["install_state"] != "not_installed":
@@ -423,9 +428,9 @@ def check_preview(row, valid, operation):
     if row["catalog_state"] != ("standalone" if valid else "invalid") or native["verified"] != valid:
         raise RuntimeError("incorrect preview state for " + row["id"])
     expected = [operation] if valid else []
-    if valid and row["id"] == "bilibili" and native["version"] in BILI_PREVIEWS:
+    if valid and row["id"] == "bilibili" and preview_patch(native["version"], 2) >= 0:
         expected.append("bilibili.comments")
-    patch = PROJECT_PREVIEWS.get(native.get("version"), -1)
+    patch = preview_patch(native.get("version"))
     if valid and row["id"] == "project-development" and patch >= 1:
         expected.extend(["server_status", "server_list", "server_read"])
         if patch >= 2:
