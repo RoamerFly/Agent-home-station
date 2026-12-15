@@ -130,11 +130,15 @@ WHERE scope=? AND round=?`, scope, id); err != nil {
 }
 
 func MarkBiliUnavailable(ctx context.Context, db *sql.DB, scope string, event Comment) error {
+	return markBiliUnavailable(ctx, db, scope, event, "", "")
+}
+func markBiliUnavailable(ctx context.Context, db *sql.DB, scope string, event Comment, round, field string) error {
 	_, err := db.ExecContext(ctx, `UPDATE event SET
 like_state=CASE WHEN like_state IN ('queued','failed') THEN 'unavailable' ELSE like_state END,
 reply_state=CASE WHEN reply_state IN ('queued','review','off','failed') THEN 'unavailable' ELSE reply_state END,
 draft=CASE WHEN reply_state IN ('queued','review','off','failed') THEN '' ELSE draft END
-WHERE scope=? AND work=? AND id=? AND operation=''`, scope, event.Work, event.ID)
+WHERE scope=? AND work=? AND id=? AND operation='' AND (?='' OR (round=? AND draft=? AND
+ ((?='like_state' AND like_state='queued') OR (?='reply_state' AND reply_state='queued'))))`, scope, event.Work, event.ID, round, round, event.Draft, field, field)
 	return err
 }
 

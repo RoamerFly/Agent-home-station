@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"strconv"
 	"wechat-bot/internal/comfyui"
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/pluginhost"
 )
 
 func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
@@ -269,5 +271,80 @@ func TestDirectComfyStatusDistinguishesSavedAndLiveState(t *testing.T) {
 	}
 	if backend.submits != 1 || backend.starts != 1 || backend.fetches != 0 {
 		t.Fatalf("read-only status caused new job effects: %+v", backend)
+	}
+}
+
+func TestDirectComfyHistoryPages(t *testing.T) {
+	f := localComfyFixture(t)
+	_, identity, err := f.handler.chat.conversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeLocalComfyChatWorkflow(t, root)
+	backend := &syntheticLocalComfy{root: root, fish: identity.Account}
+	setUpLocalComfyChat(t, f, backend)
+	host, err := f.handler.chat.projectTools.forFish(identity.Account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := host.store.Installed(t.Context(), localComfyPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := host.store.Configuration(t.Context(), localComfyPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	var foreign string
+	for i := 0; i < 106; i++ {
+		args := localComfyJobInput{VideoOutput: i != 6, Title: "sensitive"}
+		if i == 7 {
+			args.WechatScope = strings.Repeat("b", 64)
+		}
+		raw, _ := json.Marshal(args)
+		job, created, err := host.store.CreateJob(t.Context(), pluginhost.Job{
+			Plugin: localComfyPackage, Version: installed.Package.Version, PackageDigest: installed.Digest, ConfigRevision: strconv.Itoa(conf.Revision),
+			Tool: localComfyCapability, Arguments: raw, Context: pluginhost.Invocation{Account: identity.Account, Thread: identity.Thread, Requester: identity.Sender, Purpose: "synthetic", RequestKey: fmt.Sprintf("test-%d", i)},
+		})
+		if err != nil || !created {
+			t.Fatal(i, err)
+		}
+		if i == 7 {
+			foreign = job.ID
+		} else if i != 6 {
+			ids = append(ids, job.ID)
+		}
+	}
+	const route = "/api/local/project-tools/comfyui/action"
+	read := func(limit int, before string, want int) map[string]any {
+		t.Helper()
+		code, response := f.request("POST", route, map[string]any{"request_id": "comfy-history", "action": "jobs", "limit": limit, "before_job_id": before, "history_only": true, "video_only": true}, true)
+		if code != want || strings.Contains(fmt.Sprint(response), "sensitive") {
+			t.Fatal(code, response)
+		}
+		v, _ := response["result"].(map[string]any)
+		return v
+	}
+	first := read(101, "", 200)
+	items := first["recent_jobs"].([]any)
+	if len(items) != 101 || first["has_more"] != true || first["next_before_job_id"] != ids[3] || first["job_id"] != nil {
+		t.Fatal("invalid first page", len(items))
+	}
+	second := read(101, ids[3], 200)
+	items = append(items, second["recent_jobs"].([]any)...)
+	if len(items) != len(ids) || second["has_more"] != false {
+		t.Fatal("incomplete page", len(items))
+	}
+	for i, row := range items {
+		if row.(map[string]any)["job_id"] != ids[len(ids)-1-i] {
+			t.Fatal("incorrect order", i)
+		}
+	}
+	read(1, foreign, 409)
+	read(-1, "", 400)
+	if backend.submits != 0 || backend.cancels != 0 || backend.running {
+		t.Fatal("history started backend")
 	}
 }

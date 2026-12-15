@@ -26,6 +26,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	var request struct {
 		comfyCaller
+		comfyHistoryPage
 		ArtifactID string                     `json:"artifact_id,omitempty"`
 		RequestID  string                     `json:"request_id"`
 		AppID      string                     `json:"app_id,omitempty"`
@@ -39,6 +40,10 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		Arguments  json.RawMessage            `json:"arguments"`
 	}
 	if !websession.Decode(w, r, &request) {
+		return
+	}
+	if request.comfyHistoryPage != (comfyHistoryPage{}) && (request.Action != "jobs" || request.Limit < 0 || request.BeforeJobID != "" && !validLocalRVCHex(request.BeforeJobID, 64)) {
+		websession.Fail(w, 400, "ComfyUI 历史分页参数无效")
 		return
 	}
 	if !identity.ValidPathID(request.RequestID) || len(request.RequestID) > 128 {
@@ -133,7 +138,7 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	var pendingView map[string]any
 	if request.Action == "jobs" || request.Action == "job" && request.JobAction == "status" {
-		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID, request.AppID, request.comfyCaller)
+		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID, request.AppID, request.comfyCaller, request.comfyHistoryPage)
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, "ComfyUI 作业查询失败："+comfyDirectReason(err))
 			return

@@ -83,3 +83,48 @@ func TestCheckActionDoesNotExtendManualPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBiliLateReceipts(t *testing.T) {
+	ctx := t.Context()
+	db := scheduledLedger(t, t.TempDir())
+	round := seedInterrupted(t, db, "owner")
+	e := Comment{Work: "work", ID: "1", Draft: "original"}
+	reset := func(state, draft string) {
+		if _, err := db.Exec("UPDATE event SET operation='',reply_state=?,draft=?", state, draft); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(id string, receipt BiliReceipt, want, text string) {
+		t.Helper()
+		if err := SettleBili(ctx, db, "owner", id, e, "reply_state", receipt); err != nil {
+			t.Fatal(err)
+		}
+		var state, draft string
+		if err := db.QueryRow("SELECT reply_state,draft FROM event").Scan(&state, &draft); err != nil || state != want || draft != text {
+			t.Fatal(state, draft, err)
+		}
+	}
+	reset("queued", "original")
+	for _, receipt := range []BiliReceipt{{Missing: true}, {Closed: true}, {State: "accepted"}, {State: "accepted", Answered: true}, {Prior: "accepted"}, {}} {
+		check("previous", receipt, "queued", "original")
+	}
+	check(round, BiliReceipt{}, "uncertain", "original")
+	check(round, BiliReceipt{State: "accepted"}, "uncertain", "original")
+	reset("queued", "edited")
+	if ok, err := ActionQueued(ctx, db, "owner", round, e, "reply_state"); err != nil || ok {
+		t.Fatal("edited draft allowed", err)
+	}
+	for _, receipt := range []BiliReceipt{{State: "accepted"}, {State: "accepted", Answered: true}, {Missing: true}, {Prior: "accepted"}, {Closed: true}, {}} {
+		check(round, receipt, "queued", "edited")
+	}
+	reset("review", "original")
+	check(round, BiliReceipt{Missing: true}, "review", "original")
+	reset("queued", "original")
+	check(round, BiliReceipt{Missing: true}, "unavailable", "")
+	reset("queued", "original")
+	check(round, BiliReceipt{State: "accepted", Answered: true}, "accepted", "")
+	reset("queued", "original")
+	check(round, BiliReceipt{State: "accepted"}, "accepted", "original")
+	reset("queued", "original")
+	check(round, BiliReceipt{Closed: true}, "comments_closed", "original")
+}

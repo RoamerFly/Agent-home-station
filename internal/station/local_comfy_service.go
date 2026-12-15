@@ -181,6 +181,8 @@ func (s *localComfyService) Info(ctx context.Context, fish string) (localComfyDe
 	}, nil
 }
 
+var errLocalComfyDeploymentChanged = errors.New("station_comfyui_deployment_changed")
+
 func (s *localComfyService) Use(ctx context.Context, fish, binding string, start bool, fn func(localComfyClient) error) error {
 	if err := checkLocalComfyFish(fish); err != nil {
 		return err
@@ -193,7 +195,7 @@ func (s *localComfyService) Use(ctx context.Context, fish, binding string, start
 		return err
 	}
 	if binding == "" || binding != localComfyBinding(registration, manifest) {
-		return errors.New("station_comfyui_deployment_changed")
+		return errLocalComfyDeploymentChanged
 	}
 	id := localComfyServiceID(fish)
 	s.cancelIdle(id)
@@ -234,7 +236,7 @@ func (s *localComfyService) Use(ctx context.Context, fish, binding string, start
 func (s *localComfyService) checkLease(ctx context.Context, fish, binding string) error {
 	current, manifest, err := s.loadRegistration(ctx)
 	if err != nil || localComfyBinding(current, manifest) != binding {
-		return errors.New("station_comfyui_deployment_changed")
+		return errLocalComfyDeploymentChanged
 	}
 	if current.CustomNodes == "" {
 		return nil
@@ -271,7 +273,7 @@ func (s *localComfyService) start(ctx context.Context, fish, expectedBinding str
 		return errors.New("station_comfyui_service_closed")
 	}
 	if expectedBinding != localComfyBinding(registration, manifest) {
-		return errors.New("station_comfyui_deployment_changed")
+		return errLocalComfyDeploymentChanged
 	}
 	private, err := s.ensurePrivateScope(fish)
 	if err != nil {
@@ -860,7 +862,7 @@ func (s *localComfyService) recordJob(fish, binding, jobID, state string) error 
 	}
 	registration, manifest, err := s.loadRegistration(context.Background())
 	if err != nil || localComfyBinding(registration, manifest) != binding {
-		return errors.New("station_comfyui_deployment_changed")
+		return errLocalComfyDeploymentChanged
 	}
 	private, err := s.ensurePrivateScope(fish)
 	if err != nil {

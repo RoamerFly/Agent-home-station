@@ -11,9 +11,16 @@ import (
 	"wechat-bot/internal/pluginhost"
 )
 
+type comfyHistoryPage struct {
+	Limit       int    `json:"limit,omitempty"`
+	BeforeJobID string `json:"before_job_id,omitempty"`
+	HistoryOnly bool   `json:"history_only,omitempty"`
+	VideoOnly   bool   `json:"video_only,omitempty"`
+}
+
 // comfyDirectSnapshot is read-only and independent of the local chat turn.
 // A long model/tool call must not prevent the owner from checking its render.
-func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID, appID string, caller comfyCaller) (map[string]any, error) {
+func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID, appID string, caller comfyCaller, history comfyHistoryPage) (map[string]any, error) {
 	if h.projectTools == nil || h.projectTools.comfy == nil {
 		return nil, errors.New("station_comfy_service_unavailable")
 	}
@@ -43,29 +50,49 @@ func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID,
 			return nil, errors.New("station_comfy_job_not_found")
 		}
 	} else {
-		const pageSize = 100
+		// Walk the original ordered ledger in bounded batches. Only an
+		// authorized row can serve as a continuation point.
+		if history.Limit == 0 {
+			history.Limit = 10
+		}
 		var recent []pluginhost.Job
 		var cursor int64
+		more, found := false, false
 		for {
-			page, err := host.store.JobsForTool(ctx, localComfyPackage, localComfyCapability, cursor, pageSize)
+			page, err := host.store.JobsForTool(ctx, localComfyPackage, localComfyCapability, cursor, 100)
 			if err != nil {
 				return nil, err
 			}
 			for _, candidate := range page.Items {
-				if allowed(candidate) {
-					recent = append(recent, candidate)
-					if len(recent) > 10 {
-						recent = recent[1:]
+				if !allowed(candidate) {
+					continue
+				}
+				if history.VideoOnly {
+					var args localComfyJobInput
+					if json.Unmarshal(candidate.Arguments, &args) != nil || !args.VideoOutput {
+						continue
 					}
 				}
+				if candidate.ID == history.BeforeJobID {
+					found = true
+					break
+				}
+				recent = append(recent, candidate)
+				if len(recent) > history.Limit {
+					recent = recent[1:]
+					more = true
+				}
 			}
-			if len(page.Items) < pageSize {
+			if found || !page.HasMore {
 				break
 			}
 			cursor = page.Next
 		}
+		if history.BeforeJobID != "" && !found {
+			return nil, errors.New("station_comfy_job_not_found")
+		}
 		if len(recent) == 0 {
-			return map[string]any{"jobs": []any{}}, nil
+			return map[string]any{"jobs": []any{}, "recent_jobs": []any{}, "limit": history.Limit, "has_more": false}, nil
 		}
 		for i := len(recent) - 1; i >= 0; i-- {
 			if recent[i].Recovery() != "terminal" {
@@ -78,13 +105,20 @@ func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID,
 		}
 		items := make([]map[string]any, 0, len(recent))
 		for i := len(recent) - 1; i >= 0; i-- {
-			item := map[string]any{"job_id": recent[i].ID, "persisted_state": recent[i].State}
+			item := map[string]any{"job_id": recent[i].ID, "persisted_state": recent[i].State, "created": recent[i].Created}
 			if recent[i].Recovery() == "terminal" {
 				item["state"] = comfyJobView(recent[i])["state"]
 			}
 			items = append(items, item)
 		}
-		view := liveComfyJobSnapshot(ctx, h.projectTools.comfy, job)
+		view := map[string]any{}
+		if !history.HistoryOnly {
+			view = liveComfyJobSnapshot(ctx, h.projectTools.comfy, job)
+		}
+		view["limit"], view["has_more"] = history.Limit, more
+		if more {
+			view["next_before_job_id"] = recent[0].ID
+		}
 		view["recent_jobs"] = items
 		return view, nil
 	}
@@ -147,7 +181,9 @@ func liveComfyJobSnapshot(ctx context.Context, backend localComfyBackend, job pl
 	})
 	if err != nil {
 		reason := "original_backend_query_failed"
-		if errors.Is(err, errLocalComfyNotRunning) {
+		if errors.Is(err, errLocalComfyDeploymentChanged) {
+			reason = "original_deployment_changed"
+		} else if errors.Is(err, errLocalComfyNotRunning) {
 			reason = "original_backend_not_running"
 		}
 		unavailableComfySnapshot(view, job, reason)

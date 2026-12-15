@@ -48,12 +48,59 @@
       element("div", "cw-generation-options", element("label", "", "视频工作流", workflow), local ? element("label", "", "本机 ComfyUI 端口", port) : null, refresh));
     if (local) node.append(element("small", "muted", "使用自己启动的本机 ComfyUI 和 H3 模型。成片经 FFmpeg 验证后保存到本账号，不会自动投稿。"));
     node.append(settings, status, progress, preview, element("div", "cw-tools", renderButton, check, cancel, local ? detach : null, use));
+    const history = element("details", "cw-account-details", element("summary", "", "历史视频任务"));
+    const jobs = select([], "");
+    jobs.setAttribute("aria-label", "选择历史视频任务");
+    const latest = button("最新", "quiet", () => void loadHistory());
+    const older = button("更早", "quiet", () => void loadHistory(before));
+    const resume = button("核对原任务", "quiet", () => void resumeHistory());
+    const note = element("small", "muted");
+    let before = "", fetching = false;
+    if (!local) {
+      history.append(element("div", "cw-tools", jobs, resume, latest, older), note);
+      history.addEventListener("toggle", () => { if (history.open) void loadHistory(); });
+      node.append(history);
+    }
+    async function loadHistory(cursor = "") {
+      if (fetching || busy) return;
+      fetching = true;
+      note.textContent = "正在读取本机记录…";
+      update();
+      try {
+        const page = await api("jobs", { history_only: true, video_only: true, limit: 10, before_job_id: cursor });
+        const rows = page.recent_jobs || [];
+        before = page.next_before_job_id || "";
+        jobs.replaceChildren(...rows.map((row) => {
+          const option = element("option");
+          option.value = row.job_id;
+          const state = { completed: "已完成", failed: "失败", cancelled: "已取消" }[row.state] || "待核对";
+          option.textContent = new Date(row.created).toLocaleString() + " · " + state + " · " + row.job_id.slice(0, 8);
+          return option;
+        }));
+        note.textContent = rows.length ? "列表显示本机记录。核对时只查询原任务，不会重新生成。" : "此工作台暂无视频任务。";
+      } catch (error) { note.textContent = error.message; }
+      finally { fetching = false; update(); }
+    }
+    async function resumeHistory() {
+      if (resume.disabled || !jobs.value) return;
+      busy = true; reported = ""; update();
+      try {
+        const result = await api("job", { job_action: "status", job_id: jobs.value });
+        if (result.job_id !== jobs.value) throw new Error("任务编号已变化，请刷新记录。");
+        await receive(result);
+      } catch (error) { reported = error.message; }
+      finally { busy = false; update(); schedule(); }
+    }
     workflow.addEventListener("change", () => { pending = null; setupFields(); });
     prompt.addEventListener("input", () => { if (!busy) pending = null; });
 
     function update() {
       const running = active && !terminal.has(active.state);
       const selected = catalog.find((item) => item.id === workflow.value);
+      latest.disabled = fetching || busy;
+      older.disabled = fetching || busy || !before;
+      jobs.disabled = fetching || busy || !jobs.value;
+      resume.disabled = jobs.disabled || loading || !!pending || (!!running && active.state !== "needs_review");
       renderButton.disabled = busy || loading || !!running || !selected;
       detach.hidden = !running || !(reported || active?.state === "needs_review");
       detach.disabled = busy;
@@ -149,6 +196,10 @@
       if (result.state === "completed" && artifactID) {
         work = await getWork(artifactID);
         if (preview.getAttribute("src") !== work.preview_url) preview.src = work.preview_url;
+      }
+      if (!local && result.state === "needs_review") {
+        reported = { original_backend_not_running: "原生成服务未运行。", original_prompt_not_found: "原服务未返回任务记录。",
+          original_deployment_changed: "原部署已变化，无法确认生成结果。", original_prompt_id_unavailable: "原任务编号无法核对。" }[result.reason] || "原任务仍待核对。";
       }
       if (result.state === "failed") reported = result.error || result.diagnostic || result.reason || "生成失败，请查看 ComfyUI 作业。";
     }

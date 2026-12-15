@@ -759,35 +759,15 @@ func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creat
 		return err
 	}
 	receipt := biliMap(out)
-	if existing := biliString(receipt["existing_outcome"]); existing != "" {
-		return creatorledger.SettleSharedOutcome(ctx, db, a.Scope, round.ID, event, field, existing)
+	result := creatorledger.BiliReceipt{
+		State: biliString(receipt["state"]), Prior: biliString(receipt["existing_outcome"]), Failure: biliString(receipt["error"]),
+		Missing: receipt["target_unavailable"] == true, Closed: receipt["comments_closed"] == true,
+		Answered: biliMap(receipt["result"])["already_replied"] == true,
 	}
-	if receipt["target_unavailable"] == true {
-		return creatorledger.MarkBiliUnavailable(ctx, db, a.Scope, event)
+	if result.State == "not_submitted" && result.Failure == errCreatorRoundActionWithdrawn.Error() {
+		return nil
 	}
-	if receipt["comments_closed"] == true {
-		return creatorledger.SaveOutcome(ctx, db, a.Scope, event, field, "comments_closed")
-	}
-	state := "uncertain"
-	if receipt["state"] == "not_submitted" {
-		if receipt["error"] == errCreatorRoundActionWithdrawn.Error() {
-			return nil
-		}
-		return errors.New(biliString(receipt["error"]))
-	}
-	if receipt["state"] == "accepted" {
-		if action == "reply" && biliMap(receipt["result"])["already_replied"] == true {
-			// Any previously visible owner reply is enough to stop automation.
-			// Keep the unsent generated text out of the delivered history.
-			if _, err := db.ExecContext(ctx, "UPDATE event SET reply_state='accepted',draft='' WHERE scope=? AND work=? AND id=?",
-				a.Scope, event.Work, event.ID); err != nil {
-				return err
-			}
-			return nil
-		}
-		state = "accepted"
-	}
-	if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, field, state); err != nil {
+	if err := creatorledger.SettleBili(ctx, db, a.Scope, round.ID, event, field, result); err != nil {
 		return err
 	}
 	if pause, active := b.platformBackoff(time.Now()); active {

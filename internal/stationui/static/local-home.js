@@ -9726,6 +9726,64 @@
     }
     return box;
   }
+  function comfyJobHistory(current) {
+    const panel = appElement("div", "", "project-tool-permissions");
+    const jobs = appElement("select", "");
+    jobs.setAttribute("aria-label", "主会话生成任务");
+    const note = appElement("span", "按当前主会话查询，核对原任务不会重新生成。");
+    const latest = appElement("button", "读取历史", "button compact secondary");
+    const earlier = appElement("button", "更早", "button compact secondary");
+    const check = appElement("button", "核对原任务", "button compact secondary");
+    const states = { pending: "等待提交", queued: "排队中", running: "生成中", finalizing: "登记中",
+      completed: "已完成", cancelled: "已取消", cancelling: "取消中", failed: "失败", artifact_unavailable: "成品不可用" };
+    const reasons = { original_backend_not_running: "原生成服务未运行", original_prompt_not_found: "原服务未返回任务记录",
+      original_prompt_id_unavailable: "原任务编号无法核对", original_job_binding_unavailable: "缺少原部署记录",
+      original_backend_query_failed: "原服务查询失败", original_deployment_changed: "原部署已变化" };
+    let cursor = "", busy = false;
+    function update() {
+      latest.disabled = busy;
+      earlier.disabled = busy || !cursor;
+      jobs.disabled = check.disabled = busy || !jobs.value;
+      jobs.hidden = check.hidden = !jobs.value;
+      earlier.hidden = !cursor;
+    }
+    async function query(action, before = "") {
+      if (busy || current !== projectTools || !panel.isConnected) return;
+      busy = true;
+      update();
+      note.textContent = "正在核对…";
+      try {
+        const params = action === "jobs" ? { limit: 10, history_only: true, before_job_id: before } : { job_id: jobs.value, job_action: "status" };
+        const { result } = await request("/api/local/project-tools/comfyui/action", {
+          method: "POST", body: JSON.stringify({ action, request_id: crypto.randomUUID(), ...params })
+        });
+        if (current !== projectTools || !panel.isConnected) return;
+        if (action === "jobs") {
+          cursor = result.next_before_job_id || "";
+          jobs.replaceChildren(...result.recent_jobs.map((row) => {
+            const label = new Date(row.created).toLocaleString() + " · " + (states[row.state] || "待核对") + " · " + row.job_id.slice(0, 8);
+            const item = appElement("option", label);
+            item.value = row.job_id;
+            return item;
+          }));
+          note.textContent = jobs.value ? "列表显示本机记录。核对时可登记已完成的成品。" : "主会话暂无生成任务。";
+        } else {
+          if (result.job_id !== jobs.value) throw new Error("原任务编号不一致，请刷新历史。");
+          note.textContent = (reasons[result.reason] || states[result.state] || "结果待核对") + " · " + jobs.value.slice(0, 8);
+        }
+      } catch (error) { note.textContent = error.message; }
+      finally { busy = false; update(); }
+    }
+    for (const button of [latest, earlier, check]) button.type = "button";
+    latest.addEventListener("click", () => void query("jobs"));
+    earlier.addEventListener("click", () => void query("jobs", cursor));
+    check.addEventListener("click", () => void query("job"));
+    jobs.addEventListener("change", () => { note.textContent = "核对时只查询所选原任务。"; });
+    panel.append(appElement("strong", "主会话生成历史"), latest, earlier, jobs, check, note);
+    update();
+    return panel;
+  }
+
   function projectToolDetails(tool, current) {
       const card = appElement("article", "", "project-tool-record");
       const [status, note] = projectToolStatus(tool);
@@ -9760,7 +9818,7 @@
       if (tool.id === "comfyui") {
         const permissions = appElement("div", "", "project-tool-permissions");
         permissions.append(appElement("strong", "图像任务"), appElement("span", "运行获准的工作流，使用本机计算资源并登记 PNG 成品。"));
-        detail.append(permissions, renderDeployment(tool), renderComfyWorkflows(tool));
+        detail.append(permissions, comfyJobHistory(current), renderDeployment(tool), renderComfyWorkflows(tool));
       }
       if (tool.id === "yue") {
         const permissions = appElement("div", "", "project-tool-permissions");
