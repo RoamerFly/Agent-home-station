@@ -362,12 +362,49 @@
   return {load,dispose:()=>controller?.abort()};
  }
  function open(scope,onChanged){const p=window.WechatDialogs.open({title:'会话记忆',subtitle:'共同经历、兴趣与心情及全部记忆都保留来源；更正或遗忘会同步更新。'}),tabs=el(p.body,'div',undefined,'memory-tabs'),experiencePane=el(p.body,'section',undefined,'memory-tab-panel'),reflectionPane=el(p.body,'section',undefined,'memory-tab-panel'),allPane=el(p.body,'section',undefined,'memory-tab-panel'),form=el(allPane,'form'),q=field(form,'搜索内容'),original=field(form,'搜索原始消息','','checkbox'),status=el(allPane,'p','正在读取…','hint'),list=el(allPane,'div'),search=el(form,'button','搜索','primary');search.type='submit';status.setAttribute('role','status');let cursor='',busy=false,controller;
-  const experienceView=experiencePanel(scope,onChanged,experiencePane),reflectionView=reflectionPanel(scope,onChanged,reflectionPane),experienceTab=button(tabs,'共同经历',()=>select('experience'),'quiet'),reflectionTab=button(tabs,'兴趣与心情',()=>select('reflections'),'quiet'),allTab=button(tabs,'全部记忆',()=>select('all'),'quiet');function select(name){const experiences=name==='experience',reflections=name==='reflections',all=name==='all';experiencePane.hidden=!experiences;reflectionPane.hidden=!reflections;allPane.hidden=!all;experienceTab.dataset.active=String(experiences);reflectionTab.dataset.active=String(reflections);allTab.dataset.active=String(all);experienceTab.setAttribute('aria-pressed',String(experiences));reflectionTab.setAttribute('aria-pressed',String(reflections));allTab.setAttribute('aria-pressed',String(all));if(experiences)experienceView.load(true);else if(reflections)reflectionView.load(true);else load(true)}select('experience');
+  const experienceView=experiencePanel(scope,onChanged,experiencePane),reflectionView=reflectionPanel(scope,onChanged,reflectionPane),experienceTab=button(tabs,'共同经历',()=>select('experience'),'quiet'),reflectionTab=button(tabs,'兴趣与心情',()=>select('reflections'),'quiet'),allTab=button(tabs,'全部记忆',()=>select('all'),'quiet');function select(name){const experiences=name==='experience',reflections=name==='reflections',all=name==='all';experiencePane.hidden=!experiences;reflectionPane.hidden=!reflections;allPane.hidden=!all;experienceTab.dataset.active=String(experiences);reflectionTab.dataset.active=String(reflections);allTab.dataset.active=String(all);experienceTab.setAttribute('aria-pressed',String(experiences));reflectionTab.setAttribute('aria-pressed',String(reflections));allTab.setAttribute('aria-pressed',String(all));if(experiences)experienceView.load(true);else if(reflections)reflectionView.load(true);else {load(true);updateRebuild(false)}}select('experience');
   const repaired=e=>{if(e.detail.scope===scope&&p.alive()){onChanged?.();load(true)}};
   window.addEventListener('wechat-admin:memory-repaired',repaired);
   p.dialog.addEventListener('close',()=>window.removeEventListener('wechat-admin:memory-repaired',repaired),{once:true});
   button(allPane,'核查来源冲突',()=>reviewSources(scope));
-  button(allPane,'重新整理与补建索引',async()=>{try{const rebuild=await api('/api/memory/'+scope+'/rebuild',{method:'POST',json:{}});status.textContent=rebuild.linked?'已安排工作站模型整理当前来源的记忆并补建本地索引，不调用独立向量服务。可刷新查看进度。':'已安排后台重建。可刷新查看进度；显式重建不受自动维护日预算限制。'}catch(e){status.textContent=e.message}});const more=button(allPane,'加载更多',()=>load(false));
+  const rebuildURL='/api/memory/'+scope+'/rebuild';
+  const rebuildInfo=el(allPane,'p','','hint');
+  rebuildInfo.setAttribute('role','status');
+  let rebuildState, rebuildTimer, updating=false;
+  const rebuildButton=button(allPane,'重新整理与补建索引',()=>updateRebuild(!!rebuildState));
+  async function updateRebuild(change){
+   if(updating||!p.alive())return;
+   clearTimeout(rebuildTimer);
+   updating=true;
+   rebuildButton.disabled=true;
+   try{
+    let next;
+    if(change&&rebuildState?.request){
+     next=await api(rebuildURL+'/control',{method:'POST',json:{request:rebuildState.request,action:rebuildState.running?'pause':'resume'}});
+    }else{
+     if(change)await api(rebuildURL,{method:'POST',json:{}});
+     next=await api(rebuildURL);
+    }
+    if(!p.alive())return;
+    const hadRequest=!!rebuildState?.request||change;
+    rebuildState=next;
+    const stopping=next.running&&next.paused;
+    rebuildButton.textContent=stopping?'正在暂停…':next.running?'暂停重建':next.request?'继续重建':'重新整理与补建索引';
+    rebuildButton.disabled=stopping;
+    rebuildInfo.textContent=next.request?
+      (next.paused?'已记录暂停':next.running?'正在整理':'上次整理未完成')+'，处理位置 '+next.processed+'。继续时使用当前来源的模型，显式重建不受自动维护日预算限制。':
+      hadRequest?'当前没有待处理的重建任务。':'';
+    if(next.running)rebuildTimer=setTimeout(()=>updateRebuild(false),2000);
+   }catch(e){
+    rebuildInfo.textContent=e.message;
+    rebuildButton.disabled=false;
+    rebuildButton.textContent='刷新重建进度';
+    rebuildState=null;
+   }finally{updating=false}
+  }
+  p.dialog.addEventListener('close',()=>clearTimeout(rebuildTimer),{once:true});
+  rebuildButton.disabled=true;
+  const more=button(allPane,'加载更多',()=>load(false));
   async function load(reset){if(busy){controller?.abort()}busy=true;controller=new AbortController();const current=controller;if(reset){cursor='';list.replaceChildren()}more.disabled=true;p.body.setAttribute('aria-busy','true');try{const params=new URLSearchParams({query:q.value,originals:String(original.checked)});if(cursor)params.set('cursor',cursor);const data=await api('/api/memory/'+scope+'?'+params,{signal:current.signal});if(!p.alive()||controller!==current)return;
    status.textContent=data.status.events+' 条来源，'+data.status.entries+' 条派生记忆，'+data.status.vectors+' 条向量。'+(data.page.degraded?'当前使用词法检索。':'')+' '+(data.status.jobs||[]).map(x=>({idle:'已整理',running:'整理中',pending:'待整理',failed:'整理失败，稍后重试',budget_wait:'已达到自动维护预算'}[x.state]||x.state)).join('；');
    for(const hit of data.page.items||[]){const row=el(list,'article',undefined,'conversation-summary');if(hit.event){el(row,'h3','原始消息');window.WechatDialogs.text(row,hit.event.text,{title:'原始消息预览'});el(row,'p',hit.event.at+' · '+hit.event.sender,'hint');button(row,'查看完整来源',()=>source(scope,hit.event.id));continue}

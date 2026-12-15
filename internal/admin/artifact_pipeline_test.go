@@ -339,3 +339,55 @@ func TestLearningDirectoryStableAcrossTasks(t *testing.T) {
 		t.Fatalf("learning must persist while outputs are task specific: %v %v", a, b)
 	}
 }
+
+func TestRecoverDocumentInputs(t *testing.T) {
+	_, p, _, other := artifactPipelineFixture(t)
+	registerArtifactTask(t, p, "restore-document")
+	a, e := p.manager.rememberAssetFormats(p.trace, assetOriginal{Data: []byte("task input"), MIME: "text/plain", Filename: "current.txt"}, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	task, e := p.artifactTaskKey("")
+	if e != nil {
+		t.Fatal(e)
+	}
+	old := filepath.Join(p.executionContext().Conversation, "tasks", task)
+	if e = ensureManaged(filepath.Join(old, "input"), filepath.Join(old, "output")); e != nil {
+		t.Fatal(e)
+	}
+	put := func(path, text string) {
+		if e := os.WriteFile(filepath.Join(old, path), []byte(text), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	put("generate.py", "untrusted")
+	put("output/result.txt", "untrusted")
+	put("input/"+taskInputName(other), "synthetic immutable input")
+	put("input/"+taskInputName(a), "bad input!")
+	if got, e := p.recoverDocumentInputs(t.Context(), task); e != nil || len(got) != 0 {
+		t.Fatal(got, e)
+	}
+	put("input/"+taskInputName(a), "task input")
+	for range 2 {
+		raw, e := p.artifactWorkspace(t.Context(), json.RawMessage(`{}`))
+		if e != nil || !strings.Contains(raw, "recovered_inputs") || !strings.Contains(raw, a.ID) {
+			t.Fatal(raw, e)
+		}
+	}
+	in, out, e := p.artifactTaskPaths(task)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if b, e := os.ReadFile(filepath.Join(in, taskInputName(a))); e != nil || string(b) != "task input" {
+		t.Fatal(e)
+	}
+	for _, name := range []string{filepath.Join(in, taskInputName(other)), filepath.Join(out, "result.txt"), filepath.Join(filepath.Dir(out), "generate.py")} {
+		if _, e := os.Stat(name); !os.IsNotExist(e) {
+			t.Fatal(name, e)
+		}
+	}
+	p.trace.Sender = "someone-else"
+	if _, e := p.recoverDocumentInputs(t.Context(), task); e == nil {
+		t.Fatal("foreign requester")
+	}
+}

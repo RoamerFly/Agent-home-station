@@ -105,7 +105,48 @@ func TestDesktopRoleMemoryFollowsWorker(t *testing.T) {
 	request("POST", "companion/memory/"+before+"/clear", map[string]any{}, 409)
 	request("POST", path+"/notes", map[string]string{"text": "station-note"}, 200)
 	request("GET", "memory/"+id, nil, 200)
-	request("POST", "memory/"+id+"/rebuild", map[string]any{}, 202)
+	rebuild := "memory/" + id + "/rebuild"
+	local, _, _ := strings.Cut(id, ".")
+	if err := store.QueueRebuild(t.Context(), local); err != nil {
+		t.Fatal(err)
+	}
+	progress := func() companion.RebuildProgress {
+		var v companion.RebuildProgress
+		if err := json.Unmarshal(request("GET", rebuild, nil, 200), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	first := progress()
+	if first.Request == "" || first.Running || first.Paused {
+		t.Fatal(first)
+	}
+	control := func(action, key string, want int) {
+		request("POST", rebuild+"/control", map[string]string{"action": action, "request": key}, want)
+	}
+	control("pause", first.Request, 200)
+	if ids, e := store.PendingRebuilds(t.Context()); e != nil || len(ids) != 0 {
+		t.Fatal(ids, e)
+	}
+	release()
+	release = nil
+	paused := progress()
+	if !paused.Paused || paused.Request == first.Request {
+		t.Fatal(paused)
+	}
+	control("resume", first.Request, 409)
+	request("POST", rebuild, map[string]any{}, 409)
+	store, release, err = m.acquireStationMemory(m.currentWorkerStateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	control("resume", paused.Request, 200)
+	m.memoryRunnerWG.Wait()
+	if v := progress(); v.Request != "" || v.Running {
+		t.Fatal(v)
+	}
+	control("resume", paused.Request, 409)
+	request("POST", rebuild, map[string]any{}, 202)
 	m.memoryRunnerWG.Wait()
 	if pending, e := store.PendingRebuilds(context.Background()); e != nil || len(pending) != 0 {
 		t.Fatal("station rebuild pending", pending, e)
@@ -131,6 +172,8 @@ func TestDesktopRoleMemoryFollowsWorker(t *testing.T) {
 	request("POST", path+"/compress", map[string]any{}, 409)
 	request("GET", path+"/compression", nil, 409)
 	request("POST", "memory/"+id+"/rebuild", map[string]any{}, 409)
+	request("GET", rebuild, nil, 409)
+	control("pause", first.Request, 409)
 	if status := request("GET", "companion/memory/"+list(1)+"/compression", nil, 200); !bytes.Contains(status, []byte(`"idle"`)) {
 		t.Fatalf("old job exposed: %s", status)
 	}

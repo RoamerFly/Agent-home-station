@@ -71,6 +71,7 @@ CREATE INDEX IF NOT EXISTS embeddings_space ON embeddings(space,memory_id);
 CREATE TABLE IF NOT EXISTS maintenance_usage(day TEXT,purpose TEXT,reported INTEGER,tokens INTEGER,requests INTEGER,PRIMARY KEY(day,purpose,reported));
 CREATE TABLE IF NOT EXISTS memory_blocks(scope TEXT,event_id TEXT,PRIMARY KEY(scope,event_id));
 CREATE TABLE IF NOT EXISTS rebuild_requests(scope TEXT PRIMARY KEY,requested TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS rebuild_pauses(scope TEXT PRIMARY KEY,requested TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS search_documents(namespace TEXT,id TEXT,scope TEXT,kind TEXT,at TEXT,text TEXT,payload BLOB,hash TEXT,PRIMARY KEY(namespace,id));
 CREATE INDEX IF NOT EXISTS search_documents_scope_time ON search_documents(scope,at,id);
 CREATE TABLE IF NOT EXISTS source_conflicts(scope TEXT,event_id TEXT,other_event_id TEXT,reason TEXT,PRIMARY KEY(scope,event_id,other_event_id));

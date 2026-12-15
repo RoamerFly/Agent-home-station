@@ -27,6 +27,7 @@ const indexName = "组件兼容性.json"
 type component struct {
 	Members                                                      map[string]member
 	input                                                        *os.Root
+	dataRoots                                                    []string
 	taskRoot                                                     string
 	verifyStart                                                  bool
 	ID, Kind, Name, Archive, Folder, Entrypoint, Version, SHA256 string

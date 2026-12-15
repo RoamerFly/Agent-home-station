@@ -134,6 +134,76 @@ func (p *permittedTools) artifactVisible(a mediaAsset, sourceID string, items []
 		p.artifactSourceAllowed(a, sourceID) && p.songAccessible(context.Background(), a, items, true)
 }
 
+func taskInputName(asset mediaAsset) string {
+	ext := filepath.Ext(asset.Filename)
+	if len(ext) > 12 {
+		ext = ".bin"
+	}
+	return asset.Hash[:12] + ext
+}
+
+// The old conversation mount is writable. Use it only to locate candidates.
+// Recreate inputs from retained originals, never migrate scripts or outputs.
+func (p *permittedTools) recoverDocumentInputs(ctx context.Context, task string) ([]ArtifactMaterialized, error) {
+	if p.trace.TaskID == "" {
+		return nil, nil
+	}
+	if err := p.checkArtifactTask(ctx, task); err != nil {
+		return nil, err
+	}
+	old := filepath.Join(p.executionContext().Conversation, "tasks", task, "input")
+	root, err := workspacefs.OpenPath(old)
+	if err != nil {
+		return nil, nil
+	}
+	defer root.Close()
+	p.manager.assetMu.Lock()
+	items, err := p.manager.loadAssets()
+	p.manager.assetMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	var restored []ArtifactMaterialized
+	for _, a := range items {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if a.Account != p.trace.Account || a.Scope != assetScope(p.trace) || len(a.Hash) != 64 || !safeMediaFilename(a.Filename) || a.Bytes < 1 || a.Bytes > artifactPipelineMaxBytes {
+			continue
+		}
+		source := ""
+		match := func(r assetRequest) {
+			if r.TaskID == p.trace.TaskID && r.RequesterID == p.trace.Sender && !r.SentFile && r.TraceID != "" {
+				source = r.TraceID
+			}
+		}
+		if a.FirstRequest != nil {
+			match(*a.FirstRequest)
+		}
+		for _, r := range a.Requests {
+			match(r)
+		}
+		if source == "" || !p.artifactVisible(a, source, items) {
+			continue
+		}
+		name := taskInputName(a)
+		st, e := root.Lstat(name)
+		if e != nil || !st.Mode().IsRegular() || st.Size() != a.Bytes {
+			continue
+		}
+		candidate := ArtifactMaterialized{sourceID: source, AssetID: a.ID, TaskID: task, InputPath: filepath.Join(old, name), Filename: a.Filename, MIME: a.MIME, Bytes: a.Bytes, SHA256: a.Hash}
+		if p.checkArtifactInput(ctx, candidate) != nil {
+			continue
+		}
+		copy, e := p.MaterializeArtifactForTask(ctx, a.ID, source, task)
+		if e != nil {
+			return nil, e
+		}
+		restored = append(restored, copy)
+	}
+	return restored, ctx.Err()
+}
+
 func (p *permittedTools) MaterializeArtifactForTask(ctx context.Context, assetID, sourceMessageID, taskID string) (ArtifactMaterialized, error) {
 	var zero ArtifactMaterialized
 	if !p.artifactPipelineAllowed() {
@@ -172,11 +242,7 @@ func (p *permittedTools) MaterializeArtifactForTask(ctx context.Context, assetID
 	defer src.Close()
 	// Keep the real filename in metadata. A bounded disk basename also works
 	// for long WeChat attachment names inside Windows AppContainer paths.
-	ext := filepath.Ext(asset.Filename)
-	if len(ext) > 12 {
-		ext = ".bin"
-	}
-	name := asset.Hash[:12] + ext
+	name := taskInputName(asset)
 	a := ArtifactMaterialized{sourceID: sourceMessageID, AssetID: asset.ID, TaskID: task, InputPath: filepath.Join(input, name), OutputDir: output, Filename: asset.Filename, MIME: asset.MIME, Bytes: asset.Bytes, SHA256: asset.Hash}
 	check := func() error {
 		if err := checkOutputAuthority(ctx); err != nil {
@@ -388,6 +454,22 @@ func (p *permittedTools) artifactWorkspace(ctx context.Context, raw json.RawMess
 		}
 		result["input_path"] = a.InputPath
 		result["source_sha256"] = a.SHA256
+	} else {
+		recovered, e := p.recoverDocumentInputs(ctx, task)
+		if e != nil {
+			return "", e
+		}
+		if len(recovered) > 0 {
+			var inputs []map[string]string
+			for _, item := range recovered {
+				if e = p.checkArtifactInput(ctx, item); e != nil {
+					return "", e
+				}
+				inputs = append(inputs, map[string]string{"artifact_id": item.AssetID, "name": filepath.Base(item.InputPath), "sha256": item.SHA256})
+			}
+			result["recovered_inputs"] = inputs
+			result["recovery_note"] = "已从原件恢复当前任务的输入。旧脚本和成品未导入，请重新生成并审核。"
+		}
 	}
 	python := p.scriptPython(ctx)
 	mounts := p.documentScriptMounts(ctx, true)

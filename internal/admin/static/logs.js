@@ -325,6 +325,7 @@
   const query=extra=>window.WechatAdmin.api('/api/logs/round/receipts',{method:'POST',json:{thread_id,message_id,...extra}});
   const kinds={image:'图片',voice:'语音',video:'视频',text:'文字',file:'文件'};
   const labels={accepted:'微信服务已受理',pending:'等待受理',unconfirmed:'尚无可验证回执',prepared:'尚未提交',failed:'发送失败',cancelled:'已取消',rejected:'未获受理',no_checkpoint:'没有可核对的本机发送队列',missing_source:'缺少原附件来源编号，无法核对，请查看原会话'};
+  let generation=0,batching=false;
   function paint(line,item,scope,live=false){
    line.replaceChildren();
    const route=item.destination?'跨会话 · '+window.WechatNames.display(item.destination)+' · '+item.part+' / '+item.total:'';
@@ -334,7 +335,7 @@
    else if(item.server_id)node(line,'p','受理编号 '+item.server_id,'hint');
    if(!item.can_check)return;
    const check=button(line,'核对原回执',async()=>{
-    if(!alive())return;
+    if(!alive()||batching)return;
     check.disabled=true;check.textContent='核对中…';
     try{
      const result=await query({scope,ref:item.ref});
@@ -345,6 +346,8 @@
   }
   const list=button(actions,'查看投递记录',async()=>{
    if(!alive())return;
+   const view=++generation;
+   batching=false;
    if(!panel.hidden){panel.hidden=true;list.textContent='查看投递记录';return}
    panel.hidden=false;panel.replaceChildren();list.disabled=true;list.textContent='正在读取…';
    try{
@@ -352,7 +355,44 @@
     if(!alive())return;
     if(!data.items.length)node(panel,'p','当前账号没有可关联的聊天投递记录。定时发送请到「提醒任务」核对。','hint');
     else node(panel,'p','仅查询原发送记录，不会重试或恢复发送。受理结果不代表对方已查看。','hint');
-    for(const item of data.items)paint(node(panel,'div',undefined,'round-step-content'),item,data.scope);
+    const pending=data.items.filter(item=>item.can_check&&item.state!=='accepted');
+    const lines=new Map();
+    if(pending.length>1){
+     const progress=node(panel,'p','','hint');
+     let cursor=0,accepted=0,stop=false;
+     const batch=button(panel,'核对全部待确认记录',async()=>{
+      const visible=()=>alive()&&generation===view;
+      if(!visible())return;
+      if(batching){stop=true;batch.disabled=true;batch.textContent='正在停止…';return}
+      if([...lines.values()].some(line=>line.querySelector('button:disabled'))){progress.textContent='请等待当前单条查询完成。';return}
+      batching=true;stop=false;batch.textContent='停止核对';
+      const summary=()=> '已核对 '+cursor+' / '+pending.length+' 条，其中微信服务已受理 '+accepted+' 条。';
+      progress.textContent=summary();
+      try{
+       while(cursor<pending.length&&!stop&&visible()){
+        const item=pending[cursor];
+        const result=await query({scope:data.scope,ref:item.ref});
+        if(!visible())return;
+        if(result.item?.ref!==item.ref)throw new Error('记录已变化，请重新打开投递记录。');
+        paint(lines.get(item.ref),result.item,data.scope,true);
+        if(result.item.state==='accepted')accepted++;
+        cursor++;
+        progress.textContent=summary();
+       }
+      }catch(e){if(visible())progress.textContent=summary()+' '+e.message}
+      finally{
+       if(visible()){
+        batching=false;batch.disabled=false;batch.hidden=cursor===pending.length;
+        batch.textContent='继续核对';
+       }
+      }
+     });
+    }
+    for(const item of data.items){
+     const line=node(panel,'div',undefined,'round-step-content');
+     lines.set(item.ref,line);
+     paint(line,item,data.scope);
+    }
    }catch(e){if(alive())node(panel,'p',e.message,'hint')}
    finally{if(alive()){list.disabled=false;list.textContent='收起投递记录'}}
   });

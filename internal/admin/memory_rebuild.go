@@ -14,7 +14,7 @@ func (m *Manager) startMemoryRebuild(id string) error {
 	return m.rebuildForSource(id, roleMemoryView{store: m.memory, token: m.desktopRoundScope()})
 }
 
-func (m *Manager) rebuildForSource(id string, source roleMemoryView) error {
+func (m *Manager) rebuildForSource(id string, source roleMemoryView, resume ...string) error {
 	m.mu.Lock()
 	c := cloneConfig(m.config)
 	token := m.desktopRoundScopeLocked()
@@ -57,7 +57,17 @@ func (m *Manager) rebuildForSource(id string, source roleMemoryView) error {
 	}
 	m.memoryRunners[key] = cancel
 	m.memoryRunnerWG.Add(1)
-	if e := store.QueueRebuild(ctx, id); e != nil {
+	var e error
+	if len(resume) > 0 {
+		e = store.SetRebuildPaused(ctx, id, resume[0], false)
+	} else if progress, err := store.RebuildProgress(ctx, id); err != nil {
+		e = err
+	} else if progress.Paused {
+		e = errors.New("任务已暂停，请刷新后继续")
+	} else {
+		e = store.QueueRebuild(ctx, id)
+	}
+	if e != nil {
 		release()
 		cancel()
 		delete(m.memoryRunners, key)
@@ -149,7 +159,12 @@ func (m *Manager) rebuildForSource(id string, source roleMemoryView) error {
 				return
 			}
 			if complete && !pending && n < 32 {
-				if err = store.CompleteRebuild(ctx, id); err != nil {
+				m.memoryRunnerMu.Lock()
+				if ctx.Err() == nil {
+					err = store.CompleteRebuild(ctx, id)
+				}
+				m.memoryRunnerMu.Unlock()
+				if err != nil {
 					store.MemoryError(ctx, id, err)
 				}
 				return
@@ -174,6 +189,12 @@ func (m *Manager) closeMemoryRunners() {
 }
 
 func (s *Server) memoryRebuildRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/memory/{scope}/rebuild", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
+		s.rebuildControl(w, r, false)
+	}))
+	mux.HandleFunc("POST /api/memory/{scope}/rebuild/control", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
+		s.rebuildControl(w, r, true)
+	}))
 	mux.HandleFunc("POST /api/memory/{scope}/rebuild", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("scope")
 		if _, e := s.manager.roleScope(r.Context(), id); e != nil {
@@ -186,4 +207,52 @@ func (s *Server) memoryRebuildRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 202, map[string]any{"queued": true, "scope": s.manager.roleMemory(r.Context()).publicID(id), "linked": s.manager.roleMemory(r.Context()).linked, "status_url": "/api/memory/" + s.manager.roleMemory(r.Context()).publicID(id), "automatic_budget_applies": false})
 	}))
+}
+
+func (s *Server) rebuildControl(w http.ResponseWriter, r *http.Request, change bool) {
+	m, ctx, id := s.manager, r.Context(), r.PathValue("scope")
+	if _, err := m.roleScope(ctx, id); err != nil {
+		fail(w, 404, "会话不存在")
+		return
+	}
+	view := m.roleMemory(ctx)
+	var q struct{ Action, Request string }
+	if change {
+		if !decode(w, r, &q) {
+			return
+		}
+		if q.Request == "" || (q.Action != "pause" && q.Action != "resume") {
+			fail(w, 400, "请选择当前重建任务")
+			return
+		}
+		if q.Action == "resume" {
+			if err := m.rebuildForSource(id, view, q.Request); err != nil {
+				fail(w, 409, "无法继续，请核对当前任务与记忆权限")
+				return
+			}
+		}
+	}
+	m.memoryRunnerMu.Lock()
+	defer m.memoryRunnerMu.Unlock()
+	if view.token != m.desktopRoundScope() {
+		fail(w, 409, "记忆来源已变化")
+		return
+	}
+	cancel := m.memoryRunners[view.publicID(id)]
+	if q.Action == "pause" {
+		if err := view.store.SetRebuildPaused(ctx, id, q.Request, true); err != nil {
+			fail(w, 409, "重建任务已变化，请刷新")
+			return
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}
+	v, err := view.store.RebuildProgress(ctx, id)
+	if err != nil {
+		fail(w, 503, "无法读取重建进度")
+		return
+	}
+	v.Running = cancel != nil
+	respond(w, 200, v)
 }

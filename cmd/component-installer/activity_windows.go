@@ -169,20 +169,47 @@ func (a *activity) ownerRoot(root *os.Root) error {
 	})
 }
 
-func (a *activity) collect(base *os.Root, c component) error {
-	ledger := func(d *os.Root) error { return a.ledger(d, c.ID) }
-	for _, dir := range []string{"data/publictools/catalog", "data/project-tools/catalog"} {
-		if err := visitDirs(base, dir, nil, ledger); err != nil {
+func (a *activity) stationData(root *os.Root, id string) error {
+	for _, dir := range []string{"publictools/catalog", "project-tools/catalog"} {
+		if err := visitDirs(root, dir, nil, func(d *os.Root) error { return a.ledger(d, id) }); err != nil {
 			return err
 		}
 	}
-	switch c.ID {
-	case "project-development":
-		for _, path := range []string{"data/main_setting/authority/native-project", "data/authority/native-project", "data/native-project"} {
-			if err := visitDirs(base, path, projectSession.MatchString, a.projectRoot); err != nil {
+	if id == "project-development" {
+		for _, path := range []string{"main_setting/authority/native-project", "authority/native-project", "native-project"} {
+			if err := visitDirs(root, path, projectSession.MatchString, a.projectRoot); err != nil {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+func (a *activity) collect(base *os.Root, c component) error {
+	ledger := func(d *os.Root) error { return a.ledger(d, c.ID) }
+	if err := visitDirs(base, "data", nil, func(root *os.Root) error { return a.stationData(root, c.ID) }); err != nil {
+		return err
+	}
+	defaultLedgers := a.ledgers
+	for _, path := range c.dataRoots {
+		if strings.EqualFold(filepath.Clean(path), filepath.Join(base.Name(), "data")) && defaultLedgers > 0 {
+			continue
+		}
+		root, err := workspacefs.OpenPath(path)
+		if err != nil {
+			return errors.New("无法打开指定的工作站数据目录，请核对位置和权限")
+		}
+		before := a.ledgers
+		err = a.stationData(root, c.ID)
+		root.Close()
+		if err != nil {
+			return err
+		}
+		if before == a.ledgers {
+			return errors.New("指定的工作站数据目录没有可核对的账本，请确认所选目录包含 publictools、project-tools 或项目授权数据")
+		}
+	}
+	switch c.ID {
 	case "bilibili", "douyin":
 		cache, err := os.UserCacheDir()
 		if err != nil {

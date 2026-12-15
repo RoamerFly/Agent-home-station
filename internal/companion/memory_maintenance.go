@@ -120,9 +120,12 @@ func (e *Engine) MaintainScope(ctx context.Context, id string, force bool) error
 	if e.Store.db == nil || !e.Config.Permissions.Remember {
 		return nil
 	}
-	var explicit int
-	if err := e.Store.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM rebuild_requests WHERE scope=?", id).Scan(&explicit); err != nil {
+	var explicit, paused int
+	if err := e.Store.db.QueryRowContext(ctx, "SELECT COUNT(*),COUNT(p.scope) FROM rebuild_requests r LEFT JOIN rebuild_pauses p USING(scope,requested) WHERE r.scope=?", id).Scan(&explicit, &paused); err != nil {
 		return err
+	}
+	if paused > 0 {
+		return nil
 	}
 	force = force || explicit > 0
 	if !settings.Enabled && !force {
@@ -747,6 +750,47 @@ func (s *Store) MemoryError(ctx context.Context, id string, e error) {
 	}
 }
 
+type RebuildProgress struct {
+	Request   string `json:"request"`
+	Processed int64  `json:"processed"`
+	Paused    bool   `json:"paused"`
+	Running   bool   `json:"running"`
+}
+
+func (s *Store) RebuildProgress(ctx context.Context, id string) (RebuildProgress, error) {
+	var v RebuildProgress
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(r.requested),''),COALESCE(MAX(j.processed_seq),0),COUNT(p.scope)>0
+    FROM rebuild_requests r LEFT JOIN rebuild_pauses p USING(scope,requested) LEFT JOIN jobs j ON j.scope=r.scope WHERE r.scope=?`, id).Scan(&v.Request, &v.Processed, &v.Paused)
+	return v, err
+}
+
+// Rotate the request token on every transition so an old tab cannot pause a
+// resumed run or turn a completed rebuild into another full rebuild.
+func (s *Store) SetRebuildPaused(ctx context.Context, id, request string, pause bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	next := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := tx.ExecContext(ctx, "UPDATE rebuild_requests SET requested=? WHERE scope=? AND requested=?", next, id, request)
+	if err != nil {
+		return err
+	}
+	if n, e := res.RowsAffected(); e != nil || n != 1 {
+		return errors.New("重建任务已变化，请刷新")
+	}
+	if pause {
+		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO rebuild_pauses(scope,requested) VALUES(?,?)", id, next)
+	} else {
+		_, err = tx.ExecContext(ctx, "DELETE FROM rebuild_pauses WHERE scope=?", id)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) QueueRebuild(ctx context.Context, id string) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -771,7 +815,7 @@ func (s *Store) QueueRebuild(ctx context.Context, id string) error {
 }
 
 func (s *Store) PendingRebuilds(ctx context.Context) ([]string, error) {
-	rows, e := s.db.QueryContext(ctx, "SELECT scope FROM rebuild_requests ORDER BY requested")
+	rows, e := s.db.QueryContext(ctx, "SELECT r.scope FROM rebuild_requests r LEFT JOIN rebuild_pauses p USING(scope,requested) WHERE p.scope IS NULL ORDER BY r.requested")
 	if e != nil {
 		return nil, e
 	}
@@ -797,6 +841,9 @@ func (s *Store) CompleteRebuild(ctx context.Context, id string) error {
 		return e
 	}
 	defer tx.Rollback()
+	if _, e = tx.ExecContext(ctx, "DELETE FROM rebuild_pauses WHERE scope=?", id); e != nil {
+		return e
+	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM rebuild_requests WHERE scope=?", id); e != nil {
 		return e
 	}

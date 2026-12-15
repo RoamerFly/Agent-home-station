@@ -34,6 +34,24 @@ func run(args []string, reader *bufio.Reader) error {
 	list := f.Bool("list", false, "仅列出组件")
 	action := f.String("action", "", "update 更新、rollback 回退、recover 恢复中断、remove 移出、restore 恢复移出的程序、register 登记、unregister 解除、disable 停用、enable 启用、rebind 恢复搬迁后的登记、tasks 检查任务、health 离线自检")
 	verify := f.Bool("verify-start", false, "更新后运行本批程序的临时副本进行离线自检，失败自动恢复原程序")
+	var dataRoots []string
+	addDataRoot := func(value string) error {
+		if strings.TrimSpace(value) == "" {
+			return errors.New("请指定工作站数据目录")
+		}
+		path, e := filepath.Abs(value)
+		if e != nil {
+			return e
+		}
+		for _, existing := range dataRoots {
+			if strings.EqualFold(path, existing) {
+				return nil
+			}
+		}
+		dataRoots = append(dataRoots, path)
+		return nil
+	}
+	f.Func("data-root", "额外检查工作站数据目录，可重复指定", addDataRoot)
 	taskRoot := f.String("task-root", "", "自选的项目 --state 目录、.jobs 目录或插件账本目录")
 	wait := f.Duration("wait", 0, "自动等待任务结束及程序退出，例如 2m。默认不等待")
 	inspect := f.String("inspect", "", "检查根目录中的安装位置和版本")
@@ -44,7 +62,7 @@ func run(args []string, reader *bufio.Reader) error {
 	if *verify && *action != "update" {
 		return errors.New("--verify-start 仅用于 update，单独自检请用 --action health")
 	}
-	if *wait < 0 || (*wait != 0 || *taskRoot != "") && *action != "tasks" && *action != "update" && *action != "rollback" && *action != "remove" {
+	if *wait < 0 || (*wait != 0 || *taskRoot != "" || len(dataRoots) > 0) && *action != "tasks" && *action != "update" && *action != "rollback" && *action != "remove" {
 		return errors.New("请为 tasks、update、rollback 或 remove 指定任务目录和非负等待时间")
 	}
 	if f.NArg() != 0 {
@@ -249,6 +267,18 @@ func run(args []string, reader *bufio.Reader) error {
 					*taskRoot = ask("如有独立任务，可拖入配置文件旁的 .jobs 目录。回车只查默认位置 ")
 				}
 			}
+			if interactive && rows[0].Kind == "tool" {
+				for {
+					value := ask("如有其他工作站数据目录，可逐个拖入，回车结束 ")
+					if value == "" {
+						break
+					}
+					if err = addDataRoot(value); err != nil {
+						return err
+					}
+				}
+			}
+			rows[0].dataRoots = dataRoots
 			if *taskRoot != "" {
 				rows[0].taskRoot, err = filepath.Abs(*taskRoot)
 				if err != nil {

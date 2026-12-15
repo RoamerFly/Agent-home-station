@@ -100,11 +100,35 @@ func TestProgramSwitchRecoveryAndRemoval(t *testing.T) {
 	if err = base.Rename(active, historyPath(c, old.Name)); err != nil {
 		t.Fatal(err)
 	}
+	// A later receipt belongs to data, not the program snapshot. Refuse a
+	// damaged backup without clearing the recovery journal or rolling data back.
+	if err = base.WriteFile("receipt.txt", []byte("later"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(old.Name, "Tool.exe")
+	if err = history.WriteFile(entry, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = switchProgram(nil, dir, c, "recover"); err == nil {
+		t.Fatal("restored corrupt backup")
+	}
+	if saved, e := readJournal(history, c.ID); e != nil || saved.Pending == nil {
+		t.Fatal(saved, e)
+	}
+	if _, e := base.Stat(active); !os.IsNotExist(e) {
+		t.Fatal(e)
+	}
+	if err = history.WriteFile(entry, fixture, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err = switchProgram(nil, dir, c, "recover"); err != nil {
 		t.Fatal(err)
 	}
 	if err = ensureMatch(base, active, c, current); err != nil {
 		t.Fatal(err)
+	}
+	if b, e := base.ReadFile("receipt.txt"); e != nil || string(b) != "later" {
+		t.Fatal("receipt rolled back", e)
 	}
 	if err = switchProgram(nil, dir, c, "remove"); err != nil {
 		t.Fatal(err)

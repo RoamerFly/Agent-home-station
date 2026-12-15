@@ -63,9 +63,43 @@ func TestTaskStateChecks(t *testing.T) {
 	if err = os.Rename(state, other); err != nil {
 		t.Fatal(err)
 	}
+	external := t.TempDir()
+	custom := filepath.Join(external, "main_setting", "authority", "native-project", strings.Repeat("a", 64))
+	if err = os.MkdirAll(filepath.Dir(custom), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(other, custom); err != nil {
+		t.Fatal(err)
+	}
+	c.dataRoots = []string{external}
+	if a, e = activityCheck(base, c, false); e != nil || a.ledgers != 1 {
+		t.Fatal(a, e)
+	}
+	path := filepath.Join(custom, "component-tasks", c.ID, "changes", "station-"+strings.Repeat("b", 64), "plugins.sqlite")
+	extra, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = extra.Exec("UPDATE jobs SET state='pending' WHERE state='completed'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = extra.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if e = switchProgram(nil, baseDir, c, "remove"); !errors.Is(e, busyJobs) {
+		t.Fatal(e)
+	}
+	c.dataRoots = append(c.dataRoots, t.TempDir())
+	if _, e = activityCheck(base, c, false); e == nil || errors.Is(e, busyJobs) {
+		t.Fatal("unverified directory ignored", e)
+	}
+	c.dataRoots = nil
+	if err = os.Rename(custom, other); err != nil {
+		t.Fatal(err)
+	}
 	c.taskRoot = other
 	a, e = activityCheck(base, c, false)
-	if e != nil || a.ledgers != 1 {
+	if !errors.Is(e, busyJobs) || a.ledgers != 1 {
 		t.Fatal(a, e)
 	}
 	c.taskRoot = baseDir
