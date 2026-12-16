@@ -625,14 +625,14 @@ func (c *creatorAutomation) advanceRound(ctx context.Context, db *sql.DB, a crea
 			if err != nil {
 				return err
 			}
-			return c.prepareReplies(ctx, db, a, work, events, nil)
+			return c.prepareReplies(ctx, db, a, round.ID, work, events, nil)
 		},
 		Perform: func(event creatorComment, field string) error { return c.performBili(ctx, db, a, round, event, field) },
 	}
 	return actions.Process(ctx, db, a.Scope, round, settings)
 }
 
-func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a creatorPlatformAccount, work creatorWorkContext, events []creatorComment, verifiedTargets map[string]creatorReplyTarget) error {
+func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round string, work creatorWorkContext, events []creatorComment, verifiedTargets map[string]creatorReplyTarget) error {
 	needsDraft := false
 	for _, event := range events {
 		needsDraft = needsDraft || event.Draft == ""
@@ -655,7 +655,7 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 		}
 	}
 	threads := make(map[string]biliReplyThread)
-	return creatorledger.PrepareDrafts(ctx, db, a.Scope, events, func(event creatorComment) (creatorReplyTarget, error) {
+	return creatorledger.PrepareDrafts(ctx, db, a.Scope, round, events, func(event creatorComment) (creatorReplyTarget, error) {
 		target := verifiedTargets[event.ID]
 		if target.ID == "" {
 			target = creatorReplyTarget{ID: event.ID, Text: event.Text, Author: creatorEvidenceText(event.Author, 100)}

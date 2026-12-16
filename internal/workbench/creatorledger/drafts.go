@@ -134,7 +134,7 @@ func ParseDrafts(raw string, ids map[string]bool) ([]ReplyDraft, error) {
 
 // PrepareDrafts persists one validated batch at a time. Already saved drafts
 // survive interruptions and are never included in a later model request.
-func PrepareDrafts(ctx context.Context, db *sql.DB, scope string, events []Comment, resolve func(Comment) (ReplyTarget, error), generate func([]ReplyTarget) ([]ReplyDraft, error)) error {
+func PrepareDrafts(ctx context.Context, db *sql.DB, scope, round string, events []Comment, resolve func(Comment) (ReplyTarget, error), generate func([]ReplyTarget) ([]ReplyDraft, error)) error {
 	for offset := 0; offset < len(events); offset += 30 {
 		batch := events[offset:min(offset+30, len(events))]
 		prompt := make([]ReplyTarget, 0, len(batch))
@@ -174,7 +174,7 @@ func PrepareDrafts(ctx context.Context, db *sql.DB, scope string, events []Comme
 			}
 			byID[reply.ID] = reply.Text
 		}
-		if err := persistDrafts(ctx, db, scope, batch, byID); err != nil {
+		if err := persistDrafts(ctx, db, scope, round, batch, byID); err != nil {
 			return err
 		}
 		for i := range batch {
@@ -187,7 +187,7 @@ func PrepareDrafts(ctx context.Context, db *sql.DB, scope string, events []Comme
 }
 
 // A concurrent edit or withdrawal invalidates the entire model response.
-func persistDrafts(ctx context.Context, db *sql.DB, scope string, batch []Comment, drafts map[string]string) error {
+func persistDrafts(ctx context.Context, db *sql.DB, scope, round string, batch []Comment, drafts map[string]string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -202,7 +202,8 @@ func persistDrafts(ctx context.Context, db *sql.DB, scope string, batch []Commen
 		if text == "" {
 			state = "skipped"
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE event SET draft=?,reply_state=? WHERE scope=? AND work=? AND id=? AND reply_state='queued' AND draft=''`, text, state, scope, event.Work, event.ID)
+		result, err := tx.ExecContext(ctx, `UPDATE event SET draft=?,reply_state=? WHERE scope=? AND round=? AND work=? AND id=? AND reply_state='queued' AND draft='' AND operation=? AND root=? AND text=?
+ AND EXISTS(SELECT 1 FROM round r WHERE r.id=event.round AND r.scope=event.scope AND r.state IN ('running','pending'))`, text, state, scope, round, event.Work, event.ID, event.Operation, event.Root, event.Text)
 		if err != nil {
 			return err
 		}

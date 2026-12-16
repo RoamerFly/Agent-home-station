@@ -7,10 +7,10 @@ import (
 	"fmt"
 )
 
-func SkipComment(ctx context.Context, db *sql.DB, scope string, event Comment) error {
-	_, err := db.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN like_state='queued' THEN 'skipped' ELSE like_state END,reply_state=CASE WHEN reply_state='queued' AND operation='' THEN 'skipped' ELSE reply_state END WHERE scope=? AND work=? AND id=?",
-		scope, event.Work, event.ID)
-	return err
+func SkipComment(ctx context.Context, db *sql.DB, scope, round string, event Comment) error {
+	result, err := db.ExecContext(ctx, "UPDATE event SET like_state=CASE WHEN like_state='queued' THEN 'skipped' ELSE like_state END,reply_state=CASE WHEN reply_state='queued' AND operation='' THEN 'skipped' ELSE reply_state END WHERE scope=? AND round=? AND work=? AND id=? AND EXISTS(SELECT 1 FROM round r WHERE r.id=event.round AND r.scope=event.scope AND r.state IN ('running','pending'))",
+		scope, round, event.Work, event.ID)
+	return oneReply(result, err)
 }
 
 func SaveOutcome(ctx context.Context, db *sql.DB, scope string, event Comment, field, state string) error {

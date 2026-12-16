@@ -170,14 +170,14 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 				return err
 			}
 			if !found || evidence.round.WorkID != work {
-				if err := creatorledger.SkipComment(ctx, db, a.Scope, event); err != nil {
+				if err := creatorledger.SkipComment(ctx, db, a.Scope, round.ID, event); err != nil {
 					return err
 				}
 				continue
 			}
 			in, candidates, source, ok := creatorNoticeRelationInput(evidence)
 			if !ok {
-				if err := creatorledger.SkipComment(ctx, db, a.Scope, event); err != nil {
+				if err := creatorledger.SkipComment(ctx, db, a.Scope, round.ID, event); err != nil {
 					return err
 				}
 				continue
@@ -188,16 +188,15 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 				continue
 			}
 			if !allowed {
-				if err := creatorledger.SkipComment(ctx, db, a.Scope, event); err != nil {
+				if err := creatorledger.SkipComment(ctx, db, a.Scope, round.ID, event); err != nil {
 					return err
 				}
 				continue
 			}
-			event.Text = relation.Text
-			event.Root = relation.CID
-			if _, err := db.ExecContext(ctx, "UPDATE event SET text=?,root=? WHERE scope=? AND work=? AND id=?", event.Text, event.Root, a.Scope, event.Work, event.ID); err != nil {
+			if err := creatorledger.RecordDouyinTarget(ctx, db, a.Scope, round.ID, event, relation.CID, relation.Text); err != nil {
 				return err
 			}
+			event.Text, event.Root = relation.Text, relation.CID
 			if wantLike {
 				if err := c.likeDouyinRoundComment(ctx, db, a, round, event, relation, evidence.creatorAccount); err != nil {
 					deferred = err
@@ -350,15 +349,10 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 	// Different first-observation dates can be part of the same 30-minute
 	// window. Ownership evidence is pinned again for each notice when queued.
 	in := localDouyinRoundsInput{Action: "locate", Date: day, WorkID: work, Pages: 5, PageSize: 20}
-	var updated int64
-	err := db.QueryRowContext(ctx, "SELECT content,updated FROM work_stage WHERE round=? AND work=? AND day=?", round.ID, work, day).Scan(&in.ContentID, &updated)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var err error
+	in.ContentID, in.Resume, err = creatorledger.DouyinLocation(ctx, db, a.Scope, round.ID, work, day, time.Now())
+	if err != nil {
 		return err
-	}
-	if err == nil && time.Since(time.Unix(updated, 0)) >= 19*time.Minute {
-		in.ContentID = ""
-	} else if err == nil && in.ContentID == "" {
-		in.Resume = true
 	}
 	if in.ContentID == "" {
 		location, _, err := set.locateDouyinRoundWork(ctx, m, a.Douyin, scope, in, notice)
@@ -370,8 +364,7 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 			return fmt.Errorf("抖音本人作品评论入口暂未核实：%s", location.StopReason)
 		}
 		in.ContentID = location.ContentID
-		if _, err := db.ExecContext(ctx, "INSERT INTO work_stage(round,work,day,content,updated) VALUES(?,?,?,?,?) ON CONFLICT(round,work,day) DO UPDATE SET content=excluded.content,updated=excluded.updated",
-			round.ID, work, day, in.ContentID, time.Now().Unix()); err != nil {
+		if err := creatorledger.SaveDouyinLocation(ctx, db, a.Scope, round.ID, work, day, in.ContentID, time.Now()); err != nil {
 			return err
 		}
 		if in.ContentID == "" {
@@ -418,7 +411,7 @@ func (c *creatorAutomation) assembleDouyinRound(ctx context.Context, db *sql.DB,
 	if err != nil {
 		return errors.New("号主备注暂不可读")
 	}
-	if err := c.prepareReplies(ctx, db, understandingAccount, workContext, events, targets); err != nil {
+	if err := c.prepareReplies(ctx, db, understandingAccount, round.ID, workContext, events, targets); err != nil {
 		return err
 	}
 	for i, event := range events {
@@ -508,9 +501,8 @@ func douyinCreatorWorkDescription(text string) (string, string) {
 func (c *creatorAutomation) createCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, contentID string,
 	current localDouyinExecutionWorkContext, verified verifiedCreatorDouyinReply) error {
 	event := verified.Event
-	var priorReply bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event WHERE scope=? AND work=? AND root=? AND id<>?
-AND (operation<>'' OR reply_state IN ('accepted','uncertain')))`, a.Scope, event.Work, verified.Relation.CID, event.ID).Scan(&priorReply); err != nil {
+	priorReply, err := creatorledger.PriorDouyinReply(ctx, db, a.Scope, event)
+	if err != nil {
 		return err
 	}
 	if priorReply {
@@ -693,14 +685,8 @@ func (c *creatorAutomation) validateDouyinCreatorReply(ctx context.Context, job 
 		return err
 	}
 	defer db.Close()
-	var manual bool
-	var state, text string
-	var after int64
-	err = db.QueryRowContext(ctx, `SELECT r.manual,r.state,e.draft,COALESCE(d.reply_after,0) FROM round r JOIN event e ON e.round=r.id
- LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
-WHERE r.scope=? AND r.id=? AND e.scope=r.scope AND e.work=? AND e.id=? AND e.reply_state='queued' AND e.operation=?`,
-		scope, origin.CreatorRound, origin.WorkID, origin.NoticeID, job.ID).Scan(&manual, &state, &text, &after)
-	if err != nil || (state != "running" && state != "pending") || text != draft.Text {
+	manual, after, err := creatorledger.DouyinReplyPermission(ctx, db, scope, origin.CreatorRound, origin.WorkID, origin.NoticeID, job.ID, draft.Text)
+	if err != nil {
 		return apphost.ErrInteractionDenied
 	}
 	return c.actionAllowed(ctx, db, creatorPlatformAccount{App: douyinapp.ID, Fish: fish, Owner: owner, ID: origin.CreatorAccount, Scope: scope},

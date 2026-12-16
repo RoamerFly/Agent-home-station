@@ -9,9 +9,9 @@ func TestDraftBatchConflict(t *testing.T) {
  VALUES('owner','work','2','2','','',1,1,?,'accepted','queued','original-job',1,1)`, round); err != nil {
 		t.Fatal(err)
 	}
-	events := []Comment{{ID: "1", Work: "work"}, {ID: "2", Work: "work"}}
+	events := []Comment{{ID: "1", Work: "work", Root: "1", Operation: "original-job"}, {ID: "2", Work: "work", Root: "2", Operation: "original-job"}}
 	resolve := func(c Comment) (ReplyTarget, error) { return ReplyTarget{ID: c.ID}, nil }
-	err := PrepareDrafts(t.Context(), db, "owner", events, resolve, func([]ReplyTarget) ([]ReplyDraft, error) {
+	err := PrepareDrafts(t.Context(), db, "owner", round, events, resolve, func([]ReplyTarget) ([]ReplyDraft, error) {
 		_, err := db.Exec(`UPDATE event SET draft='manual' WHERE id='2'`)
 		if err != nil {
 			t.Fatal(err)
@@ -26,7 +26,7 @@ func TestDraftBatchConflict(t *testing.T) {
 		t.Fatal(count, err)
 	}
 	events[1].Draft = "manual"
-	err = PrepareDrafts(t.Context(), db, "owner", events, resolve, func(q []ReplyTarget) ([]ReplyDraft, error) {
+	err = PrepareDrafts(t.Context(), db, "owner", round, events, resolve, func(q []ReplyTarget) ([]ReplyDraft, error) {
 		if len(q) != 1 || q[0].ID != "1" {
 			t.Fatal(q)
 		}

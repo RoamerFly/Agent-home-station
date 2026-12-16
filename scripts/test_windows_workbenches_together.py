@@ -168,8 +168,15 @@ def exercise(browser, model, root):
                     dy_stack.close()
                     verify_tool(root, "douyin-off")
                     chat(bili, model, "蓝窗角色", "independent", False, "抖音退出后")
+                    assert restarted("/api/local/workbench-ai", dict(action="grant"))["active"]
+                    configure(bili, "蓝窗角色", None, False)
+                    fresh = chat(bili, model, "蓝窗角色", "station", False, "蓝窗不继承")
+                    assert "抖音退出后" not in fresh and "蓝窗换源" not in fresh
+                    assert restarted("/api/local/workbench-ai/wechat", dict(action="grant"))["active"]
+                    connected = select(wx, "station", False)["desktop_ai"]
+                    assert connected["source"] == "station" and not connected["inherit"]
                     assert not select(wx, "independent")["desktop_ai"]["inherit"]
-        assert len(model.calls) == 9
+        assert len(model.calls) == 10
 
 
 def main():
@@ -202,7 +209,7 @@ def main():
         finally:
             browser.close()
             model.shutdown()
-    print("PASS independent app exits, station restart, renewed grant, nine loopback calls")
+    print("PASS independent app exits, station restart, renewed grant, ten loopback calls")
 
 
 if __name__ == "__main__":

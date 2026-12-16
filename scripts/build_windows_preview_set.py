@@ -116,6 +116,52 @@ def migration_index(rows):
     ]
 
 
+def verify_installation(directory):
+    """Read back the shipped guide and ZIP layout without starting any program."""
+    manifest = json.loads((directory / "组件兼容性.json").read_bytes())
+    rows = manifest["components"]
+    instructions = (directory / "安装说明.md").read_text(encoding="utf-8-sig").splitlines()
+    expected = {"agent-home-station": "station", **dict.fromkeys(APPS, "application"),
+                **dict.fromkeys(TOOLS, "tool")}
+    if len(rows) != len(expected) or {r["id"]: r["kind"] for r in rows} != expected:
+        raise ValueError("独立组件缺失、重复或类型不符")
+    if manifest["legacy_tools"] != migration_index(rows):
+        raise ValueError("旧版工具替代入口不一致")
+    names = {p.name for p in directory.glob("*.zip")}
+    if len(names) != len(rows) or names != {r["archive"] for r in rows}:
+        raise ValueError("组件清单与 ZIP 不一致")
+    for row in rows:
+        check_install_entry(directory, instructions, row)
+
+
+def check_install_entry(directory, instructions, row):
+    key, kind = row["id"], row["kind"]
+    folder, marker = {"station": ("AgentHomeStation", "manifest.json"),
+                      "application": ("applications/" + key, "app.json"),
+                      "tool": ("publictools/" + key, "plugin.json")}[kind]
+    root = folder.split("/")[-1]
+    entry = row["entrypoint"]
+    requirements = "、".join(row["requirements"]) or "随包提供基础环境"
+    line = f"| {row['name']} | `{row['archive']}` | `{folder}/{entry}` | {requirements} |"
+    if row["folder"] != folder or instructions.count(line) != 1:
+        raise ValueError(f"{key} 安装说明与组合位置、入口或依赖不一致")
+    path = directory / row["archive"]
+    if path.stat().st_size != row["bytes"] or digest(path) != row["sha256"]:
+        raise ValueError(f"{key} 压缩包摘要不一致")
+    with zipfile.ZipFile(path) as archive:
+        files = [info.filename for info in archive.infolist() if not info.is_dir()]
+        expected = {root + "/" + name for name in row["members"]}
+        if (len(files) != len(expected) or set(files) != expected or
+                len({f.casefold() for f in files}) != len(files) or
+                not {root + "/" + marker, root + "/" + entry} <= expected):
+            raise ValueError(f"{key} 解压目录、清单或程序入口缺失")
+        descriptor = json.loads(archive.read(root + "/" + marker).decode("utf-8-sig"))
+        identity = descriptor["station"] if kind == "station" else descriptor
+        standalone = identity if kind == "station" else identity["standalone"]
+        if identity.get("id") != key or standalone.get("entrypoint") != entry:
+            raise ValueError(f"{key} 程序声明与安装入口不一致")
+
+
 def guide(rows, revision):
     docs = ("文档工坊含独立 PDF 文字提取和 DOCX 导出，扫描件 OCR 另需环境。" if
             any(r["id"] == "document-workshop" and "PDF" in r["name"] for r in rows)
@@ -133,6 +179,13 @@ def guide(rows, revision):
     return f"""# Windows x64 模块安装说明
 
 这是开发预览版，源码版本 `{revision[:8]}`。请解压到新目录试用，保留正在使用的版本和数据。
+
+## 先选要下载的文件
+
+- 只用工作站、一个工作台或一个工具，按下表只取对应的 ZIP，解压后保留整个文件夹。单独使用时不用创建 applications 或 publictools。
+- 想让工作台共用工作站的 AI，下载基础工作站和所需工作台。打开工作站并配置 AI，再到工作台授权连接。也可以只用工作台自己的 AI，此时不能继承工作站人格。
+- 想让 Agent 操作项目文件，另取项目开发工具，指定项目目录并按需授权。安装程序不会自动获得目录读写或删除权限。
+- 想保留旧数据，先备份正在使用的目录，再按升级说明操作。请勿把 ZIP 直接覆盖解压到正在使用的目录。
 
 ## 自动放到对应目录
 
@@ -409,6 +462,7 @@ def assemble(output, runtime, document_runtime=None, document_ocr=False):
                                                   channel="development-preview", components=rows,
                                                   legacy_tools=migration_index(rows)))
         (candidate / "安装说明.md").write_text(guide(rows, revision), encoding="utf-8-sig")
+        verify_installation(candidate)
         build_installer(candidate)
         checks = "".join(f"{digest(path)}  {path.name}\n" for path in sorted(candidate.iterdir()))
         (candidate / "SHA256SUMS.txt").write_text(checks, encoding="utf8")

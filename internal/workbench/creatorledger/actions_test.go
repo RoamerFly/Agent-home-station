@@ -58,7 +58,7 @@ func TestExistingJobSurvivesMissingNotice(t *testing.T) {
 	if !a.CheckJob || a.Reply || !a.Like {
 		t.Fatal(a)
 	}
-	if e := SkipComment(ctx, db, "owner", a.Event); e != nil {
+	if e := SkipComment(ctx, db, "owner", id, a.Event); e != nil {
 		t.Fatal(e)
 	}
 	if e := LoadComments(ctx, db, "owner", &r); e != nil {
