@@ -6,17 +6,17 @@
 
 **第一次使用只需下载一个 ZIP。** 基础工作站、3 个应用工作台和 13 个公共工具都能单独启动。只想处理一份文档，可以直接下载文档工坊。想让多个工作台共用模型，再安装基础工作站。
 
-**Windows x64 · 2026-12-16 预览版 · `17012103`**
+**Windows x64 · v1.0.0 预发布版 · 2026-12-16**
 
-[打开本次预发布](https://github.com/RoamerFly/Agent-home-station/releases/tag/windows-2026.12.16-preview.1) · [下载安装助手](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Windows-Setup-17012103.zip) · [文件校验表](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/SHA256SUMS.txt) · [全部版本](https://github.com/RoamerFly/Agent-home-station/releases)
+[打开本次预发布](https://github.com/RoamerFly/Agent-home-station/releases/tag/v1.0.0) · [下载安装助手](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Windows-Setup-1.0.0.zip) · [文件校验表](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/SHA256SUMS.txt) · [全部版本](https://github.com/RoamerFly/Agent-home-station/releases)
 
-本页对应上方预发布。生成这批程序的源码见[构建提交](https://github.com/RoamerFly/Agent-home-station/tree/170121039fefa8d2a6ae1ed7a8f8dc84412d610b)。下载程序请选择 Assets 中的 ZIP。
+本页对应上方预发布。生成这批程序的源码见[构建提交](https://github.com/RoamerFly/Agent-home-station/tree/v1.0.0)。所有下载包统一使用 1.0.0。清单中的 `release_version` 是发布版本，`version` 用于内部组件兼容检查。请勿手动改写清单。[先前的预览版](https://github.com/RoamerFly/Agent-home-station/releases/tag/windows-2026.12.16-preview.1) 仍可下载。
 
 ## 从这里开始
 
 | 想做什么 | 下载什么 | 第一次怎么做 |
 | --- | --- | --- |
-| 和大肥鱼聊天、管理记忆和自己的工作目录 | [基础工作站](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/AgentHomeStation-Windows-x64-17012103.zip) | 解压后打开 `AgentHomeStation.exe`，初始化并配置 AI |
+| 和大肥鱼聊天、管理记忆和自己的工作目录 | [基础工作站](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/AgentHomeStation-1.0.0-Windows-x64.zip) | 解压后打开 `AgentHomeStation.exe`，初始化并配置 AI |
 | 只用某个平台 | 下表对应的一个工作台 | 解压后打开工作台，登录自己的平台账号，需要 AI 时在应用内配置 |
 | 只处理一个文件 | 下表对应的一个公共工具 | 解压后保留整个目录，按随包说明使用 |
 | 三个工作台共用一个模型 | 安装助手、基础工作站和所需工作台 | 工作站配置一次 AI，每个工作台分别授权连接 |
@@ -30,9 +30,9 @@
 
 | 工作台 | 独立入口 | 用途 |
 | --- | --- | --- |
-| [哔哩哔哩 0.2.74](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/App-bilibili-0.2.74-Windows-x64-17012103.zip) | `bilibili/Bilibili.exe` | 本人作品、评论与楼中楼、回复草稿、互动审核 |
-| [抖音 0.2.43](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/App-douyin-0.2.43-Windows-x64-17012103.zip) | `douyin/Douyin.exe` | 作品、通知、回复和创作者任务 |
-| [微信 0.2.44](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/App-wechat-0.2.44-Windows-x64-17012103.zip) | `wechat/WeChat.exe` | 消息、群聊策略、提醒、附件与处理回执 |
+| [哔哩哔哩 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/App-bilibili-1.0.0-Windows-x64.zip) | `bilibili/Bilibili.exe` | 本人作品、评论与楼中楼、回复草稿、互动审核 |
+| [抖音 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/App-douyin-1.0.0-Windows-x64.zip) | `douyin/Douyin.exe` | 作品、通知、回复和创作者任务 |
+| [微信 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/App-wechat-1.0.0-Windows-x64.zip) | `wechat/WeChat.exe` | 消息、群聊策略、提醒、附件与处理回执 |
 
 同一微信账号只交给一个实例接管。已有组合版仍在运行时，请勿再用独立微信接管同一账号。
 
@@ -42,19 +42,19 @@
 
 | 工具与下载 | 目录名 | 能做什么、还需要什么 |
 | --- | --- | --- |
-| [项目开发（命令行） 0.1.23](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-project-development-0.1.23-Windows-x64-17012103.zip) | `project-development` | 主人指定的工作目录和操作授权 |
-| [音频工坊（WAV） 0.1.4](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-audio-workshop-0.1.4-Windows-x64-17012103.zip) | `audio-workshop` | 随包提供基础环境 |
-| [文档工坊（DOCX、XLSX、PDF、OCR） 0.1.18](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-document-workshop-0.1.18-Windows-x64-17012103.zip) | `document-workshop` | 随包提供基础环境 |
-| [网络搜索和网页读取 0.3.9](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-web-search-0.3.9-Windows-x64-17012103.zip) | `web-search` | 可用的公开网络 |
-| [公开分享读取 0.1.14](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-share-reader-0.1.14-Windows-x64-17012103.zip) | `share-reader` | 可用的公开网络 |
-| [外部工具连接 0.6.4](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-external-tools-0.6.4-Windows-x64-17012103.zip) | `external-tools` | 主人登记的 HTTP 或 HTTP MCP 服务 |
-| [OBS 节目预览 0.1.4](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-obs-preview-0.1.4-Windows-x64-17012103.zip) | `obs-preview` | Microsoft Edge、本机 OBS WebSocket v5 |
-| [ComfyUI 图像与视频生成 0.1.5](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-comfyui-0.1.5-Windows-x64-17012103.zip) | `comfyui` | 本机 ComfyUI 服务、工作流需要的模型和节点 |
-| [媒体理解 0.2.6](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-media-understanding-0.2.6-Windows-x64-17012103.zip) | `media-understanding` | 指定的模型服务或 audio-cpp 离线转写工具 |
-| [YuE 原创作曲与翻唱 0.1.4](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-yue-0.1.4-Windows-x64-17012103.zip) | `yue` | 本机 ComfyUI、YuE2 节点和模型、用于校验成品的 FFmpeg |
-| [RVC 换声与人声分离 0.1.3](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-rvc-0.1.3-Windows-x64-17012103.zip) | `rvc` | 本机 RVC 工程、专用 Python、授权声线或 pymss 分离模型 |
-| [audio.cpp 离线合成与转写 0.1.3](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-audio-cpp-0.1.3-Windows-x64-17012103.zip) | `audio-cpp` | 本机 audio.cpp 引擎及 GGUF 模型，Kokoro 需要 eSpeak NG |
-| [本机语音（GPT-SoVITS） 0.1.3](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Tool-station-speech-0.1.3-Windows-x64-17012103.zip) | `station-speech` | 本机 GPT-SoVITS v2 项目、专用 Python、模型和已获授权的声线 |
+| [项目开发（命令行） 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-project-development-1.0.0-Windows-x64.zip) | `project-development` | 主人指定的工作目录和操作授权 |
+| [音频工坊（WAV） 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-audio-workshop-1.0.0-Windows-x64.zip) | `audio-workshop` | 随包提供基础环境 |
+| [文档工坊（DOCX、XLSX、PDF、OCR） 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-document-workshop-1.0.0-Windows-x64.zip) | `document-workshop` | 随包提供基础环境 |
+| [网络搜索和网页读取 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-web-search-1.0.0-Windows-x64.zip) | `web-search` | 可用的公开网络 |
+| [公开分享读取 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-share-reader-1.0.0-Windows-x64.zip) | `share-reader` | 可用的公开网络 |
+| [外部工具连接 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-external-tools-1.0.0-Windows-x64.zip) | `external-tools` | 主人登记的 HTTP 或 HTTP MCP 服务 |
+| [OBS 节目预览 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-obs-preview-1.0.0-Windows-x64.zip) | `obs-preview` | Microsoft Edge、本机 OBS WebSocket v5 |
+| [ComfyUI 图像与视频生成 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-comfyui-1.0.0-Windows-x64.zip) | `comfyui` | 本机 ComfyUI 服务、工作流需要的模型和节点 |
+| [媒体理解 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-media-understanding-1.0.0-Windows-x64.zip) | `media-understanding` | 指定的模型服务或 audio-cpp 离线转写工具 |
+| [YuE 原创作曲与翻唱 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-yue-1.0.0-Windows-x64.zip) | `yue` | 本机 ComfyUI、YuE2 节点和模型、用于校验成品的 FFmpeg |
+| [RVC 换声与人声分离 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-rvc-1.0.0-Windows-x64.zip) | `rvc` | 本机 RVC 工程、专用 Python、授权声线或 pymss 分离模型 |
+| [audio.cpp 离线合成与转写 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-audio-cpp-1.0.0-Windows-x64.zip) | `audio-cpp` | 本机 audio.cpp 引擎及 GGUF 模型，Kokoro 需要 eSpeak NG |
+| [本机语音（GPT-SoVITS） 1.0.0](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/Tool-station-speech-1.0.0-Windows-x64.zip) | `station-speech` | 本机 GPT-SoVITS v2 项目、专用 Python、模型和已获授权的声线 |
 
 ## 安装和摆放
 
@@ -64,7 +64,7 @@
 
 ### 用安装助手组合安装
 
-1. 将 `Windows-Setup-17012103.zip` 解压到新的下载目录。确认看到 `安装组件.exe`、`组件兼容性.json` 和 `安装说明.md`。
+1. 将 `Windows-Setup-1.0.0.zip` 解压到新的下载目录。确认看到 `安装组件.exe`、`组件兼容性.json` 和 `安装说明.md`。
 2. 把同批次所需的组件 ZIP 放在 `安装组件.exe` 旁边，保持原文件名和压缩状态。
 3. 双击安装助手，按回车新装，选择所需编号，指定一个新目录，例如 `D:\我的工作站`。确认父目录已存在。
 4. 看清组件入口和依赖，输入 `Y` 确认。安装完成后自行打开需要的程序。已有组合补装时选择 2，每次补装一个。
@@ -121,7 +121,7 @@ $request | .\Tool.exe --input "D:\示例\文件.bin" --state "D:\工具数据"
 
 ## 校验、更新与回退
 
-下载 [SHA256SUMS.txt](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/SHA256SUMS.txt) 到 ZIP 所在目录。以下命令只检查已下载的本批文件，可在解压前执行。
+下载 [SHA256SUMS.txt](https://github.com/RoamerFly/Agent-home-station/releases/download/v1.0.0/SHA256SUMS.txt) 到 ZIP 所在目录。以下命令只检查已下载的本批文件，可在解压前执行。
 
 ~~~powershell
 foreach ($line in Get-Content -LiteralPath .\SHA256SUMS.txt) {

@@ -49,5 +49,17 @@ class GuideTests(unittest.TestCase):
         self.assertRaises(ValueError, self.verify)
 
 
+class ReleaseVersionTests(unittest.TestCase):
+    def test_published_versions(self):
+        from build_project_site import render
+        from build_windows_preview_set import RELEASE_VERSION
+        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf8")
+        html = render(readme)
+        self.assertEqual(html.count(f"<small>{RELEASE_VERSION}</small>"), 17)
+        self.assertIn(f"/v{RELEASE_VERSION}/Windows-Setup-{RELEASE_VERSION}.zip", html)
+        with self.assertRaises(ValueError):
+            render(readme.replace(f"-{RELEASE_VERSION}-Windows-x64", "-0.0.0-Windows-x64", 1))
+
+
 if __name__ == "__main__":
     unittest.main()

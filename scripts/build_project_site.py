@@ -18,34 +18,36 @@ def render(readme):
     if len(tags) != 1 or len(downloads) != 19:
         raise ValueError("Expected a single release with 17 components, setup and checksums")
     tag = tags.pop()
-    date = re.fullmatch(r"windows-(\d{4}\.\d{2}\.\d{2})-preview\.\d+", tag)
-    if not date:
-        raise ValueError("Expected a dated Windows preview")
+    version = re.fullmatch(r"v(\d+\.\d+\.\d+)", tag)
+    if not version:
+        raise ValueError("Expected a semantic release tag")
     release = REPO + "/releases/tag/" + tag
     assets = {}
     items = []
     for filename, (label, url) in downloads.items():
-        if filename.startswith("Windows-Setup-"):
+        if filename == f"Windows-Setup-{version[1]}.zip":
             assets["SETUP"] = url
             continue
         if filename == "SHA256SUMS.txt":
             assets["CHECKSUMS"] = url
             continue
         if filename.startswith("AgentHomeStation-"):
-            title, version = "基础工作站", filename[-12:-4]
+            title, label_version = "基础工作站", version[1]
             hint = "聊天、记忆、项目目录与 AI 配置"
         else:
-            title, version = label.rsplit(" ", 1)
+            title, label_version = label.rsplit(" ", 1)
             line = next(line for line in readme.splitlines() if url in line and line.startswith("|"))
             hint = line.split("|")[-2].strip()
+        if label_version != version[1] or not filename.endswith(f"-{version[1]}-Windows-x64.zip"):
+            raise ValueError(f"Version mismatch: {filename}")
         group = "tools" if filename.startswith("Tool-") else "core"
         items.append(f'<a class="package" data-kind="{group}" href="{escape(url)}">'
-                     f'<strong>{escape(title)}<small>{escape(version)}</small></strong>'
+                     f'<strong>{escape(title)}<small>{escape(label_version)}</small></strong>'
                      f'<span>{escape(hint)}</span><b>ZIP ↓</b></a>')
     if len(items) != 17 or len(assets) != 2:
         raise ValueError("Missing Windows packages")
     page = (SITE / "index.html").read_text(encoding="utf-8")
-    for marker, value in dict(assets, PREVIEW_DATE=date[1], RELEASE=release, CATALOG="\n".join(items)).items():
+    for marker, value in dict(assets, PREVIEW_VERSION=tag, RELEASE=release, CATALOG="\n".join(items)).items():
         page = page.replace(marker, value)
     return page
 

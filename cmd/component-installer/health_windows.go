@@ -85,7 +85,7 @@ func offlineCheck(base *os.Root, c component) error {
 	if err != nil {
 		return fmt.Errorf("%s 离线自检失败（%s）。%w", c.ID, task, err)
 	}
-	fmt.Printf("%s %s 离线自检通过（%s）。账号、模型和在线服务需另行核对。\n", c.ID, c.Version, task)
+	fmt.Printf("%s %s 离线自检通过（%s）。账号、模型和在线服务需另行核对。\n", c.ID, c.displayVersion(), task)
 	return nil
 }
 

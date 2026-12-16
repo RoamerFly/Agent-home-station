@@ -25,6 +25,7 @@ var indexSHA256 string // set by build_windows_preview_set.py
 const indexName = "组件兼容性.json"
 
 type component struct {
+	ReleaseVersion                                               string `json:"release_version"`
 	Members                                                      map[string]member
 	input                                                        *os.Root
 	dataRoots                                                    []string
@@ -36,10 +37,19 @@ type component struct {
 	Requirements                                                 []string
 	Dependencies                                                 []json.RawMessage
 }
+
+func (c component) displayVersion() string {
+	if c.ReleaseVersion != "" {
+		return c.ReleaseVersion
+	}
+	return c.Version
+}
+
 type catalog struct {
-	Revision   string `json:"source_revision"`
-	Platform   string
-	Components []component
+	ReleaseVersion string `json:"release_version"`
+	Revision       string `json:"source_revision"`
+	Platform       string
+	Components     []component
 }
 
 func readPinned(root *os.Root, name string, size int64, want string) ([]byte, error) {
@@ -71,6 +81,9 @@ func load(root *os.Root) (catalog, error) {
 	}
 	seen := map[string]bool{}
 	for _, r := range c.Components {
+		if r.ReleaseVersion != c.ReleaseVersion {
+			return c, errors.New("组件发布版本与安装助手清单不一致")
+		}
 		if seen[r.ID] || !filepath.IsLocal(r.ID) || filepath.Base(r.ID) != r.ID || strings.ContainsAny(r.ID, ":. ") || r.Protocol != 1 || filepath.Base(r.Entrypoint) != r.Entrypoint || !strings.HasSuffix(r.Entrypoint, ".exe") {
 			return c, errors.New("组件标识、入口或协议不兼容")
 		}

@@ -68,7 +68,7 @@ func run(args []string, reader *bufio.Reader) error {
 	if f.NArg() != 0 {
 		return errors.New("参数无效")
 	}
-	fmt.Printf("Windows 组件安装  %s\n", c.Revision[:8])
+	fmt.Printf("Windows 组件安装  %s  (构建 %s)\n", c.ReleaseVersion, c.Revision[:8])
 	interactive := len(args) == 0
 	if *action != "" && (*inspect != "" || *list || *add || *from != "" && *action != "register" && *action != "rebind") {
 		return errors.New("切换时请用 --action、--pick 和 --to")
@@ -85,7 +85,7 @@ func run(args []string, reader *bufio.Reader) error {
 			if st, e := source.Lstat(r.Archive); e == nil && st.Mode().IsRegular() {
 				mark = "已找到"
 			}
-			fmt.Printf("%2d  %s  %s %s  (%s)\n", i+1, mark, r.Name, r.Version, r.ID)
+			fmt.Printf("%2d  %s  %s %s  (%s)\n", i+1, mark, r.Name, r.displayVersion(), r.ID)
 		}
 		if *list {
 			return nil

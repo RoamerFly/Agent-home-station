@@ -10,6 +10,8 @@ import zipfile
 from build_windows_component import LEGACY_TOOLS, SOURCE, build, source_state, write_json
 from check_portable_release import check_release, digest, is_link
 
+RELEASE_VERSION = "1.0.0"
+
 # Only components with an independent owner entry may be offered here.
 APPS = {"bilibili": "哔哩哔哩工作台", "douyin": "抖音工作台", "wechat": "微信工作台"}
 TOOLS = {
@@ -59,7 +61,8 @@ def record(archive, descriptor, kind, label, dest):
     key = descriptor["id"]
     return dict(id=key, kind=kind, name=label, archive=archive.name, bytes=archive.stat().st_size,
                 sha256=digest(archive), folder=dest, entrypoint=descriptor["entrypoint"],
-                version=descriptor.get("version"), host_protocol=descriptor["host_protocol"],
+                release_version=RELEASE_VERSION, version=descriptor.get("version"),
+                host_protocol=descriptor["host_protocol"],
                 host_compatibility=descriptor.get("host_compatibility"), dependencies=descriptor.get("dependencies", []),
                 requirements=NEEDS.get(key, ["Microsoft Edge"] if kind == "application" else []))
 
@@ -72,7 +75,10 @@ def build_base(work, output, revision):
     report = check_release(root)
     if not report["ok"] or report["applications"] or report["public_tools"] or not report["station"]["api_version"]:
         raise ValueError("Expected a verified zero-component base station")
-    archive = output / f"AgentHomeStation-Windows-x64-{revision[:8]}.zip"
+    archive = output / f"AgentHomeStation-{RELEASE_VERSION}-Windows-x64.zip"
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    manifest["release_version"] = RELEASE_VERSION
+    write_json(root / "manifest.json", manifest)
     compress(root, archive, BASE_FILES)
     row = record(archive, report["station"], "station", "基础工作站", root.name)
     row["api_version"] = report["station"]["api_version"]
@@ -92,7 +98,15 @@ def build_one(work, output, revision, kind, key, label, runtime, document_runtim
     if doc["source_revision"] != revision or doc["source_modified"] or doc["id"] != key:
         raise ValueError("Source changed during build")
     prefix, directory = ("App", "applications") if app else ("Tool", "publictools")
-    archive = output / f"{prefix}-{key}-{doc['version']}-Windows-x64-{revision[:8]}.zip"
+    archive = output / f"{prefix}-{key}-{RELEASE_VERSION}-Windows-x64.zip"
+    # Keep the component ABI and dependency ranges independent of the suite version.
+    intro = root / "README.md"
+    title, body = intro.read_text(encoding="utf-8-sig").split("\n", 1)
+    title = title.removesuffix(" " + doc["version"])
+    intro.write_text(f"{title} · {RELEASE_VERSION}\n{body}", encoding="utf8", newline="\n")
+    doc["files"]["README.md"] = digest(intro)
+    doc["release_version"] = RELEASE_VERSION
+    write_json(root / descriptor, doc)
     members = {descriptor, *doc["files"]}
     marker = root / "runtime/python/runtime-manifest.json"
     if marker.is_file():
@@ -120,6 +134,10 @@ def verify_installation(directory):
     """Read back the shipped guide and ZIP layout without starting any program."""
     manifest = json.loads((directory / "组件兼容性.json").read_bytes())
     rows = manifest["components"]
+    if manifest["release_version"] != RELEASE_VERSION or any(
+            row["release_version"] != RELEASE_VERSION or
+            not row["archive"].endswith(f"-{RELEASE_VERSION}-Windows-x64.zip") for row in rows):
+        raise ValueError("分包发布版本不一致")
     instructions = (directory / "安装说明.md").read_text(encoding="utf-8-sig").splitlines()
     expected = {"agent-home-station": "station", **dict.fromkeys(APPS, "application"),
                 **dict.fromkeys(TOOLS, "tool")}
@@ -156,6 +174,8 @@ def check_install_entry(directory, instructions, row):
                 not {root + "/" + marker, root + "/" + entry} <= expected):
             raise ValueError(f"{key} 解压目录、清单或程序入口缺失")
         descriptor = json.loads(archive.read(root + "/" + marker).decode("utf-8-sig"))
+        if "release_version" in row and descriptor.get("release_version") != row["release_version"]:
+            raise ValueError(f"{key} 包内发布版本不一致")
         identity = descriptor["station"] if kind == "station" else descriptor
         standalone = identity if kind == "station" else identity["standalone"]
         if identity.get("id") != key or standalone.get("entrypoint") != entry:
@@ -176,9 +196,11 @@ def guide(rows, revision):
     table = "\n".join(
         f"| {r['name']} | `{r['archive']}` | `{r['folder']}/{r['entrypoint']}` | "
         + ("、".join(r["requirements"]) or "随包提供基础环境") + " |" for r in rows)
-    return f"""# Windows x64 模块安装说明
+    return f"""# Windows x64 模块安装说明 · {RELEASE_VERSION}
 
-这是开发预览版，源码版本 `{revision[:8]}`。请解压到新目录试用，保留正在使用的版本和数据。
+这是 {RELEASE_VERSION} 预发布版。应用和工具清单中的 version 用于内部兼容性检查，release_version 是统一下载版本。源码提交 `{revision[:8]}`。请解压到新目录试用，保留正在使用的版本和数据。
+
+组合安装先解压 `Windows-Setup-{RELEASE_VERSION}.zip`，再把所需程序包原样放到安装助手旁边。
 
 ## 先选要下载的文件
 
@@ -229,29 +251,29 @@ def guide(rows, revision):
 
 ### 在工作站使用 YuE 作曲
 
-将 `yue` 0.1.4 放到 `publictools`，准备仅监听 `127.0.0.1` 的本机 ComfyUI、YuE2 节点和模型。在工具管理中打开 YuE，按主聊天、B 站、抖音或微信本人私聊分别填写端口并核对进程，勾选原创或翻唱，开启媒体权限。在新对话先预检歌词、风格、时长和采样参数，确认后提交一次。凭任务编号查进度、请求取消或导出。翻唱须在同一入口允许读取项目，提交会复制指定录音到本机后端。请只使用有权处理的 PCM16 WAV，最多 64 MiB。导出 FLAC 须有项目新建权限，可信 FFmpeg 须加入 Windows PATH 并重启工作站。项目权限依赖 `project-development`。授权独立于图片视频工作流。
+将 `yue` {RELEASE_VERSION} 放到 `publictools`，准备仅监听 `127.0.0.1` 的本机 ComfyUI、YuE2 节点和模型。在工具管理中打开 YuE，按主聊天、B 站、抖音或微信本人私聊分别填写端口并核对进程，勾选原创或翻唱，开启媒体权限。在新对话先预检歌词、风格、时长和采样参数，确认后提交一次。凭任务编号查进度、请求取消或导出。翻唱须在同一入口允许读取项目，提交会复制指定录音到本机后端。请只使用有权处理的 PCM16 WAV，最多 64 MiB。导出 FLAC 须有项目新建权限，可信 FFmpeg 须加入 Windows PATH 并重启工作站。项目权限依赖 `project-development`。授权独立于图片视频工作流。
 
 独立 B 站和抖音在「总览与聊天 → ComfyUI」选「YuE 作曲」。独立微信暂停 Agent 后在「可信私聊的本机 ComfyUI」为指定联系人选择「YuE 作曲」，核对并授权后恢复 Agent。各独立工作台可撤销现有工作流授权后切换。
 
 ### 在工作站换声或分离人声
 
-把 `rvc` 0.1.3、`project-development` 0.1.23 放在 `publictools`，按 RVC 工具说明在家目录和微信项目目录外准备可信程序、配置和模型。先在「项目开发」为相应入口允许读取和新建文件。在「RVC 换声与人声分离」填写 `rvc.json` 路径，点「核对 RVC 资源」，为主聊天、B 站、抖音或微信本人私聊分别选择有权使用的声线和模型并批准。微信还需单独允许本人私聊写入项目。
+把 `rvc` {RELEASE_VERSION}、`project-development` {RELEASE_VERSION} 放在 `publictools`，按 RVC 工具说明在家目录和微信项目目录外准备可信程序、配置和模型。先在「项目开发」为相应入口允许读取和新建文件。在「RVC 换声与人声分离」填写 `rvc.json` 路径，点「核对 RVC 资源」，为主聊天、B 站、抖音或微信本人私聊分别选择有权使用的声线和模型并批准。微信还需单独允许本人私聊写入项目。
 
 发起新请求时说明项目中的素材和新文件名，分离时指定输出前缀。每条 WAV 独立保存。若只保存了部分音轨，先核对文件和写入记录，再指定剩余轨名和新前缀补存。补存会重新运行分离。
 
 ### 在工作站使用本机登记声线
 
-把 `station-speech` 0.1.3 和 `project-development` 0.1.23 分别放入 `publictools`。按本机语音工具 README 登记你有权使用的 GPT-SoVITS 声线。把程序、模型及登记文件放在家目录和微信项目目录外。先在「项目开发」为需要的入口批准新建文件，再在「本机语音」的「登记声线合成」填写登记 JSON 路径，点「核对登记声线」。核对程序和语速范围后，为主聊天、B 站、抖音或微信本人私聊勾选声线并批准。微信本人私聊还需单独允许项目写入。只能处理批准后的新请求，不能自动发送。更换配置后请停用并重新核对。audio.cpp 可另行授权。
+把 `station-speech` {RELEASE_VERSION} 和 `project-development` {RELEASE_VERSION} 分别放入 `publictools`。按本机语音工具 README 登记你有权使用的 GPT-SoVITS 声线。把程序、模型及登记文件放在家目录和微信项目目录外。先在「项目开发」为需要的入口批准新建文件，再在「本机语音」的「登记声线合成」填写登记 JSON 路径，点「核对登记声线」。核对程序和语速范围后，为主聊天、B 站、抖音或微信本人私聊勾选声线并批准。微信本人私聊还需单独允许项目写入。只能处理批准后的新请求，不能自动发送。更换配置后请停用并重新核对。audio.cpp 可另行授权。
 
 ### 在工作站使用媒体理解
 
-把 `project-development` 0.1.23 和 `media-understanding` 0.2.6 放到 `publictools`。按后者的 README 准备模型服务 JSON，保存在工作站家目录和微信项目目录外。先在「项目开发」批准相应入口读取项目，再在「媒体理解」为主聊天、B 站、抖音或微信本人私聊分别填写配置路径，点「核对媒体服务」，确认地址与模型，按需勾选后批准。每个入口只可使用自己的项目素材。微信还需本人绑定和私聊项目读取权限。
+把 `project-development` {RELEASE_VERSION} 和 `media-understanding` {RELEASE_VERSION} 放到 `publictools`。按后者的 README 准备模型服务 JSON，保存在工作站家目录和微信项目目录外。先在「项目开发」批准相应入口读取项目，再在「媒体理解」为主聊天、B 站、抖音或微信本人私聊分别填写配置路径，点「核对媒体服务」，确认地址与模型，按需勾选后批准。每个入口只可使用自己的项目素材。微信还需本人绑定和私聊项目读取权限。
 
 例如在新消息中明确要求“将项目中的封面.png 和图二.png 提交给已批准的图片服务，比较两张图”。指定素材和提示词会提交给所选服务，可能计费。若只需本机语音转写，请单独批准 audio.cpp。变更配置后需重新核对，停用无法撤回已提交的请求。
 
 ### 在工作站使用独立 ComfyUI
 
-1. 把独立工具 `comfyui` 0.1.5 整个文件夹放进 `publictools`，自备节点和模型，启动仅监听 `127.0.0.1` 的可信 ComfyUI。打开工作站的媒体权限。
+1. 把独立工具 `comfyui` {RELEASE_VERSION} 整个文件夹放进 `publictools`，自备节点和模型，启动仅监听 `127.0.0.1` 的可信 ComfyUI。打开工作站的媒体权限。
 2. 在「项目工具 → 公共工具」找到 ComfyUI，展开「独立 ComfyUI · 按入口授权」。主聊天、B 站、抖音和微信本人私聊分别设置。填写本机端口，工作流目录留空使用工具内置模板。点「核对工作流」，核对进程、程序来源、清单和工作流指纹，只勾选可信工作流，再批准该入口。微信需绑定本人并允许私聊回复。
 3. 在刚授权的入口发起新请求，例如「列出独立 ComfyUI 允许的工作流和参数」。提交后用返回的任务编号查询进度或请求取消。结果不明时先查原任务，取消后再确认最终状态。关闭媒体权限会保留查询和取消能力。停用入口授权不会停止后端任务。
 4. 需要另存时，把 `project-development` 放进 `publictools`，在「项目开发」授权同一入口访问项目并勾选新建文件。微信还需允许该私聊项目读写。任务完成后可说「把这个任务的第一张图另存为 封面.png」。视频使用新的 MP4 文件名。保存不会自动发送或投稿。更换后端进程或更新工具后请重新核对授权。独立包与原有受管服务分别记录任务，编号不能通用。
@@ -266,7 +288,7 @@ def guide(rows, revision):
 
 ### 在工作站批准外部工具
 
-将 `external-tools` 0.6.4 目录放进 `publictools`。按工具说明在家目录和微信项目目录外准备可信的登记 JSON 文件。在「工具管理 → 外部工具连接」找到要授权的入口，填写完整路径并点「核对登记文件」。HTTP 文本与异步任务可以分别选择。对 HTTP MCP 服务点「读取 MCP 目录」，可翻页后逐项勾选。检查来源、说明和参数后批准。主聊天、B 站、抖音和微信本人私聊各自授权。可以在新对话中先让助手列出已批准工具，再指定名称和参数。调用可能收费或修改外部数据，勿提交隐私信息。异步任务按编号查询，取消请求发出后再核实结果。登记文件变化请停用原授权后重新核对。工作站已有的受管连接保持独立。
+将 `external-tools` {RELEASE_VERSION} 目录放进 `publictools`。按工具说明在家目录和微信项目目录外准备可信的登记 JSON 文件。在「工具管理 → 外部工具连接」找到要授权的入口，填写完整路径并点「核对登记文件」。HTTP 文本与异步任务可以分别选择。对 HTTP MCP 服务点「读取 MCP 目录」，可翻页后逐项勾选。检查来源、说明和参数后批准。主聊天、B 站、抖音和微信本人私聊各自授权。可以在新对话中先让助手列出已批准工具，再指定名称和参数。调用可能收费或修改外部数据，勿提交隐私信息。异步任务按编号查询，取消请求发出后再核实结果。登记文件变化请停用原授权后重新核对。工作站已有的受管连接保持独立。
 
 ### 在工作站批准公开联网
 
@@ -287,11 +309,11 @@ def guide(rows, revision):
 
 如需另存文档，请在同一授权页允许读取和新建文件，核对文档工坊后勾选「允许另存新文件」。这项权限可与文档查读分别选择。试着说「把项目里的 讲稿.txt 生成 讲稿.docx，标题用本周更新」。支持 UTF-8 文本和工坊版式 JSON，已有工坊 DOCX 可调整主标题字号并另存。PDF 版可从 DOCX 导出 PDF、从指定 PDF 页提取文字到 TXT。OCR 版可把识别文字另存为 TXT。使用新文件名，导出排版和识别文字需人工核对。
 
-独立 B 站和抖音可在「总览与聊天 → ComfyUI」使用本机工作流。把 `comfyui` 0.1.5 文件夹放进 `publictools`，自行启动只监听 `127.0.0.1` 的可信服务并备好节点和模型。要保存成品，先安装 `project-development`，在「项目文件」授权新建文件。关闭公开联网，填写端口，工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，只勾选可信工作流。试问「列出允许的工作流和必填参数」。提交后用任务编号查询或请求取消，确认完成后可让助手另存为项目内新的 PNG 或 MP4。关闭授权不会停止后端任务。在相同账号、登录、AI 设置和后端下重新授权原工作流，可到「生成任务」查看上次记录。提交结果不明时先核对原任务，避免重提。
+独立 B 站和抖音可在「总览与聊天 → ComfyUI」使用本机工作流。把 `comfyui` {RELEASE_VERSION} 文件夹放进 `publictools`，自行启动只监听 `127.0.0.1` 的可信服务并备好节点和模型。要保存成品，先安装 `project-development`，在「项目文件」授权新建文件。关闭公开联网，填写端口，工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，只勾选可信工作流。试问「列出允许的工作流和必填参数」。提交后用任务编号查询或请求取消，确认完成后可让助手另存为项目内新的 PNG 或 MP4。关闭授权不会停止后端任务。在相同账号、登录、AI 设置和后端下重新授权原工作流，可到「生成任务」查看上次记录。提交结果不明时先核对原任务，避免重提。
 
-独立 B 站和抖音如需换声或分离音轨，将 `rvc` 0.1.3 和 `project-development` 0.1.23 放入 `publictools`。按 `rvc/README.md` 在项目目录外准备可信程序、模型和 `rvc.json`。在「总览与聊天 → 项目文件」允许读取和新建文件，填入配置路径，点「核对 RVC 资源」，分别勾选有权使用的声线和分离模型。示例请求为“用 demo 声线把人声.wav 降两个半音，另存 新人声.wav”或“用已选分离模型处理歌曲.wav，文件名前缀用 试音”。请换成自己的声线编号和文件。分离结果会按轨另存为 `试音-轨名.wav`，不会自动发送。部分保存时请核对写入记录，更换前缀并指定缺少的轨名补存，补存会重新分离。
+独立 B 站和抖音如需换声或分离音轨，将 `rvc` {RELEASE_VERSION} 和 `project-development` {RELEASE_VERSION} 放入 `publictools`。按 `rvc/README.md` 在项目目录外准备可信程序、模型和 `rvc.json`。在「总览与聊天 → 项目文件」允许读取和新建文件，填入配置路径，点「核对 RVC 资源」，分别勾选有权使用的声线和分离模型。示例请求为“用 demo 声线把人声.wav 降两个半音，另存 新人声.wav”或“用已选分离模型处理歌曲.wav，文件名前缀用 试音”。请换成自己的声线编号和文件。分离结果会按轨另存为 `试音-轨名.wav`，不会自动发送。部分保存时请核对写入记录，更换前缀并指定缺少的轨名补存，补存会重新分离。
 
-独立 B 站和抖音如需使用本机 GPT-SoVITS 声线，将 `station-speech` 0.1.3 和 `project-development` 0.1.23 放到 `publictools`。按 `station-speech/README.md` 在项目目录外登记你有权使用的声线。打开「总览与聊天 → 项目文件」，允许「新建文件」，在「登记声线合成」填写已登记的 JSON 路径。点「核对登记声线」，确认程序和资源可信，勾选允许的声线并确认授权。可在新会话中要求“请用登记声线 demo 合成一段开场白，语速 1.2，另存 开场.wav”，将 demo 和语速替换为实际登记值。成品只保存到本机，不自动发送。audio.cpp 仍可单独选择。
+独立 B 站和抖音如需使用本机 GPT-SoVITS 声线，将 `station-speech` {RELEASE_VERSION} 和 `project-development` {RELEASE_VERSION} 放到 `publictools`。按 `station-speech/README.md` 在项目目录外登记你有权使用的声线。打开「总览与聊天 → 项目文件」，允许「新建文件」，在「登记声线合成」填写已登记的 JSON 路径。点「核对登记声线」，确认程序和资源可信，勾选允许的声线并确认授权。可在新会话中要求“请用登记声线 demo 合成一段开场白，语速 1.2，另存 开场.wav”，将 demo 和语速替换为实际登记值。成品只保存到本机，不自动发送。audio.cpp 仍可单独选择。
 
 独立 B 站和抖音可在「总览与聊天 → 项目文件」单独授权媒体理解。将 `media-understanding` 和 `project-development` 两个完整目录放在 `publictools`。按 `media-understanding/README.md` 的示例，在项目和工具目录外保存个人服务配置，例如 `D:\\个人设置\\media.json`。只填写要使用的服务。允许读取项目文件，填入配置文件路径，点「核对媒体服务」，核对工具来源、服务地址和模型。按需勾选图片分析、WAV 听辨或服务端语音转写，点「确认授权」。修改配置后重新核对。
 
@@ -307,7 +329,7 @@ def guide(rows, revision):
 
 ### 在独立 B 站或抖音中调用外部工具
 
-独立 B 站和抖音如需外部文本工具，把 `external-tools` 0.6.4 放在 `publictools`。按工具 README 在项目外自备登记文件。进入「总览与聊天 → 联网工具 → 已登记的外部工具」，填写 JSON 路径，点「核对登记文件」。HTTP 工具和 Job 可直接勾选。HTTP MCP 须点选服务读取目录，按需翻页再勾选。仅批准可信工具，参数会发送给服务，结果会交给当前 AI。不要把密钥放入工具说明、参数或会话。异步任务按返回编号查询或请求取消，取消后再查状态。结果不明时先在服务端核对，避免重复扣费。点「关闭外部工具」可撤销，已提交的任务仍可能运行。
+独立 B 站和抖音如需外部文本工具，把 `external-tools` {RELEASE_VERSION} 放在 `publictools`。按工具 README 在项目外自备登记文件。进入「总览与聊天 → 联网工具 → 已登记的外部工具」，填写 JSON 路径，点「核对登记文件」。HTTP 工具和 Job 可直接勾选。HTTP MCP 须点选服务读取目录，按需翻页再勾选。仅批准可信工具，参数会发送给服务，结果会交给当前 AI。不要把密钥放入工具说明、参数或会话。异步任务按返回编号查询或请求取消，取消后再查状态。结果不明时先在服务端核对，避免重复扣费。点「关闭外部工具」可撤销，已提交的任务仍可能运行。
 
 ### 核对未收到结果的评论操作
 
@@ -317,7 +339,7 @@ def guide(rows, revision):
 
 ### 打开独立 OBS 节目预览
 
-将 `obs-preview` 0.1.4 完整目录放入 `publictools`。可以双击其中的 `Tool.exe`，也可以在工作站「工具管理 → OBS 节目预览」或独立 B 站、抖音的「角色及设置 → OBS 节目预览」点「打开独立预览」。从这些入口打开时，先核对版本、路径和程序摘要，再确认。
+将 `obs-preview` {RELEASE_VERSION} 完整目录放入 `publictools`。可以双击其中的 `Tool.exe`，也可以在工作站「工具管理 → OBS 节目预览」或独立 B 站、抖音的「角色及设置 → OBS 节目预览」点「打开独立预览」。从这些入口打开时，先核对版本、路径和程序摘要，再确认。
 
 在新窗口输入本机 OBS WebSocket 端口和密码。要看第二个实例，再开一个窗口，输入对应端口和密码。停止只影响当前窗口。预览无需配置 AI，画面和密码不交给 Agent。请自行安装 OBS Studio，启用 WebSocket v5 身份验证。
 
@@ -344,19 +366,19 @@ def guide(rows, revision):
 
 把项目开发和文档工坊完整解压到 `publictools`，使用带原生运行环境的微信工作台。暂停 Agent，在「模型与语音 → 可信私聊的项目文件」检查权限，选择可信私聊和项目目录，允许读取文件。展开文档工坊核对版本、路径及两份清单摘要，再勾选文档查读并确认。已有授权需要先撤销再重新选择。只在启动后处理该联系人新发来的私聊请求。提取的文字会交给当前 AI，回复可能包含项目内容。群聊、历史补录和后台任务不能借用此授权。更换文档工坊后须重新核对，普通文件权限单独生效。
 
-独立微信如需调用外部文本工具，把 `external-tools` 0.6.4 解压到 `publictools`，登记 JSON 文件放在授权项目外。保存角色引擎、私聊回复范围、可信用户与高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的外部工具」点「检查外部工具权限」。指定联系人和登记文件，核对来源后逐项勾选。读取 HTTP MCP 目录会访问所选服务，可按需翻页。启动 Agent 后授权只用于该联系人的新私聊。参数会传给服务，返回文本交给当前 AI，可能计费或写入数据。异步任务请按编号查询，取消后再确认。切换 AI 或登记文件后请撤销旧授权再核对。
+独立微信如需调用外部文本工具，把 `external-tools` {RELEASE_VERSION} 解压到 `publictools`，登记 JSON 文件放在授权项目外。保存角色引擎、私聊回复范围、可信用户与高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的外部工具」点「检查外部工具权限」。指定联系人和登记文件，核对来源后逐项勾选。读取 HTTP MCP 目录会访问所选服务，可按需翻页。启动 Agent 后授权只用于该联系人的新私聊。参数会传给服务，返回文本交给当前 AI，可能计费或写入数据。异步任务请按编号查询，取消后再确认。切换 AI 或登记文件后请撤销旧授权再核对。
 
 独立微信公开联网时，将 `web-search` 或 `share-reader` 整个目录放进 `publictools`。无需安装项目开发或开放工作区。登录原生微信，保存 AI 来源、微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的公开联网」检查权限，按联系人选择工具并核对路径和摘要，确认后启动 Agent。只有新私聊能使用这些权限。检索词或网址会发往公网，结果交给当前 AI。可逐人撤销，切换 AI 来源或更换工具后请重新授权。
 
 微信工作台也支持独立授权「允许另存新文件」。请同时允许工作区写入、项目读取和新建文件。只在本机项目保存成品，不自动发送。
 
-独立微信如需换声或分离音轨，将 `rvc` 0.1.3 和 `project-development` 0.1.23 放进 `publictools`。按 `rvc/README.md` 在项目外准备可信工程、模型和配置。暂停 Agent，在「可信私聊的项目文件」指定联系人和项目，允许读取和新建文件。填写 `rvc.json` 路径，点「核对 RVC 资源」，只勾选该联系人可用的声线和分离模型，授权后恢复 Agent。成品逐轨另存，不自动发送。部分成功时先核对记录，再换前缀并指定缺少的轨名补存。
+独立微信如需换声或分离音轨，将 `rvc` {RELEASE_VERSION} 和 `project-development` {RELEASE_VERSION} 放进 `publictools`。按 `rvc/README.md` 在项目外准备可信工程、模型和配置。暂停 Agent，在「可信私聊的项目文件」指定联系人和项目，允许读取和新建文件。填写 `rvc.json` 路径，点「核对 RVC 资源」，只勾选该联系人可用的声线和分离模型，授权后恢复 Agent。成品逐轨另存，不自动发送。部分成功时先核对记录，再换前缀并指定缺少的轨名补存。
 
-独立微信如需登记声线合成，把 `station-speech` 0.1.3 和 `project-development` 0.1.23 放进 `publictools`。按 `station-speech/README.md` 在项目外登记你有权使用的声线。暂停 Agent，在「可信私聊的项目文件」指定联系人和项目，允许新建文件，填入登记 JSON 完整路径，点「核对登记声线」。确认本机程序可信，只勾选该联系人可用的声线，授权后恢复 Agent。只接受此后新私聊的明确请求，成品另存为项目 WAV，不自动发送。修改配置或 AI 来源后请先撤销并重新核对。
+独立微信如需登记声线合成，把 `station-speech` {RELEASE_VERSION} 和 `project-development` {RELEASE_VERSION} 放进 `publictools`。按 `station-speech/README.md` 在项目外登记你有权使用的声线。暂停 Agent，在「可信私聊的项目文件」指定联系人和项目，允许新建文件，填入登记 JSON 完整路径，点「核对登记声线」。确认本机程序可信，只勾选该联系人可用的声线，授权后恢复 Agent。只接受此后新私聊的明确请求，成品另存为项目 WAV，不自动发送。修改配置或 AI 来源后请先撤销并重新核对。
 
-独立微信如需分析项目素材，把 `project-development` 0.1.23 和 `media-understanding` 0.2.6 放进 `publictools`。按 `media-understanding/README.md` 在项目外准备服务 JSON。暂停 Agent，在「可信私聊的项目文件」选择联系人和项目，允许读取文件，填写配置路径，点「核对媒体服务」。确认地址与模型后按需勾选图片分析、音频听辨或服务端转写，授权后恢复 Agent。只处理获准私聊的新请求。指定素材与提示词将提交给所选服务，可能计费，结果交给当前 AI。只需本机转写时选 audio.cpp。更换配置或 AI 来源后请撤销旧授权并重新核对。
+独立微信如需分析项目素材，把 `project-development` {RELEASE_VERSION} 和 `media-understanding` {RELEASE_VERSION} 放进 `publictools`。按 `media-understanding/README.md` 在项目外准备服务 JSON。暂停 Agent，在「可信私聊的项目文件」选择联系人和项目，允许读取文件，填写配置路径，点「核对媒体服务」。确认地址与模型后按需勾选图片分析、音频听辨或服务端转写，授权后恢复 Agent。只处理获准私聊的新请求。指定素材与提示词将提交给所选服务，可能计费，结果交给当前 AI。只需本机转写时选 audio.cpp。更换配置或 AI 来源后请撤销旧授权并重新核对。
 
-独立微信使用本机生成时，把 `comfyui` 0.1.5 文件夹放进 `publictools`。自备工作流所需节点与模型，启动仅监听 `127.0.0.1` 的可信 ComfyUI。保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的本机 ComfyUI」点「检查生成权限」。选择联系人，填写端口。工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，再勾选允许的工作流。每位联系人分别授权。如需在项目内保存 PNG 或 MP4，再安装 `project-development`，为同一私聊授权新建文件。
+独立微信使用本机生成时，把 `comfyui` {RELEASE_VERSION} 文件夹放进 `publictools`。自备工作流所需节点与模型，启动仅监听 `127.0.0.1` 的可信 ComfyUI。保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent，在「模型与语音 → 可信私聊的本机 ComfyUI」点「检查生成权限」。选择联系人，填写端口。工作流目录可留空使用内置模板。点「核对工作流」，核对进程、工具来源、参数和指纹，再勾选允许的工作流。每位联系人分别授权。如需在项目内保存 PNG 或 MP4，再安装 `project-development`，为同一私聊授权新建文件。
 
 启动 Agent 后，在该私聊中询问「列出允许的工作流和参数」。提交后按任务编号查询或请求取消。可在「检查生成权限 → 任务记录」核对上次状态。提交结果不明时先查原编号。取消请求需再查结果，撤权不会停止已提交任务，保存成品不会自动发送。更换账号、AI 配置或后端后，请重新核对授权。
 
@@ -423,7 +445,7 @@ def guide(rows, revision):
 - 微信包带有核验过的 Windows 运行组件，未带账号。请勿让两个实例同时接管同一账号。
 - 音频工坊处理 WAV。{docs}视频号账号读取需要微信工作台。
 - 外部工具需自行登记服务。OBS 只读本机预览。不要把个人密钥、登录文件或模型放入共享压缩包。
-- 此目录仅提供本地预览，未完成正式发布、全新电脑和所有组合的验收。
+- 本批通过 GitHub Pre-release 提供，未覆盖全新电脑和所有组件组合。
 """
 
 
@@ -459,7 +481,8 @@ def assemble(output, runtime, document_runtime=None, document_ocr=False):
                 print("Building", key, flush=True)
                 rows.append(build_one(work, candidate, revision, kind, key, label, runtime, document_runtime, document_ocr))
         write_json(candidate / "组件兼容性.json", dict(source_revision=revision, platform="windows-amd64",
-                                                  channel="development-preview", components=rows,
+                                                  channel="development-preview", release_version=RELEASE_VERSION,
+                                                  components=rows,
                                                   legacy_tools=migration_index(rows)))
         (candidate / "安装说明.md").write_text(guide(rows, revision), encoding="utf-8-sig")
         verify_installation(candidate)
