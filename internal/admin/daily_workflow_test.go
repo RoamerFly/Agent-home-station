@@ -1,0 +1,193 @@
+package admin
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"wechat-bot/internal/companion"
+	"wechat-bot/internal/dailyrate"
+	"wechat-bot/internal/linuxnative"
+	"wechat-bot/internal/mcptools"
+)
+
+func TestDailyWorkflowEditor(t *testing.T) {
+	f, _, n, parent := dailyReportFixture(t)
+	endpoint := "/api/agent/tasks/" + parent.ID
+	change := func(workflow string, version time.Time) int {
+		status, _, _ := f.request("POST", endpoint, map[string]any{"action": "update", "workflow": workflow, "expected_updated": version}, true, true)
+		return status
+	}
+	f.login()
+	if change("other", parent.Updated) != 409 || change(usdWorkflow, parent.Updated) != 200 {
+		t.Fatal("editor binding")
+	}
+	after, _ := f.manager.agent.lookupTask(parent.ID, parent.Account, parent.Thread)
+	if after.Reminder.Workflow != usdWorkflow || !after.Next.Equal(parent.Next) || change("", parent.Updated) != 409 {
+		t.Fatal("stale update or changed schedule")
+	}
+	state, err := newAgentControl(f.manager.agent.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, _ := state.lookupTask(parent.ID, parent.Account, parent.Thread)
+	if persisted.Reminder.Workflow != usdWorkflow || change("", after.Updated) != 200 || len(n.requests) != 0 {
+		t.Fatal("binding did not persist or roll back")
+	}
+}
+
+func TestDailyWorkflowHistory(t *testing.T) {
+	f, _, _, parent := dailyReportFixture(t)
+	task := agentTask{Account: parent.Account, Thread: parent.Thread, ParentID: parent.ID, DailyOccurrence: &dailyReminderOccurrence{Workflow: usdWorkflow}}
+	q := dailyrate.Quote{Source: dailyrate.Bank, Published: time.Date(2026, 12, 15, 1, 20, 0, 0, time.UTC), Points: 70000}
+	if prev, err := f.manager.rateHistory(task, q); err != nil || prev.Points != 0 {
+		t.Fatal(prev, err)
+	}
+	q.Points = 69999
+	q.Published = q.Published.AddDate(0, 0, 1)
+	for range 2 {
+		if prev, err := f.manager.rateHistory(task, q); err != nil || prev.Points != 70000 {
+			t.Fatal(prev, err)
+		}
+	}
+	task.ParentID = "different"
+	if prev, err := f.manager.rateHistory(task, q); err != nil || prev.Points != 0 {
+		t.Fatal(prev, err)
+	}
+}
+
+func dailyWorkflowFixture(t *testing.T, sameGroup bool) (*Manager, *permittedTools, *friendReminderNative, agentTask, companion.Input) {
+	t.Helper()
+	f, p, n, initial := dailyReportFixture(t)
+	m := f.manager
+	installProjectPluginFixture(t, p)
+	installPublicWebFixture(t, f)
+	m.mcp.Enabled, m.mcp.WebFetchEnabled = true, true
+	if sameGroup {
+		clear := ""
+		var err error
+		initial, err = m.editReminder(t.Context(), initial, reminderEdit{DeliveryGroup: &clear})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := usdWorkflow
+	if _, err := m.editReminder(t.Context(), initial, reminderEdit{workflow: &name}); err == nil {
+		t.Fatal("missing version accepted")
+	}
+	saved, err := m.editReminder(t.Context(), initial, reminderEdit{workflow: &name, ExpectedUpdated: &initial.Updated})
+	if err != nil || saved.ID != initial.ID || !saved.Next.Equal(initial.Next) || saved.Reminder.ResultGroup != initial.Reminder.ResultGroup {
+		t.Fatal("bind", err)
+	}
+	now := time.Now()
+	saved.Next = now
+	saved.Reminder.Due = now
+	if _, err := m.agent.transitionSnapshot(saved, false); err != nil {
+		t.Fatal(err)
+	}
+	m.processDueReminders(t.Context(), now, false)
+	in, err := m.claimAgentTask(time.Now(), func(string) bool { return false })
+	if err != nil || in == nil || in.ScheduledWorkflow != usdWorkflow || !in.SilentExecution {
+		t.Fatal("claim", err, in)
+	}
+	parent, _ := m.agent.lookupTask(saved.ID, saved.Account, saved.Thread)
+	target := "family@chatroom"
+	if sameGroup {
+		target = parent.Thread
+	}
+	n.status = linuxnative.ToolStatus{ID: "synthetic", ThreadID: target, State: "queued"}
+	return m, p, n, parent, *in
+}
+
+func TestDailyWorkflowEndToEnd(t *testing.T) {
+	for _, mode := range []string{"pass", "same_group", "repair", "missing", "revoke", "cancel", "not_current", "timeout", "rollback"} {
+		t.Run(mode, func(t *testing.T) {
+			m, p, n, parent, in := dailyWorkflowFixture(t, mode == "same_group")
+			calls := map[string]int{}
+			p.webPageReader = func(ctx context.Context, u string, _ int64, _ time.Duration) ([]byte, string, string, error) {
+				calls[u]++
+				now := time.Now().In(time.FixedZone("CN", 28800))
+				switch u {
+				case string(dailyrate.Mid):
+					switch mode {
+					case "repair":
+						if calls[u] == 1 {
+							return []byte("broken"), "text/html", u, nil
+						}
+					case "missing":
+						return nil, "", "", &mcptools.WebError{Status: 404, Code: "http_status"}
+					case "timeout":
+						if calls[u] == 1 {
+							return nil, "", "", &mcptools.WebError{Code: "network_timeout"}
+						}
+					case "not_current":
+						now = now.AddDate(0, 0, -1)
+					case "revoke":
+						m.mcp.WebFetchEnabled = false
+					case "cancel":
+						parent.State = "cancelled"
+						if err := m.agent.task(parent); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return []byte(fmt.Sprintf(`{"head":{"rep_code":"200"},"data":{"lastDate":"%s"},"records":[{"vrtEName":"USD/CNY","vrtName":"美元/人民币","price":"7.0000"}]}`, now.Format("2006-01-02 15:04"))), "application/json", u, nil
+				case string(dailyrate.Bank):
+					return []byte(fmt.Sprintf(`<table id="priceTable"><tr><th>货币名称</th><th>现汇买入价</th><th>现钞买入价</th><th>现汇卖出价</th><th>现钞卖出价</th><th>中行折算价</th><th>发布日期</th><th>发布时间</th></tr><tr><td>美元</td><td>699.01</td><td>1</td><td>2</td><td>3</td><td>4</td><td>%s</td><td>%s</td></tr></table>`, now.Format("2006/01/02 15:04:05"), now.Format("15:04:05"))), "text/html", u, nil
+				default:
+					t.Fatal("unexpected URL")
+					return nil, "", "", nil
+				}
+			}
+			if mode == "rollback" {
+				empty := ""
+				restored, err := m.editReminder(t.Context(), parent, reminderEdit{workflow: &empty, ExpectedUpdated: &parent.Updated})
+				if err != nil || restored.ID != parent.ID || restored.Reminder.Workflow != "" || restored.RequestedText != parent.RequestedText {
+					t.Fatal("rollback", err)
+				}
+			}
+			// Deliberately omit the model. Exercise the actual engine fork and real
+			// dispatch, file, scoped submission and receipt paths against synthetic I/O.
+			engine := &companion.Engine{Config: m.Config().Companion, Tools: p.ForkTools()}
+			result, err := engine.Respond(t.Context(), in)
+			if err != nil || result.Action != "silent" {
+				t.Fatal(err, result.Action, result.Reason)
+			}
+			if err := m.finishAgentTask(in, result.Action); err != nil {
+				t.Fatal(err)
+			}
+			child, _ := m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+			if mode == "cancel" || mode == "revoke" || mode == "rollback" {
+				if len(n.requests) != 0 || calls[string(dailyrate.Bank)] != 0 || child.State != "needs_review" {
+					t.Fatal(calls, len(n.requests), child.State, result.Reason)
+				}
+				return
+			}
+			want := 1
+			if mode == "repair" || mode == "timeout" {
+				want = 2
+			}
+			if calls[string(dailyrate.Mid)] != want || calls[string(dailyrate.Bank)] != 1 || len(n.requests) != 1 || child.State != "waiting" {
+				t.Fatal("submit", calls, len(n.requests), child.State, result.Reason)
+			}
+			msg := n.requests[0]
+			if msg.ThreadID != n.status.ThreadID || !strings.Contains(msg.Text, "6.9901") || strings.Contains(msg.Text, "7.0000") != (mode != "missing" && mode != "not_current") {
+				t.Fatal(msg.Text)
+			}
+			restored, err := newAgentControl(m.agent.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.agent = restored
+			n.status.State, n.status.ServerID = "accepted", "12345"
+			if next, err := m.claimAgentTask(child.Next, func(string) bool { return false }); err != nil || next != nil {
+				t.Fatal(err, next)
+			}
+			child, _ = m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+			if child.State != "completed" || len(n.requests) != 1 {
+				t.Fatal("receipt", child.State, len(n.requests))
+			}
+		})
+	}
+}

@@ -1161,6 +1161,10 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 		if err := m.agent.task(t); err != nil {
 			return nil, err
 		}
+		if in.ScheduledWorkflow != "" {
+			in.Text = t.RequestedText
+			return &in, nil
+		}
 		actions := processActionViews(t.Actions)
 		if !t.CorrectionAt.IsZero() {
 			current := make([]taskAction, 0, len(actions))
@@ -1285,6 +1289,13 @@ func (m *Manager) finishAgentTask(in companion.Input, state string) (finishErr e
 			if handled {
 				return
 			}
+		}
+		if t.State == "running" && t.DailyOccurrence != nil && t.DailyOccurrence.Workflow != "" {
+			t.State, t.Next, t.LastResult = "needs_review", time.Time{}, "固定流程未取得投递记录，请核查授权、来源及执行记录"
+			if _, err := m.agent.updateSnapshot(t); err != nil {
+				saveFailure("daily_workflow_save_failed", err)
+			}
+			return
 		}
 		if (t.State == "waiting" || t.State == "pending") && !t.CrossThreadChildWait && t.Runs > 0 && !t.Next.IsZero() {
 			if t.stopRepeatedNoProgress("saved_checkpoint") || t.NoProgressObservedRun == t.Runs {
@@ -1544,6 +1555,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 			ContinuationNote  string   `json:"continuation_note"`
 			SourceMessageIDs  []string `json:"source_message_ids"`
 			RequiredMediaKind string   `json:"required_media_kind"`
+			Workflow          *string  `json:"workflow"`
 			reminderEdit
 		}
 		if !decode(w, r, &in) {
@@ -1622,6 +1634,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 			}
 			if in.Action == "update" {
 				if t.Reminder != nil {
+					in.reminderEdit.workflow = in.Workflow
 					updated, err := s.manager.editReminder(r.Context(), t, in.reminderEdit)
 					if err != nil {
 						fail(w, 409, err.Error())

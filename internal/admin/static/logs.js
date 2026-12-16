@@ -45,6 +45,25 @@
  const toolDetails=x=>(x.tool_requests||x.tool_cache_hit)?(x.tool_cache_hit?' / 使用已验证的公开目录缓存':'')+(x.tool_requests?' / HTTP请求 '+x.tool_requests+' 次':'')+(x.tool_retries?' / 只读补试 '+x.tool_retries+' 次':'')+(x.tool_http_status?(x.tool_http_status>=400?' / 最近异常 HTTP ':' / HTTP ')+x.tool_http_status:'')+(x.tool_stage?' / '+x.tool_stage:'')+(x.tool_code?' / '+x.tool_code:''):'';
  Object.assign(events,{media_queued:'附件已排队',media_sending:'附件发送中',media_retry_waiting:'延迟核对并续发',media_waiting:'等待原任务回执',media_stopped:'附件停止发送',media_cancel_requested:'已请求停止后续分段',media_worker_suspended:'服务暂停，原任务保留'});
  Object.assign(reasons,{media_cancel_requested_by_user:'已按本会话要求停止后续语音；已提交的分段可能仍会到达',media_cancelled_by_user:'用户取消后续语音，不会自动续发',media_worker_suspended:'服务暂停中断；保留原任务，恢复后延迟核对',media_worker_cancelled:'服务停止中断了等待，不代表微信拒绝',media_cancelled:'原任务已取消；若未提交且原生允许，将延迟核对并续发',media_retry_same_job_pending:'已续发原任务，跳过取得回执的分段，不重复说明文字',media_server_accepted:'微信已接受附件',media_receipt_lookup_pending:'暂时无法读取原任务回执，继续查询同一任务',media_receipt_unverified_native_retry_denied:'延迟核对后仍无可验证回执；原生未允许安全续发，保留已成功分段并待核查',media_retry_not_permitted:'原任务不允许安全续发或已达到续发上限',media_permission_or_quiet_changed:'权限、会话白名单或安静时段变化，已请求停止',media_queue_deadline_exceeded:'排队或发送超过30分钟，已请求停止',media_status_unavailable_after_deadline:'超过30分钟仍无法核对任务，请查看原生服务连接',media_preparing:'正在整理视频或音频格式',media_reserving:'正在准备微信附件上传',media_processing:'微信附件正在处理中',media_pacing:'等待模拟录音时长，继续接收会话消息',media_readback:'正在核验微信附件上传结果',media_uploading:'正在上传附件',media_submitting:'等待微信回执',media_queued:'等待原生发送队列',media_completed:'附件处理完成'});
+ Object.assign(events,{daily_workflow:'每日固定流程',daily_reminder_delivery_accepted:'微信已受理本次报告'});
+ Object.assign(reasons,{
+  daily_usd_started:'开始核对美元汇率',
+  daily_workflow_unavailable:'固定流程或所需权限不可用',
+  daily_workflow_binding_changed:'计划、来源或授权已改变，停止投递',
+  daily_workflow_interrupted:'本次固定流程已停止，请查看执行记录',
+  daily_workflow_authorization_or_storage_failed:'未能核对来源、权限或保存汇率记录，已停止投递',
+  daily_workflow_check_original_submission:'提交结果待核对，保留原发送记录',
+  daily_workflow_check_receipt:'报告已提交，等待微信回执',
+  daily_workflow_reconcile:'本次已有发送记录，仅核对回执'
+ });
+ for(const [source,name] of [['mid','中间价'],['bank','中行现汇买入价']]){
+  const key='daily_usd_'+source;
+  reasons[key+'_verified']=name+'已核实';
+  reasons[key+'_not_current']=name+'的发布日期或时间不符';
+  reasons[key+'_refetch']='仅重新获取'+name;
+  reasons[key+'_unavailable']=name+'重试后仍无法核实';
+  reasons[key+'_source_unavailable']=name+'来源暂不可用';
+ }
  window.WechatLogReason=reason=>reasons[reason]||reason;
  Object.assign(reasons,{manual_completion:'管理员手动结束该回合的等待状态，不会发送或重试微信',social_relevance_insufficient:'群友正在闲聊，未确认需要角色参与，保持安静',media_superseded_by_new_request:'用户已换歌或更改请求，停止旧语音与迟到的介绍，不自动续发',manual_share_reread:'管理员手动重新读取分享，准备引用原卡片回复',unsupported_quote_type:'原生服务不支持引用该消息类型，尚未发送',usage_record_save_failed:'模型用量记录保存失败，部分消耗可能未计入'});
  Object.assign(events,{model_decision_repair:'正在纠正模型返回格式',model_decision_recovered:'模型返回格式已纠正',model_decision_failed:'模型返回格式纠正失败'});
@@ -287,7 +306,8 @@
   await load();
  }
  function fillRound(body,round){
-  body.classList.add('round-detail');if(round.entries.some(x=>x.event==='agent_task_started'))node(body,'p','本轮由先前保存的任务恢复触发，使用原任务检查点和最新会话；不是新收到的一条微信消息。','hint');
+  body.classList.add('round-detail');if(round.entries.some(x=>x.event==='daily_workflow'))node(body,'p','本轮按已保存的流程查询汇率并核对投递记录，无需模型规划。','hint');
+  else if(round.entries.some(x=>x.event==='agent_task_started'))node(body,'p','本轮由先前保存的任务恢复触发，使用原任务检查点和最新会话；不是新收到的一条微信消息。','hint');
   if(round.continuation&&round.attempts>1)node(body,'p','同一任务的 '+round.attempts+' 次续办已合并。','hint');
   if(round.taskState)node(body,'p','当前任务状态来自持久任务记录，更新于 '+time(round.taskUpdated)+'。','hint');
   if(round.orphanTools)node(body,'p','这些工具调用均已有结束记录，但缺少本轮最终结果；执行回合已结束，原始调用记录保留。','hint');

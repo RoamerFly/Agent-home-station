@@ -13,8 +13,9 @@ import (
 )
 
 type Input struct {
-	SilentExecution  bool   `json:"silent_execution,omitempty"`
-	NotificationText string `json:"notification_text,omitempty"`
+	ScheduledWorkflow string `json:"scheduled_workflow,omitempty"`
+	SilentExecution   bool   `json:"silent_execution,omitempty"`
+	NotificationText  string `json:"notification_text,omitempty"`
 	// FreshRoundRetry is supplied only by the host for a new attempt at the
 	// original source. It is deliberately absent from model-facing JSON. The
 	// original source and accepted deliveries remain durable; only this model
@@ -364,6 +365,17 @@ func (e *Engine) Respond(ctx context.Context, input Input) (result Decision, res
 	}
 	if !c.Permissions.ReplyText && !c.Permissions.SendImage && !c.Permissions.SendVoice && !c.Permissions.SendVideo && !c.Permissions.SendFile {
 		return blocked("text_reply_permission_denied"), nil
+	}
+	// Only a scheduler-created occurrence can run an explicitly bound workflow.
+	// Never fall through to open-ended planning on a missing handler or failure.
+	if input.ScheduledWorkflow != "" {
+		runner, ok := e.Tools.(interface {
+			RunScheduledWorkflow(context.Context, Input) string
+		})
+		if !ok || !input.BackgroundResult || !input.SilentExecution || input.TaskID == "" || input.Mode != "direct" || input.Preview || input.Surf || !c.Permissions.ReplyText {
+			return blocked("scheduled_workflow_unavailable"), nil
+		}
+		return Decision{Action: "silent", Reason: runner.RunScheduledWorkflow(ctx, input)}, nil
 	}
 	scope := e.conversationScope(input, c, now)
 	resolvedNames := map[string]identity.Name{}

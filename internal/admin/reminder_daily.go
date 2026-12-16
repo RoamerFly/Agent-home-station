@@ -17,6 +17,8 @@ type dailyReminder struct {
 }
 
 type dailyReminderOccurrence struct {
+	Workflow    string    `json:"workflow,omitempty"`
+	BindingKey  string    `json:"binding_key,omitempty"`
 	ScheduleID  string    `json:"schedule_id"`
 	ID          string    `json:"id"`
 	ScheduledAt time.Time `json:"scheduled_at"`
@@ -62,6 +64,8 @@ func (d dailyReminder) occurrence(t agentTask) (*dailyReminderOccurrence, error)
 	}
 	slot := t.Reminder.Due.In(zone)
 	return &dailyReminderOccurrence{
+		Workflow:    t.Reminder.Workflow,
+		BindingKey:  dailyBindingKey(t),
 		ScheduleID:  t.ID,
 		ID:          agentID("daily-reminder-followup", t.ID, slot.Format(time.DateOnly)),
 		ScheduledAt: slot,
@@ -83,7 +87,8 @@ func (m *Manager) dailyOccurrenceAllowed(t agentTask, now time.Time) bool {
 	}
 	parent, ok := m.agent.lookupTask(slot.ScheduleID, t.Account, t.Thread)
 	return ok && parent.Sender == t.Sender && parent.Reminder != nil && parent.Reminder.Daily != nil &&
-		(parent.State == "waiting" || parent.State == "pending")
+		(parent.State == "waiting" || parent.State == "pending") &&
+		slot.Workflow == parent.Reminder.Workflow && slot.BindingKey == dailyBindingKey(parent)
 }
 
 // The caller owns remindersMu. Creating the same date twice resolves the same

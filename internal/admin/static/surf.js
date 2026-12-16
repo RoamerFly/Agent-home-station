@@ -77,6 +77,7 @@
    node(head, 'small', status.label, status.completed ? 'reminder-completed' : '');
    const daily = item.reminder?.daily;
    node(card, 'p', '类型：' + (item.daily_occurrence?'每日计划的单次记录':item.attachment?'附件转发':daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
+   if (item.reminder?.workflow === 'usd-cny-v1' || item.daily_occurrence?.workflow === 'usd-cny-v1') node(card, 'p', '美元汇率 · 固定流程', 'hint');
    const due = item.reminder?.due_at || item.next;
    if (due && (!daily || ['waiting','pending'].includes(item.state))) node(card, 'p', item.station?'到期（本机时间） · '+new Date(due).toLocaleString('zh-CN'):(daily ? '下次执行（北京时间）：' : '到期：') + time(due));
    const followUp = item.reminder?.follow_up_task_id && tasks.get(item.reminder.follow_up_task_id);
@@ -126,7 +127,7 @@
    const unsettled = !!(target.pending_operations?.length || target.delivery && target.delivery.state !== 'accepted');
    const toolActive = !!(target.plugin_job || target.process_id || target.device_task);
    const canEdit = ['waiting','pending','needs_review','expired'].includes(target.state) && !unsettled && !target.delivery && !target.plugin_job && !target.process_id && !target.reminder?.job_id && (daily || !target.reminder?.follow_up_task_id);
-   const edit = node(actions, 'button', '修改时间', 'secondary');
+   const edit = node(actions, 'button', daily && item.owner_requested ? '修改计划' : '修改时间', 'secondary');
    edit.type = 'button';edit.disabled = !canEdit;
    if (canEdit) edit.addEventListener('click', () => editReminder(card, target, edit, target.reminder?.due_at || target.next));
    else edit.title = terminal ? '已结束任务不能改期' : '当前执行或投递阶段不能改期';
@@ -263,6 +264,20 @@
    field('title', '标题', {value:item.title, max:120, required:true});
    if(!item.attachment)field('text', item.creating?'提醒内容或执行指令':item.reminder.kind==='execute'?'执行指令':'提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:650, required:true});
    if (item.reminder.kind === 'execute' && item.owner_requested) {
+    if (daily && !item.station) {
+     const selector = field('workflow', '执行方式', {tag:'select'});
+     selector.add(new Option('通用 AI 执行', ''));
+     selector.add(new Option('美元汇率 · 固定流程', 'usd-cny-v1'));
+     selector.value = item.reminder.workflow || '';
+     fields.get('workflow').initial = selector.value;
+     const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按固定模板发送。首次或缺少可核对的历史快照时不计算涨跌。原指令保留，切回通用 AI 后恢复使用。', 'hint');
+     const sync = () => {
+      note.hidden = !selector.value;
+      fields.get('text').input.disabled = !!selector.value;
+     };
+     selector.addEventListener('change', sync);
+     sync();
+    }
     const group = item.reminder.result_group;
     field('delivery_group', '投递群名（留空发回原会话）', {value:group ? window.WechatNames.display(group) : '', max:128});
    }

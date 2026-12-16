@@ -15,6 +15,7 @@ import (
 )
 
 type reminderSpec struct {
+	Workflow         string                  `json:"workflow,omitempty"`
 	Kind             string                  `json:"kind,omitempty"`
 	ResultGroup      string                  `json:"result_group,omitempty"`
 	GroundingChecked bool                    `json:"grounding_checked,omitempty"`

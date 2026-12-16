@@ -133,6 +133,9 @@ func (p *permittedTools) inheritTaskDelivery(t *agentTask) {
 	}
 }
 func taskResultInput(t agentTask, in *companion.Input) *companion.Input {
+	if t.DailyOccurrence != nil {
+		in.ScheduledWorkflow = t.DailyOccurrence.Workflow
+	}
 	in.ExplicitRoundRetry = t.RoundRetry || t.RoundRetryLineage
 	in.FreshRoundLineage = t.RoundRetryFreshLineage
 	if t.RoundRetryFreshLineage {

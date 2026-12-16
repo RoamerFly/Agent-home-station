@@ -243,6 +243,11 @@ func (h *wechatTextHost) BeforeSubmit(ctx context.Context, thread string) error 
 	if !h.Allowed(thread) {
 		return rejectOutboundEvidence(errors.New("outbound_destination_authorization_revoked"))
 	}
+	if p.trace.ScheduledWorkflow != "" {
+		if _, ok := p.boundWorkflow(ctx); !ok {
+			return rejectOutboundEvidence(errors.New("daily_workflow_binding_changed"))
+		}
+	}
 	if err := p.manager.memory.ClaimReply(cfg.Companion, time.Now()); err != nil {
 		return err
 	}

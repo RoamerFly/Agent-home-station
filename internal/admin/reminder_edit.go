@@ -11,6 +11,7 @@ import (
 )
 
 type reminderEdit struct {
+	workflow        *string        // Only the authenticated local editor may bind a workflow.
 	Title           *string        `json:"title"`
 	Text            *string        `json:"text"`
 	DeliveryGroup   *string        `json:"delivery_group"`
@@ -54,10 +55,32 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 	if edit.ExpectedUpdated != nil && !t.Updated.Equal(*edit.ExpectedUpdated) {
 		return agentTask{}, toolInputError("提醒已更新，请刷新后再修改")
 	}
-	if edit.Title == nil && edit.Text == nil && edit.DeliveryGroup == nil && edit.RunAt == "" && edit.Delay == nil && edit.Daily == nil {
+	if edit.workflow == nil && edit.Title == nil && edit.Text == nil && edit.DeliveryGroup == nil && edit.RunAt == "" && edit.Delay == nil && edit.Daily == nil {
 		return agentTask{}, toolInputError("请至少填写一项要修改的字段")
 	}
 	t = copyTask(t)
+	if edit.workflow != nil {
+		registered := dailyHandlerFor(*edit.workflow).run != nil
+		if edit.ExpectedUpdated == nil || t.Reminder.Daily == nil || t.Reminder.Kind != "execute" || (*edit.workflow != "" && !registered) {
+			return agentTask{}, mcptools.ArgumentError("$.workflow", "请刷新每日执行计划并选择有效的执行方式")
+		}
+		if *edit.workflow != "" {
+			access := &permittedTools{manager: m, trace: reminderInput(t)}
+			if !t.OwnerRequested || !access.privileged() {
+				return agentTask{}, toolInputError("请核对原计划的主人授权")
+			}
+		}
+		t.Reminder.Workflow = *edit.workflow
+	}
+	if t.Reminder.Workflow != "" {
+		rule := t.Reminder.Daily
+		if edit.Daily != nil {
+			rule = edit.Daily
+		}
+		if rule == nil || rule.Timezone != dailyHandlerFor(t.Reminder.Workflow).zone || edit.Text != nil {
+			return agentTask{}, mcptools.ArgumentError("$.workflow", "美元汇率使用北京时间和固定模板。如需修改执行指令，请先切换为通用 AI")
+		}
+	}
 	if edit.Title != nil {
 		title, err := reminderTitle(*edit.Title)
 		if err != nil {

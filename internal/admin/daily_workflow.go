@@ -1,0 +1,236 @@
+package admin
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"wechat-bot/internal/bot"
+	"wechat-bot/internal/companion"
+	"wechat-bot/internal/dailyrate"
+	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/workspacefs"
+)
+
+const usdWorkflow = "usd-cny-v1"
+
+// Each version has a fixed implementation. The common runner owns identity,
+// delivery and receipt reconciliation. Handlers only produce a report.
+type dailyHandler struct {
+	zone string
+	run  func(*permittedTools, context.Context, agentTask) (string, error)
+}
+
+func dailyHandlerFor(name string) dailyHandler {
+	switch name {
+	case usdWorkflow:
+		return dailyHandler{zone: "Asia/Shanghai", run: (*permittedTools).dailyUSD}
+	default:
+		return dailyHandler{}
+	}
+}
+
+func dailyBindingKey(t agentTask) string {
+	r := t.Reminder
+	if r.Workflow == "" {
+		return ""
+	}
+	return agentID(t.Account, t.Thread, t.Sender, t.ID, r.Workflow, r.Kind, r.Daily.Time, r.Daily.Timezone, r.Target, r.ResultGroup, t.RequestedText)
+}
+
+// Bindings live on the schedule, never in model-supplied parameters. The
+// immutable occurrence, current schedule and current grants must still agree.
+func (p *permittedTools) boundWorkflow(ctx context.Context) (agentTask, bool) {
+	in, m := p.trace, p.manager
+	t, ok := m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+	if ctx.Err() != nil || !ok || !t.OwnerRequested || !t.ReminderDue || t.State != "running" || t.Sender != in.Sender ||
+		t.DailyOccurrence == nil || t.DailyOccurrence.ID != t.ID || t.ParentID != t.DailyOccurrence.ScheduleID ||
+		t.DailyOccurrence.Workflow != in.ScheduledWorkflow || t.DailyOccurrence.BindingKey == "" ||
+		time.Now().Before(t.DailyOccurrence.ScheduledAt) || !m.agent.config().TasksEnabled || !m.Config().Companion.Enabled ||
+		!p.privileged() || !m.dailyOccurrenceAllowed(t, time.Now()) || m.validateTaskSource(t) != nil {
+		return agentTask{}, false
+	}
+	parent, ok := m.agent.lookupTask(t.ParentID, t.Account, t.Thread)
+	if !ok || parent.Reminder == nil || parent.Reminder.Kind != "execute" || parent.Reminder.Daily == nil ||
+		parent.Reminder.Daily.Timezone != dailyHandlerFor(in.ScheduledWorkflow).zone || dailyBindingKey(parent) != t.DailyOccurrence.BindingKey ||
+		parent.RequestedText != t.RequestedText || m.validateTaskSource(parent) != nil {
+		return agentTask{}, false
+	}
+	target := t.Thread
+	if group := parent.Reminder.ResultGroup; group != "" {
+		if !p.crossAllowed(t.Thread, group) {
+			return agentTask{}, false
+		}
+		target = group
+	}
+	if taskDeliveryThread(t) != target || !(wechatTextHost{p: p}).Allowed(target) || !p.agentToolEnabled(projectPublicInputName) {
+		return agentTask{}, false
+	}
+	return t, true
+}
+
+func (p *permittedTools) workflowRecord(status, reason string) {
+	p.manager.record(bot.Record{Event: "daily_workflow", Category: "decision", ThreadID: p.trace.Thread, Sender: p.trace.Sender, MessageID: p.trace.TraceID, Status: status, Reason: reason, Origin: "reminder"})
+}
+
+// RunScheduledWorkflow is called by the existing per-turn engine fork. It
+// never asks a model to choose tools, targets, retries or replacement URLs.
+func (p *permittedTools) RunScheduledWorkflow(ctx context.Context, in companion.Input) string {
+	p.SetTrace(in)
+	handler := dailyHandlerFor(in.ScheduledWorkflow)
+	t, ok := p.boundWorkflow(ctx)
+	if handler.run == nil || !ok {
+		p.workflowRecord("blocked", "daily_workflow_unavailable")
+		return "daily_workflow_unavailable"
+	}
+	p.manager.agent.mu.Lock()
+	_, submitted := p.manager.agent.data.Operations[t.dailyTextKey()]
+	p.manager.agent.mu.Unlock()
+	if submitted {
+		return "daily_workflow_reconcile"
+	}
+	text, err := handler.run(p, ctx, t)
+	if err != nil {
+		p.workflowRecord("needs_review", "daily_workflow_authorization_or_storage_failed")
+		return "daily_workflow_interrupted"
+	}
+	if _, ok := p.boundWorkflow(ctx); !ok {
+		p.workflowRecord("blocked", "daily_workflow_binding_changed")
+		return "daily_workflow_interrupted"
+	}
+	args, _ := json.Marshal(map[string]string{"thread_id": taskDeliveryThread(t), "text": text, "request_key": t.dailyTextKey()})
+	if _, err := p.Call(ctx, "wechat_send_text", args); err != nil {
+		p.workflowRecord("needs_review", "daily_workflow_check_original_submission")
+		return "daily_workflow_check_original_submission"
+	}
+	// finishAgentTask reconciles the original operation. A queued operation is
+	// never treated as a receipt here, even if the tool returned success.
+	p.workflowRecord("submitted", "daily_workflow_check_receipt")
+	return "daily_workflow_check_receipt"
+}
+
+var errSnapshot = errors.New("invalid daily public snapshot")
+
+// Only read the single file just created by the permission-checked public input
+// tool. Do not follow user-supplied paths or scan the conversation directory.
+func (p *permittedTools) rateSnapshot(ctx context.Context, src dailyrate.Source) (dailyrate.Quote, error) {
+	args, _ := json.Marshal(map[string]string{"url": string(src)})
+	raw, err := p.Call(ctx, projectPublicInputName, args)
+	if err != nil {
+		return dailyrate.Quote{}, err
+	}
+	var receipt publicInputReceipt
+	dir := filepath.Join(p.executionContext().Conversation, "scratch", "public-input")
+	if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.URL != string(src) || filepath.Dir(receipt.Path) != dir || receipt.FetchedAt.IsZero() {
+		return dailyrate.Quote{}, errSnapshot
+	}
+	root, err := workspacefs.OpenPath(dir)
+	if err != nil {
+		return dailyrate.Quote{}, err
+	}
+	defer root.Close()
+	f, err := workspacefs.OpenRegular(root, filepath.Base(receipt.Path))
+	if err != nil {
+		return dailyrate.Quote{}, err
+	}
+	defer f.Close()
+	var saved struct {
+		publicInputReceipt
+		Body string
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 8<<20))
+	if err != nil || json.Unmarshal(data, &saved) != nil || saved.URL != receipt.URL || !saved.FetchedAt.Equal(receipt.FetchedAt) ||
+		len(saved.Body) != receipt.Bytes || saved.SHA256 != receipt.SHA256 || fmt.Sprintf("%x", sha256.Sum256([]byte(saved.Body))) != receipt.SHA256 {
+		return dailyrate.Quote{}, errSnapshot
+	}
+	return dailyrate.Parse(src, saved.Body, receipt.FetchedAt)
+}
+
+// Keep two dates per schedule and source. Missing days are never
+// filled with a near match. History is not loaded from writable project files.
+func (m *Manager) rateHistory(t agentTask, q dailyrate.Quote) (dailyrate.Quote, error) {
+	name := agentID(t.Account, t.Thread, t.ParentID, t.DailyOccurrence.Workflow, string(q.Source))
+	path := filepath.Join(m.agent.dir, "usd-"+name+".json")
+	var prev dailyrate.Quote
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return prev, err
+	}
+	// Re-running a date before delivery must retain the previous day's baseline.
+	var pair struct{ Current, Previous dailyrate.Quote }
+	if json.Unmarshal(data, &pair) == nil {
+		prev = pair.Current
+		if prev.Published.In(q.Published.Location()).Format(time.DateOnly) == q.Published.Format(time.DateOnly) {
+			prev = pair.Previous
+		}
+	}
+	pair.Current, pair.Previous = q, prev
+	encoded, err := json.Marshal(pair)
+	if err != nil {
+		return prev, err
+	}
+	return prev, writePrivate(path, encoded)
+}
+
+func (p *permittedTools) dailyUSD(ctx context.Context, t agentTask) (string, error) {
+	p.workflowRecord("running", "daily_usd_started")
+	current, previous := map[dailyrate.Source]dailyrate.Quote{}, map[dailyrate.Source]dailyrate.Quote{}
+	for _, src := range []dailyrate.Source{dailyrate.Mid, dailyrate.Bank} {
+		label := "mid"
+		if src == dailyrate.Bank {
+			label = "bank"
+		}
+		for attempt := 0; attempt < 2; attempt++ {
+			if _, ok := p.boundWorkflow(ctx); !ok {
+				return "", errSnapshot
+			}
+			q, err := p.rateSnapshot(ctx, src)
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if err == nil {
+				if _, ok := p.boundWorkflow(ctx); !ok {
+					return "", errSnapshot
+				}
+				prev, err := p.manager.rateHistory(t, q)
+				if err != nil {
+					return "", err
+				}
+				current[src], previous[src] = q, prev
+				p.workflowRecord("succeeded", "daily_usd_"+label+"_verified")
+				break
+			}
+			if errors.Is(err, dailyrate.ErrDate) {
+				p.workflowRecord("unavailable", "daily_usd_"+label+"_not_current")
+				break
+			}
+			var network net.Error
+			transient := errors.As(err, &network) && network.Timeout() || errors.Is(err, io.ErrUnexpectedEOF)
+			var web *mcptools.WebError
+			if errors.As(err, &web) {
+				transient = web.Code == "network_timeout" || web.Code == "network_closed" || web.Code == "network_unavailable" || web.Status >= 500
+				if web.Status == 404 || web.Status == 410 || web.Status == 429 || web.Code == "dns_failed" || transient && (web.Attempts > 1 || web.RetryAfter > 0) {
+					p.workflowRecord("unavailable", "daily_usd_"+label+"_source_unavailable")
+					break
+				}
+			}
+			invalid := errors.Is(err, dailyrate.ErrFormat)
+			if !transient && !invalid {
+				return "", err
+			}
+			if attempt == 1 {
+				p.workflowRecord("unavailable", "daily_usd_"+label+"_unavailable")
+				break
+			}
+			p.workflowRecord("retrying", "daily_usd_"+label+"_refetch")
+		}
+	}
+	return dailyrate.Report(t.DailyOccurrence.ScheduledAt, current, previous), nil
+}
