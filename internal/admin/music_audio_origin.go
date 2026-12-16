@@ -36,7 +36,7 @@ type musicAudioSource struct {
 }
 
 func musicAudioTaskVersion(task agentTask) string {
-	raw, _ := json.Marshal([]any{task.ID, task.Account, task.Thread, task.Sender, task.MusicJob, task.MusicTitle, task.MusicKind, task.MusicSpec, task.Constraints, task.OwnerRequested})
+	raw, _ := json.Marshal([]any{task.ID, task.Account, task.Thread, task.Sender, task.MusicJob, task.MusicTitle, task.MusicKind, task.MusicSpec, task.Constraints, task.OwnerRequested, task.MusicResources})
 	return agentID(string(raw))
 }
 

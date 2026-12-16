@@ -37,7 +37,7 @@ func TestOwnerRequestIsAuthenticatedIdempotentAndUsesProductionInput(t *testing.
 		t.Fatal(tasks)
 	}
 	claim, e := f.manager.claimAgentTask(time.Now(), func(string) bool { return false })
-	if e != nil || claim == nil || !strings.Contains(claim.Text, "非真实微信入站") || !strings.Contains(claim.Text, "本条新请求接收时间") || strings.Contains(claim.Text, "0001-01-01") || !strings.Contains(claim.Text, "一分钟后私聊发你好") {
+	if e != nil || claim == nil || !strings.Contains(claim.Text, "管理端已认证主人新请求") || !strings.Contains(claim.Text, tasks[0].Updated.Format(time.RFC3339Nano)) || claim.TaskID != tasks[0].ID || claim.Sender != "wxid_owner" || strings.Contains(claim.Text, "0001-01-01") || !strings.Contains(claim.Text, "一分钟后私聊发你好") {
 		t.Fatal(claim, e)
 	}
 }

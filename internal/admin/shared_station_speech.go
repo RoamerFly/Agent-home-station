@@ -21,24 +21,54 @@ type stationSpeechVoice struct {
 }
 
 type stationSpeechCatalog struct {
+	stamp, scope   string
 	Voices         []stationSpeechVoice `json:"voices"`
 	DefaultVoiceID string               `json:"default_voice_id"`
 }
 
+// The localhost session identifies the workstation, not the originating
+// WeChat task. Bind a directory to one authorized application request.
+func (p *permittedTools) stationSpeechScope() string {
+	in := p.trace
+	if in.TraceID == "" || !p.privileged() || !p.manager.agentTaskActive(in) {
+		return ""
+	}
+	if in.TaskID != "" {
+		task, ok := p.manager.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+		if !ok || task.Sender != in.Sender || taskSourceThread(task) != in.Thread {
+			return ""
+		}
+	}
+	return agentID("station-speech-v1", in.Account, in.Thread, in.Sender, in.TraceID, in.TaskID)
+}
+
 func (p *permittedTools) stationSpeechCatalog(ctx context.Context) (stationSpeechCatalog, error) {
 	var catalog stationSpeechCatalog
-	if !p.privileged() {
+	scope := p.stationSpeechScope()
+	if scope == "" {
 		return catalog, errors.New("当前请求不是已核对的管理员会话")
 	}
 	session, err := p.stationToolLogin(ctx)
 	if err != nil {
 		return catalog, err
 	}
+	return p.readStationSpeechCatalog(ctx, session, scope)
+}
+
+func (p *permittedTools) readStationSpeechCatalog(ctx context.Context, session stationToolSession, scope string) (stationSpeechCatalog, error) {
+	var response struct {
+		stationSpeechCatalog
+		Authorization string `json:"authorization"`
+	}
+	if scope == "" || scope != p.stationSpeechScope() {
+		return stationSpeechCatalog{}, errors.New("语音会话授权已变化")
+	}
 	data, err := p.stationToolRequest(ctx, session, http.MethodGet, stationSpeechRoute, nil)
-	if err != nil || json.Unmarshal(data, &catalog) != nil || len(catalog.Voices) == 0 {
+	if err != nil || json.Unmarshal(data, &response) != nil || len(response.Voices) == 0 || len(response.Authorization) != 64 || scope != p.stationSpeechScope() {
 		return stationSpeechCatalog{}, errors.New("工作站语音声线暂不可读")
 	}
-	return catalog, nil
+	response.stamp, response.scope = response.Authorization, scope
+	return response.stationSpeechCatalog, nil
 }
 
 func (c stationSpeechCatalog) voice(id string) (stationSpeechVoice, bool) {
@@ -54,11 +84,15 @@ func (c stationSpeechCatalog) voice(id string) (stationSpeechVoice, bool) {
 }
 
 func (p *permittedTools) synthesizeStationSpeech(ctx context.Context, raw json.RawMessage, catalog stationSpeechCatalog) (string, error) {
+	if catalog.scope == "" || catalog.scope != p.stationSpeechScope() || catalog.stamp == "" || !p.manager.Config().Companion.Permissions.SendVoice {
+		return "", errors.New("当前微信会话未获语音授权")
+	}
 	var request struct {
-		VoiceID  string   `json:"voice_id"`
-		Text     string   `json:"text"`
-		Speed    *float64 `json:"speed"`
-		Language string   `json:"text_language"`
+		Authorization string   `json:"authorization"`
+		VoiceID       string   `json:"voice_id"`
+		Text          string   `json:"text"`
+		Speed         *float64 `json:"speed"`
+		Language      string   `json:"text_language"`
 	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &request) != nil || strings.TrimSpace(request.Text) == "" || len(request.Text) > 12000 {
@@ -80,10 +114,13 @@ func (p *permittedTools) synthesizeStationSpeech(ctx context.Context, raw json.R
 	if *request.Speed < voice.SpeedMin || *request.Speed > voice.SpeedMax {
 		return "", toolInputError("station_speech_speed_out_of_range")
 	}
-	request.VoiceID = voice.ID
+	request.VoiceID, request.Authorization = voice.ID, catalog.stamp
 	session, err := p.stationToolLogin(ctx)
 	if err != nil {
 		return "", err
+	}
+	if catalog.scope != p.stationSpeechScope() || !p.manager.Config().Companion.Permissions.SendVoice {
+		return "", errors.New("合成前语音授权已变化")
 	}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -92,32 +129,42 @@ func (p *permittedTools) synthesizeStationSpeech(ctx context.Context, raw json.R
 		return "", err
 	}
 	var result struct {
-		VoiceID string `json:"voice_id"`
-		Version string `json:"voice_version"`
-		Audio   string `json:"wav_base64"`
+		Authorization string `json:"authorization"`
+		VoiceID       string `json:"voice_id"`
+		Version       string `json:"voice_version"`
+		Audio         string `json:"wav_base64"`
 	}
-	if json.Unmarshal(data, &result) != nil || result.VoiceID != voice.ID || result.Version != voice.Version || len(result.Audio) > 44<<20 {
+	if json.Unmarshal(data, &result) != nil || result.Authorization != catalog.stamp || result.VoiceID != voice.ID || result.Version != voice.Version || len(result.Audio) > 44<<20 {
 		return "", errors.New("工作站语音结果与所选声线不一致")
 	}
 	wav, err := base64.StdEncoding.DecodeString(result.Audio)
 	if err != nil || len(wav) == 0 || len(wav) > 32<<20 {
 		return "", errors.New("工作站语音音频无效")
 	}
-	if !p.privileged() {
-		return "", errors.New("管理员会话已变化，未准备音频")
+	guard := func(bound context.Context) error {
+		if err := checkOutputAuthority(ctx); err != nil {
+			return err
+		}
+		if !p.manager.Config().Companion.Permissions.SendVoice {
+			return errors.New("语音权限已关闭")
+		}
+		current, err := p.readStationSpeechCatalog(bound, session, catalog.scope)
+		if err != nil {
+			return err
+		}
+		if now, ok := current.voice(voice.ID); !ok || now.Version != voice.Version || current.stamp != catalog.stamp {
+			return errors.New("语音授权或声线在合成期间已变更")
+		}
+		return nil
 	}
-	current, err := p.stationSpeechCatalog(ctx)
-	if err != nil {
+	if err := guard(ctx); err != nil {
 		return "", err
-	}
-	if now, ok := current.voice(voice.ID); !ok || now.Version != voice.Version {
-		return "", errors.New("声线在合成期间已变更")
 	}
 	output, err := preparePublicAudioPreview(ctx, p.manager.dir, wav, 0)
 	if err != nil {
 		return "", err
 	}
-	staged, err := p.stageOutputWithAsset(ctx, output, &assetOriginal{VoiceID: voice.ID, VoiceEngine: "GPT-SoVITS", SynthesisText: request.Text, SynthesisTextKnown: true, VoiceComplete: true, Data: wav, MIME: "audio/wav", Filename: voice.Label + "-语音.wav"})
+	staged, err := p.stageOutputWithAsset(withOutputAuthority(ctx, guard), output, &assetOriginal{VoiceID: voice.ID, VoiceEngine: "GPT-SoVITS", SynthesisText: request.Text, SynthesisTextKnown: true, VoiceComplete: true, Data: wav, MIME: "audio/wav", Filename: voice.Label + "-语音.wav"})
 	if err != nil {
 		return "", err
 	}

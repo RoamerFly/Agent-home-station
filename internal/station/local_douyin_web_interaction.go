@@ -198,7 +198,18 @@ func (p *localDouyinWebInteraction) PerformInteraction(ctx context.Context, in a
 			c.Submitted = true
 			return in.SaveCheckpoint(callCtx, mustLocalDouyinJSON(c))
 		}}
-	result, err := p.run(ctx, a, request, func() error { return in.CheckActive(ctx) })
+	run := func(req stationbrowser.DouyinInteractionRequest) (stationbrowser.DouyinInteractionResult, error) {
+		return p.run(ctx, a, req, func() error { return in.CheckActive(ctx) })
+	}
+	var result stationbrowser.DouyinInteractionResult
+	if paced {
+		result, err = p.home.douyinWeb.coordinateReply(target.creatorAccount, request, run)
+		if result.Code == "creator_guard" {
+			return apphost.InteractionReceipt{}, apphost.ErrInteractionDenied
+		}
+	} else {
+		result, err = run(request)
+	}
 	if paced {
 		if pacingErr != nil {
 			return douyinReplyPacingReceipt(in.Reference, pacingErr)

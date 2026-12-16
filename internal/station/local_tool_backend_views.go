@@ -73,7 +73,7 @@ func (s *localProjectTools) populateToolBackends(ctx context.Context, host *loca
 	case localExternalPackage:
 		httpState, taskState, mcpState := "missing", "missing", "missing"
 		if raw, err := s.externalRegistration(); err == nil {
-			if _, bridge, err := externalBridgeRegistration(raw); err != nil {
+			if bridge, err := externalBridgeRegistration(raw); err != nil {
 				httpState, taskState = "unreadable", "unreadable"
 			} else {
 				if len(bridge.Protocol().Tools) != 0 {

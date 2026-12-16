@@ -52,6 +52,9 @@ func (p *permittedTools) startRVCWithReference(ctx context.Context, in rvcReques
 				in.Start != nil && *in.Start != task.MusicSpec.ReferenceStart || in.Seconds != nil && *in.Seconds != task.MusicSpec.ReferenceSeconds || len(in.Parameters) > 0 {
 				continue
 			}
+			if task.Sender != p.trace.Sender || !p.manager.agentTaskActive(p.trace) || p.manager.validateTaskSource(task) != nil || p.checkMusicResources(ctx, task, false) != nil {
+				return "", errMusicInputs
+			}
 			result, _ := json.Marshal(map[string]any{"job_id": task.MusicJob, "task_id": task.ID, "task_state": task.State,
 				"existing_job": true, "instruction": "当前 RVC 任务已提交；调用 music_local_status 查询此 job_id 的真实状态与成品。"})
 			return string(result), nil
@@ -138,6 +141,11 @@ func (p *permittedTools) startRVCWithReference(ctx context.Context, in rvcReques
 	if err != nil {
 		return "", err
 	}
+	spec := &songSpec{VoiceID: in.VoiceID, VoiceProfile: in.VoiceProfile, Engine: "rvc", Mode: "cover", SingingVoice: "character", VocalGender: "female", Duration: int(math.Ceil(actual)), Reference: asset.ID, ReferenceHash: asset.Hash, ReferenceStart: start, ReferenceSeconds: seconds, Style: "RVC原曲人声换声；保留原词、旋律、节奏与伴奏"}
+	ctx, resources, err := p.guardMusicSubmission(ctx, spec, in.Kind)
+	if err != nil {
+		return "", err
+	}
 	if err := p.ensureMusicDependency(ctx); err != nil {
 		return "", err
 	}
@@ -160,37 +168,29 @@ func (p *permittedTools) startRVCWithReference(ctx context.Context, in rvcReques
 		operationData["rvc_parameters"] = in.Parameters
 	}
 	operation, _ := json.Marshal(operationData)
-	result, err := p.privilegedCall(ctx, "music_rvc_start", operation, func() (any, error) {
-		data, _, e := p.yueRequest(ctx, "POST", "/rvc-jobs", body, p.operationID("music_rvc_start", operation))
-		if e != nil {
-			return nil, e
-		}
-		var reply map[string]any
-		e = json.Unmarshal(data, &reply)
-		if id, ok := reply["id"].(string); ok {
-			reply["job_id"] = id
-		}
-		return reply, e
-	})
+	job, err := p.submitBoundMusic(ctx, "music_rvc_start", "/rvc-jobs", operation, body, spec, resources)
 	if err != nil {
 		return "", err
-	}
-	var job map[string]any
-	if json.Unmarshal([]byte(result), &job) != nil {
-		return "", toolInputError("RVC任务响应无效")
 	}
 	id, _ := job["job_id"].(string)
 	if !validID(id) {
 		return "", yueError("yue_submission_unknown")
 	}
+	if err := checkOutputAuthority(ctx); err != nil {
+		return "", err
+	}
 	taskID := agentID(p.trace.Account, p.trace.Thread, "yue", id)
 	found := false
 	for _, task := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
-		found = found || task.ID == taskID
+		if task.ID == taskID {
+			if task.Sender != p.trace.Sender || task.MusicResources != resources {
+				return "", errMusicInputs
+			}
+			found = true
+		}
 	}
 	if !found {
-		spec := &songSpec{VoiceID: in.VoiceID, VoiceProfile: in.VoiceProfile, Engine: "rvc", Mode: "cover", SingingVoice: "character", VocalGender: "female", Duration: int(math.Ceil(actual)), Reference: asset.ID, ReferenceHash: asset.Hash, ReferenceStart: start, ReferenceSeconds: seconds, Style: "RVC原曲人声换声；保留原词、旋律、节奏与伴奏"}
-		task := agentTask{ParentID: p.trace.TaskID, ID: taskID, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, MusicSpec: spec, MusicTitle: in.Title, MusicJob: id, MusicKind: in.Kind, OriginTrace: p.trace.TraceID, QuoteServerID: p.trace.QuoteServerID, Title: "RVC翻唱 · " + in.Title, RequestedText: companion.UserRequestText(p.trace.Text), Checkpoint: "查询原RVC任务结果，不重写歌词、不重生成旋律、不重复转换", State: "waiting", Next: time.Now().Add(20 * time.Second)}
+		task := agentTask{MusicResources: resources, ParentID: p.trace.TaskID, ID: taskID, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, MusicSpec: spec, MusicTitle: in.Title, MusicJob: id, MusicKind: in.Kind, OriginTrace: p.trace.TraceID, QuoteServerID: p.trace.QuoteServerID, Title: "RVC翻唱 · " + in.Title, RequestedText: companion.UserRequestText(p.trace.Text), Checkpoint: "查询原RVC任务结果，不重写歌词、不重生成旋律、不重复转换", State: "waiting", Next: time.Now().Add(20 * time.Second)}
 		task.OwnerRequested = p.privileged()
 		task.Constraints = p.taskConstraints("rvc_cover", in.VoiceID, in.VoiceProfile, in.Reference)
 		p.inheritTaskDelivery(&task)

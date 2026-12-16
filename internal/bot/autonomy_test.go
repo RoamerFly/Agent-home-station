@@ -56,6 +56,14 @@ func TestWaitForReplyIgnoresOtherGroupMembers(t *testing.T) {
 	c.Config.Permissions.Proactive = true
 	c.Config.ProactiveThreads = []string{in.Thread}
 	w.scheduleConversationWake(c, in, 1, true)
+	if len(w.runtime.Wakes) != 0 {
+		t.Fatal("mention-only room scheduled a wake")
+	}
+	w.config.GroupRules = map[string]GroupRule{in.Thread: {Mode: "social"}}
+	w.scheduleConversationWake(c, in, 1, true)
+	if len(w.runtime.Wakes) != 1 {
+		t.Fatal("missing social room wake")
+	}
 	other := fixtureMessage("other", "room@chatroom", "群友在互聊", "incoming")
 	other.SenderID = "someone-else"
 	w.noticeConversationMessage(other, true)

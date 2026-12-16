@@ -8,8 +8,8 @@ import (
 	"io"
 )
 
-// Request performs one host-bound MCP operation without interpreting or
-// truncating its JSON result. Discovery returns one original server page;
+// Request performs one host-bound MCP operation without truncating its JSON
+// result. Connection data is filtered before returning a server page;
 // callers project its untrusted declarations against their own schema. Calls
 // always enforce the configured server's tool allowlist. This transport API
 // does not grant source/actor authorization or an unrestricted stdio launcher.

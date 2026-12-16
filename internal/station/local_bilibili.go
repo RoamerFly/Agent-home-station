@@ -20,7 +20,7 @@ func (h *localHomeService) bilibiliRoutes(s *websession.Store, mux *http.ServeMu
 	if !ok || !supported {
 		return
 	}
-	h.bilibiliWorkbenchRoutes(s, mux)
+	h.bilibiliWorkbenchRoutes(s, mux, bili)
 	handler := s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		record, err := h.identity.Read()

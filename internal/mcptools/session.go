@@ -153,6 +153,9 @@ func (h *Hub) scopedRequest(ctx context.Context, c ServerConfig, scope, method s
 		*result = append((*result)[:0], s.cached...)
 		return nil
 	}
+	s.fields.Lock()
+	sentSession := s.httpID
+	s.fields.Unlock()
 	response, err := s.rpc(ctx, method, params, true)
 	if err != nil {
 		return sessionError(ctx, errors.Join(err, s.close()))
@@ -160,9 +163,15 @@ func (h *Hub) scopedRequest(ctx context.Context, c ServerConfig, scope, method s
 	if err = rpcErr(response); err != nil {
 		return err
 	}
-	*result = response.Result
+	s.fields.Lock()
+	currentSession := s.httpID
+	s.fields.Unlock()
+	*result, err = protectMCPResult(c, response.Result, sentSession, currentSession)
+	if err != nil {
+		return err
+	}
 	if firstListPage {
-		s.cached = append([]byte(nil), response.Result...)
+		s.cached = append([]byte(nil), (*result)...)
 		s.cachedAt = time.Now()
 	}
 	return nil
@@ -252,7 +261,7 @@ func (s *mcpSession) rpc(ctx context.Context, method string, params any, want bo
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
 	if err != nil {
-		return rpcResponse{}, err
+		return rpcResponse{}, mcpHTTPError(err)
 	}
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
@@ -266,7 +275,7 @@ func (s *mcpSession) rpc(ctx context.Context, method string, params any, want bo
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return rpcResponse{}, err
+		return rpcResponse{}, mcpHTTPError(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {

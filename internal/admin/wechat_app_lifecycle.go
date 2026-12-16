@@ -22,6 +22,17 @@ func (m *Manager) checkWechatSubmission(ctx context.Context) error {
 	if m.connectionPaused() {
 		return rejectOutboundEvidence(errWechatConnectionPaused)
 	}
+	m.mu.Lock()
+	lease := m.execution
+	state := m.status.State
+	m.mu.Unlock()
+	if lease != nil {
+		if err := lease.verify(ctx); err != nil {
+			return rejectOutboundEvidence(err)
+		}
+	} else if state == "account_busy" || state == "identity_unverified" {
+		return rejectOutboundEvidence(errAccountBusy)
+	}
 	return ctx.Err()
 }
 

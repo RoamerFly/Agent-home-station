@@ -30,6 +30,8 @@ type stationWechatExternalHTTPJob struct {
 	ID, Account, Thread, Sender, Trace, Fish     string
 	Source                                       companion.SourceRef
 	Grant, MediaGrant                            time.Time
+	AudioInput                                   string `json:",omitempty"`
+	AudioAuthorization                           string `json:",omitempty"`
 	Registration, RequestHash, Tool, Fingerprint string
 	State, Text                                  string
 	Cursor, NextCursor                           string
@@ -86,7 +88,13 @@ func (t *stationAttachmentTools) externalHTTPAllowed(in companion.Input, j stati
 		return false
 	}
 	current, ok := t.store.SourceForInput(in)
-	return ok && *current == j.Source
+	if !ok || *current != j.Source {
+		return false
+	}
+	if j.Tool == localAudioToolName || j.Tool == localAudioCppSynthesizeTool || j.Tool == localAudioCppTranscribeTool || j.AudioAuthorization != "" {
+		return t.currentAudioReceipt(in, j.Tool, j.AudioAuthorization)
+	}
+	return true
 }
 
 func (t *stationAttachmentTools) externalHTTPRoot(id string) (*os.Root, error) {
@@ -314,6 +322,10 @@ func (t *stationAttachmentTools) callPublicExternalHTTP(ctx context.Context, raw
 			return localProcessJSON(map[string]any{"tool": input.Tool, "task_id": previous.ID, "state": "needs_review", "reused": true,
 				"instruction": "工具声明已变化，请核对原请求，不要重新提交。"})
 		}
+		bridge, err := externalBridgeRegistration(registration)
+		if err != nil || bridge.CheckStoredResponse(previous.Tool, []byte(previous.Text), previous.MIME) != nil {
+			return "", errors.New("外部工具历史结果含受保护的连接信息，请核对原请求")
+		}
 		if previous.State == "media_pending" && input.Offset == 0 {
 			return t.collectPublicExternalHTTPMedia(ctx, &previous, input.Limit)
 		}
@@ -439,12 +451,13 @@ func (t *stationAttachmentTools) externalHTTPMediaAllowed(in companion.Input, as
 	}
 	j, err := t.readExternalHTTPJob(asset[9:])
 	return j, err == nil && j.State == "completed" && j.Bytes > 0 && j.SHA256 != "" &&
-		j.MediaGrant.Equal(t.replies[in.Thread]) && t.replyAllowed(in) && t.externalHTTPAllowed(in, j)
+		j.MediaGrant.Equal(t.replies[in.Thread]) && t.replyAllowed(in) && t.externalHTTPAllowed(in, j) &&
+		(j.AudioAuthorization != "" || t.projects.currentExternalMedia(j.Fish, j.Registration))
 }
 
 func (t *stationAttachmentTools) stageExternalHTTP(ctx context.Context, in companion.Input, asset string) (string, error) {
 	j, ok := t.externalHTTPMediaAllowed(in, asset)
-	if !ok {
+	if !ok || !t.audioOriginalCurrent(ctx, in, j) {
 		return "", wechatapp.ErrAttachmentDenied
 	}
 	root, err := t.externalHTTPRoot(j.ID)
@@ -457,21 +470,33 @@ func (t *stationAttachmentTools) stageExternalHTTP(ctx context.Context, in compa
 		return "", err
 	}
 	defer file.Close()
-	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(file, j.Bytes+1))
-	if err != nil || n != j.Bytes || hex.EncodeToString(hash.Sum(nil)) != j.SHA256 {
-		return "", errors.New("外部工具成品内容已变化")
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return "", err
+	var payload io.Reader = file
+	if j.AudioAuthorization != "" {
+		hash := sha256.New()
+		n, err := io.Copy(hash, io.LimitReader(file, j.Bytes+1))
+		if err != nil || n != j.Bytes || hex.EncodeToString(hash.Sum(nil)) != j.SHA256 {
+			return "", errors.New("外部工具成品内容已变化")
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+
+	} else {
+		payload, err = t.projects.externalMediaSnapshot(ctx, file, externalMediaProof{
+			fish: j.Fish, registration: j.Registration, tool: j.Tool, fingerprint: j.Fingerprint,
+			mime: j.MIME, size: j.Bytes, digest: j.SHA256,
+		})
+		if err != nil {
+			return "", err
+		}
 	}
 	upload, err := wechatapp.StageMediaUpload(ctx, t.native, wechatapp.MediaUpload{
 		Account: in.Account, Filename: j.media().Title, MIME: j.MIME, Bytes: j.Bytes, SHA256: j.SHA256,
-	}, file, func() bool { _, allowed := t.externalHTTPMediaAllowed(in, asset); return allowed })
+	}, payload, func() bool { _, allowed := t.externalHTTPMediaAllowed(in, asset); return allowed })
 	if err != nil {
 		return "", err
 	}
-	if _, ok := t.externalHTTPMediaAllowed(in, asset); !ok {
+	if _, ok := t.externalHTTPMediaAllowed(in, asset); !ok || !t.audioOriginalCurrent(ctx, in, j) {
 		return "", wechatapp.ErrAttachmentDenied
 	}
 	return upload, nil

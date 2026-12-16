@@ -11,6 +11,7 @@ import (
 
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/workspacefs"
 )
 
 const localProcessTool = "server_windows_process"
@@ -25,6 +26,9 @@ func localCheckpointKey(values ...any) string {
 }
 
 func localFileCheckpointGrant(grant localWorkspaceGrant) string {
+	if grant.AppID != "" {
+		return localCheckpointKey("local-app-file-grant-v1", grant.FishID, grant.OwnerID, grant.Revision, grant.AppID)
+	}
 	return localCheckpointKey("local-home-file-grant-v1", grant.FishID, grant.OwnerID, grant.Revision)
 }
 
@@ -38,15 +42,12 @@ func (t *localToolSet) matchLegacyHomeCheckpoint(op companion.LocalToolCheckpoin
 	return op
 }
 
-func (t *localToolSet) writeCheckpointed(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+func (t *localToolSet) writeCheckpointed(ctx context.Context, name string, raw json.RawMessage, grant localWorkspaceGrant) (string, error) {
 	var in localWorkspaceFileInput
 	if err := strictLocalMemoryDecode(raw, &in); err != nil {
 		return "", errors.New("本机家目录文件参数无效")
 	}
-	grant, err := t.access.resolve()
-	if err != nil {
-		return "", err
-	}
+	var err error
 	in.Path, err = localWorkspacePath(grant, in.Path)
 	if err != nil {
 		return "", err
@@ -70,11 +71,7 @@ func (t *localToolSet) writeCheckpointed(ctx context.Context, name string, raw j
 	})
 }
 
-func (t *localToolSet) startCheckpointed(ctx context.Context, in localProcessInput) (string, error) {
-	grant, err := t.access.resolve()
-	if err != nil {
-		return "", err
-	}
+func (t *localToolSet) startCheckpointed(ctx context.Context, in localProcessInput, grant localWorkspaceGrant) (string, error) {
 	scope := localProcessScope(grant.FishID, grant.OwnerID)
 	op := companion.LocalToolCheckpoint{
 		Key:  localCheckpointKey(localProcessTool, scope, t.traceID, in.Path, in.Argv, in.Seconds),
@@ -120,7 +117,7 @@ func (t *localToolSet) startCheckpointed(ctx context.Context, in localProcessInp
 }
 
 func (t *localToolSet) artifactSource(grant localWorkspaceGrant) (*companion.SourceRef, bool) {
-	return t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	return t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 }
 
 func (t *localToolSet) publishCheckpointed(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -262,7 +259,34 @@ func (t *localToolSet) dispatchCheckpointed(ctx context.Context, op companion.Lo
 }
 
 func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant localWorkspaceGrant) map[string]any {
+	if op.Tool == nativeChangeName {
+		return t.nativeCheckpoint(op)
+	}
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
+	if op.Tool == localCheckoutName || op.Tool == localAppCheckoutName {
+		for _, g := range t.sourceGrants() {
+			if g.checkoutTool() != op.Tool || g.id() != op.Target || !g.Checkout || op.Grant != localCheckpointKey(grant, g, t.grants.Revision) {
+				continue
+			}
+			if t.checkDirectory(context.Background(), grant) != nil {
+				break
+			}
+			source, err := t.publications.verifiedSource(context.Background(), grant.FishID, g)
+			if err != nil {
+				break
+			}
+			t.rememberSource(g)
+			if op.Result != "" {
+				if root, e := workspacefs.OpenPath(source.checkoutPath(grant)); e == nil {
+					root.Close()
+					view["state"], view["previous_result"] = "recorded", json.RawMessage(op.Result)
+				}
+			}
+			return view
+		}
+		view["state"] = "grant_changed"
+		return view
+	}
 	if op.Tool == localInboxToolName {
 		view["body_retained"], view["repeated"] = false, false
 		if op.Result != "" {
@@ -273,7 +297,7 @@ func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant lo
 		return view
 	}
 	if op.Tool == localProcessTool {
-		if t.process == nil {
+		if !t.processAvailable(context.Background()) {
 			return view
 		}
 		scope, err := t.process.ownerScope()
@@ -285,14 +309,14 @@ func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant lo
 			return view
 		}
 		if op.Result != "" && op.Result != "registered" {
-			view["state"], view["previous_result"] = "not_started", json.RawMessage(op.Result)
+			view["state"] = "not_started"
 		}
 		return view
 	}
 	homeOperation := op.Tool == "server_write" || op.Tool == "server_edit" || op.Tool == localArtifactPublishTool
 	project := projectOperation(op.Tool)
 	projectJob := project.capability != "" || op.Tool == localRVCStartTool || op.Tool == localRVCJobTool ||
-		op.Tool == localComfyStartTool || op.Tool == localYuEStartTool || op.Tool == localTTSStartTool
+		op.Tool == localComfyStartTool || op.Tool == localYuEStartTool || op.Tool == localTTSStartTool || op.Tool == localAudioCppSynthesizeTool
 	if grant.Directory == "" || (op.Grant != localCheckpointKey(grant) &&
 		(!homeOperation || op.Grant != localFileCheckpointGrant(grant)) &&
 		(!projectJob || op.Grant != grant.projectJobAuthorization())) {
@@ -310,6 +334,9 @@ func (t *localToolSet) checkpointView(op companion.LocalToolCheckpoint, grant lo
 	}
 	if op.Tool == localYuEStartTool {
 		return t.yueCheckpointView(op, grant)
+	}
+	if op.Tool == localAudioCppSynthesizeTool {
+		return t.audioCppCheckpointView(op, grant)
 	}
 	if op.Tool == localTTSStartTool {
 		return t.ttsCheckpointView(op, grant)

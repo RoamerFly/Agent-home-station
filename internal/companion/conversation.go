@@ -209,7 +209,9 @@ func (e *Engine) reviewPendingScoped(ctx context.Context, in Input, sent, pendin
 		data["delivery_evidence"] = delivery
 	}
 	if len(caption) > 0 {
-		data["kind"] = "review_delivered_media_caption"
+		if mode != "interruption" {
+			data["kind"] = "review_delivered_media_caption"
+		}
 		data["delivered_attachments"] = caption[0]
 	}
 	if mode != "interruption" {
@@ -223,7 +225,7 @@ func (e *Engine) reviewPendingScoped(ctx context.Context, in Input, sent, pendin
 	encoded, _ := json.Marshal(data)
 	system := e.policy(in) + "\n复核旧发言计划尚未发送的部分；新消息可补充、调整或取消它。只输出JSON {action:continue|cancel|replace|delay,messages:[完整短句],delay_seconds:整数}。只有原请求者明确叫停、改为相冲突要求或旧内容过时才cancel，并指出依据消息；媒体后的同人说明通常属于补充。无关聊天或催促不撤销原任务。已发送内容保持原样；不确定时continue。"
 	if mode == "interruption" {
-		system = e.policy(in) + "\n只读判断原请求者的纠错是否使旧回复确实错误、过时或被取消。仅处理原请求；新消息另行正常处理。只输出 JSON：{\"action\":\"continue|cancel\",\"evidence_message_id\":\"造成取消的新消息ID\",\"recall_sent_indices\":[已发送且确实错误的段落索引],\"reason\":\"简短依据\"}。原回复仍正确时 continue。需要停止未发部分或撤回错误已发段落时 cancel；已发段落正确则不要列入撤回。"
+		system = e.policy(in) + "\n只读判断原请求者的纠错是否使旧回复确实错误、过时或被取消。仅处理原请求；新消息另行正常处理。仅在原请求者要求稍后再发且有未发内容时选 delay，给出 delay_seconds，保留原文。只输出 JSON：{\"action\":\"continue|cancel|delay\",\"delay_seconds\":整数,\"evidence_message_id\":\"造成取消的新消息ID\",\"recall_sent_indices\":[已发送且确实错误的段落索引],\"reason\":\"简短依据\"}。原回复仍正确时 continue。需要停止未发部分或撤回错误已发段落时 cancel；已发段落正确则不要列入撤回。"
 	}
 	if delivery != nil {
 		system += "\n发送回执待核对：结合已接受回执和目标会话记录决定沿用、改写、取消或稍后复核。已接受的附件直接复用；replace只返回一条短消息，不确定时delay。"
@@ -264,7 +266,7 @@ func (e *Engine) reviewPendingScoped(ctx context.Context, in Input, sent, pendin
 		return d, errors.New("invalid pending-plan action")
 	}
 	if mode == "interruption" {
-		if d.Action != "continue" && d.Action != "cancel" {
+		if d.Action != "continue" && d.Action != "cancel" && !(d.Action == "delay" && len(pending) > 0 && len(d.Messages) == 0 && d.DelaySeconds > 0) {
 			return d, errors.New("invalid interruption action")
 		}
 		if d.Action == "cancel" {

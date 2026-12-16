@@ -76,6 +76,9 @@ func (s *stationWechat) contactGrant(id string) time.Time {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.policy.Paused {
+		return time.Time{}
+	}
 	return w.policy.ContactGrant
 }
 
@@ -88,7 +91,7 @@ func (s *stationWechat) hasContactGrant() bool {
 	s.mu.Unlock()
 	for _, w := range workers {
 		w.mu.Lock()
-		granted := !w.policy.ContactGrant.IsZero()
+		granted := !w.policy.Paused && !w.policy.ContactGrant.IsZero()
 		w.mu.Unlock()
 		if granted {
 			return s.ctx.Err() == nil
@@ -164,6 +167,9 @@ func (t *localToolSet) readWechatContacts(ctx context.Context, raw json.RawMessa
 		return "", wechatapp.ErrDirectoryInput
 	}
 	grant := t.wechat.contactGrant(in.Connection)
+	if grant.IsZero() {
+		return "", errContactDenied
+	}
 	check := func(ctx context.Context) error {
 		if grant.IsZero() || !t.wechat.contactGrant(in.Connection).Equal(grant) {
 			return errContactDenied

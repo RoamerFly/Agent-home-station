@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"wechat-bot/internal/workbench/douyin"
 
 	"wechat-bot/internal/fishidentity"
 	"wechat-bot/internal/hostfile"
@@ -123,23 +124,7 @@ CREATE TABLE IF NOT EXISTS round_detail_candidates (
 ) WITHOUT ROWID;`
 
 func validDouyinRoundCandidate(candidate stationbrowser.DouyinNoticeCandidate) bool {
-	switch candidate.Path {
-	case "cid", "real_cid", "reply_id", "reply_to_reply_id", "user.uid",
-		"comment.cid", "comment.parent_id", "comment.reply_id", "comment.reply_to_reply_id", "comment.user.uid",
-		"comment.comment.cid", "comment.comment.reply_id", "comment.comment.reply_to_reply_id",
-		"reply_comment.cid", "reply_comment.reply_id", "reply_comment.reply_to_reply_id", "reply_comment.user.uid":
-	default:
-		return false
-	}
-	if len(candidate.ID) < 1 || len(candidate.ID) > 20 || candidate.ID[0] == '0' {
-		return false
-	}
-	for _, digit := range candidate.ID {
-		if digit < '0' || digit > '9' {
-			return false
-		}
-	}
-	return true
+	return douyin.ValidCandidate(candidate)
 }
 
 func validDouyinRoundDetailStatus(status string) bool {
@@ -162,43 +147,7 @@ func missingDouyinRoundDetailStatus(progress string) (string, bool) {
 }
 
 func normalizedDouyinRoundDetail(item stationbrowser.DouyinNotice, detail stationbrowser.DouyinNoticeDetail, creatorAccount string) (string, map[string]string, error) {
-	if detail.NoticeID != item.ID || item.WorkID != "" && detail.WorkID != "" && detail.WorkID != item.WorkID ||
-		detail.RequestType != 0 && detail.RequestType != item.Type ||
-		detail.NoticeType != 0 && detail.NoticeType != item.Type ||
-		item.CreatedAt > 0 && detail.CreatedAt > 0 && item.CreatedAt != detail.CreatedAt {
-		return "conflict", nil, nil
-	}
-	if item.WorkID == "" || detail.WorkID == "" || !validLocalDouyinCommentID(item.WorkID) {
-		return "invalid_fields", nil, nil
-	}
-	if !detail.CandidateFieldsValid {
-		return "invalid_fields", nil, nil
-	}
-	if creatorAccount == "" {
-		return "account_unverified", nil, nil
-	}
-	if len(detail.Candidates) > 16 {
-		return "invalid_fields", nil, nil
-	}
-	seen := make(map[string]string, len(detail.Candidates))
-	for _, candidate := range detail.Candidates {
-		if !validDouyinRoundCandidate(candidate) {
-			return "invalid_fields", nil, nil
-		}
-		if prior, exists := seen[candidate.Path]; exists && prior != candidate.ID {
-			return "conflict", nil, nil
-		}
-		seen[candidate.Path] = candidate.ID
-	}
-	for _, listed := range item.Candidates {
-		if detailed, exists := seen[listed.Path]; exists && detailed != listed.ID {
-			return "conflict", nil, nil
-		}
-	}
-	if len(seen) == 0 {
-		return "observed_no_candidates", nil, nil
-	}
-	return "observed_candidate", seen, nil
+	return douyin.NormalizeDetail(item, detail, creatorAccount)
 }
 
 func localDouyinExecutionScope(fish, owner string, record localDouyinWebRecord) string {

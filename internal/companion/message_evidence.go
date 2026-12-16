@@ -423,6 +423,7 @@ func (e *Engine) safeCurrentEvidence(in Input) map[string]any {
 	delete(current, "fresh_round_excluded_event_ids")
 	delete(current, "incoming_media")
 	delete(current, "unread_messages")
+	delete(current, "group_timeline")
 	for k, v := range e.inputEvidenceFields(in) {
 		current[k] = v
 	}
@@ -430,6 +431,30 @@ func (e *Engine) safeCurrentEvidence(in Input) map[string]any {
 		current["unread_messages"] = e.unreadEvidence(in)
 	}
 	return current
+}
+
+// The normal native group timeline is read-only background. Keep its routing
+// separate from startup unread work and from the current message's evidence.
+func (e *Engine) groupTimelineEvidence(in Input, scope Scope) []map[string]any {
+	if !in.IsGroup || in.SourceOnlyContext || in.Preview || freshRoundIsolation(in) || len(in.GroupTimeline) == 0 {
+		return nil
+	}
+	retained := make(map[string]bool, len(scope.Messages))
+	for _, turn := range scope.Messages {
+		retained[turn.TraceID] = true
+		if turn.Source != nil {
+			retained[turn.Source.MessageID] = true
+		}
+	}
+	in.UnreadMessages = nil
+	for _, event := range in.GroupTimeline {
+		// Keep native text available under small retained-context budgets.
+		// A retained media observation has richer evidence than a bare card.
+		if event.NativeWindow && event.MessageID != in.TraceID && (!retained[event.MessageID] || !mediaSourceType(event.Source)) {
+			in.UnreadMessages = append(in.UnreadMessages, event)
+		}
+	}
+	return e.unreadEvidence(in)
 }
 
 func (e *Engine) unreadEvidence(in Input) []map[string]any {
@@ -527,20 +552,22 @@ func (e *Engine) nativeWindowEvidence(in Input, event ConversationEvent) (map[st
 	}
 	row := map[string]any{"message_id": event.MessageID, "at": event.At, "direction": event.Direction,
 		"relation": event.Relation, "source": ref, "message_sender_id": event.Sender, "new_request": false,
-		"context_only": true, "role": "user", "text": "", "user_text_state": "unknown", "evidence_kind": "native_window_context"}
+		"context_only": true, "role": "user", "text": "", "user_text_state": "unknown", "evidence_kind": "native_window_context",
+		"native_recall_generation": event.NativeRecallGeneration}
 	if event.SenderName != "" {
 		row["message_sender_name"] = event.SenderName
 	}
 	if event.Direction == "outgoing" {
-		row["role"] = "assistant"
+		row["role"] = "wechat_account"
+		row["participant_relation"] = "account_outgoing_history"
+	} else if event.Sender == in.Sender {
+		row["participant_relation"] = "current_sender_history"
+	} else {
+		row["participant_relation"] = "other_group_member_history"
 	}
 	if original != nil {
 		row["text"], row["user_text_state"] = boundedText(event.Text, max(512, e.Config.ContextConfig().MaxInputChars/4)), "verified_original"
-		if event.Direction == "outgoing" {
-			row["user_text_state"] = "assistant_statement"
-		} else {
-			row["speaker_id"] = event.Sender
-		}
+		row["speaker_id"] = event.Sender
 	} else {
 		row["evidence_kind"] = "native_media_context"
 		row["message_type"] = ref.MessageType

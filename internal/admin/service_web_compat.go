@@ -196,11 +196,12 @@ func (p *permittedTools) readInstalledDiscovery(ctx context.Context, source mcpt
 	if json.Unmarshal([]byte(raw), &envelope) != nil || envelope.Job.State != "completed" || envelope.Job.Tool != "web.discover" {
 		return nil, errors.New("web_discovery_not_completed")
 	}
-	if err := (servicePluginPolicy{p: p}).Check(ctx, envelope.Job, pluginhost.Capability{}); err != nil {
-		return nil, err
+	job, err := p.authorizedServiceJob(ctx, envelope.Job.ID)
+	if err != nil || job.Plugin != "web-search" || job.Tool != "web.discover" || job.State != "completed" {
+		return nil, errors.New("web_discovery_not_completed")
 	}
 	var result serviceWebResult
-	if json.Unmarshal(envelope.Job.Result, &result) != nil || !result.OK || !result.Untrusted || !result.MetadataOnly {
+	if json.Unmarshal(job.Result, &result) != nil || !result.OK || !result.Untrusted || !result.MetadataOnly {
 		return nil, errors.New("web_discovery_result_unavailable")
 	}
 	return result.Candidates, nil

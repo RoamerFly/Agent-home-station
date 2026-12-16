@@ -15,6 +15,7 @@ import (
 	"wechat-bot/internal/fishidentity"
 	"wechat-bot/internal/stationbrowser"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/douyincoord"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -59,6 +60,9 @@ type localDouyinAutoCommentLikeInput struct {
 	WorkID        string `json:"work_id"`
 	Cursor        string `json:"cursor,omitempty"`
 	RootCommentID string `json:"root_comment_id,omitempty"`
+	targetComment string
+	explicit      bool
+	beforeWrite   func() error
 }
 
 type localDouyinAutoCommentLikeCounts struct {
@@ -188,7 +192,7 @@ func (m *localDouyinWebLogin) commentLikeCatalog(ctx context.Context, fish, owne
 func (m *localDouyinWebLogin) autoCommentLikeStatus(ctx context.Context, fish, owner string) (localDouyinAutoCommentLikeStatus, error) {
 	status := localDouyinAutoCommentLikeStatus{CatalogState: "unknown", CoverageState: "unsupported", Works: map[string]localDouyinAutoCommentLikeCounts{},
 		Uncovered: []localDouyinAutoCommentLikeUncovered{},
-		Auto: localDouyinLikeAutoStatus{State: "off"}, Batch: localDouyinLikeBatchStatus{State: "idle", DelayMinMS: 1800, DelayMaxMS: 4200}}
+		Auto:      localDouyinLikeAutoStatus{State: "off"}, Batch: localDouyinLikeBatchStatus{State: "idle", DelayMinMS: 1800, DelayMaxMS: 4200}}
 	catalog, record, reason, err := m.commentLikeCatalog(ctx, fish, owner, false)
 	status.Revision, status.CatalogState = record.Revision, catalog.Coverage.State
 	status.Enabled = record.AutoCommentLikesEnabled
@@ -261,7 +265,7 @@ WHERE owner=? AND profile=? AND grant=? AND account=? GROUP BY work_id,state`, o
 }
 
 func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owner string, input localDouyinAutoCommentLikeInput) (localDouyinAutoCommentLikeStatus, int, error) {
-	requireAuto := input.Action == "auto" || input.Action == "baseline"
+	requireAuto := input.Action == "auto" || input.Action == "baseline" || input.Action == "creator_auto"
 	status, err := m.autoCommentLikeStatus(ctx, fish, owner)
 	if err != nil {
 		return status, http.StatusServiceUnavailable, err
@@ -294,6 +298,11 @@ func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owne
 	a := (&localDouyinWebObservation{home: m.home}).access(fish, owner, record, localDouyinWebView{})
 	var db *sql.DB
 	authorize := func() error {
+		if input.beforeWrite != nil {
+			if err := input.beforeWrite(); err != nil {
+				return err
+			}
+		}
 		current, saved, _, err := m.commentLikeCatalog(ctx, fish, owner, requireAuto)
 		if err != nil || saved != record || current.AccountID != catalog.AccountID ||
 			!m.worksCatalogStillAuthorized(fish, owner, record, catalog.AccountID) {
@@ -361,9 +370,16 @@ func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owne
 	defer db.Close()
 	status.WorkID, status.RootCommentID, status.PageEnd, status.NextCursor = input.WorkID, input.RootCommentID, page.Complete, page.NextCursor
 	status.MainListEnd = input.RootCommentID == "" && page.Complete
+	shared, err := m.coord.Read(catalog.AccountID, input.WorkID)
+	if err != nil {
+		return status, http.StatusServiceUnavailable, err
+	}
 	for _, comment := range page.Comments {
 		if err := authorize(); err != nil {
 			return status, http.StatusConflict, err
+		}
+		if input.targetComment != "" && comment.ID != input.targetComment {
+			continue
 		}
 		status.Seen++
 		if input.Action == "baseline" {
@@ -383,6 +399,11 @@ func (m *localDouyinWebLogin) autoCommentLikeRun(ctx context.Context, fish, owne
 				continue
 			}
 		}
+		prior := shared[comment.ID]
+		if prior.Like == "liked" || prior.Like == "uncertain" || prior.ManualUnlike && !input.explicit {
+			status.Skipped++
+			continue
+		}
 		hash := sha256.Sum256([]byte(comment.Text))
 		var priorState string
 		var priorSubmitted int
@@ -393,7 +414,7 @@ WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return status, http.StatusServiceUnavailable, errors.New("点赞记录无法核对")
 		}
-		if err == nil && (priorSubmitted != 0 || priorState == "applied") {
+		if err == nil && prior.Like != "unliked" && (priorSubmitted != 0 || priorState == "applied") {
 			status.Skipped++
 			if input.Action == "auto" {
 				if err := insertDouyinAutoSeen(ctx, db, owner, a.connection.AccountID, douyinWorksCatalogGrant(record), catalog.AccountID, record.Revision, input.WorkID, comment.ID); err != nil {
@@ -402,7 +423,7 @@ WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_
 			}
 			continue
 		}
-		if err == nil {
+		if err == nil && prior.Like != "unliked" {
 			if _, err := db.ExecContext(ctx, `DELETE FROM comment_likes WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_id=? AND submitted=0`,
 				owner, a.connection.AccountID, douyinWorksCatalogGrant(record), catalog.AccountID, input.WorkID, comment.ID); err != nil {
 				return status, http.StatusServiceUnavailable, errors.New("旧点赞记录无法核对")
@@ -415,8 +436,10 @@ WHERE owner=? AND profile=? AND grant=? AND account=? AND work_id=? AND comment_
 			}
 			result, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO comment_likes
 (owner,profile,grant,account,work_id,comment_id,author_id,text_hash,state,code,submitted,updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, owner, a.connection.AccountID, douyinWorksCatalogGrant(record), catalog.AccountID,
-				input.WorkID, comment.ID, comment.AuthorID, hex.EncodeToString(hash[:]), "unknown", "submitted", 1, time.Now().UTC().Format(time.RFC3339Nano))
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(owner,profile,grant,account,work_id,comment_id) DO UPDATE SET author_id=excluded.author_id,text_hash=excluded.text_hash,
+ state=excluded.state,code=excluded.code,submitted=1,updated_at=excluded.updated_at WHERE ?`, owner, a.connection.AccountID, douyinWorksCatalogGrant(record), catalog.AccountID,
+				input.WorkID, comment.ID, comment.AuthorID, hex.EncodeToString(hash[:]), "unknown", "submitted", 1, time.Now().UTC().Format(time.RFC3339Nano), prior.Like == "unliked")
 			if err != nil {
 				return err
 			}
@@ -427,7 +450,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, owner, a.connection.AccountID, douyinWorksCata
 			intentInserted = true
 			return nil
 		}
-		if input.Action == "batch" || input.Action == "auto" {
+		if input.Action == "batch" || input.Action == "auto" || input.Action == "creator_auto" {
 			m.mu.Lock()
 			pause := m.commentLikePause
 			m.mu.Unlock()
@@ -438,9 +461,14 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, owner, a.connection.AccountID, douyinWorksCata
 				return status, http.StatusConflict, err
 			}
 		}
-		outcome, runErr := like(ctx, profile, stationbrowser.DouyinCommentLikeRequest{VideoID: input.WorkID,
+		outcome, runErr := m.coordinateLike(prior, stationbrowser.DouyinCommentLikeRequest{CreatorAccount: catalog.AccountID, VideoID: input.WorkID,
 			CommentID: comment.ID, RootCommentID: comment.RootCommentID, ExpectedText: comment.Text, ExpectedAuthorID: comment.AuthorID,
-			BeforeSubmit: before}, authorize)
+			BeforeSubmit: before}, func(req stationbrowser.DouyinCommentLikeRequest) (stationbrowser.DouyinCommentLikeResult, error) {
+			return like(ctx, profile, req, authorize)
+		})
+		if !intentInserted && (errors.Is(runErr, douyincoord.ErrBusy) || errors.Is(runErr, douyincoord.ErrStorage)) {
+			return status, http.StatusConflict, runErr
+		}
 		if !intentInserted && !(runErr == nil && outcome.State == "applied") {
 			// No request crossed the durable submit boundary. Keep a retryable
 			// failure and the page cursor; a later run can re-observe this comment.

@@ -15,7 +15,7 @@ import (
 )
 
 func (t *stationAttachmentTools) publicAudioCppTools(ctx context.Context) []mcptools.Tool {
-	if t.projects == nil || t.projectOwnerAllowed == nil || !t.projectOwnerAllowed(t.trace) || !t.allowed() {
+	if t.wechatAudioStamp(ctx, t.trace, localAudioCppModelsTool) == "" {
 		return nil
 	}
 	owner, err := t.projects.home.identity.Read()
@@ -35,7 +35,7 @@ func (t *stationAttachmentTools) publicAudioCppTools(ctx context.Context) []mcpt
 	return tools
 }
 
-func (t *stationAttachmentTools) callPublicAudioCpp(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+func (t *stationAttachmentTools) callPublicAudioCpp(ctx context.Context, name string, raw json.RawMessage, proof *wechatAudioEvidence) (string, error) {
 	available := false
 	for _, tool := range t.publicAudioCppTools(ctx) {
 		available = available || tool.Name == name
@@ -58,7 +58,7 @@ func (t *stationAttachmentTools) callPublicAudioCpp(ctx context.Context, name st
 		return localProcessJSON(map[string]any{"models": info.Models, "backend": info.Backend, "version": info.Version})
 	}
 	if name == localAudioCppTranscribeTool {
-		return t.transcribePublicAudioCpp(ctx, raw, owner.FishID, info.Binding)
+		return t.transcribePublicAudioCpp(ctx, raw, owner.FishID, info.Binding, proof)
 	}
 	if t.externalMu == nil {
 		return "", wechatapp.ErrAttachmentDenied
@@ -78,7 +78,7 @@ func (t *stationAttachmentTools) callPublicAudioCpp(ctx context.Context, name st
 		return "", errors.New("微信原消息来源已变化")
 	}
 	request, _ := json.Marshal(input)
-	j := stationWechatExternalHTTPJob{Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender, Trace: t.trace.TraceID,
+	j := stationWechatExternalHTTPJob{AudioAuthorization: proof.stamp, Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender, Trace: t.trace.TraceID,
 		Fish: owner.FishID, Source: *source, Grant: t.grants[t.trace.Thread], MediaGrant: t.replies[t.trace.Thread],
 		Registration: info.Binding, Tool: name, RequestHash: localCheckpointKey(name, request), State: "submitting"}
 	j.ID = j.expectedID()
@@ -97,6 +97,9 @@ func (t *stationAttachmentTools) callPublicAudioCpp(ctx context.Context, name st
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
+	}
+	if !t.externalHTTPAllowed(t.trace, j) {
+		return "", wechatapp.ErrAttachmentDenied
 	}
 	if err := t.writeExternalHTTPJob(j, nil); err != nil {
 		return "", err
@@ -122,6 +125,9 @@ func (t *stationAttachmentTools) callPublicAudioCpp(ctx context.Context, name st
 	result, callErr := t.projects.publicAudioCppSynthesize(bound, owner.FishID, info.Binding, localTTSRequest{Text: input.Text, Language: input.Language})
 	cancel()
 	<-done
+	if ctx.Err() != nil || !t.externalHTTPAllowed(t.trace, j) {
+		return "", wechatapp.ErrAttachmentDenied
+	}
 	if callErr != nil {
 		j.State = "needs_review"
 	} else {

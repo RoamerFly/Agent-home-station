@@ -18,6 +18,7 @@ import (
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/stationbrowser"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/douyincoord"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -80,6 +81,7 @@ type localDouyinWebInput struct {
 	MemoryScope           string  `json:"memory_scope,omitempty"`
 	AllowMemory           *bool   `json:"allow_memory,omitempty"`
 	noticeAccount         *string
+	commentWorkbench      bool
 }
 
 type localDouyinWebRecord struct {
@@ -122,6 +124,7 @@ type localDouyinLoginWindow interface {
 }
 
 type localDouyinWebLogin struct {
+	coord            *douyincoord.Store
 	mu               sync.Mutex
 	home             *localHomeService
 	ctx              context.Context
@@ -132,6 +135,9 @@ type localDouyinWebLogin struct {
 	readPage         func(context.Context, string, func() error) (stationbrowser.DouyinWebPage, error)
 	readWorks        func(context.Context, string, stationbrowser.DouyinCreatorWorksRequest, func() error) (stationbrowser.DouyinCreatorWorksPage, error)
 	readImages       func(context.Context, []string, func() error) ([]stationbrowser.DouyinWebMedia, error)
+	readLivePhoto    func(context.Context, string, func() error) (stationbrowser.DouyinWebMedia, error)
+	readNoteMotion   func(context.Context, string, string, int, func() error) ([]string, error)
+	worksGalleries   map[douyinWorksGalleryKey]douyinWorksGallery
 	imageVision      stationLocalVision
 	readVideo        func(context.Context, string, string, func() error) (stationbrowser.DouyinWebPage, error)
 	readComments     func(context.Context, string, stationbrowser.DouyinCommentsRequest, func() error) (stationbrowser.DouyinCommentPage, error)
@@ -158,9 +164,10 @@ type localDouyinWebLogin struct {
 }
 
 func (h *localHomeService) douyinWebLoginRoutes(owner *websession.Store, mux *http.ServeMux, ctx context.Context) {
-	m := &localDouyinWebLogin{home: h, ctx: ctx, available: stationbrowser.Available, readPage: stationbrowser.ReadDouyinHome, readVideo: stationbrowser.ReadDouyinVideo, readWorks: stationbrowser.ReadDouyinCreatorWorks, readComments: stationbrowser.ReadDouyinComments, commentLike: stationbrowser.RunDouyinCommentLike, interact: stationbrowser.RunDouyinInteraction, sampleVideo: stationbrowser.SampleDouyinWebVideo,
+	base, _ := os.UserCacheDir()
+	m := &localDouyinWebLogin{coord: douyincoord.New(base), home: h, ctx: ctx, available: stationbrowser.Available, readPage: stationbrowser.ReadDouyinHome, readVideo: stationbrowser.ReadDouyinVideo, readWorks: stationbrowser.ReadDouyinCreatorWorks, readComments: stationbrowser.ReadDouyinComments, commentLike: stationbrowser.RunDouyinCommentLike, interact: stationbrowser.RunDouyinInteraction, sampleVideo: stationbrowser.SampleDouyinWebVideo,
 		readMedia: stationbrowser.ReadDouyinWebMedia, audio: stationLocalASR{version: h.localDouyinAudioVersion, transcribe: h.transcribeLocalStationAudio},
-		readImages: stationbrowser.ReadDouyinCreatorImages, imageVision: stationLocalVision{version: h.localStationVisionVersion, observe: h.observeLocalStationImages},
+		readImages: stationbrowser.ReadDouyinCreatorImages, readLivePhoto: stationbrowser.ReadDouyinLivePhoto, readNoteMotion: stationbrowser.ReadDouyinNoteLivePhotos, imageVision: stationLocalVision{version: h.localStationVisionVersion, observe: h.observeLocalStationImages},
 		probeNotice: stationbrowser.DouyinNoticeAccount, readNotice: stationbrowser.ReadDouyinNotice,
 		readRelation: stationbrowser.ReadDouyinCommentRelationTarget,
 		submitWork:   stationbrowser.ContinueDouyinPublication, queryWork: stationbrowser.QueryDouyinPublication, findWork: stationbrowser.FindDouyinPublication,
@@ -320,23 +327,27 @@ func (h *localHomeService) applicationVisible(id string) bool {
 }
 
 func (h *localHomeService) douyinRegistrationDetached() (bool, error) {
+	record, err := h.douyinRegistration()
+	return record.Detached, err
+}
+
+func (h *localHomeService) douyinRegistration() (localDouyinWebRecord, error) {
 	identity, err := h.identity.Read()
 	if err != nil {
-		return false, err
+		return localDouyinWebRecord{}, err
 	}
 	if identity.LocalOwner == nil {
-		return false, nil
+		return localDouyinWebRecord{}, nil
 	}
 	root, err := workspacefs.OpenPath(filepath.Join(stationApplicationsDir(h.dataDir), "douyin", "web-login", identity.FishID))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return localDouyinWebRecord{}, nil
 	}
 	if err != nil {
-		return false, err
+		return localDouyinWebRecord{}, err
 	}
 	defer root.Close()
-	record, err := readLocalDouyinWebRecord(root, identity.FishID)
-	return record.Detached, err
+	return readLocalDouyinWebRecord(root, identity.FishID)
 }
 
 func (m *localDouyinWebLogin) view(record localDouyinWebRecord) localDouyinWebView {
@@ -651,12 +662,29 @@ func (m *localDouyinWebLogin) apply(ctx context.Context, fish string, in *localD
 				return fail(409, "请先确认网页登录，再绑定互动通知账号")
 			}
 		}
-		if account != record.NoticeAccount {
-			record.NoticeAccount = account
-			record.NoticeAgent = false
-			if save() != nil {
-				return fail(503, "互动通知授权未保存，请重新读取后核对")
+		agent := record.NoticeAgent && account == record.NoticeAccount
+		if account != "" && in.AllowNoticeAgent != nil {
+			agent = *in.AllowNoticeAgent
+		}
+		record.NoticeAccount = account
+		record.NoticeAgent = agent
+		if in.commentWorkbench {
+			if !record.WorksEnabled {
+				record.WorksCatalogGrant, err = localDouyinWebID()
+				if err != nil {
+					return fail(503, "无法创建本人作品目录授权")
+				}
 			}
+			record.WorksEnabled = true
+			record.ReadEnabled = true
+			record.ReadScope = "home_and_videos"
+			record.CommentsEnabled = true
+			if in.AllowReplies != nil && *in.AllowReplies {
+				record.RepliesEnabled = true
+			}
+		}
+		if record != original && save() != nil {
+			return fail(503, "抖音评论或互动通知授权未保存，请重新读取后核对")
 		}
 	case "set_notice_agent":
 		if in.AllowNoticeAgent == nil {

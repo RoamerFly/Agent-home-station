@@ -6,10 +6,72 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
+
+	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/strictjson"
 
 	"wechat-bot/internal/pluginhost"
 )
+
+// CheckModelReply runs after accounting and before a provider response can
+// become either verification evidence or plugin input. Never rewrite evidence.
+func CheckModelReply(headers map[string]string, reply json.RawMessage, transport error) error {
+	if transport != nil {
+		for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+			if errors.Is(transport, cause) {
+				return cause
+			}
+		}
+		var web *mcptools.WebError
+		if errors.As(transport, &web) && web != nil {
+			switch web.Code {
+			case "plugin_route_network_failed", "plugin_route_http_rejected", "plugin_route_response_failed", "plugin_route_response_invalid", "plugin_route_stream_incomplete", "response_too_large":
+				return &mcptools.WebError{Code: web.Code, Status: web.Status, Attempts: web.Attempts, RetryAfter: web.RetryAfter}
+			}
+		}
+		return errors.New("model_route_transport_failed")
+	}
+	value, err := strictjson.Decode(reply)
+	if err != nil {
+		return errors.New("model_route_response_invalid")
+	}
+	private := []string{strings.TrimPrefix(headers["Authorization"], "Bearer "), headers["Cookie"]}
+	for _, part := range strings.Split(headers["Cookie"], ";") {
+		if _, v, ok := strings.Cut(part, "="); ok {
+			private = append(private, strings.Trim(strings.TrimSpace(v), `"`))
+		}
+	}
+	var contains func(any) bool
+	contains = func(item any) bool {
+		switch v := item.(type) {
+		case string:
+			for _, key := range private {
+				if key != "" && strings.Contains(v, key) {
+					return true
+				}
+			}
+		case map[string]any:
+			for k, x := range v {
+				if contains(k) || contains(x) {
+					return true
+				}
+			}
+		case []any:
+			for _, x := range v {
+				if contains(x) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if contains(value) {
+		return errors.New("model_route_private_response")
+	}
+	return nil
+}
 
 // ModelMaterializer is host-owned. It validates the requested provider model,
 // prompts/parameters and source references, then replaces only authorized media

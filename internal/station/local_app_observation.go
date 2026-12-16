@@ -6,11 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	douyinapp "wechat-bot/connected-apps/douyin/adapter"
 	"wechat-bot/internal/apphost"
+	"wechat-bot/internal/companion"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/websession"
 )
@@ -55,13 +57,14 @@ func (h *localHomeService) bindBundledObservationApps(registry apphost.Registry)
 
 func localAppObservationTool() mcptools.Tool {
 	return mcptools.NewTool(localAppObservationToolName,
-		"读取已授权应用资料。list 列连接和字段，persona 读应用子角色，read 按 content_id、field 读取；按 follow_up_content_id 和返回的续读位置深入。抖音可读网页、本人作品、图片、评论、音轨和画面；B 站可读评论与播放采样。limit 控制字数、条数、秒数或帧数，refresh=true 重新读取。按返回的覆盖范围和 audio_proof、playback_proof 描述实际读到的内容；complete 表示已读到末尾。",
-		`{"type":"object","properties":{"action":{"type":"string","enum":["list","read","persona"]},"app_id":{"type":"string"},"connection_id":{"type":"string"},"content_id":{"type":"string"},"field":{"type":"string","enum":["title","body","comments","audio","visual","playback","page_text","search","own_video","player_entry","account_works","images"]},"refresh":{"type":"boolean"},"limit":{"type":"integer","minimum":1}},"additionalProperties":false}`)
+		"读取已授权应用资料。list 列连接和字段，persona 读应用子角色，read 按 content_id、field 读取；按 follow_up_content_id 和返回的续读位置深入。创作者工作台用 own_creative_works 读取本人公开作品的标题、简介和已缓存画面识别；page 从 1 开始，limit 默认 5、每页最多 50。limit 也可控制其他读取的字数、条数、秒数或帧数；refresh=true 重新读取。",
+		`{"type":"object","properties":{"action":{"type":"string","enum":["list","read","persona","own_creative_works"]},"app_id":{"type":"string"},"connection_id":{"type":"string"},"content_id":{"type":"string"},"field":{"type":"string","enum":["title","body","comments","audio","visual","playback","page_text","search","own_video","player_entry","account_works","images"]},"refresh":{"type":"boolean"},"limit":{"type":"integer","minimum":1},"page":{"type":"integer","minimum":1}},"additionalProperties":false}`)
 }
 
 type localAppObservationInput struct {
 	apphost.ObservationInput
 	Action string `json:"action"`
+	Page   int    `json:"page,omitempty"`
 }
 
 func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -78,8 +81,58 @@ func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessa
 	if err := strictLocalMemoryDecode(raw, &in); err != nil {
 		return "", apphost.ErrObservationInvalid
 	}
+	if in.Action == "list" && in.AppID == "" {
+		in.AppID = t.creatorApp
+	}
+	if in.AppID != "" && !t.allowsApplication(in.AppID) {
+		return "", apphost.ErrObservationForbidden
+	}
 	var value any
 	switch in.Action {
+	case "own_creative_works":
+		if t.publications == nil || !isCreatorPersonaApp(in.AppID) {
+			return "", apphost.ErrNotFound
+		}
+		home := t.publications.home
+		owner, err := home.applicationOwner()
+		if err != nil || t.threadID != companion.LocalCreatorThread(owner.ID, in.AppID) {
+			return "", apphost.ErrObservationForbidden
+		}
+		if in.AppID == "douyin" {
+			if home.douyinWeb == nil {
+				return "", apphost.ErrNotFound
+			}
+			catalog, _, current, err := home.douyinWeb.interestCatalog(ctx, owner.FishID, owner.ID)
+			if err != nil {
+				return "", err
+			}
+			value, err = douyinCreativeWorks(catalog, in.Page, in.Limit)
+			if err != nil {
+				return "", err
+			}
+			if !current() {
+				return "", apphost.ErrObservationForbidden
+			}
+			break
+		}
+		b := home.biliWorkbench
+		if b == nil {
+			return "", apphost.ErrNotFound
+		}
+		account, err := b.interestAccount(ctx, home)
+		if err != nil {
+			return "", err
+		}
+		if account.Owner != owner.ID || account.Fish != owner.FishID {
+			return "", apphost.ErrObservationForbidden
+		}
+		value, err = b.creativeWorks(ctx, home.dataDir, account, in.Page, in.Limit)
+		if err != nil {
+			return "", err
+		}
+		if !b.interestAccountCurrent(home, account) {
+			return "", apphost.ErrObservationForbidden
+		}
 	case "persona":
 		if t.publications == nil {
 			return "", apphost.ErrNotFound
@@ -91,9 +144,14 @@ func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessa
 		if err != nil {
 			return "", err
 		}
+		if t.appRoles == nil {
+			t.appRoles = map[string]localAppPersona{}
+		}
+		t.appRoles[in.AppID] = profile
 		value = map[string]any{"app_id": in.AppID, "scope": "application_only", "revision": profile.Revision, "persona": profile.Persona}
 	case "list":
-		value = map[string]any{"items": t.observations.DiscoverApplication(ctx, in.AppID)}
+		items := t.observations.DiscoverApplication(ctx, in.AppID)
+		value = map[string]any{"items": slices.DeleteFunc(items, func(item apphost.ObservationTarget) bool { return !t.allowsApplication(item.AppID) })}
 	case "", "read":
 		result, err := t.observations.Read(ctx, in.ObservationInput)
 		if err != nil {
@@ -108,10 +166,13 @@ func (t *localToolSet) callAppObservation(ctx context.Context, raw json.RawMessa
 		t.appReads = append(t.appReads, result)
 		value = result
 	default:
-		return "", errors.New("请选择 list、read 或 persona")
+		return "", errors.New("应用资料读取操作无效")
 	}
 	if err := t.checkAppObservationIdentity(); err != nil {
 		return "", err
+	}
+	if in.AppID != "" && !t.allowsApplication(in.AppID) {
+		return "", apphost.ErrObservationForbidden
 	}
 	body, err := json.Marshal(value)
 	return string(body), err
@@ -135,6 +196,9 @@ func (t *localToolSet) checkAppObservations(ctx context.Context) error {
 		return err
 	}
 	for _, result := range t.appReads {
+		if !t.allowsApplication(result.AppID) {
+			return apphost.ErrObservationForbidden
+		}
 		if err := t.observations.Check(ctx, result); err != nil {
 			return err
 		}

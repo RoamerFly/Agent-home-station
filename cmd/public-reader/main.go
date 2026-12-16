@@ -1,0 +1,69 @@
+// ReadPublic handles one anonymous GET for a standalone parser. Hosted tools
+// continue to use their host's authorization and transport.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"time"
+
+	"wechat-bot/internal/mcptools"
+)
+
+type request struct {
+	Kind     string `json:"kind"`
+	URL      string `json:"url"`
+	MaxBytes int64  `json:"max_bytes"`
+	Seconds  int64  `json:"timeout_seconds"`
+}
+
+func failure(code string) map[string]any {
+	return map[string]any{"ok": false, "error": code}
+}
+
+func handle(in io.Reader) map[string]any {
+	var req request
+	dec := json.NewDecoder(in)
+	dec.DisallowUnknownFields()
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF {
+		return failure("invalid_request")
+	}
+	read := mcptools.ReadPublicPluginPage
+	switch req.Kind {
+	case "page":
+	case "share":
+		read = mcptools.ReadPublicPluginShareSource
+	default:
+		return failure("invalid_request")
+	}
+	if req.MaxBytes <= 0 || req.MaxBytes > 4<<20 {
+		return failure("page_transport_limit_exceeded")
+	}
+	if req.Seconds <= 0 || req.Seconds > int64((1<<63-1)/time.Second) {
+		return failure("invalid_timeout_seconds")
+	}
+	timeout := time.Duration(req.Seconds) * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	body, ct, final, err := read(ctx, req.URL, req.MaxBytes, timeout)
+	if err != nil {
+		var web *mcptools.WebError
+		if errors.As(err, &web) && web.Code != "" {
+			return failure(web.Code)
+		}
+		return failure("public_read_failed")
+	}
+	if body == nil {
+		body = []byte{}
+	}
+	return map[string]any{"ok": true, "url": final, "content_type": ct, "body_base64": body}
+}
+
+func main() {
+	if err := json.NewEncoder(os.Stdout).Encode(handle(os.Stdin)); err != nil {
+		os.Exit(1)
+	}
+}

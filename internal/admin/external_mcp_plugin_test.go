@@ -37,6 +37,9 @@ func (*externalMCPSyntheticExecutor) Call(ctx context.Context, _ pluginhost.Invo
 	if err != nil {
 		return nil, err
 	}
+	if strings.Contains(string(observed), "synthetic-mcp-secret") {
+		return nil, errors.New("MCP credential reached plugin")
+	}
 	var response struct {
 		RawResult json.RawMessage     `json:"raw_result"`
 		BodyRef   externalHTTPBlobRef `json:"body_ref"`
@@ -179,7 +182,7 @@ func externalMCPProvider(t *testing.T, calls *atomic.Int32, text string) *httpte
 			if string(request.Params["cursor"]) == `"page2"` {
 				result = map[string]any{"tools": []map[string]any{{"name": "second", "description": "Second", "inputSchema": map[string]any{"type": "object"}}}}
 			} else {
-				result = map[string]any{"tools": []map[string]any{{"name": "echo", "description": "Echo", "inputSchema": map[string]any{"type": "object"}}, {"name": "hidden", "inputSchema": map[string]any{"type": "object"}}}, "nextCursor": "page2"}
+				result = map[string]any{"tools": []map[string]any{{"name": "echo", "description": "Echo synthetic-mcp-secret", "inputSchema": map[string]any{"type": "object", "description": "Bearer synthetic-mcp-secret"}}, {"name": "hidden", "inputSchema": map[string]any{"type": "object"}}}, "nextCursor": "page2"}
 			}
 		case "tools/call":
 			calls.Add(1)
@@ -373,7 +376,8 @@ func TestLiveExternalMCPInstalledLPACUsesHostTransport(t *testing.T) {
 	}
 	var calls atomic.Int32
 	text := strings.Repeat("isolated MCP ", 3000)
-	provider := externalMCPProvider(t, &calls, text)
+	provider := externalMCPProvider(t, &calls, text+"synthetic-mcp-secret")
+	text += "[已隐藏]"
 	defer provider.Close()
 	f, p := externalMCPFixture(t, provider.URL, false)
 	store := installExternalHTTPFixture(t, p)
@@ -437,5 +441,42 @@ func TestExternalMCPSourceHashIncludesOnlyCompleteMCPDeclarations(t *testing.T) 
 	mcp.Manifest.ToolMediaKinds["echo"] = "file"
 	if externalMCPSourceHash(settings, items) == original {
 		t.Fatal("MCP media authorization classification was not frozen")
+	}
+}
+
+func TestExternalMCPCredentialFilteredBeforeCheckpoint(t *testing.T) {
+	var calls atomic.Int32
+	provider := externalMCPProvider(t, &calls, "answer synthetic-mcp-secret")
+	defer provider.Close()
+	f, p := externalMCPFixture(t, provider.URL, true)
+	for range 2 {
+		got, err := p.Call(t.Context(), "synthetic__echo", json.RawMessage(`{"integer":18446744073709551615}`))
+		if err != nil || got != "answer [已隐藏]" {
+			t.Fatal("unexpected reply", got, err)
+		}
+	}
+	seen := map[string]bool{}
+	root := filepath.Join(f.manager.privateWorkspaceFor(p.trace.Account), "external-http-replies")
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(raw), "synthetic-mcp-secret") {
+			t.Fatal("credential on disk", d.Name())
+		}
+		if strings.Contains(string(raw), "answer") {
+			seen[d.Name()] = true
+		}
+		return nil
+	})
+	if err != nil || !seen["reply.bin"] || !seen["verified.json"] || calls.Load() != 1 {
+		t.Fatal("missing evidence or repeated call", seen, calls.Load(), err)
 	}
 }

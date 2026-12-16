@@ -45,6 +45,7 @@ type pluginMigrationPackage struct {
 	deepSeekSearch bool
 	objectBridge   bool
 	namedSpeech    bool
+	speechRetired  bool
 	localMusic     bool
 	externalSync   bool
 	externalJob    bool
@@ -63,6 +64,7 @@ type pluginMigrationStep struct {
 	ExpectedRevision int                              `json:"expected_config_revision"`
 	LegacyEnabled    bool                             `json:"legacy_enabled"`
 	ProposedEnabled  bool                             `json:"proposed_enabled"`
+	MigrationNotice  string                           `json:"migration_notice,omitempty"`
 	EligibleToEnable bool                             `json:"eligible_to_enable_after_confirmation"`
 	Status           string                           `json:"status"`
 	Values           map[string]json.RawMessage       `json:"values"`
@@ -145,6 +147,7 @@ func migrationCatalog() map[string]pluginMigrationPackage {
 			deepSeekSearch: catalogDeclaresDeepSeekSearch(contract),
 			objectBridge:   catalogDeclaresShareObjectBridge(contract),
 			namedSpeech:    catalogDeclaresNamedSpeech(contract),
+			speechRetired:  retiredSpeechContract(contract),
 			localMusic:     catalogDeclaresLocalMusicBridge(contract),
 			externalSync:   catalogDeclaresExternalSync(contract),
 			externalJob:    catalogDeclaresExternalJob(contract),
@@ -290,6 +293,25 @@ func catalogDeclaresLocalMusicBridge(contract catalog.Contract) bool {
 // Named speech requires an explicit local profile field and the ready named
 // capability.  A cloud TTS package must never acquire a local profile merely
 // because a legacy voice happens to have a familiar display name.
+func retiredSpeechContract(contract catalog.Contract) bool {
+	if contract.Package.ID != "speech" {
+		return false
+	}
+	cloud, named := false, false
+	for _, cap := range contract.Capabilities {
+		if cap.Implementation != "migration-pending" || cap.Discoverable {
+			continue
+		}
+		switch cap.ID {
+		case "speech.synthesize":
+			cloud = true
+		case "speech.synthesize_named":
+			named = true
+		}
+	}
+	return cloud && named
+}
+
 func catalogDeclaresNamedSpeech(contract catalog.Contract) bool {
 	p := contract.Package
 	if p.ID != "speech" || p.Status != "ready" || !migrationStringContains(p.Permissions, "artifact.read") || !migrationStringContains(p.Permissions, "model.invoke") {
@@ -638,6 +660,12 @@ func (m *Manager) pluginMigrationPreviewFor(ctx context.Context, packages map[st
 	}
 	speechStep := migrationStep("speech", packages, speech.TTSEnabled || namedAvailable, speechValues, map[string]pluginMigrationSecret{"tts_key": ttsSecret}, speechUpdate, speechRequired, []string{"asr_*", "music_*", "yue_*", "yue_token"}, "", sources)
 	speechStep.ResourceProof = namedProof
+	if packages["speech"].speechRetired {
+		// The old configuration may be archived disabled. Never advertise the
+		// retired adapter as eligible for activation after administrator review.
+		speechStep.EligibleToEnable = false
+		speechStep.MigrationNotice = "旧 speech 仅保留停用配置。请在 station-speech 重新登记声线，或选择 audio-cpp 离线语音。"
+	}
 	localMusicSecret, localMusicToken := migrationSecret(speech.YuEToken, "speech-config.json:yue_token")
 	musicValues := map[string]json.RawMessage{}
 	musicSecrets := map[string]pluginMigrationSecret{"local_token": localMusicSecret}

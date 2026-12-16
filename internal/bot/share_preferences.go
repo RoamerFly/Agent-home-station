@@ -50,7 +50,7 @@ func (w *Worker) readPreparedPreferredGroupShare(ctx context.Context, character 
 	if w.config.ReadPreferredGroupShare == nil || in == nil || in.Source == nil {
 		return errors.New("share_group_source_unavailable")
 	}
-	readCtx, cancel := context.WithTimeout(w.modelContext(ctx, m.ThreadID, m.ID), 3*time.Minute)
+	readCtx, cancel := context.WithCancel(w.modelContext(ctx, m.ThreadID, m.ID))
 	var summary string
 	var evidence MediaObservationEvidence
 	var err error

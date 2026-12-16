@@ -3,6 +3,7 @@ package station
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -42,6 +43,9 @@ func TestStationWechatOwnerRecallFromDelivery(t *testing.T) {
 				{"id": "one", "authenticated": true, "connection": "online"},
 				{"id": "two", "authenticated": true, "connection": "online"},
 			}})
+		case "GET /v1/accounts/one", "GET /v1/accounts/two":
+			id := filepath.Base(r.URL.Path)
+			write(map[string]any{"id": id, "authenticated": true, "connection": "online", "executionScope": fmt.Sprintf("%064x", id)})
 		case "GET /v1/accounts/one/threads/room@chatroom/messages":
 			if r.URL.Query().Get("cursor") == "" {
 				write(map[string]any{"items": []map[string]any{{"id": "msg_bystander", "serverId": "101", "threadId": "room@chatroom", "direction": "incoming", "body": "synthetic-private-text"}}, "nextCursor": "private-native-cursor"})

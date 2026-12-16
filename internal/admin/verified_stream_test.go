@@ -49,6 +49,13 @@ func TestVerifiedStreamPublishesOnlyCompleteBytesAndPreservesConflicts(t *testin
 			t.Fatal("pending file leaked", files)
 		}
 	}
+	errRevoked := errors.New("synthetic revocation")
+	if err := publishVerifiedStreamChecked(root, "revoked.bin", bytes.NewReader(data), int64(len(data)), hash, func() error { return errRevoked }); !errors.Is(err, errRevoked) {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal("revoked copy was published or not cleaned", files, err)
+	}
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)

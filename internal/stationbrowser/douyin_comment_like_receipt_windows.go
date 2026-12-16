@@ -17,6 +17,7 @@ const douyinCommentDiggPath = "/aweme/v1/web/comment/digg/"
 // A receipt is observed from the page's own request. The host never creates
 // this POST and never retains its URL, signed parameters, or response body.
 type douyinCommentLikeReceipt struct {
+	unlike                                                   bool
 	origin, sessionID, frameID, loaderID, videoID, commentID string
 	mu                                                       sync.Mutex
 	after                                                    float64
@@ -34,7 +35,7 @@ func newDouyinCommentLikeReceipt(target, sessionID, frameID, loaderID string, re
 	u, _ := url.Parse(target)
 	return &douyinCommentLikeReceipt{
 		origin: u.Scheme + "://" + u.Host, sessionID: sessionID,
-		frameID: frameID, loaderID: loaderID, videoID: req.VideoID, commentID: req.CommentID,
+		frameID: frameID, loaderID: loaderID, videoID: req.VideoID, commentID: req.CommentID, unlike: req.Unlike,
 		done: make(chan struct{}),
 	}
 }
@@ -58,7 +59,11 @@ func (l *douyinCommentLikeReceipt) isDiggEndpoint(raw string) bool {
 	return err == nil && u.User == nil && u.Scheme+"://"+u.Host == l.origin && u.Path == douyinCommentDiggPath && u.Fragment == ""
 }
 
-func exactDouyinCommentDiggRequest(rawURL, postData string, hasPostData bool, origin, videoID, commentID string) bool {
+func exactDouyinCommentDiggRequest(rawURL, postData string, hasPostData bool, origin, videoID, commentID string, unlike bool) bool {
+	direction := "1"
+	if unlike {
+		direction = "0"
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.User != nil || u.Scheme+"://"+u.Host != origin || u.Path != douyinCommentDiggPath || u.Fragment != "" {
 		return false
@@ -66,7 +71,7 @@ func exactDouyinCommentDiggRequest(rawURL, postData string, hasPostData bool, or
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil || len(query["cid"]) != 1 || query.Get("cid") != commentID ||
 		len(query["aweme_id"]) != 1 || query.Get("aweme_id") != videoID ||
-		len(query["digg_type"]) != 1 || query.Get("digg_type") != "1" {
+		len(query["digg_type"]) != 1 || query.Get("digg_type") != direction {
 		return false
 	}
 	if hasPostData && postData == "" {
@@ -125,7 +130,7 @@ func (l *douyinCommentLikeReceipt) start(parent context.Context, session readerS
 						continue
 					}
 					if p.FrameID != l.frameID || p.LoaderID != l.loaderID ||
-						!exactDouyinCommentDiggRequest(p.Request.URL, p.Request.PostData, p.Request.HasPostData, l.origin, l.videoID, l.commentID) {
+						!exactDouyinCommentDiggRequest(p.Request.URL, p.Request.PostData, p.Request.HasPostData, l.origin, l.videoID, l.commentID, l.unlike) {
 						l.mu.Lock()
 						l.unsafe = true
 						l.mu.Unlock()

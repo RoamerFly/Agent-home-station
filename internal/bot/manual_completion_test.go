@@ -6,7 +6,71 @@ import (
 	"time"
 
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/linuxnative"
 )
+
+type lateDirectModel struct {
+	started     chan struct{}
+	interrupted chan struct{}
+}
+
+func (m lateDirectModel) Complete(ctx context.Context, _ string) (string, error) {
+	close(m.started)
+	<-ctx.Done()
+	close(m.interrupted)
+	// A provider can still return its answer after the HTTP client cancels.
+	return "must not be sent", nil
+}
+
+func TestManualCompletionInterruptsOnlyMatchingDirectModel(t *testing.T) {
+	event := fixtureEvent("1", "incoming", "friend", "incoming", "remote")
+	source := &fakeSource{messages: map[string]linuxnative.Message{"incoming": fixtureMessage("incoming", "friend", "hello", "incoming")}}
+	sender := &fakeSender{}
+	w := newTestWorker(t, source, &fakeModel{}, sender)
+	model := lateDirectModel{make(chan struct{}), make(chan struct{})}
+	w.model = model
+	w.runtime = &runtimeState{Version: 1, Server: "server-1", Account: "test", Inbox: []inboxItem{{Event: event, Phase: "received"}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); w.handle(ctx, event) }()
+	select {
+	case <-model.started:
+	case <-done:
+		t.Fatal("model not invoked")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	// A different thread may legitimately have the same trace. Its close
+	// request must not cancel the current provider call.
+	wrong, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer stop()
+	if err := w.ManuallyCompleteRound(wrong, "room@chatroom", "incoming"); err != context.DeadlineExceeded {
+		t.Fatal("unrelated cancellation interrupted model", err)
+	}
+	select {
+	case <-model.interrupted:
+		t.Fatal("interrupted another thread")
+	default:
+	}
+	if err := w.ManuallyCompleteRound(ctx, "friend", "incoming"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if sender.calls != 0 || !w.roundClosed("friend", "incoming") || w.runtime.Inbox[0].Phase != "completed" {
+		t.Fatal("late result submitted or closure lost")
+	}
+	again := newTestWorker(t, &fakeSource{}, &fakeModel{}, sender)
+	again.config.StateDir = w.config.StateDir
+	if err := again.loadRuntime("server-1"); err != nil || !again.roundClosed("friend", "incoming") {
+		t.Fatal("closure not durable", err)
+	}
+}
 
 func TestManualCompletionStopsWaitingDeliveryWithoutSending(t *testing.T) {
 	w := newTestWorker(t, &fakeSource{}, &fakeModel{}, &fakeSender{})

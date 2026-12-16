@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -33,6 +34,9 @@ type mediaSender interface {
 	SendMedia(context.Context, string, string, string) (linuxnative.ToolStatus, error)
 }
 type Config struct {
+	// Bind native context to the active per-source worker checkpoint.
+	ScopeHistory          bool
+	HistoryStore          *companion.Store
 	MentionHistoryAllowed func(context.Context, linuxnative.Message) bool
 	// ProtectQuote hides a verified outgoing message whose body belongs to a
 	// private, request-scoped host reply.
@@ -44,7 +48,10 @@ type Config struct {
 	NextMediaResume    func(time.Time) (*MediaResumeRequest, error)
 	MediaResumeResult  func(MediaResumeRequest, MediaResumeResult) error
 	BeforeSubmit       func(context.Context) error
-	ObservationFailed  func(companion.Input, string) error
+	// Only enable when the worker checkpoint is bound to a specific model
+	// source and its authorization is checked again on every completion.
+	ResumeDirectModel bool
+	ObservationFailed func(companion.Input, string) error
 	// PreferredGroupShare is an explicit host rule for a received group share.
 	// It is deliberately separate from free-form conversation preferences: the
 	// host owns both the authorization and the exact card shape that may cause
@@ -69,6 +76,7 @@ type Config struct {
 	AuthorizeMedia          func(companion.Input) bool
 	AuthorizeMediaAsset     func(companion.Input, string, string) bool
 	AuthorizeMediaSubmit    func(context.Context, companion.Input, string, string) bool
+	AuthorizeMediaAttempt   func(context.Context, MediaSeed) bool // All writes, including retries. Read-only receipts remain available.
 	PrepareMediaSource      func(context.Context, companion.Input, string, string) (string, error)
 	AgentTask               func(time.Time, func(string) bool) (*companion.Input, error)
 	AgentTaskDone           func(companion.Input, string) error
@@ -141,6 +149,7 @@ type Worker struct {
 	runtime           *runtimeState
 	replayRequests    chan replayRequest
 	manualCompletions chan manualCompletionRequest
+	directCall        atomic.Pointer[directModelCall]
 	persistErr        error
 	recovering        bool
 	config            Config
@@ -584,6 +593,9 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 			w.addMentionContext(ctx, character, message, mention, &input)
 		} else {
 			w.aggregateConversation(ctx, character, message, &input)
+			if input.IsGroup && character.Config.Permissions.ObserveGroups {
+				w.addOrdinaryGroupContext(ctx, character, message, &input)
+			}
 		}
 		if w.persistErr != nil {
 			return
@@ -606,11 +618,12 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 		}
 		return
 	}
-	modelCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	answer, err := w.model.Complete(w.modelContext(modelCtx, message.ThreadID, message.ID), prompt)
-	cancel()
+	answer, err := w.completeDirect(ctx, message.ThreadID, message.ID, prompt)
+	if ctx.Err() != nil || w.persistErr != nil || w.roundClosed(message.ThreadID, message.ID) {
+		return
+	}
 	if err != nil {
-		if ctx.Err() != nil {
+		if w.config.ResumeDirectModel && w.scheduleModelContinuation(companion.Input{Thread: message.ThreadID, TraceID: message.ID}, err, false) {
 			return
 		}
 		w.config.Log("model_request_failed_after_recovery")
@@ -642,7 +655,7 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 		w.activity(Record{Event: "send_failed", Category: "error", ThreadID: message.ThreadID, MessageID: message.ID, Content: text, Origin: "bot", Status: status, Reason: sending.FailureReason(err), SendID: sending.IntentID(err)})
 		if errors.Is(err, sending.ErrOutcomeUnknown) {
 			w.queuePhase(message.ID, "delivery_waiting")
-			w.activity(Record{Event: "delivery_waiting", Category: "decision", ThreadID: message.ThreadID, MessageID: message.ID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
+			w.activity(Record{Event: "delivery_waiting", ReceiptRef: messageHash(textDeliveryKey(w.source.Account(), message.ThreadID, message.ID, 0)), Category: "decision", ThreadID: message.ThreadID, MessageID: message.ID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
 			w.config.Log("reply_outcome_unknown_queued_for_reconciliation")
 		} else {
 			w.config.Log("reply_failed_not_retried")
@@ -900,6 +913,20 @@ func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engin
 		case <-time.After(w.replyDelay(character)):
 		}
 	}
+	if w.config.ScopeHistory {
+		private, ok := character.Tools.(interface{ PrivateReplyRequired() bool })
+		transient, hasTransient := character.Tools.(interface{ RequestScopedMemory() bool })
+		if input.RequestScopedReply || input.RecoveryPrivacy != nil || input.PrivateQuote != "" || ok && private.PrivateReplyRequired() || hasTransient && transient.RequestScopedMemory() {
+			input.RequestScopedReply = true
+			if item := w.mentionItem(input.Thread, input.TraceID); item != nil {
+				// The tool and its transient authorization are gone after a restart.
+				item.RestrictedReply = true
+				if w.persistErr = w.saveRuntime(); w.persistErr != nil {
+					return
+				}
+			}
+		}
+	}
 	if decision.QuoteReply {
 		input.Directed = true
 	}
@@ -977,7 +1004,7 @@ func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engin
 			w.activity(Record{Event: "send_failed", Category: "error", ThreadID: input.Thread, MessageID: input.TraceID, Content: text, Origin: "bot", Status: status, Reason: sending.FailureReason(err), SendID: sending.IntentID(err)})
 			if errors.Is(err, sending.ErrOutcomeUnknown) {
 				w.queuePhase(input.TraceID, "delivery_waiting")
-				w.activity(Record{Event: "delivery_waiting", Category: "decision", ThreadID: input.Thread, MessageID: input.TraceID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
+				w.activity(Record{Event: "delivery_waiting", ReceiptRef: messageHash(textDeliveryKey(w.source.Account(), input.Thread, input.TraceID, bubble)), Category: "decision", ThreadID: input.Thread, MessageID: input.TraceID, Content: text, Reason: sending.FailureReason(err), Status: "waiting", SendID: sending.IntentID(err), Origin: "bot"})
 				w.config.Log("reply_outcome_unknown_queued_for_reconciliation")
 			} else {
 				w.config.Log("reply_failed_not_retried")
@@ -1084,6 +1111,11 @@ func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engin
 			sendTimeout = 12 * time.Minute
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+		if !w.authorizeMediaSeed(sendCtx, MediaSeed{Trace: input.TraceID, Input: input, SourceID: sourceID, Media: media}) {
+			cancel()
+			w.activity(Record{Event: "media_stopped", Category: "decision", ThreadID: input.Thread, MessageID: input.TraceID, Reason: "media_source_or_authorization_changed", Status: "stopped"})
+			return
+		}
 		status, err := sender.SendMedia(sendCtx, input.Thread, media.Kind, sourceID)
 		cancel()
 		if err != nil {

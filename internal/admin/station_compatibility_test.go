@@ -26,7 +26,7 @@ func TestLocalAndLegacySessionsAreIndependentInOneBrowser(t *testing.T) {
 	if code, _, _ := local.request("GET", "/api/apps", nil, false, false); code != http.StatusUnauthorized {
 		t.Fatalf("legacy session opened the station registry: %d", code)
 	}
-	code, body, _ := local.request("POST", "/api/login", map[string]string{"password": stationPassword}, true, false)
+	code, body, _ := local.request("GET", "/api/session", nil, false, false)
 	var auth struct {
 		CSRF string `json:"csrf"`
 	}

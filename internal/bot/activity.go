@@ -28,7 +28,7 @@ type Record struct {
 	Tool, ToolArgs, TargetURL, Query, Effect                                                                        string
 	DurationMS, Bytes                                                                                               int64
 	MediaCount                                                                                                      int
-	Event, Category, ThreadID, Sender, Content, Reason, Status, MessageID, Origin, SendID                           string
+	Event, Category, ThreadID, Sender, Content, Reason, Status, MessageID, Origin, SendID, ReceiptRef               string
 	ReviewFailure                                                                                                   *companion.ReviewFailure
 	UsageModel, UsagePurpose, UsagePriceSource                                                                      string
 	UsageReported, UsagePriced, CacheHitReported                                                                    bool
@@ -68,6 +68,9 @@ func (w *Worker) recordIncoming(m linuxnative.Message) {
 			if item.Event.Data.MessageID == m.ID {
 				if item.ReceivedRecorded {
 					return
+				}
+				if w.config.ScopeHistory && m.Direction == "incoming" && item.Event.Data.ThreadID == m.ThreadID && item.Event.Data.Direction == m.Direction && m.AccountID == w.runtime.Account && w.allowed[m.ThreadID] && !m.IsPassiveNotice() {
+					item.HistoryHash = historyHash(m)
 				}
 				item.ReceivedRecorded = true
 				w.persistErr = w.saveRuntime()

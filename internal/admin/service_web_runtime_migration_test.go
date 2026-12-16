@@ -19,7 +19,8 @@ import (
 	"wechat-bot/internal/pluginruntime"
 )
 
-func TestWebPublicProxyBindsQueryBackendURLAndRequestedLimits(t *testing.T) {
+func publicWebSearchFixture(t *testing.T) (*permittedTools, pluginhost.Job, pluginhost.Capability) {
+	t.Helper()
 	_, p, store, job, cap := deepSeekWebJob(t)
 	i, err := store.Installed(t.Context(), job.Plugin)
 	if err != nil {
@@ -41,6 +42,11 @@ func TestWebPublicProxyBindsQueryBackendURLAndRequestedLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	job.ConfigRevision = strconv.Itoa(configuration.Revision)
+	return p, job, cap
+}
+
+func TestWebPublicProxyBindsQueryBackendURLAndRequestedLimits(t *testing.T) {
+	p, job, cap := publicWebSearchFixture(t)
 	job.Arguments = json.RawMessage(`{"query":"合成 query","max_bytes":196608,"timeout_seconds":45}`)
 	calls := 0
 	policy := servicePluginPolicy{p: p, observed: map[string]bool{}, read: func(_ context.Context, u string, maximum int64, timeout time.Duration) ([]byte, string, string, error) {
@@ -76,7 +82,7 @@ func TestWebPublicProxyBindsQueryBackendURLAndRequestedLimits(t *testing.T) {
 }
 
 func TestWebSearchDefaultPublicReadReachesHostTransport(t *testing.T) {
-	_, p, _, job, cap := deepSeekWebJob(t)
+	p, job, cap := publicWebSearchFixture(t)
 	job.Arguments = json.RawMessage(`{"query":"测试 搜索"}`)
 	job.Tool, cap.ID = "web.search", "web.search"
 	calls := 0
@@ -447,5 +453,43 @@ func TestLiveBilibiliAudioAliasFromGroup(t *testing.T) {
 				t.Fatal("audio file was not staged for reuse", err)
 			}
 		}
+	}
+}
+
+func TestWebDeepSeekFallbackRequiresSameFailedRequest(t *testing.T) {
+	_, p, _, job, cap := deepSeekWebJob(t)
+	route := json.RawMessage(`{"route":"deepseek-search","body":{"query":"synthetic search","count":9,"need_content":false},"max_bytes":196608,"timeout_seconds":45}`)
+	index := json.RawMessage(`{"url":"https://www.bing.com/search?q=synthetic+search&format=rss","max_bytes":196608,"timeout_seconds":45}`)
+	calls := 0
+	var outcome error
+	policy := servicePluginPolicy{p: p, observed: map[string]bool{}, deepseek: map[string]deepSeekSearchEvidence{}, post: func(context.Context, string, map[string]string, json.RawMessage, int64, time.Duration) (json.RawMessage, error) {
+		return json.RawMessage(`{"results":[]}`), outcome
+	}, read: func(_ context.Context, u string, _ int64, _ time.Duration) ([]byte, string, string, error) {
+		calls++
+		return []byte("synthetic"), "text/plain", u, nil
+	}}
+	read := func(j pluginhost.Job, want bool) {
+		t.Helper()
+		before := calls
+		_, err := policy.Service(t.Context(), j, cap, "wechat/http_read", index)
+		if (err == nil) != want || (calls == before+1) != want {
+			t.Fatal("unexpected public access", err, calls)
+		}
+	}
+	for _, failure := range []error{context.Canceled, errors.New("synthetic provider failure"), nil} {
+		outcome = failure
+		if _, err := policy.Service(t.Context(), job, cap, "wechat/http_route", route); (err == nil) != (failure == nil) {
+			t.Fatal(err)
+		}
+		read(job, failure != nil && failure != context.Canceled)
+		other := job
+		other.ID = "different"
+		read(other, false)
+		other = job
+		other.Arguments = json.RawMessage(strings.Replace(string(job.Arguments), `"count":9`, `"count":10`, 1))
+		read(other, false)
+	}
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 }

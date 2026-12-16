@@ -57,6 +57,14 @@ type stationWechatOwnerPreview struct {
 }
 
 func readStationWechatOwner(w *stationWechatWorker, account string) (stationWechatOwnerState, error) {
+	state, err := loadStationWechatOwner(w, account)
+	if err == nil && state.Account != account {
+		return stationWechatOwnerState{}, apphost.ErrUnavailable
+	}
+	return state, err
+}
+
+func loadStationWechatOwner(w *stationWechatWorker, account string) (stationWechatOwnerState, error) {
 	state := stationWechatOwnerState{Account: account}
 	root, err := workspacefs.OpenPath(w.dir)
 	if err != nil {
@@ -67,7 +75,7 @@ func readStationWechatOwner(w *stationWechatWorker, account string) (stationWech
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
-	if err != nil || json.Unmarshal(raw, &state) != nil || state.Account != account || state.Revision < 1 {
+	if err != nil || json.Unmarshal(raw, &state) != nil || state.Revision < 1 {
 		return stationWechatOwnerState{}, apphost.ErrUnavailable
 	}
 	if b := state.Binding; b != nil {

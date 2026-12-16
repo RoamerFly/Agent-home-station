@@ -1,22 +1,14 @@
-"""Isolated speech plugin.  It has no direct network, media or credential access."""
-import importlib.util
+"""Retired speech endpoint. No legacy request may reach a provider."""
 import json
-from pathlib import Path
 import re
 import sys
 
 FRAME_LIMIT = 8 * 1024 * 1024
-spec = importlib.util.spec_from_file_location("cloud_tts", Path(__file__).with_name("cloud_tts.py"))
-cloud_tts = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(cloud_tts)
-named_spec = importlib.util.spec_from_file_location("named_voice", Path(__file__).with_name("named_voice.py"))
-named_voice = importlib.util.module_from_spec(named_spec)
-named_spec.loader.exec_module(named_voice)
 
 
 class Wire:
     def __init__(self, incoming, outgoing):
-        self.incoming, self.outgoing, self.sequence = incoming, outgoing, 0
+        self.incoming, self.outgoing = incoming, outgoing
 
     def read(self):
         line = self.incoming.readline(FRAME_LIMIT + 1)
@@ -36,21 +28,8 @@ class Wire:
         self.outgoing.write(raw + "\n")
         self.outgoing.flush()
 
-    def host(self, method, params):
-        self.sequence += 1
-        identity = "speech-model-" + str(self.sequence)
-        self.write({"jsonrpc": "2.0", "id": identity, "method": method, "params": params})
-        reply = self.read()
-        if reply.get("jsonrpc") != "2.0" or reply.get("id") != identity:
-            raise ValueError("host_response_identity_mismatch")
-        if "error" in reply:
-            raise ValueError("host_service_denied_or_failed")
-        if not isinstance(reply.get("result"), dict):
-            raise ValueError("invalid_host_response")
-        return reply["result"]
-
     def serve(self):
-        initialized, configuration = False, {}
+        initialized = False
         while True:
             try:
                 request = self.read()
@@ -63,24 +42,16 @@ class Wire:
                     raise ValueError("invalid_protocol")
                 method = request.get("method")
                 if method == "initialize":
-                    configuration = request.get("params", {}).get("_meta", {}).get("wechat/configuration", {}).get("values", {})
-                    if not isinstance(configuration, dict):
-                        raise ValueError("invalid_configuration")
                     initialized = True
-                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "speech", "version": "0.3.0"}}
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                              "serverInfo": {"name": "speech", "version": "0.3.6"}}
                 elif method == "ping" and initialized:
                     result = {}
+                elif method == "tools/list" and initialized:
+                    result = {"tools": []}
                 elif method == "tools/call" and initialized:
-                    params = request.get("params")
-                    call_id = params.get("_meta", {}).get("station/call_id") if isinstance(params, dict) else None
-                    if not isinstance(call_id, str) or len(call_id) != 64:
-                        raise ValueError("host_context_required")
-                    if params.get("name") == "speech.synthesize_named":
-                        result = named_voice.synthesize(params.get("arguments"), configuration, lambda value: self.host("wechat/local_speech", value))
-                    elif params.get("name") == "speech.synthesize":
-                        result = cloud_tts.synthesize(params.get("arguments"), configuration, lambda value: self.host("wechat/model_request", value))
-                    else:
-                        raise ValueError("capability_unavailable")
+                    result = {"ok": False, "error": "speech_plugin_migration_required",
+                              "message": "旧语音入口已退役，请在 station-speech 重新登记声线，或选择 audio-cpp 离线语音。"}
                 else:
                     raise ValueError("method_unavailable")
             except (ValueError, KeyError, TypeError, LookupError, AttributeError, RecursionError) as error:

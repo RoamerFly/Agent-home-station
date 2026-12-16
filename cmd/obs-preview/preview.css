@@ -1,0 +1,5 @@
+body { display: block; overflow: auto; }
+#preview { max-width: 46rem; margin: var(--s-5) auto; padding: var(--s-3); }
+@media (max-width: 36rem) {
+  #preview .obs-preview-config { grid-template-columns: 1fr; }
+}

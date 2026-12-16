@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +25,12 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
+		comfyCaller
+		comfyHistoryPage
+		ArtifactID string                     `json:"artifact_id,omitempty"`
 		RequestID  string                     `json:"request_id"`
+		AppID      string                     `json:"app_id,omitempty"`
+		SharedOnly bool                       `json:"shared_only,omitempty"`
 		Action     string                     `json:"action"`
 		WorkflowID string                     `json:"workflow_id"`
 		Inputs     map[string]json.RawMessage `json:"inputs"`
@@ -36,13 +42,42 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	if !websession.Decode(w, r, &request) {
 		return
 	}
+	if request.comfyHistoryPage != (comfyHistoryPage{}) && (request.Action != "jobs" || request.Limit < 0 || request.BeforeJobID != "" && !validLocalRVCHex(request.BeforeJobID, 64)) {
+		websession.Fail(w, 400, "ComfyUI 历史分页参数无效")
+		return
+	}
 	if !identity.ValidPathID(request.RequestID) || len(request.RequestID) > 128 {
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 请求编号无效")
+		return
+	}
+	if !request.comfyCaller.valid(request.AppID, request.Action, request.JobID) || (request.Action != "artifact" && request.ArtifactID != "") {
+		websession.Fail(w, 400, "ComfyUI 会话标识无效")
+		return
+	}
+	if request.AppID != "" && companion.LocalCreatorThread("owner", request.AppID) == "" {
+		websession.Fail(w, http.StatusBadRequest, "创作者工作台标识无效")
+		return
+	}
+	// Owner status and cancellation remain available after the application is paused.
+	if request.AppID != "" && request.Action != "job" && request.Action != "jobs" && !h.applicationEnabled(request.AppID) {
+		websession.Fail(w, 409, "工作台未登记或已暂停，请在应用中心检查状态")
 		return
 	}
 	var tool string
 	var args json.RawMessage
 	switch request.Action {
+	case "artifact":
+		if request.Scope == "" || request.JobID != "" || !strings.HasPrefix(request.ArtifactID, "work-") || !validLocalRVCHex(strings.TrimPrefix(request.ArtifactID, "work-"), 64) {
+			websession.Fail(w, 400, "需要微信会话和成品编号")
+			return
+		}
+		id, ok := h.comfyAttachmentJob(r.Context(), request.comfyCaller, request.ArtifactID)
+		if !ok {
+			websession.Fail(w, 409, "该会话没有可用成品")
+			return
+		}
+		websession.Respond(w, 200, map[string]any{"result": map[string]any{"artifact_id": request.ArtifactID, "job_id": id, "wechat_scope": request.Scope}})
+		return
 	case "workflows":
 		if request.WorkflowID != "" || request.JobID != "" || request.Title != "" || len(request.Inputs) != 0 {
 			websession.Fail(w, http.StatusBadRequest, "工作流列表不需要其他参数")
@@ -93,9 +128,17 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusBadRequest, "ComfyUI 操作无效")
 		return
 	}
+	resources := request.Action == "files" || request.Action == "register" || request.Action == "models"
+	if request.Action != "job" && request.Action != "jobs" {
+		grants, err := h.grants.load()
+		if err != nil || !grants.Media || resources && (!grants.Files || request.SharedOnly) {
+			websession.Fail(w, http.StatusForbidden, "本次操作所需的文件或媒体授权未开启")
+			return
+		}
+	}
 	var pendingView map[string]any
 	if request.Action == "jobs" || request.Action == "job" && request.JobAction == "status" {
-		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID)
+		view, err := h.comfyDirectSnapshot(r.Context(), request.JobID, request.AppID, request.comfyCaller, request.comfyHistoryPage)
 		if err != nil {
 			websession.Fail(w, http.StatusConflict, "ComfyUI 作业查询失败："+comfyDirectReason(err))
 			return
@@ -107,6 +150,11 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 			if state, _ := view["state"].(string); state == "finalizing" ||
 				(state == "failed" || state == "cancelled") && view["persisted_state"] != nil {
 				pendingView = view
+				// Finalize the same job selected by the scoped latest-job lookup.
+				if request.JobID == "" {
+					request.JobID, _ = view["job_id"].(string)
+					args, _ = json.Marshal(map[string]string{"job_id": request.JobID, "action": "status"})
+				}
 			}
 		}
 		if pendingView == nil {
@@ -128,10 +176,23 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusConflict, "本机身份或记录不可用")
 		return
 	}
+	if request.AppID != "" {
+		input.Thread = companion.LocalCreatorThread(input.Sender, request.AppID)
+	}
 	// Keep only a digest in the local transcript. The actual arguments remain
 	// in the tool checkpoint and project job rather than bloating future chats.
-	digest := sha256.Sum256(append([]byte(request.Action+":"), args...))
+	actionKey := request.Action
+	if request.Scope != "" {
+		actionKey += ":" + request.Scope
+	}
+	if request.SharedOnly {
+		actionKey = "shared:" + actionKey
+	}
+	digest := sha256.Sum256(append([]byte(actionKey+":"), args...))
 	text := "微信 ComfyUI 工具调用 " + request.Action + " " + hex.EncodeToString(digest[:])
+	if request.AppID != "" {
+		text = "创作者工作台 ComfyUI " + request.Action + " " + hex.EncodeToString(digest[:])
+	}
 	input.Text, input.OriginalText, input.TraceID = text, &text, request.RequestID
 	input.MessageTime = time.Now().UTC().Format(time.RFC3339Nano)
 	input.Source = &companion.SourceRef{MessageID: request.RequestID}
@@ -150,13 +211,21 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 				if prior.Completed {
 					state = "legacy_completed"
 				}
-				websession.Respond(w, http.StatusOK, map[string]any{"result": map[string]any{"state": state, "messages": prior.Messages}, "reused": true})
+				// A legacy model reply can contain private workflow details.
+				// Only report the deduplication state across authorization changes.
+				websession.Respond(w, http.StatusOK, map[string]any{"result": map[string]any{"state": state}, "reused": true})
 				return
 			}
 			websession.Fail(w, http.StatusConflict, "同一 ComfyUI 请求编号的参数已变化")
 			return
 		}
 		input.MessageTime = prior.OccurredAt
+		if prior.Completed && (resources || request.Action == "workflows") {
+			// A completed read may contain data no longer granted. Never
+			// replay stored contents or apply an old mutation a second time.
+			websession.Fail(w, http.StatusConflict, "该资源请求已处理，请使用新请求编号重新查阅当前状态")
+			return
+		}
 		if prior.Completed {
 			if len(prior.Messages) != 1 || !json.Valid([]byte(prior.Messages[0])) {
 				websession.Fail(w, http.StatusConflict, "原 ComfyUI 请求结果不可用")
@@ -178,6 +247,8 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 	input.Source, _ = store.SourceForInput(input)
 	tools := h.tools(store, input)
 	tools.run = run
+	tools.comfySharedOnly = request.SharedOnly
+	tools.comfyCaller = request.comfyCaller
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	stop := context.AfterFunc(h.ctx, cancel)
@@ -187,11 +258,46 @@ func (h *localChatService) comfyDirect(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, http.StatusConflict, "ComfyUI 工具执行未完成："+comfyDirectReason(err))
 		return
 	}
-	if err := store.AcceptLocalConversation(ctx, input, []string{result}, localConversationConfig(""), time.Now().UTC()); err != nil {
+	saved := result
+	if resources || request.Action == "workflows" {
+		if err := tools.ValidateGenerationSources(ctx); err != nil {
+			websession.Fail(w, http.StatusConflict, "资源授权已变化")
+			return
+		}
+		saved = `{"resource_checked":true}`
+	}
+	if err := store.AcceptLocalConversation(ctx, input, []string{saved}, localConversationConfig(""), time.Now().UTC()); err != nil {
 		websession.Fail(w, http.StatusServiceUnavailable, "ComfyUI 作业已执行但结果未能保存，请按原请求编号查询")
 		return
 	}
 	websession.Respond(w, http.StatusOK, map[string]any{"result": json.RawMessage(result)})
+}
+
+// WeChat may stage only a still-live output of its own completed job. The
+// artifact store records the producing job, so this never scans unrelated jobs.
+func (h *localChatService) comfyAttachmentJob(ctx context.Context, caller comfyCaller, id string) (string, bool) {
+	grants, err := h.grants.load()
+	if err != nil || !grants.Media || h.projectTools == nil || h.home.artifacts == nil {
+		return "", false
+	}
+	_, in, err := h.conversation()
+	if err != nil {
+		return "", false
+	}
+	host, err := h.projectTools.forFish(in.Account)
+	if err != nil {
+		return "", false
+	}
+	a, err := h.home.artifacts.read(id)
+	if err != nil || a.ID != id || a.Owner != in.Sender || a.Fish != in.Account || !validLocalRVCHex(a.Request, 64) || !h.home.artifacts.sourceValid(a) {
+		return "", false
+	}
+	job, err := host.store.Job(ctx, a.Request)
+	if err != nil || job.Plugin != localComfyPackage || job.Tool != localComfyCapability || job.Context.Account != in.Account || job.Context.Requester != in.Sender || job.Context.Thread != in.Thread ||
+		!caller.allows(job, in.Thread) || job.State != "completed" || job.CancelRequested || !slices.Contains(job.Artifacts, id) {
+		return "", false
+	}
+	return job.ID, true
 }
 
 func comfyDirectReason(err error) string {

@@ -499,6 +499,15 @@ def _speech_plan(repo: Path, root: Path, speech: dict[str, Any]) -> tuple[dict[s
         enabled = True
     step = _step("speech", _package(repo, "speech"), enabled, values, {"tts_key": key_report}, required,
                  ["asr_*", "music_*", "yue_*", "yue_token"], profile_id=profile_id, resource_proof=proof)
+    caps, error = _read_json(repo / "plugins/speech/capabilities.json", required=True)
+    rows = caps.get("capabilities") if not error else None
+    if isinstance(rows, list):
+        retired = {item.get("id") for item in rows if isinstance(item, dict)
+                   and isinstance(item.get("id"), str) and item.get("implementation") == "migration-pending"
+                   and item.get("discoverable") is False}
+        if {"speech.synthesize", "speech.synthesize_named"} <= retired:
+            step["eligible_to_enable_after_confirmation"] = False
+            step["migration_notice"] = "旧 speech 仅保留停用配置。请在 station-speech 重新登记声线，或选择 audio-cpp 离线语音。"
     return step, {"speech.tts_key": key} if key else {}
 
 

@@ -79,7 +79,7 @@ func TestCachedRecordingTranscriptionUsesAuthorizedStationAudio(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/login":
+		case "/api/session":
 			http.SetCookie(w, &http.Cookie{Name: "station", Value: "synthetic-session"})
 			w.Write([]byte(`{"authenticated":true,"csrf":"fixture-csrf"}`))
 		case stationASRPath:

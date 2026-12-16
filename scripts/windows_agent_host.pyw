@@ -228,6 +228,7 @@ def run(request_path):
     path = Path(request_path)
     directory = path.parent
     result = {"exit_code": -1}
+    profiles = []
     try:
         request = json.loads(path.read_text(encoding="utf8"))
         if request.get("sandbox") is not True: raise RuntimeError("sandbox_required: unrestricted Windows execution is disabled")
@@ -247,11 +248,26 @@ def run(request_path):
         timeout = request.get("timeout_seconds")
         if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0):
             raise ValueError("invalid_execution_timeout")
-        _watch_parent(request, policy == "registry-read-offline-speech-v1")
+        project = request.get("ephemeral_project", False)
+        if project and (direct is None or command or policy or request.get("music_registration")):
+            raise ValueError("invalid_project_request")
+        if project:
+            # Keep the broker lease until cleanup and atomic result publication.
+            import msvcrt
+            project_lease = directory.with_suffix(".broker").open("a+b")
+            project_lease.seek(0)
+            msvcrt.locking(project_lease.fileno(), msvcrt.LK_NBLCK, 1)
+            result["project_run"] = directory.name
+        _watch_parent(request, project or policy == "registry-read-offline-speech-v1")
         deadline = time.monotonic() + timeout if timeout else None
         if policy == "registry-read-offline-speech-v1":
             _scrub_offline_speech_request(path, request)
-        direct, training = training_mount(request, direct, command)
+        if project:
+            # No legacy discovery of training or media dependencies here.
+            path.unlink()
+            training = []
+        else:
+            direct, training = training_mount(request, direct, command)
         if (directory / "cancel").exists() or deadline is not None and time.monotonic() >= deadline:
             result["cancelled"] = (directory / "cancel").exists()
             result["timed_out"] = deadline is not None and time.monotonic() >= deadline
@@ -280,7 +296,8 @@ def run(request_path):
             process = launch(argv, request["cwd"], request["roots"], readonly, output, diagnostic if direct is not None else None,
                              music_runtime=policy == "registry-read-private-network-v1",
                              speech_runtime=policy == "registry-read-offline-speech-v1",
-                             environment=request.get("environment"))
+                             environment=request.get("environment"),
+                             temporary_profiles=profiles if project else None)
             (directory / "running.json").write_text(json.dumps({"pid": process.pid, "helper_pid": os.getpid(), "started": time.time()}), encoding="utf8")
             while process.poll() is None:
                 if (directory / "cancel").exists() or deadline is not None and time.monotonic() >= deadline:
@@ -294,6 +311,12 @@ def run(request_path):
     except Exception as error:
         # Only a local diagnostic. Command/output files stay in the private spool.
         result["error"] = type(error).__name__ + ": " + str(error)
+    finally:
+        for profile in profiles:
+            delete = ctypes.WinDLL("userenv").DeleteAppContainerProfile
+            delete.argtypes = [wintypes.LPCWSTR]
+            if delete(profile) != 0:
+                result["profile_cleanup_failed"] = True
     result["finished"] = time.time()
     pending = directory / "result.pending"
     pending.write_text(json.dumps(result), encoding="utf8")

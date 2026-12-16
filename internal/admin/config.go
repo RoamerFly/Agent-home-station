@@ -22,7 +22,8 @@ import (
 
 type GroupRule = wechatapp.LegacyGroupRule
 type Config struct {
-	PrivateAllFriends bool `json:"private_all_friends"`
+	AI                *DesktopAI `json:"desktop_ai,omitempty"`
+	PrivateAllFriends bool       `json:"private_all_friends"`
 	friendIDs         []string
 	Behavior          bot.Options      `json:"behavior"`
 	Provider          string           `json:"provider"`
@@ -59,6 +60,11 @@ func defaults() Config {
 func (c Config) view() ConfigView {
 	present := c.APIKey != ""
 	c.APIKey = ""
+	if c.AI != nil {
+		safe := *c.AI
+		safe.Grant, safe.Station, safe.Persona = "", "", ""
+		c.AI = &safe
+	}
 	return ConfigView{c, present}
 }
 
@@ -126,7 +132,7 @@ func validate(c Config) error {
 		}
 		proactiveSeen[id] = true
 	}
-	if c.Enabled && (c.APIKey == "" || len(c.allowed()) == 0 && !(c.PrivateEnabled && c.PrivateAllFriends)) {
+	if c.Enabled && (c.APIKey == "" && !c.linked() || len(c.allowed()) == 0 && !(c.PrivateEnabled && c.PrivateAllFriends)) {
 		return errors.New("启动前请先配置 API Key，并启用至少一个回复会话")
 	}
 	return nil

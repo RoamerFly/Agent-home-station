@@ -24,9 +24,12 @@ import (
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/linuxnative"
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/workbench/wechatcoord"
 )
 
 func TestLocalWechatLegacyImportKeepsEvidenceWithoutReplay(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	base := t.TempDir()
 	host, work, snapshot := filepath.Join(base, "host"), filepath.Join(base, "workspace"), filepath.Join(base, "snapshot")
 	// The WeChat cutover runs on the same station that already imported its
@@ -129,7 +132,7 @@ func TestLocalWechatLegacyImportKeepsEvidenceWithoutReplay(t *testing.T) {
 			if online {
 				connection = "online"
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": account, "storageMode": "managed", "authenticated": online, "connection": connection})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": account, "storageMode": "managed", "authenticated": online, "connection": connection, "executionScope": strings.Repeat("a", 64)})
 		case "/v1/accounts/four/sends/job-pending":
 			receiptReads.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": "job-pending", "accountId": "four", "threadId": "filehelper", "kind": "text", "state": "accepted", "serverId": "69234"})
@@ -780,7 +783,7 @@ func TestLocalWechatLegacyImportKeepsEvidenceWithoutReplay(t *testing.T) {
 		case "/v1/accounts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]string{{"id": "one"}}})
 		case "/v1/accounts/one":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": "one", "storageMode": "managed", "authenticated": true, "connection": "online"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "one", "storageMode": "managed", "authenticated": true, "connection": "online", "executionScope": strings.Repeat("a", 64)})
 		default:
 			unexpectedRequest.Store(true)
 			w.WriteHeader(http.StatusNotFound)
@@ -1494,7 +1497,7 @@ func TestLocalWechatLegacyImportKeepsEvidenceWithoutReplay(t *testing.T) {
 	checkReadiness("blocked", "verified", "signed_out", "尚未在线")
 	statusReply.Store(map[string]any{"id": "two", "storageMode": "managed", "authenticated": true, "connection": "online"})
 	checkReadiness("blocked", "verified", "pending", "托管登录状态")
-	statusReply.Store(map[string]any{"id": "one", "storageMode": "managed", "authenticated": true, "connection": "online"})
+	statusReply.Store(map[string]any{"id": "one", "storageMode": "managed", "authenticated": true, "connection": "online", "executionScope": strings.Repeat("a", 64)})
 	checkReadiness("owner_identity_check", "verified", "online", "")
 	if _, err := running.chat.wechat.SetConnectionRunning(t.Context(), releaseReq.ConnectionID, true); !errors.Is(err, apphost.ErrLifecycleCutover) {
 		t.Fatal("read-only readiness permitted the frozen worker to start", err)
@@ -1567,7 +1570,15 @@ func TestLocalWechatLegacyImportKeepsEvidenceWithoutReplay(t *testing.T) {
 	startReceiver(running)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		raw, err := os.ReadFile(filepath.Join(runtimeDir, "queue", "checkpoint.json"))
+		binding, err := wechatcoord.ReadBinding(runtimeDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queue := filepath.Join(runtimeDir, "queue")
+		if binding.Epoch != "" {
+			queue = filepath.Join(queue, "login-"+binding.Epoch)
+		}
+		raw, err := os.ReadFile(filepath.Join(queue, "checkpoint.json"))
 		if err == nil && bytes.Contains(raw, []byte("receiver-dataset")) {
 			break
 		}
@@ -1746,8 +1757,14 @@ func (f earlyWriteFixtureNative) WorkerSender(context.Context, string) (*linuxna
 }
 
 func TestWechatPlatformFenceKeepsWritesAdmittedBeforeWorkerCreation(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	started, finish := make(chan struct{}), make(chan struct{})
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			json.NewEncoder(w).Encode(map[string]any{"id": "one", "authenticated": true, "connection": "online", "executionScope": strings.Repeat("a", 64)})
+			return
+		}
 		close(started)
 		w.(http.Flusher).Flush()
 		select {

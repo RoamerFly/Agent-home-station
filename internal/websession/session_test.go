@@ -1,6 +1,7 @@
 package websession
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,5 +71,46 @@ func TestExpiredSessionCannotAuthorizeFollowupOrProtectedRoute(t *testing.T) {
 	}
 	if _, _, ok := store.Lookup(next); ok || len(store.sessions) != 0 {
 		t.Fatal("expired session survived a follow-up lookup")
+	}
+}
+
+func TestProtectDistinguishesStaleTokenFromForeignOrigin(t *testing.T) {
+	const origin = "http://127.0.0.1:8082"
+	store, err := New("synthetic-password", origin, "fixture_session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := httptest.NewRecorder()
+	if !store.AutoLogin(session, httptest.NewRequest(http.MethodGet, origin+"/api/session", nil)) {
+		t.Fatal("local session not created")
+	}
+	cookie := session.Result().Cookies()[0]
+	token := session.Header().Get("X-CSRF-Token")
+	handler := store.Protect(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, tc := range []struct {
+		name, origin, token, code string
+		status                    int
+	}{
+		{"stale token", origin, "stale", "csrf_mismatch", http.StatusForbidden},
+		{"foreign origin", "https://foreign.example", token, "", http.StatusForbidden},
+		{"current token", origin, token, "", http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, origin+"/api/local/settings", nil)
+			req.AddCookie(cookie)
+			req.Header.Set("Origin", tc.origin)
+			req.Header.Set("X-CSRF-Token", tc.token)
+			res := httptest.NewRecorder()
+			handler(res, req)
+			if res.Code != tc.status {
+				t.Fatalf("status = %d, want %d", res.Code, tc.status)
+			}
+			if res.Code == http.StatusForbidden {
+				var body map[string]string
+				if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || body["code"] != tc.code {
+					t.Fatalf("unexpected response %q, err %v", res.Body.String(), err)
+				}
+			}
+		})
 	}
 }

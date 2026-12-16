@@ -86,6 +86,9 @@ func (e *externalSyntheticExecutor) Call(ctx context.Context, _ pluginhost.Invoc
 	}
 	var reply externalHTTPObservation
 	_ = json.Unmarshal(observed, &reply)
+	if data, err := base64.StdEncoding.DecodeString(reply.BodyBase64); err != nil || bytes.Contains(data, []byte("synthetic-host-secret")) {
+		return nil, errors.New("credential reached synthetic executor")
+	}
 	if name == externalPollCapability {
 		return syntheticExternalPollReply(args, reply)
 	}
@@ -186,14 +189,14 @@ func TestExternalHTTPControllerUsesOneBoundHostRequestAndPrivateCheckpoint(t *te
 			t.Error(body)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"result":{"text":"actual synthetic response"}}`))
+		_, _ = w.Write([]byte(`{"result":{"text":"actual synthetic response synthetic-host-secret"}}`))
 	}))
 	defer server.Close()
-	_, p, store := externalHTTPFixture(t, server.URL)
+	f, p, store := externalHTTPFixture(t, server.URL)
 	args := json.RawMessage(`{"input":"synthetic"}`)
 	for range 2 {
 		result, err := p.Call(t.Context(), externalTestName, args)
-		if err != nil || !strings.Contains(result, "actual synthetic response") {
+		if err != nil || !strings.Contains(result, "actual synthetic response [已隐藏]") || strings.Contains(result, "synthetic-host-secret") {
 			t.Fatal(result, err)
 		}
 	}
@@ -205,6 +208,12 @@ func TestExternalHTTPControllerUsesOneBoundHostRequestAndPrivateCheckpoint(t *te
 		t.Fatal(page, err)
 	}
 	job := page.Items[0]
+	for _, name := range []string{"reply.bin", "verified.json"} {
+		data, err := os.ReadFile(filepath.Join(f.manager.privateWorkspaceFor(p.trace.Account), "external-http-replies", job.ID, name))
+		if err != nil || !bytes.Contains(data, []byte("actual synthetic response [已隐藏]")) || bytes.Contains(data, []byte("synthetic-host-secret")) {
+			t.Fatal("unsafe or missing private checkpoint", name, err)
+		}
+	}
 	if strings.Contains(string(job.Arguments), server.URL) || strings.Contains(string(job.Arguments), "synthetic-host-secret") || strings.Contains(string(job.Arguments), "Authorization") || strings.Contains(string(job.Result), "actual synthetic response") {
 		t.Fatal("endpoint/credential entered package arguments or response escaped private checkpoint")
 	}

@@ -16,7 +16,7 @@ import (
 
 func surfFollowupFixture(t *testing.T) (*surfShareFixture, *localDouyinWebLogin, string, *localSurfActionWorker) {
 	t.Helper()
-	x, m, scope := surfAppFixture(t)
+	x, m, scope := surfFixtureFor(t, true)
 	h := x.f.handler.chat
 	h.surfActions.cancel()
 	<-h.surfActions.done
@@ -85,6 +85,9 @@ func TestSurfActionFollowupWaitsReopensAndResumesOriginal(t *testing.T) {
 	m.interact = func(ctx context.Context, _ string, in stationbrowser.DouyinInteractionRequest, authorize func() error) (stationbrowser.DouyinInteractionResult, error) {
 		if in.Submitted {
 			t.Error("unexpected receipt lookup before first submission")
+		}
+		if err := in.BindCreator("synthetic-account"); err != nil {
+			return stationbrowser.DouyinInteractionResult{}, err
 		}
 		if err := in.BeforeSubmit(ctx); err != nil {
 			return stationbrowser.DouyinInteractionResult{}, err
@@ -165,6 +168,9 @@ func TestSurfActionFollowupUnknownKeepsMissingRemoteIDUnqueriedAfterReconstructi
 			queries.Add(1)
 			return stationbrowser.DouyinInteractionResult{State: "unknown", Submitted: true, Code: "receipt_pending"}, nil
 		}
+		if err := in.BindCreator("synthetic-account"); err != nil {
+			return stationbrowser.DouyinInteractionResult{}, err
+		}
 		if err := in.BeforeSubmit(ctx); err != nil {
 			return stationbrowser.DouyinInteractionResult{}, err
 		}
@@ -230,6 +236,9 @@ func TestSurfActionFollowupPauseAndRevokeBlockEffect(t *testing.T) {
 				if mode == "pause_at_submit" {
 					pause()
 				}
+				if err := in.BindCreator("synthetic-account"); err != nil {
+					return stationbrowser.DouyinInteractionResult{}, err
+				}
 				if err := in.BeforeSubmit(ctx); err != nil {
 					return stationbrowser.DouyinInteractionResult{}, err
 				}
@@ -273,6 +282,9 @@ func TestSurfActionFollowupConcurrentLeaseAndCancellation(t *testing.T) {
 		callbacks.Add(1)
 		close(entered)
 		<-release
+		if err := in.BindCreator("synthetic-account"); err != nil {
+			return stationbrowser.DouyinInteractionResult{}, err
+		}
 		if err := in.BeforeSubmit(ctx); err != nil {
 			return stationbrowser.DouyinInteractionResult{}, err
 		}
@@ -331,6 +343,9 @@ func TestSurfActionFollowupQueryRechecksSource(t *testing.T) {
 			}
 			queries.Add(1)
 			return stationbrowser.DouyinInteractionResult{State: "unknown", Code: "receipt_pending", Submitted: true}, nil
+		}
+		if err := in.BindCreator("synthetic-account"); err != nil {
+			return stationbrowser.DouyinInteractionResult{}, err
 		}
 		if err := in.BeforeSubmit(ctx); err != nil {
 			return stationbrowser.DouyinInteractionResult{}, err

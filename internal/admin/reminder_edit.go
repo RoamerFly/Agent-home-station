@@ -11,12 +11,13 @@ import (
 )
 
 type reminderEdit struct {
-	Title           *string    `json:"title"`
-	Text            *string    `json:"text"`
-	DeliveryGroup   *string    `json:"delivery_group"`
-	Delay           *int64     `json:"delay_seconds"`
-	RunAt           string     `json:"run_at"`
-	ExpectedUpdated *time.Time `json:"expected_updated"`
+	Title           *string        `json:"title"`
+	Text            *string        `json:"text"`
+	DeliveryGroup   *string        `json:"delivery_group"`
+	Daily           *dailyReminder `json:"daily"`
+	Delay           *int64         `json:"delay_seconds"`
+	RunAt           string         `json:"run_at"`
+	ExpectedUpdated *time.Time     `json:"expected_updated"`
 }
 
 func reminderDue(runAt string, delay *int64) (time.Time, error) {
@@ -47,13 +48,13 @@ func reminderTitle(value string) (string, error) {
 
 func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEdit) (agentTask, error) {
 	if t.Reminder == nil || t.State != "waiting" && t.State != "pending" && t.State != "needs_review" && t.State != "expired" ||
-		t.Reminder.Job != "" || t.Reminder.FollowUpTaskID != "" || t.Delivery != nil || t.MusicJob != "" || len(t.PendingOperations) > 0 {
+		t.Reminder.Job != "" || t.Reminder.FollowUpTaskID != "" && t.Reminder.Daily == nil || t.Delivery != nil || t.MusicJob != "" || len(t.PendingOperations) > 0 {
 		return agentTask{}, toolInputError("只有尚未开始执行或投递的提醒可以修改")
 	}
 	if edit.ExpectedUpdated != nil && !t.Updated.Equal(*edit.ExpectedUpdated) {
 		return agentTask{}, toolInputError("提醒已更新，请刷新后再修改")
 	}
-	if edit.Title == nil && edit.Text == nil && edit.DeliveryGroup == nil && edit.RunAt == "" && edit.Delay == nil {
+	if edit.Title == nil && edit.Text == nil && edit.DeliveryGroup == nil && edit.RunAt == "" && edit.Delay == nil && edit.Daily == nil {
 		return agentTask{}, toolInputError("请至少填写一项要修改的字段")
 	}
 	t = copyTask(t)
@@ -90,6 +91,20 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 			}
 			t.Reminder.ResultGroup = id
 		}
+	}
+	if t.Reminder.Daily != nil && (edit.RunAt != "" || edit.Delay != nil) {
+		return agentTask{}, mcptools.ArgumentError("$.daily", "请修改每日时间和时区")
+	}
+	if edit.Daily != nil {
+		if t.Reminder.Daily == nil {
+			return agentTask{}, mcptools.ArgumentError("$.daily", "请新建每日计划，现有单次提醒保留原规则")
+		}
+		due, err := edit.Daily.next(time.Now())
+		if err != nil {
+			return agentTask{}, err
+		}
+		t.Reminder.Daily, t.Reminder.Due, t.Next = edit.Daily, due, due
+		t.State = "waiting"
 	}
 	if edit.RunAt != "" || edit.Delay != nil {
 		due, err := reminderDue(edit.RunAt, edit.Delay)

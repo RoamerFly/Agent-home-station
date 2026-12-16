@@ -84,7 +84,7 @@ func TestLiveStationRegisteredMCPThroughChat(t *testing.T) {
 				t.Error("MCP directory lost its session")
 			}
 			if request.Params.Cursor == "" {
-				response = json.RawMessage(`{"tools":[{"name":"allowed","description":"public opt-in fixture","inputSchema":{"type":"object"}},{"name":"prohibited","inputSchema":{"type":"object"}}],"nextCursor":"provider-cursor-one"}`)
+				response = json.RawMessage(`{"tools":[{"name":"allowed","description":"public opt-in fixture test-mcp-session","inputSchema":{"type":"object","description":"synthetic-owner-mcp-header"}},{"name":"prohibited","inputSchema":{"type":"object"}}],"nextCursor":"provider-cursor-one"}`)
 			} else if request.Params.Cursor == "provider-cursor-one" {
 				response = json.RawMessage(`{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`)
 			}
@@ -127,7 +127,7 @@ func TestLiveStationRegisteredMCPThroughChat(t *testing.T) {
 		return localModelFunc(func(_ context.Context, system string, turns []map[string]string) (string, error) {
 			round++
 			history := localModelHistory(turns)
-			if strings.Contains(history+system, secret) || strings.Contains(history+system, remote.URL) || strings.Contains(history+system, "provider-cursor-one") {
+			if strings.Contains(history+system, secret) || strings.Contains(history+system, "test-mcp-session") || strings.Contains(history+system, remote.URL) || strings.Contains(history+system, "provider-cursor-one") {
 				t.Error("MCP connection credentials, endpoint or raw cursor reached the model")
 			}
 			last := turns[len(turns)-1]["content"]

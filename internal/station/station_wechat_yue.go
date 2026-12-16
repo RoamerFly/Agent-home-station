@@ -26,6 +26,9 @@ import (
 type stationWechatYuEJob struct {
 	ID, Account, Thread, Sender, Trace, Fish, RequestHash string
 	Source                                                companion.SourceRef
+	Authorization                                         string
+	Mode                                                  stationyue.Mode
+	Reference                                             *localArtifactLink
 	MediaGrant                                            time.Time
 	Binding                                               string
 	Submission                                            localYuESubmission
@@ -42,7 +45,7 @@ func (j stationWechatYuEJob) media() companion.GeneratedMedia {
 }
 
 func (t *stationAttachmentTools) publicYuETools(ctx context.Context) []mcptools.Tool {
-	if t.projects == nil || t.projects.yue == nil || t.projectOwnerAllowed == nil || !t.projectOwnerAllowed(t.trace) || !t.replyAllowed(t.trace) {
+	if t.wechatAudioStamp(ctx, t.trace, localYuEStartTool) == "" {
 		return nil
 	}
 	record, err := t.projects.home.identity.Read()
@@ -54,9 +57,6 @@ func (t *stationAttachmentTools) publicYuETools(ctx context.Context) []mcptools.
 		return nil
 	}
 	if _, err = installedLocalProject(ctx, host, localProjectOperation{pkg: localYuEPackage, capability: localYuECapability}); err != nil {
-		return nil
-	}
-	if info, err := t.projects.yue.Info(ctx, record.FishID); err != nil || info.Binding == "" {
 		return nil
 	}
 	caps, err := host.store.Capabilities(ctx, localYuEPackage)
@@ -79,14 +79,32 @@ func (t *stationAttachmentTools) publicYuETools(ctx context.Context) []mcptools.
 }
 
 func (t *stationAttachmentTools) yueJobAllowed(in companion.Input, j stationWechatYuEJob) bool {
-	if t.projectOwnerAllowed == nil || !t.projectOwnerAllowed(in) || !t.replyAllowed(in) ||
-		j.ID != j.expectedID() || j.Account != in.Account || j.Thread != in.Thread || j.Sender != in.Sender ||
+	return t.yueSourceCurrent(in, j) && t.currentAudioReceipt(in, localYuEJobTool, j.Authorization)
+}
+
+func (t *stationAttachmentTools) yueSourceCurrent(in companion.Input, j stationWechatYuEJob) bool {
+	if j.ID != j.expectedID() || j.Account != in.Account || j.Thread != in.Thread || j.Sender != in.Sender ||
 		!j.MediaGrant.Equal(t.replies[in.Thread]) || t.store == nil {
 		return false
 	}
 	original := companion.Input{Channel: "wechat", Account: j.Account, Thread: j.Thread, Sender: j.Sender, TraceID: j.Trace, Source: &j.Source}
 	current, ok := t.store.SourceForInput(original)
-	return ok && *current == j.Source
+	if !ok || *current != j.Source {
+		return false
+	}
+	effective := j.Submission.Effective
+	if j.Submission.GraphSHA256 != "" && effective.Mode != j.Mode {
+		return false
+	}
+	switch j.Mode {
+	case stationyue.ModeOriginal:
+		return j.Reference == nil && effective.ReferenceSHA256 == ""
+	case stationyue.ModeCover:
+		return j.Reference != nil && (j.Submission.GraphSHA256 == "" || effective.ReferenceSHA256 == j.Reference.SHA256) &&
+			t.audioInputCurrent(j.Fish, *j.Reference)
+	default:
+		return false
+	}
 }
 
 func (t *stationAttachmentTools) yueRoot(id string) (*os.Root, error) {
@@ -184,7 +202,7 @@ func (t *stationAttachmentTools) writeYuEJob(j stationWechatYuEJob, flac []byte)
 	return err
 }
 
-func (t *stationAttachmentTools) callPublicYuEGenerate(ctx context.Context, raw json.RawMessage) (string, error) {
+func (t *stationAttachmentTools) callPublicYuEGenerate(ctx context.Context, raw json.RawMessage, proof *wechatAudioEvidence) (string, error) {
 	if t.yueMu == nil {
 		return "", errors.New("微信 YuE 任务暂不可用")
 	}
@@ -207,12 +225,15 @@ func (t *stationAttachmentTools) callPublicYuEGenerate(ctx context.Context, raw 
 		return "", errors.New("工作站身份不可用")
 	}
 	hash := sha256.Sum256(raw)
-	j := stationWechatYuEJob{Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender,
+	j := stationWechatYuEJob{Mode: in.Mode, Authorization: proof.stamp, Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender,
 		Trace: t.trace.TraceID, Fish: record.FishID, Source: *source, MediaGrant: t.replies[t.trace.Thread], RequestHash: hex.EncodeToString(hash[:]), State: "submitting"}
 	j.ID = j.expectedID()
 	if previous, err := t.readYuEJob(j.ID); err == nil {
 		if !t.yueJobAllowed(t.trace, previous) {
 			return "", wechatapp.ErrAttachmentDenied
+		}
+		proof.extra = func(context.Context) bool {
+			return previous.Authorization == proof.stamp && t.yueSourceCurrent(t.trace, previous)
 		}
 		if previous.State == "submitting" {
 			previous.State = "needs_review"
@@ -240,15 +261,20 @@ func (t *stationAttachmentTools) callPublicYuEGenerate(ctx context.Context, raw 
 		if err != nil {
 			return "", err
 		}
+		j.Reference = &localArtifactLink{ID: bound.artifact.ID, SHA256: bound.artifact.SHA256}
 		reference, _, err = readRVCReference(ctx, bound)
 		if err != nil {
 			return "", err
 		}
 	}
+	proof.extra = func(context.Context) bool { return j.Authorization == proof.stamp && t.yueSourceCurrent(t.trace, j) }
+	if !proof.current(ctx, t) {
+		return "", wechatapp.ErrAttachmentDenied
+	}
 	if err := t.writeYuEJob(j, nil); err != nil {
 		return "", err
 	}
-	deploy, submission, submitErr := t.projects.submitPublicYuE(ctx, j.Fish, j.ID, request, reference)
+	deploy, submission, submitErr := t.projects.submitPublicYuE(ctx, j.Fish, j.ID, request, reference, func() bool { return proof.current(ctx, t) })
 	j.Binding, j.Submission = deploy.Binding, submission
 	switch {
 	case submitErr == nil:
@@ -260,9 +286,6 @@ func (t *stationAttachmentTools) callPublicYuEGenerate(ctx context.Context, raw 
 	}
 	if err := t.writeYuEJob(j, nil); err != nil {
 		return "", err
-	}
-	if !t.yueJobAllowed(t.trace, j) {
-		return "", wechatapp.ErrAttachmentDenied
 	}
 	return t.yueJobView(j), nil
 }
@@ -278,7 +301,7 @@ func (t *stationAttachmentTools) yueJobView(j stationWechatYuEJob) string {
 	return result
 }
 
-func (t *stationAttachmentTools) callPublicYuEJob(ctx context.Context, raw json.RawMessage) (string, error) {
+func (t *stationAttachmentTools) callPublicYuEJob(ctx context.Context, raw json.RawMessage, proof *wechatAudioEvidence) (string, error) {
 	if t.yueMu == nil {
 		return "", errors.New("微信 YuE 任务暂不可用")
 	}
@@ -295,22 +318,38 @@ func (t *stationAttachmentTools) callPublicYuEJob(ctx context.Context, raw json.
 	if err != nil || !t.yueJobAllowed(t.trace, j) || len(t.publicYuETools(ctx)) == 0 {
 		return "", wechatapp.ErrAttachmentDenied
 	}
+	proof.extra = func(context.Context) bool { return j.Authorization == proof.stamp && t.yueSourceCurrent(t.trace, j) }
+	allowed := func() bool { return proof.current(ctx, t) }
 	if j.State == "completed" || j.State == "failed" || j.State == "cancelled" {
+		if in.Action == "cancel" {
+			return localProcessJSON(map[string]string{"job_id": j.ID, "state": j.State})
+		}
 		return t.yueJobView(j), nil
 	}
-	if in.Action == "cancel" {
-		if err := t.projects.cancelPublicYuE(ctx, j.Fish, j.Binding, j.ID); err != nil {
+	if in.Action == "cancel" || j.State == "cancelling" {
+		// Persist the intent first. A late FLAC must never enter delivery,
+		// including after an interrupted cancellation or a station restart.
+		if j.State != "cancelling" {
+			j.State = "cancelling"
+			if err := t.writeYuEJob(j, nil); err != nil {
+				return "", err
+			}
+		}
+		settled, err := t.projects.cancelPublicYuE(ctx, j.Fish, j.Binding, j.ID, in.Action == "cancel", allowed)
+		if err != nil {
 			return "", err
 		}
-		j.State = "cancelled"
+		if settled {
+			j.State = "cancelled"
+		}
 	} else if j.Binding != "" && j.Submission.GraphSHA256 != "" {
-		status, product, err := t.projects.publicYuEStatus(ctx, j.Fish, j.Binding, j.ID, j.Submission)
+		status, product, err := t.projects.publicYuEStatus(ctx, j.Fish, j.Binding, j.ID, j.Submission, allowed)
 		if err != nil {
 			return "", err
 		}
 		switch status.State {
 		case comfyui.Completed:
-			if !t.yueJobAllowed(t.trace, j) {
+			if !allowed() {
 				return "", wechatapp.ErrAttachmentDenied
 			}
 			j.State, j.FLACHash, j.Bytes = "completed", product.Evidence.SHA256, product.Evidence.Bytes

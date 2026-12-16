@@ -15,7 +15,7 @@ import (
 // The resource library contains public recordings downloaded by this account.
 // Conversation identifiers and request history never leave the private index.
 func librarySong(a mediaAsset, account string) bool {
-	return a.Account == account && a.Hash != "" && a.URL != "" && a.Music == nil && strings.HasPrefix(a.MIME, "audio/")
+	return a.Account == account && a.Hash != "" && a.URL != "" && !a.generatedSong() && strings.HasPrefix(a.MIME, "audio/")
 }
 
 func musicLibraryMatch(a mediaAsset, query string) (string, int) {

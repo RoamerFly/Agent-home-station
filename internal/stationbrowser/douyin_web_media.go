@@ -14,8 +14,9 @@ import (
 )
 
 var (
-	ErrDouyinWebMediaUnavailable = errors.New("未取得可核对的完整视频媒体，网页音轨暂不可读取")
-	ErrDouyinWebMediaTooLarge    = errors.New("网页视频媒体超过当前 32 MiB 的读取上限")
+	ErrDouyinWebMediaUnavailable  = errors.New("未取得可核对的完整视频媒体，网页音轨暂不可读取")
+	ErrDouyinWebMediaAuditBlocked = errors.New("抖音标记该作品审核未通过")
+	ErrDouyinWebMediaTooLarge     = errors.New("网页视频媒体超过当前 32 MiB 的读取上限")
 )
 
 // DouyinWebMedia carries only a complete, bounded media body obtained from the

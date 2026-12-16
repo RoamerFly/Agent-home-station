@@ -29,8 +29,8 @@ type mentionReceipt struct {
 }
 
 func (w *Worker) mentionRecallGeneration(thread string) int {
-	if c, ok := w.model.(*companion.Engine); ok && c.Store != nil && w.mentionRoom(thread) {
-		return c.Store.NativeRecallGeneration(w.source.Account(), thread)
+	if store := w.historyStore(); store != nil && (w.config.ScopeHistory || w.mentionRoom(thread)) {
+		return store.NativeRecallGeneration(w.source.Account(), thread)
 	}
 	return 0
 }

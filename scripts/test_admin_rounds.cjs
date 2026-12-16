@@ -97,6 +97,16 @@ test('only an actual receipt check is shown as Agent work until the receipt arri
  assert.equal(project([wait,update,end,receipt])[0].group,'done');
  assert.equal(project([entry(1,{event:'delivery_waiting',category:'decision',status:'waiting',retry_at:at(12)}),entry(2,{event:'send_failed',category:'error',status:'failed',reason:'receipt_wait_timeout'})])[0].status,'checking_receipt');
 });
+test('late receipt without a body settles only the matching send attempt',()=>{
+ const received=entry(1,{event:'message_received',category:'received',status:'received'});
+ const wait=entry(2,{event:'delivery_waiting',category:'decision',status:'waiting',content:'同一文字',receipt_ref:'first',retry_at:at(15)});
+ const other=entry(3,{...wait,id:'3',time:at(3),receipt_ref:'second'});
+ const receipt=entry(4,{event:'message_sent',category:'sent',status:'accepted',send_id:'native-id',receipt_ref:'first'});
+ assert.equal(project([received,wait,receipt])[0].group,'done');
+ assert.equal(project([received,wait,other,receipt])[0].status,'checking_receipt');
+ assert.equal(project([received,wait,other,receipt,entry(5,{...receipt,receipt_ref:'second',id:'5',time:at(5),send_id:'second-id'})])[0].group,'done');
+});
+
 test('orphan receipt wait without an inbound turn is settled instead of shown as active forever',()=>{
  const row=entry(1,{thread_id:'wxid-owner',source_kind:'private',source:'主人',event:'delivery_waiting',category:'decision',status:'waiting',retry_at:at(12),content:'未提交的旧草稿'});
  const [round]=project([row]);

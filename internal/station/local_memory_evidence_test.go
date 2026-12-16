@@ -39,7 +39,7 @@ func memoryEvidenceTools(t *testing.T, f *localHomeFixture, request string) (*lo
 	return tools, in
 }
 
-func memoryEvidenceFixture(t *testing.T) (*localHomeFixture, *localDouyinWebLogin, localDouyinWebRecord, localDouyinMemorySource) {
+func memoryEvidenceFixture(t *testing.T, beforeTools ...func(*localHomeFixture)) (*localHomeFixture, *localDouyinWebLogin, localDouyinWebRecord, localDouyinMemorySource) {
 	t.Helper()
 	f, m := newLocalDouyinWebFixture(t)
 	view := enableSyntheticDouyinWebRead(t, f)
@@ -53,6 +53,9 @@ func memoryEvidenceFixture(t *testing.T) (*localHomeFixture, *localDouyinWebLogi
 			t.Fatal(code, out)
 		}
 		view = out
+	}
+	for _, seed := range beforeTools {
+		seed(f)
 	}
 	tools, _ := memoryEvidenceTools(t, f, "setup-source")
 	record, err := tools.douyinMemoryState(t.Context())
@@ -254,17 +257,27 @@ func TestMemoryEvidenceArtifactsKeepParentAndPrivateAudience(t *testing.T) {
 }
 
 func TestMemoryEvidenceFollowupStopsBeforeReadingResult(t *testing.T) {
-	f, m, record, source := memoryEvidenceFixture(t)
+	var processID string
+	f, m, record, source := memoryEvidenceFixture(t, func(f *localHomeFixture) { _, _, processID = syntheticFollowupProcess(t, f, "memory-task") })
 	h := f.handler.chat
 	h.turn.Lock()
 	defer h.turn.Unlock()
+
 	tools, in := memoryEvidenceTools(t, f, "memory-task")
 	memoryEvidenceSearch(t, tools, source)
 	grant, err := tools.access.resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := tools.store.ScheduleLocalTaskFollowup(t.Context(), in, *in.Source, "synthetic-process-not-read", grant.Revision, time.Now().UTC())
+	scope := localProcessScope(grant.FishID, grant.OwnerID)
+	processes := tools.process.jobs.List(scope)
+	if len(processes) != 1 || processes[0].ID != processID {
+		t.Fatal("expected one owned process")
+	}
+	if err := tools.run.Reserve(t.Context(), companion.LocalToolCheckpoint{Key: strings.TrimPrefix(processes[0].Key, "local-"), Tool: localProcessTool, Grant: scope}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := tools.store.ScheduleLocalTaskFollowup(t.Context(), in, *in.Source, processID, grant.Revision, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

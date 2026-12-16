@@ -41,6 +41,7 @@ type generationRequest struct {
 }
 type generationJob struct {
 	toolInFlight       bool
+	mediaDownload      bool
 	yieldRequested     bool
 	yieldMessageID     string
 	session            *agentrun.Session
@@ -216,7 +217,7 @@ func (w *Worker) noticeGenerationMessage(m linuxnative.Message, eligible bool) {
 	// Give a new request the same thread at the next tool boundary. This is
 	// scheduling only: it does not review or alter an old text plan, and a tool
 	// already in flight is left to finish before the saved task yields.
-	if j.input.TaskID != "" && eligible && !explicitCorrectionToPriorInput(j.input, m) {
+	if j.input.TaskID != "" && eligible && !reviewRunningReply(j.input, m) {
 		if w.generation.yieldedMessages == nil {
 			w.generation.yieldedMessages = map[string]struct{}{}
 		}
@@ -236,7 +237,7 @@ func (w *Worker) noticeGenerationMessage(m linuxnative.Message, eligible bool) {
 	}
 	// Ordinary new messages stay independent; only the original requester's
 	// explicit correction may affect this running job.
-	if !explicitCorrectionToPriorInput(j.input, m) {
+	if !reviewRunningReply(j.input, m) {
 		if messageAffectsInput(j.input, m) {
 			w.offerGenerationFollowup(j, m, eligible)
 		}
@@ -735,6 +736,12 @@ func (t *generationTools) ReportPrivateDiagnostic(ctx context.Context, text stri
 // model.  Keep this narrow capability when the production generation wrapper
 // is installed; otherwise the admin adapter's private route would only work
 // in direct unit tests and a group run could fall back to the source group.
+func (t *generationTools) RequestScopedMemory() bool {
+	if p, ok := t.inner.(interface{ RequestScopedMemory() bool }); ok {
+		return p.RequestScopedMemory()
+	}
+	return false
+}
 func (t *generationTools) PrivateReplyTarget() string {
 	if p, ok := t.inner.(interface{ PrivateReplyTarget() string }); ok {
 		return p.PrivateReplyTarget()
@@ -841,6 +848,7 @@ func (t *generationTools) Call(ctx context.Context, name string, args json.RawMe
 			return context.Canceled
 		}
 		t.job.toolInFlight = true
+		t.job.mediaDownload = name == "web_media_download"
 		t.job.toolStarted = true
 		if name == "web_audio_search" {
 			t.job.resourceKind = "voice"
@@ -876,6 +884,7 @@ func (t *generationTools) Call(ctx context.Context, name string, args json.RawMe
 	// reasoning. Do not cancel a running command merely to answer a new chat.
 	_ = t.scheduler.call(ctx, func() error {
 		t.job.toolInFlight = false
+		t.job.mediaDownload = false
 		if t.job.yieldRequested {
 			t.job.cancel()
 		}

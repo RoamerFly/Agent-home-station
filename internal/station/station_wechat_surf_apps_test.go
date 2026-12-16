@@ -13,12 +13,17 @@ import (
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/douyincoord"
 )
 
 func surfAppFixture(t *testing.T) (*surfShareFixture, *localDouyinWebLogin, string) {
+	return surfFixtureFor(t, false)
+}
+func surfFixtureFor(t *testing.T, generic bool) (*surfShareFixture, *localDouyinWebLogin, string) {
 	t.Helper()
 	x := newSurfShareFixture(t, douyinapp.NewWebOnly(nil).Registration())
 	m := x.f.handler.home.douyinWeb
+	m.coord = douyincoord.New(t.TempDir())
 	m.available = func() bool { return true }
 	m.open = func(ctx context.Context, _ string) (localDouyinLoginWindow, error) {
 		w := new(syntheticDouyinLoginWindow)
@@ -38,6 +43,11 @@ func surfAppFixture(t *testing.T) (*surfShareFixture, *localDouyinWebLogin, stri
 		}
 		return stationbrowser.DouyinCommentPage{Comments: []stationbrowser.DouyinComment{{ID: "101", AuthorID: "synthetic-commenter", Text: "合成评论"}}, Complete: true}, nil
 	}
+	actions := []string{"like"}
+	if generic {
+		registerContractApp(t, x)
+		actions = append(actions, "reply_comment")
+	}
 	available := x.request("GET", x.path+"/surf-app-grants", nil, 200)
 	if available["current"] != false || len(available["scopes"].([]any)) != 0 {
 		t.Fatal("app scope was inherited", available)
@@ -50,7 +60,7 @@ func surfAppFixture(t *testing.T) (*surfShareFixture, *localDouyinWebLogin, stri
 	if code, _ := x.f.request("PUT", x.path+"/surf-app-grants", map[string]any{"revision": 0, "key": "csrf", "scopes": []any{}}, false); code != 403 {
 		t.Fatal("app grant bypassed CSRF", code)
 	}
-	x.request("PUT", x.path+"/surf-app-grants", map[string]any{"revision": 0, "key": "allow-app", "scopes": []any{map[string]any{"id": id, "fields": []string{"page_text", "comments"}, "actions": []string{"like", "reply_comment"}}}}, 200)
+	x.request("PUT", x.path+"/surf-app-grants", map[string]any{"revision": 0, "key": "allow-app", "scopes": []any{map[string]any{"id": id, "fields": []string{"page_text", "comments"}, "actions": actions}}}, 200)
 	if _, err := x.worker.updateSurf("one", stationSurfUpdate{Action: "resume", Revision: 1, Key: "resume-apps", AllowPublicReads: true}, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +174,7 @@ func TestStationSurfAppsReadLikeReceiptsAndRevocation(t *testing.T) {
 }
 
 func TestStationSurfAppsReplyNeedsCurrentReadAndPauseBlocksSubmit(t *testing.T) {
-	x, _, scope := surfAppFixture(t)
+	x, _, scope := surfFixtureFor(t, true)
 	tools, ctx := surfAppRun(t, x, "surf-app-comment")
 	id := surfAppReadVideo(t, tools, ctx, scope)
 	input := map[string]any{"action": "create", "scope_id": scope, "content_id": id, "kind": "reply_comment", "comment_id": "101", "text": "合成回复"}
@@ -191,13 +201,17 @@ func TestStationSurfAppsReplyNeedsCurrentReadAndPauseBlocksSubmit(t *testing.T) 
 }
 
 func TestStationSurfAppsNormalModelReplyPacingAndUnknown(t *testing.T) {
-	x, m, scope := surfAppFixture(t)
-	known := syntheticDouyinWebPlaybackTarget(t, x.f, m)
+	x, m, scope := surfFixtureFor(t, true)
+	seed, seedCtx := surfAppRun(t, x, "seed-home")
+	known := surfAppReadVideo(t, seed, seedCtx, scope)
 	tools, ctx := surfAppRun(t, x, "surf-app-model")
 	clicks := 0
 	m.interact = func(ctx context.Context, _ string, in stationbrowser.DouyinInteractionRequest, check func() error) (stationbrowser.DouyinInteractionResult, error) {
 		if in.Submitted {
 			return stationbrowser.DouyinInteractionResult{State: "unknown", Submitted: true, Code: "receipt_pending"}, nil
+		}
+		if err := in.BindCreator("synthetic-account"); err != nil {
+			return stationbrowser.DouyinInteractionResult{}, err
 		}
 		if err := in.BeforeSubmit(ctx); err != nil {
 			return stationbrowser.DouyinInteractionResult{}, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -20,6 +21,8 @@ import (
 )
 
 func TestStationWechatGroupDirectoryAndMuteReceipt(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	base := t.TempDir()
 	host, workspace := filepath.Join(base, "host"), filepath.Join(base, "home")
 	nativeDir := filepath.Join(host, "applications", "wechat", "native")
@@ -63,6 +66,9 @@ func TestStationWechatGroupDirectoryAndMuteReceipt(t *testing.T) {
 				{"id": "one", "authenticated": true, "connection": "online"},
 				{"id": "two", "authenticated": true, "connection": "online"},
 			}})
+		case "GET /v1/accounts/one", "GET /v1/accounts/two":
+			id := filepath.Base(r.URL.Path)
+			out(map[string]any{"id": id, "authenticated": true, "connection": "online", "executionScope": fmt.Sprintf("%064x", id)})
 		case "GET /v1/accounts/one/capabilities", "GET /v1/accounts/two/capabilities":
 			targets := []string{}
 			if !unsupported.Load() {

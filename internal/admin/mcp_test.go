@@ -54,11 +54,27 @@ func TestMCPConfigurationSecretsAndAbilitySwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools, err := access.List(context.Background())
-	if err != nil || len(tools) != 1 || tools[0].Name != "web_media_download" {
-		t.Fatal("search capability not removed")
+	if err != nil || len(tools) != 2 || tools[0].Name != "web_media_download" || tools[1].Name != "web_douyin_resolve" {
+		names := []string{}
+		for _, item := range tools {
+			names = append(names, item.Name)
+		}
+		t.Fatal("unexpected tools with search disabled", names, err)
 	}
 	if _, err = access.Call(context.Background(), "web_search", json.RawMessage(`{"query":"x"}`)); err == nil {
 		t.Fatal("disabled search still callable")
+	}
+	settings.WebFetchEnabled = false
+	if code, _, _ := f.request("POST", "/api/mcp", settings, true, true); code != 200 {
+		t.Fatal("disable fetch")
+	}
+	if tools, err := access.List(t.Context()); err != nil || len(tools) != 0 {
+		t.Fatal("existing dispatcher retained fetch access", tools, err)
+	}
+	for _, name := range []string{"web_douyin_resolve", "web_media_download"} {
+		if access.enabled(name) {
+			t.Fatal("fetch still enabled", name)
+		}
 	}
 	settings.Enabled = false
 	if code, _, _ := f.request("POST", "/api/mcp", settings, true, true); code != 200 {

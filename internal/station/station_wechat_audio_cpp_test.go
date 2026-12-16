@@ -112,6 +112,54 @@ func TestWechatAudioCppSynthesisOwnedByApplication(t *testing.T) {
 	if err != nil || backend.Calls.Load() != 1 || !strings.Contains(second, `"reused":true`) {
 		t.Fatal("audio.cpp synthesis repeated", second, err)
 	}
+	var view struct {
+		ID string `json:"task_id"`
+	}
+	if json.Unmarshal([]byte(first), &view) != nil || view.ID == "" {
+		t.Fatal(first)
+	}
+	id := "reply-external-" + view.ID
+	media, ok := adapter.Media(id)
+	if !ok || !adapter.canSubmitMedia(t.Context(), in, "file", media.AssetID) {
+		t.Fatal("missing audio.cpp delivery")
+	}
+	if _, ok := adapter.prepared[id]; !ok {
+		t.Fatal("missing cached handle in test")
+	}
+	for _, changed := range []string{"account", "thread", "sender", "trace"} {
+		foreign := in
+		switch changed {
+		case "account":
+			foreign.Account = "different"
+		case "thread":
+			foreign.Thread = "different"
+		case "sender":
+			foreign.Sender = "different"
+		case "trace":
+			foreign.TraceID = "different"
+		}
+		if adapter.canSubmitMedia(t.Context(), foreign, "file", media.AssetID) {
+			t.Fatal("cross-scope submission", changed)
+		}
+	}
+	audioConsent(t, f, false)
+	if _, ok := adapter.Media(id); ok || adapter.canSubmitMedia(t.Context(), in, "file", media.AssetID) || adapter.ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("revoked audio.cpp cached result")
+	}
+	audioConsent(t, f, true)
+	adapter.SetTrace(in)
+	if got, err := adapter.Call(t.Context(), localAudioCppSynthesizeTool, request); err == nil || got != "" || backend.Calls.Load() != 1 {
+		t.Fatal("old audio.cpp synthesis revived", got, err)
+	}
+	// Even an otherwise valid historical record lacks current authority.
+	old, err := adapter.readExternalHTTPJob(view.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.AudioAuthorization = ""
+	if adapter.externalHTTPAllowed(in, old) {
+		t.Fatal("unscoped old receipt accepted")
+	}
 	publicStore, localInput, err := f.handler.chat.conversation()
 	if err != nil {
 		t.Fatal(err)

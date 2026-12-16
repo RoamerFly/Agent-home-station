@@ -10,12 +10,23 @@ import (
 	"embed"
 	"encoding/hex"
 	"net/http"
+	"strings"
+	creatorassets "wechat-bot/internal/stationui/static"
 
 	"wechat-bot/internal/wechatui"
 )
 
-//go:embed static/*
+//go:embed static/local-home.* static/obs-panel.js static/creator-workbench-entry.js static/night-sea.webp static/tide-atlas.webp static/whale-girl-cutout.png
 var files embed.FS
+
+// Only the station entry script is host-specific. The desktop applications
+// supply their own entry scripts and share this exact set of page resources.
+func readAsset(name string) ([]byte, error) {
+	if name != "creator-workbench-entry.js" && (strings.HasPrefix(name, "creator-workbench") || strings.HasPrefix(name, "publication-review.") || name == "whale-girl-cutout.webp") {
+		return creatorassets.Files.ReadFile(name)
+	}
+	return files.ReadFile("static/" + name)
+}
 
 type asset struct {
 	file        string
@@ -23,10 +34,22 @@ type asset struct {
 }
 
 var routes = map[string]asset{
-	"/assets/bilibili-workbench.js": {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
-	"/":                             {file: "local-home.html", contentType: "text/html; charset=utf-8"},
-	"/assets/local-home.js":         {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
-	"/assets/local-home.css":        {file: "local-home.css", contentType: "text/css; charset=utf-8"},
+	"/assets/obs-panel.js":                    {file: "obs-panel.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/publication-review.js":           {file: "publication-review.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/publication-review.css":          {file: "publication-review.css", contentType: "text/css; charset=utf-8"},
+	"/assets/creator-workbench-generation.js": {file: "creator-workbench-generation.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-cleanup.js":    {file: "creator-workbench-cleanup.js", contentType: "application/javascript; charset=utf-8"},
+	"/workbench/douyin":                       {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
+	"/workbench/bilibili":                     {file: "creator-workbench.html", contentType: "text/html; charset=utf-8"},
+	"/assets/creator-workbench-entry.js":      {file: "creator-workbench-entry.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-account.js":    {file: "creator-workbench-account.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench-player.js":     {file: "creator-workbench-player.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench.js":            {file: "creator-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/creator-workbench.css":           {file: "creator-workbench.css", contentType: "text/css; charset=utf-8"},
+	"/assets/bilibili-workbench.js":           {file: "bilibili-workbench.js", contentType: "application/javascript; charset=utf-8"},
+	"/":                                       {file: "local-home.html", contentType: "text/html; charset=utf-8"},
+	"/assets/local-home.js":                   {file: "local-home.js", contentType: "application/javascript; charset=utf-8"},
+	"/assets/local-home.css":                  {file: "local-home.css", contentType: "text/css; charset=utf-8"},
 	// The station shell uses the smaller WebP; the PNG stays as the legacy
 	// console's fallback because that page still links to it.
 	"/assets/whale-girl-cutout.webp": {file: "whale-girl-cutout.webp", contentType: "image/webp"},
@@ -35,7 +58,7 @@ var routes = map[string]asset{
 	"/assets/tide-atlas.webp":        {file: "tide-atlas.webp", contentType: "image/webp"},
 }
 
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: https://archive.biliimg.com https://ua.hdslb.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 // Register mounts the station's public shell. It intentionally includes only
 // static assets; all state-changing station endpoints remain in the host.
@@ -69,7 +92,7 @@ func ServeLegacy(w http.ResponseWriter, r *http.Request, path string) bool {
 var assetDigests = func() map[string]string {
 	digests := make(map[string]string, len(routes))
 	for route, entry := range routes {
-		data, err := files.ReadFile("static/" + entry.file)
+		data, err := readAsset(entry.file)
 		if err != nil {
 			continue
 		}
@@ -80,11 +103,17 @@ var assetDigests = func() map[string]string {
 }()
 
 func serve(w http.ResponseWriter, r *http.Request, path string) bool {
+	if path == "/" && r != nil {
+		switch app := r.URL.Query().Get("workbench"); app {
+		case "douyin", "bilibili":
+			path = "/workbench/" + app
+		}
+	}
 	entry, ok := routes[path]
 	if !ok {
 		return false
 	}
-	data, err := files.ReadFile("static/" + entry.file)
+	data, err := readAsset(entry.file)
 	if err != nil {
 		return false
 	}

@@ -1,0 +1,22 @@
+[
+  {
+    "id": "bilibili.comments",
+    "implementation": "ready",
+    "discoverable": true,
+    "description": "读取用户选定的 B 站单作品离线评论文件，按热度或时间翻页，指定主评论编号后查看楼内回复",
+    "permissions": ["workspace.read"],
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input"],
+      "properties": {
+        "input": {"type": "string", "minLength": 1},
+        "root": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+        "sort": {"type": "string", "enum": ["hot", "time"], "default": "time"},
+        "page": {"type": "integer", "minimum": 1, "default": 1},
+        "page_size": {"type": "integer", "minimum": 1, "default": 20}
+      }
+    },
+    "output_schema": {"type": "object"}
+  }
+]

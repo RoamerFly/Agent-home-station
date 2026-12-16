@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/strictjson"
 	"wechat-bot/internal/workspacefs"
 	catalog "wechat-bot/plugins"
 )
@@ -34,6 +35,23 @@ func externalToolDataID(id string) bool {
 	return err != nil
 }
 
+// Existing flat hosts may have written an external configuration directly
+// below data/<id>. Keep it usable, but place new files in the public tools
+// directory. A structured installation may already have migrated this tool.
+func externalToolConfigDirectory(dataDir, id string) string {
+	if structuredDataRoot(dataDir) {
+		return filepath.Join(stationToolDataDir(dataDir, id), id)
+	}
+	preferred := filepath.Join(stationPublicToolsDir(dataDir), id)
+	legacy := filepath.Join(dataDir, id)
+	if _, err := os.Lstat(filepath.Join(preferred, externalToolConfigFile)); errors.Is(err, os.ErrNotExist) {
+		if _, legacyErr := os.Lstat(filepath.Join(legacy, externalToolConfigFile)); !errors.Is(legacyErr, os.ErrNotExist) {
+			return legacy
+		}
+	}
+	return preferred
+}
+
 // Called under s.update before enable/start. The directory is owned by the
 // workbench. The runtime still receives a versioned copy through its host.
 func (s *localProjectTools) loadExternalToolConfig(ctx context.Context, host *localProjectToolHost, tool pluginhost.InstalledPackage) error {
@@ -46,7 +64,7 @@ func (s *localProjectTools) loadExternalToolConfig(ctx context.Context, host *lo
 	if err != nil {
 		return err
 	}
-	root, err := workspacefs.EnsurePath(filepath.Join(stationToolDataDir(s.home.dataDir, id), id))
+	root, err := workspacefs.EnsurePath(externalToolConfigDirectory(s.home.dataDir, id))
 	if err != nil {
 		return err
 	}
@@ -147,13 +165,21 @@ func readExternalToolConfig(root *os.Root) (externalToolConfig, error) {
 	if len(raw) > externalToolConfigLimit {
 		return config, errors.New("tool configuration exceeds size limit")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&config); err != nil {
-		return config, err
+	raw = bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	// Reject ambiguous keys before unmarshalling into a Go struct, whose JSON
+	// field matching otherwise ignores case and merges repeated objects.
+	decoded, err := strictjson.Decode(raw)
+	fields, ok := decoded.(map[string]any)
+	if err != nil || !ok {
+		return externalToolConfig{}, errors.New("invalid tool configuration JSON")
 	}
-	if decoder.Decode(new(any)) != io.EOF || config.Values == nil {
-		return config, errors.New("tool configuration must contain a values object")
+	for field, value := range fields {
+		if _, ok := value.(map[string]any); !ok || (field != "values" && field != "secrets") {
+			return externalToolConfig{}, errors.New("invalid tool configuration section")
+		}
+	}
+	if json.Unmarshal(raw, &config) != nil || config.Values == nil {
+		return externalToolConfig{}, errors.New("tool configuration must contain a values object and optional secrets object")
 	}
 	return config, nil
 }

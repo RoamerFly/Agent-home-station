@@ -26,8 +26,9 @@ import (
 // Bump this when the default frame sampling, vision prompt, audio range, or
 // formatting rules change. The cache key also includes enabled modalities and
 // the native video variant, so a CDN rendition cannot stand in for an original.
-const incomingVideoObservationVersion = 1
-const incomingVideoObservationParameters = "sample=mediadecode.default;visual=ordered-frames-600;audio=0-180s-60s;format=transcript.default"
+const incomingVideoObservationVersion = 2
+const incomingVideoObservationParameters = "sample=mediadecode.default;visual=ordered-frames-600;audio=full-180s-chunks-60s;format=transcript.default"
+const videoAudioChunkSeconds = 180
 
 type videoObservationCapabilities struct {
 	Installed bool
@@ -72,7 +73,7 @@ func validIncomingVideoObservation(value incomingVideoObservation, digest, varia
 	if value.Version != incomingVideoObservationVersion || value.SHA256 != digest || value.Variant != variant || value.VisualEnabled != capabilities.Visual || value.AudioEnabled != capabilities.Audio || value.Duration <= 0 || math.IsNaN(value.Duration) || math.IsInf(value.Duration, 0) || len(value.FrameTimes) > 64 || (value.VisualEnabled && strings.TrimSpace(value.Visual) == "") || (value.AudioEnabled && strings.TrimSpace(value.Audio) == "" && !value.NoSpeech) || (strings.TrimSpace(value.Visual) == "" && strings.TrimSpace(value.Audio) == "" && !value.NoSpeech) {
 		return false
 	}
-	if value.AudioSeconds < 0 || math.IsNaN(value.AudioSeconds) || math.IsInf(value.AudioSeconds, 0) || value.AudioSeconds > value.Duration+.1 || value.AudioSeconds > 180.1 || (value.NoSpeech && value.AudioSeconds <= 0) {
+	if value.AudioSeconds < 0 || math.IsNaN(value.AudioSeconds) || math.IsInf(value.AudioSeconds, 0) || value.AudioSeconds > value.Duration+.1 || (value.AudioEnabled && value.AudioSeconds < value.Duration-.1) || (value.NoSpeech && value.AudioSeconds <= 0) {
 		return false
 	}
 	for _, at := range value.FrameTimes {
@@ -207,7 +208,7 @@ func (a mediaUnderstanding) observeSampledVideo(ctx context.Context, msg linuxna
 	// ASR configuration leaves the track unread; it is never submitted to a
 	// legacy provider or local runner.
 	if audioEnabled && ctx.Err() == nil {
-		audio, audioSeconds, audioErr = a.videoAudioPlugin(ctx, msg, data)
+		audio, audioSeconds, audioErr = a.videoAudioPlugin(ctx, msg, data, sample.Seconds)
 		if audioErr != nil && mediaTranscriptionHardFailure(audioErr) {
 			return "", audioErr
 		}
@@ -265,7 +266,7 @@ func (a mediaUnderstanding) renderVideoObservation(ctx context.Context, msg linu
 		formattedAudio, formattedAudioMethod = transcript.Format(ctx, audio)
 	}
 	rangeJSON, _ := json.Marshal(coverage)
-	parts := []string{header, "[video_read_coverage]" + string(rangeJSON), fmt.Sprintf("画面为均匀采样，音轨范围见video_read_coverage，二者独立：画面采样不表示音轨也未读完。这是供模型选取内容和决定补读的内部状态，不是发给群成员的回复。总结直接讲视频内容；已有充分正文时自然概括，不用复述读取限制。需要未覆盖的关键内容时调用video_inspect(action=info/frames/audio,message_id=%q)，音轨从next_start_seconds续读，帧按next_start_frame续读；未读内容不能补造。", msg.ID)}
+	parts := []string{header, "[video_read_coverage]" + string(rangeJSON), fmt.Sprintf("画面为均匀采样，音轨范围见video_read_coverage，二者独立：画面采样不表示音轨也未读完。这是供模型选取内容和决定补读的内部状态，不是发给群成员的回复。按视频内容总结；音轨未读完整时注明实际覆盖范围。需要未覆盖的关键内容时调用video_inspect(action=info/frames/audio,message_id=%q)，音轨从next_start_seconds续读，帧按next_start_frame续读；未读内容不能补造。", msg.ID)}
 	if asset.ID == "" && a.manager.Config().Companion.Permissions.Remember {
 		asset, _ = a.manager.rememberAssetFormats(companion.Input{Channel: "wechat", Account: msg.AccountID, Thread: msg.ThreadID, TraceID: msg.ID, Sender: msg.SenderID, Text: "收到的视频原件", MessageTime: msg.CreatedAt}, assetOriginal{InboundMessage: &msg, Data: data, MIME: "video/mp4", Filename: "收到的视频.mp4"}, nil)
 	}
@@ -420,14 +421,58 @@ func mediaObservationHardFailure(err error) bool {
 	return strings.HasPrefix(err.Error(), "share_") || strings.HasPrefix(err.Error(), "media_source_")
 }
 
-func (a mediaUnderstanding) videoAudioPlugin(ctx context.Context, msg linuxnative.Message, data []byte) (string, float64, error) {
-	return a.videoAudioRangeTimedWith(ctx, data, 0, 180, 60, func(ctx context.Context, wav []byte) (string, error) {
-		policy, err := a.manager.newMediaTranscriptionPolicy(ctx, msg, wav)
-		if err != nil {
-			return "", err
-		}
-		return policy.transcribe(ctx)
+func (a mediaUnderstanding) videoAudioPlugin(ctx context.Context, msg linuxnative.Message, data []byte, duration float64) (string, float64, error) {
+	return readVideoAudioToEnd(ctx, duration, func(ctx context.Context, start, length float64) (string, float64, error) {
+		return a.videoAudioRangeTimedWith(ctx, data, start, length, 60, func(ctx context.Context, wav []byte) (string, error) {
+			policy, err := a.manager.newMediaTranscriptionPolicy(ctx, msg, wav)
+			if err != nil {
+				return "", err
+			}
+			policy.appendRequestSuffix(formatSeconds(start), formatSeconds(length))
+			return policy.transcribe(ctx)
+		})
 	})
+}
+
+// Only successfully read segments advance the contiguous end. A silent
+// segment has verified audio coverage. A failed segment remains the resume point.
+func readVideoAudioToEnd(ctx context.Context, duration float64, read func(context.Context, float64, float64) (string, float64, error)) (string, float64, error) {
+	var texts []string
+	var noSpeech error
+	var covered float64
+	for start := 0.0; start < duration; {
+		if err := ctx.Err(); err != nil {
+			return strings.Join(texts, "\n"), covered, err
+		}
+		length := min(videoAudioChunkSeconds, duration-start)
+		text, seconds, err := read(ctx, start, length)
+		if err != nil && !mediaspec.IsNoSpeech(err) {
+			return strings.Join(texts, "\n"), covered, err
+		}
+		if seconds <= 0 || !finiteVideoSeconds(seconds) || seconds > length+.1 {
+			return strings.Join(texts, "\n"), covered, errors.New("video_audio_duration_invalid")
+		}
+		if err != nil {
+			noSpeech = err
+		} else {
+			texts = append(texts, text)
+		}
+		covered = min(duration, start+seconds)
+		if seconds < length-.1 || duration-covered <= .05 {
+			break
+		}
+		// Continue at the verified end. The tolerance accounts for encoder
+		// frame boundaries, and the loop will still include the next segment.
+		start = covered
+	}
+	if len(texts) == 0 {
+		return "", covered, noSpeech
+	}
+	return strings.Join(texts, "\n"), covered, nil
+}
+
+func finiteVideoSeconds(seconds float64) bool {
+	return !math.IsNaN(seconds) && !math.IsInf(seconds, 0)
 }
 
 func (a mediaUnderstanding) videoAudioRangeTimedWith(ctx context.Context, data []byte, start, length float64, timeout int, transcribe func(context.Context, []byte) (string, error)) (string, float64, error) {

@@ -119,11 +119,11 @@ func TestVoiceAgentOwnerRecoveryUsesPersistedTaskThread(t *testing.T) {
 	f.manager.config.DirectIDs = []string{"wxid_owner", "room@chatroom"}
 	f.manager.mu.Unlock()
 	c := f.manager.agent.config()
-	c.PrivilegedThreads = []string{"wxid_owner", "room@chatroom"}
+	c.PrivilegedThreads = []string{"room@chatroom"}
 	if err := f.manager.agent.save(c); err != nil {
 		t.Fatal(err)
 	}
-	task := agentTask{ID: "owner-recovery-voice", Account: p.trace.Account, Thread: "room@chatroom", Sender: "wxid_owner", OwnerRequested: true, State: "waiting"}
+	task := agentTask{ID: "owner-recovery-voice", Account: p.trace.Account, Thread: "room@chatroom", DeliveryThread: "wxid_owner", Sender: "wxid_owner", OwnerRequested: true, State: "waiting"}
 	if err := f.manager.agent.task(task); err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +134,14 @@ func TestVoiceAgentOwnerRecoveryUsesPersistedTaskThread(t *testing.T) {
 	r, err := p.Call(context.Background(), "voice_library_list", json.RawMessage(`{"query":"owner-voice"}`))
 	if err != nil || !strings.Contains(r, private.ID) {
 		t.Fatal(r, err)
+	}
+	c = f.manager.agent.config()
+	c.CrossConversation = false
+	if err := f.manager.agent.save(c); err != nil {
+		t.Fatal(err)
+	}
+	if p.privateVoiceAllowed() {
+		t.Fatal("private catalogue retained after cross-conversation revocation")
 	}
 }
 
@@ -204,5 +212,56 @@ func TestRegisteredVoiceLibraryDirectory(t *testing.T) {
 	voices, err := p.accessibleVoices()
 	if err != nil || len(voices) != 2 {
 		t.Fatal("migrated catalogue unavailable", err, len(voices))
+	}
+}
+
+func TestVoiceAgentTaskAuthorityAndMetadata(t *testing.T) {
+	f, p, private, public := voiceAgentFixture(t)
+	task := agentTask{ID: "voice-owner-task", Account: p.trace.Account, Sender: p.trace.Sender, Thread: p.trace.Thread, OwnerRequested: true, State: "waiting"}
+	if err := f.manager.agent.task(task); err != nil {
+		t.Fatal(err)
+	}
+	entries := func() bool {
+		voices, err := p.accessibleVoices()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range voices {
+			if v.ID == private.ID {
+				return true
+			}
+		}
+		return false
+	}
+	p.trace.Sender = "ordinary-member"
+	p.trace.TraceID = "recover-" + task.ID
+	if entries() {
+		t.Error("trace ID alone exposed private voice")
+	}
+	p.trace.TaskID = task.ID
+	if entries() {
+		t.Error("task ID exposed another owner's voice")
+	}
+	p.trace.Sender = task.Sender
+	if !entries() {
+		t.Error("owner lost original task")
+	}
+	task.State = "cancelled"
+	if err := f.manager.agent.task(task); err != nil {
+		t.Fatal(err)
+	}
+	if entries() {
+		t.Error("cancelled continuation exposed private voice")
+	}
+	p.trace.Sender, p.trace.TaskID = "ordinary-member", ""
+	public.Directory = filepath.Dir(public.Weights[0].Path)
+	public.Weights[0].Relative = "unpublished/register/file"
+	data, _ := json.Marshal(map[string]any{"items": []voiceEntry{public}})
+	if err := writePrivate(filepath.Join(f.manager.publicVoiceLibrary(), "catalog.json"), data); err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Call(t.Context(), "voice_library_read", json.RawMessage(`{"voice_id":"public-voice"}`))
+	if err != nil || !strings.Contains(got, public.Weights[0].Hash) || strings.Contains(got, `"path":`) || strings.Contains(got, "relative_path") || strings.Contains(got, "public-example") {
+		t.Error("catalog paths exposed or file identity lost", err)
 	}
 }

@@ -61,6 +61,9 @@ func (w *Worker) submitMedia(ctx context.Context, native mediaNative, d *mediaDe
 			return errMediaAuthorityChanged
 		}
 		var err error
+		if !w.mediaAttemptAllowed(ctx, d) {
+			return errMediaAuthorityChanged
+		}
 		status, err = native.Submit(ctx, linuxnative.ToolSend{URL: d.URL, Title: d.Title, Description: d.Description, ThreadID: d.Input.Thread, Kind: d.Kind, SourceID: d.SourceID, IdempotencyKey: d.Key})
 		return err
 	})

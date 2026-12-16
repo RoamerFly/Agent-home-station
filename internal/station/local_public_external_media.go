@@ -91,7 +91,7 @@ func (s *localProjectTools) publicExternalMedia(ctx context.Context, fish, regis
 	if err != nil || externalDigest(raw) != registration {
 		return empty, errors.New("工作站外部工具登记已变化")
 	}
-	_, bridge, err := externalBridgeRegistration(raw)
+	bridge, err := externalBridgeRegistration(raw)
 	if err != nil {
 		return empty, err
 	}

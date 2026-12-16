@@ -92,7 +92,7 @@ func (p *permittedTools) renderArtifactDocument(ctx context.Context, raw json.Ra
 	if err != nil {
 		return "", err
 	}
-	data, hash, err := fileBytesAndHash(ctx, a.InputPath, 32<<20)
+	data, err := p.readArtifactInput(ctx, a, 32<<20)
 	if err != nil {
 		return "", err
 	}
@@ -119,10 +119,17 @@ func (p *permittedTools) renderArtifactDocument(ctx context.Context, raw json.Ra
 	if err = os.WriteFile(source, data, 0600); err != nil {
 		return "", err
 	}
+	check := func() error { return p.checkArtifactSource(ctx, a) }
+	if err = check(); err != nil {
+		return "", err
+	}
 	ps := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", wpsPreviewCommand)
 	ps.Env = append(os.Environ(), "STATION_RENDER_SOURCE="+source, "STATION_RENDER_PDF="+pdf)
 	if _, err = ps.CombinedOutput(); err != nil {
 		return "", errors.New("wps_docx_render_failed_or_not_installed")
+	}
+	if err = check(); err != nil {
+		return "", err
 	}
 	py := exec.CommandContext(ctx, options.Python, "-I", "-B", "-c", rasterPreviewCommand, filepath.Join(options.DocumentRuntimeRoot, "python-packages"), pdf, png, strconv.Itoa(in.Page))
 	b, err := py.CombinedOutput()
@@ -134,7 +141,10 @@ func (p *permittedTools) renderArtifactDocument(ctx context.Context, raw json.Ra
 		return "", errors.New("document_preview_invalid_result")
 	}
 	names := []string{}
-	root, err := workspacefs.EnsurePath(a.OutputDir)
+	if err = check(); err != nil {
+		return "", err
+	}
+	root, err := workspacefs.OpenPath(a.OutputDir)
 	if err != nil {
 		return "", err
 	}
@@ -145,7 +155,7 @@ func (p *permittedTools) renderArtifactDocument(ctx context.Context, raw json.Ra
 			return "", e
 		}
 		name := "preview-" + digest[:12] + filepath.Ext(src)
-		if e = publishVerifiedStream(root, name, bytes.NewReader(value), int64(len(value)), digest); e != nil {
+		if e = publishVerifiedStreamChecked(root, name, bytes.NewReader(value), int64(len(value)), digest, check); e != nil {
 			return "", e
 		}
 		names = append(names, name)
@@ -156,14 +166,23 @@ func (p *permittedTools) renderArtifactDocument(ctx context.Context, raw json.Ra
 		if e != nil {
 			return "", e
 		}
+		if e = check(); e != nil {
+			return "", e
+		}
+		if !p.manager.Config().Behavior.DirectImageInput || p.manager.directImageInputReady() != nil {
+			return "", toolInputError("direct_image_input_disabled")
+		}
 		if e = deepseek.AttachImage(ctx, "DOCX经WPS实际渲染 第"+strconv.Itoa(in.Page)+"页", deepseek.Image{Data: im}); e != nil {
 			return "", e
 		}
 		result["image_attached"] = true
 	}
-	result["pdf_path"], result["image_path"], result["source_sha256"] = names[0], imageName, hash
+	result["pdf_path"], result["image_path"], result["source_sha256"] = names[0], imageName, a.SHA256
 	result["backend"] = "wps_office+pymupdf"
 	result["instruction"] = "实际DOCX页面已渲染；请对照原图检查文字和排版。PDF由同一DOCX经WPS导出，可用artifact_publish登记该pdf_path。结构校验不代表视觉验收。"
+	if err = check(); err != nil {
+		return "", err
+	}
 	out, _ := json.Marshal(result)
 	return string(out), nil
 }

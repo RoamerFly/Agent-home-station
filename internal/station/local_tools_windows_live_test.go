@@ -115,6 +115,14 @@ func TestLiveLocalHomeWindowsPersistentToolAndRevocation(t *testing.T) {
 	if status != 200 {
 		t.Fatal(status)
 	}
+	// The old turn used both file contents and process output. Invalidate
+	// that turn and inspect the process as the same owner in a fresh one.
+	denyDirectoryCall(t, tools, localProcessTool, map[string]any{"action": "status", "id": first.ID})
+	tools = f.handler.chat.tools(store, input)
+	if status := call(localProcessTool, map[string]any{"action": "status", "id": first.ID}); strings.Contains(status, "boundaries-preserved") || !strings.Contains(status, `"output_included":false`) {
+		t.Fatal("paused owner received output", status)
+	}
+	denyDirectoryCall(t, tools, localProcessTool, map[string]any{"action": "read", "id": first.ID})
 	cancelled := wait(running.ID, true)
 	if cancelled.State != "cancelled" {
 		t.Fatalf("revoked process continued: %#v", cancelled)
@@ -154,7 +162,7 @@ func TestLiveLocalHomeWindowsPersistentToolAndRevocation(t *testing.T) {
 	retained := restart.handler.chat.tools(s, i)
 	raw, _ := json.Marshal(map[string]any{"action": "status", "id": first.ID})
 	out, err := retained.Call(context.Background(), "server_windows_process", raw)
-	if err != nil || !strings.Contains(out, first.ID) || !strings.Contains(out, "completed") {
+	if err != nil || !strings.Contains(out, first.ID) || !strings.Contains(out, "completed") || strings.Contains(out, "boundaries-preserved") {
 		t.Fatal("relocation lost finished job", out, err)
 	}
 	if data := localWorkspaceToolCall(t, retained, "server_read", map[string]any{"path": "Project Tools/legacy-probe/probe.py"}); !strings.Contains(data, "host-secret-readable") {

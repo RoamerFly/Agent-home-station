@@ -37,8 +37,216 @@
    status.textContent=meta.join(' · ');
    if(e.addressees?.length)el(p.body,'p','对话对象：'+e.addressees.map(person).join('、'),'hint');
    for(const m of e.incoming_media||[])el(p.body,'p','媒体上传者：'+person(m.uploader_id)+' · '+(({verified:'已读取',observed:'已观察',failed:'未读成功',pending:'等待读取'})[m.observation_state]||'待核对'),'hint');
+   if(window.WechatAdmin.getConfig()?.desktop_ai?.source==='station'&&e.role==='user'&&e.revision>0){
+    for(const [index,m] of (e.incoming_media||[]).entries()){
+     const label=({file:'文件',voice:'语音',image:'图片',video:'视频'})[m.kind];
+     if(!label||!m.source?.message_id||m.source.message_id!==e.message_id)continue;
+     const row=el(p.body,'div',undefined,'dialog-actions');
+     const action=button(row,'下载'+label+(m.filename?' · '+m.filename:''),async()=>{
+      action.disabled=true;
+      notice.textContent='正在核对原始收件和微信附件…';
+      const account=window.WechatAccountContext?.id;
+      try{
+       const path='/api/memory/'+encodeURIComponent(scope)+'/sources/'+encodeURIComponent(id)+'/attachment';
+       const response=await api(path,{method:'POST',json:{expected_revision:e.revision,media_index:index},download:true});
+       const data=await response.blob();
+       if(!p.alive()||account!==window.WechatAccountContext?.id||window.WechatAdmin.getConfig()?.desktop_ai?.source!=='station')return;
+       if(!data.size||data.size!==Number(response.headers.get('Content-Length')))throw new Error('附件传输不完整，请重新下载。');
+       const href=URL.createObjectURL(data),link=document.createElement('a');
+       link.href=href;link.download=decodeURIComponent(response.headers.get('X-Wechat-Filename')||'attachment.bin');
+       link.click();setTimeout(()=>URL.revokeObjectURL(href),60000);
+       const variant=response.headers.get('X-Wechat-Variant');
+       notice.textContent='已请求浏览器保存 · '+(({original:'原件',encoded:'微信编码语音',standard:'标准图片',normal:'普通视频',normal_cdn_rendition:'平台转码视频'})[variant]||'平台版本')+' · '+data.size+' 字节';
+      }catch(error){if(p.alive())notice.textContent=error.message}finally{action.disabled=false}
+     });
+     button(row,'转发…',()=>forwardAttachment(scope,e,index,m.filename||label));
+     const notice=el(row,'span','下载到本机无需授权模型。','hint');
+     notice.setAttribute('role','status');
+    }
+   }
    el(p.body,'pre',e.text,'readable-full-text');
+   if(e.role==='user'&&e.revision>0)button(p.body,'更正关系',()=>correctRelationship(scope,e));
   } catch(error){if(p.alive())status.textContent=error.message}
+ }
+ async function forwardAttachment(scope,event,index,label){
+  const panel=window.WechatDialogs.open({title:'转发附件',subtitle:'核对接收会话后提交。定时转发会先暂存附件，到期时再次核对权限和来源。'});
+  const account=window.WechatAccountContext?.id;
+  el(panel.body,'strong',label);
+  const status=el(panel.body,'p','正在读取可接收的会话…','hint');
+  status.setAttribute('role','status');
+  try{
+   const {station_schedule:schedule}=await api('/api/agent');
+   if(!panel.alive())return;
+   if(account!==window.WechatAccountContext?.id||!schedule||!scope.endsWith('.'+schedule.source_scope))throw new Error('账号或 AI 来源已切换，请返回会话重新选择。');
+   if(!schedule.targets?.length)throw new Error('请先配置回复范围。');
+   const form=el(panel.body,'form',undefined,'reminder-editor');
+   const target=el(el(form,'label','接收会话'),'select');
+   target.required=true;
+   target.add(new Option('请选择联系人或群聊',''));
+   for(const id of schedule.targets){
+    const name=window.WechatNames.display(id);
+    target.add(new Option(name&&name!==id?name+' · '+id:id,id));
+   }
+   const mode=el(el(form,'label','转发时间'),'select');
+   mode.add(new Option('立即转发','now'));
+   mode.add(new Option('定时转发','later'));
+   const date=field(form,'发送时间（本机时区）','','datetime-local');
+   const summary=el(form,'p','','hint');
+   const send=el(form,'button','确认转发','primary');
+   send.type='submit';
+   function refresh(){
+    const later=mode.value==='later';
+    date.parentElement.hidden=!later;
+    date.required=later;
+    send.disabled=!target.value;
+    send.textContent=later?'确认定时转发':'确认立即转发';
+    summary.textContent=target.value?'接收会话 · '+target.selectedOptions[0].text:'';
+   }
+   mode.addEventListener('change',refresh);
+   target.addEventListener('change',refresh);
+   refresh();
+   status.textContent='需保持 Agent 运行和工作站连接。已提交微信的消息不能通过取消任务撤回。';
+   const key=crypto.randomUUID();
+   form.addEventListener('submit',async e=>{
+    e.preventDefault();
+    if(send.disabled||!form.reportValidity())return;
+    if(account!==window.WechatAccountContext?.id){status.textContent='账号已切换，请重新打开来源。';return}
+    const data={request_key:key,expected_revision:event.revision,media_index:index,target_thread_id:target.value,immediate:mode.value==='now'};
+    if(!data.immediate){
+     const due=new Date(date.value);
+     if(!(due.getTime()>Date.now())){status.textContent='请选择未来的发送时间。';return}
+     data.run_at=due.toISOString();
+    }
+    send.disabled=target.disabled=mode.disabled=date.disabled=true;
+    status.textContent='正在核对附件和接收会话，请稍候…';
+    try{
+     const url='/api/memory/'+encodeURIComponent(scope)+'/sources/'+encodeURIComponent(event.id)+'/forward';
+     const item=await api(url,{method:'POST',json:data});
+     if(!panel.alive())return;
+     form.replaceChildren();
+     status.textContent=item.state==='waiting'?'已加入待发队列，请在「提醒任务」查看进度和微信回执。':'该任务已有记录，请在「提醒任务」核对状态。';
+     el(form,'p',item.attachment.filename+' · '+item.attachment.bytes+' 字节 · '+item.reminder.target);
+    }catch(error){
+     if(!panel.alive())return;
+     status.textContent=error.message+' 如提交结果不明，请先核对「提醒任务」。';
+     target.disabled=mode.disabled=date.disabled=false;
+     refresh();
+    }
+   });
+  }catch(error){if(panel.alive())status.textContent=error.message}
+ }
+ function memoryChanged(scope){
+  window.dispatchEvent(new CustomEvent('wechat-admin:memory-repaired',{detail:{scope}}));
+ }
+ async function correctRelationship(scope,event){
+  const endpoint='/api/memory/'+encodeURIComponent(scope)+'/relationship-correction';
+  const panel=window.WechatDialogs.open({title:'更正关系',subtitle:'以可信主人本人身份更正这条原话中的关系，原话保留。更正只写入当前会话，不发微信。'});
+  const status=el(panel.body,'p','正在核对会话权限…','hint');status.setAttribute('role','status');
+  try{
+   const {owners}=await api(endpoint);
+   if(!panel.alive())return;
+   if(!owners.length){status.textContent='请先在 Agent 设置中指定可信用户，并允许该会话的回复和高权限操作。';return}
+   el(panel.body,'pre',event.text,'readable-full-text');
+   const requester=el(el(panel.body,'label','更正人（本人）'),'select');
+   requester.add(new Option('请选择本人身份',''));
+   for(const id of owners)requester.add(new Option(person(id)===id?id:person(id)+' · '+id,id));
+   const relation=el(el(panel.body,'label','原话中需要更正的关系'),'select');
+   const terms={father:['父亲','爸爸','爸'],mother:['母亲','妈妈','妈'],spouse:['爱人','丈夫','妻子','老公','老婆'],child:['孩子','儿子','女儿']};
+   for(const [kind,words] of Object.entries(terms))for(const word of words)relation.add(new Option(word,kind+':'+word));
+   relation.add(new Option('个人信息','attribute'));relation.add(new Option('转述','reports'));
+   const literal=el(panel.body,'div',undefined,'field-grid'),phrase=field(literal,'关系词'),object=field(literal,'关系对象'),negated=field(literal,'否定这项关系','','checkbox');
+   const detail=field(panel.body,'本人的更正说明','','textarea');
+   const hint=el(panel.body,'p','','hint');
+   function select(){
+    const [,term]=relation.value.split(':');literal.hidden=!!term;
+    hint.textContent=term?'请用第一人称说明，例如“这里说的是我的'+term+'”。':'请用第一人称写明完整关系，并填写原句中实际使用的关系词和对象。';
+   }
+   select();relation.addEventListener('change',select);
+   panel.body.append(status);status.textContent='';
+   const save=button(panel.body,'保存更正',async()=>{
+    const id=requester.value,text=detail.value.trim(),[kind,term]=relation.value.split(':');
+    const predicate=term||phrase.value.trim(),target=term||object.value.trim();
+    if(!id||!text||!predicate||!target||!text.includes('我')||!text.includes(predicate)||!text.includes(target)){status.textContent='请选择本人身份，并在更正说明中写明关系和对象。';return}
+    const assertion={subject:id,subject_basis:'speaker',subject_text:'我',predicate:kind,predicate_text:predicate,
+     object:term?'relative:'+id+':'+kind:target,object_text:target,object_basis:term?'relative':'literal',negated:!term&&negated.checked};
+    save.disabled=true;
+    try{
+     const ok=await window.WechatDialogs.confirmAction({title:'核对更正内容',message:id+' · '+text+'。保存后将清除本会话旧摘要。',confirmText:'确认保存'});
+     if(!ok||!panel.alive())return;
+     await api(endpoint,{method:'POST',json:{requester:id,original_event_id:event.id,expected_revision:event.revision,detail:text,assertions:[assertion]}});
+     if(panel.alive()){save.hidden=true;status.textContent='更正已保存，可在全部记忆中查看原始依据。';memoryChanged(scope)}
+    }catch(err){status.textContent=err.message}finally{save.disabled=false}
+   },'primary');
+  }catch(err){status.textContent=err.message}
+ }
+ function reviewSources(scope){
+  const endpoint='/api/memory/'+encodeURIComponent(scope)+'/source-conflicts';
+  const panel=window.WechatDialogs.open({title:'核查来源冲突',subtitle:'仅核查当前会话。暂停 Agent 后可隔离选中的异常记录，保留原文并清除过期摘要。'});
+  const status=el(panel.body,'p','','hint'),list=el(panel.body,'div'),actions=el(panel.body,'div',undefined,'dialog-actions');
+  status.setAttribute('role','status');
+  const chosen=new Map(),controller=new AbortController();
+  panel.dialog.addEventListener('close',()=>controller.abort(),{once:true});
+  let after='',scanned=0,found=0,busy=false,done=false;
+  function controls(){
+   more.hidden=done;more.disabled=busy;isolate.disabled=busy||!chosen.size;
+   isolate.textContent=chosen.size?'隔离所选（'+chosen.size+'）':'隔离所选';
+  }
+  async function load(){
+   if(busy||done)return;
+   busy=true;controls();
+   try{
+    let count;
+    do{
+     status.textContent='已核查 '+scanned+' 条，正在继续…';
+     const params=new URLSearchParams({after,limit:'250'});
+     const page=await api(endpoint+'?'+params,{signal:controller.signal});
+     if(!panel.alive())return;
+     scanned+=page.scanned;after=page.next||'';done=!after;count=page.items.length;found+=count;
+     for(const item of page.items){
+      const card=el(list,'article',undefined,'conversation-summary');
+      const reason=item.reason==='source_identity_conflict'?'来源身份冲突':'发送者或时间与原始记录不一致';
+      const check=field(card,reason+(item.reviewed?' · 已隔离':''),'','checkbox');
+      check.disabled=item.reviewed;
+      el(card,'p',[item.at,item.sender,item.message_id||item.event_id,'版本 '+item.revision].filter(Boolean).join(' · '),'hint');
+      const {scope,event_id,message_id,revision,hash,reason:code}=item;
+      if(item.native){
+       const result=el(card,'p','','hint');result.setAttribute('role','status');
+       const restore=button(card,'核对并恢复',async()=>{
+        if(busy)return;
+        busy=true;controls();
+        try{
+         const ok=await window.WechatDialogs.confirmAction({title:'核对这条原生消息',message:'将向本机微信服务读取这条消息。仅核实为旧编号复用时，才恢复本条来源并清除本会话旧摘要。不会补录其他消息或发送微信。',confirmText:'核对并恢复'});
+         if(!ok||!panel.alive())return;
+         const reply=await api('/api/memory/'+encodeURIComponent(scope)+'/restore-conflict',{method:'POST',json:{scope,event_id,message_id,revision,hash,reason:code}});
+         if(!panel.alive())return;
+         chosen.delete(event_id);check.checked=false;check.disabled=true;restore.hidden=true;
+         result.textContent='已恢复原始来源，当前版本 '+reply.revision+'。旧的派生记忆需重新整理。';memoryChanged(scope);
+        }catch(error){result.textContent=error.message}finally{busy=false;controls()}
+       });
+      }
+      check.addEventListener('change',()=>{
+       if(check.checked)chosen.set(event_id,{scope,event_id,message_id,revision,hash,reason:code});else chosen.delete(event_id);
+       controls();
+      });
+     }
+    }while(!count&&!done);
+    status.textContent='已核查 '+scanned+' 条，发现 '+found+' 条异常。'+(done?'已查完。':'可继续核查后续记录。');
+   }catch(err){if(panel.alive())status.textContent=err.message}finally{busy=false;controls()}
+  }
+  const more=button(actions,'继续核查',load);
+  const isolate=button(actions,'隔离所选',async()=>{
+   if(!chosen.size||busy)return;
+   busy=true;controls();
+   try{
+    const items=[...chosen.values()];
+    const ok=await window.WechatDialogs.confirmAction({title:'确认隔离 '+items.length+' 条来源',message:'这些来源将停止参与回忆，相关记忆标为待核实，本会话摘要清空。原文保留，不能在此自动撤销。',confirmText:'隔离来源',danger:true});
+    if(!ok||!panel.alive())return;
+    const result=await api(endpoint,{method:'POST',json:{items}});
+    if(!panel.alive())return;
+    status.textContent='已隔离 '+result.count+' 条来源。原文已保留。';list.replaceChildren();actions.hidden=true;memoryChanged(scope);
+   }catch(err){status.textContent=err.message}finally{busy=false;controls()}
+  },'danger');
+  load();
  }
  function chooseCorrectionSource(scope,subject,onPick){
   const panel=window.WechatDialogs.open({title:'选择更正依据',subtitle:'从当前会话选择一条用来更正的原话。'});
@@ -154,8 +362,49 @@
   return {load,dispose:()=>controller?.abort()};
  }
  function open(scope,onChanged){const p=window.WechatDialogs.open({title:'会话记忆',subtitle:'共同经历、兴趣与心情及全部记忆都保留来源；更正或遗忘会同步更新。'}),tabs=el(p.body,'div',undefined,'memory-tabs'),experiencePane=el(p.body,'section',undefined,'memory-tab-panel'),reflectionPane=el(p.body,'section',undefined,'memory-tab-panel'),allPane=el(p.body,'section',undefined,'memory-tab-panel'),form=el(allPane,'form'),q=field(form,'搜索内容'),original=field(form,'搜索原始消息','','checkbox'),status=el(allPane,'p','正在读取…','hint'),list=el(allPane,'div'),search=el(form,'button','搜索','primary');search.type='submit';status.setAttribute('role','status');let cursor='',busy=false,controller;
-  const experienceView=experiencePanel(scope,onChanged,experiencePane),reflectionView=reflectionPanel(scope,onChanged,reflectionPane),experienceTab=button(tabs,'共同经历',()=>select('experience'),'quiet'),reflectionTab=button(tabs,'兴趣与心情',()=>select('reflections'),'quiet'),allTab=button(tabs,'全部记忆',()=>select('all'),'quiet');function select(name){const experiences=name==='experience',reflections=name==='reflections',all=name==='all';experiencePane.hidden=!experiences;reflectionPane.hidden=!reflections;allPane.hidden=!all;experienceTab.dataset.active=String(experiences);reflectionTab.dataset.active=String(reflections);allTab.dataset.active=String(all);experienceTab.setAttribute('aria-pressed',String(experiences));reflectionTab.setAttribute('aria-pressed',String(reflections));allTab.setAttribute('aria-pressed',String(all));if(experiences)experienceView.load(true);else if(reflections)reflectionView.load(true);else load(true)}select('experience');
-  button(allPane,'重新整理与补建索引',async()=>{try{await api('/api/memory/'+scope+'/rebuild',{method:'POST',json:{}});status.textContent='已安排后台重建。可刷新查看进度；显式重建不受自动维护日预算限制。'}catch(e){status.textContent=e.message}});const more=button(allPane,'加载更多',()=>load(false));
+  const experienceView=experiencePanel(scope,onChanged,experiencePane),reflectionView=reflectionPanel(scope,onChanged,reflectionPane),experienceTab=button(tabs,'共同经历',()=>select('experience'),'quiet'),reflectionTab=button(tabs,'兴趣与心情',()=>select('reflections'),'quiet'),allTab=button(tabs,'全部记忆',()=>select('all'),'quiet');function select(name){const experiences=name==='experience',reflections=name==='reflections',all=name==='all';experiencePane.hidden=!experiences;reflectionPane.hidden=!reflections;allPane.hidden=!all;experienceTab.dataset.active=String(experiences);reflectionTab.dataset.active=String(reflections);allTab.dataset.active=String(all);experienceTab.setAttribute('aria-pressed',String(experiences));reflectionTab.setAttribute('aria-pressed',String(reflections));allTab.setAttribute('aria-pressed',String(all));if(experiences)experienceView.load(true);else if(reflections)reflectionView.load(true);else {load(true);updateRebuild(false)}}select('experience');
+  const repaired=e=>{if(e.detail.scope===scope&&p.alive()){onChanged?.();load(true)}};
+  window.addEventListener('wechat-admin:memory-repaired',repaired);
+  p.dialog.addEventListener('close',()=>window.removeEventListener('wechat-admin:memory-repaired',repaired),{once:true});
+  button(allPane,'核查来源冲突',()=>reviewSources(scope));
+  const rebuildURL='/api/memory/'+scope+'/rebuild';
+  const rebuildInfo=el(allPane,'p','','hint');
+  rebuildInfo.setAttribute('role','status');
+  let rebuildState, rebuildTimer, updating=false;
+  const rebuildButton=button(allPane,'重新整理与补建索引',()=>updateRebuild(!!rebuildState));
+  async function updateRebuild(change){
+   if(updating||!p.alive())return;
+   clearTimeout(rebuildTimer);
+   updating=true;
+   rebuildButton.disabled=true;
+   try{
+    let next;
+    if(change&&rebuildState?.request){
+     next=await api(rebuildURL+'/control',{method:'POST',json:{request:rebuildState.request,action:rebuildState.running?'pause':'resume'}});
+    }else{
+     if(change)await api(rebuildURL,{method:'POST',json:{}});
+     next=await api(rebuildURL);
+    }
+    if(!p.alive())return;
+    const hadRequest=!!rebuildState?.request||change;
+    rebuildState=next;
+    const stopping=next.running&&next.paused;
+    rebuildButton.textContent=stopping?'正在暂停…':next.running?'暂停重建':next.request?'继续重建':'重新整理与补建索引';
+    rebuildButton.disabled=stopping;
+    rebuildInfo.textContent=next.request?
+      (next.paused?'已记录暂停':next.running?'正在整理':'上次整理未完成')+'，处理位置 '+next.processed+'。继续时使用当前来源的模型，显式重建不受自动维护日预算限制。':
+      hadRequest?'当前没有待处理的重建任务。':'';
+    if(next.running)rebuildTimer=setTimeout(()=>updateRebuild(false),2000);
+   }catch(e){
+    rebuildInfo.textContent=e.message;
+    rebuildButton.disabled=false;
+    rebuildButton.textContent='刷新重建进度';
+    rebuildState=null;
+   }finally{updating=false}
+  }
+  p.dialog.addEventListener('close',()=>clearTimeout(rebuildTimer),{once:true});
+  rebuildButton.disabled=true;
+  const more=button(allPane,'加载更多',()=>load(false));
   async function load(reset){if(busy){controller?.abort()}busy=true;controller=new AbortController();const current=controller;if(reset){cursor='';list.replaceChildren()}more.disabled=true;p.body.setAttribute('aria-busy','true');try{const params=new URLSearchParams({query:q.value,originals:String(original.checked)});if(cursor)params.set('cursor',cursor);const data=await api('/api/memory/'+scope+'?'+params,{signal:current.signal});if(!p.alive()||controller!==current)return;
    status.textContent=data.status.events+' 条来源，'+data.status.entries+' 条派生记忆，'+data.status.vectors+' 条向量。'+(data.page.degraded?'当前使用词法检索。':'')+' '+(data.status.jobs||[]).map(x=>({idle:'已整理',running:'整理中',pending:'待整理',failed:'整理失败，稍后重试',budget_wait:'已达到自动维护预算'}[x.state]||x.state)).join('；');
    for(const hit of data.page.items||[]){const row=el(list,'article',undefined,'conversation-summary');if(hit.event){el(row,'h3','原始消息');window.WechatDialogs.text(row,hit.event.text,{title:'原始消息预览'});el(row,'p',hit.event.at+' · '+hit.event.sender,'hint');button(row,'查看完整来源',()=>source(scope,hit.event.id));continue}

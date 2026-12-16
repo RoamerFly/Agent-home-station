@@ -577,8 +577,23 @@ func (m *Manager) runWindowsNamedModel(ctx context.Context, cfg agenthost.Config
 	if err := regularMusicPath(config.Media, true); err != nil {
 		return nil, nil, err
 	}
-	cfg.Isolation.ReadOnly = append(append([]string{}, cfg.Isolation.ReadOnly...), config.Media)
-	nltkData := filepath.Join(m.managedRoot(), "public_workspace", "runtimes", "windows-gpt-nltk-data")
+	// Both named speech and enrollment use the interpreter's .pth overlays.
+	// Pass just these dependencies rather than the public workspace parent.
+	runtimes := filepath.Join(m.managedRoot(), "public_workspace", "runtimes")
+	packages := filepath.Join(runtimes, "windows-music-packages")
+	extras := filepath.Join(runtimes, "windows-music-extras")
+	if regularMusicPath(packages, true) != nil {
+		return nil, nil, errors.New("windows_named_model_runtime_unavailable")
+	}
+	nltkData := filepath.Join(runtimes, "windows-gpt-nltk-data")
+	cfg.Isolation.ReadOnly = append(append([]string{}, cfg.Isolation.ReadOnly...), config.Media, packages, nltkData)
+	// Some inference installations have no extra .pth overlay.
+	if _, e := os.Lstat(extras); !os.IsNotExist(e) {
+		if regularMusicPath(extras, true) != nil {
+			return nil, nil, errors.New("windows_named_model_runtime_unavailable")
+		}
+		cfg.Isolation.ReadOnly = append(cfg.Isolation.ReadOnly, extras)
+	}
 	if err := regularMusicPath(nltkData, true); err != nil {
 		return nil, nil, errors.New("windows_gpt_nltk_data_missing: install verified pronunciation data before inference")
 	}

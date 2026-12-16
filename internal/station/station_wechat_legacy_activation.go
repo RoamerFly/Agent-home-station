@@ -445,7 +445,8 @@ func (s *stationWechat) WorkerSender(ctx context.Context, id string) (*linuxnati
 		return nil, err
 	}
 	err = wechatapp.GuardWorkerWrites(native, id, func(ctx context.Context) (func(), error) {
-		if _, err := s.worker(id, false); err != nil {
+		worker, err := s.worker(id, false)
+		if err != nil {
 			return nil, err
 		}
 		fence := s.platformFence(id)
@@ -454,7 +455,12 @@ func (s *stationWechat) WorkerSender(ctx context.Context, id string) (*linuxnati
 			fence.RUnlock()
 			return nil, err
 		}
-		return fence.RUnlock, nil
+		release, err := worker.admitLogin(ctx, native)
+		if err != nil {
+			fence.RUnlock()
+			return nil, err
+		}
+		return func() { release(); fence.RUnlock() }, nil
 	})
 	if err != nil {
 		return nil, err

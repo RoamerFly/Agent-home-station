@@ -56,25 +56,29 @@ type stationWechat struct {
 }
 
 type stationWechatPolicy struct {
-	Enabled bool `json:"enabled"`
-	Paused  bool `json:"paused"`
+	SourceEpoch string `json:"source_epoch,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Paused      bool   `json:"paused"`
 	// Behavior is the owner-controlled legacy bot policy.  Keep it as a
 	// pointer so an explicit all-false configuration is distinguishable from
 	// an old policy file that predates this field; the adapter supplies the
 	// legacy defaults for the latter.
-	Behavior           *bot.Options                   `json:"behavior,omitempty"`
-	Grants             map[string]time.Time           `json:"reply_grants"`
-	AttachmentGrants   map[string]time.Time           `json:"attachment_grants,omitempty"`
-	StationLocalAudio  bool                           `json:"station_local_audio,omitempty"`
-	StationVideoVision bool                           `json:"station_video_vision,omitempty"`
-	StationImageVision bool                           `json:"station_image_vision,omitempty"`
-	AutoImagesSince    time.Time                      `json:"auto_images_since,omitzero"`
-	AutoVideosSince    time.Time                      `json:"auto_videos_since,omitzero"`
-	MediaReplyGrants   map[string]time.Time           `json:"media_reply_grants,omitempty"`
-	HistoryGrants      map[string]time.Time           `json:"history_grants,omitempty"`
-	ContactGrant       time.Time                      `json:"contact_grant,omitzero"`
-	GroupMuteGrants    map[string]time.Time           `json:"group_mute_grants,omitempty"`
-	GroupRules         map[string]wechatapp.GroupRule `json:"group_rules,omitempty"`
+	Behavior             *bot.Options                   `json:"behavior,omitempty"`
+	Grants               map[string]time.Time           `json:"reply_grants"`
+	AttachmentGrants     map[string]time.Time           `json:"attachment_grants,omitempty"`
+	StationLocalAudio    bool                           `json:"station_local_audio,omitempty"`
+	StationVideoVision   bool                           `json:"station_video_vision,omitempty"`
+	StationImageVision   bool                           `json:"station_image_vision,omitempty"`
+	AutoImagesSince      time.Time                      `json:"auto_images_since,omitzero"`
+	AutoVideosSince      time.Time                      `json:"auto_videos_since,omitzero"`
+	MediaReplyGrants     map[string]time.Time           `json:"media_reply_grants,omitempty"`
+	ProjectReadGrants    map[string]time.Time           `json:"project_read_grants,omitempty"`
+	ProjectWriteGrants   map[string]time.Time           `json:"project_write_grants,omitempty"`
+	ProjectAccountGrants map[string]time.Time           `json:"project_account_grants,omitempty"`
+	HistoryGrants        map[string]time.Time           `json:"history_grants,omitempty"`
+	ContactGrant         time.Time                      `json:"contact_grant,omitzero"`
+	GroupMuteGrants      map[string]time.Time           `json:"group_mute_grants,omitempty"`
+	GroupRules           map[string]wechatapp.GroupRule `json:"group_rules,omitempty"`
 	// Persist the import claim with its note so retrying cannot restore a
 	// note the owner later edited, cleared, or lost by revoking its scope.
 	LegacyGroupNoteImports map[string]string `json:"legacy_group_note_imports,omitempty"`
@@ -98,6 +102,7 @@ func (policy stationWechatPolicy) groupPolicy() wechatapp.GroupPolicy {
 const stationWechatPolicyLimit = 128 << 10
 
 type stationWechatWorker struct {
+	execution        wechatapp.WorkerExecution
 	canvasMu         sync.Mutex
 	connectionID     string
 	host             *stationWechat
@@ -422,6 +427,23 @@ func readStationWechatPolicy(root *os.Root) (stationWechatPolicy, error) {
 			return stationWechatPolicy{}, apphost.ErrInvalidConnectionPolicy
 		}
 	}
+	for thread, granted := range policy.ProjectReadGrants {
+		if policy.Grants[thread].IsZero() || granted.Before(policy.Grants[thread]) {
+			return stationWechatPolicy{}, apphost.ErrInvalidConnectionPolicy
+		}
+	}
+	for _, scope := range []map[string]time.Time{policy.ProjectWriteGrants, policy.ProjectAccountGrants} {
+		for thread, granted := range scope {
+			if policy.ProjectReadGrants[thread].IsZero() || granted.Before(policy.ProjectReadGrants[thread]) {
+				return stationWechatPolicy{}, apphost.ErrInvalidConnectionPolicy
+			}
+		}
+	}
+	for thread := range policy.ProjectAccountGrants {
+		if wechatapp.ValidGroup(thread) {
+			return stationWechatPolicy{}, apphost.ErrInvalidConnectionPolicy
+		}
+	}
 	for thread, granted := range policy.HistoryGrants {
 		if policy.Grants[thread].IsZero() || granted.IsZero() || granted.Before(policy.Grants[thread]) {
 			return stationWechatPolicy{}, apphost.ErrInvalidConnectionPolicy
@@ -456,6 +478,10 @@ func readStationWechatPolicy(root *os.Root) (stationWechatPolicy, error) {
 }
 
 func (w *stationWechatWorker) save(policy stationWechatPolicy) error {
+	policy.SourceEpoch = w.policy.SourceEpoch
+	if w.policy.Enabled != policy.Enabled || w.policy.Paused != policy.Paused {
+		policy.SourceEpoch = identity.RandomToken()
+	}
 	data, err := json.Marshal(policy)
 	if err != nil {
 		return err
@@ -542,6 +568,15 @@ func (w *stationWechatWorker) policyView() *apphost.ConfiguredPolicy {
 		grants = append(grants, "media.read")
 	}
 	mediaReplies := slices.Sorted(maps.Keys(w.policy.MediaReplyGrants))
+	projectRead := slices.Sorted(maps.Keys(w.policy.ProjectReadGrants))
+	projectWrite := slices.Sorted(maps.Keys(w.policy.ProjectWriteGrants))
+	projectAccount := slices.Sorted(maps.Keys(w.policy.ProjectAccountGrants))
+	if len(projectRead) > 0 {
+		grants = append(grants, "workspace.read")
+	}
+	if len(projectWrite) > 0 {
+		grants = append(grants, "workspace.write")
+	}
 	history := slices.Sorted(maps.Keys(w.policy.HistoryGrants))
 	if len(history) > 0 {
 		grants = append(grants, "messages.read", "members.read")
@@ -561,7 +596,7 @@ func (w *stationWechatWorker) policyView() *apphost.ConfiguredPolicy {
 	for _, thread := range slices.Sorted(maps.Keys(w.policy.GroupRules)) {
 		groupRules = append(groupRules, w.policy.GroupRules[thread].View(thread))
 	}
-	return &apphost.ConfiguredPolicy{WorkerEnabled: w.policy.Enabled, ConversationEnabled: len(threads) != 0, ToolsEnabled: len(attachments) > 0 || len(history) > 0 || contactRead || len(groupMute) > 0, Grants: grants, ReplyThreads: threads, AttachmentThreads: attachments, AutoObserveImages: !w.policy.AutoImagesSince.IsZero(), StationImageVision: w.policy.StationImageVision, StationVideoVision: w.policy.StationVideoVision, StationLocalAudio: w.policy.StationLocalAudio, AutoObserveVideos: !w.policy.AutoVideosSince.IsZero(), MediaReplyThreads: mediaReplies, HistoryThreads: history, ContactRead: contactRead, GroupMuteThreads: groupMute, GroupRules: groupRules}
+	return &apphost.ConfiguredPolicy{WorkerEnabled: w.policy.Enabled, ConversationEnabled: len(threads) != 0, ToolsEnabled: len(projectRead) > 0 || len(attachments) > 0 || len(history) > 0 || contactRead || len(groupMute) > 0, Grants: grants, ReplyThreads: threads, AttachmentThreads: attachments, AutoObserveImages: !w.policy.AutoImagesSince.IsZero(), StationImageVision: w.policy.StationImageVision, StationVideoVision: w.policy.StationVideoVision, StationLocalAudio: w.policy.StationLocalAudio, AutoObserveVideos: !w.policy.AutoVideosSince.IsZero(), MediaReplyThreads: mediaReplies, ProjectReadThreads: projectRead, ProjectWriteThreads: projectWrite, ProjectAccountThreads: projectAccount, HistoryThreads: history, ContactRead: contactRead, GroupMuteThreads: groupMute, GroupRules: groupRules}
 }
 
 func (s *stationWechat) Inspect(ctx context.Context, id string) (apphost.ConnectionStatus, error) {
@@ -645,6 +680,23 @@ func (s *stationWechat) SetConnectionPolicy(ctx context.Context, id string, poli
 	}
 	next := w.policy
 	next.GroupRules = groupRules
+	next.ProjectReadGrants, err = stationScopedGrants(grants, w.policy.ProjectReadGrants, policy.ProjectReadThreads, now)
+	if err != nil {
+		return view, err
+	}
+	next.ProjectWriteGrants, err = stationScopedGrants(next.ProjectReadGrants, w.policy.ProjectWriteGrants, policy.ProjectWriteThreads, now)
+	if err != nil {
+		return view, err
+	}
+	next.ProjectAccountGrants, err = stationScopedGrants(next.ProjectReadGrants, w.policy.ProjectAccountGrants, policy.ProjectAccountThreads, now)
+	if err != nil {
+		return view, err
+	}
+	for thread := range next.ProjectAccountGrants {
+		if wechatapp.ValidGroup(thread) {
+			return view, apphost.ErrInvalidConnectionPolicy
+		}
+	}
 	next.StationImageVision = stationScopedOption(len(attachments) > 0, policy.StationImageVision, next.StationImageVision)
 	next.StationVideoVision = stationScopedOption(len(attachments) > 0, policy.StationVideoVision, next.StationVideoVision)
 	next.StationLocalAudio = stationScopedOption(len(attachments) > 0, policy.StationLocalAudio, next.StationLocalAudio)
@@ -674,7 +726,8 @@ func (s *stationWechat) SetConnectionPolicy(ctx context.Context, id string, poli
 			next.ContactGrant = now
 		}
 	}
-	workerScopeChanged := !maps.Equal(grants, w.policy.Grants) || !maps.Equal(attachments, w.policy.AttachmentGrants) || !maps.Equal(mediaReplies, w.policy.MediaReplyGrants) || !maps.Equal(history, w.policy.HistoryGrants) || !maps.EqualFunc(groupRules, w.policy.GroupRules, wechatapp.EqualGroupRules) || next.StationLocalAudio != w.policy.StationLocalAudio || next.StationVideoVision != w.policy.StationVideoVision || next.StationImageVision != w.policy.StationImageVision || next.AutoImagesSince != w.policy.AutoImagesSince || next.AutoVideosSince != w.policy.AutoVideosSince
+	projectChanged := !maps.Equal(next.ProjectReadGrants, w.policy.ProjectReadGrants) || !maps.Equal(next.ProjectWriteGrants, w.policy.ProjectWriteGrants) || !maps.Equal(next.ProjectAccountGrants, w.policy.ProjectAccountGrants)
+	workerScopeChanged := projectChanged || !maps.Equal(grants, w.policy.Grants) || !maps.Equal(attachments, w.policy.AttachmentGrants) || !maps.Equal(mediaReplies, w.policy.MediaReplyGrants) || !maps.Equal(history, w.policy.HistoryGrants) || !maps.EqualFunc(groupRules, w.policy.GroupRules, wechatapp.EqualGroupRules) || next.StationLocalAudio != w.policy.StationLocalAudio || next.StationVideoVision != w.policy.StationVideoVision || next.StationImageVision != w.policy.StationImageVision || next.AutoImagesSince != w.policy.AutoImagesSince || next.AutoVideosSince != w.policy.AutoVideosSince
 	if workerScopeChanged {
 		next.Grants, next.AttachmentGrants, next.MediaReplyGrants, next.HistoryGrants = grants, attachments, mediaReplies, history
 		// Require explicit resume after a scope change on an enabled worker.
@@ -867,18 +920,25 @@ func (s *stationWechat) runWorker(ctx context.Context, run *wechatapp.WorkerRun,
 	if err := activationAllowed(); err != nil {
 		return err
 	}
+	guarded, queue, release, err := station.claimExecution(ctx, run, native)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx = guarded
 	memory, err := companion.NewStore(filepath.Join(dir, "memory"))
 	if err != nil {
 		return err
 	}
 	defer memory.Close()
-	attachment := &stationAttachmentTools{store: memory, native: native, dir: dir, grants: policy.AttachmentGrants, replies: policy.MediaReplyGrants, reads: policy.HistoryGrants, blocked: run.Blocked, documents: s.documents}
+	attachment := &stationAttachmentTools{store: memory, native: native, dir: dir, queuePath: queue, grants: policy.AttachmentGrants, replies: policy.MediaReplyGrants, reads: policy.HistoryGrants, blocked: run.Blocked, documents: s.documents}
 	attachment.crossHost, attachment.crossConnection = s, station.connectionID
 	attachment.stationImageVision, attachment.stationVideoVision, attachment.localVision = policy.StationImageVision, policy.StationVideoVision, s.localVision
 	attachment.stationLocalAudio, attachment.localASR = policy.StationLocalAudio, s.localASR
 	attachment.shareHost = func() (*stationShareHost, error) { return s.shareHost(station, native.Account()) }
 	if s.localChat != nil {
 		attachment.projects = s.localChat.projectTools
+		attachment.projectScope = &wechatProjectScope{worker: station, reply: policy.Grants, read: policy.ProjectReadGrants, write: policy.ProjectWriteGrants, account: policy.ProjectAccountGrants, grants: s.localChat.grants}
 		attachment.projectOwnerAllowed = func(in companion.Input) bool { return s.ownerBoundToWechat(station.connectionID, native.Account(), in) }
 		attachment.speechMu = &station.speechMu
 		attachment.yueMu = &station.yueMu
@@ -1008,7 +1068,7 @@ func (s *stationWechat) runWorker(ctx context.Context, run *wechatapp.WorkerRun,
 		MediaSeedAllowed: station.mediaSeedAllowed,
 		MediaSeedReceipt: station.mediaSeedReceipt,
 		MediaSeedSettled: station.settleMediaSeed,
-		StateDir:         station.queueDir(), Groups: policy.groupPolicy(), AllowMediaReplies: len(policy.MediaReplyGrants) != 0,
+		StateDir:         queue, Groups: policy.groupPolicy(), AllowMediaReplies: len(policy.MediaReplyGrants) != 0,
 		Behavior: policy.Behavior,
 		Memory:   memory, Model: s.model, Persona: persona, Tools: tools,
 		MediaObserver:     stationMediaObserver{tools: attachment, imageSince: policy.AutoImagesSince, videoSince: policy.AutoVideosSince},

@@ -43,6 +43,7 @@ type sendingRequest = sending.TextRequest
 type sendingReceipt = sending.Receipt
 
 type LogEntry struct {
+	DesktopRoundScope      string                   `json:"desktop_round_scope,omitempty"`
 	ContentRef             string                   `json:"content_ref,omitempty"`
 	MessageTime            string                   `json:"message_time,omitempty"`
 	SenderName             string                   `json:"sender_name,omitempty"`
@@ -88,6 +89,7 @@ type LogEntry struct {
 	Bytes                  int64                    `json:"bytes,omitempty"`
 	MediaCount             int                      `json:"media_count,omitempty"`
 	SendID                 string                   `json:"send_id,omitempty"`
+	ReceiptRef             string                   `json:"receipt_ref,omitempty"`
 	SchemaVersion          int                      `json:"schema_version,omitempty"`
 	ID                     string                   `json:"id,omitempty"`
 	Time                   string                   `json:"time"`
@@ -109,6 +111,11 @@ type BotStatus struct {
 	LastEvent string `json:"last_event"`
 }
 type Manager struct {
+	stationReplyMu      sync.Mutex
+	execution           *wechatExecution
+	executionEpoch      string
+	bridge              desktopBridge
+	projects            desktopProjectHost
 	enrollment          enrollmentRuntime
 	packageMu           sync.Mutex
 	packages            *pluginhost.Store
@@ -172,6 +179,8 @@ type Manager struct {
 	cancel              context.CancelFunc
 	done                chan struct{}
 	memory              *companion.Store
+	stationMemoryMu     sync.Mutex
+	stationStores       map[string]*stationMemory
 	tools               *toolStore
 	actions             *wechatapp.ActionLedger
 	mcp                 mcpSettings
@@ -216,7 +225,7 @@ func NewManagerWithRetiredDeviceControl(dir, stateDir string, native Native) (*M
 	return newManager(dir, stateDir, native, nil, true, nil)
 }
 
-func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry, mobileRetired bool, deviceIO devicespec.IOHost) (*Manager, error) {
+func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry, mobileRetired bool, deviceIO devicespec.IOHost, desktop ...desktopBridge) (*Manager, error) {
 	if native == nil || dir == "" {
 		return nil, errors.New("missing admin runtime configuration")
 	}
@@ -277,6 +286,13 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 		return nil, surfErr
 	}
 	surf.applyAutonomy(&c)
+	var bridge desktopBridge
+	if len(desktop) > 0 {
+		bridge = desktop[0]
+	}
+	if err := initDesktopAI(&c, bridge); err != nil {
+		return nil, err
+	}
 	if err := validate(c); err != nil {
 		return nil, err
 	}
@@ -284,7 +300,10 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{agent: agent, dir: dir, stateDir: stateDir, native: native, config: c, status: BotStatus{State: "disabled"}, logs: []LogEntry{}, memory: memory, tools: tools, actions: actions, mcp: mcp, plugins: plug, fish: fish, mobileRetired: mobileRetired, deviceIO: deviceIO, reminderWake: make(chan struct{}, 1)}
+	m := &Manager{bridge: bridge, agent: agent, dir: dir, stateDir: stateDir, native: native, config: c, status: BotStatus{State: "disabled"}, logs: []LogEntry{}, memory: memory, tools: tools, actions: actions, mcp: mcp, plugins: plug, fish: fish, mobileRetired: mobileRetired, deviceIO: deviceIO, reminderWake: make(chan struct{}, 1)}
+	if bridge != nil {
+		m.projects = bridge.projects(m)
+	}
 	constructionReady := false
 	defer func() {
 		if constructionReady {
@@ -314,6 +333,13 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 			m.processes.Close()
 		}
 	}()
+	if _, ok := native.(executionIdentity); mobileRetired && ok {
+		binding, err := m.readWechatBinding()
+		if err != nil {
+			return nil, err
+		}
+		m.executionEpoch = binding.Epoch
+	}
 	if err := m.ensurePersonaDocument(c.Companion); err != nil {
 		return nil, err
 	}
@@ -423,7 +449,7 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 	}
 	workspaceInitialized = true
 	memoryInitialized = true
-	if pending, e := m.memory.PendingRebuilds(context.Background()); e == nil {
+	if pending, e := m.memory.PendingRebuilds(context.Background()); e == nil && !c.linked() {
 		for _, id := range pending {
 			if _, e = m.memoryScope(id); e == nil {
 				_ = m.startMemoryRebuild(id)
@@ -443,6 +469,10 @@ func (m *Manager) Config() ConfigView {
 	return c.view()
 }
 func cloneConfig(c Config) Config {
+	if c.AI != nil {
+		v := *c.AI
+		c.AI = &v
+	}
 	if c.Companion.Grounding != nil {
 		copy := *c.Companion.Grounding
 		c.Companion.Grounding = &copy
@@ -519,6 +549,9 @@ func (m *Manager) saveLocked(input ConfigInput) (ConfigView, error) {
 	} else if next.APIKey == "" {
 		next.APIKey = previous.APIKey
 	}
+	if err := m.prepareDesktopAI(previous, &next, input.ClearKey); err != nil {
+		return ConfigView{}, err
+	}
 	if err := validate(next); err != nil {
 		return ConfigView{}, err
 	}
@@ -531,11 +564,25 @@ func (m *Manager) saveLocked(input ConfigInput) (ConfigView, error) {
 	if err = m.stop(); err != nil {
 		return ConfigView{}, err
 	}
-	if err = writePrivate(filepath.Join(m.dir, "config.json"), data); err != nil {
+	if err = m.commitDesktopAI(previous, next); err != nil {
 		if previous.Enabled {
 			m.start(previous)
 		}
 		return ConfigView{}, err
+	}
+	if err = writePrivate(filepath.Join(m.dir, "config.json"), data); err != nil {
+		if previous.linked() && m.bridge.bind(m.dir, previous.AI.Revision) != nil {
+			return ConfigView{}, err
+		}
+		if previous.Enabled {
+			m.start(previous)
+		}
+		return ConfigView{}, err
+	}
+	if m.bridge != nil && !next.linked() {
+		if e := os.Remove(filepath.Join(m.dir, "independent-provider.bin")); e != nil && !os.IsNotExist(e) {
+			m.log("independent_backup_remove_failed")
+		}
 	}
 	if next.APIKey == "" {
 		_ = os.Remove(filepath.Join(m.dir, "provider-key"))
@@ -563,6 +610,13 @@ func (m *Manager) Toggle(enabled bool) error {
 	m.mu.Lock()
 	c := cloneConfig(m.config)
 	m.mu.Unlock()
+	if enabled && c.linked() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := m.bridge.verify(ctx, m.dir, *c.AI); err != nil {
+			return err
+		}
+	}
 	c.Enabled = enabled
 	_, err := m.saveLocked(ConfigInput{Config: c})
 	return err
@@ -648,13 +702,22 @@ func (m *Manager) makeModel(c Config) (*deepseek.Client, error) {
 	if err := writePrivate(keyFile, []byte(c.APIKey)); err != nil {
 		return nil, err
 	}
-	return deepseek.New(deepseek.Config{ThinkingEnabled: &c.ThinkingEnabled, ReasoningEffort: c.ReasoningEffort, BaseURL: c.BaseURL, KeyFile: keyFile, Model: c.Model, SystemPrompt: c.SystemPrompt, MaxTokens: c.MaxTokens, ToolMaxTokens: c.MaxTokens, Compatible: c.Provider == "openai-compatible", OnUsage: func(u deepseek.Usage) {
+	return m.inMemoryModel(c)
+}
+
+// Private runtime snapshots must not race another caller through provider-key.
+// Legacy makeModel callers still maintain the separate on-disk copy.
+func (m *Manager) inMemoryModel(c Config) (*deepseek.Client, error) {
+	if c.APIKey == "" {
+		return nil, errors.New("请先保存 API Key")
+	}
+	return deepseek.NewWithAPIKey(deepseek.Config{ThinkingEnabled: &c.ThinkingEnabled, ReasoningEffort: c.ReasoningEffort, BaseURL: c.BaseURL, Model: c.Model, SystemPrompt: c.SystemPrompt, MaxTokens: c.MaxTokens, ToolMaxTokens: c.MaxTokens, Compatible: c.Provider == "openai-compatible", OnUsage: func(u deepseek.Usage) {
 		if m.billing != nil {
 			if err := m.billing.Record(modelForBilling(c), u); err != nil {
 				m.log("usage_record_save_failed")
 			}
 		}
-	}})
+	}}, c.APIKey)
 }
 func (m *Manager) start(c Config) {
 	if c.ConnectionPaused {
@@ -687,6 +750,22 @@ func (m *Manager) start(c Config) {
 			return
 		}
 		if ctx.Err() != nil {
+			return
+		}
+		ctx, release, err := m.claimWechatExecution(ctx)
+		if err != nil {
+			if errors.Is(err, errAccountBusy) {
+				m.setState("account_busy")
+				m.log("wechat_account_in_use")
+			} else {
+				m.setState("identity_unverified")
+				m.log("wechat_identity_unverified")
+			}
+			return
+		}
+		defer release()
+		if c.linked() {
+			m.runStationText(ctx, c)
 			return
 		}
 		provider, err := m.makeModel(c)
@@ -759,7 +838,7 @@ func (m *Manager) start(c Config) {
 			m.log("bot_saved_state_unavailable")
 			return
 		}
-		worker, err := bot.New(bot.Config{BeforeSubmit: m.checkWechatSubmission, ObservationFailed: m.queueOwnerDetail, MediaRepairRequired: m.queueMediaRepair, BacklogSettled: m.settleBacklogReviews, AuthorizeThread: m.authorizeConversation, AgentTaskActive: m.agentTaskActive, AgentTaskReplyReady: m.taskReplyReady, AgentTask: m.claimAgentTask, AgentTaskDone: m.finishAgentTask, AgentTaskRetry: m.retryAgentTask, AgentTaskDelivery: m.updateAgentDelivery, Draining: m.draining, MediaSeeds: m.takeMediaSeeds, MediaSeedKnown: m.crossSeedKnown, MediaSeedAllowed: m.crossSeedAllowed, MediaSeedSettled: m.settleCrossMediaPart, MediaSeedReceipt: m.crossPartReceipt, MentionHistoryAllowed: m.mentionHistoryAllowed, StateDir: m.stateDir, ClosedRounds: closedRounds, SurfTask: m.claimSurf, SurfAllowed: m.surfAllowed, Options: &c.Behavior, Analyzer: mediaUnderstanding{manager: m}, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second, GroupRules: rules, Log: m.log, Record: m.record, Usage: func(thread, message string, u deepseek.Usage) {
+		worker, err := bot.New(bot.Config{ScopeHistory: m.bridge != nil, HistoryStore: m.memory, BeforeSubmit: m.checkWechatSubmission, AuthorizeMediaAttempt: m.authorizeMediaAttempt, ObservationFailed: m.queueOwnerDetail, MediaRepairRequired: m.queueMediaRepair, BacklogSettled: m.settleBacklogReviews, AuthorizeThread: m.authorizeConversation, AgentTaskActive: m.agentTaskActive, AgentTaskReplyReady: m.taskReplyReady, AgentTask: m.claimAgentTask, AgentTaskDone: m.finishAgentTask, AgentTaskRetry: m.retryAgentTask, AgentTaskDelivery: m.updateAgentDelivery, Draining: m.draining, MediaSeeds: m.takeMediaSeeds, MediaSeedKnown: m.crossSeedKnown, MediaSeedAllowed: m.crossSeedAllowed, MediaSeedSettled: m.settleCrossMediaPart, MediaSeedReceipt: m.crossPartReceipt, MentionHistoryAllowed: m.mentionHistoryAllowed, StateDir: m.workerStateDir(c), ClosedRounds: closedRounds, SurfTask: m.claimSurf, SurfAllowed: m.surfAllowed, Options: &c.Behavior, Analyzer: mediaUnderstanding{manager: m}, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second, GroupRules: rules, Log: m.log, Record: m.record, Usage: func(thread, message string, u deepseek.Usage) {
 			m.recordModelUsage(thread, message, modelForBilling(c), u)
 		}}, m.native, model, m.native)
 		if err != nil {
@@ -803,10 +882,11 @@ func (m *Manager) TestModel(ctx context.Context) error {
 	m.mu.Lock()
 	c := cloneConfig(m.config)
 	m.mu.Unlock()
-	model, err := m.makeModel(c)
+	model, err := m.inMemoryModel(c)
 	if err != nil {
 		return err
 	}
+	defer model.CloseIdleConnections()
 	_, err = model.Complete(ctx, "请只回复：连接成功。")
 	if err != nil {
 		m.log("model_test_failed")

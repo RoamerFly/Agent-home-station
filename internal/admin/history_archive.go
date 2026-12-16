@@ -71,8 +71,12 @@ func (m *Manager) archiveLogs(id string) ([]LogEntry, error) {
 	if json.Unmarshal(batch.Data, &items) != nil || len(items) > 128 {
 		return nil, errors.New("日志归档内容无效")
 	}
+	m.mu.Lock()
+	key := m.config.APIKey
+	m.mu.Unlock()
 	for i := range items {
 		m.restoreLogContent(&items[i])
+		items[i].hideProviderKey(key)
 	}
 	return items, nil
 }

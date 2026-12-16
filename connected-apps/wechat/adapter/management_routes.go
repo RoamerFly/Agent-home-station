@@ -22,6 +22,7 @@ type ManagementHandlers struct {
 // ArchiveManagementHandlers exposes saved evidence when the station has no
 // live native client. Its routes cannot start a connection or write to WeChat.
 type ArchiveManagementHandlers struct {
+	DeliveryHistory                                              http.HandlerFunc
 	ListLegacyReceipts, ReadLegacyReceipt, ReadRelocationReceipt http.HandlerFunc
 	ReadLegacySurf                                               http.HandlerFunc
 }
@@ -59,6 +60,7 @@ func (h ManagementHandlers) Mount(mux *http.ServeMux, protect func(http.HandlerF
 
 func (h ArchiveManagementHandlers) Mount(mux *http.ServeMux, protect func(http.HandlerFunc) http.HandlerFunc) {
 	mount := managementMount(mux, protect)
+	mount("/delivery-history", h.DeliveryHistory, http.MethodGet)
 	mount(legacyImportPath+"/receipts", h.ListLegacyReceipts, http.MethodGet)
 	mount(legacyImportPath+"/receipts/{key}", h.ReadLegacyReceipt, http.MethodGet)
 	mount(legacyImportPath+"/relocation/receipts/{key}", h.ReadRelocationReceipt, http.MethodGet)

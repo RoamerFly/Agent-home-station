@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -59,6 +60,7 @@ type localChatRequestManifest struct {
 	Attachments       []string                `json:"attachments"`
 	ContinueRequestID string                  `json:"continue_request_id,omitempty"`
 	ModelSelection    localChatModelSelection `json:"model_selection,omitempty"`
+	Thread            string                  `json:"thread,omitempty"`
 	Owner             string                  `json:"owner"`
 }
 
@@ -90,7 +92,11 @@ func localAttachmentDataName(name string) string {
 }
 
 func (h *localChatService) attachmentAccess(in companion.Input) (*localWorkspaceAccess, localWorkspaceGrant, error) {
-	access := &localWorkspaceAccess{home: h.home, fishID: in.Account, ownerID: in.Sender}
+	app := creatorScope(in)
+	if app != "" && !h.applicationEnabled(app) {
+		return nil, localWorkspaceGrant{}, errDirectoryDenied
+	}
+	access := &localWorkspaceAccess{home: h.home, fishID: in.Account, ownerID: in.Sender, appID: app}
 	grant, err := access.resolve()
 	return access, grant, err
 }
@@ -107,11 +113,17 @@ func attachmentRoot(grant localWorkspaceGrant, sub string, create bool) (*os.Roo
 	return workspacefs.OpenExistingDirectory(root, filepath.Join("messages", sub))
 }
 
-func attachmentView(d localChatAttachmentDisk) localChatAttachment {
+func attachmentView(d localChatAttachmentDisk, app string) localChatAttachment {
 	a := localChatAttachment{ID: d.ID, Name: d.Name, MIME: d.MIME, Bytes: d.Bytes}
 	a.DownloadURL = "/api/local/chat/attachments/" + d.ID + "/download"
 	if previewableChatImage(d.MIME) {
 		a.PreviewURL = "/api/local/chat/attachments/" + d.ID + "/preview"
+	}
+	if app != "" {
+		a.DownloadURL += "?app_id=" + app
+		if a.PreviewURL != "" {
+			a.PreviewURL += "?app_id=" + app
+		}
 	}
 	return a
 }
@@ -177,8 +189,22 @@ func verifyAttachmentBytes(f *os.File, id string) error {
 	return nil
 }
 
-func (h *localChatService) uploadAttachment(w http.ResponseWriter, r *http.Request) {
+func (h *localChatService) attachmentCaller(r *http.Request) (companion.Input, error) {
 	_, in, err := h.conversation()
+	if err != nil {
+		return in, err
+	}
+	if app := r.URL.Query().Get("app_id"); app != "" {
+		if !isCreatorPersonaApp(app) || !h.applicationEnabled(app) {
+			return in, errDirectoryDenied
+		}
+		in.Thread = companion.LocalCreatorThread(in.Sender, app)
+	}
+	return in, nil
+}
+
+func (h *localChatService) uploadAttachment(w http.ResponseWriter, r *http.Request, active func() bool) {
+	in, err := h.attachmentCaller(r)
 	if err != nil {
 		websession.Fail(w, 409, err.Error())
 		return
@@ -242,7 +268,7 @@ func (h *localChatService) uploadAttachment(w http.ResponseWriter, r *http.Reque
 				return err
 			}
 			existing.Close()
-			result = attachmentView(d)
+			result = attachmentView(d, grant.AppID)
 			return nil
 		}
 		if err := root.Mkdir(id, 0700); err != nil {
@@ -278,7 +304,7 @@ func (h *localChatService) uploadAttachment(w http.ResponseWriter, r *http.Reque
 		if closed != nil {
 			return closed
 		}
-		result = attachmentView(d)
+		result = attachmentView(d, grant.AppID)
 		return nil
 	})
 	if err != nil {
@@ -290,20 +316,20 @@ func (h *localChatService) uploadAttachment(w http.ResponseWriter, r *http.Reque
 		websession.Fail(w, status, err.Error())
 		return
 	}
+	if !active() || !access.current(grant) || grant.AppID != "" && !h.applicationEnabled(grant.AppID) {
+		websession.Fail(w, 409, "登录或附件授权已变化，请刷新后核对")
+		return
+	}
 	websession.Respond(w, 200, map[string]any{"attachment": result})
 }
 
-func (h *localChatService) serveAttachment(w http.ResponseWriter, r *http.Request) {
+func (h *localChatService) serveAttachment(w http.ResponseWriter, r *http.Request, active func() bool) {
 	mode := r.PathValue("mode")
 	if mode != "preview" && mode != "download" {
 		websession.Fail(w, 404, "附件路径不存在")
 		return
 	}
-	if r.PathValue("mode") != "preview" && r.PathValue("mode") != "download" {
-		websession.Fail(w, 404, "附件入口不存在")
-		return
-	}
-	_, in, err := h.conversation()
+	in, err := h.attachmentCaller(r)
 	if err != nil {
 		websession.Fail(w, 409, err.Error())
 		return
@@ -322,6 +348,10 @@ func (h *localChatService) serveAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer f.Close()
+	if verifyAttachmentBytes(f, d.ID) != nil || !active() || !access.current(grant) || grant.AppID != "" && !h.applicationEnabled(grant.AppID) {
+		websession.Fail(w, 409, "附件内容或授权已变化")
+		return
+	}
 	if mode == "preview" && !previewableChatImage(d.MIME) {
 		websession.Fail(w, 404, "此文件不支持预览")
 		return
@@ -373,7 +403,7 @@ func (h *localChatService) readRequestManifest(in companion.Input, requestID str
 	if err := json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&m); err != nil {
 		return nil, err
 	}
-	if m.Owner != in.Sender {
+	if m.Owner != in.Sender || m.Thread != "" && m.Thread != in.Thread {
 		return nil, errors.New("请求归属已变化")
 	}
 	return &m, nil
@@ -402,7 +432,7 @@ func (h *localChatService) bindRequestAttachments(in companion.Input, requestID,
 		for _, id := range ids {
 			d, f, err := readAttachment(grant, id)
 			if err != nil {
-				return nil, err
+				return nil, errors.New("此会话没有可用的附件原件")
 			}
 			if err := verifyAttachmentBytes(f, id); err != nil {
 				f.Close()
@@ -422,7 +452,7 @@ func (h *localChatService) bindRequestAttachments(in companion.Input, requestID,
 		}
 	}
 	if manifest == nil && !existing {
-		manifest = &localChatRequestManifest{Text: text, AppID: appID, ContinueRequestID: continueID, Attachments: append([]string(nil), ids...), ModelSelection: selection, Owner: in.Sender}
+		manifest = &localChatRequestManifest{Text: text, AppID: appID, ContinueRequestID: continueID, Attachments: append([]string(nil), ids...), ModelSelection: selection, Owner: in.Sender, Thread: in.Thread}
 		root, err := h.requestManifestRoot(in, true)
 		if err != nil {
 			return nil, err
@@ -480,7 +510,7 @@ func (h *localChatService) historyAttachments(in companion.Input, requestID stri
 		d, f, err := readAttachment(grant, id)
 		if err == nil {
 			f.Close()
-			out = append(out, attachmentView(d))
+			out = append(out, attachmentView(d, grant.AppID))
 		}
 	}
 	return out
@@ -505,17 +535,43 @@ func (t *localToolSet) readHomeAttachment(ctx context.Context, raw json.RawMessa
 	if err := t.run.CheckSource(ctx); err != nil {
 		return "", err
 	}
-	grant, err := t.access.resolve()
+	grant, err := t.fileGrant(ctx)
 	if err != nil {
 		return "", err
+	}
+	caller := companion.Input{Account: grant.FishID, Sender: grant.OwnerID, Thread: t.threadID}
+	bound := func() bool {
+		m, err := t.publications.readRequestManifest(caller, t.traceID)
+		return err == nil && m != nil && slices.Contains(m.Attachments, in.ID)
+	}
+	if !bound() {
+		return "", errors.New("此附件未随当前请求提交，请重新选择附件")
 	}
 	d, f, err := readAttachment(grant, in.ID)
 	if err != nil {
-		return "", err
+		return "", errors.New("本轮附件不可读")
 	}
 	defer f.Close()
-	if !t.access.current(grant) {
-		return "", errors.New("家目录授权已变更")
+	check := func(ctx context.Context) error {
+		if t.checkDirectory(ctx, grant) != nil || !bound() {
+			return errDirectoryDenied
+		}
+		current, original, err := readAttachment(grant, d.ID)
+		if err != nil {
+			return errDirectoryDenied
+		}
+		defer original.Close()
+		if current != d || verifyAttachmentBytes(original, d.ID) != nil {
+			return errors.New("附件内容或记录已变化")
+		}
+		return nil
+	}
+	isMedia := strings.HasPrefix(d.MIME, "image/") || strings.HasPrefix(d.MIME, "audio/") || strings.HasPrefix(d.MIME, "video/")
+	if isMedia && !t.grants.Media {
+		return "", errDirectoryDenied
+	}
+	if err := t.trackMedia(ctx, "attachment:"+in.ID, check); err != nil {
+		return "", err
 	}
 	if strings.HasPrefix(d.MIME, "image/") && t.directMedia != nil && d.Bytes <= 32<<20 {
 		data, err := io.ReadAll(f)
@@ -538,33 +594,9 @@ func (t *localToolSet) readHomeAttachment(ctx context.Context, raw json.RawMessa
 		if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != d.ID {
 			return "", errors.New("附件内容已变化")
 		}
-		check := func() error {
-			if err := t.run.CheckSource(ctx); err != nil {
-				return err
-			}
-			if !t.access.current(grant) {
-				return errors.New("家目录授权已变更")
-			}
-			current, original, err := readAttachment(grant, d.ID)
-			if err != nil {
-				return err
-			}
-			defer original.Close()
-			if current.Bytes != d.Bytes || current.MIME != d.MIME {
-				return errors.New("附件记录已变化")
-			}
-			actual, err := io.ReadAll(io.LimitReader(original, d.Bytes+1))
-			if err != nil {
-				return err
-			}
-			sum := sha256.Sum256(actual)
-			if hex.EncodeToString(sum[:]) != d.ID {
-				return errors.New("附件内容已变化")
-			}
-			return nil
-		}
+		current := func() error { return t.ValidateGenerationSources(ctx) }
 		observation, err := t.access.home.observeLocalStationImages(ctx, "home-chat:"+t.traceID+":"+d.ID,
-			"请依据图片本身描述画面和可见文字，着重回答当前问题。", []deepseek.Image{{Data: data}}, 1024, check)
+			"请依据图片本身描述画面和可见文字，着重回答当前问题。", []deepseek.Image{{Data: data}}, 1024, current)
 		if err == nil {
 			out, _ := json.Marshal(map[string]any{"id": d.ID, "name": d.Name, "mode": "station_vision", "observation": observation, "coverage": "original_image"})
 			return string(out), nil
@@ -572,15 +604,18 @@ func (t *localToolSet) readHomeAttachment(ctx context.Context, raw json.RawMessa
 		// The original file remains available to other registered tools even
 		// when the station vision provider is not configured.
 	}
-	if t.directMedia != nil && d.Bytes <= 100<<20 && !strings.HasPrefix(d.MIME, "video/") && !strings.HasPrefix(d.MIME, "audio/") && !strings.HasPrefix(d.MIME, "image/") {
+	if t.directMedia != nil && t.grants.Documents && d.Bytes <= 100<<20 && !strings.HasPrefix(d.MIME, "video/") && !strings.HasPrefix(d.MIME, "audio/") && !strings.HasPrefix(d.MIME, "image/") {
 		data, err := io.ReadAll(f)
 		if err == nil {
 			if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != d.ID {
 				return "", errors.New("附件内容已变化")
 			}
-			if _, attachErr := t.directMedia.AttachDocument(ctx, d.Name, data, false); attachErr == nil {
+			if _, attachErr := t.directMedia.AttachDocument(deepseek.WithRequestGuard(ctx, t.ValidateGenerationSources), d.Name, data, false); attachErr == nil {
 				return `{"attached":true,"mode":"direct_document","coverage":"original_file"}`, nil
 			}
+		}
+		if err := t.ValidateGenerationSources(ctx); err != nil {
+			return "", err
 		}
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return "", err

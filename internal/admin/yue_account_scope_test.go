@@ -72,3 +72,62 @@ func TestYuEWrongAccountStopsBeforeClaimingOrSubmittingGeneration(t *testing.T) 
 		})
 	}
 }
+
+func TestYuESharedProgressDoesNotReadPrivateAudio(t *testing.T) {
+	f := setup(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Wechat-Agent-Account", accountDirectory("test"))
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/jobs/scoped-job":
+			w.Write([]byte(`{"id":"scoped-job","state":"completed","recipe":{"lyrics":"private"},"voice_profile_id":"private"}`))
+		case "/jobs/old-job":
+			w.Write([]byte(`{"id":"old-job","state":"running","lyrics":"private"}`))
+		case "/jobs/wrong-job":
+			w.Write([]byte(`{"id":"foreign","state":"queued"}`))
+		default:
+			t.Error("unexpected transport", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	config := readLegacySpeechTestConfig(t, f.manager)
+	config.YuEEnabled, config.YuEEndpoint, config.YuEToken = true, server.URL, "synthetic-test-token"
+	writeLegacySpeechMigrationFixture(t, f.manager, config)
+	installLegacyLocalMusicPlugin(t, f.manager)
+	f.manager.config.Companion.Permissions.SendFile = true
+	access := &permittedTools{manager: f.manager, trace: companion.Input{Channel: "wechat", Account: "test", Thread: "filehelper", Sender: "observer", TraceID: "fresh"}}
+	task := agentTask{ID: "task-a", Account: "test", Thread: "filehelper", Sender: "requester", State: "waiting", MusicJob: "scoped-job"}
+	if err := f.manager.agent.task(task); err != nil {
+		t.Fatal(err)
+	}
+	f.manager.agent.mu.Lock()
+	for _, id := range []string{"scoped-job", "old-job", "wrong-job"} {
+		f.manager.agent.data.Operations[id] = agentOperation{ID: id, Thread: "filehelper", Tool: "music_local_start", State: "succeeded", Result: `{"id":"` + id + `"}`}
+	}
+	f.manager.agent.mu.Unlock()
+	for _, id := range []string{"scoped-job", "old-job"} {
+		if _, err := access.newLocalMusicPluginPolicy(t.Context(), "GET", "/jobs/"+id+"/audio", nil, ""); err == nil {
+			t.Errorf("unbound audio read %s", id)
+		}
+		raw, err := access.callYuE(t.Context(), "music_local_status", json.RawMessage(`{"job_id":"`+id+`","kind":"file"}`))
+		var state map[string]any
+		if err != nil || json.Unmarshal([]byte(raw), &state) != nil || state["id"] != id || state["state"] == nil || len(state) != 2 {
+			t.Errorf("expected only shared state, got %s %v", raw, err)
+		}
+	}
+	if out, err := access.callYuE(t.Context(), "music_local_status", json.RawMessage(`{"job_id":"wrong-job"}`)); err == nil || out != "" {
+		t.Error("wrong job status", out, err)
+	}
+	access.trace.Sender = task.Sender
+	if _, err := access.newLocalMusicPluginPolicy(t.Context(), "GET", "/jobs/scoped-job/audio", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	task.ID = "task-b"
+	if err := f.manager.agent.task(task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := access.newLocalMusicPluginPolicy(t.Context(), "GET", "/jobs/scoped-job/audio", nil, ""); err == nil {
+		t.Error("ambiguous task selected")
+	}
+}

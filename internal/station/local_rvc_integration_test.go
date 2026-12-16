@@ -452,6 +452,41 @@ func checkWechatRVCConversionAdapter(t *testing.T, f *localHomeFixture, backend 
 	if _, err := adapter.stageReply(t.Context(), changed, "file", view.Media[0].AssetID); err == nil || uploads.Load() != 1 {
 		t.Fatal("another member uploaded RVC media", err)
 	}
+	adapter.SetTrace(in)
+	asset := view.Media[0]
+	if !adapter.canSubmitMedia(t.Context(), in, "file", asset.AssetID) {
+		t.Fatal("current RVC media blocked")
+	}
+	old, err := adapter.readRVCJob(view.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Input = localArtifactLink{}
+	if adapter.rvcJobAllowed(in, old) {
+		t.Fatal("unbound RVC input accepted")
+	}
+	if _, err := adapter.Call(t.Context(), localRVCJobTool, query); err != nil {
+		t.Fatal(err)
+	}
+	adapter.grants[in.Thread] = grant.Add(time.Second)
+	if _, ok := adapter.Media(asset.ID); ok || adapter.canSubmitMedia(t.Context(), in, "file", asset.AssetID) || adapter.ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("revoked RVC proof cached")
+	}
+	adapter.SetTrace(in)
+	if got, err := adapter.Call(t.Context(), localRVCJobTool, query); got != "" || err == nil {
+		t.Fatal("old RVC query accepted", got, err)
+	}
+	adapter.grants[in.Thread] = grant
+	// This is the temporary, synthetic input in this test only.
+	if err := os.Rename(filepath.Join(f.handler.home.dataDir, "artifacts", inputID), filepath.Join(f.handler.home.dataDir, "artifacts", inputID+"-hidden")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := adapter.Media(asset.ID); ok || adapter.canSubmitMedia(t.Context(), in, "file", asset.AssetID) {
+		t.Fatal("lost input still granted delivery")
+	}
+	if _, err := adapter.stageReply(t.Context(), in, "file", asset.AssetID); err == nil || uploads.Load() != 1 {
+		t.Fatal("RVC upload after input loss")
+	}
 }
 
 func checkWechatRVCVoiceAdapter(t *testing.T, f *localHomeFixture, backend *fakeLocalRVCBackend) {

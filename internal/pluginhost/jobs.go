@@ -19,10 +19,14 @@ var ErrRequestConflict = errors.New("request key already bound to another invoca
 var applicationJobID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
 const applicationJobPrefix = "application/"
+const componentJobPrefix = "component/"
 
 // CreateJob binds an idempotency key to the complete immutable request, including
 // source versions, plugin bytes and configuration revision. It never submits work.
 func (s *Store) CreateJob(ctx context.Context, input Job) (Job, bool, error) {
+	if strings.HasPrefix(input.Plugin, componentJobPrefix) {
+		return Job{}, false, errors.New("component jobs require the local component host")
+	}
 	if strings.HasPrefix(input.Plugin, applicationJobPrefix) {
 		return Job{}, false, errors.New("application jobs require the trusted application host")
 	}
@@ -43,7 +47,84 @@ func (s *Store) CreateApplicationJob(ctx context.Context, appID string, input Jo
 	return s.createJob(ctx, input, true)
 }
 
-func (s *Store) createJob(ctx context.Context, input Job, application bool) (Job, bool, error) {
+// CreateComponentJob records a native tool call in its own namespace. The
+// trusted caller resolves resource grants, never an installed plugin identity.
+func (s *Store) CreateComponentJob(ctx context.Context, component string, input Job) (Job, bool, error) {
+	if !identifier.MatchString(component) || input.Plugin != "" || input.Version == "" ||
+		input.PackageDigest == "" || input.ConfigRevision == "" || input.Context.Authorization == "" {
+		return Job{}, false, errors.New("invalid local component binding")
+	}
+	input.Plugin = componentJobPrefix + component
+	return s.createJob(ctx, input, true)
+}
+
+func (s *Store) ComponentJob(ctx context.Context, component, caller, taskID string) (Job, error) {
+	return s.JobByRequest(ctx, componentJobPrefix+component, caller, taskID)
+}
+
+// PrepareComponentRecovery durably records the identity of staged objects
+// before a local component changes their names. This record is never part of
+// a public job or receipt. Only a terminal ledger transition clears it.
+func (s *Store) PrepareComponentRecovery(ctx context.Context, j Job, payload json.RawMessage) error {
+	if !strings.HasPrefix(j.Plugin, componentJobPrefix) || j.State != "submitting" || j.CancelRequested || !json.Valid(payload) {
+		return ErrRevision
+	}
+	r, err := s.db.ExecContext(ctx, `INSERT INTO component_recovery(job_id,payload)
+	SELECT id,? FROM jobs WHERE id=? AND revision=? AND plugin=? AND state='submitting'`, []byte(payload), j.ID, j.Revision, j.Plugin)
+	if err != nil {
+		return err
+	}
+	if n, e := r.RowsAffected(); e != nil || n != 1 {
+		return ErrRevision
+	}
+	return nil
+}
+
+// AdvanceComponentRecovery replaces only the preceding private staging
+// proof for an active directory copy or cross-volume move. A cancellation, a different task
+// revision, or a competing update must not advance the proof.
+func (s *Store) AdvanceComponentRecovery(ctx context.Context, j Job, previous, payload json.RawMessage) error {
+	if !strings.HasPrefix(j.Plugin, componentJobPrefix) || (j.Tool != "server_copy" && j.Tool != "server_move") || j.State != "submitting" || j.CancelRequested || !json.Valid(previous) || !json.Valid(payload) {
+		return ErrRevision
+	}
+	result, err := s.db.ExecContext(ctx, `UPDATE component_recovery SET payload=? WHERE job_id=? AND payload=? AND EXISTS
+	(SELECT 1 FROM jobs WHERE id=? AND revision=? AND plugin=? AND json_extract(CAST(record AS TEXT),'$.tool')=? AND state='submitting')`, []byte(payload), j.ID, []byte(previous), j.ID, j.Revision, j.Plugin, j.Tool)
+	if err != nil {
+		return err
+	}
+	if n, e := result.RowsAffected(); e != nil || n != 1 {
+		return ErrRevision
+	}
+	return nil
+}
+
+func (s *Store) ComponentRecovery(ctx context.Context, j Job) (json.RawMessage, error) {
+	if !strings.HasPrefix(j.Plugin, componentJobPrefix) {
+		return nil, ErrRevision
+	}
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, `SELECT r.payload FROM component_recovery r JOIN jobs j ON j.id=r.job_id
+	WHERE j.id=? AND j.plugin=? AND j.revision=? AND j.state IN ('submitting','needs_review')`, j.ID, j.Plugin, j.Revision).Scan(&raw)
+	return raw, err
+}
+
+// CheckpointComponent records verified progress without marking a submission
+// successful. Only a confirmed stop may make a cancellation terminal.
+func (s *Store) CheckpointComponent(ctx context.Context, id string, revision int, progress json.RawMessage, stopped bool) (Job, error) {
+	return s.mutateJob(ctx, id, revision, func(j *Job) error {
+		if !strings.HasPrefix(j.Plugin, componentJobPrefix) || j.State != "submitting" || !json.Valid(progress) {
+			return errors.New("invalid component checkpoint")
+		}
+		if stopped {
+			j.State = "cancelled"
+			j.CancelRequested = true
+		}
+		j.Result = append(json.RawMessage(nil), progress...)
+		return nil
+	})
+}
+
+func (s *Store) createJob(ctx context.Context, input Job, hostManaged bool) (Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var empty Job
@@ -66,19 +147,23 @@ func (s *Store) createJob(ctx context.Context, input Job, application bool) (Job
 	var previous []byte
 	var oldFP string
 	err := s.db.QueryRowContext(ctx, `SELECT record,fingerprint FROM jobs WHERE plugin=? AND thread=? AND request_key=?`, input.Plugin, c.Thread, c.RequestKey).Scan(&previous, &oldFP)
-	if err == nil {
+	reuse := func() (Job, bool, error) {
 		if oldFP != fp {
-			return empty, false, ErrRequestConflict
+			return Job{}, false, ErrRequestConflict
 		}
-		if json.Unmarshal(previous, &empty) != nil {
+		var previousJob Job
+		if json.Unmarshal(previous, &previousJob) != nil {
 			return Job{}, false, errors.New("invalid job record")
 		}
-		return empty, false, nil
+		return previousJob, false, nil
+	}
+	if err == nil {
+		return reuse()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return empty, false, err
 	}
-	if !application {
+	if !hostManaged {
 		var digest string
 		var enabled, removed int
 		var manifest []byte
@@ -108,8 +193,24 @@ func (s *Store) createJob(ctx context.Context, input Job, application bool) (Job
 	request.Created = time.Now().UTC().Format(time.RFC3339Nano)
 	request.Updated = request.Created
 	raw, _ = json.Marshal(request)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO jobs(id,plugin,thread,request_key,fingerprint,record,revision,state) VALUES(?,?,?,?,?,?,?,?)`, request.ID, request.Plugin, c.Thread, c.RequestKey, fp, raw, 1, request.State)
-	return request, err == nil, err
+	// Independent CLI processes can race after the initial SELECT. The
+	// unique key elects a single owner even across different Store instances.
+	result, err := s.db.ExecContext(ctx, `INSERT INTO jobs(id,plugin,thread,request_key,fingerprint,record,revision,state)
+		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(plugin,thread,request_key) DO NOTHING`, request.ID, request.Plugin, c.Thread, c.RequestKey, fp, raw, 1, request.State)
+	if err != nil {
+		return empty, false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return empty, false, err
+	}
+	if n == 1 {
+		return request, true, nil
+	}
+	if err = s.db.QueryRowContext(ctx, `SELECT record,fingerprint FROM jobs WHERE plugin=? AND thread=? AND request_key=?`, input.Plugin, c.Thread, c.RequestKey).Scan(&previous, &oldFP); err != nil {
+		return empty, false, err
+	}
+	return reuse()
 }
 func (s *Store) Job(ctx context.Context, id string) (Job, error) {
 	var raw []byte
@@ -185,6 +286,11 @@ func (s *Store) mutateJobPrivate(ctx context.Context, id string, revision int, p
 	if n != 1 {
 		return job, ErrRevision
 	}
+	if strings.HasPrefix(job.Plugin, componentJobPrefix) && job.Recovery() == "terminal" {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM component_recovery WHERE job_id=?`, job.ID); err != nil {
+			return job, err
+		}
+	}
 	if len(private) > 0 {
 		if job.State != "completed" {
 			return job, errors.New("private result requires completion")
@@ -197,6 +303,22 @@ func (s *Store) mutateJobPrivate(ctx context.Context, id string, revision int, p
 }
 func (s *Store) ClaimJob(ctx context.Context, id string, revision int) (Job, error) {
 	return s.ClaimJobWithSubmission(ctx, id, revision, nil)
+}
+
+// ApprovePublicationDraft changes the effective publication payload without
+// changing the original request fingerprint or creating a second job.
+func (s *Store) ApprovePublicationDraft(ctx context.Context, candidate Job) (Job, error) {
+	if len(candidate.Arguments) > 1<<20 || !json.Valid(candidate.Arguments) {
+		return Job{}, errors.New("invalid reviewed publication")
+	}
+	return s.mutateJob(ctx, candidate.ID, candidate.Revision, func(j *Job) error {
+		if !strings.HasPrefix(j.Plugin, "application/") || j.Tool != "publication" || j.State != "pending" || j.CancelRequested {
+			return ErrRevision
+		}
+		j.Arguments = candidate.Arguments
+		j.Version, j.PackageDigest, j.ConfigRevision = candidate.Version, candidate.PackageDigest, candidate.ConfigRevision
+		return nil
+	})
 }
 
 // ClaimJobWithSubmission commits host-verified effective parameters before
@@ -294,7 +416,7 @@ func (s *Store) FinishJob(ctx context.Context, id string, revision int, state st
 // It uses the same transaction and revision CAS as other job transitions.
 func (s *Store) ReviewJobFailure(ctx context.Context, id string, revision int, stage JobFailureStage) (Job, error) {
 	switch stage {
-	case JobFailureDispatch, JobFailureAuthority, JobFailureValidation, JobFailureResultMode:
+	case JobFailureDispatch, JobFailureProcessExit, JobFailureAuthority, JobFailureValidation, JobFailureResultMode:
 	default:
 		return Job{}, errors.New("invalid host job failure stage")
 	}

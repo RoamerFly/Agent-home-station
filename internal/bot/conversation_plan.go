@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -104,18 +105,57 @@ func explicitCorrectionToPriorInput(in companion.Input, m linuxnative.Message) b
 	return false
 }
 
-func explicitCorrectionEvent(in companion.Input, event companion.ConversationEvent) bool {
+// The requester can withdraw the pending explanation without cancelling
+// the attachment. Limit review to the matching sender's unsent caption.
+func captionCorrection(in companion.Input, m linuxnative.Message) bool {
+	if !messageAffectsInput(in, m) || m.ResolvedQuote != nil && !quotedOriginal(in, m) {
+		return false
+	}
+	text := strings.TrimSpace(m.Body)
+	for _, phrase := range []string{"不用介绍了", "不用说明了", "不要介绍了", "别发介绍了", "不用解释了"} {
+		if strings.HasPrefix(text, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+var replyControl = regexp.MustCompile(`^(?:请)?(?:先|暂时)?(?:(?:别|不要|不用)(?:再|继续)?(?:讲|说|发|回复|回答)(?:了)?|停一下|等等|稍?等一下(?:再说|再发)?|简单说|简短点|长话短说|改发文件[，,]不用发语音|不用发语音[，,]发文件|(?:那个|这个)?问题(?:已经)?解决了|我(?:已经)?找到答案了(?:[，,](?:咱们|我们)?聊点别的吧?)?)$`)
+
+// A short direction about the current answer can request a review without
+// naming a previous message. Never use it to reopen a completed turn or to
+// cancel a native delivery. The review still requires model evidence.
+func pendingReplyDirection(in companion.Input, m linuxnative.Message) bool {
+	if !messageAffectsInput(in, m) || m.ResolvedQuote != nil && !quotedOriginal(in, m) || m.ThreadID != "" && in.Thread != m.ThreadID {
+		return false
+	}
+	text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m.Body), "/ai "))
+	text = strings.TrimRight(text, "。！!，, ")
+	return replyControl.MatchString(text)
+}
+
+func reviewRunningReply(in companion.Input, m linuxnative.Message) bool {
+	return explicitCorrectionToPriorInput(in, m) || pendingReplyDirection(in, m)
+}
+
+func (p *utterancePlan) correction(m linuxnative.Message) bool {
+	if explicitCorrectionToPriorInput(p.Input, m) {
+		return true
+	}
+	return p.Index < len(p.Messages) && (pendingReplyDirection(p.Input, m) || p.MediaCaption && captionCorrection(p.Input, m))
+}
+func (p *utterancePlan) correctionEvent(event companion.ConversationEvent) bool {
 	m := linuxnative.Message{ID: event.MessageID, SenderID: event.Sender, Body: event.Text}
 	if event.ReplyTo != nil {
 		m.ResolvedQuote = &linuxnative.Message{ID: event.ReplyTo.MessageID, ServerID: event.ReplyTo.ServerID, SenderID: event.ReplyTo.Sender}
 	}
-	return explicitCorrectionToPriorInput(in, m)
+	return p.correction(m)
 }
 
 func (w *Worker) correctionPlan(m linuxnative.Message) *utterancePlan {
 	var quoted, recent *utterancePlan
 	for _, p := range w.runtime.Plans {
-		if p.State == "stopped" || p.Input.Thread != m.ThreadID || !explicitCorrectionToPriorInput(p.Input, m) {
+		if p.State == "stopped" || p.Input.Thread != m.ThreadID || !p.correction(m) {
 			continue
 		}
 		if quotedOriginal(p.Input, m) {
@@ -140,7 +180,7 @@ func (w *Worker) hasExplicitCorrectionTarget(m linuxnative.Message) bool {
 	}
 	if w.generation != nil {
 		if job := w.generation.jobs[m.ThreadID]; job != nil {
-			return explicitCorrectionToPriorInput(job.input, m)
+			return reviewRunningReply(job.input, m)
 		}
 	}
 	return false
@@ -180,7 +220,7 @@ func (p *utterancePlan) finishUpdateCheck() {
 func (p *utterancePlan) retainExplicitCorrections() {
 	kept := p.Updates[:0]
 	for _, event := range p.Updates {
-		if explicitCorrectionEvent(p.Input, event) {
+		if p.correctionEvent(event) {
 			kept = append(kept, event)
 			continue
 		}
@@ -295,7 +335,7 @@ func (w *Worker) noticeConversationMessage(m linuxnative.Message, eligible bool)
 				}
 				continue
 			}
-			if !explicitCorrectionToPriorInput(r.Input, m) {
+			if !explicitCorrectionToPriorInput(r.Input, m) && !captionCorrection(r.Input, m) {
 				continue
 			}
 			seen := false

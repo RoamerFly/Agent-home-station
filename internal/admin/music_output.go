@@ -32,10 +32,10 @@ func songTitle(title string) string {
 	return title
 }
 
-func (p *permittedTools) stageSongOutput(ctx context.Context, audio []byte, typ, title, kind string) (string, error) {
-	return p.stageSongOutputSpec(ctx, audio, typ, title, kind, nil)
-}
-func (p *permittedTools) stageSongOutputSpec(ctx context.Context, audio []byte, typ, title, kind string, spec *songSpec) (string, error) {
+func (p *permittedTools) stageSongOutputSpec(ctx context.Context, audio []byte, typ, title, kind string, spec *songSpec, origin *songOrigin) (string, error) {
+	if origin == nil || origin.Version == "" || (origin.TaskID == "") == (origin.CloudJob == "") {
+		return "", errMusicInputs
+	}
 	if !p.musicKindPermitted(kind) {
 		return "", errors.New("歌曲发送格式未授权")
 	}
@@ -68,7 +68,7 @@ func (p *permittedTools) stageSongOutputSpec(ctx context.Context, audio []byte, 
 	if kind == "file" || kind == "both" {
 		out.Media = append(out.Media, plugins.MediaResult{Kind: "file", Data: audio, MIMEType: typ, Filename: filename})
 	}
-	original := &assetOriginal{VoiceComplete: kind == "voice" || kind == "both", Data: audio, MIME: typ, Filename: filename, Music: spec}
+	original := &assetOriginal{VoiceComplete: kind == "voice" || kind == "both", Data: audio, MIME: typ, Filename: filename, Music: spec, Song: origin}
 	if spec != nil && spec.Engine == "rvc" {
 		original.VoiceID = spec.VoiceID
 		original.VoiceEngine = "RVC"

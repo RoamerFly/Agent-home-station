@@ -192,7 +192,11 @@ func runWithDesktopInput(ctx context.Context, args []string, output io.Writer, i
 	if err != nil {
 		return err
 	}
+	cleanupPending := true
 	defer func() {
+		if !cleanupPending {
+			return
+		}
 		closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = handler.CloseContext(closeCtx)
@@ -246,6 +250,7 @@ func runWithDesktopInput(ctx context.Context, args []string, output io.Writer, i
 	fmt.Fprintln(output, "Agent Home Station 正在关闭本地资源")
 	closeErr := handler.CloseContext(closeCtx)
 	closeCancel()
+	cleanupPending = false
 	if closeErr != nil {
 		fmt.Fprintf(output, "Agent Home Station 本地资源关闭未完成：%v\n", closeErr)
 	} else {

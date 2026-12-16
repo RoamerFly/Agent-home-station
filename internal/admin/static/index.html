@@ -520,6 +520,158 @@
 </div>
 <form class="form-layout" id="config-form" novalidate="">
 <article class="panel">
+<div id="desktop-ai-settings" hidden>
+<label for="desktop-ai-source">当前账号的 AI 来源</label>
+<select id="desktop-ai-source">
+<option value="independent">独立配置</option>
+<option value="station">连接工作站</option>
+</select>
+<div id="desktop-ai-role" hidden>
+<div class="inline-actions">
+<button class="secondary" type="button" id="desktop-ai-probe">检查工作站连接</button>
+<span class="hint" id="desktop-ai-result" role="status"></span>
+</div>
+<label class="switch-row" for="desktop-ai-inherit"><span>继承工作站人格</span><input id="desktop-ai-inherit" type="checkbox"><span aria-hidden="true" class="switch"></span></label>
+</div>
+<label class="switch-row" for="desktop-ai-character"><span>使用微信角色引擎</span><input id="desktop-ai-character" type="checkbox"><span aria-hidden="true" class="switch"></span></label>
+<p id="desktop-ai-note" class="hint" role="status"></p>
+<details id="desktop-inventory">
+<summary>本机公共工具</summary>
+<p class="hint">把工具包解压到下方目录，每个工具放一层。查看清单不会启动工具或授予权限。</p>
+<button type="button" class="secondary" id="inventory-refresh">刷新工具清单</button>
+<p class="hint" id="inventory-status" role="status"></p>
+<div id="inventory-list"></div>
+</details>
+<details id="desktop-public">
+<summary>可信私聊的公开联网</summary>
+<p class="hint">先保存微信角色引擎、私聊回复范围、可信用户和高权限会话。暂停 Agent 后为每位联系人单独选择工具，只对授权后的新私聊生效。无需开放项目文件。</p>
+<p class="hint">检索词和链接会发往公网，读取结果交给当前 AI。请勿提交隐私信息或带登录凭据的链接。撤销后已发出的请求无法收回。</p>
+<button type="button" id="public-check" class="secondary">检查联网权限</button>
+<p class="hint" id="public-info" role="status"></p>
+<div id="public-grants"></div>
+<div id="public-fields" hidden>
+<label for="public-thread">可信私聊</label><select id="public-thread"></select>
+<div id="public-rights"></div>
+<button type="button" id="public-grant">确认联网授权</button>
+</div>
+</details>
+<details id="desktop-external">
+<summary>可信私聊的外部工具</summary>
+<p class="hint">暂停 Agent 后为每位联系人单独授权。参数会传给服务，返回文本会交给当前 AI。调用可能扣费或写入数据。撤销不会停止已提交的任务。</p>
+<button type="button" class="secondary" id="external-check">检查外部工具权限</button>
+<p class="hint" id="external-info" role="status"></p>
+<div id="external-grants"></div>
+<div id="external-fields" hidden>
+<label for="external-thread">可信私聊</label><select id="external-thread"></select>
+<label for="external-file">登记文件</label><input type="text" id="external-file" autocomplete="off" placeholder="项目外 services.json 的本机完整路径">
+<button type="button" class="secondary" id="external-inspect">核对登记文件</button>
+<div id="external-rights"></div>
+<button type="button" id="external-grant" hidden>允许所选工具</button>
+</div>
+</details>
+<details id="desktop-comfy">
+<summary>可信私聊的本机 ComfyUI</summary>
+<p class="hint">先保存角色引擎、可信用户和高权限私聊范围。暂停 Agent 后，为联系人选择允许的本机工作流。启动后仅对新私聊生效。</p>
+<p class="hint">生成任务由本机服务处理。要另存 PNG、MP4 或 FLAC，请在「可信私聊的项目文件」为同一联系人授权新建文件。撤销授权不会停止已提交的任务。</p>
+<button type="button" class="secondary" id="comfy-check">检查生成权限</button>
+<p class="hint" id="comfy-info" role="status"></p>
+<div id="comfy-grants"></div>
+<div id="comfy-fields" hidden>
+<div class="field-grid">
+<div><label for="comfy-thread">可信私聊</label><select id="comfy-thread"></select></div>
+<div><label for="comfy-port">本机端口 127.0.0.1</label><input type="text" inputmode="numeric" id="comfy-port" value="8188" autocomplete="off"></div>
+</div>
+<label class="switch-row"><span>YuE 作曲</span><input type="checkbox" id="comfy-music"><span class="switch" aria-hidden="true"></span></label>
+<p class="hint" id="comfy-music-note" hidden>翻唱需要允许同一联系人读取项目。提交时会把指定的 PCM16 WAV 复制到本机 YuE2 后端。导出 FLAC 需安装 FFmpeg。</p>
+<label for="comfy-path">工作流目录</label><input type="text" id="comfy-path" placeholder="留空使用工具内置模板" autocomplete="off">
+<button type="button" class="secondary" id="comfy-inspect">核对工作流</button>
+<div id="comfy-rights"></div>
+<button type="button" id="comfy-grant" hidden>允许所选工作流</button>
+</div>
+</details>
+<details id="desktop-project">
+<summary>可信私聊的项目文件</summary>
+<p class="hint">先保存角色引擎和私聊回复范围，在 Agent 设置中指定可信用户、允许高权限的会话和工作区权限。暂停 Agent 后，只为一个私聊授权。群聊、后台任务不能使用此授权。</p>
+<div class="inline-actions">
+<button type="button" class="secondary" id="project-check">检查项目权限</button>
+<button type="button" class="secondary" id="project-history">操作记录</button>
+<button type="button" class="secondary" id="project-revoke" hidden>撤销授权</button>
+</div>
+<p class="hint" id="project-info" role="status"></p>
+<div id="project-fields" hidden>
+<div class="field-grid">
+<div><label for="project-thread">可信私聊</label><select id="project-thread"></select></div>
+<div><label for="project-path">项目目录</label><input type="text" id="project-path" placeholder="例如 D:\Projects\Demo" autocomplete="off"></div>
+</div>
+<div id="project-rights" class="field-grid"></div>
+<p class="hint">目录操作需要浏览目录和读取文件权限。默认只处理空目录。回收和恢复须在同一项目授权内进行。</p>
+<div id="project-media" hidden>
+<label for="project-media-source">媒体理解 · 模型服务配置</label>
+<input type="text" id="project-media-source" placeholder="项目目录外的服务 JSON 完整路径" autocomplete="off">
+<p class="hint">需允许读取文件。勾选的服务会收到指定素材和提示词，可能计费。结果交给当前 AI，可能回复给此联系人。仅需本机转写时，请用本机 audio.cpp。</p>
+<button type="button" class="secondary" id="project-media-check">核对媒体服务</button>
+<p class="hint" id="project-media-info" role="status" style="overflow-wrap:anywhere"></p>
+<div id="project-media-services"></div>
+</div>
+<div id="project-asr" hidden>
+<label for="project-asr-source">audio.cpp 资源目录或 audio.json</label>
+<input type="text" id="project-asr-source" placeholder="留空使用工具旁的 runtime/engine 和 models" autocomplete="off">
+<p class="hint">只需允许读取。项目中的 WAV 在本机转写，文字交给当前 AI，可能回复给此联系人。请将引擎和模型放在项目目录外。</p>
+<button type="button" class="secondary" id="project-asr-check">核对本机转写资源</button>
+<p class="hint" id="project-asr-info" role="status" style="overflow-wrap:anywhere"></p>
+<label class="switch-row"><span>信任已核对的工具、引擎和模型，允许本机语音转写</span><input type="checkbox" id="project-asr-enable" disabled><span class="switch" aria-hidden="true"></span></label>
+</div>
+<div id="project-rvc" hidden>
+<label for="project-rvc-source">RVC 换声与人声分离</label>
+<input type="text" id="project-rvc-source" placeholder="项目外的 rvc.json 完整路径" autocomplete="off">
+<p class="hint">需允许读取和新建文件。请将可信工程和模型放在项目外。只勾选该联系人有权使用的声线或分离模型。成品逐轨另存 WAV，不自动发送。</p>
+<button type="button" class="secondary" id="project-rvc-check">核对 RVC 资源</button>
+<p class="hint" id="project-rvc-info" role="status" style="overflow-wrap:anywhere"></p>
+<div id="project-rvc-options"></div>
+</div>
+<div id="project-voice" hidden>
+<label for="project-voice-source">登记声线合成 · GPT-SoVITS</label>
+<input type="text" id="project-voice-source" placeholder="项目外的声线登记 JSON 完整路径" autocomplete="off">
+<p class="hint">需允许新建文件。请核对本机程序和声线使用权。此联系人可要求 AI 用勾选的声线合成文字，另存新 WAV。AI 能看到已选声线编号、语种和语速范围。不会自动发送成品。</p>
+<button type="button" class="secondary" id="project-voice-check">核对登记声线</button>
+<p class="hint" id="project-voice-info" role="status" style="overflow-wrap:anywhere"></p>
+<div id="project-voice-options"></div>
+</div>
+<div id="project-tts" hidden>
+<label for="project-tts-source">合成语音 · 资源目录或 audio.json</label>
+<input type="text" id="project-tts-source" placeholder="留空使用工具旁的引擎、发音器和模型" autocomplete="off">
+<p class="hint">只需允许新建文件。在本机用 Kokoro 和 eSpeak NG 将指定文字合成为项目中的新 WAV，不会自动发送。请将资源放在项目外。</p>
+<button type="button" class="secondary" id="project-tts-check">核对本机合成资源</button>
+<p class="hint" id="project-tts-info" role="status" style="overflow-wrap:anywhere"></p>
+<label class="switch-row"><span>信任已核对的工具、引擎、发音器和模型，允许合成语音</span><input type="checkbox" id="project-tts-enable" disabled><span class="switch" aria-hidden="true"></span></label>
+</div>
+<div id="project-document" hidden>
+<label class="switch-row"><span>信任此版本的文档工坊，允许查读</span><input type="checkbox" id="project-document-enable"><span class="switch" aria-hidden="true"></span></label>
+<p class="hint" id="project-document-scope"></p>
+<details><summary>核对文档工坊与运行环境</summary>
+<p class="hint" id="project-document-version"></p>
+<p class="hint" id="project-document-hashes"></p>
+</details>
+</div>
+<div id="project-document-output" hidden>
+<label class="switch-row"><span>信任此版本的文档工坊，允许另存新文件</span><input type="checkbox" id="project-document-output-enable"><span class="switch" aria-hidden="true"></span></label>
+<p class="hint" id="project-document-output-scope"></p>
+</div>
+<div id="project-audio" hidden>
+<label class="switch-row"><span>信任此版本的音频工坊，允许剪辑</span><input type="checkbox" id="project-audio-enable"><span class="switch" aria-hidden="true"></span></label>
+<p class="hint">需允许读取和新建文件。可裁剪 PCM WAV、转为单声道，成品另存于本机项目。剪辑操作只返回处理信息，不自动发送文件。</p>
+<details><summary>核对音频工坊与运行环境</summary>
+<p class="hint" id="project-audio-version"></p>
+<p class="hint" id="project-audio-hashes"></p>
+</details>
+</div>
+<p class="hint">文件内容可能发给当前 AI 服务商，回复可能包含项目内容。仅选择愿意与该联系人和模型共享的目录。没有执行、永久删除或整目录删除权限。</p>
+<button type="button" class="secondary" id="project-grant">授权此私聊</button>
+</div>
+<ol id="project-events" hidden></ol>
+</details>
+</div>
+<div id="independent-provider">
 <h3>服务商</h3>
 <div class="field-grid">
 <div>
@@ -545,6 +697,7 @@
 <div class="inline-actions">
 <button class="secondary" id="model-test" type="button">测试模型连接（会调用 API）</button>
 <span class="hint" id="model-test-result"></span>
+</div>
 </div>
 </article>
 <article class="panel advanced-card">
@@ -1232,13 +1385,33 @@
 <button class="primary" id="agent-save-permissions" type="button">保存高权限设置</button>
 </div>
 <div class="field-grid">
-<div></div>
+<div>
+<label class="switch-row">
+<span>允许 Agent 读取会话记录</span>
+<input id="agent-read-conversations" type="checkbox">
+<span aria-hidden="true" class="switch"></span>
+</label>
+</div>
 <div>
 <label class="switch-row">
 <span>主人可跨会话读取与发送</span>
 <input id="agent-cross-conversation" type="checkbox">
 <span aria-hidden="true" class="switch"></span>
 </label>
+</div>
+<div id="station-originals-setting" hidden>
+<label class="switch-row">
+<span>允许工作站模型读取微信附件</span>
+<input id="agent-station-originals" type="checkbox" aria-describedby="station-originals-hint">
+<span aria-hidden="true" class="switch"></span>
+</label>
+<p class="hint" id="station-originals-hint">需同时开启会话读取和主人跨会话权限。可信用户可在高权限会话请求读取回复范围内的收件，文件内容可能发送给工作站模型。手动下载无需开启。</p>
+<label class="switch-row">
+<span>允许 Agent 按请求转发附件给本人私聊</span>
+<input id="agent-station-forward" type="checkbox" aria-describedby="station-forward-hint">
+<span aria-hidden="true" class="switch"></span>
+</label>
+<p class="hint" id="station-forward-hint">需允许读取附件并开启对应媒体的发送权限。要转发给其他会话，请在「查看完整来源」中手动选择。</p>
 </div>
 <div>
 <label class="switch-row">
@@ -1332,7 +1505,7 @@
 <button aria-controls="reminder-pane" aria-selected="false" id="reminder-tab" role="tab" type="button" tabindex="-1">提醒任务</button>
 </nav>
 <section aria-labelledby="reminder-tab" class="panel reminder-pane" id="reminder-pane" role="tabpanel" hidden>
-<div class="section-heading"><div><h2>提醒任务</h2><p class="hint">未到期提醒会在这里保留；到期后进入执行回合。工作站离线导致过期的提醒需要主人手动处理。</p></div><button class="secondary" id="reminder-refresh" type="button">刷新提醒</button></div>
+<div class="section-heading"><div><h2>提醒任务</h2><p class="hint" id="reminder-hint">到期后进入执行回合。每日计划跳过离线错过的时段，下次按所选时区继续。</p></div><div class="inline-actions"><button class="primary" type="button" id="station-reminder-new" hidden>新建定时消息</button><button class="secondary" type="button" id="station-receipts" aria-pressed="false" hidden>待核对回执</button><button class="secondary" id="reminder-refresh" type="button">刷新提醒</button></div></div>
 <p aria-live="polite" class="hint" id="reminder-state" role="status">正在读取提醒任务…</p>
 <div aria-live="polite" class="reminder-list" id="reminder-list"></div>
 </section>

@@ -18,7 +18,7 @@ import (
 )
 
 func TestDouyinVideoCheckUsesVerifiedArtifactAndReportsSampleOnly(t *testing.T) {
-	f := localChatFixture(t)
+	f := registeredCreatorFixture(t, "douyin")
 	_, home := f.request("GET", "/api/local/home", nil, false)
 	works := filepath.Join(home["directory"].(string), "works")
 	withAudio, withoutAudio := syntheticDouyinAudioMedia(t, true), syntheticDouyinAudioMedia(t, false)
@@ -172,7 +172,7 @@ func TestDouyinVideoCheckContainerSignatureAndArguments(t *testing.T) {
 }
 
 func TestDouyinVideoCheckProofRejectsForgottenOriginAfterToolReturn(t *testing.T) {
-	f := localChatFixture(t)
+	f := registeredCreatorFixture(t, "douyin")
 	_, home := f.request("GET", "/api/local/home", nil, false)
 	path := filepath.Join(home["directory"].(string), "works", "invalid.mp4")
 	if err := os.WriteFile(path, []byte("synthetic invalid video container"), 0600); err != nil {

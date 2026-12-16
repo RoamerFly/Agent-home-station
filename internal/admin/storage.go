@@ -200,14 +200,17 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 		case "activity":
 			return activityScope(), nil
 		case "memory":
-			id := r.URL.Query().Get("scope")
-			_, err := s.manager.memoryScope(id)
+			id, ok := s.manager.roleMemory(r.Context()).localID(r.URL.Query().Get("scope"))
+			if !ok {
+				return "", errors.New("记忆来源已改变")
+			}
+			_, err := s.manager.roleScope(r.Context(), id)
 			return id, err
 		default:
 			return "", errors.New("归档类型不存在")
 		}
 	}
-	mux.HandleFunc("GET /api/archives/{kind}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/archives/{kind}", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		scope, err := resolve(r)
 		if err != nil {
 			fail(w, 404, "归档会话不存在")
@@ -216,7 +219,7 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 		var items []historyarchive.Info
 		var next string
 		if r.PathValue("kind") == "memory" {
-			items, next, err = s.manager.memory.ArchiveList(scope, r.URL.Query().Get("after"))
+			items, next, err = s.manager.roleMemory(r.Context()).store.ArchiveList(scope, r.URL.Query().Get("after"))
 		} else {
 			items, next, err = s.manager.historyArchive().List("activity", scope, r.URL.Query().Get("after"), 20)
 		}
@@ -226,7 +229,7 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, map[string]any{"items": items, "next": next})
 	}))
-	mux.HandleFunc("GET /api/archives/{kind}/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/archives/{kind}/{id}", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		scope, err := resolve(r)
 		if err != nil {
 			fail(w, 404, "归档会话不存在")
@@ -234,7 +237,7 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 		}
 		var data any
 		if r.PathValue("kind") == "memory" {
-			memory, e := s.manager.memory.ArchiveRead(scope, r.PathValue("id"))
+			memory, e := s.manager.roleMemory(r.Context()).store.ArchiveRead(scope, r.PathValue("id"))
 			err = e
 			memory.Account = ""
 			data = memory
@@ -246,6 +249,10 @@ func (s *Server) storageRoutes(mux *http.ServeMux) {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if _, _, ok := s.session(r); !ok || r.Context().Err() != nil {
+			fail(w, 409, "登录已失效，请重新登录后读取归档")
+			return
+		}
 		if r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", `attachment; filename="wechat-history-`+r.PathValue("id")[:12]+`.json"`)
 		}

@@ -2,8 +2,6 @@ package station
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -208,7 +206,7 @@ func (t *stationAttachmentTools) callPublicExternalTask(ctx context.Context, raw
 		return "", errors.New("工作站外部任务登记不可读")
 	}
 	if input.Action == "start" {
-		return t.startPublicExternalTask(ctx, input, owner.FishID, externalDigest(registration))
+		return t.startPublicExternalTask(ctx, input, owner.FishID, registration)
 	}
 	if input.Action != "status" && input.Action != "cancel" || !validLocalRVCHex(input.ID, 64) || input.Tool != "" || len(input.Args) != 0 ||
 		input.Action == "cancel" && input.Offset != 0 {
@@ -222,6 +220,9 @@ func (t *stationAttachmentTools) callPublicExternalTask(ctx context.Context, raw
 	if err != nil || j.Registration != externalDigest(registration) || def.Protocol.Tool.Fingerprint != j.Ticket.Fingerprint {
 		return localProcessJSON(map[string]any{"tool": j.Tool, "task_id": j.ID, "state": "needs_review",
 			"instruction": "工作站登记或授权已变化，请核对原任务。"})
+	}
+	if err := j.checkSavedResponse(registration); err != nil {
+		return "", err
 	}
 	if j.State == "media_pending" && input.Action == "status" && input.Offset == 0 {
 		return t.collectPublicExternalTaskMedia(ctx, &j, input.Limit)
@@ -258,7 +259,16 @@ func (t *stationAttachmentTools) callPublicExternalTask(ctx context.Context, raw
 	return t.runPublicExternalTaskPhase(ctx, &j, phase, input.Limit)
 }
 
-func (t *stationAttachmentTools) startPublicExternalTask(ctx context.Context, input localExternalTaskArgs, fish, registration string) (string, error) {
+func (j stationWechatExternalTaskJob) checkSavedResponse(raw []byte) error {
+	bridge, err := externalBridgeRegistration(raw)
+	if err != nil || j.Ticket.Tool != j.Tool || bridge.CheckStoredTicket(j.Ticket) != nil || bridge.CheckStoredResponse(j.Tool, []byte(j.Text), j.MIME) != nil {
+		return errors.New("外部任务历史结果含受保护的连接信息，请核对原请求")
+	}
+	return nil
+}
+
+func (t *stationAttachmentTools) startPublicExternalTask(ctx context.Context, input localExternalTaskArgs, fish string, raw []byte) (string, error) {
+	registration := externalDigest(raw)
 	if input.ID != "" || input.Offset != 0 {
 		return "", mcptools.ArgumentError("$", "提交只接受工具名和参数")
 	}
@@ -300,6 +310,9 @@ func (t *stationAttachmentTools) startPublicExternalTask(ctx context.Context, in
 		if previous.Registration != registration {
 			return localProcessJSON(map[string]any{"tool": input.Tool, "task_id": previous.ID, "state": "needs_review",
 				"instruction": "工作站登记已变化，请核对原请求，不要再次提交。"})
+		}
+		if err := previous.checkSavedResponse(raw); err != nil {
+			return "", err
 		}
 		return t.externalTaskView(previous, 0, input.Limit, true)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -428,7 +441,7 @@ func (t *stationAttachmentTools) externalTaskMediaAllowed(in companion.Input, as
 	}
 	j, err := t.readExternalTaskJob(asset[len(prefix):])
 	return j, err == nil && j.State == "completed" && j.Bytes > 0 && j.SHA256 != "" &&
-		j.MediaGrant.Equal(t.replies[in.Thread]) && t.replyAllowed(in) && t.externalTaskAllowed(in, j)
+		j.MediaGrant.Equal(t.replies[in.Thread]) && t.replyAllowed(in) && t.externalTaskAllowed(in, j) && t.projects.currentExternalMedia(j.Fish, j.Registration)
 }
 
 func (t *stationAttachmentTools) stageExternalTask(ctx context.Context, in companion.Input, asset string) (string, error) {
@@ -446,17 +459,16 @@ func (t *stationAttachmentTools) stageExternalTask(ctx context.Context, in compa
 		return "", err
 	}
 	defer file.Close()
-	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(file, j.Bytes+1))
-	if err != nil || n != j.Bytes || hex.EncodeToString(hash.Sum(nil)) != j.SHA256 {
-		return "", errors.New("外部任务成品内容已变化")
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
+	payload, err := t.projects.externalMediaSnapshot(ctx, file, externalMediaProof{
+		fish: j.Fish, registration: j.Registration, tool: j.Tool, fingerprint: j.Ticket.Fingerprint,
+		mime: j.MIME, size: j.Bytes, digest: j.SHA256,
+	})
+	if err != nil {
 		return "", err
 	}
 	upload, err := wechatapp.StageMediaUpload(ctx, t.native, wechatapp.MediaUpload{
 		Account: in.Account, Filename: j.media().Title, MIME: j.MIME, Bytes: j.Bytes, SHA256: j.SHA256,
-	}, file, func() bool { _, allowed := t.externalTaskMediaAllowed(in, asset); return allowed })
+	}, payload, func() bool { _, allowed := t.externalTaskMediaAllowed(in, asset); return allowed })
 	if err != nil {
 		return "", err
 	}

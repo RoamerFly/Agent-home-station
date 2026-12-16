@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 
 	appcatalog "wechat-bot/connected-apps"
 	"wechat-bot/internal/fishidentity"
 	"wechat-bot/internal/packagecheckout"
 	"wechat-bot/internal/pluginhost"
+	"wechat-bot/internal/workbench/desktop"
 	"wechat-bot/internal/workspacefs"
 
 	"wechat-bot/internal/websession"
@@ -37,8 +37,9 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 		w.Header().Set("Cache-Control", "no-store")
 		ids := appcatalog.IDs()
 		rows := make([]map[string]any, 0, len(ids))
+		scan := scanComponentDirectory(h.appCatalog, "app.json")
 		for _, id := range ids {
-			contract, _, sourceErr := h.verifyAppSource(id)
+			contract, _, sourceErr := h.verifyScannedAppSource(id, scan)
 			if contract.Package.ID == "" {
 				websession.Fail(w, http.StatusServiceUnavailable, "应用发行目录不可读")
 				return
@@ -49,13 +50,43 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 				saved, err := h.douyinRegistrationDetached()
 				detached = err == nil && saved
 			}
-			if id != "wechat" && sourceErr != nil && installState != "installed" && installState != "conflict" && !detached {
+			catalogState := "source_only"
+			if sourceErr != nil {
+				catalogState = "missing"
+				if h.appCatalog != "" {
+					_, statErr := os.Lstat(filepath.Join(h.appCatalog, id))
+					if !errors.Is(statErr, os.ErrNotExist) {
+						catalogState = "invalid"
+					}
+				}
+			}
+			native := nativePreview(scan.packages[id], "app.json")
+			if scan.conflicts[id] {
+				catalogState = "duplicate"
+			} else if native != nil {
+				catalogState = native.catalogState()
+			}
+			mounted := h.workbenchMounted(id)
+			window := desktop.AppWindow(id, false)
+			if !window && !mounted && id != "wechat" && catalogState == "missing" && installState != "installed" && installState != "conflict" && !detached {
 				continue
 			}
 			row := map[string]any{
 				"id": id, "name": contract.Package.Name, "version": contract.Package.Version,
 				"digest": contract.Digest, "source_available": sourceErr == nil, "state": "source_only",
-				"install_state": installState,
+				"install_state": installState, "catalog_state": catalogState, "workbench_mounted": mounted, "window_open": window,
+			}
+			if h.artifacts != nil && h.artifacts.chat != nil {
+				row["switch"] = h.artifacts.chat.applicationSwitch(id)
+				if sourceErr == nil {
+					if stamp := h.artifacts.chat.appSourceBinding(id, contract.Digest); stamp != "" {
+						row["source_binding"] = stamp
+					}
+				}
+			}
+			if native != nil {
+				row["native"] = native
+				row["state"] = catalogState
 			}
 			if installedVersion != "" {
 				row["installed_version"] = installedVersion
@@ -66,6 +97,18 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 			rows = append(rows, row)
 		}
 		websession.Respond(w, http.StatusOK, map[string]any{"applications": rows})
+	}))
+	mux.HandleFunc("POST /api/local/apps/{app}/activate", s.Protect(func(w http.ResponseWriter, r *http.Request) {
+		record, err := h.identity.Read()
+		if err != nil || record.LocalOwner == nil || !record.LocalOwner.HomeAccess {
+			websession.Fail(w, http.StatusForbidden, "请先登录工作站")
+			return
+		}
+		if !desktop.AppWindow(r.PathValue("app"), true) {
+			websession.Fail(w, http.StatusConflict, "找不到已打开的独立窗口，请刷新应用列表")
+			return
+		}
+		websession.Respond(w, http.StatusOK, map[string]bool{"window_open": true})
 	}))
 	mux.HandleFunc("POST /api/local/apps/{app}/install", s.Protect(h.installAppSource))
 }
@@ -158,9 +201,16 @@ func appDescriptorDigest(root *os.Root) (string, error) {
 }
 
 func (h *localHomeService) verifyAppSource(id string) (appcatalog.Contract, string, error) {
+	return h.verifyScannedAppSource(id, scanComponentDirectory(h.appCatalog, "app.json"))
+}
+
+func (h *localHomeService) verifyScannedAppSource(id string, scan toolDirectoryScan) (appcatalog.Contract, string, error) {
 	contract, err := appcatalog.Lookup(id)
 	if err != nil {
 		return contract, "", err
+	}
+	if scan.conflicts[id] || scan.packages[id].Runtime.Transport == "native-cli" {
+		return contract, "", errors.New("独立应用或重复目录不能用作源码安装包")
 	}
 	directory := filepath.Join(h.appCatalog, id)
 	if h.appCatalog == "" {
@@ -258,19 +308,7 @@ func (h *localHomeService) installAppSource(w http.ResponseWriter, r *http.Reque
 			_ = parent.RemoveAll(stageName)
 		}
 	}()
-	total := int64(0)
-	err = packagecheckout.CopyCheckedFile(r.Context(), source, stage, "app.json", contract.Digest, &total)
-	names := make([]string, 0, len(contract.Package.Files))
-	for name := range contract.Package.Files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err != nil {
-			break
-		}
-		err = packagecheckout.CopyCheckedFile(r.Context(), source, stage, name, contract.Package.Files[name], &total)
-	}
+	_, err = packagecheckout.CopySource(r.Context(), source, stage, "app.json", contract.Digest, contract.Package.Files)
 	if err == nil {
 		err = stage.Close()
 	}

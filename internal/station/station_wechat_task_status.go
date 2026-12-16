@@ -31,11 +31,16 @@ func (t *stationAttachmentTools) taskCheckpointPath() (string, error) {
 	// Current Station workers keep messages-v2.json below queue.  The other
 	// candidates retain compatibility with an already-moved worker directory
 	// and with small synthetic fixtures; all reads remain inside t.dir.
-	for _, path := range []string{
+	paths := []string{
 		filepath.Join(t.dir, "queue", "messages-v2.json"),
 		filepath.Join(t.dir, "runtime", "queue", "messages-v2.json"),
 		filepath.Join(t.dir, "messages-v2.json"),
-	} {
+	}
+	if t.queuePath != "" {
+		// Never fall back to a previous owner's deliveries after handoff.
+		paths = []string{filepath.Join(t.queuePath, "messages-v2.json")}
+	}
+	for _, path := range paths {
 		info, err := os.Stat(path)
 		if err == nil && info.Mode().IsRegular() {
 			return path, nil

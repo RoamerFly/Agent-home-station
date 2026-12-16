@@ -103,6 +103,9 @@ func (w *Worker) acceptTextMemory(c *companion.Engine, input companion.Input, bu
 
 func (w *Worker) acceptTextMemoryAt(c *companion.Engine, input companion.Input, bubble int, text string, fallback time.Time) error {
 	if w.runtime != nil {
+		if item := w.mentionItem(input.Thread, input.TraceID); w.config.ScopeHistory && item != nil && item.RestrictedReply {
+			input.RequestScopedReply = true
+		}
 		for _, d := range w.runtime.Deliveries {
 			if d.Thread != input.Thread || d.Trace != input.TraceID || d.Bubble != bubble || d.State != "accepted" {
 				continue
@@ -117,6 +120,13 @@ func (w *Worker) acceptTextMemoryAt(c *companion.Engine, input companion.Input, 
 		}
 	}
 	return c.Store.Accepted(input, text, c.Config, fallback)
+}
+
+// Only allocate a key for new intents. Persisted submissions, including those
+// created before account scoping, must keep their original lookup key.
+func textDeliveryKey(account, thread, trace string, bubble int) string {
+	identity := fmt.Sprintf("%q/%q/%q/%d", account, thread, trace, bubble)
+	return "bot-" + messageHash(identity)[:48]
 }
 
 func (w *Worker) sendText(ctx context.Context, input companion.Input, bubble int, text string) (sending.Receipt, error) {
@@ -164,7 +174,7 @@ func (w *Worker) sendText(ctx context.Context, input companion.Input, bubble int
 		return sending.Receipt{}, replyAdmissionFailure(err)
 	}
 	d := &delivery{Trace: input.TraceID, Thread: input.Thread, Text: text, Bubble: bubble, Created: time.Now().UTC(), State: "prepared", Input: input}
-	d.Key = "bot-" + messageHash(input.Thread + "|" + input.TraceID + fmt.Sprint(bubble))[:48]
+	d.Key = textDeliveryKey(w.runtime.Account, input.Thread, input.TraceID, bubble)
 	if input.QuoteServerID != "" && input.TraceID != "" && (w.config.Options.QuoteReplies || input.QuoteSharedMessage || input.ReplyContext != nil && input.ReplyContext.QuoteRequired) && !w.priorReplyToOriginal(input) {
 		d.Quote = replyQuote(input)
 	}
@@ -329,7 +339,7 @@ func (w *Worker) pauseReceiptLookup(d *delivery) {
 	d.Next = time.Time{}
 	w.persistErr = w.saveRuntime()
 	if w.persistErr == nil {
-		w.activity(Record{Event: "delivery_receipt_paused", Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: d.Reason, Status: "waiting"})
+		w.activity(Record{Event: "delivery_receipt_paused", ReceiptRef: messageHash(d.Key), Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: d.Reason, Status: "waiting"})
 	}
 }
 
@@ -410,7 +420,7 @@ func (w *Worker) recordDeliveryWait(d *delivery, reason string) {
 		// A late acknowledgement for progress does not reopen the parent turn.
 		event = "tool_progress_receipt_waiting"
 	}
-	w.activity(Record{Event: event, Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: reason, Status: "waiting", RetryAttempts: d.Attempts, RetryAt: d.Next.Format(time.RFC3339)})
+	w.activity(Record{Event: event, ReceiptRef: messageHash(d.Key), Category: "decision", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, SendID: d.ID, Reason: reason, Status: "waiting", RetryAttempts: d.Attempts, RetryAt: d.Next.Format(time.RFC3339)})
 }
 
 // Prefer the known native job. A missing job can still be resolved by the
@@ -488,7 +498,9 @@ func (w *Worker) reconcileDeliveries(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if w.roundClosed(d.Thread, d.Trace) || w.inputRoundClosed(d.Input) {
+		// An inactive task may still have a submitted intent. Keep the
+		// read-only cancellation path below reachable for its late receipt.
+		if w.roundClosed(d.Thread, d.Trace) || w.manuallyClosedInput(d.Input) {
 			continue
 		}
 		if d.State == "accepted" || d.State == "stopped" || d.State == "awaiting_evidence" {
@@ -760,7 +772,7 @@ func (w *Worker) acceptReconciled(d *delivery) {
 	if d.Bubble < 0 {
 		event = "message_progress"
 	}
-	w.activity(Record{Event: event, Category: "sent", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, Reason: "delivery_confirmed_by_receipt_or_sync", Status: "accepted", SendID: d.ID, Origin: "bot"})
+	w.activity(Record{Event: event, ReceiptRef: messageHash(d.Key), Category: "sent", ThreadID: d.Thread, MessageID: d.Trace, Content: d.Text, Reason: "delivery_confirmed_by_receipt_or_sync", Status: "accepted", SendID: d.ID, Origin: "bot"})
 	for _, p := range w.runtime.Plans {
 		if d.Bubble >= 0 && p.Input.Thread == d.Thread && p.Input.TraceID == d.Trace && p.StopReason == "correction_receipt_awaiting_evidence" {
 			w.resumeCorrectionAfterReceipt(p, d)

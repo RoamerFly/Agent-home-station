@@ -8,6 +8,7 @@ import (
 
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/bot"
+	"wechat-bot/internal/workbench/wechatcoord"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -24,6 +25,21 @@ func openWorkerCheckpoint(runtimeDir string) (*os.File, error) {
 		return nil, err
 	}
 	defer queue.Close()
+	binding, err := wechatcoord.ReadBinding(runtimeDir)
+	if err != nil {
+		return nil, apphost.ErrUnavailable
+	}
+	if binding.Epoch != "" {
+		queue, err = workspacefs.OpenExistingDirectory(queue, "login-"+binding.Epoch)
+		if err != nil {
+			return nil, err
+		}
+		defer queue.Close()
+	}
+	return openQueueFile(queue)
+}
+
+func openQueueFile(queue *os.Root) (*os.File, error) {
 	const name = "messages-v2.json"
 	info, err := queue.Lstat(name)
 	if err != nil {
@@ -43,6 +59,10 @@ func WorkerCheckpointAccount(runtimeDir, connectionID string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
+	return checkpointAccount(f, connectionID)
+}
+
+func checkpointAccount(f *os.File, connectionID string) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, bot.MaxDeliveryCheckpointBytes+1))
 	var header struct {
 		Version int

@@ -211,13 +211,7 @@ func AuditSources(ctx context.Context, dir string) ([]SourceAudit, error) {
 		if e = json.Unmarshal(raw, &t); e != nil {
 			return nil, e
 		}
-		reason := ""
-		if at != memoryTime(t.Time) || sender != t.Sender {
-			reason = "event_projection_identity_mismatch"
-		}
-		if t.Source != nil && t.Source.Integrity == "conflicted" {
-			reason = "source_identity_conflict"
-		}
+		reason := sourceAuditReason(t, at, sender)
 		if reason != "" {
 			out = append(out, SourceAudit{id, scope, trace, rev, hash, reason})
 		}
@@ -228,6 +222,15 @@ func AuditSources(ctx context.Context, dir string) ([]SourceAudit, error) {
 // QuarantineSources requires exact reviewed versions and hashes. It preserves
 // raw events, clears affected derived state and returns atomically on failure.
 func (s *Store) QuarantineSources(ctx context.Context, items []SourceAudit) error {
+	return s.quarantineSources(ctx, items, false)
+}
+
+// QuarantineAuditedSources requires the exact conflict still to be visible
+// during the write. A raw message hash alone is not a conflict review.
+func (s *Store) QuarantineAuditedSources(ctx context.Context, items []SourceAudit) error {
+	return s.quarantineSources(ctx, items, true)
+}
+func (s *Store) quarantineSources(ctx context.Context, items []SourceAudit, reviewedOnly bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -249,6 +252,16 @@ func (s *Store) QuarantineSources(ctx context.Context, items []SourceAudit) erro
 		var turn Turn
 		if e = json.Unmarshal(raw, &turn); e != nil {
 			return e
+		}
+		if reviewedOnly {
+			var at, sender, trace string
+			var reviewed bool
+			if e = tx.QueryRowContext(ctx, "SELECT at,sender,trace,"+sourceReviewed+" FROM events e WHERE e.id=? AND "+reviewableSource, item.EventID).Scan(&at, &sender, &trace, &reviewed); e != nil {
+				return e
+			}
+			if reviewed || trace != item.Trace || item.Reason == "" || sourceAuditReason(turn, at, sender) != item.Reason {
+				return errors.New("source review is no longer current")
+			}
 		}
 		markSourceConflict(&turn)
 		b, _ := json.Marshal(turn)
@@ -276,6 +289,7 @@ func (s *Store) QuarantineSources(ctx context.Context, items []SourceAudit) erro
 			}
 		}
 		sc.Summary = ""
+		sc.SummaryUpdated = time.Time{}
 		sc.CompressedCount = 0
 		sc.SummaryBoundary = 0
 		changed[scope] = sc

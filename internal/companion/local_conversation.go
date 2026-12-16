@@ -73,8 +73,19 @@ type localConversationCursor struct {
 	Ceiling int64  `json:"ceiling"`
 }
 
+func LocalCreatorThread(owner, app string) string {
+	if owner == "" || (app != "douyin" && app != "bilibili") {
+		return ""
+	}
+	return owner + ":creator:" + app
+}
+
+func IsLocalOwnerThread(owner, thread string) bool {
+	return owner != "" && (thread == owner || thread == LocalCreatorThread(owner, "douyin") || thread == LocalCreatorThread(owner, "bilibili"))
+}
+
 func localConversationScope(in Input) (string, error) {
-	if in.Channel != LocalChannel || strings.TrimSpace(in.Account) == "" || strings.TrimSpace(in.Thread) == "" || strings.TrimSpace(in.Sender) == "" || in.Sender != in.Thread {
+	if in.Channel != LocalChannel || strings.TrimSpace(in.Account) == "" || strings.TrimSpace(in.Thread) == "" || strings.TrimSpace(in.Sender) == "" || !IsLocalOwnerThread(in.Sender, in.Thread) {
 		return "", ErrLocalConversationIdentity
 	}
 	return ScopeID(LocalChannel, in.Account, in.Thread), nil

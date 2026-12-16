@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"wechat-bot/internal/bot"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/localasr"
 )
@@ -29,7 +30,7 @@ func TestASRDiagnosticsReportsPluginConfigurationAndLiveReadiness(t *testing.T) 
 	}
 	assert := func(ready bool) {
 		t.Helper()
-		raw, err := p.callDiagnostics(json.RawMessage(`{}`))
+		raw, err := p.callDiagnostics(ctx, json.RawMessage(`{}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,4 +53,41 @@ func TestASRDiagnosticsReportsPluginConfigurationAndLiveReadiness(t *testing.T) 
 		t.Fatal(err)
 	}
 	assert(false)
+}
+
+func TestASRDiagnosticsGroupFiltersBeforePaging(t *testing.T) {
+	f, _, _, ctx := transcriptionFixture(t, false)
+	m := f.manager
+	const thread = "diagnostics@chatroom"
+	m.config.GroupRules = append(m.config.GroupRules, GroupRule{ID: thread, Mode: "mention"})
+	cfg := m.agent.config()
+	cfg.Enabled = true
+	cfg.Host.Mode = "files"
+	if err := m.agent.save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	p := &permittedTools{manager: m, trace: companion.Input{Channel: "wechat", Account: "test", Thread: thread, Sender: "alice", IsGroup: true}}
+	for _, sender := range []string{"alice", "bob", ""} {
+		m.record(bot.Record{Event: "tool_call_failed", Sender: sender, ThreadID: thread, Tool: "synthetic", ToolCode: "sk-secret", MessageID: "request-" + sender, Reason: "private-data"})
+	}
+	raw, err := p.callDiagnostics(ctx, json.RawMessage(`{"limit":1}`))
+	if err != nil || !strings.Contains(raw, "request-alice") || !strings.Contains(raw, `"total":1`) {
+		t.Fatal("missing own record", raw, err)
+	}
+	for _, v := range []string{"bob", "private-data", "synthetic-asr", "asr_model", "asr_local_model", "asr_backend", "sk-secret"} {
+		if strings.Contains(raw, v) {
+			t.Fatalf("exposed %s", v)
+		}
+	}
+	if err := p.validatePage(ctx, retainedToolOutput{Tool: "agent_diagnostics", Result: raw}); err == nil {
+		t.Fatal("unversioned diagnostic page allowed")
+	}
+	reference, err := p.RetainToolOutput(ctx, "agent_diagnostics", raw)
+	if err != nil || reference == "" {
+		t.Fatal("missing diagnostic page", err)
+	}
+	p.trace.TaskID = "missing"
+	if out, err := p.callDiagnostics(ctx, json.RawMessage(`{}`)); err == nil || out != "" {
+		t.Fatal("inactive task read logs")
+	}
 }

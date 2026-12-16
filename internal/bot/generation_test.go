@@ -208,7 +208,10 @@ func (t *blockingGenerationTools) Call(ctx context.Context, _ string, _ json.Raw
 	return "", ctx.Err()
 }
 func TestNewFileInstructionCancelsInFlightVoiceDownloadWithoutPublishingItsResult(t *testing.T) {
-	model := generationModelFunc(func(_ context.Context, _ string, _ []map[string]string) (string, error) {
+	model := generationModelFunc(func(_ context.Context, _ string, turns []map[string]string) (string, error) {
+		if strings.Contains(turns[len(turns)-1]["content"], "review_running_task") {
+			return `{"action":"cancel","evidence_message_id":"file-request","reason":"requester changed the delivery format"}`, nil
+		}
 		return `{"action":"tool","tool":"web_media_download","arguments":{"url":"https://example.org/song.mp3","kind":"voice"}}`, nil
 	})
 	w, c, n := backgroundWorker(t, model)
@@ -239,6 +242,7 @@ func TestNewFileInstructionCancelsInFlightVoiceDownloadWithoutPublishingItsResul
 	if !w.deferBusyGeneration(ctx, stop) {
 		t.Fatal("old work was not deferred")
 	}
+	w.reviewActiveGenerations(ctx)
 	pumpGeneration(t, w, func() bool { return len(w.generation.jobs) == 0 })
 	select {
 	case <-tools.exited:
@@ -263,7 +267,7 @@ func TestSlowPlanReviewAllowsAnotherThreadAndDiscardsObsoleteReview(t *testing.T
 			}
 			return `{"action":"replace","messages":["obsolete replacement"]}`, nil
 		}
-		return `{"action":"cancel"}`, nil
+		return `{"action":"cancel","evidence_message_id":"update-two","reason":"stop the pending answer"}`, nil
 	})
 	w, c, n := backgroundWorker(t, model)
 	w.enableGenerations()
@@ -705,8 +709,8 @@ func (s *pagedGenerationSource) Events(ctx context.Context, cursor string) (linu
 }
 func TestOldResultWaitsForStopRequestOnNextInboxPage(t *testing.T) {
 	w, c, n := backgroundWorker(t, generationModelFunc(func(_ context.Context, _ string, m []map[string]string) (string, error) {
-		if strings.Contains(m[len(m)-1]["content"], "review_unsent_message_plan") || strings.Contains(m[len(m)-1]["content"], "review_running_task") {
-			return `{"action":"cancel"}`, nil
+		if strings.Contains(m[len(m)-1]["content"], "explicit_self_correction_check") || strings.Contains(m[len(m)-1]["content"], "review_delivered_media_caption") {
+			return `{"action":"cancel","evidence_message_id":"stop","reason":"stop the pending answer"}`, nil
 		}
 		return `{"action":"silent"}`, nil
 	}))
@@ -730,7 +734,7 @@ func TestOldResultWaitsForStopRequestOnNextInboxPage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	w.config.Record = func(r Record) {
-		if r.Event == "utterance_plan_revised" && r.Reason == "plan_cancel" {
+		if r.Event == "utterance_interruption_checked" && r.Reason == "correction_cancel" {
 			cancel()
 		}
 	}
@@ -823,5 +827,33 @@ func TestPendingPlanDelayAndContinueRetainUnsentContentWithoutBlockingOtherThrea
 				t.Fatal("resumed plan lost original content", n.submissions, p)
 			}
 		})
+	}
+}
+
+func TestPendingReplyDirectionScope(t *testing.T) {
+	plan := utterancePlan{Input: companion.Input{Sender: "requester", Thread: "room", TraceID: "original"}, Messages: []string{"pending"}}
+	m := fixtureMessage("new", "room", "请先不要继续回答！", "incoming")
+	m.SenderID = "requester"
+	if !plan.correction(m) {
+		t.Fatal("requester direction lost")
+	}
+	m.SenderID = "other"
+	if plan.correction(m) {
+		t.Fatal("other participant changed pending reply")
+	}
+	m.SenderID = "requester"
+	m.ThreadID = "other"
+	if plan.correction(m) {
+		t.Fatal("cross-thread direction admitted")
+	}
+	m.ThreadID = "room"
+	m.ResolvedQuote = &linuxnative.Message{ID: "unrelated", SenderID: "requester"}
+	if plan.correction(m) {
+		t.Fatal("unrelated quote admitted")
+	}
+	m.ResolvedQuote = nil
+	plan.Index = 1
+	if plan.correction(m) {
+		t.Fatal("short direction reopened completed reply")
 	}
 }

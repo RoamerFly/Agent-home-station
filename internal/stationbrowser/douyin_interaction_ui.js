@@ -1,4 +1,4 @@
-(input) => {
+(input, locate) => {
   // This small page adapter intentionally accepts no selector from callers.
   // Every write has an exact rendered target and may fail closed when Douyin
   // changes its public UI.
@@ -40,16 +40,20 @@
     const after = control.getAttribute('aria-pressed') === 'true' || control.getAttribute('data-liked') === 'true';
     return { ready: true, actual: after === !!input.desired, desired: after, url: location.href, remoteID: 'like:' + input.videoID };
   }
-  const card = cardFor(input.commentID);
+  const exact = () => locate({...input,action:'locate'});
+  const match = input.authorID ? exact() : null;
+  if (match && !match.card) return match;
+  const card = match?.card || cardFor(input.commentID);
   if (!card) return { ready: true, url: location.href, code: 'reply_parent_unavailable' };
-  const parent = card.querySelector('[data-e2e="comment-content"]');
-  const parentText = (parent?.textContent || '').trim();
+  const parent = match?.body || card.querySelector('[data-e2e="comment-content"]');
+  const parentText = (parent?.innerText || parent?.textContent || '').trim();
   const known = ownReply();
   if (input.action === 'query') return { ready: true, actual: !!known, self: !!known, remoteID: known?.getAttribute('data-reply-id') || '', parentText, url: location.href };
   if (parentText !== input.expectedParentText) return {ready:true,parentText,url:location.href,code:'comment_changed'};
   const getEditors = () => [...document.querySelectorAll('[data-e2e="comment-reply-editor"][data-reply-to] textarea, textarea[data-e2e="comment-reply-editor"][data-reply-to]')].filter(visible).filter(e => (e.getAttribute('data-reply-to')||e.closest('[data-reply-to]')?.getAttribute('data-reply-to')) === input.commentID);
   if (input.action === 'prepare' && getEditors().length === 0) {
-    const buttons=[...card.querySelectorAll('[data-e2e="comment-reply-button"]')].filter(visible);
+    const buttons=[...card.querySelectorAll('[data-e2e="comment-reply-button"]')].filter(visible)
+      .filter(e=>!match || e.closest('[data-e2e="comment-item"]')===card);
     if(buttons.length!==1)return {ready:true,parentText,url:location.href,code:'reply_control_unavailable'};
     buttons[0].click();
   }
@@ -64,7 +68,9 @@
   if(editor.value!==input.text)return {ready:true,parentText,url:location.href,code:'reply_editor_rejected'};
   const submit=[...document.querySelectorAll('[data-e2e="comment-reply-submit"][data-reply-to]')].filter(visible).filter(e=>e.getAttribute('data-reply-to')===input.commentID&&!e.disabled&&e.getAttribute('aria-disabled')!=='true');
   if(submit.length!==1)return {ready:true,parentText,url:location.href,code:'reply_submit_unavailable'};
-  if((cardFor(input.commentID)?.querySelector('[data-e2e=comment-content]')?.textContent||'').trim()!==input.expectedParentText)return {ready:true,parentText,url:location.href,code:'comment_changed'};
+  const checked=match?exact():null;
+  const body=match?checked?.body:cardFor(input.commentID)?.querySelector('[data-e2e=comment-content]');
+  if((match && checked?.card!==card)||(body?.innerText||body?.textContent||'').trim()!==input.expectedParentText)return {ready:true,parentText,url:location.href,code:'comment_changed'};
   if(input.action==='prepare')return {ready:true,prepared:true,parentText,url:location.href};
   if(input.action!=='submit')return {invalid:true};
   globalThis.__ahsReplyBaseline=new Set([...document.querySelectorAll('[data-reply-id]')].map(e=>e.getAttribute('data-reply-id')));

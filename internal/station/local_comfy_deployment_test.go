@@ -23,6 +23,11 @@ func comfyDeploymentFixture(t *testing.T) (*localHomeFixture, localComfyRegistra
 	if code, _ := f.request("POST", "/api/local/home", map[string]string{"action": "initialize"}, true); code != 200 {
 		t.Fatalf("initialize: %d", code)
 	}
+	return f, comfyFixtureRegistration(t, f)
+}
+
+func comfyFixtureRegistration(t *testing.T, f *localHomeFixture) localComfyRegistration {
+	t.Helper()
 	_, _, registration := writeLocalComfyFixture(t)
 	manifest, err := os.ReadFile(registration.Manifest)
 	if err != nil {
@@ -33,7 +38,7 @@ func comfyDeploymentFixture(t *testing.T) (*localHomeFixture, localComfyRegistra
 		t.Fatal(err)
 	}
 	writeLocalComfyChatWorkflow(t, registration.Workflows)
-	return f, registration
+	return registration
 }
 
 func comfyDeploymentInput(revision string, registration localComfyRegistration) map[string]any {

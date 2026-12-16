@@ -134,7 +134,7 @@ func (s *localYuEService) Use(ctx context.Context, fish, binding string, start b
 	if !ok {
 		return errLocalYuENotRunning
 	}
-	defer func() { release(); s.managed.scheduleIdle(id, r.idleTimeout()) }()
+	defer func() { release(); s.managed.scheduleIdle(id, r.Port, r.idleTimeout()) }()
 	current, currentManifest, err := s.loadRegistration(ctx)
 	if err != nil || localYuEBinding(current, currentManifest) != binding {
 		return errors.New("station_yue_deployment_changed")

@@ -417,7 +417,7 @@ func TestSongAudioReviewAuthorityGuardsCoreUpload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := p.stageSongOutputSpec(withOutputAuthority(t.Context(), check), audio, "audio/wav", "晚风轻唱", "file", spec)
+	result, err := p.stageSongOutputSpec(withOutputAuthority(t.Context(), check), audio, "audio/wav", "晚风轻唱", "file", spec, localSongOrigin(origin.task))
 	if err == nil || result != "" || native.uploads != 1 {
 		t.Fatal("cancelled song became prepared media", result, err, native.uploads)
 	}

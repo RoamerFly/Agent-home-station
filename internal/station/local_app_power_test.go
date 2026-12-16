@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"wechat-bot/internal/workspacefs"
 )
@@ -38,6 +39,30 @@ func TestWechatAppPowerPausesOnlyEnabledConnections(t *testing.T) {
 	}
 	if policy := readWorkerPolicy(t, enabledDir); policy.Paused {
 		t.Fatalf("connection stayed paused after power on: %+v", policy)
+	}
+}
+
+func TestWechatAppPowerKeepsPausedConnectionOutOfAgentGrants(t *testing.T) {
+	now := time.Now().UTC()
+	worker := func(paused bool) *stationWechatWorker {
+		return &stationWechatWorker{policy: stationWechatPolicy{Enabled: true, Paused: paused, ContactGrant: now, GroupMuteGrants: map[string]time.Time{"synthetic-group": now}}}
+	}
+	one, two := worker(true), worker(false)
+	s := &stationWechat{ctx: t.Context(), workers: map[string]*stationWechatWorker{"one": one, "two": two}}
+	if s.appPower().off() || !s.hasContactGrant() || !s.contactGrant("one").IsZero() || s.contactGrant("two") != now {
+		t.Fatal("incorrect contact visibility")
+	}
+	targets := s.stationMuteTargets(now)
+	if len(targets) != 1 || targets[0].Connection != "two" || !s.stationAgentMuteGrant("one", "synthetic-group", now).IsZero() || s.stationAgentMuteGrant("two", "synthetic-group", now) != now {
+		t.Fatal(targets)
+	}
+	two.policy.Paused = true
+	if s.hasContactGrant() || len(s.stationMuteTargets(now)) != 0 {
+		t.Fatal("agent grant still visible after pause")
+	}
+	one.policy.Paused = false
+	if s.contactGrant("one") != now || s.stationAgentMuteGrant("one", "synthetic-group", now) != now {
+		t.Fatal("pause removed stored grants")
 	}
 }
 

@@ -32,13 +32,19 @@ func (h *localChatService) checkLocalTaskContinuation(ctx context.Context, store
 	if err := h.checkRequestMemoryEvidence(ctx, store, in); err != nil {
 		return errors.New("原任务的跨来源资料或授权已变化")
 	}
-	if job.JobID != "" {
+	if job.JobID != "" || job.ProcessID != "" {
 		run, err := store.OpenLocalToolRun(ctx, in, false)
 		if err != nil {
 			return err
 		}
 		tools := h.tools(store, in)
 		tools.run = run
+		if job.ProcessID != "" {
+			if job.JobID != "" || !followupOwnsProcess(ctx, tools, grant, job.ProcessID) {
+				return errors.New("原程序授权已变化")
+			}
+			return nil
+		}
 		if err := tools.checkFollowupTarget(ctx, job.ResultTool, job.JobID); err != nil {
 			return errors.New("原项目任务已停止或授权已变化")
 		}
@@ -76,6 +82,7 @@ func (t *localToolSet) callFollowup(ctx context.Context, raw json.RawMessage) (s
 	if err != nil || in.Account != t.access.fishID || in.Sender != t.access.ownerID {
 		return "", errors.New("本机任务身份已变化")
 	}
+	in.Thread = t.localThread(in.Sender)
 	in.TraceID = t.traceID
 	hasTarget := args.ProcessID != "" || args.JobID != "" || args.ResultTool != ""
 	var value any
@@ -94,7 +101,7 @@ func (t *localToolSet) callFollowup(ctx context.Context, raw json.RawMessage) (s
 		}
 		switch {
 		case args.ProcessID != "" && args.JobID == "" && args.ResultTool == "":
-			if !followupOwnsProcess(t, grant, args.ProcessID) {
+			if !followupOwnsProcess(ctx, t, grant, args.ProcessID) {
 				return "", errors.New("该程序不属于本轮已核验的启动操作，未安排续办")
 			}
 			value, err = t.store.ScheduleLocalTaskFollowup(ctx, in, *source, args.ProcessID, grant.Revision, time.Now().UTC())
@@ -135,15 +142,15 @@ func (t *localToolSet) callFollowup(ctx context.Context, raw json.RawMessage) (s
 	return localProcessJSON(value)
 }
 
-func followupOwnsProcess(tools *localToolSet, grant localWorkspaceGrant, id string) bool {
-	if id == "" || tools.process == nil || tools.process.jobs == nil {
+func followupOwnsProcess(ctx context.Context, tools *localToolSet, grant localWorkspaceGrant, id string) bool {
+	if id == "" || tools.run == nil || !tools.processAvailable(ctx) || tools.process.jobs == nil || tools.checkDirectory(ctx, grant) != nil {
 		return false
 	}
 	scope := localProcessScope(grant.FishID, grant.OwnerID)
 	for _, op := range tools.run.Operations {
 		if op.Tool == localProcessTool && op.Grant == scope {
 			if p, ok := tools.process.jobs.FindByKey(scope, "local-"+op.Key); ok && p.ID == id {
-				return true
+				return tools.process.canReadProcess(grant, p)
 			}
 		}
 	}
@@ -300,7 +307,15 @@ func (w *localTaskFollowupWorker) tick(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	jobs, err := store.DueLocalTaskFollowups(ctx, in, time.Now().UTC(), 1)
+	now := time.Now().UTC()
+	jobs, err := store.DueLocalTaskFollowups(ctx, in, now, 1)
+	for _, app := range []string{"douyin", "bilibili"} {
+		if err != nil || len(jobs) != 0 {
+			break
+		}
+		in.Thread = companion.LocalCreatorThread(in.Sender, app)
+		jobs, err = store.DueLocalTaskFollowups(ctx, in, now, 1)
+	}
 	if err != nil || len(jobs) == 0 {
 		return
 	}
@@ -399,7 +414,7 @@ func (w *localTaskFollowupWorker) advance(ctx context.Context, store *companion.
 	in.BackgroundResult, in.HistoryObserved, in.TaskID, in.OriginTraceID = true, true, job.ID, job.RequestID
 	in.Text = "这是原本机任务的新结果，原请求见 source_user_request。依据实际结果续办或说明待核对事项。不要重提、重启或恢复原执行；没有新内容时可安静。"
 	in.RecoveryToolResults = []companion.RecoveryToolResult{result}
-	_, err = h.generateLocalTurn(ctx, store, in, run, job.ID)
+	_, err = h.generateLocalTurn(ctx, store, in, run, job.ID, nil)
 	state, reason := "completed", "result_reviewed"
 	if err != nil {
 		state, reason = "failed", "result_review_failed"
@@ -442,12 +457,15 @@ func (t *localToolSet) readLocalFollowupResult(ctx context.Context, grant localW
 		result.OccurredAt = time.Now().UTC().Format(time.RFC3339Nano)
 		return result, "ready", "", 0
 	}
-	if !followupOwnsProcess(t, grant, job.ProcessID) {
+	if !followupOwnsProcess(ctx, t, grant, job.ProcessID) {
 		return result, "cancelled", "authorization_changed", 0
 	}
 	process, err := t.process.jobs.Status(localProcessScope(grant.FishID, grant.OwnerID), job.ProcessID, false)
 	if err != nil {
 		return result, "failed", "process_record_unavailable", 0
+	}
+	if !t.process.canReadProcess(grant, process) {
+		return result, "cancelled", "authorization_changed", 0
 	}
 	if process.State == "running" {
 		return result, "waiting", "waiting_for_process", 2 * time.Second

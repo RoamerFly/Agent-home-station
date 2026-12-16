@@ -3,10 +3,13 @@ package station
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"wechat-bot/internal/workspacefs"
 )
 
 func (s *localProjectTools) comfyModels(ctx context.Context, fish string, raw json.RawMessage) (string, error) {
@@ -21,8 +24,7 @@ func (s *localProjectTools) comfyModels(ctx context.Context, fish string, raw js
 	if in.Category == "" {
 		in.Category = "checkpoints"
 	}
-	allowed := map[string]bool{"checkpoints": true, "clip": true, "clip_vision": true, "diffusion_models": true, "loras": true, "text_encoders": true, "vae": true, "controlnet": true, "upscale_models": true}
-	if !allowed[in.Category] {
+	if !comfyModelCategories[in.Category] {
 		return "", errLocalComfyWorkflowSetup
 	}
 	if in.Limit == 0 {
@@ -42,37 +44,80 @@ func (s *localProjectTools) comfyModels(ctx context.Context, fish string, raw js
 	}
 	rows := make([]map[string]string, 0)
 	for _, root := range roots {
-		if !localComfySafeDirectory(root) {
+		pinned, err := workspacefs.OpenPath(root)
+		if err != nil {
 			continue
 		}
 		area := "built-in"
 		if strings.HasPrefix(root, registration.ModelLibrary+string(os.PathSeparator)) {
 			area = "model-library"
 		}
-		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		err = fs.WalkDir(workspacefs.FS(pinned), ".", func(path string, entry os.DirEntry, walkErr error) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if walkErr != nil {
 				return walkErr
 			}
+			if path == "." {
+				return nil
+			}
+			if strings.HasPrefix(entry.Name(), ".") || entry.Type()&os.ModeSymlink != 0 {
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if entry.IsDir() {
 				return nil
 			}
-			if entry.Type().IsRegular() && (strings.EqualFold(filepath.Ext(entry.Name()), ".safetensors") || strings.EqualFold(filepath.Ext(entry.Name()), ".gguf") || strings.EqualFold(filepath.Ext(entry.Name()), ".ckpt") || strings.EqualFold(filepath.Ext(entry.Name()), ".pt") || strings.EqualFold(filepath.Ext(entry.Name()), ".pth")) {
-				rel, _ := filepath.Rel(root, path)
-				rows = append(rows, map[string]string{"name": filepath.ToSlash(rel), "source": area})
+			if entry.Type().IsRegular() && comfyModelExtension(entry.Name()) {
+				rows = append(rows, map[string]string{"name": path, "source": area})
 			}
 			return nil
 		})
+		pinned.Close()
 		if err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i]["name"] < rows[j]["name"] })
-	end := min(len(rows), in.Offset+in.Limit)
-	if in.Offset > len(rows) {
-		in.Offset = len(rows)
+	in.Offset = min(in.Offset, len(rows))
+	end := in.Offset + min(len(rows)-in.Offset, in.Limit)
+	return localProcessJSON(map[string]any{"category": in.Category, "items": rows[in.Offset:end], "total": len(rows), "limit": in.Limit, "offset": in.Offset, "next_offset": end, "has_more": end < len(rows)})
+}
+
+var comfyModelCategories = map[string]bool{"checkpoints": true, "clip": true, "clip_vision": true, "diffusion_models": true, "loras": true, "text_encoders": true, "vae": true, "controlnet": true, "upscale_models": true}
+
+func comfyModelExtension(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".safetensors", ".gguf", ".ckpt", ".pt", ".pth":
+		return true
 	}
-	return localProcessJSON(map[string]any{"category": in.Category, "items": rows[in.Offset:end], "total": len(rows), "next_offset": end, "has_more": end < len(rows)})
+	return false
+}
+
+func comfyModelPath(root, path string, dir bool) bool {
+	if path == "." {
+		return dir
+	}
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	if root == "model_library" {
+		if parts[0] != "image" && parts[0] != "video" {
+			return false
+		}
+		parts = parts[1:]
+		if len(parts) == 0 {
+			return dir
+		}
+	}
+	if !comfyModelCategories[parts[0]] {
+		return false
+	}
+	for _, part := range parts {
+		if strings.HasPrefix(part, ".") {
+			return false
+		}
+	}
+	return dir || len(parts) > 1 && comfyModelExtension(path)
 }

@@ -68,7 +68,7 @@ func TestLocalWorksCatalogAndRecoverableManagement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.handler.chat.applications = registry
+	f.handler.chat.applications = registry.WithVisibility(f.handler.home.applicationVisible)
 	worksTestFile(t, f.root, "home/works/a.txt", "finished first")
 	worksTestFile(t, f.root, "home/works/b.txt", "finished second")
 	worksTestFile(t, f.root, "wechat/music/output/song.flac", "synthetic audio")

@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 
 from build_migration_manifest import build as migration_manifest
-from check_portable_release import check_release, digest, safe_relative
+from check_portable_release import PYTHON_MARKER, check_release, digest, release_manifest, requires_python, safe_relative
 from sync_installed_wechat_tools import sync as sync_installed_wechat_tools
 from validate_migration_manifest import validate
 
@@ -50,6 +50,53 @@ def physical(path):
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def verified_native(root):
+    """The current worker needs executionScope. A valid older EXE lacks it."""
+    approved = json.loads((SCRIPTS / "wechat_native_windows_x64.json").read_bytes())
+    record = json.loads(physical(root / SOURCE_MANIFEST.name).read_bytes())
+    if (record.get("platform") != "windows-x64" or record.get("schema_version") != 1
+            or record.get("native_sha256") != approved["wx.exe"]
+            or record.get("native_patch_sha256") != digest(SCRIPTS.parent / "research/patches/native-client-local-integration.patch")):
+        raise ValueError("Incompatible WeChat runtime: select the approved executionScope build with --wechat-runtime")
+    for name, expected in approved.items():
+        if record["files"].get(name) != expected or digest(physical(root / name)) != expected:
+            raise ValueError(f"WeChat runtime member mismatch: {name}")
+    return record, approved
+
+
+def station_native(release, selected, work):
+    # A standalone native bundle omits the console and legacy DLLs. Retain
+    # only verified station members in an isolated build input, never profiles.
+    native = physical(selected.absolute()) if selected else release / SOURCE_MANIFEST.parent
+    record, approved = verified_native(native)
+    if "wechat-admin.exe" in record["files"]:
+        return native
+    old = release / SOURCE_MANIFEST.parent
+    previous = json.loads(physical(release / SOURCE_MANIFEST).read_bytes())
+    if not record.get("native_commit") or record["native_commit"] != previous.get("native_commit"):
+        raise ValueError("WeChat runtime base revision mismatch")
+    dest = work / "station-native"
+    dest.mkdir()
+    for name, expected in previous["files"].items():
+        if name in approved:
+            continue
+        if (safe_relative(name) is None or Path(name).name != name or
+                not (name == "wechat-admin.exe" or name.lower().endswith((".dll", ".txt")))):
+            raise ValueError("Unexpected legacy WeChat runtime file")
+        source = physical(old / name)
+        if digest(source) != expected:
+            raise ValueError(f"Legacy runtime member mismatch: {name}")
+        shutil.copy2(source, dest / name)
+    for name in approved:
+        shutil.copy2(native / name, dest / name)
+    previous["files"].update(approved)
+    previous.update(native_sha256=record["native_sha256"], native_patch_sha256=record["native_patch_sha256"],
+                    live_login_verified=False, live_delivery_verified=False)
+    write_json(dest / SOURCE_MANIFEST.name, previous)
+    verified_native(dest)
+    return dest
 
 
 def verify_source_lineage(release, candidate):
@@ -121,6 +168,15 @@ def payload(candidate, release):
                 if relative is None:
                     raise ValueError(f"Invalid package member in {identity}")
                 files[(target / relative).relative_to(release)] = package / relative
+            if area == "publictools" and requires_python(row):
+                marker = physical(package / PYTHON_MARKER)
+                runtime = json.loads(marker.read_text(encoding="utf-8-sig"))
+                for name in ["runtime-manifest.json", *runtime["files"]]:
+                    relative = safe_relative(name)
+                    if relative is None:
+                        raise ValueError(f"Invalid Python runtime member in {identity}")
+                    dest = target / Path(PYTHON_MARKER).parent / relative
+                    files[dest.relative_to(release)] = marker.parent / relative
             if identity == "wechat":
                 for source in (package / "runtime/windows-x64").glob("*"):
                     if source.is_file():
@@ -136,8 +192,8 @@ def payload(candidate, release):
     return files
 
 
-def check(root, report):
-    value = check_release(root)
+def check(root, report, candidate_station=None):
+    value = check_release(root, candidate_station=candidate_station)
     write_json(report, value)
     if not value["ok"]:
         raise ValueError(f"Release integrity check failed: {report}")
@@ -421,13 +477,13 @@ def restore_bot_state(release, before, timeout):
         raise RuntimeError("Cannot confirm the bot resumed after the release restart") from error
 
 
-def probe_health(release, process, timeout, account):
+def probe_health(release, process, timeout, account, *, require_login=False, require_scope=False):
     token_path = physical(release / "data/applications/wechat/native/api-token")
     token = token_path.read_text(encoding="utf-8-sig").strip()
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     last_check = "waiting for management services"
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and process.poll() is None:
+    while time.monotonic() < deadline and (process is None or process.poll() is None):
         try:
             for port in PORTS[:2]:
                 with opener.open(f"http://127.0.0.1:{port}/healthz", timeout=2) as response:
@@ -445,10 +501,17 @@ def probe_health(release, process, timeout, account):
                 try:
                     login = native_read(f"/v1/accounts/{account}")
                 except urllib.error.HTTPError as error:
-                    if error.code == 404:
-                        return False
-                    raise
-                return login.get("authenticated") is True and login.get("connection") == "online"
+                    if error.code != 404:
+                        raise
+                    login = {}
+                online = login.get("authenticated") is True and login.get("connection") == "online"
+                if require_scope and online and (login.get("id") != account or
+                        not re.fullmatch(r"[0-9a-f]{64}", login.get("executionScope") or "")):
+                    last_check = "native executionScope is unavailable"
+                elif online or not require_login:
+                    return online
+                else:
+                    last_check = "native account has not resumed its online session"
         except (OSError, ValueError):
             last_check = "a local health endpoint is unavailable"
         time.sleep(1)
@@ -466,9 +529,13 @@ def main():
     parser.add_argument("--keep-stopped", action="store_true", help="Apply and verify files without starting account services")
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--native-account", default="desktop")
+    parser.add_argument("--require-native-login", action="store_true",
+                        help="Require an online account before stopping and after restart, including rollback")
     args = parser.parse_args()
     if os.name != "nt" or args.timeout <= 0:
         parser.error("Windows and a positive timeout are required")
+    if args.require_native_login and (args.keep_stopped or not args.apply):
+        parser.error("--require-native-login requires --apply and a restart")
     if args.keep_stopped and not args.apply:
         parser.error("--keep-stopped requires --apply")
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", args.native_account):
@@ -502,26 +569,29 @@ def update(args, release, work):
     if candidate == release or candidate.is_relative_to(release) or release.is_relative_to(candidate):
         raise ValueError("Candidate must be separate from the live release")
     if not args.candidate:
-        native = args.wechat_runtime or release / "applications/wechat/runtime/windows-x64"
+        native = station_native(release, args.wechat_runtime, work)
         command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                    "-File", str(SCRIPTS / "Build-Desktop.ps1"), "-OutputDirectory", str(candidate),
                    "-LocalStation", "-WithWeChatApp", "-WithBilibiliApp", "-WithDouyinApp",
                    "-WithWeChatRuntime", "-WeChatRuntimeDirectory", str(physical(native.absolute())),
                    "-WithDocumentWorkshop", "-WithAudioWorkshop", "-WithRVCBackend", "-WithComfyUI",
                    "-WithYuE", "-WithStationSpeech", "-WithAudioCpp", "-WithOBSPreview",
-                   "-WithExternalTools", "-WithProjectDevelopment"]
+                   "-WithExternalTools", "-WithProjectDevelopment", "-WithShareReader",
+                   "-WithMediaUnderstanding", "-WithMusicBridge", "-WithLegacySpeech", "-WithWebSearch"]
         if args.media_directory:
             command += ["-Portable", "-MediaDirectory", str(physical(args.media_directory.absolute()))]
         if args.test:
             command.append("-Test")
         subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
-    check(candidate, work / "candidate-check.json")
+    candidate_report = check(candidate, work / "candidate-check.json")
     candidate_migration = validate(candidate, candidate / MIGRATION)
     write_json(work / "candidate-migration.json", candidate_migration)
     if not candidate_migration["ok"]:
         raise ValueError("Candidate migration manifest is invalid")
     verify_source_lineage(release, candidate)
     files = payload(candidate, release)
+    if SOURCE_MANIFEST in files or (candidate / SOURCE_MANIFEST).exists():
+        verified_native(candidate / SOURCE_MANIFEST.parent)
     check_active_paths(release, files.values())
     write_json(work / "plan.json", {str(path): digest(physical(source)) for path, source in files.items()})
     if not args.apply:
@@ -531,6 +601,11 @@ def update(args, release, work):
     if not old_report["ok"]:
         raise ValueError("Existing release migration manifest is invalid")
     bot_before = None
+    health_options = {"require_login": True} if getattr(args, "require_native_login", False) else {}
+    if health_options:
+        if len(running_release_pids(release / EXE)) != 1:
+            raise RuntimeError("Cannot verify a running workstation for online update")
+        probe_health(release, None, args.timeout, args.native_account, **health_options)
     if args.keep_stopped:
         if running_release_pids(release / EXE):
             raise RuntimeError("Stop the workstation launcher before a keep-stopped update")
@@ -552,7 +627,7 @@ def update(args, release, work):
     try:
         for relative, source in files.items():
             transaction.install(relative, source)
-        report = check(release, work / "release-check.json")
+        report = check(release, work / "release-check.json", candidate_report.get("station"))
         metadata = migration_manifest(release)
         write_json(work / "migration-manifest.json", metadata)
         transaction.install(MIGRATION, work / "migration-manifest.json")
@@ -561,11 +636,7 @@ def update(args, release, work):
         if not migration["ok"]:
             raise ValueError("Updated release migration manifest is invalid")
         old_manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8-sig"))
-        for field in ("applications", "public_tools"):
-            old_manifest[field] = report[field]
-            for row in old_manifest[field]:
-                row["path"] = Path(row["path"]).relative_to(release).as_posix()
-        write_json(work / "manifest.json", old_manifest)
+        write_json(work / "manifest.json", release_manifest(release, report, old_manifest))
         transaction.install(Path("manifest.json"), work / "manifest.json")
         if args.keep_stopped:
             if listeners():
@@ -573,7 +644,7 @@ def update(args, release, work):
             write_json(work / "result.json", {"updated": True, "kept_stopped": True, "healthy": None, "native_login": None})
             return
         process = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup)
-        native_login = probe_health(release, process, args.timeout, args.native_account)
+        native_login = probe_health(release, process, args.timeout, args.native_account, require_scope=True, **health_options)
         restore_bot_state(release, bot_before, args.timeout)
         write_json(work / "result.json", {"updated": True, "restarted": True,
                                           "healthy": True, "native_login": native_login})
@@ -594,7 +665,7 @@ def update(args, release, work):
         recovered = None
         try:
             recovered = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup)
-            native_login = probe_health(release, recovered, args.timeout, args.native_account)
+            native_login = probe_health(release, recovered, args.timeout, args.native_account, **health_options)
             restore_bot_state(release, bot_before, args.timeout)
             write_json(work / "result.json", {"updated": False, "rolled_back": True,
                                               "restarted": True, "healthy": True, "native_login": native_login})

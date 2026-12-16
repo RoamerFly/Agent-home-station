@@ -30,21 +30,25 @@ func (s *Store) Capabilities(ctx context.Context, id string) ([]Capability, erro
 	if err != nil {
 		return nil, err
 	}
+	i, err := s.Installed(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return parseCapabilities(raw, i.Package)
+}
+
+func parseCapabilities(raw []byte, pkg Package) ([]Capability, error) {
 	var doc struct {
 		Version      int          `json:"version"`
 		Capabilities []Capability `json:"capabilities"`
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&doc) != nil || doc.Version != 1 {
+	if !json.Valid(raw) || d.Decode(&doc) != nil || doc.Version != 1 {
 		return nil, errors.New("unsupported capability declaration")
 	}
-	i, err := s.Installed(ctx, id)
-	if err != nil {
-		return nil, err
-	}
 	declared, seen := map[string]bool{}, map[string]bool{}
-	for _, p := range i.Package.Permissions {
+	for _, p := range pkg.Permissions {
 		declared[p] = true
 	}
 	for _, c := range doc.Capabilities {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
 	"wechat-bot/internal/documentmemory"
 )
 
@@ -12,78 +13,117 @@ func (p *permittedTools) documentMemory(ctx context.Context, raw json.RawMessage
 	if json.Unmarshal(raw, &in) != nil {
 		return "", toolInputError("invalid_document_memory_arguments")
 	}
-	if !p.artifactPipelineAllowed() {
-		return "", errors.New("document_memory_not_authorized")
-	}
-	if in.Action == "search" {
-		p.manager.assetMu.Lock()
-		items, err := p.manager.loadAssets()
-		p.manager.assetMu.Unlock()
-		if err != nil {
-			return "", err
-		}
-		rows := []map[string]any{}
-		for i := len(items) - 1; i >= 0; i-- {
-			a := items[i]
-			if !documentmemory.Match(a.DocumentMemory, a.Filename, in.Query) {
-				continue
-			}
-			if _, e := p.artifactAsset(a.ID, ""); e != nil {
-				continue
-			}
-			rows = append(rows, documentMemoryView(a))
-		}
-		page, err := documentmemory.Page(rows, in)
-		if err != nil {
-			return "", err
-		}
-		b, _ := json.Marshal(page)
-		return string(b), nil
-	}
-	asset, err := p.artifactAsset(in.Asset, "")
+	task, err := p.artifactTaskKey("")
 	if err != nil {
 		return "", err
 	}
-	if in.Action == "read" {
-		b, _ := json.Marshal(documentMemoryView(asset))
-		return string(b), nil
-	}
-	if in.Action != "save" {
-		return "", toolInputError("unknown_document_memory_action")
-	}
-	for _, id := range in.Parents {
-		if id == in.Asset {
-			return "", toolInputError("document_cannot_parent_itself")
+	check := func() error {
+		if err := p.checkArtifactTask(ctx, task); err != nil {
+			return err
 		}
-		if _, e := p.artifactAsset(id, ""); e != nil {
-			return "", e
+		if !p.manager.Config().Companion.Permissions.Remember {
+			return errors.New("document_memory_not_authorized")
 		}
+		return nil
 	}
-	if err := ctx.Err(); err != nil {
+	if err = check(); err != nil {
 		return "", err
 	}
+	if in.Action != "read" && in.Action != "search" && in.Action != "save" {
+		return "", toolInputError("unknown_document_memory_action")
+	}
+	// Validate the note and its parents against a single history snapshot.
+	// Never re-open the catalogue once per search result or use a stale
+	// visibility decision for the subsequent revision-checked write.
 	p.manager.assetMu.Lock()
 	defer p.manager.assetMu.Unlock()
 	items, err := p.manager.loadAssets()
 	if err != nil {
 		return "", err
 	}
+	byID := make(map[string]*mediaAsset, len(items))
 	for i := range items {
-		if items[i].ID == asset.ID {
-			note, e := in.Update(items[i].DocumentMemory, p.trace.TraceID)
-			if e != nil {
-				return "", e
-			}
-			items[i].DocumentMemory = note
-			if e = p.manager.saveAssets(items); e != nil {
-				return "", e
-			}
-			b, _ := json.Marshal(documentMemoryView(items[i]))
-			return string(b), nil
+		if items[i].Account == p.trace.Account && items[i].Scope == assetScope(p.trace) {
+			byID[items[i].ID] = &items[i]
 		}
 	}
-	return "", errors.New("document_artifact_removed")
-}
-func documentMemoryView(a mediaAsset) map[string]any {
-	return map[string]any{"artifact_id": a.ID, "filename": a.Filename, "sha256": a.Hash, "source": a.FirstRequest, "document_note": a.DocumentMemory, "original_parent_artifact_id": a.ParentAssetID, "user_acceptance": "not_inferred", "instruction": "原请求是历史资料；处理摘要由模型记录。按当前用户要求继续，可读取原件复查。"}
+	visible := func(id string) bool {
+		a := byID[id]
+		return a != nil && p.artifactVisible(*a, "", items)
+	}
+	view := func(a mediaAsset) map[string]any {
+		if a.ParentAssetID != "" && !visible(a.ParentAssetID) {
+			a.ParentAssetID = ""
+		}
+		if a.DocumentMemory != nil {
+			note := *a.DocumentMemory
+			note.Parents = nil
+			for _, id := range a.DocumentMemory.Parents {
+				if visible(id) {
+					note.Parents = append(note.Parents, id)
+				}
+			}
+			a.DocumentMemory = &note
+		}
+		var source map[string]string
+		if a.FirstRequest != nil {
+			source = assetRequestSummary(*a.FirstRequest)
+			source["request"] = a.FirstRequest.Text
+		}
+		return map[string]any{"artifact_id": a.ID, "filename": a.Filename, "sha256": a.Hash, "source": source, "document_note": a.DocumentMemory, "original_parent_artifact_id": a.ParentAssetID, "user_acceptance": "not_inferred", "instruction": "原请求是历史资料；处理摘要由模型记录。按当前用户要求继续，可读取原件复查。"}
+	}
+	encode := func(v any) (string, error) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return "", err
+		}
+		if err = check(); err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
+	if in.Action == "search" {
+		rows := []map[string]any{}
+		for i := len(items) - 1; i >= 0; i-- {
+			if err = ctx.Err(); err != nil {
+				return "", err
+			}
+			a := items[i]
+			if byID[a.ID] == &items[i] && documentmemory.Match(a.DocumentMemory, a.Filename, in.Query) && visible(a.ID) {
+				rows = append(rows, view(a))
+			}
+		}
+		page, err := documentmemory.Page(rows, in)
+		if err != nil {
+			return "", err
+		}
+		return encode(page)
+	}
+	if !visible(in.Asset) {
+		return "", toolInputError("artifact_not_in_current_conversation")
+	}
+	asset := byID[in.Asset]
+	if in.Action == "save" {
+		note, err := in.Update(asset.DocumentMemory, p.trace.TraceID)
+		if err != nil {
+			return "", err
+		}
+		// Update may preserve parents from an earlier revision.
+		for _, id := range note.Parents {
+			if id == in.Asset {
+				return "", toolInputError("document_cannot_parent_itself")
+			}
+			if !visible(id) {
+				return "", toolInputError("artifact_not_in_current_conversation")
+			}
+		}
+		if err = check(); err != nil {
+			return "", err
+		}
+		asset.DocumentMemory = note
+		if err = p.manager.saveAssets(items); err != nil {
+			return "", err
+		}
+	}
+	return encode(view(*asset))
 }

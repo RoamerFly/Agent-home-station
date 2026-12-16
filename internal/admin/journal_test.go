@@ -2,12 +2,16 @@ package admin
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"wechat-bot/internal/billing"
 	"wechat-bot/internal/bot"
+	"wechat-bot/internal/companion"
+	"wechat-bot/internal/deepseek"
 )
 
 type readyJournalNative struct{ *fakeNative }
@@ -129,5 +133,45 @@ func TestFullExecutionContentSurvivesRestartAndArchive(t *testing.T) {
 	rows, err := copy.archiveLogs(id)
 	if err != nil || len(rows) != 1 || rows[0].Content != want {
 		t.Fatal("archive lost full body", err)
+	}
+}
+
+func TestModelDiagnosticsHideCredentialsBeforeStorage(t *testing.T) {
+	f := setup(t)
+	f.login()
+	const key = "synthetic-sensitive-credential"
+	f.manager.mu.Lock()
+	f.manager.config.APIKey = key
+	f.manager.mu.Unlock()
+	failure := &companion.ReviewFailure{Code: "test", Detail: key, ViolationKinds: []string{key}, Request: &deepseek.Diagnostics{Stage: key, ProtocolCode: key}}
+	f.manager.record(bot.Record{Event: "model_failed", ThreadID: "thread", MessageID: "test", Content: key, ToolArgs: strings.Repeat("X", 500) + key,
+		DecisionNote: key, TargetURL: "https://synthetic.invalid/" + key, ToolCode: key, ToolStage: key, Effect: key, ReviewFailure: failure,
+		UsagePurpose: key, UsageModel: key, ModelFinishReason: key, ModelProtocolCode: key, ModelStage: key, ModelAttempts: 2})
+	if failure.Detail != key || failure.ViolationKinds[0] != key || failure.Request.ProtocolCode != key {
+		t.Fatal("mutated caller-owned diagnostics")
+	}
+	f.manager.mu.Lock()
+	f.manager.config.APIKey = "synthetic-rotated-credential"
+	f.manager.mu.Unlock()
+	f.manager.recordModelUsageDetail("thread", "test", "tool", "id", billing.ModelConfig{APIKey: key}, deepseek.Usage{Model: key, Purpose: key, Reported: true, Input: 7})
+	disk, err := os.ReadFile(filepath.Join(f.dir, "activity.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body, res := f.request("GET", "/api/logs", nil, false, false)
+	if code != 200 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal(code)
+	}
+	for _, data := range [][]byte{disk, body} {
+		if bytes.Contains(data, []byte(key)) || bytes.Contains(data, []byte("synthetic-se")) || !bytes.Contains(data, []byte(`"model_attempts":2`)) || !bytes.Contains(data, []byte(`"input_tokens":7`)) {
+			t.Fatal("unredacted credential or lost metrics")
+		}
+	}
+	f.manager.mu.Lock()
+	f.manager.journal[0].DecisionNote = f.manager.config.APIKey
+	f.manager.mu.Unlock()
+	current, _ := json.Marshal(f.manager.Logs())
+	if bytes.Contains(current, []byte("synthetic-rotated-credential")) {
+		t.Fatal("legacy entry exposed current credential")
 	}
 }

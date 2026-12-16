@@ -55,7 +55,7 @@ func localDouyinReplyCommentFromRelation(row stationbrowser.DouyinCommentRelatio
 }
 
 func (t *localToolSet) callDouyinNoticeReply(ctx context.Context, raw json.RawMessage) (string, error) {
-	if t.publications == nil || t.projectTools == nil || t.run == nil || !t.run.Tracked ||
+	if !t.allowsApplication("douyin") || t.projectTools == nil || t.run == nil || !t.run.Tracked ||
 		t.access == nil || !t.douyinMemoryRequested || t.checkAppObservationIdentity() != nil {
 		return "", apphost.ErrInteractionDenied
 	}

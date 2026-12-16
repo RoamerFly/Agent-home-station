@@ -2,20 +2,18 @@ package admin
 
 // This is a host-owned convenience for maintaining a plugin, not a package
 // installation path.  It copies a verified immutable package snapshot into
-// the requesting owner's normal conversation workspace; edits there can never
+// the authorized conversation workspace; edits there can never
 // change the installed package, its configuration, or its credentials.
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
-	"strings"
+	"strconv"
 
 	"wechat-bot/internal/packagecheckout"
 	"wechat-bot/internal/pluginhost"
@@ -24,77 +22,105 @@ import (
 
 type projectCheckoutPluginInput struct {
 	PluginID string `json:"plugin_id"`
+	Digest   string `json:"package_digest,omitempty"`
 }
 
 // projectCheckoutPluginAllowed depends on the installed project's write grant.
 // A read-only host cannot turn package inspection into a writable source tree.
 func (p *permittedTools) projectCheckoutPluginAllowed(ctx context.Context) bool {
-	if !p.workspaceExecutionAllowed() {
-		return false
+	_, _, ok := p.checkoutAdapter(ctx)
+	return ok
+}
+
+func (p *permittedTools) checkoutAdapter(ctx context.Context) (*pluginhost.Store, pluginhost.InstalledPackage, bool) {
+	if !p.workspaceExecutionAllowed() || ctx.Err() != nil {
+		return nil, pluginhost.InstalledPackage{}, false
 	}
-	rows, _, installed, err := p.projectPluginCatalog(ctx)
-	if err != nil {
-		return false
-	}
-	for _, row := range rows {
-		if row.Name == "project_create" && p.projectPluginToolAllowed(row, installed.Permissions) {
-			return true
+	rows, store, installed, err := p.projectPluginCatalog(ctx)
+	if err == nil {
+		for _, row := range rows {
+			if row.Name == "project_create" && p.projectPluginToolAllowed(row, installed.Permissions) {
+				return store, installed, true
+			}
 		}
 	}
-	return false
+	return nil, pluginhost.InstalledPackage{}, false
 }
 
 func checkoutPluginDirectory(id, digest string) (string, error) {
-	if id == "" || len(digest) != 64 || strings.ToLower(digest) != digest {
-		return "", errors.New("plugin_checkout_invalid_identity")
+	return packagecheckout.PluginDirectory(id, digest)
+}
+
+func verifiedCheckoutSource(store *pluginhost.Store, installed pluginhost.InstalledPackage) (*os.Root, error) {
+	if installed.Removed || !installed.Enabled {
+		return nil, errors.New("plugin_checkout_plugin_not_enabled")
 	}
-	if _, err := hex.DecodeString(digest); err != nil {
-		return "", errors.New("plugin_checkout_invalid_identity")
+	sourceDir, err := store.PackageDirectory(installed.Digest)
+	if err != nil {
+		return nil, err
 	}
-	name := id + "-" + digest
-	if filepath.Base(name) != name || strings.ContainsAny(name, `\\/:`+"\x00") {
-		return "", errors.New("plugin_checkout_invalid_identity")
+	verified, err := pluginhost.Verify(sourceDir)
+	if err != nil || !reflect.DeepEqual(verified, installed.Package) {
+		return nil, errors.New("plugin_checkout_source_unverified")
 	}
-	return name, nil
+	source, err := workspacefs.OpenPath(sourceDir)
+	if err != nil {
+		return nil, err
+	}
+
+	manifestFile, err := workspacefs.OpenRegular(source, "plugin.json")
+	if err != nil {
+		source.Close()
+		return nil, errors.New("plugin_checkout_source_unverified")
+	}
+	manifest, readErr := io.ReadAll(io.LimitReader(manifestFile, (1<<20)+1))
+	closeErr := manifestFile.Close()
+	if readErr != nil || closeErr != nil || len(manifest) > 1<<20 || namedSpeechSHA(manifest) != installed.Digest {
+		source.Close()
+		return nil, errors.New("plugin_checkout_source_unverified")
+	}
+	return source, nil
+}
+
+// Pin both the actor and the project adapter which grants the copy.
+func (p *permittedTools) checkoutAuthorization(ctx context.Context, raw json.RawMessage) string {
+	store, project, ok := p.checkoutAdapter(ctx)
+	if !ok {
+		return ""
+	}
+	config, err := store.Configuration(ctx, projectPluginID)
+	auth := p.projectPluginAuthorization(raw)
+	if err != nil || auth == "" {
+		return ""
+	}
+	return agentID(auth, project.Digest, strconv.Itoa(project.Revision), strconv.Itoa(config.Revision))
 }
 
 func (p *permittedTools) checkoutPluginSource(ctx context.Context, raw json.RawMessage) (string, error) {
-	if !p.projectCheckoutPluginAllowed(ctx) {
-		return "", toolInputError("project_checkout_requires_workspace_write")
-	}
 	var in projectCheckoutPluginInput
 	if musicStrictJSON(raw, &in) != nil || in.PluginID == "" {
 		return "", toolInputError("project_checkout_invalid_request")
+	}
+	auth := p.checkoutAuthorization(ctx, raw)
+	if auth == "" {
+		return "", toolInputError("plugin_checkout_authorization_or_package_changed")
 	}
 	store, err := p.manager.packageStore()
 	if err != nil {
 		return "", err
 	}
 	installed, err := store.Installed(ctx, in.PluginID)
-	if err != nil || installed.Removed || installed.Package.ID != in.PluginID {
+	if err != nil || installed.Removed || !installed.Enabled || installed.Package.ID != in.PluginID || in.Digest != "" && in.Digest != installed.Digest {
 		return "", toolInputError("plugin_checkout_plugin_not_installed")
 	}
-	sourceDir, err := store.PackageDirectory(installed.Digest)
-	if err != nil {
-		return "", err
-	}
-	verified, err := pluginhost.Verify(sourceDir)
-	if err != nil || !reflect.DeepEqual(verified, installed.Package) {
-		return "", errors.New("plugin_checkout_source_unverified")
-	}
-	source, err := os.OpenRoot(sourceDir)
+	source, err := verifiedCheckoutSource(store, installed)
 	if err != nil {
 		return "", err
 	}
 	defer source.Close()
-	manifestFile, err := workspacefs.OpenRegular(source, "plugin.json")
-	if err != nil {
-		return "", errors.New("plugin_checkout_source_unverified")
-	}
-	manifest, readErr := io.ReadAll(io.LimitReader(manifestFile, (1<<20)+1))
-	closeErr := manifestFile.Close()
-	if readErr != nil || closeErr != nil || len(manifest) > 1<<20 || namedSpeechSHA(manifest) != installed.Digest {
-		return "", errors.New("plugin_checkout_source_unverified")
+	valid := func() bool {
+		current, err := store.Installed(ctx, in.PluginID)
+		return ctx.Err() == nil && err == nil && current.Enabled && !current.Removed && current.Revision == installed.Revision && current.Digest == installed.Digest && auth == p.checkoutAuthorization(ctx, raw)
 	}
 	x := p.executionContext()
 	conversation, err := workspacefs.EnsurePath(x.Conversation)
@@ -115,6 +141,9 @@ func (p *permittedTools) checkoutPluginSource(ctx context.Context, raw json.RawM
 	if exists, err := packagecheckout.ExistingDirectory(root, destinationName); err != nil {
 		return "", err
 	} else if exists {
+		if !valid() {
+			return "", toolInputError("plugin_checkout_authorization_or_package_changed")
+		}
 		return projectCheckoutResult(destination, installed, "existing", 0, 0)
 	}
 	stageName, stage, err := packagecheckout.NewStage(root)
@@ -127,34 +156,22 @@ func (p *permittedTools) checkoutPluginSource(ctx context.Context, raw json.RawM
 		}
 	}()
 	defer stage.Close()
-	total, files := int64(0), 0
-	if err = packagecheckout.CopyCheckedFile(ctx, source, stage, "plugin.json", installed.Digest, &total); err != nil {
+	total, err := packagecheckout.CopyPlugin(ctx, source, stage, installed)
+	if err != nil {
 		return "", err
 	}
-	files++
-	names := make([]string, 0, len(installed.Package.Files))
-	for name := range installed.Package.Files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err = packagecheckout.CopyCheckedFile(ctx, source, stage, name, installed.Package.Files[name], &total); err != nil {
-			return "", err
-		}
-		files++
-	}
+	files := len(installed.Package.Files) + 1
 	// Rename is the only publish step.  If another authorized turn won the
 	// race, preserve its working copy verbatim rather than repairing/clobbering
 	// files that may already contain edits.
 	if err = stage.Close(); err != nil {
 		return "", err
 	}
-	current, err := store.Installed(ctx, in.PluginID)
-	if err != nil || current.Removed || current.Revision != installed.Revision || current.Digest != installed.Digest || !p.projectCheckoutPluginAllowed(ctx) {
+	if !valid() {
 		return "", toolInputError("plugin_checkout_authorization_or_package_changed")
 	}
 	if err = root.Rename(stageName, destinationName); err != nil {
-		if exists, checkErr := packagecheckout.ExistingDirectory(root, destinationName); checkErr == nil && exists {
+		if exists, checkErr := packagecheckout.ExistingDirectory(root, destinationName); checkErr == nil && exists && valid() {
 			return projectCheckoutResult(destination, installed, "existing", 0, 0)
 		}
 		return "", err
@@ -166,7 +183,7 @@ func (p *permittedTools) checkoutPluginSource(ctx context.Context, raw json.RawM
 func projectCheckoutResult(path string, installed pluginhost.InstalledPackage, state string, files int, bytes int64) (string, error) {
 	result := map[string]any{
 		"state": state, "path": path, "plugin_id": installed.Package.ID,
-		"version": installed.Package.Version, "digest": installed.Digest,
+		"version": installed.Package.Version, "digest": installed.Digest, "package_digest": installed.Digest,
 		"source": "verified_installed_package", "editable": true,
 		"instruction": "此目录是当前会话私有工作副本；可用 server_read/server_edit 修改并自行验证。不会修改已安装工具、配置或凭据。相同工具摘要会复用已有副本，新版本会使用新的摘要目录。",
 	}

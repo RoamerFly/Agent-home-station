@@ -88,7 +88,7 @@ func (p *PublicApp) publicationAccess(ref apphost.ConnectionRef) (publicationSet
 	if !publicationRefMatches(ref, settings) {
 		return settings, apphost.PublicationGrant{Allowed: false}, nil
 	}
-	if !settings.Enabled || settings.RefreshPending || !time.Now().UTC().Before(loaded.expiresAt) {
+	if !p.powered() || !settings.Enabled || settings.RefreshPending || !time.Now().UTC().Before(loaded.expiresAt) {
 		return settings, apphost.PublicationGrant{Allowed: false, Version: loaded.version}, nil
 	}
 	return settings, apphost.PublicationGrant{Allowed: true, Version: loaded.version}, nil
@@ -105,7 +105,7 @@ func (p *PublicApp) publicationConnection() (apphost.Connection, bool) {
 	}
 	connection.AccountID = publicationAccountID(loaded.AccountID)
 	switch {
-	case !loaded.Enabled:
+	case !p.powered() || !loaded.Enabled:
 		connection.Configuration = "disabled"
 	case loaded.RefreshPending:
 		connection.Configuration = "refresh-pending"
@@ -144,9 +144,35 @@ func publicationRefMatches(ref apphost.ConnectionRef, settings publicationSettin
 	return ref.AppID == ID && ref.InstallationID == installationID && ref.ConnectionID == publicationConnectionID && ref.AccountID == publicationAccountID(settings.AccountID)
 }
 
+// PublicationIdentity follows the verified Open API account across token
+// rotation and legacy account upgrades. It is unrelated to the browsing UID.
+func (p *PublicApp) PublicationIdentity(ref apphost.ConnectionRef) (string, error) {
+	loaded, err := p.loadPublicationSettings()
+	if err != nil || !publicationRefMatches(ref, loaded.publicationSettings) {
+		return "", apphost.ErrPublicationDenied
+	}
+	if identity := publicationReadIdentity(loaded.publicationSettings); identity != "" {
+		return identity, nil
+	}
+	sum := sha256.Sum256([]byte("legacy/" + ref.AccountID))
+	return hex.EncodeToString(sum[:]), nil
+}
+
 func publicationAccountID(identity string) string {
 	digest := sha256.Sum256([]byte("bilibili-publication-account-v1\x00" + identity))
 	return "authorized-" + hex.EncodeToString(digest[:16])
+}
+
+// NewProtectedPublisher keeps the standalone workbench's Open API credentials
+// sealed with the current OS user and installation scope. The station retains
+// its existing storage format in its separate private directory.
+func NewProtectedPublisher(directory string, protect func([]byte, bool) ([]byte, error)) *PublicApp {
+	if protect == nil {
+		panic("publication credential protector required")
+	}
+	app := New(directory)
+	app.publicationProtector = protect
+	return app
 }
 
 func (p *PublicApp) loadPublicationSettings() (loadedPublicationSettings, error) {
@@ -175,7 +201,17 @@ func (p *PublicApp) loadPublicationSettingsLocked() (loadedPublicationSettings, 
 		return loadedPublicationSettings{}, ErrInvalid
 	}
 	defer file.Close()
-	raw, err := io.ReadAll(io.LimitReader(file, 64*1024+1))
+	limit := int64(64 * 1024)
+	if p.publicationProtector != nil {
+		limit *= 2
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && p.publicationProtector != nil {
+		if int64(len(raw)) > limit {
+			return loadedPublicationSettings{}, ErrInvalid
+		}
+		raw, err = p.publicationProtector(raw, false)
+	}
 	if err != nil || len(raw) > 64*1024 || !validPublicationSettingsShape(raw) {
 		return loadedPublicationSettings{}, ErrInvalid
 	}

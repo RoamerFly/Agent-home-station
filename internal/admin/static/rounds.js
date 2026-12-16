@@ -28,21 +28,30 @@
   // The filter describes the disposition of the round. The detailed status
   // stays available for receipts, failures and partial results.
   const statusGroups = {
-    pending: ['received','queued','retrying_tool','retrying_model','retrying_delivery','waiting','waiting_receipt'],
+    pending: ['received','queued','retrying_tool','retrying_model','retrying_delivery','waiting','waiting_receipt','needs_review'],
     active: ['running','cancelling','checking_receipt'],
-    done: ['accepted','completed','silent','skipped','blocked','stopped','failed','expired','needs_review','partially_completed','partially_cancelled'],
+    done: ['accepted','completed','silent','skipped','blocked','stopped','failed','expired','partially_completed','partially_cancelled'],
   };
   const groupByStatus = Object.fromEntries(Object.entries(statusGroups).flatMap(([group, states]) => states.map(state => [state,group])));
   const groupLabels = {pending:'待处理',active:'进行中',done:'已完成'};
   function unresolvedTextReceipt(entries) {
     const open = new Map();
     for (const item of entries) {
-      const key = item.send_id ? 'id:' + item.send_id : 'text:' + (item.content || '');
+      const key = item.receipt_ref ? 'ref:' + item.receipt_ref : item.send_id ? 'id:' + item.send_id : 'text:' + (item.content || '');
       if (['delivery_waiting', 'delivery_receipt_paused'].includes(item.event)) {
         open.set(key, item);
-      } else if (item.event === 'message_sent' && item.status === 'accepted') {
-        if (open.has(key)) open.delete(key);
-        else if (item.content) open.delete('text:' + item.content);
+      } else if (item.event === 'message_sent' && item.status === 'accepted' ||
+                 item.receipt_ref && (item.event === 'delivery_attempt_ended' || item.reason === 'previous_source_delivery_failed')) {
+        // Late receipts deliberately omit the old body. Keep unrelated
+        // bubbles open even when their visible text was identical.
+        if (open.delete(key)) continue;
+        for (const [id, wait] of open) {
+          if (item.receipt_ref && wait.receipt_ref) continue;
+          if (item.send_id && wait.send_id ? item.send_id === wait.send_id : item.content && item.content === wait.content) {
+            open.delete(id);
+            break;
+          }
+        }
       }
     }
     return [...open.values()];

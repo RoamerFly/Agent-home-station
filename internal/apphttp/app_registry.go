@@ -98,18 +98,21 @@ func Register(mux *http.ServeMux, auth *websession.Store, registry apphost.Regis
 			return
 		}
 		var input struct {
-			Threads       *[]string                      `json:"reply_threads"`
-			Attachments   *[]string                      `json:"attachment_threads"`
-			StationAudio  *bool                          `json:"station_local_audio"`
-			StationVideos *bool                          `json:"station_video_vision"`
-			StationImages *bool                          `json:"station_image_vision"`
-			AutoImages    *bool                          `json:"auto_observe_images"`
-			AutoVideos    *bool                          `json:"auto_observe_videos"`
-			MediaReplies  *[]string                      `json:"media_reply_threads"`
-			History       *[]string                      `json:"history_threads"`
-			ContactRead   *bool                          `json:"contact_read"`
-			GroupMute     *[]string                      `json:"group_mute_threads"`
-			GroupRules    *[]apphost.ConnectionGroupRule `json:"group_rules"`
+			Threads               *[]string                      `json:"reply_threads"`
+			Attachments           *[]string                      `json:"attachment_threads"`
+			StationAudio          *bool                          `json:"station_local_audio"`
+			StationVideos         *bool                          `json:"station_video_vision"`
+			StationImages         *bool                          `json:"station_image_vision"`
+			AutoImages            *bool                          `json:"auto_observe_images"`
+			AutoVideos            *bool                          `json:"auto_observe_videos"`
+			MediaReplies          *[]string                      `json:"media_reply_threads"`
+			ProjectReadThreads    *[]string                      `json:"project_read_threads,omitempty"`
+			ProjectWriteThreads   *[]string                      `json:"project_write_threads,omitempty"`
+			ProjectAccountThreads *[]string                      `json:"project_account_threads,omitempty"`
+			History               *[]string                      `json:"history_threads"`
+			ContactRead           *bool                          `json:"contact_read"`
+			GroupMute             *[]string                      `json:"group_mute_threads"`
+			GroupRules            *[]apphost.ConnectionGroupRule `json:"group_rules"`
 		}
 		if !websession.Decode(w, r, &input) {
 			return
@@ -118,7 +121,7 @@ func Register(mux *http.ServeMux, auth *websession.Store, registry apphost.Regis
 			websession.Fail(w, http.StatusBadRequest, "请提供明确的回复会话列表")
 			return
 		}
-		view, err := writer.SetConnectionPolicy(r.Context(), r.PathValue("connection"), apphost.ConnectionPolicyInput{ReplyThreads: *input.Threads, AttachmentThreads: input.Attachments, AutoObserveImages: input.AutoImages, StationImageVision: input.StationImages, StationVideoVision: input.StationVideos, StationLocalAudio: input.StationAudio, AutoObserveVideos: input.AutoVideos, MediaReplyThreads: input.MediaReplies, HistoryThreads: input.History, ContactRead: input.ContactRead, GroupMuteThreads: input.GroupMute, GroupRules: input.GroupRules})
+		view, err := writer.SetConnectionPolicy(r.Context(), r.PathValue("connection"), apphost.ConnectionPolicyInput{ReplyThreads: *input.Threads, AttachmentThreads: input.Attachments, AutoObserveImages: input.AutoImages, StationImageVision: input.StationImages, StationVideoVision: input.StationVideos, StationLocalAudio: input.StationAudio, AutoObserveVideos: input.AutoVideos, MediaReplyThreads: input.MediaReplies, HistoryThreads: input.History, ProjectReadThreads: input.ProjectReadThreads, ProjectWriteThreads: input.ProjectWriteThreads, ProjectAccountThreads: input.ProjectAccountThreads, ContactRead: input.ContactRead, GroupMuteThreads: input.GroupMute, GroupRules: input.GroupRules})
 		switch {
 		case errors.Is(err, apphost.ErrNotFound):
 			websession.Fail(w, http.StatusNotFound, "应用连接不存在")

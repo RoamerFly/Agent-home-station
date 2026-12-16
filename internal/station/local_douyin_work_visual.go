@@ -21,6 +21,7 @@ import (
 // current, account-checked creator list; the works-memory grant is checked here.
 type localDouyinSavedWorkVisual struct {
 	VideoSummary  string `json:"video_summary,omitempty"`
+	AudioSummary  string `json:"-"`
 	ImageSummary  string `json:"image_summary,omitempty"`
 	VideoCoverage string `json:"video_coverage,omitempty"`
 	ImageCoverage string `json:"image_coverage,omitempty"`
@@ -47,14 +48,14 @@ func (p *localDouyinWebObservation) captureCreatorImageContext(ctx context.Conte
 	if a.record.Memory.Works == "" {
 		return nil
 	}
-	if !a.record.WorksEnabled || !a.record.ImagesEnabled || snapshot.account == "" ||
-		!creatorOwnerCurrent(a, snapshot.account) || snapshot.work.Video || snapshot.work.Reviewing ||
-		snapshot.work.Visibility != "公开" || snapshot.imageCount < 1 ||
-		!validLocalDouyinCommentID(snapshot.work.ID) || snapshot.imageKey == "" ||
-		len(page.Chunks) != 1 || page.Chunks[0].SourceID != snapshot.work.ID {
+	if !a.record.WorksEnabled || !a.record.ImagesEnabled || snapshot.Account == "" ||
+		!creatorOwnerCurrent(a, snapshot.Account) || snapshot.Work.Video || snapshot.Work.Reviewing ||
+		snapshot.Work.Visibility != "公开" || snapshot.ImageCount < 1 ||
+		!validLocalDouyinCommentID(snapshot.Work.ID) || snapshot.ImageKey == "" ||
+		len(page.Chunks) != 1 || page.Chunks[0].SourceID != snapshot.Work.ID {
 		return apphost.ErrObservationForbidden
 	}
-	start, end := page.Chunks[0].Position, snapshot.imageCount
+	start, end := page.Chunks[0].Position, snapshot.ImageCount
 	if !page.Complete {
 		var err error
 		end, err = strconv.Atoi(page.NextCursor)
@@ -62,17 +63,17 @@ func (p *localDouyinWebObservation) captureCreatorImageContext(ctx context.Conte
 			return apphost.ErrObservationInvalid
 		}
 	}
-	if start < 0 || end <= start || end > snapshot.imageCount || page.Complete != (end == snapshot.imageCount) {
+	if start < 0 || end <= start || end > snapshot.ImageCount || page.Complete != (end == snapshot.ImageCount) {
 		return apphost.ErrObservationInvalid
 	}
-	stored := localDouyinStoredImagePage{Version: 1, WorkID: snapshot.work.ID, ImageKey: snapshot.imageKey,
-		Total: snapshot.imageCount, Start: start, End: end, Page: page}
+	stored := localDouyinStoredImagePage{Version: 1, WorkID: snapshot.Work.ID, ImageKey: snapshot.ImageKey,
+		Total: snapshot.ImageCount, Start: start, End: end, Page: page}
 	raw, err := json.Marshal(stored)
 	if err != nil || len(raw) > 128<<10 {
 		return apphost.ErrObservationWebStorageUnavailable
 	}
-	return p.home.douyinWeb.captureMemory(ctx, a.record, douyinMemoryWorks, snapshot.account,
-		[]localDouyinMemoryRecord{{ID: fmt.Sprintf("image:%s:%d", snapshot.imageKey, start), Work: snapshot.work.ID,
+	return p.home.douyinWeb.captureMemory(ctx, a.record, douyinMemoryWorks, snapshot.Account,
+		[]localDouyinMemoryRecord{{ID: fmt.Sprintf("image:%s:%d", snapshot.ImageKey, start), Work: snapshot.Work.ID,
 			Label: "本人公开图文图片分析", Text: string(raw), URL: stationbrowser.DouyinCreatorManageURL,
 			Coverage: page.Coverage, At: time.Now().UTC().Format(localDouyinMemoryTime)}})
 }
@@ -87,6 +88,11 @@ func (m *localDouyinWebLogin) readSavedWorkVisual(ctx context.Context, record lo
 // still needs its own retained creator row and the matching media permission.
 func (m *localDouyinWebLogin) readSavedWorksVisual(ctx context.Context, record localDouyinWebRecord,
 	fish, owner, creatorAccount string, works []stationbrowser.DouyinCreatorWork) (map[string]localDouyinSavedWorkVisual, error) {
+	return m.readSavedWorksEvidence(ctx, record, fish, owner, creatorAccount, works, false)
+}
+
+func (m *localDouyinWebLogin) readSavedWorksEvidence(ctx context.Context, record localDouyinWebRecord,
+	fish, owner, creatorAccount string, works []stationbrowser.DouyinCreatorWork, withAudio bool) (map[string]localDouyinSavedWorkVisual, error) {
 	result := map[string]localDouyinSavedWorkVisual{}
 	if creatorAccount == "" || len(works) == 0 {
 		return result, nil
@@ -152,6 +158,13 @@ func (m *localDouyinWebLogin) readSavedWorksVisual(ctx context.Context, record l
 			if err := readSavedDouyinVideoVisual(ctx, db, source, work.ID, &item); err != nil {
 				return map[string]localDouyinSavedWorkVisual{}, err
 			}
+			if withAudio && record.AudioEnabled && item.VideoSHA256 != "" {
+				audio, err := readSavedDouyinWorkAudio(ctx, db, source, work.ID, item.VideoSHA256)
+				if err != nil {
+					return nil, err
+				}
+				item.AudioSummary = audio
+			}
 		}
 		if !work.Video && imageAllowed {
 			if err := readSavedDouyinImageVisual(ctx, db, source, work.ID, &item); err != nil {
@@ -169,6 +182,38 @@ func (m *localDouyinWebLogin) readSavedWorksVisual(ctx context.Context, record l
 		return map[string]localDouyinSavedWorkVisual{}, nil
 	}
 	return result, nil
+}
+
+func readSavedDouyinWorkAudio(ctx context.Context, db *sql.DB, source localDouyinMemorySource, work, hash string) (string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id,text,observed_at FROM records WHERE scope=? AND work=? AND id LIKE ?`,
+		source.Scope, work, "media:audio:"+hash+":%")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var pages []localDouyinStoredWorkMedia
+	for rows.Next() {
+		var id, raw, seen string
+		if err := rows.Scan(&id, &raw, &seen); err != nil {
+			return "", err
+		}
+		page, ok := decodeLocalDouyinWorkMedia(id, raw, seen, work)
+		if ok && page.hash == hash && page.page.AudioProof != nil && strings.TrimSpace(page.page.Text) != "" {
+			pages = append(pages, page)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	sort.Slice(pages, func(i, j int) bool { return pages[i].startAudio < pages[j].startAudio })
+	var transcript strings.Builder
+	for _, page := range pages {
+		if transcript.Len() >= 32<<10 {
+			break
+		}
+		fmt.Fprintf(&transcript, "%.1f–%.1f 秒：%s\n", page.startAudio, page.endAudio, page.page.Text)
+	}
+	return strings.TrimSpace(transcript.String()), nil
 }
 
 func readSavedDouyinVideoVisual(ctx context.Context, db *sql.DB, source localDouyinMemorySource,

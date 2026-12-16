@@ -199,6 +199,11 @@ func (s *Sender) Events(ctx context.Context, after string) (EventPage, error) {
 	if len(page.Items) > 100 || page.NextCursor != strconv.FormatInt(previous, 10) {
 		return EventPage{}, errors.New("invalid native page cursor")
 	}
+	if len(page.Items) > 0 {
+		if err := verifyExecution(ctx); err != nil {
+			return EventPage{}, err
+		}
+	}
 	return page, nil
 }
 
@@ -213,6 +218,9 @@ func (s *Sender) Message(ctx context.Context, id string) (Message, error) {
 	if message.ID != id || message.AccountID != s.account {
 		return Message{}, errors.New("native message identity mismatch")
 	}
+	if err := verifyExecution(ctx); err != nil {
+		return Message{}, err
+	}
 	return message, nil
 }
 
@@ -223,6 +231,10 @@ func cursor(raw string) (int64, error) {
 	}
 	return n, nil
 }
+
+// ErrAccountNotFound distinguishes an unprovisioned local profile from an
+// unreachable daemon. It is still an error for all operational callers.
+var ErrAccountNotFound = errors.New("native account does not exist")
 
 func (s *Sender) readJSON(ctx context.Context, path string, value any) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -244,6 +256,16 @@ func (s *Sender) readJSON(ctx context.Context, path string, value any) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		if response.StatusCode == http.StatusNotFound && path == s.accountPath() {
+			var detail struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			if decodeBounded(response.Body, &detail) && detail.Error.Code == "account_not_found" {
+				return ErrAccountNotFound
+			}
+		}
 		return errors.New("native read rejected (check account, login or event cursor)")
 	}
 	// Event metadata and one text message fit within this bound; large media is

@@ -16,7 +16,14 @@ import (
 	"time"
 )
 
+// Only the private on-disk record includes the broker's admission proof.
+type processRecord struct {
+	Process
+	Proof string `json:"broker_admission,omitempty"`
+}
+
 type Process struct {
+	Admission string    `json:"-"`
 	ID        string    `json:"id"`
 	Scope     string    `json:"scope"`
 	Key       string    `json:"request_key"`
@@ -64,10 +71,12 @@ func OpenJobs(root string) (*Jobs, error) {
 			continue
 		}
 		b, e := os.ReadFile(filepath.Join(root, f.Name()))
-		var p Process
-		if e != nil || len(b) > 512<<10 || json.Unmarshal(b, &p) != nil || p.ID+".json" != f.Name() {
+		var record processRecord
+		if e != nil || len(b) > 512<<10 || json.Unmarshal(b, &record) != nil || record.ID+".json" != f.Name() {
 			return nil, errors.New("进程记录不可核验，未覆盖")
 		}
+		p := record.Process
+		p.Admission = record.Proof
 		if p.State == "running" {
 			p.State = "interrupted"
 			p.Reason = "management_restarted_no_replay"
@@ -81,7 +90,10 @@ func OpenJobs(root string) (*Jobs, error) {
 	return j, nil
 }
 func (j *Jobs) save(p *Process) error {
-	b, e := json.Marshal(p)
+	b, e := json.Marshal(processRecord{Process: *p, Proof: p.Admission})
+	if len(b) > 512<<10 {
+		return errors.New("进程记录超出可恢复范围")
+	}
 	if e != nil {
 		return e
 	}
@@ -259,6 +271,9 @@ func (j *Jobs) start(cfg Config, scope, key, path, command string, argv []string
 	if windows {
 		identity = append(identity, "windows")
 	}
+	if cfg.ProcessAdmission != "" {
+		identity = append(identity, "broker-v1", cfg.Isolation.GPU)
+	}
 	b, _ := json.Marshal(identity)
 	sum := sha256.Sum256(b)
 	hash := hex.EncodeToString(sum[:])
@@ -267,16 +282,19 @@ func (j *Jobs) start(cfg Config, scope, key, path, command string, argv []string
 	if j.closed {
 		return Process{}, errors.New("进程管理器已关闭")
 	}
+	if allowed != nil && !allowed() {
+		return Process{}, errors.New("执行权限已撤销")
+	}
 	for _, p := range j.items {
 		if p.Scope == scope && p.Key == key {
+			if p.Admission != cfg.ProcessAdmission {
+				return Process{}, errors.New("原进程授权已变化；未重复执行")
+			}
 			if p.Hash != hash {
 				return Process{}, errors.New("同一请求编号对应了不同命令；未重复执行")
 			}
 			return processCopy(p), nil
 		}
-	}
-	if allowed != nil && !allowed() {
-		return Process{}, errors.New("执行权限已撤销")
 	}
 	id := make([]byte, 16)
 	if _, e = rand.Read(id); e != nil {
@@ -288,7 +306,7 @@ func (j *Jobs) start(cfg Config, scope, key, path, command string, argv []string
 		cancel()
 		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
 	}
-	p := &Process{ID: "process-" + hex.EncodeToString(id), Scope: scope, Key: key, Hash: hash, State: "running", Started: now, Updated: now, cancel: cancel, buffer: &limitedOutput{limit: cfg.OutputBytes, keepTail: true}}
+	p := &Process{Admission: cfg.ProcessAdmission, ID: "process-" + hex.EncodeToString(id), Scope: scope, Key: key, Hash: hash, State: "running", Started: now, Updated: now, cancel: cancel, buffer: &limitedOutput{limit: cfg.OutputBytes, keepTail: true}}
 	if e = j.save(p); e != nil {
 		cancel()
 		return Process{}, e
@@ -299,7 +317,10 @@ func (j *Jobs) start(cfg Config, scope, key, path, command string, argv []string
 		defer j.wg.Done()
 		defer cancel()
 		done := make(chan struct{})
+		checked := make(chan struct{})
+		revoked := false
 		go func() {
+			defer close(checked)
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
 			for {
@@ -310,6 +331,7 @@ func (j *Jobs) start(cfg Config, scope, key, path, command string, argv []string
 					return
 				case <-ticker.C:
 					if allowed != nil && !allowed() {
+						revoked = true
 						cancel()
 						return
 					}
@@ -340,11 +362,21 @@ func (j *Jobs) start(cfg Config, scope, key, path, command string, argv []string
 			_, _ = fmt.Fprintln(p.buffer, "执行未完成："+err.Error())
 		}
 		close(done)
+		<-checked
+		// A short job can finish between ticks. Do not leave a reusable
+		// output behind if its broker no longer authorizes completion.
+		if cfg.ProcessAdmission != "" && (revoked || allowed != nil && !allowed()) {
+			revoked = true
+			cancel()
+		}
 		j.mu.Lock()
 		defer j.mu.Unlock()
 		snapshot := processCopy(p)
 		p.Output = snapshot.Output
 		p.Truncated = snapshot.Truncated
+		if revoked && p.Admission != "" {
+			p.Output, p.Truncated, p.Admission = "", false, ""
+		}
 		p.buffer = nil
 		p.cancel = nil
 		p.Updated = time.Now().UTC()

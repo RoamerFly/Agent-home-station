@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +35,7 @@ func namedSpeechContractFixture(t *testing.T) (*webFixture, *permittedTools, *na
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared, err := store.Prepare(t.Context(), cleanSpeechPackageFixture(t))
+	prepared, err := store.Prepare(t.Context(), legacySpeechPackageFixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,37 +119,48 @@ func namedSpeechContractFixture(t *testing.T) (*webFixture, *permittedTools, *na
 // that transient cache into a package integrity exception unrelated to the
 // contract being tested.  Production execution sets PYTHONDONTWRITEBYTECODE
 // and still verifies the installed package itself.
-func cleanSpeechPackageFixture(t *testing.T) string {
+// Before 052599a1, speech 0.3.3 exposed both synthesis operations. Use its
+// actual manifests from 6a81f990, never alter the current package or promote
+// a pending capability. Only files pinned by that release are copied. The
+// real installer verifies the unchanged runtime and schema digests.
+func legacySpeechPackageFixture(t *testing.T) string {
 	t.Helper()
-	from := "../../plugins/speech"
-	to := t.TempDir()
-	err := filepath.WalkDir(from, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(from, path)
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if d.Name() == "__pycache__" {
-				return filepath.SkipDir
-			}
-			return os.MkdirAll(filepath.Join(to, rel), 0700)
-		}
-		if !d.Type().IsRegular() || filepath.Ext(d.Name()) == ".pyc" {
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(to, rel), data, 0600)
-	})
+	root := filepath.Join("testdata", "speech-0.3.3")
+	target := t.TempDir()
+	manifest, err := os.ReadFile(filepath.Join(root, "plugin.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return to
+	var pkg pluginhost.Package
+	sum := sha256.Sum256(manifest)
+	if hex.EncodeToString(sum[:]) != "55de558fd02e710b7f82478acb4ec01a6364cc563f772803e607b06212c3558e" || json.Unmarshal(manifest, &pkg) != nil || pkg.ID != "speech" || pkg.Version != "0.3.3" {
+		t.Fatal("invalid historical speech manifest")
+	}
+	if err := os.WriteFile(filepath.Join(target, "plugin.json"), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name := range pkg.Files {
+		if !filepath.IsLocal(name) {
+			t.Fatal("invalid speech package path")
+		}
+		from := "../../plugins/speech"
+		switch name {
+		case "capabilities.json", "README.md", "MIGRATION.md", "PERMISSIONS.md", "CHANGELOG.md", "runtime/main.py":
+			from = root
+		}
+		raw, err := os.ReadFile(filepath.Join(from, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(target, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return target
 }
 
 func syntheticNamedSpeechWAV() []byte {

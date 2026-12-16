@@ -27,15 +27,15 @@
  function syncCompression(){
   if(view?.data?.compression){
    const remote=view.data.compression;
-   if((remote.state==='queued'||remote.state==='running')&&!jobs.has(view.item.id))jobs.set(view.item.id,{pending:true,text:remote.message||'正在压缩…'});
-   else if((remote.state==='completed'||remote.state==='failed'||remote.state==='cancelled')&&!jobs.has(view.item.id))jobs.set(view.item.id,{pending:false,text:remote.message||remote.state,error:remote.state!=='completed'});
+   if((remote.state==='queued'||remote.state==='running')&&!jobs.get(view.item.id)?.watching)jobs.set(view.item.id,{pending:true,text:remote.message||'正在压缩…'});
+   else if((remote.state==='completed'||remote.state==='failed'||remote.state==='cancelled')&&!jobs.get(view.item.id)?.watching)jobs.set(view.item.id,{pending:false,text:remote.message||remote.state,error:remote.state!=='completed'});
   }
   renderIndex();if(!view)return;$('#context-summary-view').disabled=!view.data;const job=jobs.get(view.item.id);$('#context-compress-now').disabled=!view.item.id||!!job?.pending;$('#context-compress-state').textContent=job?.text||'';
  }
  async function refresh(){const b=$('#conversation-refresh');b.disabled=true;try{await Promise.all([window.WechatAdmin.refreshScopes()]);renderIndex()}catch(e){$('#conversation-state').textContent=e.message}finally{b.disabled=false}}
  async function compress(item){
   if(!item.id||jobs.get(item.id)?.pending)return;const stamp=epoch;
-  jobs.set(item.id,{pending:true,text:'正在压缩…'});syncCompression();
+  jobs.set(item.id,{pending:true,watching:true,text:'正在压缩…'});syncCompression();
   try{
    const result=await api('/api/companion/memory/'+encodeURIComponent(item.id)+'/compress',{method:'POST',json:{}});if(stamp!==epoch)return;
    let final=result;
@@ -49,7 +49,8 @@
      await new Promise(resolve=>setTimeout(resolve,500));
      if(stamp!==epoch)return;
      try{status=await api(statusURL);}
-     catch(error){if(i===119)throw error;continue}
+     catch(error){if(i===119||!scopes.some(scope=>scope.id===item.id))throw error;continue}
+     if(status.trace&&result.trace&&status.trace!==result.trace)throw new Error('压缩任务已更新，请刷新会话查看结果。');
      if(status.state==='completed'||status.state==='failed'||status.state==='cancelled')break;
     }
     if(status?.state==='completed') final={compressed:status.changed,scope_id:item.id};

@@ -58,7 +58,7 @@ func readProjectManifests(ctx context.Context, public, id string, selected bool)
 	}
 	// Pin the public root first. Resolving manifests through that handle cannot
 	// escape to a control directory if the path is replaced during the call.
-	publicRoot, err := os.OpenRoot(public)
+	publicRoot, err := workspacefs.OpenPath(public)
 	if err != nil {
 		return nil, nil, err
 	}

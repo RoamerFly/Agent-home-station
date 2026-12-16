@@ -394,7 +394,7 @@ func (s *Store) Accepted(input Input, text string, c Config, now time.Time) erro
 		if !ok {
 			return errors.New("character scope missing")
 		}
-		scope.Messages = append(scope.Messages, Turn{ReplyContext: cloneReplyContext(input.ReplyContext), RequestTraceID: input.TraceID, Role: "assistant", Text: boundedText(text, 2048), FullText: text, SenderName: c.Name, SenderNameSource: "character", Time: now})
+		scope.Messages = append(scope.Messages, Turn{RequestScoped: input.RequestScopedReply, ReplyContext: cloneReplyContext(input.ReplyContext), RequestTraceID: input.TraceID, Role: "assistant", Text: boundedText(text, 2048), FullText: text, SenderName: c.Name, SenderNameSource: "character", Time: now})
 		recordAutonomyAccepted(&scope, input, c, now)
 		clean, err := s.pruneStored(scope, c, now)
 		if err != nil {

@@ -16,15 +16,15 @@ import (
 
 // Owner-only setup. Paths never enter capability discovery or model context.
 type localComfyDeploymentView struct {
-	Revision      string                  `json:"revision"`
-	Configured    bool                    `json:"configured"`
-	ReadOnly      bool                    `json:"read_only"`
-	Configuration *localComfyRegistration `json:"configuration"`
-	Reason        string                  `json:"reason,omitempty"`
+	CustomNodesReview *comfyNodesReview       `json:"custom_nodes_review,omitempty"`
+	Revision          string                  `json:"revision"`
+	Configured        bool                    `json:"configured"`
+	ReadOnly          bool                    `json:"read_only"`
+	Configuration     *localComfyRegistration `json:"configuration"`
+	Reason            string                  `json:"reason,omitempty"`
 }
 
 func (s *localProjectTools) comfyDeploymentRoutes(owner *websession.Store, mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/local/project-tools/comfyui/input", owner.Protect(s.comfyInputUpload))
 	for _, method := range []string{"GET", "PUT"} {
 		mux.HandleFunc(method+" /api/local/project-tools/comfyui/deployment", owner.Protect(s.comfyDeployment))
 	}
@@ -107,9 +107,10 @@ func (s *localProjectTools) comfyDeploymentLocked(ctx context.Context) (bool, st
 func (s *localProjectTools) comfyDeployment(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var input struct {
-		Revision         string                 `json:"revision"`
-		ApproveExecution bool                   `json:"approve_execution"`
-		Configuration    localComfyRegistration `json:"configuration"`
+		Revision           string                 `json:"revision"`
+		ApproveCustomNodes bool                   `json:"approve_custom_nodes"`
+		ApproveExecution   bool                   `json:"approve_execution"`
+		Configuration      localComfyRegistration `json:"configuration"`
 	}
 	if r.Method == http.MethodPut {
 		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
@@ -145,6 +146,9 @@ func (s *localProjectTools) comfyDeployment(w http.ResponseWriter, r *http.Reque
 		current.Reason = reason
 	}
 	if r.Method == http.MethodGet {
+		if !locked {
+			current.CustomNodesReview, _ = reviewComfyNodes(r.Context(), comfyNodesPath(s.home.dataDir), nil)
+		}
 		websession.Respond(w, 200, current)
 		return
 	}
@@ -157,6 +161,21 @@ func (s *localProjectTools) comfyDeployment(w http.ResponseWriter, r *http.Reque
 	}
 	next := input.Configuration
 	next.SchemaVersion, next.Enabled = 1, true
+	var review *comfyNodesReview
+	if next.CustomNodes != "" {
+		if !input.ApproveCustomNodes || next.CustomNodes != comfyNodesPath(s.home.dataDir) || next.CustomNodesSHA256 == "" {
+			websession.Fail(w, 400, "请单独核对并授权自定义节点，或清空节点目录设置以禁用")
+			return
+		}
+		review, err = reviewComfyNodes(r.Context(), next.CustomNodes, nil)
+		if err != nil || review.SHA256 != next.CustomNodesSHA256 {
+			websession.Fail(w, 409, "自定义节点内容已变化或不可读，请重新读取后核对")
+			return
+		}
+	} else if input.ApproveCustomNodes || next.CustomNodesSHA256 != "" {
+		websession.Fail(w, 400, "禁用自定义节点时请清除节点授权")
+		return
+	}
 	if err = s.validateComfyDeployment(next); err != nil {
 		websession.Fail(w, 400, err.Error())
 		return
@@ -171,5 +190,5 @@ func (s *localProjectTools) comfyDeployment(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	sum := sha256.Sum256(raw)
-	websession.Respond(w, 200, localComfyDeploymentView{Revision: hex.EncodeToString(sum[:]), Configured: true, Configuration: &next})
+	websession.Respond(w, 200, localComfyDeploymentView{Revision: hex.EncodeToString(sum[:]), Configured: true, Configuration: &next, CustomNodesReview: review})
 }

@@ -23,7 +23,7 @@ type publicYuEProduct struct {
 // submitPublicYuE is the workstation's generation operation. The caller owns
 // the job ID, admission, durable task record and delivery. No application
 // message or sender is passed to the music backend.
-func (s *localProjectTools) submitPublicYuE(ctx context.Context, fish, jobID string, request stationyue.Request, reference []byte) (localYuEDeployment, localYuESubmission, error) {
+func (s *localProjectTools) submitPublicYuE(ctx context.Context, fish, jobID string, request stationyue.Request, reference []byte, allowed func() bool) (localYuEDeployment, localYuESubmission, error) {
 	var submission localYuESubmission
 	if s == nil || s.yue == nil {
 		return localYuEDeployment{}, submission, errors.New("本机 YuE 后端不可用")
@@ -59,17 +59,29 @@ func (s *localProjectTools) submitPublicYuE(ctx context.Context, fish, jobID str
 	} else if len(reference) != 0 || request.ReferenceBasename != "" || request.ReferenceSHA256 != "" {
 		return deploy, submission, errors.New("YuE 原创请求不能包含参考音频")
 	}
+	if allowed == nil || !allowed() {
+		return deploy, submission, errAudioAccess
+	}
 	err = s.yue.Use(ctx, fish, deploy.Binding, true, func(client localComfyAudioClient) error {
+		if !allowed() {
+			return errAudioAccess
+		}
 		prepared, receipt, err := preparePublicYuE(ctx, client, deploy, request, ref)
 		if err != nil {
 			return err
 		}
 		submission = receipt
+		if !allowed() {
+			return errAudioAccess
+		}
 		if len(reference) != 0 {
 			name, err := client.UploadWAV(ctx, ref, reference)
 			if err != nil || name != request.ReferenceBasename {
 				return errors.New("YuE 参考音频未获后端确认")
 			}
+		}
+		if !allowed() {
+			return errAudioAccess
 		}
 		return client.Submit(ctx, prepared)
 	})
@@ -78,7 +90,7 @@ func (s *localProjectTools) submitPublicYuE(ctx context.Context, fish, jobID str
 
 // publicYuEStatus reads only the exact workstation job selected by the
 // caller. A completed result is fully decoded and checked before release.
-func (s *localProjectTools) publicYuEStatus(ctx context.Context, fish, binding, jobID string, submission localYuESubmission) (comfyui.AudioStatus, publicYuEProduct, error) {
+func (s *localProjectTools) publicYuEStatus(ctx context.Context, fish, binding, jobID string, submission localYuESubmission, allowed func() bool) (comfyui.AudioStatus, publicYuEProduct, error) {
 	var status comfyui.AudioStatus
 	var product publicYuEProduct
 	if s == nil || s.yue == nil {
@@ -100,6 +112,9 @@ func (s *localProjectTools) publicYuEStatus(ctx context.Context, fish, binding, 
 		return status, product, err
 	}
 	err = s.yue.Use(ctx, fish, binding, false, func(client localComfyAudioClient) error {
+		if allowed == nil || !allowed() {
+			return errAudioAccess
+		}
 		status, err = client.AudioStatus(ctx, ref)
 		if err != nil || status.State != comfyui.Completed {
 			return err
@@ -107,9 +122,15 @@ func (s *localProjectTools) publicYuEStatus(ctx context.Context, fish, binding, 
 		if status.AudioCount != 1 {
 			return errors.New("YuE 成品数量无效")
 		}
+		if !allowed() {
+			return errAudioAccess
+		}
 		product.FLAC, err = client.FetchFLAC(ctx, ref)
 		if err != nil {
 			return err
+		}
+		if !allowed() {
+			return errAudioAccess
 		}
 		product.Evidence, product.Duration, err = verifyPublicYuEFLAC(ctx, s.home.dataDir, deploy, submission, product.FLAC)
 		return err
@@ -120,18 +141,43 @@ func (s *localProjectTools) publicYuEStatus(ctx context.Context, fish, binding, 
 	return status, product, err
 }
 
-func (s *localProjectTools) cancelPublicYuE(ctx context.Context, fish, binding, jobID string) error {
-	if s == nil || s.yue == nil {
-		return errors.New("本机 YuE 后端不可用")
+func (s *localProjectTools) cancelPublicYuE(ctx context.Context, fish, binding, jobID string, dispatch bool, allowed func() bool) (bool, error) {
+	if s == nil || s.yue == nil || allowed == nil {
+		return false, errAudioAccess
 	}
 	ref, err := comfyui.NewJobRef(jobID, localYuESaveNode)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return s.yue.Use(ctx, fish, binding, false, func(client localComfyAudioClient) error {
-		_, err := client.Cancel(ctx, ref)
-		return err
+	var settled bool
+	err = s.yue.Use(ctx, fish, binding, false, func(client localComfyAudioClient) error {
+		if !allowed() {
+			return errAudioAccess
+		}
+		var sent bool
+		if dispatch {
+			var err error
+			sent, err = client.Cancel(ctx, ref)
+			if err != nil {
+				return err
+			}
+			if !allowed() {
+				return errAudioAccess
+			}
+		}
+		status, err := client.AudioStatus(ctx, ref)
+		if err != nil {
+			return err
+		}
+		switch status.State {
+		case comfyui.Cancelled, comfyui.Completed, comfyui.Failed:
+			settled = true
+		case comfyui.Unknown:
+			settled = sent
+		}
+		return nil
 	})
+	return settled, err
 }
 
 func verifyPublicYuEFLAC(ctx context.Context, dataDir string, deploy localYuEDeployment, submission localYuESubmission, flac comfyui.FLAC) (mediadecode.FLACEvidence, stationyue.DurationCheck, error) {

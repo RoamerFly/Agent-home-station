@@ -317,8 +317,12 @@ func (stationImageObservationExecutor) Call(ctx context.Context, _ pluginhost.In
 		Images    []mediaobserve.ImageReference `json:"images"`
 		MaxTokens int                           `json:"max_tokens"`
 	}
-	if err := json.Unmarshal(raw, &args); err != nil || tool != "media.observe" || len(args.Images) != 1 || args.Prompt == "" || args.MaxTokens < 1 {
+	if err := json.Unmarshal(raw, &args); err != nil || tool != "media.observe" || len(args.Images) == 0 || args.Prompt == "" || args.MaxTokens < 1 {
 		return nil, errors.New("synthetic_visual_runner_contract_failed")
+	}
+	parts := []any{map[string]any{"type": "text", "text": args.Prompt}}
+	for _, ref := range args.Images {
+		parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": map[string]any{"$media_ref": ref}, "detail": "auto"}})
 	}
 	request, err := json.Marshal(map[string]any{
 		"route":           "vision",
@@ -330,10 +334,7 @@ func (stationImageObservationExecutor) Call(ctx context.Context, _ pluginhost.In
 			"max_tokens": args.MaxTokens,
 			"messages": []any{
 				map[string]any{"role": "system", "content": "Describe only visible content."},
-				map[string]any{"role": "user", "content": []any{
-					map[string]any{"type": "text", "text": args.Prompt},
-					map[string]any{"type": "image_url", "image_url": map[string]any{"url": map[string]any{"$media_ref": args.Images[0]}, "detail": "auto"}},
-				}},
+				map[string]any{"role": "user", "content": parts},
 			},
 		},
 	})

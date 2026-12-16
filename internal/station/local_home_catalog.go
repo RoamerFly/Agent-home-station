@@ -9,6 +9,10 @@ package station
 // application the owner has detached is not part of the home and must not be
 // announced as one.
 func (h *localChatService) homeCatalog() map[string]any {
+	return h.homeCatalogFor("")
+}
+
+func (h *localChatService) homeCatalogFor(scope string) map[string]any {
 	if h == nil {
 		return nil
 	}
@@ -18,6 +22,9 @@ func (h *localChatService) homeCatalog() map[string]any {
 	}
 	items := make([]map[string]any, 0, len(apps))
 	for _, app := range apps {
+		if scope != "" && app.ID != scope {
+			continue
+		}
 		item := map[string]any{"id": app.ID, "name": app.Name}
 		if hint := homeAppHint(app.ID); hint != "" {
 			item["hint"] = hint
@@ -27,7 +34,13 @@ func (h *localChatService) homeCatalog() map[string]any {
 			item["state"] = power.state()
 			item["connections"] = power.Connections
 		}
+		if app.ID == "bilibili" || app.ID == "douyin" {
+			item["state"] = h.applicationSwitch(app.ID)
+		}
 		items = append(items, item)
+	}
+	if len(items) == 0 {
+		return nil
 	}
 	return map[string]any{
 		"kind":  "home_apps",

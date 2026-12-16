@@ -70,6 +70,13 @@ def mount_granted(path, sid, mode):
         kernel.LocalFree(descriptor)
 
 
+def extended_path(path):
+    prefix = "\\\\?\\"
+    if path.startswith(prefix):
+        return path
+    return prefix + "UNC\\" + path[2:] if path.startswith("\\\\") else prefix + path
+
+
 def process_working_directory(kernel, directory):
     cwd = str(Path(directory))
 
@@ -80,9 +87,7 @@ def process_working_directory(kernel, directory):
     if fits(cwd):
         return cwd
     extended = "\\\\?\\"
-    path = cwd if cwd.startswith(extended) else (
-        extended + "UNC\\" + cwd[2:] if cwd.startswith("\\\\") else extended + cwd
-    )
+    path = extended_path(cwd)
     short_path = kernel.GetShortPathNameW
     short_path.argtypes = [w.LPCWSTR, w.LPWSTR, w.DWORD]
     short_path.restype = w.DWORD
@@ -104,7 +109,7 @@ def process_working_directory(kernel, directory):
     raise ValueError("windows_working_directory_too_long（当前目录过长且没有可核验的短路径。请使用更短的工作目录。）")
 
 
-def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_runtime=False, speech_runtime=False, environment=None, input_stream=None):
+def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_runtime=False, speech_runtime=False, environment=None, input_stream=None, temporary_profiles=None):
     """Return a process handle, pid and cleanup. Child inherits only stdio.
 
     LPAC additionally opts out of implicit ALL APPLICATION PACKAGES grants.
@@ -115,6 +120,8 @@ def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_ru
         raise RuntimeError("windows_lpac_unavailable")
     import msvcrt
     k = c.WinDLL("kernel32", use_last_error=True)
+    if not writable:
+        raise ValueError("lpac_missing_writable_root")
     process_cwd = process_working_directory(k, cwd)
     u = c.WinDLL("userenv", use_last_error=True)
     adv = c.WinDLL("advapi32", use_last_error=True)
@@ -159,8 +166,19 @@ def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_ru
         name = "WechatAgent.Speech." + hashlib.sha256(repr((sorted(paths), speech_runtime)).encode()).hexdigest()[:32]
     else:
         name = "WechatAgent." + hashlib.sha256(repr((sorted(paths), music_runtime)).encode()).hexdigest()[:32]
-    hr = u.CreateAppContainerProfile(name, name, "Managed WeChat workspace", None, 0, c.byref(sid))
-    if hr != 0 and u.DeriveAppContainerSidFromAppContainerName(name, c.byref(sid)) != 0:
+    if temporary_profiles is not None:
+        # Only delete a fresh profile created by this specific broker.
+        if music_runtime or speech_runtime:
+            raise RuntimeError("invalid_project_policy")
+        name = "AgentHome.Project." + os.urandom(16).hex()
+        hr = u.CreateAppContainerProfile(name, name, "Isolated project", None, 0, c.byref(sid))
+        if hr == 0:
+            temporary_profiles.append(name)
+    else:
+        hr = u.CreateAppContainerProfile(name, name, "Managed WeChat workspace", None, 0, c.byref(sid))
+        if hr != 0:
+            hr = u.DeriveAppContainerSidFromAppContainerName(name, c.byref(sid))
+    if hr != 0:
         raise RuntimeError("lpac_profile_unavailable")
     sid_text = w.LPWSTR()
     if not adv.ConvertSidToStringSidW(sid, c.byref(sid_text)):
@@ -216,7 +234,11 @@ def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_ru
         # extension modules can resolve their matching VCRuntime/Python DLLs;
         # do not inherit a developer, user, or system-wide Python path.
         managed_python_dir = str(Path(argv[0]).resolve(strict=True).parent)
-        scratch = str(Path(writable[0]) / "scratch")
+        scratch = str(Path(paths[0][0]) / "scratch")
+        # CreateDirectoryW can reject a long directory even when the
+        # host has already prepared it. Keep TEMP on that same mount.
+        if len(scratch.encode("utf-16-le")) // 2 >= 248:
+            scratch = extended_path(scratch)
         # An AppContainer can replace TEMP/TMP for nested Windows processes.
         # Python checks TMPDIR first, keeping temporary files in the same
         # writable scope even when the child runs from a read-only directory.
@@ -234,7 +256,10 @@ def launch(argv, cwd, writable, readonly, output, error_output=None, *, music_ru
             if set(environment) - permitted or any(not isinstance(v, str) or "\0" in v for v in environment.values()):
                 raise ValueError("invalid_music_runtime_environment")
             env.update(environment)
-        Path(env["TEMP"]).mkdir(exist_ok=True)
+        temp = Path(env["TEMP"])
+        temp.mkdir(exist_ok=True)
+        if temp.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise RuntimeError("lpac_scratch_reparse_point")
         block = c.create_unicode_buffer("\0".join(k + "=" + v for k, v in sorted(env.items())) + "\0\0")
         pi = PROCESS_INFORMATION()
         line=subprocess.list2cmdline(argv)

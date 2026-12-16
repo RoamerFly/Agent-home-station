@@ -16,12 +16,14 @@ import (
 	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/identity"
 	"wechat-bot/internal/stationruntime"
 	"wechat-bot/internal/websession"
 )
 
 type localChatService struct {
+	creator      *creatorAutomation
 	home         *localHomeService
 	models       *localModelStore
 	mu           sync.Mutex
@@ -39,6 +41,7 @@ type localChatService struct {
 	cancel       context.CancelFunc
 	windows      *agenthost.WindowsConfig
 	processes    *localProcessTools
+	agentTools   *localAgentToolService
 	projectTools *localProjectTools
 	wechat       *stationWechat
 	observations *apphost.Observer
@@ -78,7 +81,7 @@ func newLocalChatService(home *localHomeService) *localChatService {
 		toolOptions.CatalogDirectory = filepath.Clean(home.toolPackages)
 	}
 	toolOptions.DocumentRuntimeRoot = portableDocumentRoot(home.toolPackages, home.root, toolOptions.DocumentRuntimeRoot)
-	models := newLocalModelStore(stationAuthorityDir(home.dataDir))
+	models := newLocalModelStore(home.dataDir)
 	models.personaPath = sharedPersonaDocumentPath(home.dataDir)
 	h := &localChatService{home: home, models: models, grants: newLocalToolGrantsStore(home.dataDir), ctx: ctx, cancel: cancel,
 		closeDone:    make(chan struct{}),
@@ -90,6 +93,8 @@ func newLocalChatService(home *localHomeService) *localChatService {
 			tts:   newLocalTTSBackend(home.dataDir, home.root, home.toolPackages),
 			audio: newLocalAudioCppService(home.dataDir, home.root, home.toolPackages),
 		}}
+	h.projectTools.grants = h.grants
+	h.projectTools.conversation = h.conversation
 	h.followups = &localTaskFollowupWorker{service: h, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	h.surfActions = newLocalSurfActionWorker(h)
 	return h
@@ -120,6 +125,9 @@ func (h *localChatService) BeginShutdown() {
 	// cancels existing child contexts while holding its own registry mutex.
 	if processes != nil {
 		processes.BeginShutdown()
+	}
+	if h.agentTools != nil {
+		h.agentTools.beginShutdown()
 	}
 }
 
@@ -207,6 +215,9 @@ func (h *localChatService) closeOwnedResources() {
 	if processes != nil {
 		failures = append(failures, processes.Close())
 	}
+	if h.agentTools != nil {
+		h.agentTools.close()
+	}
 	if h.projectTools != nil {
 		if h.surfActions != nil && h.surfActions.started.Load() {
 			<-h.surfActions.done
@@ -250,19 +261,49 @@ func (h *localChatService) conversation() (*companion.Store, companion.Input, er
 	return h.store, companion.Input{Channel: "local", Account: record.FishID, Thread: record.LocalOwner.ID, Sender: record.LocalOwner.ID, SenderName: "主人", SenderNameSource: "local_owner", Mode: "direct", Directed: true}, nil
 }
 
+// A foreground request belongs to the login that submitted it. Background
+// continuations have their own persisted source and grant checks.
+func (h *localChatService) protectChat(s *websession.Store, next func(http.ResponseWriter, *http.Request, func() bool)) http.HandlerFunc {
+	return s.Protect(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		initial, err := h.home.applicationOwner()
+		if err != nil {
+			websession.Fail(w, 409, "请先准备本机身份")
+			return
+		}
+		active := func() bool {
+			if h.stopping.Load() || r.Context().Err() != nil {
+				return false
+			}
+			if _, _, ok := s.Lookup(r); !ok {
+				return false
+			}
+			current, err := h.home.applicationOwner()
+			return err == nil && current == initial
+		}
+		next(w, r, active)
+	})
+}
+
 func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/local/chat", s.Protect(h.history))
-	mux.HandleFunc("POST /api/local/chat/clear", s.Protect(h.clearHistory))
-	mux.HandleFunc("POST /api/local/chat/compress", s.Protect(h.compressHistory))
-	mux.HandleFunc("POST /api/local/chat/attachments", s.Protect(h.uploadAttachment))
-	mux.HandleFunc("GET /api/local/chat/attachments/{id}/{mode}", s.Protect(h.serveAttachment))
+	h.projectTaskRoutes(s, mux)
+	mux.HandleFunc("GET /api/local/chat", h.protectChat(s, h.history))
+	mux.HandleFunc("POST /api/local/chat/clear", h.protectChat(s, h.clearHistory))
+	mux.HandleFunc("POST /api/local/chat/compress", h.protectChat(s, h.compressHistory))
+	mux.HandleFunc("POST /api/local/chat/attachments", h.protectChat(s, h.uploadAttachment))
+	mux.HandleFunc("GET /api/local/chat/attachments/{id}/{mode}", h.protectChat(s, h.serveAttachment))
 	mux.HandleFunc("POST /api/local/project-tools/comfyui/action", s.Protect(h.comfyDirect))
+	mux.HandleFunc("POST /api/local/project-tools/comfyui/input", s.Protect(h.comfyInputUpload))
 	mux.HandleFunc("GET /api/local/memory/palace", s.Protect(h.memoryPalace))
 	mux.HandleFunc("GET /api/local/memory/palace/sources", s.Protect(h.memoryPalaceSources))
 	mux.HandleFunc("GET /api/local/memory/palace/{id}", s.Protect(h.memoryPalace))
-	mux.HandleFunc("POST /api/local/chat", s.Protect(h.send))
+	mux.HandleFunc("POST /api/local/chat", h.protectChat(s, h.send))
 	mux.HandleFunc("GET /api/local/model", s.Protect(h.modelView))
-	mux.HandleFunc("GET /api/local/model/models", s.Protect(h.modelChoices))
+	mux.HandleFunc("GET /api/local/model/models", h.modelChoices(s))
+	balance := h.modelBalance(s, (*deepseek.Client).Balance)
+	mux.HandleFunc("GET /api/local/model/balance", balance)
+	mux.HandleFunc("GET /api/local/apps/{app}/model/balance", balance)
+	mux.HandleFunc("GET /api/local/apps/{app}/model", h.applicationModelView(s))
 	mux.HandleFunc("PUT /api/local/model", s.Protect(h.modelSave))
 	h.personaDocumentRoutes(s, mux)
 	h.toolGrantsRoutes(s, mux)
@@ -271,21 +312,6 @@ func (h *localChatService) routes(s *websession.Store, mux *http.ServeMux) {
 	h.interactionRoutes(s, mux)
 	h.liveRoutes(s, mux)
 	h.localFollowupRoutes(s, mux)
-}
-
-func (h *localChatService) modelChoices(w http.ResponseWriter, r *http.Request) {
-	settings, err := h.models.View()
-	if err != nil {
-		websession.Fail(w, 409, "本机模型配置不可读")
-		return
-	}
-	models, lookupErr := h.models.Models(r.Context())
-	out := map[string]any{"models": models, "configured_model": settings.Model}
-	if lookupErr != nil {
-		out["warning"] = "在线模型目录暂不可用，已提供可选模型"
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	websession.Respond(w, 200, out)
 }
 
 func (h *localChatService) modelView(w http.ResponseWriter, r *http.Request) {
@@ -315,8 +341,16 @@ func (h *localChatService) modelSave(w http.ResponseWriter, r *http.Request) {
 	websession.Respond(w, 200, view)
 }
 
-func (h *localChatService) history(w http.ResponseWriter, r *http.Request) {
+func (h *localChatService) history(w http.ResponseWriter, r *http.Request, active func() bool) {
+	app := r.URL.Query().Get("app_id")
+	if app != "" && app != "douyin" && app != "bilibili" {
+		websession.Fail(w, 400, "创作者工作台应用无效")
+		return
+	}
 	store, in, err := h.conversation()
+	if app != "" {
+		in.Thread = companion.LocalCreatorThread(in.Sender, app)
+	}
 	if err != nil {
 		websession.Fail(w, 409, err.Error())
 		return
@@ -363,6 +397,10 @@ func (h *localChatService) history(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, row)
 	}
+	if !active() {
+		websession.Fail(w, 409, "登录或主人身份已变化，请刷新后重试")
+		return
+	}
 	websession.Respond(w, 200, map[string]any{"items": items, "next_cursor": page.NextCursor, "has_more": page.HasMore, "busy": h.busy.Load(), "background_pending": pending, "memory_link_requests": links})
 }
 
@@ -379,7 +417,7 @@ func localConversationConfig(persona string) companion.Config {
 	return c
 }
 
-func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
+func (h *localChatService) send(w http.ResponseWriter, r *http.Request, active func() bool) {
 	if h == nil || h.stopping.Load() {
 		websession.Fail(w, http.StatusServiceUnavailable, "本机服务正在停止，未启动新的聊天或工具")
 		return
@@ -388,6 +426,7 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 		RequestID         string                  `json:"request_id"`
 		Text              string                  `json:"text"`
 		AppID             string                  `json:"app_id"`
+		Workbench         bool                    `json:"workbench"`
 		ContinueRequestID string                  `json:"continue_request_id"`
 		Attachments       []string                `json:"attachments"`
 		ModelSelection    localChatModelSelection `json:"model_selection"`
@@ -395,8 +434,12 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 	if !websession.Decode(w, r, &request) {
 		return
 	}
-	if !identity.ValidPathID(request.RequestID) || request.AppID != "" && request.AppID != "douyin" || request.ContinueRequestID != "" && (!identity.ValidPathID(request.ContinueRequestID) || request.ContinueRequestID == request.RequestID) || strings.TrimSpace(request.Text) == "" && len(request.Attachments) == 0 || !utf8.ValidString(request.Text) || len(request.Text) > 64<<10 || strings.ContainsRune(request.Text, 0) || len(request.Attachments) > 64 {
+	if !identity.ValidPathID(request.RequestID) || request.AppID != "" && request.AppID != "douyin" && request.AppID != "bilibili" || request.Workbench && (request.AppID == "" || request.ContinueRequestID != "") || request.ContinueRequestID != "" && (!identity.ValidPathID(request.ContinueRequestID) || request.ContinueRequestID == request.RequestID) || strings.TrimSpace(request.Text) == "" && len(request.Attachments) == 0 || !utf8.ValidString(request.Text) || len(request.Text) > 64<<10 || strings.ContainsRune(request.Text, 0) || len(request.Attachments) > 64 {
 		websession.Fail(w, 400, "请提供稳定请求编号以及有效正文或附件；正文最多 65536 字节，单轮最多 64 个附件")
+		return
+	}
+	if request.AppID != "" && !h.applicationEnabled(request.AppID) {
+		websession.Fail(w, 409, "应用未登记或已暂停，仍可查看历史记录")
 		return
 	}
 	seenAttachments := map[string]bool{}
@@ -427,6 +470,13 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, 409, err.Error())
 		return
 	}
+	if request.Workbench {
+		in.Thread = companion.LocalCreatorThread(in.Sender, request.AppID)
+	}
+	if !active() {
+		websession.Fail(w, 409, "登录或主人身份已变化，请刷新后重试")
+		return
+	}
 	prior, err := store.LocalConversationRequest(r.Context(), in, request.RequestID)
 	if err != nil {
 		websession.Fail(w, 409, "该请求来源不可用或已被遗忘，请使用新请求继续")
@@ -435,6 +485,18 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 	if prior != nil && prior.InputText != request.Text {
 		websession.Fail(w, 409, "同一请求编号的正文已变化，请使用新的请求编号")
 		return
+	}
+	// A retry may omit its parent. Replay the saved choice through both
+	// manifest and evidence checks, including after an interrupted admission.
+	if prior != nil && !request.Workbench && request.ContinueRequestID == "" {
+		manifest, err := h.readRequestManifest(in, request.RequestID)
+		if err != nil {
+			websession.Fail(w, 409, err.Error())
+			return
+		}
+		if manifest != nil {
+			request.ContinueRequestID = manifest.ContinueRequestID
+		}
 	}
 	media, err := h.bindRequestAttachments(in, request.RequestID, request.Text, request.ContinueRequestID, request.AppID, request.Attachments, request.ModelSelection, prior != nil)
 	if err != nil {
@@ -452,7 +514,7 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if sourceErr != nil || h.checkRequestMemoryEvidence(r.Context(), store, in) != nil {
+		if sourceErr != nil || h.checkRequestMemoryEvidence(r.Context(), store, in) != nil || !active() || request.AppID != "" && !h.applicationEnabled(request.AppID) {
 			websession.Fail(w, 409, "原请求的跨来源资料或授权已变化，请使用新请求重新查询")
 			return
 		}
@@ -483,6 +545,6 @@ func (h *localChatService) send(w http.ResponseWriter, r *http.Request) {
 		websession.Fail(w, 409, "关联请求或资料授权已变化，请重新选择或主动查询")
 		return
 	}
-	response, err := h.generateLocalTurn(r.Context(), store, in, run, "", request.ModelSelection)
+	response, err := h.generateLocalTurn(r.Context(), store, in, run, "", active, request.ModelSelection)
 	writeLocalTurnResponse(w, response, err)
 }

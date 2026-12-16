@@ -76,69 +76,71 @@ func ensureManaged(paths ...string) error {
 	return nil
 }
 func (p *permittedTools) hostConfig() (agenthost.Config, error) {
-	c := p.manager.agent.config().Host
+	return p.workspaceConfig(true)
+}
+
+func (p *permittedTools) workspaceConfig(documentTask bool) (agenthost.Config, error) {
+	settings := p.manager.agent.config()
+	c := settings.Host
 	if c.Windows != nil {
 		windows := *c.Windows
 		windows.MusicRegistration = filepath.Join(p.manager.dir, "windows-music.json")
 		c.Windows = &windows
 	}
 	x := p.executionContext()
+	privateLibraries := append(p.manager.otherVoiceLibraries(), p.manager.privateVoiceLibrary())
+	// A mistaken relocation into a shared tree must not publish a private
+	// library. These roots are also mounted by the isolated process broker.
+	for _, library := range privateLibraries {
+		if workspacePathsOverlap(library, x.Public) || workspacePathsOverlap(library, x.Conversation) {
+			return c, toolInputError("private_voice_library_conflicts_with_shared_workspace")
+		}
+	}
 	publicProjects := filepath.Join(x.Public, "projects")
 	models, runtimes := filepath.Join(x.Public, "models"), filepath.Join(x.Public, "runtimes")
 	if err := ensureManaged(x.Conversation, x.Private, publicProjects, models, runtimes, filepath.Join(x.Public, "manifests")); err != nil {
 		return c, err
 	}
-	for _, sub := range []string{"memory", "inbox", "output", "tasks", "scratch"} {
+	for _, sub := range []string{"memory", "inbox", "output", "scratch"} {
 		if e := ensureManaged(filepath.Join(x.Conversation, sub)); e != nil {
 			return c, e
 		}
 	}
-	c.Roots = []string{x.Conversation, publicProjects}
-	c.Isolation = &agenthost.Isolation{ReadOnly: []string{publicProjects, models, runtimes, filepath.Join(x.Public, "manifests")}}
+	// Both file writes and the Windows process sandbox treat Roots as
+	// writable. A read-only entry cannot undo a grant in that list.
+	c.Roots = []string{x.Conversation}
+	c.Isolation = &agenthost.Isolation{ReadOnly: []string{models, runtimes, filepath.Join(x.Public, "manifests")}}
+	if x.Owner {
+		c.Roots = append(c.Roots, publicProjects)
+	} else {
+		c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, publicProjects)
+	}
+	// Only a workspace already created for this request is mounted. Other
+	// members and later requests keep the shared conversation, not the task.
+	if task, err := p.artifactTaskKey(""); err == nil && p.artifactTaskAllowed() {
+		path := filepath.Join(x.Private, "tasks", task)
+		if validProjectDirectory(path) {
+			c.Roots = append(c.Roots, path)
+		}
+	}
 	// The desktop package owns lightweight command-line runtimes once. Mount
 	// only audited non-control children needed by generic workspace work; never
 	// expose the desktop executable, broker, device tools or the package root.
 	c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, stationruntime.PackagedCommandRuntimeRoots(c.Windows)...)
+	if documentTask {
+		c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, p.documentScriptMounts(context.Background(), false).paths()...)
+	}
+
+	// A directory's existence is not an authorization to edit deployed
+	// workflows or executable nodes. Use station_comfy for personal graphs.
 	if p.workspaceExecutionAllowed() {
-		// Administrator-registered project directories are readable by the fish
-		// in every authorized conversation. Writes remain in its workspace.
-		for _, path := range p.manager.agent.config().ExternalReadOnly {
-			if info, err := os.Lstat(path); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		// No external registration can promote a private workspace or a host
+		// control directory into a read mount shared by all conversations.
+		for _, path := range settings.ExternalReadOnly {
+			if p.externalProjectAllowed(path, x, c, privateLibraries) {
 				c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, path)
 			}
 		}
-	}
-	if p.workspaceExecutionAllowed() {
-		if options, err := runtimeDeploymentOptions(); err == nil && options.DocumentRuntimeRoot != "" {
-			c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, options.DocumentRuntimeRoot)
-		}
-		if store, err := p.manager.packageStore(); err == nil {
-			if installed, err := store.Installed(context.Background(), documentWorkshopPluginID); err == nil && installed.Enabled && !installed.Removed {
-				if path, err := store.PackageDirectory(installed.Digest); err == nil {
-					c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, filepath.Join(path, "runtime"))
-				}
-			}
-		}
-	}
-
-	if x.Owner {
-		comfyData := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(p.manager.dir))), "resources", "comfyui")
-		comfyWritable := []string{}
-		for _, sub := range []string{"workflows", "custom_nodes"} {
-			path := filepath.Join(comfyData, sub)
-			if info, err := os.Lstat(path); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
-				comfyWritable = append(comfyWritable, path)
-			}
-		}
-		// An owner may maintain public projects and the current account's private
-		// workspace, but the public workspace root also holds runtime definitions,
-		// model registrations and manifests consumed by trusted host components.
-		// Never turn that parent into a writable mount: it would let a workspace
-		// edit indirectly alter a host control plane. Keep only projects writable;
-		// package/runtime/model/manifests stay explicit read-only mounts.
-		// Account-wide private access remains an explicit global=true elevation;
-		// the normal owner mount retains only this conversation plus public code.
-		c.Roots = append(c.Roots, comfyWritable...)
 	}
 	// Windows uses its own mandatory LPAC backend; never the legacy user shell.
 	return c, nil
@@ -157,7 +159,7 @@ func (p *permittedTools) scopedHostConfig(raw json.RawMessage) (agenthost.Config
 	if in.Global && in.FishHome {
 		return agenthost.Config{}, toolInputError("fish_home cannot be combined with global scope")
 	}
-	c, e := p.hostConfig()
+	c, e := p.workspaceConfig(!in.Global && !in.FishHome)
 	if e != nil {
 		return c, e
 	}
@@ -169,6 +171,7 @@ func (p *permittedTools) scopedHostConfig(raw json.RawMessage) (agenthost.Config
 		}
 		// Do not expose the fish parent, conversation, account-private or public
 		// project writable roots. Retain only hostConfig's read-only dependencies.
+		c.Isolation.ReadOnly = append(c.Isolation.ReadOnly, filepath.Join(p.executionContext().Public, "projects"))
 		c.Roots = []string{home}
 		return c, nil
 	}
@@ -179,11 +182,7 @@ func (p *permittedTools) scopedHostConfig(raw json.RawMessage) (agenthost.Config
 		x := p.executionContext()
 		// Match the owner default above. global widens only this account's private
 		// data, not the public runtime/control parent or another account.
-		ownerExtras := []string{}
-		if len(c.Roots) > 2 {
-			ownerExtras = c.Roots[2:]
-		}
-		c.Roots = append([]string{x.Private, filepath.Join(x.Public, "projects")}, ownerExtras...)
+		c.Roots = []string{x.Private, filepath.Join(x.Public, "projects")}
 	}
 	return c, nil
 }

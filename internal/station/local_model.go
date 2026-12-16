@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"wechat-bot/internal/billing"
 	"wechat-bot/internal/characterrefs"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/deepseek"
@@ -91,6 +92,7 @@ type localModelRecord struct {
 }
 
 type localModelStore struct {
+	dataDir     string
 	path        string
 	personaPath string
 	mu          sync.Mutex
@@ -99,7 +101,7 @@ type localModelStore struct {
 var errLocalModelRevision = errors.New("本机聊天模型设置已更新，请刷新后再保存")
 
 func newLocalModelStore(dir string) *localModelStore {
-	return &localModelStore{path: filepath.Join(stationAuthorityDir(dir), "local-model.json")}
+	return &localModelStore{dataDir: dir, path: filepath.Join(stationAuthorityDir(dir), "local-model.json")}
 }
 
 func defaultLocalModelSettings() LocalModelSettings {
@@ -155,6 +157,8 @@ func (s *localModelStore) Save(input LocalModelInput) (LocalModelSettings, error
 		key = ""
 	} else if input.APIKey != "" {
 		key = input.APIKey
+	} else if key != "" && (input.Provider != current.Provider || input.BaseURL != current.BaseURL) {
+		return LocalModelSettings{}, errors.New("更换服务商或接口地址时请重新填写对应的 API Key，或先清除旧密钥")
 	}
 	next := localModelRecord{LocalModelSettings: input.LocalModelSettings, APIKey: key}
 	if s.personaPath != "" {
@@ -199,6 +203,10 @@ func (s *localModelStore) ClientSnapshot(onUsage ...func(deepseek.Usage)) (compa
 // while applying a model/thinking choice to this client only. The returned
 // settings describe the effective request for usage accounting.
 func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSelection, onUsage ...func(deepseek.Usage)) (companion.LanguageModel, LocalModelSettings, error) {
+	return s.clientSnapshotForRole(selection, true, onUsage...)
+}
+
+func (s *localModelStore) clientSnapshotForRole(selection localChatModelSelection, includeWorkstation bool, onUsage ...func(deepseek.Usage)) (companion.LanguageModel, LocalModelSettings, error) {
 	s.mu.Lock()
 	record, err := s.readLocked()
 	s.mu.Unlock()
@@ -209,13 +217,18 @@ func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSel
 	if err := selection.apply(&settings); err != nil {
 		return nil, settings, err
 	}
+	if record.APIKey != "" && strings.Contains(settings.Model, record.APIKey) {
+		return nil, LocalModelSettings{}, errors.New("本轮模型名称无效")
+	}
 	record.LocalModelSettings = settings
-	if s.personaPath != "" {
+	if !includeWorkstation {
+		settings.Persona, record.Persona = "", ""
+	} else if s.personaPath != "" {
 		content, _, readErr := readSharedPersonaDocument(s.personaPath)
 		if readErr != nil {
 			return nil, settings, errors.New("角色文档不可读")
 		}
-		settings.Persona = characterrefs.Append(s.personaPath, content, 32000)
+		settings.Persona = characterrefs.Append(s.personaPath, content, sharedPersonaDocumentLimit)
 		record.Persona = settings.Persona
 	}
 	if record.APIKey == "" {
@@ -227,14 +240,15 @@ func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSel
 	}
 	thinking := record.ThinkingEnabled
 	model, err := deepseek.NewWithAPIKey(deepseek.Config{
-		BaseURL:         record.BaseURL,
-		Model:           record.Model,
-		SystemPrompt:    record.Persona,
-		MaxTokens:       record.MaxTokens,
-		ThinkingEnabled: &thinking,
-		ReasoningEffort: record.ReasoningEffort,
-		Compatible:      record.Provider == "openai-compatible",
-		OnUsage:         usage,
+		BaseURL:           record.BaseURL,
+		Model:             record.Model,
+		SystemPrompt:      record.Persona,
+		MaxTokens:         record.MaxTokens,
+		ThinkingEnabled:   &thinking,
+		ReasoningEffort:   record.ReasoningEffort,
+		Compatible:        record.Provider == "openai-compatible",
+		AllowLoopbackHTTP: true,
+		OnUsage:           usage,
 	}, record.APIKey)
 	if err != nil {
 		return nil, settings, err
@@ -242,12 +256,81 @@ func (s *localModelStore) ClientSnapshotForSelection(selection localChatModelSel
 	return model, settings, nil
 }
 
+var errModelScopeChanged = errors.New("模型或角色设置已变化，本次生成结果已停用")
+
+// A retry and its result belong to the same model revision and effective
+// persona. A task with inheritance off never opens the main role document.
+func (s *localModelStore) modelGuard(settings LocalModelSettings, usesDocument bool) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := s.View()
+		if err != nil || current.Revision != settings.Revision {
+			return errModelScopeChanged
+		}
+		if usesDocument && s.personaPath != "" {
+			content, _, err := readSharedPersonaDocument(s.personaPath)
+			if err != nil || characterrefs.Append(s.personaPath, content, sharedPersonaDocumentLimit) != settings.Persona {
+				return errModelScopeChanged
+			}
+		}
+		return nil
+	}
+}
+
+func (s *localModelStore) applicationGuard(app string, profile localAppPersona, settings LocalModelSettings, usesDocument bool) func(context.Context) error {
+	modelCurrent := s.modelGuard(settings, usesDocument && profile.IncludeWorkstation)
+	return func(ctx context.Context) error {
+		current, err := (localAppPersonaStore{dir: s.dataDir}).View(app)
+		if err != nil || current != profile {
+			return errModelScopeChanged
+		}
+		return modelCurrent(ctx)
+	}
+}
+
+// Recognition and interest analysis use business evidence only. App role
+// edits do not invalidate these tasks, but model or account changes do.
+func (s *localModelStore) neutralCreatorChat(ctx context.Context, model companion.LanguageModel, settings LocalModelSettings, policy, content string, authorize func() error) (string, error) {
+	modelCurrent := s.modelGuard(settings, false)
+	current := func(ctx context.Context) error {
+		if err := modelCurrent(ctx); err != nil {
+			return err
+		}
+		return authorize()
+	}
+	if err := current(ctx); err != nil {
+		return "", err
+	}
+	answer, err := model.Chat(deepseek.WithRequestGuard(ctx, current), policy, []map[string]string{{"role": "user", "content": content}})
+	if changed := current(ctx); changed != nil {
+		return "", changed
+	}
+	return answer, err
+}
+
+func (s *localModelStore) creatorBillingConfig(settings LocalModelSettings) billing.ModelConfig {
+	config := billing.ModelConfig{Provider: settings.Provider, BaseURL: settings.BaseURL, Model: settings.Model}
+	s.mu.Lock()
+	record, err := s.readLocked()
+	s.mu.Unlock()
+	if err == nil && record.Revision == settings.Revision && record.BaseURL == settings.BaseURL {
+		config.APIKey = record.APIKey
+	}
+	return config
+}
+
 // Models fetches the provider's catalogue only when explicitly requested by
 // the UI. The configured model remains available as a fallback when the
 // catalogue or credentials are unavailable; callers can display err as a
 // nonfatal status alongside that fallback.
 func (s *localModelStore) Models(ctx context.Context) ([]string, error) {
-	model, settings, err := s.ClientSnapshot()
+	return s.catalogue(ctx, nil)
+}
+
+func (s *localModelStore) catalogue(ctx context.Context, current func(LocalModelSettings) bool) ([]string, error) {
+	model, settings, err := s.clientSnapshotForRole(localChatModelSelection{}, false)
 	fallback := []string{}
 	if settings.Model != "" {
 		fallback = append(fallback, settings.Model)
@@ -260,7 +343,13 @@ func (s *localModelStore) Models(ctx context.Context) ([]string, error) {
 		return fallback, errors.New("当前模型不支持查询目录")
 	}
 	defer client.CloseIdleConnections()
+	if current != nil && !current(settings) {
+		return nil, errModelScopeChanged
+	}
 	models, err := client.Models(ctx)
+	if err := s.modelGuard(settings, false)(ctx); err != nil {
+		return nil, err
+	}
 	if err != nil {
 		return fallback, err
 	}
@@ -294,6 +383,9 @@ func localModelView(record localModelRecord) LocalModelSettings {
 }
 
 func validateLocalModelRecord(record localModelRecord) error {
+	if record.APIKey != "" && (strings.Contains(record.Model, record.APIKey) || strings.Contains(record.BaseURL, record.APIKey) || strings.Contains(record.Persona, record.APIKey)) {
+		return errors.New("请仅在密钥字段中填写 API Key")
+	}
 	if err := companion.ValidateTaskReasoningMode(record.TaskReasoning); err != nil {
 		return err
 	}
@@ -308,13 +400,14 @@ func validateLocalModelRecord(record localModelRecord) error {
 	thinking := record.ThinkingEnabled
 	key := localValidationAPIKey(record.APIKey)
 	_, err := deepseek.NewWithAPIKey(deepseek.Config{
-		BaseURL:         record.BaseURL,
-		Model:           record.Model,
-		SystemPrompt:    record.Persona,
-		MaxTokens:       record.MaxTokens,
-		ThinkingEnabled: &thinking,
-		ReasoningEffort: record.ReasoningEffort,
-		Compatible:      record.Provider == "openai-compatible",
+		BaseURL:           record.BaseURL,
+		Model:             record.Model,
+		SystemPrompt:      record.Persona,
+		MaxTokens:         record.MaxTokens,
+		ThinkingEnabled:   &thinking,
+		ReasoningEffort:   record.ReasoningEffort,
+		Compatible:        record.Provider == "openai-compatible",
+		AllowLoopbackHTTP: true,
 	}, key)
 	if err != nil {
 		return errors.New("请检查本机聊天模型地址、名称、输出和思考设置")

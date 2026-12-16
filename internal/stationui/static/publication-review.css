@@ -1,0 +1,48 @@
+.pub-review-dialog { width: min(930px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); padding: 0; color: #152b42; background: #fcfaf6; border: 1px solid #cfc7bd; border-radius: 14px; }
+.pub-review-dialog::backdrop { background: #13263a65; }
+.pub-review-dialog *, .pub-review-dialog *::before, .pub-review-dialog *::after { box-sizing: border-box; }
+.pub-review-dialog [hidden] { display: none !important; }
+.pub-review-header, .pub-review-footer, .pub-review-row { display: flex; align-items: center; gap: 12px; }
+.pub-review-header { justify-content: space-between; padding: 16px 22px; border-bottom: 1px solid #ddd5cc; }
+.pub-review-header h2, .pub-review-media h3 { margin: 0; }
+.pub-review-content { padding: 18px 22px; }
+.pub-review-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 22px; }
+.pub-review-media, .pub-review-form { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.pub-review-media video, .pub-review-cover { width: 100%; max-height: 45vh; object-fit: contain; border-radius: 8px; background: #173149; }
+.pub-review-media small { overflow-wrap: anywhere; }
+.pub-review-field { display: grid; gap: 4px; min-width: 0; }
+.pub-review-check { display: flex; gap: 8px; align-items: center; }
+.pub-review-field :is(input, textarea, select) { width: 100%; min-width: 0; padding: 8px; border-radius: 7px; border: 1px solid #bfb4a8; background: #fffdf9; color: inherit; font: inherit; }
+.pub-review-dialog button { border-radius: 7px; border: 1px solid #bfb4a8; background: #fffdf9; color: inherit; padding: 7px 12px; font: inherit; cursor: pointer; }
+.pub-review-dialog button.pub-review-primary { background: #984329; color: #fffaf2; border-color: #984329; }
+.pub-review-dialog button:disabled { opacity: .55; cursor: default; }
+.pub-review-footer { justify-content: flex-end; }
+.pub-review-row { margin-bottom: 6px; padding: 10px 0; border-bottom: 1px solid #ddd5cc; }
+.pub-review-row strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pub-review-muted, .pub-review-notice { color: #505b67; }
+.pub-review-notice { margin: 0; padding: 0 22px 12px; }
+.pub-review-notice:empty { display: none; }
+@media (max-height: 970px) {
+  .pub-review-form { gap: 7px; }
+  .pub-review-field :is(input, textarea, select) { padding: 6px 8px; }
+  .pub-review-header { padding-block: 12px; }
+  .pub-review-content { padding-block: 14px; }
+}
+.pub-review-dialog { overflow-y: auto; }
+.pub-review-footer { position: sticky; bottom: 0; padding-block: 6px; background: #fcfaf6; }
+
+.publication-reconciliation { display: grid; gap: var(--s-1); margin-top: var(--s-2); border-left: 3px solid var(--border-strong); border-radius: var(--r-sm); background: transparent; }
+.publication-reconciliation > summary { padding: var(--s-1) var(--s-2); color: var(--accent-deep); font-size: var(--fs-caption); font-weight: var(--fw-regular); cursor: pointer; }
+.publication-reconciliation-body { display: grid; gap: var(--s-1); padding: 0 var(--s-2) var(--s-2); border-top: 1px solid var(--border); }
+.publication-reconciliation-body > p { margin: 0; }
+.publication-reconciliation-body input { box-sizing: border-box; min-width: 9rem; max-width: 14rem; }
+.publication-reconciliation-list { display: grid; gap: var(--s-1); margin: 0; padding: 0; list-style: none; }
+.publication-reconciliation-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-1) var(--s-2); min-width: 0; padding-top: var(--s-1); border-top: 1px dashed var(--border); color: var(--text-muted); font-size: var(--fs-caption); }
+.publication-reconciliation-item > span { min-width: 0; overflow-wrap: anywhere; }
+.cw .publication-reconciliation {
+  --s-1: 6px; --s-2: 10px; --r-sm: 6px; --border: var(--line); --border-strong: var(--line);
+  --fs-caption: 14px; --fw-regular: 400; --text-muted: var(--muted);
+}
+.cw .publication-reconciliation .publication-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-1); }
+.cw .publication-reconciliation .publication-reference { color: var(--muted); font-size: var(--fs-caption); }
+.cw .publication-reconciliation .is-warn { color: var(--accent-deep); }

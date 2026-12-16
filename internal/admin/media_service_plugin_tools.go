@@ -247,16 +247,16 @@ func (p *permittedTools) callMediaServicePlugin(ctx context.Context, capability,
 		if message.Type != 34 {
 			return nil, errors.New("media_service_audio_source_required")
 		}
+		access, err := p.manager.receivedVoiceAccess(ctx, message)
+		if err != nil {
+			return nil, err
+		}
 		data, _, err := reader.IncomingMedia(ctx, message.ID, 8<<20)
 		if err != nil {
 			return nil, errors.New("incoming_media_download_failed")
 		}
-		wav, err := normalizeSpeech(ctx, p.manager.dir, data)
-		if err != nil {
-			return nil, err
-		}
-		station := p.manager.readyStationASR(ctx)
-		text, err := p.manager.transcribeNativeAudio(ctx, message, wav, station)
+		station := access.station
+		text, err := p.manager.transcribeNativeAudio(ctx, message, data, access)
 		if err != nil {
 			return nil, err
 		}

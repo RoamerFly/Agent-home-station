@@ -290,7 +290,7 @@ func (s *wechatMediaSession) Prepare(ctx context.Context) error {
 		var selected *mediaAsset
 		for i := range assets {
 			a := assets[i]
-			if a.ID == in.Asset && a.Account == p.trace.Account && a.Scope == assetScope(sourceTrace) {
+			if a.ID == in.Asset && a.Account == p.trace.Account && a.Scope == assetScope(sourceTrace) && access.songAccessible(ctx, a, assets, true) {
 				selected = &a
 				break
 			}
@@ -318,7 +318,7 @@ func (s *wechatMediaSession) Prepare(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: "file"}); e != nil {
+		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: "file", Song: a.songUpload()}); e != nil {
 			return e
 		}
 		outputs = []companion.GeneratedMedia{{ID: a.ID + "-file", SourceID: upload.ID, AssetID: a.ID, Kind: "file", Title: a.Title, CachedMIME: a.MIME, VoiceID: a.VoiceID, VoiceEngine: a.VoiceEngine, VoiceProfile: a.VoiceProfile}}
@@ -365,7 +365,13 @@ func (s *wechatMediaSession) Queue(ctx context.Context) (any, error) {
 	p, m := s.p, s.p.manager
 	in := &s.in
 	identity, origin, outputs, args := s.identity, s.origin, s.outputs, s.args
+	sourceTrace := p.trace
+	sourceTrace.Thread = in.Source
+	access := &permittedTools{manager: m, trace: sourceTrace}
 	for _, media := range outputs {
+		if !access.stagedSongAllowed(ctx, media, false) {
+			return nil, rejectOutboundEvidence(errMusicInputs)
+		}
 		if err := p.validateSelectedMediaVoice(media); err != nil {
 			return nil, err
 		}

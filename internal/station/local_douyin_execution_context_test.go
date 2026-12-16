@@ -101,6 +101,13 @@ func TestLocalDouyinExecutionWorkContextRequiresSameCreatorAndRetainedProof(t *t
 		!strings.Contains(savedVisual.VideoSummary, "开场采样帧见海面") || !strings.Contains(savedVisual.VideoSummary, "结尾采样帧见落日") {
 		t.Fatalf("saved video visual: %+v %v", savedVisual, err)
 	}
+	if audio, err := readSavedDouyinWorkAudio(t.Context(), memoryDB, source, workID, hash); err != nil ||
+		audio != "0.0–5.0 秒：海浪声中的开场白" {
+		t.Fatalf("unexpected creator transcript: %q %v", audio, err)
+	}
+	if audio, err := readSavedDouyinWorkAudio(t.Context(), memoryDB, source, workID, strings.Repeat("b", 64)); err != nil || audio != "" {
+		t.Fatalf("transcript from a different original: %q %v", audio, err)
+	}
 	code, result = f.request("GET", url+"&limit=2", nil, false)
 	if code != http.StatusOK || result["audio_complete"] != true || result["visual_complete"] != true ||
 		result["media_page_count"] != float64(4) || len(result["media_pages"].([]any)) != 2 || result["next_offset"] != float64(2) ||

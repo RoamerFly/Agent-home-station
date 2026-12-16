@@ -81,6 +81,25 @@ func TestRequestGuardStopsRetransmissionAfterRevocation(t *testing.T) {
 	}
 }
 
+func TestModelFinalAttemptRetainsProviderRetryAfter(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Retry-After", "87")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	client := &Client{endpoint: server.URL, http: server.Client()}
+	_, err := client.request(context.Background(), []byte("{}"))
+	d, ok := ErrorDiagnostics(err)
+	if !ok || !d.Retryable || d.Code != "model_rate_limited" || d.RetryDelayMS != 87000 || calls.Load() != 2 {
+		t.Fatalf("lost final provider delay: %+v", d)
+	}
+}
+
 func TestLongRetryAfterIsRespectedAndCancellationStopsBackoff(t *testing.T) {
 	for _, cancelDuringWait := range []bool{false, true} {
 		calls := 0

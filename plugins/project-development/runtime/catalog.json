@@ -77,7 +77,7 @@
     },
     {
       "name": "server_status",
-      "description": "Read configured host OS, roots and permission level. Execution requires system isolation. Effective roots are minted from account and conversation; no host-wide access. fish_home=true is opt-in only for an authorized, bound owner private task: it returns the persistent diary/tools home absolute path as root 0 for this call; use that returned path with other fish_home calls, never guess it. fish_home replaces writable roots on those calls, does not add a root. Default unchanged; do not combine with global. Input {fish_home?:boolean}.",
+      "description": "List authorized directories with source, path, operations and authorization_version. Use limit and resume with cursor=next_cursor in the same scope. Use only returned paths. execute means the root can serve as a process working directory. global=true selects the current account for a permitted owner. fish_home=true selects only a bound owner's persistent private home as root 0, replacing other writable roots for this call. Repeat the same scope flag for later file calls. Never combine the flags.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -88,6 +88,13 @@
           "fish_home": {
             "type": "boolean",
             "description": "Opt in only for an authorized, bound owner private task. Return persistent diary/tools home as root 0 absolute path for this call; use the returned path only, never guess it. It replaces writable roots for other fish_home calls, never combines with global, and defaults false."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "cursor": {
+            "type": "string"
           }
         },
         "additionalProperties": false

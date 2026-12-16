@@ -330,7 +330,10 @@ func TestDeepRepair240SyntheticScenarios(t *testing.T) {
 					again.Source.InstanceID = "other-instance"
 					distinct = true
 				case "server-collision":
+					// Different durable server IDs distinguish messages even when
+					// the native client has reused its local row ID.
 					again.Source.ServerID = "other-server"
+					distinct = true
 				case "time-collision":
 					again.MessageTime = now.Add(24 * time.Hour).Format(time.RFC3339Nano)
 					again.Source.OccurredAt = again.MessageTime

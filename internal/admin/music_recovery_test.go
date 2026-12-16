@@ -18,13 +18,13 @@ type recoverSongNative struct {
 }
 
 func (n *recoverSongNative) Message(_ context.Context, id string) (linuxnative.Message, error) {
-	return linuxnative.Message{ID: id, ThreadID: "filehelper", SenderID: "synthetic-owner", Direction: "incoming", Body: "唱个生日歌", CreatedAt: n.createdAt}, nil
+	return linuxnative.Message{ID: id, AccountID: "test", ThreadID: "filehelper", SenderID: "synthetic-owner", Direction: "incoming", Body: "唱个生日歌", CreatedAt: n.createdAt}, nil
 }
 
 func TestGroupMusicRecoveryBindsOriginalSourceAcrossNewTrace(t *testing.T) {
 	f, _, _ := localMusicPluginFixture(t, "http://127.0.0.1:6188")
 	at := time.Now().UTC()
-	msg := linuxnative.Message{ID: "request", ServerID: "777", ThreadID: "test@chatroom", SenderID: "owner", Direction: "incoming", Type: 1, Body: "唱一首歌", CreatedAt: at.Format(time.RFC3339Nano)}
+	msg := linuxnative.Message{ID: "request", AccountID: "test", ServerID: "777", ThreadID: "test@chatroom", SenderID: "owner", Direction: "incoming", Type: 1, Body: "唱一首歌", CreatedAt: at.Format(time.RFC3339Nano)}
 	f.manager.native = &localMusicRecoveryNative{fakeNative: f.native, message: msg}
 	f.manager.config.Companion.Enabled = true
 	f.manager.config.GroupRules = append(f.manager.config.GroupRules, GroupRule{ID: msg.ThreadID, Mode: "mention"})

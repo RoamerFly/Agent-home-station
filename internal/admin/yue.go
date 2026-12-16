@@ -55,6 +55,23 @@ type yueHealth struct {
 	Ready               bool   `json:"ready"`
 }
 
+// The owner diagnostics include a voice profile and may describe local
+// failures. Only expose host-defined state and recovery hints to the Agent.
+func (h yueHealth) agentStatus() yueHealth {
+	status := yueHealth{BridgeVersion: h.BridgeVersion, State: h.State, Ready: h.Ready}
+	switch h.State {
+	case "ready":
+		status.Message = "YuE 桥接和生成后端均已就绪"
+	case "stopped":
+		status.Message = "本机音乐服务已停止，可用 station_tool_manage 的 ensure_ready 检查并启动 music-bridge"
+	case "backend_unavailable":
+		status.Message = "生成后端未就绪，请先检查服务状态"
+	default:
+		status.Message = "音乐桥未就绪，请根据状态检查本机配置与连接"
+	}
+	return status
+}
+
 func (p *permittedTools) probeYuE(ctx context.Context) yueHealth {
 	if !p.manager.localMusicPluginConfigured(ctx) {
 		return yueHealth{State: "migration_required", Message: "请安装、授权并配置音乐工具的本地桥接；旧版语音配置不再直接授权音乐请求"}
@@ -103,7 +120,11 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 		return string(data), err
 	}
 	if name == "music_service_status" {
-		result, err := json.Marshal(p.probeYuE(ctx))
+		health := p.probeYuE(ctx)
+		if !p.enabled(name) || p.localMusicAuthorization() == "" {
+			return "", toolInputError("music_service_status_not_authorized")
+		}
+		result, err := json.Marshal(health.agentStatus())
 		return string(result), err
 	}
 	var in struct {
@@ -283,6 +304,10 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 		operation["sampling"], operation["planning_mode"] = in.Sampling, in.PlanningMode
 		operation["text_guidance_scale"], operation["min_duration_seconds"] = spec.TextGuidance, spec.MinimumDuration
 		raw, _ = json.Marshal(operation)
+		ctx, resources, err := p.guardMusicSubmission(ctx, spec, in.Kind)
+		if err != nil {
+			return "", err
+		}
 		// Store the remote job mapping under the private effect ledger.
 		// Probe without side effects before claiming a create operation. An offline
 		// bridge must not become a fictitious successful/uncertain generation job.
@@ -324,24 +349,9 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 			}
 			return "", yueError("yue_bridge_unavailable")
 		}
-		result, callErr := p.privilegedCall(ctx, name, raw, func() (any, error) {
-			data, _, e := p.yueRequest(ctx, "POST", "/jobs", body, p.operationID(name, raw))
-			if e != nil {
-				return nil, e
-			}
-			var result map[string]any
-			e = json.Unmarshal(data, &result)
-			if id, ok := result["id"].(string); ok {
-				result["job_id"] = id
-			}
-			return result, e
-		})
-		if callErr != nil {
-			return "", callErr
-		}
-		var job map[string]any
-		if json.Unmarshal([]byte(result), &job) != nil {
-			return "", toolInputError("歌曲任务响应无效")
+		job, err := p.submitBoundMusic(ctx, name, "/jobs", raw, body, spec, resources)
+		if err != nil {
+			return "", err
 		}
 		for _, field := range []string{"effective_parameters", "recipe"} {
 			if effective, ok := job[field].(map[string]any); ok {
@@ -358,13 +368,21 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 		if !validID(id) {
 			return "", yueError("yue_submission_unknown")
 		}
+		if err := checkOutputAuthority(ctx); err != nil {
+			return "", err
+		}
 		taskID := agentID(p.trace.Account, p.trace.Thread, "yue", id)
 		found := false
 		for _, old := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
-			found = found || old.ID == taskID
+			if old.ID == taskID {
+				if old.Sender != p.trace.Sender || old.MusicResources != resources {
+					return "", errMusicInputs
+				}
+				found = true
+			}
 		}
 		if !found {
-			task := agentTask{ParentID: p.trace.TaskID, MusicSpec: spec, ID: taskID, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, Title: map[bool]string{true: "参考翻唱 · ", false: "原创歌曲 · "}[in.Mode == "cover"] + in.Title, MusicTitle: in.Title, RequestedText: companion.UserRequestText(p.trace.Text), Checkpoint: "歌曲任务已提交，等待真实结果；不重新生成", State: "waiting", Next: time.Now().Add(20 * time.Second), MusicDeadline: time.Now().Add(30 * time.Minute), MusicJob: id, MusicKind: in.Kind, OriginTrace: p.trace.TraceID, QuoteServerID: p.trace.QuoteServerID}
+			task := agentTask{MusicResources: resources, ParentID: p.trace.TaskID, MusicSpec: spec, ID: taskID, Account: p.trace.Account, Thread: p.trace.Thread, Sender: p.trace.Sender, Title: map[bool]string{true: "参考翻唱 · ", false: "原创歌曲 · "}[in.Mode == "cover"] + in.Title, MusicTitle: in.Title, RequestedText: companion.UserRequestText(p.trace.Text), Checkpoint: "歌曲任务已提交，等待真实结果；不重新生成", State: "waiting", Next: time.Now().Add(20 * time.Second), MusicDeadline: time.Now().Add(30 * time.Minute), MusicJob: id, MusicKind: in.Kind, OriginTrace: p.trace.TraceID, QuoteServerID: p.trace.QuoteServerID}
 			task.OwnerRequested = p.privileged()
 			task.Constraints = p.taskConstraints("music", "", spec.VoiceProfile, spec.Reference)
 			p.inheritTaskDelivery(&task)
@@ -447,15 +465,38 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 			}
 		}
 	}
+	task, err := p.localMusicJobTask(in.ID)
+	if err != nil {
+		return "", err
+	}
+	shared := parentChild == nil && (task == nil || task.Sender == "" || task.Sender != p.trace.Sender && !p.privileged())
+	if shared && name == "music_local_resume" {
+		return "", yueError("yue_job_scope_denied")
+	}
 	data, _, e := p.yueRequest(ctx, "GET", "/jobs/"+in.ID, nil, "")
 	if e != nil {
 		return "", e
 	}
 	var status map[string]any
-	if json.Unmarshal(data, &status) != nil || name == "music_local_resume" && status["id"] != in.ID {
+	if json.Unmarshal(data, &status) != nil || status["id"] != in.ID {
 		return "", toolInputError("原音乐任务身份或状态响应无效")
 	}
+	// A progress check in a shared thread must not reveal the recipe, start
+	// an audio download, or convert a legacy receipt into delivery authority.
+	if shared || task != nil && task.Sender != p.trace.Sender && !p.privileged() {
+		state, _ := status["state"].(string)
+		switch state {
+		case "queued", "pending", "running", "completed", "failed", "needs_review", "cancelled", "cancelling", "stopped":
+		default:
+			state = "unknown"
+		}
+		safe, _ := json.Marshal(map[string]string{"id": in.ID, "state": state})
+		return string(safe), nil
+	}
 	if name == "music_local_resume" {
+		if task == nil || p.checkMusicResources(ctx, *task, false) != nil {
+			return "", errMusicInputs
+		}
 		return p.resumeMusicCompute(ctx, in.ID, status, in.RestartMissing, in.RestartFailed)
 	}
 	if status["state"] != "completed" {
@@ -501,20 +542,42 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 		data, _ = json.Marshal(status)
 		return string(data), nil
 	}
+	if task == nil {
+		return "", yueError("yue_job_scope_denied")
+	}
+	title, spec := task.MusicTitle, task.MusicSpec
+	if err := validateMusicVoiceEvidence(status, spec); err != nil {
+		return "", err
+	}
+	grant := p.musicAudioAuthorization(in.Kind)
+	if grant == "" {
+		return "", yueError("yue_job_scope_denied")
+	}
+	version := musicAudioTaskVersion(*task)
+	upstream := ctx
+	ctx = withOutputAuthority(ctx, func(current context.Context) error {
+		if err := checkOutputAuthority(upstream); err != nil {
+			return err
+		}
+		selected, err := p.localMusicJobTask(in.ID)
+		if err != nil || selected == nil || selected.State == "cancelled" || selected.State == "stopped" ||
+			musicAudioTaskVersion(*selected) != version || p.musicAudioAuthorization(in.Kind) != grant ||
+			p.manager.validateTaskSource(*selected) != nil || !p.musicAudioVoiceMatches(*selected) || p.checkMusicResources(current, *selected, false) != nil {
+			return yueError("yue_job_scope_denied")
+		}
+		return current.Err()
+	})
+	if err := checkOutputAuthority(ctx); err != nil {
+		return "", err
+	}
 	audio, typ, e := p.yueRequest(ctx, "GET", "/jobs/"+in.ID+"/audio", nil, "")
 	if e != nil {
 		return "", e
 	}
-	title := ""
-	var spec *songSpec
-	for _, t := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
-		if t.MusicJob == in.ID {
-			title = t.MusicTitle
-			spec = t.MusicSpec
-			break
-		}
+	if err := checkOutputAuthority(ctx); err != nil {
+		return "", err
 	}
-	if err := validateMusicVoiceEvidence(status, spec); err != nil {
+	if err := p.checkMusicResources(ctx, *task, true); err != nil {
 		return "", err
 	}
 	var listening map[string]any
@@ -540,7 +603,7 @@ func (p *permittedTools) callYuE(ctx context.Context, name string, raw json.RawM
 			return listeningAuthority(current)
 		})
 	}
-	result, e := p.stageSongOutputSpec(ctx, audio, typ, title, in.Kind, spec)
+	result, e := p.stageSongOutputSpec(ctx, audio, typ, title, in.Kind, spec, localSongOrigin(*task))
 	if e == nil {
 		var staged map[string]any
 		if json.Unmarshal([]byte(result), &staged) == nil {
@@ -571,11 +634,11 @@ func (m *Manager) claimMusicTask(task agentTask, now time.Time, deliveryAllowed 
 	defer cancel()
 	data, _, err := p.yueRequest(ctx, "GET", "/jobs/"+task.MusicJob, nil, "")
 	var status struct {
-		State, Reason string
-		Duration      float64 `json:"duration_seconds"`
-		Requested     float64 `json:"requested_seconds"`
+		ID, State, Reason string
+		Duration          float64 `json:"duration_seconds"`
+		Requested         float64 `json:"requested_seconds"`
 	}
-	if err == nil && json.Unmarshal(data, &status) != nil {
+	if err == nil && (json.Unmarshal(data, &status) != nil || status.ID != task.MusicJob) {
 		err = errors.New("歌曲状态响应无效")
 	}
 	if !deliveryAllowed {

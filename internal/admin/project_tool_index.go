@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/stationruntime"
+	"wechat-bot/internal/workspacefs"
 )
 
 // packagedTool is deliberately a small, fixed index.  It is not a directory
@@ -15,16 +19,17 @@ import (
 // configuration files.  The returned paths are public runtime files that are
 // already mounted read-only for a normal workspace request.
 type packagedTool struct {
-	ID          string   `json:"id"`
-	Class       string   `json:"class"`
-	Name        string   `json:"name"`
-	Path        string   `json:"path"`
-	Available   bool     `json:"available"`
-	Version     string   `json:"version,omitempty"`
-	Invocation  string   `json:"invocation"`
-	VersionCall string   `json:"version_command"`
-	VersionArgv []string `json:"version_argv"`
-	Repeat      string   `json:"repeat"`
+	ExecutionEnabled bool     `json:"execution_enabled"`
+	ID               string   `json:"id"`
+	Class            string   `json:"class"`
+	Name             string   `json:"name"`
+	Path             string   `json:"path"`
+	Available        bool     `json:"available"`
+	Version          string   `json:"version,omitempty"`
+	Invocation       string   `json:"invocation"`
+	VersionCall      string   `json:"version_command"`
+	VersionArgv      []string `json:"version_argv"`
+	Repeat           string   `json:"repeat"`
 }
 
 type packagedRuntimeManifest struct {
@@ -54,21 +59,40 @@ var packagedToolSpecs = []packagedToolSpec{
 	{ID: "python.cli-v2", Class: "python", Name: "Python CLI v2", Directory: "windows-python-cli-v2", File: "python.exe", VersionCommand: "--version"},
 }
 
-func containedPublicRuntime(root, candidate string) (string, bool) {
-	rootResolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return "", false
+// Search only exact deployment children and the public tools directory.
+// In particular, registering an external folder named windows-media cannot
+// expose a sibling interpreter or its manifest.
+func (p *permittedTools) commandBinary(cfg agenthost.Config, spec packagedToolSpec) (string, string) {
+	dirs := []string{filepath.Join(p.executionContext().Public, "runtimes", spec.Directory)}
+	for _, dir := range stationruntime.PackagedCommandRuntimeRoots(cfg.Windows) {
+		if filepath.Base(dir) == spec.Directory && slices.Contains(cfg.Isolation.ReadOnly, dir) {
+			dirs = append(dirs, dir)
+		}
 	}
-	resolved, err := filepath.EvalSymlinks(candidate)
-	if err != nil {
-		return "", false
+	for _, dir := range dirs {
+		root, err := workspacefs.OpenPath(dir)
+		if err != nil {
+			continue
+		}
+		file, err := workspacefs.OpenRegular(root, spec.File)
+		if err != nil {
+			root.Close()
+			continue
+		}
+		file.Close()
+		var version string
+		if f, err := workspacefs.OpenRegular(root, "runtime-manifest.json"); err == nil {
+			data, e := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+			f.Close()
+			var manifest packagedRuntimeManifest
+			if e == nil && len(data) <= 1<<20 && json.Unmarshal(data, &manifest) == nil && manifest.Files[spec.File] != "" {
+				version = strings.TrimSpace(manifest.Version)
+			}
+		}
+		root.Close()
+		return filepath.Join(dir, spec.File), version
 	}
-	rel, err := filepath.Rel(rootResolved, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", false
-	}
-	info, err := os.Stat(resolved)
-	return resolved, err == nil && info.Mode().IsRegular()
+	return "", ""
 }
 
 // toolIndex reports only concrete, packaged public runtimes.  The agent can
@@ -95,44 +119,22 @@ func (p *projectPluginPolicy) toolIndex(ctx context.Context) projectPluginObserv
 		return projectPluginObservation{Error: "tool_index_id_unknown"}
 	}
 
-	x := p.p.executionContext()
-	runtimeRoots := []string{filepath.Join(x.Public, "runtimes")}
-	// Keep the deployment's single packaged CLI/media directory usable without
-	// copying it into every account. hostConfig admits only its two safe child
-	// directories, so use their parent only after that policy has accepted it.
-	if cfg, err := p.p.hostConfig(); err == nil && cfg.Isolation != nil {
-		for _, mounted := range cfg.Isolation.ReadOnly {
-			base := filepath.Base(mounted)
-			if base == "windows-media" || base == "windows-python-cli" {
-				root := filepath.Dir(mounted)
-				if !slices.Contains(runtimeRoots, root) {
-					runtimeRoots = append(runtimeRoots, root)
-				}
-			}
-		}
+	cfg, err := p.p.hostConfig()
+	if err != nil {
+		return projectPluginObservation{Error: "workspace_mounts_unavailable"}
 	}
+	_, _, executor := p.directoryOperations(cfg)
 	rows := make([]packagedTool, 0, len(packagedToolSpecs))
 	for _, spec := range packagedToolSpecs {
 		if request.ID != "" && request.ID != spec.ID || len(request.Classes) > 0 && !slices.Contains(request.Classes, spec.Class) {
 			continue
 		}
-		binary := filepath.Join(runtimeRoots[0], spec.Directory, spec.File)
-		row := packagedTool{ID: spec.ID, Class: spec.Class, Name: spec.Name, Path: binary, Invocation: "server_windows_process", Repeat: "使用新的request_key再次调用server_windows_process；相同request_key只查询原进程，绝不重放未知执行"}
-		for _, runtimeRoot := range runtimeRoots {
-			candidate := filepath.Join(runtimeRoot, spec.Directory, spec.File)
-			if resolved, ok := containedPublicRuntime(runtimeRoot, candidate); ok {
-				row.Path, row.Available = resolved, true
-				manifestPath := filepath.Join(runtimeRoot, spec.Directory, "runtime-manifest.json")
-				data, err := os.ReadFile(manifestPath)
-				var manifest packagedRuntimeManifest
-				if err == nil && json.Unmarshal(data, &manifest) == nil && manifest.Files != nil && manifest.Files[spec.File] != "" {
-					row.Version = strings.TrimSpace(manifest.Version)
-				}
-				break
-			}
+		binary, version := p.p.commandBinary(cfg, spec)
+		row := packagedTool{ID: spec.ID, Class: spec.Class, Name: spec.Name, Path: binary, Version: version, Available: binary != "", Invocation: "server_windows_process", ExecutionEnabled: executor == "server_windows_process" && binary != "", Repeat: "使用新的request_key再次调用server_windows_process；相同request_key只查询原进程，绝不重放未知执行"}
+		if row.Available {
+			row.VersionCall = `"` + row.Path + `" ` + spec.VersionCommand
+			row.VersionArgv = []string{row.Path, spec.VersionCommand}
 		}
-		row.VersionCall = `"` + row.Path + `" ` + spec.VersionCommand
-		row.VersionArgv = []string{row.Path, spec.VersionCommand}
 		rows = append(rows, row)
 	}
 	proxies, proxyIndexError := []capabilityProxy{}, ""
@@ -177,10 +179,33 @@ func (p *projectPluginPolicy) toolIndex(ctx context.Context) projectPluginObserv
 		"tools":                        rows,
 		"capability_proxies":           proxies,
 		"capability_proxy_index_error": proxyIndexError,
-		"usage":                        "选择已安装的工具后，Windows以server_windows_process(action=start,path=当前会话目录,argv=version_argv或自定义参数)直接启动返回的EXE；不要把EXE路径误作工作目录。Linux运行节点不会把Windows EXE伪装为可执行。项目读写继续用project_list/project_read、server_read/write/edit；桌面、微信、账号、凭据和隔离代理不属于此索引，仍只能使用各自受控能力。",
+		"usage":                        "仅当 execution_enabled 为 true 时，Windows 可用server_windows_process(action=start,path=当前会话目录,argv=version_argv或自定义参数)直接启动返回的EXE；不要把EXE路径误作工作目录。Linux运行节点不会把Windows EXE伪装为可执行。项目读写继续用project_list/project_read、server_read/write/edit；桌面、微信、账号、凭据和隔离代理不属于此索引，仍只能使用各自受控能力。",
 	})
 	if err != nil {
 		return projectPluginObservation{Error: errors.New("tool_index_encode_failed").Error()}
 	}
 	return projectPluginObservation{Value: value}
+}
+
+func (p *permittedTools) scriptPython(ctx context.Context) string {
+	rows, _, installed, err := p.projectPluginCatalog(ctx)
+	if err != nil {
+		return ""
+	}
+	cfg, err := p.hostConfig()
+	if err != nil {
+		return ""
+	}
+	policy := projectPluginPolicy{p: p, catalog: rows, installed: installed}
+	if _, _, executor := policy.directoryOperations(cfg); executor != "server_windows_process" {
+		return ""
+	}
+	for _, spec := range packagedToolSpecs {
+		if spec.Class == "python" {
+			if path, _ := p.commandBinary(cfg, spec); path != "" {
+				return path
+			}
+		}
+	}
+	return ""
 }

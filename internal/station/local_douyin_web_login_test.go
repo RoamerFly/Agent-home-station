@@ -41,6 +41,7 @@ func (w *syntheticDouyinLoginWindow) Close(context.Context) error {
 func newLocalDouyinWebFixture(t *testing.T, extra ...apphost.Registration) (*localHomeFixture, *localDouyinWebLogin) {
 	t.Helper()
 	base := t.TempDir()
+	t.Setenv("LOCALAPPDATA", base)
 	data, home := filepath.Join(base, "host"), filepath.Join(base, "workspace")
 	registry, err := apphost.New(append([]apphost.Registration{douyinapp.New(filepath.Join(data, "apps", "douyin")).Registration()}, extra...)...)
 	if err != nil {
