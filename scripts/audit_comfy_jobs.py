@@ -20,6 +20,23 @@ def linked(path):
     )
 
 
+def job_output(data, key, job):
+    args = job["arguments"]
+    fish = job["context"]["account"]
+    # Same UUID v5 namespace and scope as NewJobRef and localComfyFishHash.
+    ref = str(uuid.uuid5(uuid.NAMESPACE_OID, "Agent-home-station:comfyui:" + key))
+    if not (re.fullmatch("[a-f0-9]{64}", key) and job["id"] == key
+            and job["plugin"] == "comfyui" and job["tool"] == "comfyui.run"
+            and job["state"] == "running" and job.get("remote_id") == ref
+            and re.fullmatch("[a-f0-9]{64}", args.get("binding", ""))
+            and re.fullmatch("[a-zA-Z0-9:_-]{1,96}", args.get("save_node", ""))
+            and isinstance(fish, str) and fish.strip()):
+        return None
+    scope = hashlib.sha256(("station-comfyui:" + fish).encode()).hexdigest()
+    private = data / "tools" / "comfyui" / "private" / scope
+    return private, private / "output" / ("station-" + ref), ref
+
+
 def inspect(data: Path) -> dict:
     if linked(data):
         raise ValueError("redirected data directory")
@@ -35,23 +52,13 @@ def inspect(data: Path) -> dict:
         for key, raw in db.execute("SELECT id,record FROM jobs WHERE plugin='comfyui' AND state='running'"):
             result["running"] += 1
             job = json.loads(raw)
-            args = job["arguments"]
-            fish = job["context"]["account"]
-            # Same UUID v5 namespace and scope as NewJobRef and localComfyFishHash.
-            ref = str(uuid.uuid5(uuid.NAMESPACE_OID, "Agent-home-station:comfyui:" + key))
-            if not (re.fullmatch("[a-f0-9]{64}", key) and job["id"] == key
-                    and job["plugin"] == "comfyui" and job["tool"] == "comfyui.run"
-                    and job["state"] == "running" and job.get("remote_id") == ref
-                    and re.fullmatch("[a-f0-9]{64}", args.get("binding", ""))
-                    and re.fullmatch("[a-zA-Z0-9:_-]{1,96}", args.get("save_node", ""))
-                    and isinstance(fish, str) and fish.strip()):
+            location = job_output(data, key, job)
+            if location is None:
                 result["unverified"] += 1
                 continue
             result["verified_ids"] += 1
-            scope = hashlib.sha256(("station-comfyui:" + fish).encode()).hexdigest()
-            private = data / "tools" / "comfyui" / "private" / scope
+            private, out, ref = location
             journal = private / "jobs.json"
-            out = private / "output" / ("station-" + ref)
             paths = (data / "tools", private.parent.parent, private.parent, private,
                      journal, out.parent, out)
             if any(linked(p) for p in paths) or not private.is_dir():

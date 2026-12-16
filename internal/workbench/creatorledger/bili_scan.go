@@ -45,7 +45,7 @@ func saveBiliScan(ctx context.Context, db *sql.DB, scope string, revision int64,
 	return err
 }
 
-func CloseBiliComments(ctx context.Context, db *sql.DB, scope, work string) error {
+func closeBiliComments(ctx context.Context, db *sql.Tx, scope, work string) error {
 	_, err := db.ExecContext(ctx, `UPDATE event SET
 like_state=CASE WHEN like_state='queued' THEN 'comments_closed' ELSE like_state END,
 reply_state=CASE WHEN reply_state='queued' THEN 'comments_closed' ELSE reply_state END

@@ -514,19 +514,25 @@ func (c *creatorAutomation) collect(ctx context.Context, db *sql.DB, a creatorPl
 		snapshot := biliBrowseComments{}
 		observed := time.Now().UnixMilli()
 		events, err := b.collectCreatorWork(workCtx, a.Cookie, a.ID, item, nil, &snapshot)
-		if err == nil || biliCommentsClosed(err) {
-			if saveErr := saveBiliBrowseComments(ctx, db, a.Scope, item.BVID, snapshot, observed, err); saveErr != nil {
-				return saveErr
-			}
+		closed := biliCommentsClosed(err)
+		if err != nil && !closed {
+			return err
 		}
-		if saveErr := creatorledger.Collect(ctx, db, a.Scope, events, time.Now()); saveErr != nil {
-			return saveErr
+		if !b.interestAccountCurrent(c.chat.home, a) {
+			return errors.New("B 站账号或应用状态已变化")
 		}
-		if biliCommentsClosed(err) {
+		if closed {
+			snapshot = biliBrowseComments{Closed: true}
+		}
+		if err := creatorledger.CommitBiliScan(workCtx, db, a.Scope, item.BVID, creatorledger.BiliObservation{
+			Snapshot: snapshot, Observed: observed, Events: events, Closed: closed,
+		}); err != nil {
+			return err
+		}
+		if closed {
 			result.Closed = append(result.Closed, item.BVID)
-			return creatorledger.CloseBiliComments(ctx, db, a.Scope, item.BVID)
 		}
-		return err
+		return nil
 	}
 	if work != "" {
 		err := collectWork(biliWorkItem{BVID: work})

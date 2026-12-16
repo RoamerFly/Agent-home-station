@@ -1,4 +1,7 @@
 import hashlib
+import os
+from unittest.mock import patch
+from recover_comfy_outputs import recover
 import json
 import sqlite3
 import tempfile
@@ -59,6 +62,42 @@ class ComfyAuditTest(unittest.TestCase):
         report = inspect(self.data)
         self.assertEqual(report["unavailable_paths"], 1)
         self.assertEqual(report["with_files"], 0)
+
+    def test_private_review_and_revocation(self):
+        self.job.update(cancel_requested=False, created="2026-01-01T00:00:00Z")
+        self.save()
+        copy = self.out / "image_00001_.png"
+        (self.out / "synthetic").rename(copy)
+        os.utime(copy, (1775000000, 1775000000))
+        dest = self.data / "recovery"
+        dest.mkdir()
+        visible = {self.job["id"]: ""}
+        original = self.db.read_bytes()
+        with patch("recover_comfy_outputs.verify") as decode:
+            self.assertEqual(recover(self.data, dest, lambda: {}), 0)
+            decode.assert_not_called()
+            answers = iter([visible, {}])
+            with self.assertRaises(ValueError):
+                recover(self.data, dest, lambda: next(answers))
+            self.assertFalse(list(dest.iterdir()))
+            self.assertEqual(recover(self.data, dest, lambda: visible), 1)
+            self.assertEqual(next(dest.rglob("*.png")).read_bytes(), copy.read_bytes())
+            with self.assertRaises(FileExistsError):
+                recover(self.data, dest, lambda: visible)
+        self.assertEqual(original, self.db.read_bytes())
+
+    def test_linked_or_unrelated_output_not_adopted(self):
+        self.job.update(cancel_requested=False, created="2026-01-01T00:00:00Z")
+        self.save()
+        dest = self.data / "recovery"
+        dest.mkdir()
+        visible = {self.job["id"]: ""}
+        copy = self.out / "image_00001_.png"
+        (self.out / "synthetic").rename(copy)
+        os.utime(copy, (1775000000, 1775000000))
+        os.link(copy, self.data / "second")
+        self.assertEqual(recover(self.data, dest, lambda: visible), 0)
+        self.assertFalse(list(dest.iterdir()))
 
     def test_missing_database_never_created(self):
         with self.assertRaises(sqlite3.Error):

@@ -168,10 +168,9 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 		if err := check(); err != nil {
 			return nil, err
 		}
-		if err := saveBiliBrowseComments(scan, db, a.Scope, workID, snapshot, observed, nil); err != nil {
-			return nil, err
-		}
-		return targets, reserveBiliReview(scan, db, a.Scope, workID, events, targets)
+		return targets, creatorledger.CommitBiliScan(scan, db, a.Scope, workID, creatorledger.BiliObservation{
+			Snapshot: snapshot, Observed: observed, Events: events, Review: targets,
+		})
 	}()
 	if err != nil {
 		return err
@@ -218,39 +217,6 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 		}
 		return nil
 	}, func(processed int) { progress("drafting", len(needs), processed) })
-}
-
-func reserveBiliReview(ctx context.Context, db *sql.DB, scope, workID string, events []creatorComment, targets map[string]creatorReplyTarget) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := creatorledger.CollectTx(ctx, tx, scope, events, time.Now()); err != nil {
-		return err
-	}
-	ids := make([]string, 0, len(targets))
-	for id := range targets {
-		ids = append(ids, id)
-	}
-	known, _ := json.Marshal(ids)
-	// Reserve the still-unanswered targets while the lane is held. Later scheduler
-	// runs can continue other comments, while this review survives timeouts.
-	if _, err = tx.ExecContext(ctx, `UPDATE event AS e SET
- draft=CASE WHEN reply_state='review' THEN draft ELSE '' END,reply_state='review'
- WHERE scope=? AND work=? AND can_reply AND operation=''
- AND reply_state IN ('off','queued','failed','skipped','comments_closed','review','cancelled','unavailable','filtered')
- AND NOT `+creatorledger.KeywordMatchSQL+`
- AND (reply_state<>'queued' OR EXISTS(SELECT 1 FROM round WHERE id=e.round AND NOT manual))
- AND id IN (SELECT value FROM json_each(?))`, scope, workID, string(known)); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, `UPDATE event SET reply_state='skipped',draft=''
- WHERE scope=? AND work=? AND reply_state='review' AND id NOT IN (SELECT value FROM json_each(?))`,
-		scope, workID, string(known)); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 func readBiliReviewTargets(ctx context.Context, db *sql.DB, scope, work string, targets map[string]creatorReplyTarget, replace bool) ([]creatorReplyTarget, error) {

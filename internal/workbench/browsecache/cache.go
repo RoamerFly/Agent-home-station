@@ -28,12 +28,31 @@ func Read(ctx context.Context, db *sql.DB, scope, kind, work, page string, into 
 }
 
 func Write(ctx context.Context, db *sql.DB, scope, kind, work, page string, value any, observed int64) error {
+	_, err := write(ctx, db, scope, kind, work, page, value, observed)
+	return err
+}
+
+// WriteTx reports whether this observation is still current so callers can
+// reject associated work when a newer snapshot won the race.
+func WriteTx(ctx context.Context, tx *sql.Tx, scope, kind, work, page string, value any, observed int64) (bool, error) {
+	return write(ctx, tx, scope, kind, work, page, value, observed)
+}
+
+type writer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func write(ctx context.Context, db writer, scope, kind, work, page string, value any, observed int64) (bool, error) {
 	raw, err := json.Marshal(value)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO creator_browse(scope,kind,work,page,payload,checked) VALUES(?,?,?,?,?,?)
+	result, err := db.ExecContext(ctx, `INSERT INTO creator_browse(scope,kind,work,page,payload,checked) VALUES(?,?,?,?,?,?)
  ON CONFLICT(scope,kind,work,page) DO UPDATE SET payload=excluded.payload,checked=excluded.checked
  WHERE excluded.checked>=creator_browse.checked`, scope, kind, work, page, raw, observed)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }

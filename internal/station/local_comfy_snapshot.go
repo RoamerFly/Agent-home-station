@@ -124,6 +124,22 @@ func (h *localChatService) comfyDirectSnapshot(ctx context.Context, requestedID,
 	}
 	view := liveComfyJobSnapshot(ctx, h.projectTools.comfy, job)
 	if view["state"] == "completed" && !job.CancelRequested && len(job.Artifacts) > 0 {
+		// A historical success is not a standing grant to the output.
+		grants, err := h.grants.load()
+		available := err == nil && grants.Media && h.home.artifacts != nil && (appID == "" || h.applicationEnabled(appID))
+		for _, id := range job.Artifacts {
+			if !available || ctx.Err() != nil {
+				available = false
+				break
+			}
+			artifact, readErr := h.home.artifacts.read(id)
+			available = readErr == nil && artifact.ID == id && artifact.Request == job.ID && artifact.Owner == identity.Sender && artifact.Fish == identity.Account
+		}
+		if !available {
+			delete(view, "verification")
+			view["state"], view["persisted_state"] = "artifact_unavailable", job.State
+			return view, nil
+		}
 		view["artifact_ids"] = job.Artifacts
 		if len(job.Artifacts) == 1 {
 			view["artifact_id"] = job.Artifacts[0]

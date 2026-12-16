@@ -157,7 +157,7 @@ func (c *creatorAutomation) advanceDouyin(ctx context.Context, db *sql.DB, a cre
 				wantReply = false
 			}
 			if item.CheckJob {
-				if err := c.continueCreatorDouyinJob(ctx, db, a, event, false, wantReply); err != nil {
+				if err := c.continueCreatorDouyinJob(ctx, db, a, round.ID, event, false, wantReply); err != nil {
 					deferred = err
 				}
 				wantReply = false
@@ -580,16 +580,16 @@ AND (operation<>'' OR reply_state IN ('accepted','uncertain')))`, a.Scope, event
 		}
 		var priorOrigin localDouyinNoticeReplyOrigin
 		if json.Unmarshal(prior.Arguments, &saved) != nil || json.Unmarshal(saved.Draft.Origin, &priorOrigin) != nil ||
-			priorOrigin.NoticeID != origin.NoticeID || priorOrigin.WorkID != origin.WorkID {
+			priorOrigin.NoticeID != origin.NoticeID || priorOrigin.WorkID != origin.WorkID ||
+			priorOrigin.CreatorAccount != origin.CreatorAccount || priorOrigin.TargetID != origin.TargetID ||
+			priorOrigin.TargetAuthorDigest != origin.TargetAuthorDigest || priorOrigin.TargetTextSHA != origin.TargetTextSHA ||
+			priorOrigin.RootID != origin.RootID || saved.Draft.CommentID != draft.CommentID {
 			return apphost.ErrInteractionConflict
 		}
 		if priorOrigin.CreatorRound != round.ID || saved.Draft.Text != draft.Text {
 			priorView, err := host.Action(ctx, actor, prior.ID, "status")
 			if err == nil && priorView.State == "applied" {
-				if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, "draft", saved.Draft.Text); err != nil {
-					return err
-				}
-				return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", "accepted")
+				return creatorledger.MatchDouyinReply(ctx, db, a.Scope, round.ID, event, prior.ID, saved.Draft.Text)
 			}
 			return errors.New("该抖音评论已有原回复作业，请核对原作业回执")
 		}
@@ -603,13 +603,13 @@ AND (operation<>'' OR reply_state IN ('accepted','uncertain')))`, a.Scope, event
 	} else {
 		return err
 	}
-	if err := creatorledger.SaveOutcome(ctx, db, a.Scope, event, "operation", event.Operation); err != nil {
+	if err := creatorledger.BindDouyinReply(ctx, db, a.Scope, round.ID, event); err != nil {
 		return err
 	}
-	return c.continueCreatorDouyinJob(ctx, db, a, event, fresh, true)
+	return c.continueCreatorDouyinJob(ctx, db, a, round.ID, event, fresh, true)
 }
 
-func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, event creatorComment, fresh, allowSubmit bool) error {
+func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sql.DB, a creatorPlatformAccount, roundID string, event creatorComment, fresh, allowSubmit bool) error {
 	host, actor, err := c.chat.interactionHost()
 	if err != nil {
 		return err
@@ -660,7 +660,7 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 		state = "failed"
 	case "draft", "waiting", "pending", "retry_wait":
 		if !allowSubmit && slices.Contains(view.AvailableActions, "submit") {
-			return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", "skipped")
+			return creatorledger.SettleDouyinReply(ctx, db, a.Scope, roundID, event, "skipped")
 		}
 		if view.NextAttemptAt == "" {
 			return fmt.Errorf("抖音回复作业尚未提交：%s", view.Diagnostic)
@@ -670,7 +670,7 @@ func (c *creatorAutomation) continueCreatorDouyinJob(ctx context.Context, db *sq
 	if view.NextAttemptAt != "" && slices.Contains(view.AvailableActions, "resume") {
 		return errCreatorRoundProgress
 	}
-	return creatorledger.SaveOutcome(ctx, db, a.Scope, event, "reply_state", state)
+	return creatorledger.SettleDouyinReply(ctx, db, a.Scope, roundID, event, state)
 }
 
 func (c *creatorAutomation) validateDouyinCreatorReply(ctx context.Context, job pluginhost.Job, draft apphost.InteractionDraft, origin localDouyinNoticeReplyOrigin) error {
@@ -698,8 +698,8 @@ func (c *creatorAutomation) validateDouyinCreatorReply(ctx context.Context, job 
 	var after int64
 	err = db.QueryRowContext(ctx, `SELECT r.manual,r.state,e.draft,COALESCE(d.reply_after,0) FROM round r JOIN event e ON e.round=r.id
  LEFT JOIN manual_action_delay d ON d.scope=e.scope AND d.work=e.work AND d.id=e.id
-WHERE r.scope=? AND r.id=? AND e.work=? AND e.id=? AND e.reply_state='queued'`,
-		scope, origin.CreatorRound, origin.WorkID, origin.NoticeID).Scan(&manual, &state, &text, &after)
+WHERE r.scope=? AND r.id=? AND e.scope=r.scope AND e.work=? AND e.id=? AND e.reply_state='queued' AND e.operation=?`,
+		scope, origin.CreatorRound, origin.WorkID, origin.NoticeID, job.ID).Scan(&manual, &state, &text, &after)
 	if err != nil || (state != "running" && state != "pending") || text != draft.Text {
 		return apphost.ErrInteractionDenied
 	}

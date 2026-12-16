@@ -55,6 +55,16 @@ func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
 	if code != http.StatusOK || restored["result"].(map[string]any)["artifact_ids"] == nil || backend.fetches != 2 {
 		t.Fatalf("completed artifact not restored from snapshot: %d %#v fetches=%d", code, restored, backend.fetches)
 	}
+	grants := f.handler.chat.grants.View()
+	grants.Media = false
+	if _, err := f.handler.chat.grants.Save(grants); err != nil {
+		t.Fatal(err)
+	}
+	code, denied := f.request("POST", route, statusRequest, true)
+	view := denied["result"].(map[string]any)
+	if code != 200 || view["state"] != "artifact_unavailable" || view["persisted_state"] != "completed" || view["artifact_ids"] != nil || view["verification"] != nil || backend.fetches != 2 {
+		t.Fatal("revoked output exposed", code, view)
+	}
 }
 
 func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {

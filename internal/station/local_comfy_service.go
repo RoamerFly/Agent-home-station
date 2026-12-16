@@ -212,7 +212,7 @@ func (s *localComfyService) Use(ctx context.Context, fish, binding string, start
 	}
 	defer func() {
 		release()
-		s.scheduleIdle(id, registration.idleTimeout())
+		s.scheduleIdle(id, registration.Port, registration.idleTimeout())
 	}()
 
 	// This final registration check prevents a job pinned to an old deployment
@@ -670,7 +670,7 @@ func (s *localComfyService) resetStaleJournal(private string) error {
 	return nil
 }
 
-func (s *localComfyService) scheduleIdle(id string, timeout time.Duration) {
+func (s *localComfyService) scheduleIdle(id string, port int, timeout time.Duration) {
 	if timeout <= 0 {
 		return
 	}
@@ -683,6 +683,29 @@ func (s *localComfyService) scheduleIdle(id string, timeout time.Duration) {
 	s.timers[id] = time.AfterFunc(timeout, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 		defer cancel()
+		// Network checks must precede StopIfIdleGuarded: the guard runs
+		// under the process registry lock and ownedClient checks that registry.
+		probe, stopProbe := context.WithTimeout(ctx, 5*time.Second)
+		client, err := s.ownedClient(id, port)
+		idle := false
+		if err == nil {
+			idle = client.QueueIdle(probe)
+			client.CloseIdleConnections()
+		}
+		stopProbe()
+		if !idle {
+			_, live := s.services.ProcessID(id)
+			s.mu.Lock()
+			if s.gens[id] == generation {
+				if live {
+					s.timers[id].Reset(timeout)
+				} else {
+					delete(s.timers, id)
+				}
+			}
+			s.mu.Unlock()
+			return
+		}
 		_, _ = s.services.StopIfIdleGuarded(ctx, id, timeout, func() bool {
 			s.mu.Lock()
 			defer s.mu.Unlock()

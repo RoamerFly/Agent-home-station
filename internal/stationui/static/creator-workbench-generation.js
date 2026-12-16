@@ -5,7 +5,7 @@
     const { element, button, select } = ui;
     const route = "/api/local/project-tools/comfyui/action";
     const key = "station-creator-video:" + app;
-    const terminal = new Set(["completed", "failed", "cancelled", "detached"]);
+    const terminal = new Set(["completed", "failed", "cancelled", "detached", "artifact_unavailable"]);
     const controls = new Set(["string", "integer", "number", "boolean"]);
     const node = element("section", "cw-panel cw-generation");
     const prompt = element("textarea");
@@ -201,6 +201,7 @@
         reported = { original_backend_not_running: "原生成服务未运行。", original_prompt_not_found: "原服务未返回任务记录。",
           original_deployment_changed: "原部署已变化，无法确认生成结果。", original_prompt_id_unavailable: "原任务编号无法核对。" }[result.reason] || "原任务仍待核对。";
       }
+      if (result.state === "artifact_unavailable") reported = "原任务已完成，成品或授权已失效。";
       if (result.state === "failed") reported = result.error || result.diagnostic || result.reason || "生成失败，请查看 ComfyUI 作业。";
     }
     async function run() {
