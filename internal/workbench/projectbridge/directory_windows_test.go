@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"wechat-bot/internal/componentrefs"
@@ -213,5 +215,18 @@ func TestProjectDirectoryRoundTrip(t *testing.T) {
 		if out, err := os.ReadFile(filepath.Join(root, folder, "sub", "demo.txt")); err != nil || string(out) != "contents" {
 			t.Fatal("missing nested file", err)
 		}
+	}
+}
+
+func TestResourceJunction(t *testing.T) {
+	project, other := t.TempDir(), t.TempDir()
+	link := filepath.Join(other, "linked")
+	cmd := exec.Command("cmd.exe", "/d", "/c", "mklink", "/J", link, project)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, output)
+	}
+	if SeparateDirectory(project, filepath.Join(link, "new", "config.json")) || SeparateDirectory(link, filepath.Join(project, "model")) {
+		t.Fatal("junction accepted")
 	}
 }

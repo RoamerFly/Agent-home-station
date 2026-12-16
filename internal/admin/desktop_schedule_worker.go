@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	wechatapp "wechat-bot/connected-apps/wechat/adapter"
 	"wechat-bot/internal/bot"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/linuxnative"
@@ -226,7 +227,7 @@ func (s *stationSchedule) applyReceipt(t *scheduledText, send linuxnative.ToolSe
 		state = "needs_review"
 	}
 	if err == nil && status.ThreadID == target && status.ID != "" && (status.AccountID == "" || status.AccountID == s.account) &&
-		matchesScheduledReceipt(send, status) && (t.Reminder.Job == "" || t.Reminder.Job == status.ID) {
+		wechatapp.MatchesScheduledReceipt(send, status) && (t.Reminder.Job == "" || t.Reminder.Job == status.ID) {
 		t.Reminder.Job = status.ID
 		if send.Kind == "voice" {
 			status = scheduledVoiceReceipt(t.Attachment, status)

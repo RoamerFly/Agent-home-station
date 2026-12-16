@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
-	"slices"
+
 	"time"
 
 	"wechat-bot/internal/apphost"
@@ -28,33 +28,29 @@ func (p *localDouyinWebObservation) readCreatorWorks(ctx context.Context, access
 	manager.mu.Lock()
 	read, service := manager.readWorks, manager.ctx
 	manager.mu.Unlock()
-	result, works, page, err := cursor.ReadPage(ctx, service, read, access.profile, authorize, func() error { return p.creatorWorksAccountChanged(ctx, access) }, localDouyinWebReadError, func(account string) error { return p.admitCreatorAccount(ctx, access, account) })
-	if err != nil {
-		return apphost.ObservationPage{}, err
-	}
-	end := cursor.Offset + len(works)
-	now := time.Now().UTC()
-	if access.record.Memory.Works != "" || access.record.Memory.Comments != "" {
-		saved := make([]localDouyinMemoryRecord, 0, len(works))
-		for _, work := range works {
-			saved = append(saved, localDouyinMemoryRecord{ID: work.ID, Work: work.ID, Label: work.Title, Text: creatorWorkText(work),
-				URL: stationbrowser.DouyinCreatorManageURL, Coverage: "本人作品 · 创作者管理页文字快照", At: now.Format(localDouyinMemoryTime)})
-		}
-		if err := manager.captureMemory(ctx, access.record, douyinMemoryWorks, result.Account, saved); err != nil {
-			return apphost.ObservationPage{}, err
-		}
-	}
-	ids, err := p.creatorWorks.Add(access.connection.AccountID, access.version, cursor.Request, result, works, now)
-	if err != nil {
-		return apphost.ObservationPage{}, err
-	}
-	if err := manager.captureWorksCatalog(ctx, access, cursor, result, works, end); err != nil {
-		return apphost.ObservationPage{}, err
-	}
-	mediaFields := p.mediaFollowUps(ctx, access.record)
-	imagesReady := access.record.ImagesEnabled && slices.ContainsFunc(works, douyincatalog.HasImages) && p.creatorImagesReady(ctx)
-	return cursor.Present(page, works, ids, mediaFields, imagesReady, func(id string, field apphost.ObservationField) bool {
-		return p.webObservationAllowed(access, id, field)
+	return cursor.Load(ctx, service, read, access.profile, authorize, func() error { return p.creatorWorksAccountChanged(ctx, access) }, localDouyinWebReadError, func(account string) error { return p.admitCreatorAccount(ctx, access, account) }, douyincatalog.Destination{
+		Index: &p.creatorWorks, Account: access.connection.AccountID, Grant: access.version,
+		Remember: func(result stationbrowser.DouyinCreatorWorksPage, works []stationbrowser.DouyinCreatorWork, now time.Time) error {
+			if access.record.Memory.Works != "" || access.record.Memory.Comments != "" {
+				saved := make([]localDouyinMemoryRecord, 0, len(works))
+				for _, work := range works {
+					saved = append(saved, localDouyinMemoryRecord{ID: work.ID, Work: work.ID, Label: work.Title, Text: creatorWorkText(work),
+						URL: stationbrowser.DouyinCreatorManageURL, Coverage: "本人作品 · 创作者管理页文字快照", At: now.Format(localDouyinMemoryTime)})
+				}
+				if err := manager.captureMemory(ctx, access.record, douyinMemoryWorks, result.Account, saved); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Save: func(result stationbrowser.DouyinCreatorWorksPage, works []stationbrowser.DouyinCreatorWork, end int) error {
+			return manager.captureWorksCatalog(ctx, access, cursor, result, works, end)
+		},
+		Fields: func() []apphost.ObservationField { return p.mediaFollowUps(ctx, access.record) },
+		Images: func() bool { return access.record.ImagesEnabled && p.creatorImagesReady(ctx) },
+		Allowed: func(id string, field apphost.ObservationField) bool {
+			return p.webObservationAllowed(access, id, field)
+		},
 	})
 }
 

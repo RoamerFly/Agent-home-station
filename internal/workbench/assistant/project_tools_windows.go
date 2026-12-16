@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"slices"
 	"wechat-bot/internal/asrbridge"
 	"wechat-bot/internal/audiobridge"
 	"wechat-bot/internal/documentbridge"
@@ -10,37 +9,17 @@ import (
 	"wechat-bot/internal/rvcbridge"
 	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
+	"wechat-bot/internal/workbench/resourcepolicy"
 )
 
 func (g projectGrant) rights() projectbridge.Rights {
 	return projectbridge.Rights{ID: g.ID, Ops: g.Ops}
 }
+func (g projectGrant) resources() resourcepolicy.Grant {
+	return resourcepolicy.Grant{Rights: g.rights(), Directory: g.Directory, RVC: g.RVC, Voice: g.Voice, Media: g.Media, TTS: g.TTS, ASR: g.ASR, Document: g.Document, DocumentOutput: g.DocumentOutput, Audio: g.Audio}
+}
 func (g projectGrant) allows(op string) bool {
-	if op == rvcbridge.Name {
-		return g.RVC.Allowed(g.Directory) && g.rights().Allows("server_read") && g.rights().Allows("server_write")
-	}
-	if op == voicebridge.Name {
-		return g.Voice.Allowed(g.Directory) && g.rights().Allows("server_write")
-	}
-	if op == mediabridge.Name {
-		return g.Media.Allowed(g.Directory) && g.rights().Allows("server_read")
-	}
-	if op == asrbridge.SpeechName {
-		return g.TTS.PhonemizerHash != "" && g.TTS.Allowed(g.Directory) && g.rights().Allows("server_write")
-	}
-	if op == asrbridge.Name {
-		return g.ASR.Allowed(g.Directory) && g.rights().Allows("server_read")
-	}
-	if op == documentbridge.OutputName {
-		return g.DocumentOutput.Descriptor != "" && g.DocumentOutput.Python != "" && g.rights().Allows("server_read") && g.rights().Allows("server_write")
-	}
-	if op == audiobridge.Name {
-		return g.Audio.Descriptor != "" && g.Audio.Python != "" && g.rights().Allows("server_read") && g.rights().Allows("server_write")
-	}
-	if op == documentbridge.Name {
-		return g.ID != "" && g.Document.Descriptor != "" && g.Document.Python != "" && slices.Contains(g.Ops, "read")
-	}
-	return g.rights().Allows(op)
+	return g.rights().Allows(op) || g.resources().Allows(op)
 }
 func (g projectGrant) tools() []mcptools.Tool {
 	tools := g.rights().Tools()

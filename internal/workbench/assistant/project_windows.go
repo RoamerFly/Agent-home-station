@@ -99,9 +99,27 @@ func (g projectGrant) replacement() string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte("replace-project:"+g.ID)))
 }
 
-func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
+func (s *Store) separateResources(dir string) bool {
+	if c := s.comfy.Load(); c != nil && c.approved.Directory != "" && !projectbridge.SeparateDirectory(dir, c.approved.Directory) {
+		return false
+	}
+	if n := s.public.Load(); n != nil && n.external != nil && !projectbridge.SeparateDirectory(dir, n.external.File) {
+		return false
+	}
+	return true
+}
+
+func (s *Store) separateFromProject(path string) bool {
 	var live projectGrant
-	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Base != g.Base || live.Program != g.Program || live.RVC != g.RVC || live.Voice != g.Voice || live.Media != g.Media || live.TTS != g.TTS || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
+	return s.record(projectRecord, &live, nil) == nil && (live.ID == "" || projectbridge.SeparateDirectory(live.Directory, path))
+}
+
+func (s *Store) projectCurrent(ctx context.Context, g projectGrant) error {
+	if !s.separateResources(g.Directory) {
+		return errProjectChanged
+	}
+	var live projectGrant
+	if ctx.Err() != nil || s.record(projectRecord, &live, nil) != nil || live.ID != g.ID || live.Directory != g.Directory || live.History != g.History || live.Pin != g.Pin || live.Base != g.Base || live.Program != g.Program || live.RVC != g.RVC || live.Voice != g.Voice || live.Media != g.Media || live.TTS != g.TTS || live.ASR != g.ASR || live.Audio != g.Audio || live.DocumentOutput != g.DocumentOutput || live.Document != g.Document || live.Authorization != g.Authorization || !slices.Equal(live.Ops, g.Ops) {
 		return errProjectChanged
 	}
 	v, e := s.projectVersion(ctx, g)
@@ -360,6 +378,9 @@ func (s *Store) projectAction(ctx context.Context, lib chatLibrary, q projectReq
 		return nil, errProjectChanged
 	}
 	dir := filepath.Clean(q.Directory)
+	if !s.separateResources(dir) {
+		return nil, errProjectChanged
+	}
 	if err := q.RVC.Confirm(rvc, dir, slices.Contains(q.Ops, "read") && slices.Contains(q.Ops, "create"), true); err != nil {
 		return nil, err
 	}
@@ -439,6 +460,9 @@ func (s *Store) projectCall(ctx context.Context, g projectGrant, turn string, or
 	validate := func(ctx context.Context) error {
 		if e := check(ctx); e != nil {
 			return e
+		}
+		if !g.allows(op) {
+			return errProjectChanged
 		}
 		now, current, e := s.projectProgram()
 		if e != nil || now != g.Program || !projectbridge.SeparatePackages(g.Directory, current) {

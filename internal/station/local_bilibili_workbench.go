@@ -424,40 +424,12 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		}
 		return job.Execute(ctx)
 	}
-	path, q, page, err := biliplatform.CommentPage(content.OID, content.Type, in.Action, in.Root, in.Sort, in.Page, in.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	in.Page = page
-	data, err := b.api(ctx, path, q, cookie, false)
-	if biliCommentsClosed(err) {
-		return map[string]any{"comments_closed": true}, nil
-	}
-	if err == nil && in.Action == "comments" && in.Kind == "video" {
-		err = b.recordCreatorCommentReceipts(ctx, mid, bvid, data)
-	}
-	if in.Action == "thread" && in.Kind == "video" && in.Page == 1 {
-		rows, _ := data["replies"].([]any)
-		emptyThread := err == nil && len(rows) == 0 && biliplatform.ValidRoot(biliMap(data["root"]), content.OID, content.Type, in.Root)
-		var pause biliBackoff
-		if emptyThread || errors.As(err, &pause) {
-			if local := b.recentBiliThreadReplies(ctx, mid, bvid, in.Root, time.Now()); len(local) > 0 {
-				if data == nil {
-					data = map[string]any{}
-				}
-				data["local_replies"] = local
-				if err != nil {
-					data["thread_warning"] = err.Error()
-					err = nil
-				}
-			}
-		}
-	}
-	rows, _ := data["replies"].([]any)
-	for _, raw := range rows {
-		biliAddCommentMedia(biliMap(raw))
-	}
-	return biliWire(data), err
+	return (biliplatform.Browse{
+		OID: content.OID, Type: content.Type, Kind: in.Kind, Action: in.Action, Root: in.Root, Sort: in.Sort, Page: in.Page, PageSize: in.PageSize,
+		Get: b.platformReader(cookie), Record: func(data map[string]any) error { return b.recordCreatorCommentReceipts(ctx, mid, bvid, data) },
+		Recent: func() []map[string]any { return b.recentBiliThreadReplies(ctx, mid, bvid, in.Root, time.Now()) },
+		Paused: func(err error) bool { var pause biliBackoff; return errors.As(err, &pause) }, Media: biliAddCommentMedia,
+	}).Read(ctx)
 }
 
 func (b *biliWorkbench) operationReceiptPath(requestID string) string {

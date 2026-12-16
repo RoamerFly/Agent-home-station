@@ -354,14 +354,8 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		return nil, errStationChanged
 	}
 	dir := filepath.Clean(q.Directory)
-	external, e := p.externalGrants()
-	if e != nil {
-		return nil, e
-	}
-	for _, v := range external {
-		if !projectbridge.SeparateDirectory(dir, v.Approved.File) {
-			return nil, errExternalProject
-		}
+	if !p.separateResources(dir) {
+		return nil, errDesktopProject
 	}
 	if e := q.Media.Confirm(media, dir, slices.Contains(q.Ops, "read")); e != nil {
 		return nil, e
@@ -424,4 +418,27 @@ func (p *desktopProjects) action(ctx context.Context, q desktopApproval) (any, e
 		return nil, errors.New("无法保存项目授权")
 	}
 	return true, nil
+}
+
+// Caller holds the project lock. All threads share the same filesystem.
+func (p *desktopProjects) separateResources(dir string) bool {
+	workflows, err := p.comfyGrants()
+	if err != nil {
+		return false
+	}
+	for _, g := range workflows {
+		if g.Approved.Directory != "" && !projectbridge.SeparateDirectory(dir, g.Approved.Directory) {
+			return false
+		}
+	}
+	external, err := p.externalGrants()
+	if err != nil {
+		return false
+	}
+	for _, g := range external {
+		if !projectbridge.SeparateDirectory(dir, g.Approved.File) {
+			return false
+		}
+	}
+	return true
 }

@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"path/filepath"
+
 	"wechat-bot/internal/externalbridge"
 )
 
@@ -26,15 +26,8 @@ func (s *Store) externalAction(ctx context.Context, lib chatLibrary, q publicReq
 		if e != nil {
 			return nil, e
 		}
-		if q.Project != "" {
-			// s.chat has already checked the account, project and model identity.
-			var live projectGrant
-			if s.record(projectRecord, &live, nil) != nil || live.ID != q.Project {
-				return nil, errProjectChanged
-			}
-			if rel, err := filepath.Rel(live.Directory, info.File); err == nil && filepath.IsLocal(rel) {
-				return nil, errors.New("登记文件须放在授权项目外，避免密钥被项目工具读取")
-			}
+		if !s.separateFromProject(info.File) {
+			return nil, errors.New("登记文件须放在授权项目外，避免密钥被项目工具读取")
 		}
 	} else {
 		if previous == nil || previous.id != q.Review || previous.scope != page.Scope {
@@ -43,7 +36,7 @@ func (s *Store) externalAction(ctx context.Context, lib chatLibrary, q publicReq
 		info = previous.info
 		if q.Action == "external-grant" {
 			approved, e := info.Select(q.Selected)
-			if e != nil || ctx.Err() != nil || approved.Check(s.ProjectTools) != nil || !s.externalReview.CompareAndSwap(previous, nil) {
+			if e != nil || ctx.Err() != nil || !s.separateFromProject(approved.File) || approved.Check(s.ProjectTools) != nil || !s.externalReview.CompareAndSwap(previous, nil) {
 				return nil, externalbridge.ErrAccess
 			}
 			g := &publicGrant{id: rand.Text(), base: page.Scope, external: &approved}

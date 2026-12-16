@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "wechat",
   "name": "微信",
-  "version": "0.1.68",
+  "version": "0.1.69",
   "host_protocol": 1,
   "application_protocol": 1,
   "host_compatibility": ">=0.1.0 <1.0.0",
@@ -39,7 +39,7 @@
     "share.read"
   ],
   "files": {
-    "CHANGELOG.md": "1a762cfe0590d45dc58127e05d80abdbc9b15dd7904456e6fd38aef57d7dfe2a",
+    "CHANGELOG.md": "6a5e20d9ee9cdac431280363ad93cb19511daa0ea7c433753166ab702b31cdc0",
     "MIGRATION.md": "e3cd9975333c241ff761183bd80d76c9eb825b05bb4e04b6a093dbfae952f2d0",
     "PERMISSIONS.md": "f0051811869c5bc613f145452a4593a55514cde2cb05752094b288734333e319",
     "README.md": "b5be787cb90288a99331bdcdc28951a461cc8874875e75e108363be6de57546f",
@@ -79,6 +79,7 @@
     "adapter/receipt_test.go": "b8010668757c5a8a9ce1bedc7d27a791796979e87fc2d95e874a0805fcc35631",
     "adapter/rollback_receipt.go": "199f1f5e6310f31480c7669e1f51d7a6c8d3f4486dfc0e79fcb995a71ac5d532",
     "adapter/rollback_receipt_test.go": "8f8fc9c1a468d7730b8ac6994e37c54f9f12ed101119d6f411cb17e175877400",
+    "adapter/scheduled_receipt.go": "9dfcf75f684bb2e98db7c84d809c2d8058a4af8843b5bad06a2d30b6a16ea1de",
     "adapter/send_text.go": "88b7afe7bd555f3cf999f904938f6778e0ac136c6c5e6bb8014457c956b58b28",
     "adapter/share_binding.go": "bcbefbcff1ce31359ba25ebe66bf5285eade096323ce669539a39618e7322371",
     "adapter/share_bridge.go": "8be855851a9d85201829d8d4aec6a2667393d007b73f67179fedd75ec2f5b0ba",

@@ -66,6 +66,9 @@ func (s *Store) comfyAction(ctx context.Context, lib chatLibrary, q comfyRequest
 	if q.Comfy != "" || q.Action != "inspect" && q.Action != "grant" {
 		return nil, errConflict
 	}
+	if q.Directory != "" && !s.separateFromProject(q.Directory) {
+		return nil, comfybridge.ErrAccess
+	}
 	info, e := comfybridge.InspectFor(ctx, s.ProjectTools, q.Directory, q.Port, q.Music)
 	if e != nil {
 		return nil, e
@@ -131,7 +134,7 @@ func (s *Store) comfyCall(ctx context.Context, q chatRequest, pin chatPin, cfg s
 	if g := q.grant; g.ID != "" && g.allows("server_write") {
 		save = func(path string, src io.Reader, size int64, digest string) (string, error) {
 			p, catalog, e := s.projectProgram()
-			if e != nil || p != g.Program {
+			if e != nil || p != g.Program || !projectbridge.SeparatePackages(g.Directory, catalog) {
 				return "", errProjectTool
 			}
 			chat := projectbridge.Chat{Rights: g.rights(), State: s.projectAccess(g).State, Authorization: g.Authorization, Program: p}

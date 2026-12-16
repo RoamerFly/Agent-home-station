@@ -113,6 +113,12 @@ func (p *desktopProjects) comfyAction(ctx context.Context, q desktopApproval) (a
 	if pol.Running || old.ID != "" || q.Previous != "" || q.Action != "comfy-inspect" && q.Action != "comfy-grant" {
 		return nil, errDesktopComfy
 	}
+	if q.Directory != "" {
+		project, err := p.load()
+		if err != nil || project.ID != "" && !projectbridge.SeparateDirectory(project.Directory, q.Directory) {
+			return nil, errDesktopComfy
+		}
+	}
 	info, e := comfybridge.InspectFor(ctx, p.tools, q.Directory, q.Port, q.Music)
 	if e != nil {
 		return nil, e
@@ -175,7 +181,7 @@ func (s *projectSession) callComfy(ctx context.Context, args json.RawMessage) (s
 	if s.comfyExport() {
 		save = func(path string, src io.Reader, size int64, digest string) (string, error) {
 			prog, catalog, e := projectbridge.Discover(p.tools)
-			if e != nil || prog != s.grant.Program {
+			if e != nil || prog != s.grant.Program || !projectbridge.SeparatePackages(s.grant.Directory, catalog) {
 				return "", errDesktopProject
 			}
 			return s.grant.CreateProduct(ctx, "wechat", p.tools, catalog, s.trace.TraceID, ordinal, path, src, size, digest, s.check, s.log)

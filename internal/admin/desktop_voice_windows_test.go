@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,8 +135,18 @@ func testDesktopProjectAudioModel(t *testing.T, rvc bool) {
 				s, caller = linked, linked
 			}
 			tools, e := s.List(ctx)
-			if e != nil || len(tools) != 2+len(q.Ops) || tools[len(tools)-1].Name != name || !desktopEphemeral(name) {
-				t.Fatal(e, len(tools))
+			want := []string{projectPrefix + "status", projectPrefix + "write", projectPrefix + "upload_step", projectPrefix + "staged_tasks", name}
+			if rvc {
+				want = append(want, projectPrefix+"read")
+			}
+			got := make([]string, 0, len(tools))
+			for _, tool := range tools {
+				got = append(got, tool.Name)
+			}
+			slices.Sort(want)
+			slices.Sort(got)
+			if e != nil || !slices.Equal(got, want) || !desktopEphemeral(name) {
+				t.Fatal(e, got, want)
 			}
 
 			schema, _ := json.Marshal(tools)

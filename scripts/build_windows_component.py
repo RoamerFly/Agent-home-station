@@ -1107,15 +1107,15 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
         if key == "wechat":
             version = "0.2.2"
             if wechat_runtime is not None:
-                version = "0.2.43"
+                version = "0.2.44"
                 overlay, notices = wechat_overlay(Path(temp), wechat_runtime)
                 command.extend(["-overlay", str(overlay)])
             command.extend(["-tags", "workbench_wechat"])
         if key == "douyin":
-            version = "0.2.42"
+            version = "0.2.43"
             command.extend(["-tags", "workbench_douyin"])
         if key == "bilibili":
-            version = "0.2.73"
+            version = "0.2.74"
             command.extend(["-tags", "workbench_bilibili"])
             source = SOURCE / "internal/workbench/bilibili/capabilities.json"
             capabilities.extend(json.loads(source.read_bytes()))
@@ -1128,6 +1128,14 @@ def build(kind, key, output, wechat_runtime=None, document_runtime=None, documen
             expected = "wechat-bot/internal/workbench/" + ("bili" if key == "bilibili" else key) + "desktop"
             if "wechat-bot/internal/station" in deps or desktops.intersection(deps) != {expected}:
                 raise ValueError("工作台编译依赖越界或缺少独立入口 " + key)
+            required = {"wechat-bot/internal/workbench/resourcepolicy"}
+            if key == "wechat":
+                required.add("wechat-bot/connected-apps/wechat/adapter")
+            else:
+                required.add("wechat-bot/internal/workbench/creatorledger")
+                required.add("wechat-bot/internal/workbench/" + ("biliplatform" if key == "bilibili" else "douyincatalog"))
+            if not required.issubset(deps):
+                raise ValueError("工作台缺少平台业务或专用资源权限检查 " + key)
             command.extend(["-ldflags", "-X main.applicationID=" + key, "./cmd/application-workbench"])
         else:
             command.extend(["-overlay", str(runner_overlay(Path(temp))), "./cmd/project-tool"])

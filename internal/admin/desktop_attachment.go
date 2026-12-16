@@ -149,7 +149,9 @@ func (o stationOriginal) withOriginal(ctx context.Context, use func(*os.File, or
 		o.m.mu.Lock()
 		defer o.m.mu.Unlock()
 		c := o.m.config
-		return c.linked() && !c.ConnectionPaused && c.Companion.Permissions.Remember && stationMediaEnabled(c, before.Kind) && o.scope == o.m.desktopRoundScopeLocked()
+		return c.linked() && !c.ConnectionPaused && c.Companion.Permissions.Remember && permittedRecipient(c, o.thread) &&
+			(!strings.HasSuffix(o.thread, "@chatroom") || c.Companion.Permissions.ObserveGroups) &&
+			stationMediaEnabled(c, before.Kind) && o.scope == o.m.desktopRoundScopeLocked()
 	}}
 	var media linuxnative.VerifiedIncomingMedia
 	if o.playableVoice && before.Kind == "voice" {

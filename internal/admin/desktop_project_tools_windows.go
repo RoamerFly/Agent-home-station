@@ -24,6 +24,7 @@ import (
 	"wechat-bot/internal/tooltask"
 	"wechat-bot/internal/voicebridge"
 	"wechat-bot/internal/workbench/projectbridge"
+	"wechat-bot/internal/workbench/resourcepolicy"
 )
 
 type projectSession struct {
@@ -145,7 +146,7 @@ func (s *projectSession) ValidateGenerationSources(ctx context.Context) error {
 		return errDesktopProject
 	}
 	g, e := p.load()
-	if e != nil || g.ID != s.grant.ID || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.RVC != s.grant.RVC || g.Voice != s.grant.Voice || g.Media != s.grant.Media || g.TTS != s.grant.TTS || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
+	if e != nil || g.ID != s.grant.ID || g.Directory != s.grant.Directory || g.Program != s.grant.Program || g.Thread != s.grant.Thread || g.State != s.grant.State || !slices.Equal(g.Ops, s.grant.Ops) || !p.separateResources(g.Directory) || g.Authorization != s.grant.Authorization || g.Pin != s.grant.Pin || g.DocumentOutput != s.grant.DocumentOutput || g.RVC != s.grant.RVC || g.Voice != s.grant.Voice || g.Media != s.grant.Media || g.TTS != s.grant.TTS || g.ASR != s.grant.ASR || g.Audio != s.grant.Audio || g.Document != s.grant.Document {
 		return errDesktopProject
 	}
 	return nil
@@ -190,21 +191,24 @@ func (s *projectSession) check(ctx context.Context) error {
 
 const projectPrefix = "desktop_project_"
 
+func (g desktopGrant) resources() resourcepolicy.Grant {
+	return resourcepolicy.Grant{Rights: g.Rights, Directory: g.Directory, RVC: g.RVC, Voice: g.Voice, Media: g.Media, TTS: g.TTS, ASR: g.ASR, Document: g.Document, DocumentOutput: g.DocumentOutput, Audio: g.Audio}
+}
 func (s *projectSession) rvcAllowed() bool {
-	return s.trace.PrivateQuote == "" && s.grant.RVC.Allowed(s.grant.Directory) && s.grant.Allows("server_write") && s.grant.Allows("server_read")
+	return s.trace.PrivateQuote == "" && s.grant.resources().Allows(rvcbridge.Name)
 }
 func (s *projectSession) voiceAllowed() bool {
-	return s.trace.PrivateQuote == "" && s.grant.Voice.Allowed(s.grant.Directory) && s.grant.Allows("server_write")
+	return s.trace.PrivateQuote == "" && s.grant.resources().Allows(voicebridge.Name)
 }
 func (g desktopGrant) speechAllowed() bool {
-	return g.TTS.PhonemizerHash != "" && g.TTS.Allowed(g.Directory) && g.Allows("server_write")
+	return g.resources().Allows(asrbridge.SpeechName)
 }
 func (g desktopGrant) audioAllowed() bool {
-	return g.Audio.Descriptor != "" && g.Audio.Python != "" && g.Allows("server_read") && g.Allows("server_write")
+	return g.resources().Allows(audiobridge.Name)
 }
 
 func (g desktopGrant) outputAllowed() bool {
-	return g.DocumentOutput.Descriptor != "" && g.DocumentOutput.Python != "" && g.Allows("server_read") && g.Allows("server_write")
+	return g.resources().Allows(documentbridge.OutputName)
 }
 
 func (s *projectSession) prepareProduct(ctx context.Context, name string, args json.RawMessage) (string, error) {
@@ -278,7 +282,7 @@ func (s *projectSession) prepareProduct(ctx context.Context, name string, args j
 
 func (s *projectSession) mediaPackage() (portablebridge.Package, error) {
 	g := s.grant
-	if s.trace.PrivateQuote != "" || g.ID == "" || !g.Allows("server_read") || !g.Media.Allowed(g.Directory) {
+	if s.trace.PrivateQuote != "" || !g.resources().Allows(mediabridge.Name) {
 		return portablebridge.Package{}, mediabridge.ErrAccess
 	}
 	program, catalog, e := projectbridge.Discover(s.host.tools)
@@ -309,7 +313,7 @@ func (s *projectSession) analyzeMedia(ctx context.Context, args json.RawMessage)
 
 func (s *projectSession) asrPackage() (portablebridge.Package, error) {
 	g := s.grant
-	if !g.Allows("server_read") || !g.ASR.Allowed(g.Directory) {
+	if !g.resources().Allows(asrbridge.Name) {
 		return portablebridge.Package{}, errDesktopProject
 	}
 	program, catalog, e := projectbridge.Discover(s.host.tools)
@@ -339,7 +343,7 @@ func (s *projectSession) transcribe(ctx context.Context, args json.RawMessage) (
 }
 
 func (g desktopGrant) documentAllowed() bool {
-	return g.Document.Descriptor != "" && g.Document.Python != "" && g.Allows("server_read")
+	return g.resources().Allows(documentbridge.Name)
 }
 
 // A missing optional tool must not disable the rest of the project grant.

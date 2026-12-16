@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math/rand/v2"
+
 	"net/http"
 	"strconv"
 	"strings"
@@ -702,84 +702,30 @@ func (c *creatorAutomation) prepareReplies(ctx context.Context, db *sql.DB, a cr
 var errCreatorRoundActionWithdrawn = errors.New("回合操作已撤回")
 
 func (c *creatorAutomation) performBili(ctx context.Context, db *sql.DB, a creatorPlatformAccount, round creatorRound, event creatorComment, field string) error {
-	queued, err := creatorledger.ActionQueued(ctx, db, a.Scope, round.ID, event, field)
-	if err != nil || !queued {
-		return err
-	}
-	after := event.ReplyAfter
-	if field == "like_state" {
-		after = event.LikeAfter
-	}
-	if event.Danmaku {
-		return c.performBiliDanmaku(ctx, db, a, round, event)
-	}
-	if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
-		return err
-	}
 	b := c.chat.home.biliWorkbench
-	if pause, active := b.platformBackoff(time.Now()); active {
-		return pause
-	}
 	lane := c.lane(a.App)
-	if delay := time.Until(lane.nextWrite); delay > 0 {
-		timer := time.NewTimer(delay)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	action := strings.TrimSuffix(field, "_state")
-	text := event.Draft
-	if action == "like" {
-		text = ""
-	}
-	input := biliWorkbenchInput{Action: action, Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID,
-		Liked: action == "like", Message: text, RequestID: localCheckpointKey("creator-platform-action-v1", a.Scope, event.Work, event.ID, action),
-		expectedMID: a.ID, beforeWrite: func() error {
-			if pause, active := b.platformBackoff(time.Now()); active {
+	return (creatorledger.BiliDispatch{
+		Allow: func(after int64) error { return c.actionAllowed(ctx, db, a, round, field, after) },
+		Pause: func() error {
+			if pause, ok := b.platformBackoff(time.Now()); ok {
 				return pause
 			}
-			if err := c.actionAllowed(ctx, db, a, round, field, after); err != nil {
-				return err
-			}
-			queued, err := creatorledger.ActionQueued(ctx, db, a.Scope, round.ID, event, field)
-			if err != nil {
-				return err
-			}
-			if !queued {
-				return errCreatorRoundActionWithdrawn
-			}
-			lane.nextWrite = time.Now().Add(time.Duration(6+rand.IntN(10)) * time.Second)
 			return nil
-		}}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	queued, err = creatorledger.ActionQueued(ctx, db, a.Scope, round.ID, event, field)
-	if err != nil || !queued {
-		return err
-	}
-	out, err := b.execute(ctx, input)
-	if err != nil {
-		return err
-	}
-	receipt := biliMap(out)
-	result := creatorledger.BiliReceipt{
-		State: biliString(receipt["state"]), Prior: biliString(receipt["existing_outcome"]), Failure: biliString(receipt["error"]),
-		Missing: receipt["target_unavailable"] == true, Closed: receipt["comments_closed"] == true,
-		Answered: biliMap(receipt["result"])["already_replied"] == true,
-	}
-	if result.State == "not_submitted" && result.Failure == errCreatorRoundActionWithdrawn.Error() {
-		return nil
-	}
-	if err := creatorledger.SettleBili(ctx, db, a.Scope, round.ID, event, field, result); err != nil {
-		return err
-	}
-	if pause, active := b.platformBackoff(time.Now()); active {
-		return pause
-	}
-	return nil
+		},
+		Danmaku: func() error { return c.performBiliDanmaku(ctx, db, a, round, event) },
+		Lock:    &b.mu, Next: &lane.nextWrite, Withdrawn: errCreatorRoundActionWithdrawn,
+		Execute: func(action, text string, before func() error) (creatorledger.BiliReceipt, error) {
+			out, err := b.execute(ctx, biliWorkbenchInput{Action: action, Kind: "video", BVID: event.Work, Root: event.Root, Target: event.ID,
+				Liked: action == "like", Message: text, RequestID: localCheckpointKey("creator-platform-action-v1", a.Scope, event.Work, event.ID, action),
+				expectedMID: a.ID, beforeWrite: before})
+			if err != nil {
+				return creatorledger.BiliReceipt{}, err
+			}
+			receipt := biliMap(out)
+			return creatorledger.BiliReceipt{State: biliString(receipt["state"]), Prior: biliString(receipt["existing_outcome"]), Failure: biliString(receipt["error"]),
+				Missing: receipt["target_unavailable"] == true, Closed: receipt["comments_closed"] == true, Answered: biliMap(receipt["result"])["already_replied"] == true}, nil
+		},
+	}).Run(ctx, db, a.Scope, round.ID, event, field)
 }
 
 func generateCreatorReplies(ctx context.Context, chat *localChatService, a creatorPlatformAccount, work creatorWorkContext, comments []creatorReplyTarget, requireAll bool) ([]creatorReplyDraft, error) {

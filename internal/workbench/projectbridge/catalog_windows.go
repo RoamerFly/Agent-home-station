@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"golang.org/x/sys/windows"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -51,7 +53,37 @@ func Discover(directory string) (Program, pluginhost.ToolCatalog, error) {
 
 // SeparateDirectory excludes both a tool's tree and any parent that contains it.
 func SeparateDirectory(dir, program string) bool {
-	return filepath.IsAbs(program) && !overlapsProject(dir, program)
+	return !overlapsProject(dir, program) && plainResourcePath(dir) && plainResourcePath(program)
+}
+
+// A configuration, voice or job directory may not exist yet. Check every
+// existing ancestor so a junction cannot turn separate paths into aliases.
+func plainResourcePath(path string) bool {
+	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || strings.Contains(path[2:], ":") {
+		return false
+	}
+	for path = filepath.Clean(path); ; path = filepath.Dir(path) {
+		if path == filepath.Dir(path) {
+			return true
+		}
+		if strings.TrimRight(filepath.Base(path), " .") != filepath.Base(path) {
+			return false
+		}
+		name, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return false
+		}
+		attr, err := windows.GetFileAttributes(name)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return false
+		}
+		if attr&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return false
+		}
+	}
 }
 
 func overlapsProject(a, b string) bool {
@@ -65,6 +97,9 @@ func overlapsProject(a, b string) bool {
 // A newly registered external package may overlap a previously approved
 // project. Recheck before exposing tools, reading inputs or committing output.
 func SeparatePackages(dir string, catalog pluginhost.ToolCatalog) bool {
+	if !plainResourcePath(dir) {
+		return false
+	}
 	for _, registered := range catalog.RegisteredDirectories() {
 		if !SeparateDirectory(dir, registered) {
 			return false

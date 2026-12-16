@@ -28,7 +28,7 @@ func SaveOutcome(ctx context.Context, db *sql.DB, scope string, event Comment, f
 }
 func ActionQueued(ctx context.Context, db *sql.DB, scope, round string, event Comment, field string) (bool, error) {
 	var like, reply, draft string
-	err := db.QueryRowContext(ctx, "SELECT like_state,reply_state,draft FROM event WHERE scope=? AND round=? AND work=? AND id=?",
+	err := db.QueryRowContext(ctx, "SELECT like_state,reply_state,draft FROM event WHERE scope=? AND round=? AND work=? AND id=? AND EXISTS(SELECT 1 FROM round r WHERE r.scope=event.scope AND r.id=event.round AND r.state IN ('running','pending'))",
 		scope, round, event.Work, event.ID).Scan(&like, &reply, &draft)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

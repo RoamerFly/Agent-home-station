@@ -154,7 +154,7 @@ func (s *localProjectTools) nativeAudioPackage(kind workshop, a workshopApproval
 		return pkg, nil
 	}
 	tool, pkg := asrbridge.Discover(dir, catalog)
-	if tool != a.speechApproval(kind).Tool || tool.Descriptor != a.Manifest {
+	if tool != a.speechApproval(kind).Tool || tool.Descriptor != a.Manifest || !s.separateSpeech(a.speechApproval(kind), a.Caller) {
 		return portablebridge.Package{}, asrbridge.ErrAccess
 	}
 	return pkg, nil
