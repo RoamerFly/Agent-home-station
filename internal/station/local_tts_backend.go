@@ -3,7 +3,7 @@ package station
 // This file is the narrow, host-owned boundary for local GPT-SoVITS speech in
 // the application-independent station.  It deliberately starts no web server
 // and accepts neither a model path nor a command from the chat model.  Every
-// run is a one-shot hidden LPAC child bound to a single administrator-registered
+// run uses a hidden offline LPAC child bound to a single administrator-registered
 // voice.  In particular, a missing or changed named voice is an error: it may
 // never fall back to the character/default voice.
 
@@ -131,12 +131,13 @@ type localTTSService struct {
 	// A stable writable mount is important on Windows: LPAC derives its token
 	// from the mount set. One in-flight execution per backend also prevents a
 	// second request from observing the first request's transient output.
-	runGate chan struct{}
+	runGate  chan struct{}
+	cpu      *speechCPUWorker
+	lifetime context.Context
 }
 
-// newLocalTTSBackend is intentionally a one-shot worker rather than a warmed
-// resident process: GPT-SoVITS is selected by one private voice binding, and
-// leaving a server alive would retain a voice/model outside the durable task.
+// GPU jobs are always one-shot. Short speech can reuse a voice-bound CPU
+// process until its idle timer, application shutdown or broker deadline.
 func newLocalTTSBackend(dataDir, editableRoot string, catalog string) localTTSBackend {
 	exe, _ := os.Executable()
 	service := newLocalTTSBackendAt(dataDir, editableRoot, filepath.Dir(exe))
@@ -239,6 +240,21 @@ func (s *localTTSService) run(ctx context.Context, fish, binding string, registr
 	case <-ctx.Done():
 		return localTTSResult{}, ctx.Err()
 	}
+	// Recheck after queueing: voice settings may change while another job runs.
+	latest, err := s.loadRegistration(ctx)
+	if err != nil || localTTSBinding(latest) != binding || latest.verifyResources(voice) != nil {
+		s.stopSpeechCPU()
+		return localTTSResult{}, errors.New("station_speech_deployment_changed")
+	}
+	cpu := useSpeechCPU(registration, text)
+	key := mediaspec.SpeechSHA256([]byte(fish + "\n" + binding + "\n" + voice.ID + "\n" + language))
+	if cpu {
+		registration.Device = "cpu"
+		if s.cpu.reusable(key, time.Now()) {
+			return s.runSpeechCPU(ctx, fish, binding, registration, voice, text, language, speed)
+		}
+	}
+	s.stopSpeechCPU()
 	// Keep this writable mount stable for a given fish and voice version. A
 	// random MkdirTemp root would continuously mint distinct LPAC identities and
 	// leave ACL entries on the interpreter/model files. Each invocation still
@@ -255,18 +271,27 @@ func (s *localTTSService) run(ctx context.Context, fish, binding string, registr
 	if err != nil {
 		return localTTSResult{}, errors.New("station_speech_private_directory_unavailable")
 	}
-	defer os.RemoveAll(work)
+	owned := true
+	defer func() {
+		if owned {
+			os.RemoveAll(work)
+		}
+	}()
 	parameters := filepath.Join(work, "parameters.json")
 	output := filepath.Join(work, "speech.wav")
 	parametersJSON, _ := json.Marshal(map[string]any{"speed_factor": speed})
 	if err := os.WriteFile(parameters, parametersJSON, 0600); err != nil {
 		return localTTSResult{}, errors.New("station_speech_request_write_failed")
 	}
+	initialText := text
+	if cpu {
+		initialText = "pending"
+	}
 	argv := []string{registration.Python, registration.Runner,
 		"--project", registration.Project, "--models", registration.BaseModels,
 		"--gpt", voice.GPT, "--sovits", voice.SoVITS,
 		"--reference", voice.Reference, "--prompt-text-file", voice.Prompt,
-		"--text", text, "--text-lang", language, "--prompt-lang", voice.PromptLanguage,
+		"--text", initialText, "--text-lang", language, "--prompt-lang", voice.PromptLanguage,
 		"--device", registration.Device, "--version", "v2", "--parameters", parameters,
 		"--output", output,
 	}
@@ -292,6 +317,11 @@ func (s *localTTSService) run(ctx context.Context, fish, binding string, registr
 		return localTTSResult{}, errors.New("station_speech_private_directory_unavailable")
 	}
 	config.Windows.Spool = spool
+	if cpu {
+		owned = false
+		s.startSpeechCPU(key, work, config, argv, localTTSEnvironment(registration, work))
+		return s.runSpeechCPU(ctx, fish, binding, registration, voice, text, language, speed)
+	}
 	bounded, cancel := context.WithTimeout(ctx, localTTSDefaultTimeout)
 	defer cancel()
 	log, _, runErr := agenthost.RunSpeechIsolated(bounded, config, work, argv, localTTSEnvironment(registration, work))
@@ -307,6 +337,13 @@ func (s *localTTSService) run(ctx context.Context, fish, binding string, registr
 	// The broker returned a terminal receipt. Drop its plaintext argv and logs;
 	// only the verified result and input digest belong in the durable job record.
 	defer os.RemoveAll(spool)
+	return s.checkedSpeech(ctx, binding, registration, voice, text, speed, output, log)
+}
+
+func (s *localTTSService) checkedSpeech(ctx context.Context, binding string, registration localTTSRegistration, voice localTTSVoiceRegistration, text string, speed float64, output string, log []byte) (localTTSResult, error) {
+	if err := ctx.Err(); err != nil {
+		return localTTSResult{}, err
+	}
 	var reported mediaspec.GPTSoVITSResult
 	lines := bytes.Split(bytes.TrimSpace(log), []byte("\n"))
 	if len(lines) == 0 || strictjson.DecodeKnownFields(lines[len(lines)-1], &reported) != nil {

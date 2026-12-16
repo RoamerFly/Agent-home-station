@@ -11,6 +11,35 @@ from register_gpt_sovits import copy_verified, register
 
 
 class GPTSoVITSTests(unittest.TestCase):
+    def test_cpu_session_only_reuses_voice_model_and_rejects_path_input(self):
+        from gpt_sovits_tts import _module
+        import os
+        with tempfile.TemporaryDirectory() as tmp, patch.object(os, 'environ', os.environ.copy()):
+            root = Path(tmp)
+            args = SimpleNamespace(output=root / 'pending.wav', device='cpu', half=False,
+                                   version='v2', overwrite=False)
+            control = root / 'next.json'
+            def job(i):
+                return dict(id=f'{i:032x}', text=f'line {i}', language='zh', speed=i / 2)
+            control.write_text(json.dumps(job(1)))
+            sessions = []
+            def synthesize(request, cache):
+                self.assertEqual(os.environ['CUDA_VISIBLE_DEVICES'], '-1')
+                sessions.append(cache)
+                i = len(sessions)
+                self.assertEqual(request.text, job(i)['text'])
+                self.assertEqual(json.loads(request.parameters.read_bytes()), {'speed_factor': i / 2})
+                control.write_text(json.dumps(job(2) if i == 1 else dict(job(3), output='not-allowed')))
+                return {'line': i}
+            with patch.object(_module, 'synthesize', side_effect=synthesize):
+                with self.assertRaisesRegex(ValueError, 'invalid_station_speech_job'):
+                    _module.cpu_session(args)
+            self.assertEqual(len(sessions), 2)
+            self.assertIs(sessions[0], sessions[1])
+            for i in (1, 2):
+                self.assertEqual(json.loads((root / f'{i:032x}.done').read_bytes()), {'line': i})
+            self.assertFalse(list(root.glob('*.json')))
+
     def test_windows_decoder_preserves_slice_channels_and_other_errors(self):
         original=Mock(side_effect=ImportError('TorchCodec is required'))
         module=SimpleNamespace(torchaudio=SimpleNamespace(load=original))

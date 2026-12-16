@@ -44,7 +44,7 @@ class Wire:
                 if method == "initialize":
                     initialized = True
                     result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                              "serverInfo": {"name": "speech", "version": "0.3.6"}}
+                              "serverInfo": {"name": "speech", "version": "0.3.7"}}
                 elif method == "ping" and initialized:
                     result = {}
                 elif method == "tools/list" and initialized:

@@ -1,6 +1,7 @@
 """Stage and update a Windows release, restarting its existing workstation."""
 
 import argparse
+import hashlib
 import http.cookiejar
 import ctypes
 from ctypes import wintypes
@@ -146,6 +147,45 @@ def packages(root, area, descriptor):
         json.loads(physical(item).read_text(encoding="utf-8-sig"))["id"]: item.parent
         for item in (root / area).glob(f"*/{descriptor}")
     }
+
+
+SPEECH_REGISTRATION = Path("data/publictools/registrations/station-speech.json")
+
+
+def upgrade_station_speech(candidate, release, work, files):
+    """Explicitly migrate a matched bundled runner without changing voice settings."""
+    package = packages(release, "publictools", "plugin.json")["station-speech"]
+    staged = packages(candidate, "publictools", "plugin.json")["station-speech"]
+    control = Path("runtime/control")
+    name = "gpt_sovits.py"
+    manifest = "runtime-manifest.json"
+
+    def verify(root):
+        runner = physical(root / control / name)
+        info = json.loads(physical(root / control / manifest).read_bytes())
+        if (info.get("policy") != "station-speech-runner-v1" or
+                info.get("files") != {name: digest(runner)}):
+            raise ValueError("Invalid bundled speech runner")
+        return runner
+
+    old, new = verify(package), verify(staged)
+    if digest(new) != digest(SCRIPTS.parent / "plugins/speech/runtime" / name):
+        raise ValueError("Speech runner does not match reviewed source")
+    registration = physical(release / SPEECH_REGISTRATION)
+    original = registration.read_bytes()
+    data = json.loads(original)
+    if Path(data["runner"]) != old or data.get("runner_sha256") != digest(old):
+        raise ValueError("Speech registration changed or uses a custom runner")
+    for file in (name, manifest):
+        files[(package / control / file).relative_to(release)] = staged / control / file
+    updated = work / "station-speech.json"
+    data["runner_sha256"] = digest(new)
+    raw = original.replace(digest(old).encode(), digest(new).encode())
+    if json.loads(raw) != data:
+        raise ValueError("Ambiguous speech registration")
+    updated.write_bytes(raw)
+    files[SPEECH_REGISTRATION] = updated
+    return hashlib.sha256(original).hexdigest()
 
 
 def payload(candidate, release):
@@ -578,6 +618,8 @@ def main():
     parser.add_argument("--wechat-runtime", type=Path)
     parser.add_argument("--media-directory", type=Path)
     parser.add_argument("--test", action="store_true")
+    parser.add_argument("--upgrade-station-speech", action="store_true",
+                        help="Upgrade the bundled station speech runner and its matching local digest pin")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--keep-stopped", action="store_true", help="Apply and verify files without starting account services")
     parser.add_argument("--timeout", type=float, default=90)
@@ -643,6 +685,9 @@ def update(args, release, work):
         raise ValueError("Candidate migration manifest is invalid")
     verify_source_lineage(release, candidate)
     files = payload(candidate, release)
+    pin = None
+    if getattr(args, "upgrade_station_speech", False):
+        pin = upgrade_station_speech(candidate, release, work, files)
     if SOURCE_MANIFEST in files or (candidate / SOURCE_MANIFEST).exists():
         verified_native(candidate / SOURCE_MANIFEST.parent)
     check_active_paths(release, files.values())
@@ -678,6 +723,8 @@ def update(args, release, work):
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     process = None
     try:
+        if pin and digest(release / SPEECH_REGISTRATION) != pin:
+            raise RuntimeError("Voice settings changed during update")
         for relative, source in files.items():
             transaction.install(relative, source)
         report = check(release, work / "release-check.json", candidate_report.get("station"))

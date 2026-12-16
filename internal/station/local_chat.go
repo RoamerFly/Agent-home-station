@@ -93,6 +93,9 @@ func newLocalChatService(home *localHomeService) *localChatService {
 			tts:   newLocalTTSBackend(home.dataDir, home.root, home.toolPackages),
 			audio: newLocalAudioCppService(home.dataDir, home.root, home.toolPackages),
 		}}
+	if speech, ok := h.projectTools.tts.(*localTTSService); ok {
+		speech.lifetime = ctx
+	}
 	h.projectTools.grants = h.grants
 	h.projectTools.conversation = h.conversation
 	h.followups = &localTaskFollowupWorker{service: h, wake: make(chan struct{}, 1), done: make(chan struct{})}

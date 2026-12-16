@@ -145,7 +145,7 @@ func legacySpeechPackageFixture(t *testing.T) string {
 		}
 		from := "../../plugins/speech"
 		switch name {
-		case "capabilities.json", "README.md", "MIGRATION.md", "PERMISSIONS.md", "CHANGELOG.md", "runtime/main.py":
+		case "capabilities.json", "README.md", "MIGRATION.md", "PERMISSIONS.md", "CHANGELOG.md", "runtime/main.py", "runtime/gpt_sovits.py":
 			from = root
 		}
 		raw, err := os.ReadFile(filepath.Join(from, name))

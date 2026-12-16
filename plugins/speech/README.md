@@ -1,6 +1,6 @@
 # 旧语音工具兼容说明
 
-`speech` 0.3.6 仅保留旧配置迁移与兼容资源。当前清单中的四项操作均为 `migration-pending`，不会出现在工具列表中。直接请求旧入口将返回 `speech_plugin_migration_required`，不调用模型、训练服务或微信。
+`speech` 0.3.7 仅保留旧配置迁移与兼容资源。当前清单中的四项操作均为 `migration-pending`，不会出现在工具列表中。直接请求旧入口将返回 `speech_plugin_migration_required`，不调用模型、训练服务或微信。
 
 - 需要原有命名声线时，使用 `station-speech`，由主人重新核对声线 ID、模型、参考录音与授权。
 - 需要独立离线朗读或转写时，可选 `audio-cpp` 和适配的本机模型。它使用自身的声线，不自动代替原命名声线。

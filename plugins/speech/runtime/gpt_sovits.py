@@ -113,6 +113,7 @@ def parser():
     p.add_argument('--prompt-lang', default='all_zh')
     p.add_argument('--parameters', type=Path, help='JSON object forwarded to TTS.run; explicit fields override defaults')
     p.add_argument('--overwrite', action='store_true')
+    p.add_argument('--station-cpu-session-v1', action='store_true', help=argparse.SUPPRESS)
     return p
 
 
@@ -152,7 +153,7 @@ def prepare(args):
     return request
 
 
-def synthesize(args):
+def synthesize(args, session=None):
     request = prepare(args)
     # Capture inputs before inference and prove they did not change while the
     # worker was running. The host independently checks these same bindings.
@@ -184,8 +185,9 @@ def synthesize(args):
     os.environ.setdefault('G2PW', '0')
     os.environ['version'] = args.version
     os.chdir(args.project)
-    sys.path[:0] = [str(args.project), str(args.project/'GPT_SoVITS')]
-    if args.packages is not None:
+    if not session:
+        sys.path[:0] = [str(args.project), str(args.project/'GPT_SoVITS')]
+    if not session and args.packages is not None:
         # Keep GPT-SoVITS' Transformers stack separate from YuE's stack.
         sys.path.insert(0, str(args.packages))
     import torch
@@ -205,7 +207,14 @@ def synthesize(args):
         'cnhuhbert_base_path':str(args.models/'chinese-hubert-base')}})
     with inference_temporary_directory(args.output.parent) as tmp:
         config.configs_path = str(Path(tmp)/'tts.yaml')
-        model = TTS(config)
+        if session is None:
+            model = TTS(config)
+        elif 'model' not in session:
+            torch.set_num_threads(4)
+            model = session['model'] = TTS(config)
+        else:
+            model = session['model']
+            model.configs.configs_path = config.configs_path
         chunks, rate = [], None
         for sr, audio in model.run(request):
             if rate is not None and rate != sr:
@@ -234,5 +243,62 @@ def synthesize(args):
             'wechat_sends':0}
 
 
+def cpu_session(args):
+    '''One offline process per registered voice. No paths or model options over IPC.'''
+    if args.device != 'cpu' or args.half or args.version != 'v2' or args.overwrite:
+        raise ValueError('station_cpu_session_requires_cpu_v2')
+    from contextlib import redirect_stdout, redirect_stderr
+    import time
+
+    class Quiet:
+        def write(self, value):
+            return len(value)
+        def flush(self):
+            pass
+        def isatty(self):
+            return False
+
+    os.environ.update(CUDA_VISIBLE_DEVICES='-1', OMP_NUM_THREADS='4', MKL_NUM_THREADS='4',
+                      OPENBLAS_NUM_THREADS='1', TOKENIZERS_PARALLELISM='false')
+    work = args.output.parent.resolve(strict=True)
+    control = work / 'next.json'
+    cache = {}
+    while True:
+        try:
+            raw = control.read_bytes()
+        except FileNotFoundError:
+            time.sleep(0.10)
+            continue
+        control.unlink()
+        job = json.loads(raw.decode('utf8'))
+        if set(job) != {'id', 'text', 'language', 'speed'} or not re.fullmatch('[0-9a-f]{32}', job['id']):
+            raise ValueError('invalid_station_speech_job')
+        if not isinstance(job['text'], str) or not isinstance(job['language'], str):
+            raise ValueError('invalid_station_speech_input')
+        speed = job['speed']
+        if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0:
+            raise ValueError('invalid_station_speech_speed')
+        args.text, args.text_lang = job['text'], job['language']
+        args.output = work / (job['id'] + '.wav')
+        args.parameters = work / (job['id'] + '.json')
+        with args.parameters.open('x', encoding='utf8') as f:
+            json.dump({'speed_factor': speed}, f)
+        # Upstream logs include the spoken text. Keep it out of broker
+        # logs while this process waits for another request.
+        with redirect_stdout(Quiet()), redirect_stderr(Quiet()):
+            receipt = synthesize(args, cache)
+        args.parameters.unlink()
+        partial = work / (job['id'] + '.tmp')
+        with partial.open('x', encoding='utf8') as f:
+            json.dump(receipt, f)
+        args.text = ''
+        del raw, job, receipt
+        partial.rename(partial.with_suffix('.done'))
+
+
 if __name__ == '__main__':
-    print(json.dumps(synthesize(parser().parse_args()), ensure_ascii=False))
+    options = parser().parse_args()
+    if options.station_cpu_session_v1:
+        cpu_session(options)
+    else:
+        print(json.dumps(synthesize(options), ensure_ascii=False))

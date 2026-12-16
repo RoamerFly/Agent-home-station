@@ -14,6 +14,34 @@ from update_windows_release import EXE, MIGRATION, SERVER, SOURCE_MANIFEST, BotC
 
 
 class UpdateTests(unittest.TestCase):
+    def test_upgrade_station_speech_preserves_voice_settings_and_refuses_changed_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            live, staged = work / "live", work / "staged"
+            name = "gpt_sovits.py"
+            source = updater.SCRIPTS.parent / "plugins/speech/runtime" / name
+            for root, content in ((live, b"previous"), (staged, source.read_bytes())):
+                package = root / "publictools/station-speech"
+                control = package / "runtime/control"
+                control.mkdir(parents=True)
+                updater.write_json(package / "plugin.json", {"id": "station-speech"})
+                (control / name).write_bytes(content)
+                updater.write_json(control / "runtime-manifest.json", {
+                    "policy": "station-speech-runner-v1", "files": {name: updater.digest(control / name)}})
+            runner = live / "publictools/station-speech/runtime/control" / name
+            config = dict(runner=str(runner), runner_sha256=updater.digest(runner), default_voice_id="test", device="cuda")
+            reg = live / updater.SPEECH_REGISTRATION
+            updater.write_json(reg, config)
+            files = {}
+            updater.upgrade_station_speech(staged, live, work, files)
+            self.assertEqual(len(files), 3)
+            self.assertEqual(json.loads(reg.read_bytes()), config)
+            self.assertEqual(json.loads(files[updater.SPEECH_REGISTRATION].read_bytes()),
+                             dict(config, runner_sha256=updater.digest(source)))
+            updater.write_json(reg, dict(config, runner_sha256="invalid"))
+            with self.assertRaises(ValueError):
+                updater.upgrade_station_speech(staged, live, work, {})
+
     def test_release_environment_drops_standalone_override(self):
         with patch.dict(os.environ, {"AGENT_STATION_URL": "disabled"}):
             self.assertNotIn("AGENT_STATION_URL", updater.release_environment())
