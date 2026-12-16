@@ -32,10 +32,12 @@ var (
 
 // Points is yuan per USD in ten-thousandths. Convert the bank's per-100 quote once.
 type Quote struct {
-	Source    Source
-	Published time.Time
-	Points    int64
-	Change    *int64
+	Source             Source
+	Published          time.Time
+	Points             int64
+	Change             *int64
+	DateOnly           bool
+	PreviousTradingDay string
 }
 
 func units(raw string, places int) (int64, error) {
@@ -149,7 +151,7 @@ func Parse(source Source, body string, fetched time.Time) (Quote, error) {
 	switch source {
 	case Mid:
 		q, err = parseMid(body)
-	case Bank:
+	case Bank, BankIndex:
 		q, err = parseBank(body)
 	default:
 		return Quote{}, ErrFormat
@@ -174,13 +176,17 @@ func PreviousDay(source Source, day time.Time) time.Time {
 	return prev
 }
 
-func comparison(q, prev Quote) string {
-	if prev.Points < 10000 || prev.Points >= 1000000 || prev.Source != q.Source || date(prev.Published) != date(PreviousDay(q.Source, q.Published)) {
-		return "暂无法对比"
+func Comparable(q, prev Quote) bool {
+	expected := date(PreviousDay(q.Source, q.Published))
+	if q.Source == Mid && q.PreviousTradingDay != "" {
+		expected = q.PreviousTradingDay
 	}
+	return prev.Points >= 10000 && prev.Points < 1000000 && prev.Source == q.Source && date(prev.Published) == expected && prev.Published.Before(q.Published) && (q.Source == Bank || q.Change != nil && *q.Change == q.Points-prev.Points)
+}
+
+func comparison(q, prev Quote) string {
 	diff := q.Points - prev.Points
-	// Do not infer a trading calendar from gaps in the local history.
-	if q.Source == Mid && (q.Change == nil || *q.Change != diff) {
+	if !Comparable(q, prev) {
 		return "暂无法对比"
 	}
 	label := "较前一日"
@@ -211,11 +217,16 @@ func Report(day time.Time, now, previous map[Source]Quote) string {
 			parts = append(parts, title+"当日数据暂无法核对")
 			continue
 		}
+		stamp := q.Published.In(china).Format("15:04")
 		action := " 发布"
+		if q.DateOnly {
+			stamp = "历史数据"
+			action = "（当日）"
+		}
 		if src == Bank {
 			action = " 更新"
 		}
-		parts = append(parts, fmt.Sprintf("%s%s%s%s\n1美元兑换%d.%04d元人民币，%s", title, provider, q.Published.In(china).Format("15:04"), action, q.Points/10000, q.Points%10000, comparison(q, previous[src])))
+		parts = append(parts, fmt.Sprintf("%s%s%s%s\n1美元兑换%d.%04d元人民币，%s", title, provider, stamp, action, q.Points/10000, q.Points%10000, comparison(q, previous[src])))
 	}
 	return strings.Join(parts, "\n\n") + "\n\n数字变大表示人民币贬值，变小表示升值。中间价是官方参考，卖美元给银行看现汇买入价，实际成交以经办银行当笔报价为准。"
 }

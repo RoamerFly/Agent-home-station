@@ -150,7 +150,8 @@ type pluginJobState struct {
 	CancelState               string             `json:"cancel_state,omitempty"`
 }
 type agentTask struct {
-	DesktopRoundScope string `json:"desktop_round_scope,omitempty"`
+	WorkflowDiagnostic string `json:"workflow_diagnostic,omitempty"`
+	DesktopRoundScope  string `json:"desktop_round_scope,omitempty"`
 	// Console retries are new task attempts. The original native source and
 	// previous execution stay in their audit records.
 	RoundRetry             bool                          `json:"round_retry,omitempty"`

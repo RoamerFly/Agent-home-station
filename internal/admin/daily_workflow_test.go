@@ -102,10 +102,16 @@ func dailyWorkflowFixture(t *testing.T, sameGroup bool) (*Manager, *permittedToo
 }
 
 func TestDailyWorkflowEndToEnd(t *testing.T) {
-	for _, mode := range []string{"pass", "same_group", "repair", "missing", "revoke", "cancel", "not_current", "timeout", "rollback"} {
+	for _, mode := range []string{"pass", "same_group", "repair", "missing", "bank_backup", "both_failed", "hot_cache", "revoke", "cancel", "not_current", "timeout", "rollback"} {
 		t.Run(mode, func(t *testing.T) {
 			m, p, n, parent, in := dailyWorkflowFixture(t, mode == "same_group")
 			calls := map[string]int{}
+			if mode == "hot_cache" {
+				child, _ := m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+				if _, err := m.rateHistory(child, dailyrate.Quote{Source: dailyrate.Mid, Published: dailyrate.PreviousDay(dailyrate.Mid, time.Now()), Points: 69990}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			p.webPageReader = func(ctx context.Context, u string, _ int64, _ time.Duration) ([]byte, string, string, error) {
 				calls[u]++
 				now := time.Now().In(time.FixedZone("CN", 28800))
@@ -116,7 +122,7 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 						if calls[u] == 1 {
 							return []byte("broken"), "text/html", u, nil
 						}
-					case "missing":
+					case "missing", "both_failed":
 						return nil, "", "", &mcptools.WebError{Status: 404, Code: "http_status"}
 					case "timeout":
 						if calls[u] == 1 {
@@ -132,8 +138,17 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					return []byte(fmt.Sprintf(`{"head":{"rep_code":"200"},"data":{"lastDate":"%s"},"records":[{"vrtEName":"USD/CNY","vrtName":"美元/人民币","price":"7.0000"}]}`, now.Format("2006-01-02 15:04"))), "application/json", u, nil
-				case string(dailyrate.Bank):
+					return []byte(fmt.Sprintf(`{"head":{"rep_code":"200"},"data":{"lastDate":"%s"},"records":[{"vrtEName":"USD/CNY","vrtName":"美元/人民币","price":"7.0000","isShowBp":true,"bpDouble":10}]}`, now.Format("2006-01-02 15:04"))), "application/json", u, nil
+				case string(dailyrate.MidHistory):
+					if mode == "both_failed" {
+						return nil, "", "", &mcptools.WebError{Status: 404, Code: "http_status"}
+					}
+					day := now.Format(time.DateOnly)
+					return []byte(fmt.Sprintf(`{"head":{"rep_code":"200"},"data":{"pageNum":1,"endDate":"%s","currency":"USD/CNY","searchlist":["USD/CNY"]},"records":[{"date":"%s","values":["7.0000"]},{"date":"%s","values":["6.9990"]}]}`, day, day, now.AddDate(0, 0, -5).Format(time.DateOnly))), "application/json", u, nil
+				case string(dailyrate.Bank), string(dailyrate.BankIndex):
+					if mode == "bank_backup" && u == string(dailyrate.Bank) {
+						return nil, "", "", &mcptools.WebError{Status: 410, Code: "http_status"}
+					}
 					return []byte(fmt.Sprintf(`<table id="priceTable"><tr><th>货币名称</th><th>现汇买入价</th><th>现钞买入价</th><th>现汇卖出价</th><th>现钞卖出价</th><th>中行折算价</th><th>发布日期</th><th>发布时间</th></tr><tr><td>美元</td><td>699.01</td><td>1</td><td>2</td><td>3</td><td>4</td><td>%s</td><td>%s</td></tr></table>`, now.Format("2006/01/02 15:04:05"), now.Format("15:04:05"))), "text/html", u, nil
 				default:
 					t.Fatal("unexpected URL")
@@ -164,15 +179,21 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 				}
 				return
 			}
-			want := 1
-			if mode == "repair" || mode == "timeout" {
-				want = 2
+			history, bankBackup := 1, 0
+			if mode == "hot_cache" || mode == "not_current" {
+				history = 0
 			}
-			if calls[string(dailyrate.Mid)] != want || calls[string(dailyrate.Bank)] != 1 || len(n.requests) != 1 || child.State != "waiting" {
+			if mode == "bank_backup" {
+				bankBackup = 1
+			}
+			if calls[string(dailyrate.MidHistory)] != history || calls[string(dailyrate.BankIndex)] != bankBackup || calls[string(dailyrate.Mid)] != 1 || calls[string(dailyrate.Bank)] != 1 || len(n.requests) != 1 || child.State != "waiting" {
 				t.Fatal("submit", calls, len(n.requests), child.State, result.Reason)
 			}
 			msg := n.requests[0]
-			if msg.ThreadID != n.status.ThreadID || !strings.Contains(msg.Text, "6.9901") || strings.Contains(msg.Text, "7.0000") != (mode != "missing" && mode != "not_current") {
+			if strings.Contains(msg.Text, "较上一交易日+10 点") != (mode != "both_failed" && mode != "not_current") || child.WorkflowDiagnostic == "" {
+				t.Fatal(mode, msg.Text, child.WorkflowDiagnostic)
+			}
+			if msg.ThreadID != n.status.ThreadID || !strings.Contains(msg.Text, "6.9901") || strings.Contains(msg.Text, "7.0000") != (mode != "both_failed" && mode != "not_current") {
 				t.Fatal(msg.Text)
 			}
 			restored, err := newAgentControl(m.agent.dir)
@@ -185,6 +206,13 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 				t.Fatal(err, next)
 			}
 			child, _ = m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+			if mode == "same_group" {
+				p.SetTrace(reminderInput(parent))
+				info, err := p.callReminder(t.Context(), []byte(`{"action":"list"}`))
+				if err != nil || !strings.Contains(info, "中行现汇买入价无可核实历史基准") || strings.Contains(info, "priceTable") {
+					t.Fatal("safe diagnostic missing", err)
+				}
+			}
 			if child.State != "completed" || len(n.requests) != 1 {
 				t.Fatal("receipt", child.State, len(n.requests))
 			}

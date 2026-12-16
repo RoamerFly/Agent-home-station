@@ -48,6 +48,7 @@
  Object.assign(events,{daily_workflow:'每日固定流程',daily_reminder_delivery_accepted:'微信已受理本次报告'});
  Object.assign(reasons,{
   daily_usd_started:'开始核对美元汇率',
+  daily_usd_history:'通过中国货币网核对上一交易日',
   daily_workflow_unavailable:'固定流程或所需权限不可用',
   daily_workflow_binding_changed:'计划、来源或授权已改变，停止投递',
   daily_workflow_interrupted:'本次固定流程已停止，请查看执行记录',
@@ -60,7 +61,8 @@
   const key='daily_usd_'+source;
   reasons[key+'_verified']=name+'已核实';
   reasons[key+'_not_current']=name+'的发布日期或时间不符';
-  reasons[key+'_refetch']='仅重新获取'+name;
+  reasons[key+'_alternate']='使用官方备用入口核对'+name;
+  reasons[key+'_no_basis']=name+'缺少可核实的历史基准';
   reasons[key+'_unavailable']=name+'重试后仍无法核实';
   reasons[key+'_source_unavailable']=name+'来源暂不可用';
  }

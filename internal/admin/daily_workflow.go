@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"wechat-bot/internal/bot"
@@ -120,25 +121,25 @@ var errSnapshot = errors.New("invalid daily public snapshot")
 
 // Only read the single file just created by the permission-checked public input
 // tool. Do not follow user-supplied paths or scan the conversation directory.
-func (p *permittedTools) rateSnapshot(ctx context.Context, src dailyrate.Source) (dailyrate.Quote, error) {
+func (p *permittedTools) readRateBody(ctx context.Context, src dailyrate.Source) (string, time.Time, error) {
 	args, _ := json.Marshal(map[string]string{"url": string(src)})
 	raw, err := p.Call(ctx, projectPublicInputName, args)
 	if err != nil {
-		return dailyrate.Quote{}, err
+		return "", time.Time{}, err
 	}
 	var receipt publicInputReceipt
 	dir := filepath.Join(p.executionContext().Conversation, "scratch", "public-input")
 	if json.Unmarshal([]byte(raw), &receipt) != nil || receipt.URL != string(src) || filepath.Dir(receipt.Path) != dir || receipt.FetchedAt.IsZero() {
-		return dailyrate.Quote{}, errSnapshot
+		return "", time.Time{}, errSnapshot
 	}
 	root, err := workspacefs.OpenPath(dir)
 	if err != nil {
-		return dailyrate.Quote{}, err
+		return "", time.Time{}, err
 	}
 	defer root.Close()
 	f, err := workspacefs.OpenRegular(root, filepath.Base(receipt.Path))
 	if err != nil {
-		return dailyrate.Quote{}, err
+		return "", time.Time{}, err
 	}
 	defer f.Close()
 	var saved struct {
@@ -148,9 +149,9 @@ func (p *permittedTools) rateSnapshot(ctx context.Context, src dailyrate.Source)
 	data, err := io.ReadAll(io.LimitReader(f, 8<<20))
 	if err != nil || json.Unmarshal(data, &saved) != nil || saved.URL != receipt.URL || !saved.FetchedAt.Equal(receipt.FetchedAt) ||
 		len(saved.Body) != receipt.Bytes || saved.SHA256 != receipt.SHA256 || fmt.Sprintf("%x", sha256.Sum256([]byte(saved.Body))) != receipt.SHA256 {
-		return dailyrate.Quote{}, errSnapshot
+		return "", time.Time{}, errSnapshot
 	}
-	return dailyrate.Parse(src, saved.Body, receipt.FetchedAt)
+	return saved.Body, receipt.FetchedAt, nil
 }
 
 // Keep two dates per schedule and source. Missing days are never
@@ -179,57 +180,123 @@ func (m *Manager) rateHistory(t agentTask, q dailyrate.Quote) (dailyrate.Quote, 
 	return prev, writePrivate(path, encoded)
 }
 
+func (p *permittedTools) rateFeed(ctx context.Context, source dailyrate.Source) (dailyrate.Quote, dailyrate.Quote, error) {
+	if _, ok := p.boundWorkflow(ctx); !ok {
+		return dailyrate.Quote{}, dailyrate.Quote{}, errSnapshot
+	}
+	body, when, err := p.readRateBody(ctx, source)
+	if err != nil {
+		return dailyrate.Quote{}, dailyrate.Quote{}, err
+	}
+	if source == dailyrate.MidHistory {
+		return dailyrate.History(body, when)
+	}
+	q, err := dailyrate.Parse(source, body, when)
+	return q, dailyrate.Quote{}, err
+}
+
+// Transport retries count towards this source's budget. Never route around
+// a policy rejection, rate limit or certificate error.
+func rateFailure(err error) (recoverable, alternate bool) {
+	if errors.Is(err, dailyrate.ErrDate) {
+		return true, false
+	}
+	if errors.Is(err, dailyrate.ErrFormat) {
+		return true, true
+	}
+	var web *mcptools.WebError
+	if errors.As(err, &web) {
+		if web.Status == 429 || web.RetryAfter > 0 {
+			return true, false
+		}
+		if web.Status == 404 || web.Status == 410 {
+			return true, true
+		}
+		transient := web.Code == "network_timeout" || web.Code == "network_closed" || web.Code == "network_unavailable" || web.Status >= 500
+		if transient {
+			return true, web.Attempts < 2
+		}
+		return web.Code == "dns_failed", false
+	}
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true, true
+	}
+	return false, false
+}
+
 func (p *permittedTools) dailyUSD(ctx context.Context, t agentTask) (string, error) {
 	p.workflowRecord("running", "daily_usd_started")
 	current, previous := map[dailyrate.Source]dailyrate.Quote{}, map[dailyrate.Source]dailyrate.Quote{}
+	var issues []string
 	for _, src := range []dailyrate.Source{dailyrate.Mid, dailyrate.Bank} {
-		label := "mid"
+		key, label, backup := "daily_usd_mid", "中间价", dailyrate.MidHistory
 		if src == dailyrate.Bank {
-			label = "bank"
+			key, label, backup = "daily_usd_bank", "中行现汇买入价", dailyrate.BankIndex
 		}
-		for attempt := 0; attempt < 2; attempt++ {
-			if _, ok := p.boundWorkflow(ctx); !ok {
-				return "", errSnapshot
+		q, prior, err := p.rateFeed(ctx, src)
+		fallback := false
+		if err != nil {
+			if _, retry := rateFailure(err); retry && ctx.Err() == nil {
+				fallback = true
+				p.workflowRecord("retrying", key+"_alternate")
+				q, prior, err = p.rateFeed(ctx, backup)
 			}
-			q, err := p.rateSnapshot(ctx, src)
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			if err == nil {
-				if _, ok := p.boundWorkflow(ctx); !ok {
-					return "", errSnapshot
-				}
-				prev, err := p.manager.rateHistory(t, q)
-				if err != nil {
-					return "", err
-				}
-				current[src], previous[src] = q, prev
-				p.workflowRecord("succeeded", "daily_usd_"+label+"_verified")
-				break
-			}
-			if errors.Is(err, dailyrate.ErrDate) {
-				p.workflowRecord("unavailable", "daily_usd_"+label+"_not_current")
-				break
-			}
-			var network net.Error
-			transient := errors.As(err, &network) && network.Timeout() || errors.Is(err, io.ErrUnexpectedEOF)
-			var web *mcptools.WebError
-			if errors.As(err, &web) {
-				transient = web.Code == "network_timeout" || web.Code == "network_closed" || web.Code == "network_unavailable" || web.Status >= 500
-				if web.Status == 404 || web.Status == 410 || web.Status == 429 || web.Code == "dns_failed" || transient && (web.Attempts > 1 || web.RetryAfter > 0) {
-					p.workflowRecord("unavailable", "daily_usd_"+label+"_source_unavailable")
-					break
-				}
-			}
-			invalid := errors.Is(err, dailyrate.ErrFormat)
-			if !transient && !invalid {
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil {
+			if partial, _ := rateFailure(err); !partial {
 				return "", err
 			}
-			if attempt == 1 {
-				p.workflowRecord("unavailable", "daily_usd_"+label+"_unavailable")
-				break
+			reason, detail := "_source_unavailable", "来源暂不可用"
+			if errors.Is(err, dailyrate.ErrDate) {
+				reason, detail = "_not_current", "发布日期不符"
 			}
-			p.workflowRecord("retrying", "daily_usd_"+label+"_refetch")
+			if errors.Is(err, dailyrate.ErrFormat) {
+				reason, detail = "_unavailable", "页面格式不符"
+			}
+			p.workflowRecord("unavailable", key+reason)
+			issues = append(issues, label+detail)
+			continue
+		}
+		if _, ok := p.boundWorkflow(ctx); !ok {
+			return "", errSnapshot
+		}
+		cached, err := p.manager.rateHistory(t, q)
+		if err != nil {
+			return "", err
+		}
+		if !fallback || src == dailyrate.Bank {
+			prior = cached
+		}
+		if src == dailyrate.Mid && !fallback && !dailyrate.Comparable(q, prior) {
+			p.workflowRecord("running", "daily_usd_history")
+			series, base, herr := p.rateFeed(ctx, dailyrate.MidHistory)
+			if herr != nil {
+				if partial, _ := rateFailure(herr); !partial {
+					return "", herr
+				}
+			} else {
+				q, prior = dailyrate.Corroborate(q, series, base)
+			}
+		}
+		if !dailyrate.Comparable(q, prior) {
+			issues = append(issues, label+"无可核实历史基准")
+			p.workflowRecord("unavailable", key+"_no_basis")
+		}
+		current[src], previous[src] = q, prior
+		p.workflowRecord("succeeded", key+"_verified")
+	}
+	if len(issues) > 0 {
+		latest, ok := p.boundWorkflow(ctx)
+		if !ok {
+			return "", errSnapshot
+		}
+		latest.WorkflowDiagnostic = strings.Join(issues, "，")
+		if saved, err := p.manager.agent.updateSnapshot(latest); err != nil || !saved {
+			return "", errSnapshot
 		}
 	}
 	return dailyrate.Report(t.DailyOccurrence.ScheduledAt, current, previous), nil

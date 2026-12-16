@@ -97,6 +97,7 @@
     if(item.generated)node(card,'p','执行结果 · '+item.generated);
    }
    if (item.last_result) node(card, 'p', item.last_result, 'hint');
+   if (item.workflow_diagnostic) node(card,'p',item.workflow_diagnostic,'hint');
    if (followUp && daily) node(card, 'p', '最近一轮：' + time(followUp.daily_occurrence?.scheduled_at) + ' · ' + reminderStatus(followUp, tasks).label, 'hint');
    else if (followUp?.checkpoint) node(card, 'p', followUp.checkpoint, 'hint');
    const actions = node(card, 'div', undefined, 'inline-actions');
