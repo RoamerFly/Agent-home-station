@@ -48,6 +48,10 @@ func TestStationSpeechCatalogAndRequestScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tools, err := p.ListSpokenReply(ctx)
+	if err != nil || len(tools) != 2 || tools[0].Name != "station_speech_voices" || tools[1].Name != "speech_synthesize" || !p.enabled("station_speech_voices") || !p.enabled("speech_synthesize") {
+		t.Fatal("station-only speech not granted", err, len(tools))
+	}
 	visible, err := p.callSpeech(ctx, "station_speech_voices", json.RawMessage(`{}`))
 	if err != nil || !strings.Contains(visible, "fixture") || strings.Contains(visible, stamp) || strings.Contains(visible, catalog.scope) {
 		t.Fatal("scope proof leaked", err)

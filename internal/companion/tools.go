@@ -48,6 +48,9 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 	localHost := isLocalRunnerHost(ctx)
 	historyNeed := requestedHistory(turns)
 	need := resourceNeed(turns)
+	spoken := !localHost && historyNeed == nil && need.Kind != "surf" && DirectSpokenReply(currentMessage(turns)) && !needsMediaForward(turns) && !needsIncomingMediaRead(turns)
+	speechFailures := 0
+	lastSpeechCall := ""
 	system += "\ncurrent_followup 是同会话新消息；按最新要求调整未发部分，已接受部分保留。execution.status 不是送达回执。"
 	if historyNeed != nil {
 		if localHost {
@@ -69,14 +72,22 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 	listPartial := false
 	if e.Tools != nil {
 		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		available, err := e.Tools.List(listCtx)
+		list := e.Tools.List
+		if scoped, ok := e.Tools.(interface {
+			ListSpokenReply(context.Context) ([]mcptools.Tool, error)
+		}); spoken && ok {
+			list = scoped.ListSpokenReply
+		}
+		available, err := list(listCtx)
 		cancel()
 		listPartial = err != nil
 		if err == nil || len(available) > 0 {
 			tools = available
 		}
 	}
-	if automaticReasoning {
+	if spoken {
+		tools = spokenReplyTools(tools)
+	} else if automaticReasoning {
 		tools = append(tools, taskReasoningTool)
 	}
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
@@ -115,7 +126,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 		}
 		return d, nil
 	}
-	if !localHost && need.Fresh && need.Kind == "voice" {
+	if !localHost && !spoken && need.Fresh && need.Kind == "voice" {
 		system += "\n歌曲原音轨先查 music_library_search，再查 media_recent；都没有合适版本才联网。已知 BV/b23 页面可直接下载音轨。"
 	}
 	if !localHost {
@@ -199,6 +210,14 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			mcptools.Tool{Name: "discover_tools", Description: "Find tools by name or keywords. Returns paginated names, total, next_offset and has_more; exact schemas appear in the next native function catalog. offset/limit choose a page (default 8).", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["query"],"additionalProperties":false}`)},
 		)
 	}
+	if spoken {
+		system = baseSystem + spokenPolicy
+		if nativeFunctions {
+			activeTools = tools
+		} else {
+			system += "\n可用工具：" + string(catalog) + `。调用格式 {"action":"tool","tool":"工具名","arguments":{}}。`
+		}
+	}
 	baseTools := append([]mcptools.Tool(nil), activeTools...)
 	allowed := map[string]bool{}
 	for _, tool := range tools {
@@ -255,7 +274,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			break
 		}
 	}
-	if nativeFunctions {
+	if nativeFunctions && !spoken {
 		allowed["discover_tools"] = true
 		allowed["tool_overview"] = true
 	}
@@ -264,7 +283,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 	if access, ok := e.Tools.(interface{ AutonomousActions() bool }); ok {
 		autonomous = access.AutonomousActions()
 	}
-	if autonomous {
+	if autonomous && !spoken {
 		system += "\n按execution.error_code和recovery修正并续办；等待用持久任务，完成看产物和回执。"
 	}
 	if max < 0 {
@@ -428,6 +447,8 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			followupRounds++
 			pendingCalls = nil // Re-plan siblings proposed before the new request.
 			need = resourceNeed(turns)
+			lastSpeechCall = ""
+			speechFailures = 0
 			rememberResourceURLs(knownURLs, currentMessage(turns))
 			requiredMediaIDs = nil // Old prepared attachments remain available, but are not forced onto the changed request.
 			intentEmitted = false
@@ -459,7 +480,9 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			pendingCalls = pendingCalls[1:]
 		} else if nativeFunctions {
 			budget := "\n剩余工具调用数=" + jsonNumber(max-calls) + "。优先完成目标，复用已有结果。"
-			if autonomous {
+			if spoken {
+				budget = "\n依据当前语音合成结果返回，不重复合成。"
+			} else if autonomous {
 				budget = "\n自主行动无次数配额；按反馈推进，等待用持久任务，发送状态不明时查原回执。"
 			}
 			modelTurns, err = compactModelContext(ctx, e.model, system+budget, modelTurns, catalogBytes, settings.ContextWindow, settings.OutputReserve)
@@ -518,6 +541,9 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			calls, batchErr := expandToolBatch(answer, allowed)
 			if batchErr != nil {
 				return Decision{}, batchErr
+			}
+			if spoken {
+				calls = combineSpeechBatch(calls)
 			}
 			if len(calls) > 0 {
 				answer = calls[0]
@@ -794,6 +820,12 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 		_ = decoder.Decode(&compact)
 		canonical, _ := json.Marshal(compact)
 		callKey := response.Tool + "|" + string(canonical)
+		if spoken {
+			if lastSpeechCall == callKey {
+				return finalize("spoken_reply_no_progress")
+			}
+			lastSpeechCall = callKey
+		}
 		operationKey := readOperationKey(response.Tool, compact, string(canonical))
 		blockedResult := ""
 		if response.Tool == "web_media_download" {
@@ -819,7 +851,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 				return finalize("tool_no_progress")
 			}
 		}
-		if !started && blockedResult == "" && response.Tool != "discover_tools" && response.Tool != "tool_overview" {
+		if !spoken && !started && blockedResult == "" && response.Tool != "discover_tools" && response.Tool != "tool_overview" {
 			if err := e.ValidateGenerationEvidence(ctx, callEvidence); err != nil {
 				return Decision{}, err
 			}
@@ -1045,11 +1077,11 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			if callErr == nil {
 				delete(failedReadOnlyCalls, callKey)
 				delete(readParameterRepairs, operationKey)
-				if response.Tool == "music_local_status" || response.Tool == "music_generate" || response.Tool == "media_reuse" || response.Tool == "web_media_download" || response.Tool == "plugin_job_status" {
+				if spoken && response.Tool == "speech_synthesize" || response.Tool == "music_local_status" || response.Tool == "music_generate" || response.Tool == "media_reuse" || response.Tool == "web_media_download" || response.Tool == "plugin_job_status" {
 					var bundle struct {
 						IDs []string `json:"required_media_ids"`
 					}
-					if json.Unmarshal([]byte(result), &bundle) == nil && len(bundle.IDs) > 0 && len(bundle.IDs) <= 3 {
+					if json.Unmarshal([]byte(result), &bundle) == nil && len(bundle.IDs) > 0 && (spoken || len(bundle.IDs) <= 3) {
 						valid := true
 						for _, id := range bundle.IDs {
 							_, ok := e.Media(id)
@@ -1142,6 +1174,12 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 		turns = append(turns, deepseek.AssistantTurn(ctx, answer), map[string]string{"role": "user", "content": payload})
 		if blockedResult != "" {
 			unchangedReads = 0
+		}
+		if spoken && (callErr != nil || blockedResult != "") {
+			speechFailures++
+			if speechFailures >= 2 || blockedResult != "" || !parameterReadFailure(callErr) {
+				return finalize("spoken_reply_unavailable")
+			}
 		}
 		if unchangedReads >= 2 {
 			lastFailure = "unchanged_read_result:" + response.Tool

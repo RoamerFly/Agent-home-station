@@ -14,6 +14,25 @@ from update_windows_release import EXE, MIGRATION, SERVER, SOURCE_MANIFEST, BotC
 
 
 class UpdateTests(unittest.TestCase):
+    def test_release_environment_drops_standalone_override(self):
+        with patch.dict(os.environ, {"AGENT_STATION_URL": "disabled"}):
+            self.assertNotIn("AGENT_STATION_URL", updater.release_environment())
+            self.assertEqual(os.environ["AGENT_STATION_URL"], "disabled")
+
+    def test_bridge_requires_matching_catalog_and_registered_default(self):
+        row = dict(id="station-speech", directory_package=True, installed=True, enabled=True,
+                   authorized=True, runtime_ready=True, dependencies_ready=True)
+        voices = lambda: dict(voices=[{"id": "v1"}], default_voice_id="v1")
+        check = updater.compare_public_tools
+        self.assertEqual(check([row], [row], voices)["voice_count"], 1)
+        for target in ([], [row, row], [dict(row, enabled=False)], [dict(row, installed_digest="other")]):
+            with self.assertRaises(RuntimeError):
+                check([row], target, voices)
+        with self.assertRaises(RuntimeError):
+            check([row], [row], lambda: dict(voices=[{"id": "v2"}], default_voice_id="v1"))
+        disabled = dict(row, enabled=False)
+        self.assertNotIn("voice_count", check([disabled], [disabled], None))
+
     def test_native_overlay_preserves_legacy_dependencies_and_refuses_stale_candidate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

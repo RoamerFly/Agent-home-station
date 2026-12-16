@@ -163,6 +163,8 @@ namespace WechatAgent.Desktop {
                     var stationPasswordPath = Path.Combine(d.Root, "main_setting", "authority", "admin-password");
                     if (File.Exists(stationPasswordPath)) legacyEnv["WECHAT_ADMIN_PASSWORD"] = File.ReadAllText(stationPasswordPath).Trim();
                     legacyEnv["WECHAT_BOT_STATE_DIR"] = Path.Combine(legacyDir, "bot-state");
+                    // A standalone/test shell may have disabled its own bridge.
+                    legacyEnv["AGENT_STATION_URL"] = new Uri(d.Url).GetLeftPart(UriPartial.Authority);
                     legacyEnv["WECHAT_ADMIN_LISTEN"] = new Uri(d.LegacyUrl).Authority;
                     legacyEnv["WECHAT_ADMIN_ORIGIN"] = d.LegacyUrl;
                     legacyEnv["WECHAT_LEGACY_AUTOLOGIN"] = "1";

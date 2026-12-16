@@ -83,6 +83,20 @@ func (p *permittedTools) voiceLibraryRoot(shared bool) (string, error) {
 	if !shared && (private == filepath.Join(m.dir, "voice-library") || strictWorkspaceChild(x.Private, private)) {
 		return private, nil
 	}
+	// The desktop migrator registers exactly one dedicated RVC library
+	// outside workspaces. Never extend this exception to its parent, a
+	// secondary account, a public marker, or a redirected directory.
+	if root := m.releaseWorkspaces(); root != "" && !shared && x.Account == m.native.Account() && p.privateVoiceAllowed() {
+		expected := filepath.Join(filepath.Dir(root), "voices", "rvc", "private-voice-library")
+		if private == expected {
+			handle, err := workspacefs.OpenPath(expected)
+			if err != nil {
+				return "", invalid
+			}
+			handle.Close()
+			return expected, nil
+		}
+	}
 	protected := []string{m.dir, m.managedRoot(), x.Private}
 	if root := m.releaseWorkspaces(); root != "" {
 		protected = append(protected, filepath.Dir(root))

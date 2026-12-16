@@ -179,6 +179,32 @@ func (s *Server) speechRoutes(mux *http.ServeMux) {
 		respond(w, 200, map[string]any{"audio_bytes": len(data), "transcript": text, "wechat_sends": 0})
 	}))
 }
+
+// Only built-in speech adapters participate in a direct spoken reply.
+// Dispatch still rechecks the live capability, voice and session authority.
+func (p *permittedTools) ListSpokenReply(ctx context.Context) ([]mcptools.Tool, error) {
+	if p.trace.ReportOnly || p.privateSurfOrigin != nil || p.trace.Surf || !p.manager.Config().Companion.Permissions.SendVoice {
+		return nil, nil
+	}
+	var tools []mcptools.Tool
+	station := false
+	for _, tool := range p.speechTools() {
+		switch tool.Name {
+		case "station_speech_voices", "speech_synthesize":
+			tools = append(tools, tool)
+			station = station || tool.Name == "station_speech_voices"
+		}
+	}
+	if !station && len(tools) > 0 {
+		for _, tool := range p.voiceTools() {
+			if (tool.Name == "voice_library_list" || tool.Name == "voice_library_read") && p.enabled(tool.Name) {
+				tools = append(tools, tool)
+			}
+		}
+	}
+	return tools, ctx.Err()
+}
+
 func (p *permittedTools) speechTools() []mcptools.Tool {
 	out := []mcptools.Tool{}
 	permissions := p.manager.Config().Companion.Permissions
@@ -192,7 +218,7 @@ func (p *permittedTools) speechTools() []mcptools.Tool {
 	cancelStation()
 	stationSpeechReady := stationErr == nil && len(stationVoices.Voices) != 0
 	if stationSpeechReady {
-		out = append(out, agentTool("station_speech_voices", "列出工作站当前登记声线、默认声线和模型版本。管理员私聊可直接选用，不需要读取私有模型目录。输入 {}。", `{"type":"object","properties":{},"additionalProperties":false}`))
+		out = append(out, agentTool("station_speech_voices", "列出工作站当前登记声线、默认声线和模型版本。已获授权的管理员会话可直接选用，不需要读取私有模型目录。输入 {}。", `{"type":"object","properties":{},"additionalProperties":false}`))
 	}
 	if permissions.SendVoice && (defaultSpeechReady || namedSpeechReady || stationSpeechReady) {
 		description := "Synthesize actual spoken audio through the installed speech plugin. Omit voice_id for the configured default; select an authorized NAMED voice with voice_library_list/read then pass voice_id."
@@ -214,7 +240,7 @@ func (p *permittedTools) speechTools() []mcptools.Tool {
 			input = "Input {text,instruction?,timeout_seconds?}."
 		}
 		if stationSpeechReady {
-			description = "用工作站已登记声线合成说话音频。省略 voice_id 使用当前默认声线；先调用 station_speech_voices 可查看当前版本。合成后返回待发送的媒体编号。"
+			description = "用工作站已登记声线合成说话音频。省略 voice_id 使用当前默认声线；指定声线时用 station_speech_voices 核对。短句默认合为一个 text，长音频自动分段，明确要求分开发时除外。合成后返回待发送的媒体编号。"
 			schema = `{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":12000},"voice_id":{"type":"string"},"speed":{"type":"number","exclusiveMinimum":0},"text_language":{"type":"string"}},"required":["text"],"additionalProperties":false}`
 			input = "输入 {text,voice_id?,speed?,text_language?}。"
 		}

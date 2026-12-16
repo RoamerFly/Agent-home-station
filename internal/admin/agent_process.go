@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"wechat-bot/internal/agenthost"
+	"wechat-bot/internal/bot"
 	"wechat-bot/internal/companion"
 )
 
@@ -311,7 +312,30 @@ func (m *Manager) claimProcessTask(task agentTask, now time.Time) (*companion.In
 		_, err := m.agent.updateSnapshot(task)
 		return nil, err
 	}
+	if process.State == "failed" && task.OriginTrace != "" && companion.DirectSpokenReply(task.RequestedText) {
+		rows, _, readErr := bot.ReadRoundReceipts(m.currentWorkerStateDir(), task.Account, task.Thread, task.OriginTrace)
+		if readErr == nil && acceptedSpokenReply(rows) {
+			task.State = "stopped"
+			task.LastResult = "微信已受理原回合语音，备用进程失败，未重试或补发"
+			_, err := m.agent.updateSnapshot(task)
+			return nil, err
+		}
+	}
 	return m.claimTaskResult(task, now, process, "读取原进程结果，自行决定检查文件、修复、运行验证、保存经验或回复。interrupted表示应核查，不自动重放。")
+}
+
+func acceptedSpokenReply(rows []bot.RoundReceipt) bool {
+	found := false
+	for _, row := range rows {
+		if row.Kind != "voice" {
+			continue
+		}
+		if row.State != "accepted" || row.ServerID == "" {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func (p *permittedTools) processScope() string {

@@ -449,6 +449,59 @@ class BotConsole:
         return {"enabled": enabled, "running": bot["state"] == "running"}
 
 
+def release_environment():
+    # Standalone workbenches can intentionally disable their station bridge.
+    # Never propagate that choice from a build/test shell into the desktop.
+    return {k: v for k, v in os.environ.items() if k.upper() != "AGENT_STATION_URL"}
+
+
+def compare_public_tools(station, wechat, voices):
+    def index(rows):
+        result = {}
+        for row in rows:
+            key = row["id"]
+            if not key or key in result:
+                raise RuntimeError("Invalid public tool identity")
+            result[key] = row
+        return result
+
+    source = index(r for r in station if r.get("directory_package"))
+    target = index(wechat)
+    fields = ("installed", "enabled", "authorized", "runtime_ready", "dependencies_ready",
+              "installed_digest", "installed_version", "catalog_state", "business_state", "declared_capabilities")
+    if source.keys() != target.keys() or any(
+            row.get(k) != target[key].get(k) for key, row in source.items() for k in fields):
+        raise RuntimeError("WeChat public tool catalog differs from the workstation")
+    result = {"catalog_count": len(source), "runtime_ready": sum(bool(r.get("runtime_ready")) for r in source.values())}
+    speech = source.get("station-speech")
+    if speech and all(speech.get(k) for k in ("installed", "enabled", "authorized", "runtime_ready", "dependencies_ready")):
+        catalog = voices()
+        items = catalog.get("voices") or []
+        default = catalog.get("default_voice_id")
+        if not items or (default and not any(v.get("id") == default for v in items)):
+            raise RuntimeError("Workstation speech catalog is unavailable or inconsistent")
+        result["voice_count"] = len(items)
+        result["default_voice"] = bool(default)
+    return result
+
+
+def probe_public_tools(release):
+    origin = "http://127.0.0.1:8082"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def get(path):
+        req = urllib.request.Request(origin + path, headers={"Origin": origin})
+        with opener.open(req, timeout=8) as response:
+            return json.load(response)
+
+    if get("/api/session").get("authenticated") is not True:
+        raise RuntimeError("Workstation local session unavailable")
+    return compare_public_tools(get("/api/local/project-tools")["tools"],
+                                BotConsole(release).request("/api/public-tools")["tools"],
+                                lambda: get("/api/local/project-tools/station-speech/synthesize"))
+
+
 def read_bot_state(release):
     try:
         return BotConsole(release).state()
@@ -643,8 +696,9 @@ def update(args, release, work):
                 raise RuntimeError("A workstation listener started during the stopped update")
             write_json(work / "result.json", {"updated": True, "kept_stopped": True, "healthy": None, "native_login": None})
             return
-        process = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup)
+        process = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup, env=release_environment())
         native_login = probe_health(release, process, args.timeout, args.native_account, require_scope=True, **health_options)
+        bridge = probe_public_tools(release) if health_options else None
         restore_bot_state(release, bot_before, args.timeout)
         write_json(work / "result.json", {"updated": True, "restarted": True,
                                           "healthy": True, "native_login": native_login})
@@ -664,9 +718,11 @@ def update(args, release, work):
         # state. The files are fully restored before we launch it again.
         recovered = None
         try:
-            recovered = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup)
+            recovered = subprocess.Popen([str(launcher)], cwd=release, startupinfo=startup, env=release_environment())
             native_login = probe_health(release, recovered, args.timeout, args.native_account, **health_options)
             restore_bot_state(release, bot_before, args.timeout)
+            if health_options:
+                probe_public_tools(release)
             write_json(work / "result.json", {"updated": False, "rolled_back": True,
                                               "restarted": True, "healthy": True, "native_login": native_login})
         except Exception:
@@ -690,7 +746,7 @@ def update(args, release, work):
     write_json(work / "result.json", {"updated": True, "restarted": True,
                                       "healthy": True, "native_login": native_login,
                                       "installed_wechat_tools_synced": True,
-                                      "installed_wechat_tools_checked": synced})
+                                      "public_tools": bridge, "installed_wechat_tools_checked": synced})
 
 
 if __name__ == "__main__":

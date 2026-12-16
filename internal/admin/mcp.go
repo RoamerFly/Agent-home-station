@@ -199,7 +199,7 @@ func (p *permittedTools) enabled(name string) bool {
 		}
 		return false
 	}
-	if name == "speech_synthesize" || name == "music_generate" {
+	if name == "speech_synthesize" || name == "station_speech_voices" || name == "music_generate" {
 		for _, t := range p.speechTools() {
 			if t.Name == name {
 				return true
