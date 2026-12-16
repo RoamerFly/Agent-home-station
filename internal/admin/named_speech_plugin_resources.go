@@ -20,43 +20,64 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
-// namedSpeechManifestResourceProof is read-only migration evidence. It does
-// not inspect an account voice catalogue or expose any filesystem location.
-func namedSpeechManifestResourceProof(ctx context.Context, public string) (string, bool, error) {
+// The migration preview, inference broker and enrollment worker all use the
+// same path rules. Never turn a project manifest into a whole-workspace grant.
+type speechProject struct {
+	ID               string `json:"id"`
+	Root             string `json:"root"`
+	Python           string `json:"python"`
+	Models           string `json:"base_models"`
+	Packages         string `json:"packages"`
+	TrainingPackages string `json:"training_packages"`
+}
+
+func speechSubdirectory(parent, dir string) bool {
+	return strictWorkspaceChild(parent, dir) && regularMusicPath(dir, true) == nil
+}
+
+func readSpeechProject(ctx context.Context, public string) (speechProject, string, error) {
+	var s speechProject
+	invalid := errors.New("named_speech_registration_invalid")
 	items, _, err := readProjectManifests(ctx, public, "gpt-sovits", true)
-	if err != nil || len(items) != 1 {
-		return "", false, nil
+	if err != nil || len(items) != 1 || json.Unmarshal(items[0], &s) != nil || s.ID != "gpt-sovits" {
+		return speechProject{}, "", invalid
 	}
-	var manifest struct {
-		Root     string `json:"root"`
-		Python   string `json:"python"`
-		Models   string `json:"base_models"`
-		Packages string `json:"packages"`
+	runtimes := filepath.Join(public, "runtimes")
+	if !speechSubdirectory(filepath.Join(public, "projects"), s.Root) ||
+		!speechSubdirectory(filepath.Join(public, "models"), s.Models) ||
+		workspacePathsOverlap(filepath.Join(public, "models", "voice-library"), s.Models) ||
+		workspacePathsOverlap(voiceLibraryPath(public, filepath.Join(public, "models", "voice-library")), s.Models) ||
+		regularMusicPath(s.Python, false) != nil ||
+		(!pathWithin(s.Root, s.Python) && !speechSubdirectory(runtimes, filepath.Dir(s.Python))) ||
+		(s.Packages != "" && !speechSubdirectory(runtimes, s.Packages)) {
+		return speechProject{}, "", invalid
 	}
-	if json.Unmarshal(items[0], &manifest) != nil || manifest.Root == "" || manifest.Python == "" || manifest.Models == "" {
-		return "", false, nil
-	}
-	for _, path := range []string{manifest.Root, manifest.Python, manifest.Models} {
-		if !filepath.IsAbs(path) || !pathWithin(public, path) {
-			return "", false, nil
-		}
-		if _, err := os.Stat(path); err != nil {
-			return "", false, nil
-		}
-	}
-	if manifest.Packages != "" && (!pathWithin(public, manifest.Packages) || regularMusicPath(manifest.Packages, true) != nil) {
-		return "", false, nil
-	}
-	if regularMusicPath(manifest.Root, true) != nil || regularMusicPath(manifest.Models, true) != nil || regularMusicPath(manifest.Python, false) != nil {
-		return "", false, nil
-	}
-	python, err := os.ReadFile(manifest.Python)
+	python, err := os.ReadFile(s.Python)
 	if err != nil || len(python) == 0 {
-		return "", false, nil
+		return speechProject{}, "", invalid
 	}
 	b, _ := json.Marshal([]any{json.RawMessage(items[0]), sha256.Sum256(python)})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), true, nil
+	return s, namedSpeechSHA(b), ctx.Err()
+}
+
+func (s speechProject) readOnly(packageDir string) []string {
+	paths := []string{packageDir, s.Root, s.Models}
+	if !pathWithin(s.Root, s.Python) {
+		paths = append(paths, filepath.Dir(s.Python))
+	}
+	if s.Packages != "" {
+		paths = append(paths, s.Packages)
+	}
+	return paths
+}
+
+// The preview requires no private voice catalogue and exposes no paths.
+func namedSpeechManifestResourceProof(ctx context.Context, public string) (string, bool, error) {
+	_, proof, err := readSpeechProject(ctx, public)
+	if err != nil {
+		return "", false, ctx.Err()
+	}
+	return proof, true, nil
 }
 
 var namedSpeechResourceValuePattern = regexp.MustCompile(`(?i)(^[a-z]:|://|\.(ckpt|pth|pt|safetensors|wav|mp3|flac|json|yaml|yml)$)`)
@@ -119,6 +140,7 @@ func validateNamedSpeechParameters(value map[string]any) error {
 }
 
 type namedSpeechResource struct {
+	library           string
 	Voice             voiceEntry
 	GPT, SoVITS       voiceFile
 	Reference, Prompt voiceFile
@@ -207,20 +229,41 @@ func (p *permittedTools) namedSpeechResource(ctx context.Context, id string, fil
 	if !gok || !sok || reference.Hash == "" || prompt.Hash == "" {
 		return namedSpeechResource{}, toolInputError("gpt_sovits_requires_paired_weights_reference_audio_and_reference_transcript")
 	}
-	if err := p.verifyNamedSpeechFiles(ctx, *voice, []voiceFile{gpt, sovits, reference, prompt}); err != nil {
+	base, err := p.voiceLibraryRoot(voice.Public)
+	if err != nil {
 		return namedSpeechResource{}, err
 	}
-	b, _ := json.Marshal([]any{voice.ID, voice.Engine, voice.Public, voice.Status, voice.Configuration, voice.Recommended, gpt, sovits, reference, prompt})
+	if err := verifyVoiceFiles(ctx, base, *voice, []voiceFile{gpt, sovits, reference, prompt}); err != nil {
+		return namedSpeechResource{}, err
+	}
+	fields := []any{voice.ID, voice.Engine, voice.Public, voice.Status, voice.Configuration, voice.Recommended, gpt, sovits, reference, prompt}
+	// Preserve versions for existing default installations.
+	x := p.executionContext()
+	if base != filepath.Join(x.Public, "models", "voice-library") && base != filepath.Join(x.Private, "voice-library") {
+		fields = append(fields, base)
+	}
+	b, _ := json.Marshal(fields)
 	sum := sha256.Sum256(b)
-	return namedSpeechResource{Voice: *voice, GPT: gpt, SoVITS: sovits, Reference: reference, Prompt: prompt, Version: hex.EncodeToString(sum[:])}, nil
+	return namedSpeechResource{library: base, Voice: *voice, GPT: gpt, SoVITS: sovits, Reference: reference, Prompt: prompt, Version: hex.EncodeToString(sum[:])}, nil
 }
 
 func (p *permittedTools) verifyNamedSpeechFiles(ctx context.Context, voice voiceEntry, files []voiceFile) error {
-	base := p.manager.privateVoiceLibrary()
-	if voice.Public {
-		base = filepath.Join(p.executionContext().Public, "models", "voice-library")
+	base, err := p.voiceLibraryRoot(voice.Public)
+	if err != nil {
+		return err
 	}
-	root, err := workspacefs.EnsurePath(base)
+	return verifyVoiceFiles(ctx, base, voice, files)
+}
+
+func voiceSourceRelative(base string, shared bool, f voiceFile) (string, error) {
+	if shared {
+		return publicVoiceRelative(base, f)
+	}
+	return privateVoiceRelative(f)
+}
+
+func verifyVoiceFiles(ctx context.Context, base string, voice voiceEntry, files []voiceFile) error {
+	root, err := workspacefs.OpenPath(base)
 	if err != nil {
 		return err
 	}
@@ -232,22 +275,16 @@ func (p *permittedTools) verifyNamedSpeechFiles(ctx context.Context, voice voice
 		if len(item.Hash) != 64 || item.Bytes < 1 {
 			return errors.New("named_speech_resource_metadata_invalid")
 		}
-		rel, err := privateVoiceRelative(item)
-		if voice.Public {
-			rel, err = publicVoiceRelative(base, item)
-			if err != nil {
-				return errors.New("named_speech_resource_path_invalid")
-			}
-		}
-		if err != nil {
-			return err
+		rel, err := voiceSourceRelative(base, voice.Public, item)
+		if err != nil || regularMusicPath(filepath.Join(base, rel), false) != nil {
+			return errors.New("named_speech_resource_path_invalid")
 		}
 		f, err := workspacefs.OpenRegular(root, rel)
 		if err != nil {
 			return errors.New("named_speech_resource_unavailable")
 		}
 		h := sha256.New()
-		n, copyErr := io.Copy(h, io.LimitReader(f, item.Bytes+1))
+		n, copyErr := io.Copy(h, io.LimitReader(&uploadContextReader{ctx: ctx, reader: f}, item.Bytes+1))
 		f.Close()
 		if copyErr != nil || n != item.Bytes || hex.EncodeToString(h.Sum(nil)) != item.Hash {
 			return errors.New("named_speech_resource_changed")
@@ -259,19 +296,20 @@ func (p *permittedTools) verifyNamedSpeechFiles(ctx context.Context, voice voice
 // namedSpeechFilePath is deliberately private and used only by the host broker
 // after the same hash checks. It is never serialized into plugin calls/results.
 func (p *permittedTools) namedSpeechFilePath(voice voiceEntry, f voiceFile) (string, error) {
-	base := p.manager.privateVoiceLibrary()
-	if voice.Public {
-		base = filepath.Join(p.executionContext().Public, "models", "voice-library")
+	base, err := p.voiceLibraryRoot(voice.Public)
+	if err != nil {
+		return "", err
 	}
-	rel, err := privateVoiceRelative(f)
-	if voice.Public {
-		rel, err = publicVoiceRelative(base, f)
-	}
+	return namedSpeechFileAt(base, voice.Public, f)
+}
+
+func namedSpeechFileAt(base string, shared bool, f voiceFile) (string, error) {
+	rel, err := voiceSourceRelative(base, shared, f)
 	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", errors.New("named_speech_resource_path_invalid")
 	}
 	path := filepath.Join(base, rel)
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+	if regularMusicPath(path, false) != nil {
 		return "", errors.New("named_speech_resource_unavailable")
 	}
 	return path, nil

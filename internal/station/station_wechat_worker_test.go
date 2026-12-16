@@ -22,6 +22,8 @@ import (
 )
 
 func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	base := t.TempDir()
 	host, workspace := filepath.Join(base, "host"), filepath.Join(base, "workspace")
 	nativeRoot := filepath.Join(host, "applications", "wechat", "native")
@@ -76,7 +78,7 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 		path := strings.Join(fields[1:], "/")
 		switch {
 		case r.Method == http.MethodGet && path == "":
-			out(map[string]any{"id": account, "authenticated": true, "connection": "online"})
+			out(map[string]any{"id": account, "authenticated": true, "connection": "online", "executionScope": fmt.Sprintf("%064x", account)})
 		case r.Method == http.MethodGet && path == "events":
 			after, _ := strconv.Atoi(r.URL.Query().Get("after"))
 			events := []linuxnative.Event{}
@@ -164,7 +166,7 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 		t.Cleanup(server.Close)
 		t.Cleanup(func() { _ = handler.Close() })
 		jar, _ := cookiejar.New(nil)
-		f := &localHomeFixture{t: t, server: server, client: &http.Client{Jar: jar}}
+		f := &localHomeFixture{t: t, handler: handler, server: server, client: &http.Client{Jar: jar}}
 		f.login()
 		return handler, f
 	}
@@ -305,6 +307,24 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 	request(f, "PUT", path("one")+"/policy", map[string]any{"reply_threads": []string{"person-one"}, "history_threads": []string{"foreign-thread"}}, true, 400)
 	request(f, "PUT", path("two")+"/policy", map[string]any{"reply_threads": []string{"person-two"}, "history_threads": []string{"person-two"}}, true, 200)
 	const room = "fixture-room@chatroom"
+	projectPolicy := path("one") + "/policy"
+	request(f, "PUT", projectPolicy, map[string]any{"reply_threads": []string{"person-one"}, "project_write_threads": []string{"person-one"}}, true, 400)
+	request(f, "PUT", projectPolicy, map[string]any{"reply_threads": []string{room}, "project_read_threads": []string{room}, "project_account_threads": []string{room}}, true, 400)
+	request(f, "PUT", projectPolicy, map[string]any{"reply_threads": []string{"person-one"}, "project_read_threads": []string{"person-one"}, "project_account_threads": []string{"person-one"}, "project_write_threads": []string{"person-one"}}, true, 200)
+	policy(f, "one", "person-one")
+	saved := state(f, "one")["configured_policy"].(map[string]any)
+	for _, key := range []string{"project_read_threads", "project_write_threads", "project_account_threads"} {
+		if list, ok := saved[key].([]any); !ok || len(list) != 1 || list[0] != "person-one" {
+			t.Fatalf("%s not retained: %v", key, saved)
+		}
+	}
+	policy(f, "one")
+	revoked := state(f, "one")["configured_policy"].(map[string]any)
+	for _, key := range []string{"project_read_threads", "project_write_threads", "project_account_threads"} {
+		if list, _ := revoked[key].([]any); len(list) != 0 {
+			t.Fatalf("%s not revoked: %v", key, revoked)
+		}
+	}
 	group := map[string]any{"thread_id": room, "note": "synthetic group preference", "summarize_shares": true}
 	groupInput := map[string]any{"reply_threads": []string{"person-one", room}, "group_rules": []any{group}}
 	request(f, "PUT", path("one")+"/policy", groupInput, true, 400)
@@ -453,7 +473,10 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 	// Configure a scoped trigger on a group that was already granted. A
 	// pre-change message cannot become eligible when the new worker resumes.
 	policy(f, "one", "person-one", room)
-	preChange := time.Now()
+	// The reply epoch includes an exact timestamp match. Advance the wall
+	// clock before the PUT so a pre-change event cannot land on that boundary.
+	preChange := time.Now().UTC()
+	waitAppLifecycle(t, func() bool { return time.Now().UTC().After(preChange) })
 	request(f, "PUT", path("one")+"/policy", map[string]any{
 		"reply_threads": []string{"person-one", room},
 		"group_rules": []any{map[string]any{"thread_id": room, "reply_settings": map[string]any{
@@ -461,6 +484,16 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 		}}},
 	}, true, 200)
 	waitState(f, "one", "paused")
+	worker, err := h.chat.wechat.worker(wechatapp.ConnectionID("one"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.mu.Lock()
+	since, granted := worker.policy.GroupRules[room].ReplySince, worker.policy.Grants[room]
+	worker.mu.Unlock()
+	if granted.IsZero() || preChange.Before(granted) || !preChange.Before(since) {
+		t.Fatal("pre-change event must fall between thread and group-rule grants")
+	}
 	appendMessageAt("one", room, "!fish pre-change-group-message", preChange)
 	appendMessageAt("one", room, "wrong-prefix-group-message", time.Now())
 	appendMessageAt("one", room, "!fish new-group-message", time.Now())
@@ -468,7 +501,7 @@ func TestLocalWechatWorkersIsolatePauseRevokeAndRestore(t *testing.T) {
 	select {
 	case prompt := <-groupPrompt:
 		if !strings.Contains(prompt, "new-group-message") || strings.Contains(prompt, "pre-change-group-message") {
-			t.Fatal("scoped rule did not enforce the activation epoch and exact prefix")
+			t.Fatalf("scoped rule did not enforce the activation epoch and exact prefix: old=%v, wrong=%v, new=%v", strings.Contains(prompt, "pre-change-group-message"), strings.Contains(prompt, "wrong-prefix-group-message"), strings.Contains(prompt, "new-group-message"))
 		}
 	case <-time.After(14 * time.Second):
 		t.Fatal("new scoped group rule did not reach the synthetic model")

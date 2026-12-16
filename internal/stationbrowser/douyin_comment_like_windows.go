@@ -24,6 +24,9 @@ func RunDouyinCommentLike(ctx context.Context, profile string, req DouyinComment
 	if err != nil {
 		return DouyinCommentLikeResult{State: DouyinInteractionFailed, Code: "invalid_video"}, ErrDouyinInteractionInput
 	}
+	if req.Note {
+		target = "https://www.douyin.com/note/" + req.VideoID
+	}
 	return runDouyinCommentLike(ctx, profile, target, req, authorize, false)
 }
 
@@ -33,7 +36,7 @@ func runDouyinCommentLike(ctx context.Context, profile, target string, req Douyi
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if authorize == nil || !validDouyinCommentLike(req) || (!fixture && !isDouyinVideoURL(target)) {
+	if authorize == nil || !validDouyinCommentLike(req) || (!fixture && !validDouyinInteractionURL(target, req.VideoID, req.Note)) {
 		result.State, result.Code = DouyinInteractionFailed, "invalid_request"
 		return result, ErrDouyinInteractionInput
 	}
@@ -71,7 +74,7 @@ type douyinCommentLikePageState struct {
 }
 
 func douyinCommentLikePage(ctx context.Context, s readerSession, id string, world int64, target, action string, req DouyinCommentLikeRequest) (douyinCommentLikePageState, error) {
-	input, _ := json.Marshal(map[string]string{
+	input, _ := json.Marshal(map[string]any{"unlike": req.Unlike,
 		"target": target, "action": action, "commentID": req.CommentID,
 		"rootID": req.RootCommentID, "text": req.ExpectedText, "authorID": req.ExpectedAuthorID,
 	})
@@ -142,6 +145,7 @@ func runDouyinCommentLikeSession(ctx context.Context, session readerSession, tar
 		case <-time.After(60 * time.Millisecond):
 		}
 	}
+	var panelOpened bool
 	var state douyinCommentLikePageState
 	for until := time.Now().Add(18 * time.Second); ; {
 		if err := authorize(); err != nil {
@@ -152,6 +156,12 @@ func runDouyinCommentLikeSession(ctx context.Context, session readerSession, tar
 		state, err = douyinCommentLikePage(ctx, session, id, world, target, "query", req)
 		if err != nil {
 			return result, err
+		}
+		if req.Note && !panelOpened && state.Ready && state.Code == "comment_unavailable" {
+			panelOpened, err = openDouyinNoteCommentPanel(ctx, session, id)
+			if err != nil {
+				return result, err
+			}
 		}
 		if state.Ready && state.Code != "comment_unavailable" && sameDouyinHomeLocation(state.URL, target) {
 			break
@@ -176,7 +186,11 @@ func runDouyinCommentLikeSession(ctx context.Context, session readerSession, tar
 		}
 		return result, ErrDouyinInteractionUnknown
 	}
-	if state.Liked {
+	if req.CreatorAccount != "" && noticePageState(ctx, session, id, world, target, false).CreatorAccount != req.CreatorAccount {
+		result.State, result.Code = DouyinInteractionCancelled, "creator_changed"
+		return result, ErrDouyinWebLoginRequired
+	}
+	if state.Liked != req.Unlike {
 		if err := authorize(); err != nil {
 			result.State, result.Code = DouyinInteractionCancelled, "authorization_changed"
 			return result, err
@@ -206,6 +220,10 @@ func runDouyinCommentLikeSession(ctx context.Context, session readerSession, tar
 	if submitAfter <= 0 {
 		return result, ErrDouyinInteractionUnavailable
 	}
+	if req.CreatorAccount != "" && noticePageState(ctx, session, id, world, target, false).CreatorAccount != req.CreatorAccount {
+		result.State, result.Code = DouyinInteractionCancelled, "creator_changed"
+		return result, ErrDouyinWebLoginRequired
+	}
 	if err := req.BeforeSubmit(ctx); err != nil {
 		result.State, result.Code = DouyinInteractionCancelled, "cancelled_before_submit"
 		return result, err
@@ -218,6 +236,10 @@ func runDouyinCommentLikeSession(ctx context.Context, session readerSession, tar
 		return result, err
 	}
 	receipt.arm(submitAfter)
+	if req.CreatorAccount != "" && noticePageState(ctx, session, id, world, target, false).CreatorAccount != req.CreatorAccount {
+		result.State, result.Code = DouyinInteractionCancelled, "creator_changed"
+		return result, ErrDouyinWebLoginRequired
+	}
 	state, err := douyinCommentLikePage(ctx, session, id, world, target, "submit", req)
 	if err != nil {
 		return result, err
@@ -229,11 +251,11 @@ func runDouyinCommentLikeSession(ctx context.Context, session readerSession, tar
 		}
 		return result, ErrDouyinInteractionUnknown
 	}
-	if !state.Clicked && !state.Liked {
+	if !state.Clicked && state.Liked == req.Unlike {
 		result.Code = "submit_unknown"
 		return result, ErrDouyinInteractionUnknown
 	}
-	if !state.Clicked && state.Liked {
+	if !state.Clicked && state.Liked != req.Unlike {
 		if err := authorize(); err != nil {
 			result.Code = "authorization_changed"
 			return result, err

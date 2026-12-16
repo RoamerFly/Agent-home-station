@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -158,7 +159,7 @@ func (p *permittedTools) assetHistoryPage(id string, offset, limit int) (string,
 		return "", err
 	}
 	for _, a := range items {
-		if a.ID != id || a.Account != p.trace.Account || a.Scope != assetScope(p.trace) {
+		if a.ID != id || a.Account != p.trace.Account || a.Scope != assetScope(p.trace) || !p.songAccessible(context.Background(), a, items, false) {
 			continue
 		}
 		if offset < 0 || offset > len(a.Requests) || limit < 1 {

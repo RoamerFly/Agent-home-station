@@ -1,7 +1,11 @@
 package admin
 
 import (
+	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 	"wechat-bot/internal/bot"
 	"wechat-bot/internal/companion"
@@ -10,7 +14,7 @@ import (
 // Source repair is an authenticated management operation. It never submits a
 // WeChat message or replays tasks; original events remain in the archive.
 func (s *Server) sourceRepairRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/memory/{scope}/reconcile-native-source", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/reconcile-native-source", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		m := s.manager
 		m.op.Lock()
 		defer m.op.Unlock()
@@ -75,12 +79,61 @@ func (s *Server) sourceRepairRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, map[string]any{"source": ref, "changed": changed, "originals_preserved": true, "wechat_sends": 0})
 	}))
-	mux.HandleFunc("POST /api/memory/{scope}/source-conflicts", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/restore-conflict", s.memoryRoute(s.restoreReviewedConflict))
+	mux.HandleFunc("GET /api/memory/{scope}/source-conflicts", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
+		m := s.manager
+		scope := r.PathValue("scope")
+		if _, err := m.roleScope(r.Context(), scope); err != nil {
+			fail(w, 404, "会话不存在")
+			return
+		}
+		limit := 250
+		if raw := r.URL.Query().Get("limit"); raw != "" {
+			n, e := strconv.Atoi(raw)
+			if e != nil || n < 1 {
+				fail(w, 400, "核查条数无效")
+				return
+			}
+			limit = n
+		}
+		view := m.roleMemory(r.Context())
+		page, err := view.store.ReviewScopeSources(r.Context(), scope, r.URL.Query().Get("after"), limit)
+		if err != nil || view.token != m.desktopRoundScope() {
+			fail(w, 409, "核查记录已变化，请重新打开会话")
+			return
+		}
+		for i := range page.Items {
+			page.Items[i].Scope = view.publicID(scope)
+		}
+		respond(w, 200, page)
+	}))
+	mux.HandleFunc("GET /api/memory/{scope}/relationship-correction", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
+		m := s.manager
+		sc, err := m.roleScope(r.Context(), r.PathValue("scope"))
+		if err != nil {
+			fail(w, 404, "会话不存在")
+			return
+		}
+		owners := []string{}
+		for _, id := range m.agent.config().OwnerIDs {
+			p := &permittedTools{manager: m, trace: companion.Input{Account: sc.Account, Thread: sc.Thread, Sender: id}}
+			if p.privileged() {
+				owners = append(owners, id)
+			}
+		}
+		respond(w, 200, map[string]any{"owners": owners})
+	}))
+	mux.HandleFunc("POST /api/memory/{scope}/source-conflicts", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		m := s.manager
 		m.op.Lock()
 		defer m.op.Unlock()
 		scope := r.PathValue("scope")
-		if _, err := m.memoryScope(scope); err != nil {
+		view := m.roleMemory(r.Context())
+		if view.token != m.desktopRoundScope() {
+			fail(w, 409, "记忆来源已切换，请刷新会话列表")
+			return
+		}
+		if _, err := m.roleScope(r.Context(), scope); err != nil {
 			fail(w, 404, "会话不存在")
 			return
 		}
@@ -101,23 +154,29 @@ func (s *Server) sourceRepairRoutes(mux *http.ServeMux) {
 			fail(w, 400, "请选择已核对的来源")
 			return
 		}
-		for _, item := range in.Items {
-			if item.Scope != scope {
+		for i, item := range in.Items {
+			if item.Scope != view.publicID(scope) {
 				fail(w, 403, "来源不属于当前会话")
 				return
 			}
+			in.Items[i].Scope = scope
 		}
-		if err := m.memory.QuarantineSources(r.Context(), in.Items); err != nil {
+		if err := view.store.QuarantineAuditedSources(r.Context(), in.Items); err != nil {
 			fail(w, 409, "来源已更新，未执行隔离，请重新核对")
 			return
 		}
 		respond(w, 200, map[string]any{"state": "quarantined", "count": len(in.Items), "originals_preserved": true, "wechat_sends": 0})
 	}))
-	mux.HandleFunc("POST /api/memory/{scope}/relationship-correction", s.protected(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/memory/{scope}/relationship-correction", s.memoryRoute(func(w http.ResponseWriter, r *http.Request) {
 		m := s.manager
 		m.op.Lock()
 		defer m.op.Unlock()
-		scope, err := m.memoryScope(r.PathValue("scope"))
+		view := m.roleMemory(r.Context())
+		if view.token != m.desktopRoundScope() {
+			fail(w, 409, "记忆来源已切换，请刷新会话列表")
+			return
+		}
+		scope, err := m.roleScope(r.Context(), r.PathValue("scope"))
 		if err != nil {
 			fail(w, 404, "会话不存在")
 			return
@@ -137,11 +196,85 @@ func (s *Server) sourceRepairRoutes(mux *http.ServeMux) {
 			fail(w, 403, "需要选择本账号已验证的主人")
 			return
 		}
-		entry, err := m.memory.SaveSourcedAdminCorrection(r.Context(), scope.ID, in.Requester, in.OriginalID, in.ExpectedRevision, in.Detail, in.Assertions)
+		entry, err := view.store.SaveSourcedAdminCorrection(r.Context(), scope.ID, in.Requester, in.OriginalID, in.ExpectedRevision, in.Detail, in.Assertions)
 		if err != nil {
 			fail(w, 409, "更正未保存，请核对原始来源、关系与版本")
 			return
 		}
 		respond(w, 200, entry)
 	}))
+}
+
+// This action may clear a false automatic collision. Unlike importing a
+// message, it needs an existing conflict and never appends a native row.
+func (s *Server) restoreReviewedConflict(w http.ResponseWriter, r *http.Request) {
+	m := s.manager
+	m.op.Lock()
+	defer m.op.Unlock()
+	ctx := r.Context()
+	view := m.roleMemory(ctx)
+	id := r.PathValue("scope")
+	sc, e := m.roleScope(ctx, id)
+	if e != nil {
+		fail(w, 404, "会话不存在")
+		return
+	}
+	var item companion.SourceAudit
+	if !decode(w, r, &item) {
+		return
+	}
+	if item.Scope != view.publicID(id) {
+		fail(w, 403, "请选择本会话的来源")
+		return
+	}
+	item.Scope = id
+	check := func() bool {
+		if m.desktopRoundScope() != view.token || m.BotStatus().State != "disabled" || !m.Config().Companion.Permissions.Remember || ctx.Err() != nil {
+			return false
+		}
+		if m.bridge == nil {
+			return true
+		}
+		client, ok := m.native.(executionIdentity)
+		if !ok {
+			return false
+		}
+		binding, e := m.readWechatBinding()
+		if e != nil || binding.Digest == "" {
+			return false
+		}
+		live, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+		login, e := client.ExecutionScope(live)
+		return e == nil && login != "" && binding.Digest == fmt.Sprintf("%x", sha256.Sum256([]byte(login)))
+	}
+	if !view.store.CanReviewNativeSource(ctx, item) {
+		fail(w, 409, "此来源已变化、缺少原生编号或已被人工隔离，未执行恢复")
+		return
+	}
+	if !check() {
+		fail(w, 409, "请先暂停 Agent，核对原登录身份和记忆权限")
+		return
+	}
+	msg, e := m.native.Message(ctx, item.Trace)
+	if e != nil || msg.ID != item.Trace || msg.AccountID != sc.Account || msg.ThreadID != sc.Thread || msg.SenderID == "" || msg.Direction != "incoming" || msg.ServerID == "" {
+		fail(w, 409, "无法核实当前会话的原生收件记录")
+		return
+	}
+	if m.bridge != nil && !bot.MatchesRepairReceipt(ctx, m.currentWorkerStateDir(), view.store, msg) {
+		fail(w, 409, "缺少本次 AI 来源的匹配收件记录，未执行恢复")
+		return
+	}
+	if !check() {
+		fail(w, 409, "账号、来源或记忆权限已变化")
+		return
+	}
+	in := companion.Input{Channel: "wechat", Account: sc.Account, Thread: sc.Thread, Sender: msg.SenderID, TraceID: msg.ID, MessageTime: msg.CreatedAt, Source: &companion.SourceRef{InstanceID: view.store.SourceInstanceID(), MessageID: msg.ID, ServerID: msg.ServerID}}
+	ref, changed, e := view.store.ReconcileReviewedSource(ctx, in, item)
+	if e != nil || !changed {
+		fail(w, 409, "未能确认是旧数据编号复用，已保留隔离状态")
+		return
+	}
+	m.record(bot.Record{Event: "source_identity_reconciled", Category: "system", ThreadID: sc.Thread, MessageID: msg.ID, Reason: "native_identity_verified_legacy_collision", Status: "completed", Origin: "admin"})
+	respond(w, 200, map[string]any{"revision": ref.Revision, "changed": true, "originals_preserved": true, "wechat_sends": 0})
 }

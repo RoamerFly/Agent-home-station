@@ -3,6 +3,7 @@
 package hostfile
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -32,3 +33,6 @@ func lock(path string, flags int) (func(), error) {
 		_ = f.Close()
 	}, nil
 }
+
+// IsLockBusy reports a held file lock, as distinct from an unusable lock path.
+func IsLockBusy(err error) bool { return errors.Is(err, syscall.EWOULDBLOCK) }

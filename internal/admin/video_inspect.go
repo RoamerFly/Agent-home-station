@@ -29,7 +29,7 @@ func (p *permittedTools) videoTools() []mcptools.Tool {
 	if p.trace.Preview || p.trace.ReportOnly || p.trace.Account != p.manager.native.Account() || !permittedRecipient(p.manager.Config().Config, p.trace.Thread) || !p.manager.Config().Behavior.ReadVideos {
 		return nil
 	}
-	return []mcptools.Tool{agentTool("video_inspect", "读取实际视频。用 asset_id、message_id 或公开 url 选一个来源；observe 单次缓存原件并抽样全片画面、转写所选音轨（默认前90秒），返回覆盖范围和续读位置；info 查元数据，frames/audio 分页精读。管理员跨会话 asset_id 带 source_thread_id。参数可按需求调整，step>1 表示采样；timeout_seconds=0 不设本地截止时间，仍可取消。question 指定分析重点。只读取，不发送。", `{"type":"object","properties":{"action":{"type":"string","enum":["observe","info","frames","audio"],"default":"info"},"source_thread_id":{"type":"string"},"asset_id":{"type":"string"},"message_id":{"type":"string"},"url":{"type":"string"},"start_frame":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1},"step":{"type":"integer","minimum":1},"batch_size":{"type":"integer","minimum":1},"max_dimension":{"type":"integer","minimum":1},"analysis_tokens":{"type":"integer","minimum":1},"timeout_seconds":{"type":"integer","minimum":0},"start_seconds":{"type":"number","minimum":0},"duration_seconds":{"type":"number","minimum":0},"audio_chunk_seconds":{"type":"number","minimum":0},"audio_timeout_seconds":{"type":"integer","minimum":0},"question":{"type":"string"}},"additionalProperties":false}`)}
+	return []mcptools.Tool{agentTool("video_inspect", "读取实际视频。用 asset_id、message_id 或公开 url 选一个来源；observe 单次缓存原件并抽样全片画面、分段转写所选音轨（默认读到末尾），返回覆盖范围和续读位置；info 查元数据，frames/audio 分页精读。管理员跨会话 asset_id 带 source_thread_id。参数可按需求调整，step>1 表示采样；timeout_seconds=0 不设本地截止时间，仍可取消。question 指定分析重点。只读取，不发送。", `{"type":"object","properties":{"action":{"type":"string","enum":["observe","info","frames","audio"],"default":"info"},"source_thread_id":{"type":"string"},"asset_id":{"type":"string"},"message_id":{"type":"string"},"url":{"type":"string"},"start_frame":{"type":"integer","minimum":0},"page_size":{"type":"integer","minimum":1},"step":{"type":"integer","minimum":1},"batch_size":{"type":"integer","minimum":1},"max_dimension":{"type":"integer","minimum":1},"analysis_tokens":{"type":"integer","minimum":1},"timeout_seconds":{"type":"integer","minimum":0},"start_seconds":{"type":"number","minimum":0},"duration_seconds":{"type":"number","minimum":0},"audio_chunk_seconds":{"type":"number","minimum":0},"audio_timeout_seconds":{"type":"integer","minimum":0},"question":{"type":"string"}},"additionalProperties":false}`)}
 }
 
 type videoInspectionInput struct {
@@ -309,6 +309,9 @@ func (p *permittedTools) callVideoInspection(ctx context.Context, _ string, args
 		return "", toolInputError("action应为observe、info、frames或audio")
 	}
 	seconds := 240
+	if in.Action == "observe" {
+		seconds = 0
+	}
 	if in.Timeout != nil {
 		seconds = *in.Timeout
 	}
@@ -393,7 +396,7 @@ func (p *permittedTools) callVideoInspection(ctx context.Context, _ string, args
 		if in.AudioStart < meta.Seconds {
 			length := in.AudioLength
 			if length == 0 {
-				length = 90
+				length = meta.Seconds - in.AudioStart
 			}
 			length = math.Min(length, meta.Seconds-in.AudioStart)
 			message, e := p.inspectionTranscriptionMessage(ctx, in)
@@ -610,7 +613,7 @@ func (p *permittedTools) inspectPluginAudioRange(ctx context.Context, data []byt
 	requested := in.AudioChunk
 	chunk := requested
 	if chunk == 0 {
-		chunk = 180
+		chunk = videoAudioChunkSeconds
 	}
 	byteSeconds := float64((8<<20)-1024) / 32000
 	chunk = math.Min(chunk, byteSeconds)

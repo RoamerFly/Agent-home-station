@@ -334,3 +334,29 @@ func TestWindowsPortableComfyUI(t *testing.T) {
 		t.Fatalf("cancel completed job = %v, %v", dispatched, err)
 	}
 }
+
+func TestQueueIdleRequiresBothEmptyQueues(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		idle bool
+	}{
+		{`{"queue_running":[], "queue_pending":[]}`, true},
+		{`{"queue_running":[[1,"external"]], "queue_pending":[]}`, false},
+		{`{"queue_running":[], "queue_pending":[[2,"other"]]}`, false},
+		{`{"queue_running":[], "queue_pending":null}`, false},
+		{`{"queue_running":[]}`, false},
+		{`{"queue_running":[], "queue_running":[], "queue_pending":[]}`, false},
+		{`{"queue_running":[], "queue_pending":[]}{}`, false},
+	} {
+		client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/queue" || r.Method != "GET" {
+				t.Error("unexpected request")
+			}
+			_, _ = w.Write([]byte(tc.body))
+		})
+		if client.QueueIdle(t.Context()) != tc.idle {
+			t.Error(tc.body)
+		}
+		client.CloseIdleConnections()
+	}
+}

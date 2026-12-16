@@ -71,7 +71,7 @@ func (t *localToolSet) localTTSTools(ctx context.Context) []mcptools.Tool {
 		return nil
 	}
 	grant, err := t.access.resolve()
-	if err != nil {
+	if err != nil || !t.audioAllowed(ctx, localTTSVoicesTool, grant) {
 		return nil
 	}
 	host, err := t.projectTools.forFish(grant.FishID)
@@ -147,6 +147,10 @@ func (t *localToolSet) callLocalTTS(ctx context.Context, name string, raw json.R
 	if err != nil {
 		return "", err
 	}
+	cancelOnly := audioCancellation(name, raw)
+	if !t.audioAllowed(ctx, name, grant) && !(cancelOnly && t.audioControlAllowed(ctx, grant)) {
+		return "", errAudioAccess
+	}
 	host, err := s.forFish(grant.FishID)
 	if err != nil {
 		return "", err
@@ -156,7 +160,11 @@ func (t *localToolSet) callLocalTTS(ctx context.Context, name string, raw json.R
 		return "", err
 	}
 	if name == localTTSJobTool {
-		return t.localTTSJobAction(ctx, s, host, grant, installed, raw)
+		result, err := t.localTTSJobAction(ctx, s, host, grant, installed, raw)
+		if cancelOnly {
+			return result, err
+		}
+		return t.audioResult(ctx, audioProof(grant, name, installed, nil), result, err)
 	}
 	if s.tts == nil {
 		return "", errors.New("请在项目工具核对本机语音后端和获准声线")
@@ -165,6 +173,7 @@ func (t *localToolSet) callLocalTTS(ctx context.Context, name string, raw json.R
 	if err != nil || info.Binding == "" {
 		return "", errors.New("请在项目工具核对本机语音后端和获准声线")
 	}
+	proof := audioProof(grant, name, installed, info)
 	if name == localTTSVoicesTool {
 		if err := strictLocalMemoryDecode(raw, &struct{}{}); err != nil {
 			return "", errors.New("声线列表不需要参数")
@@ -173,7 +182,8 @@ func (t *localToolSet) callLocalTTS(ctx context.Context, name string, raw json.R
 		if info.DefaultVoiceID != "" {
 			view["default_voice_id"] = info.DefaultVoiceID
 		}
-		return localProcessJSON(view)
+		result, err := localProcessJSON(view)
+		return t.audioResult(ctx, proof, result, err)
 	}
 	var request localTTSRequest
 	if len(raw) > 80<<10 || strictLocalMemoryDecode(raw, &request) != nil {
@@ -183,23 +193,29 @@ func (t *localToolSet) callLocalTTS(ctx context.Context, name string, raw json.R
 	if err != nil {
 		return "", err
 	}
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	source, ok := t.artifactSource(grant)
 	if !ok {
 		return "", errors.New("本轮来源已变化")
 	}
 	op := companion.LocalToolCheckpoint{Tool: localTTSStartTool, Grant: grant.projectJobAuthorization(),
 		Key: localCheckpointKey(localTTSStartTool, source.EventID, source.Revision, request)}
-	return t.dispatchCheckpointed(ctx, op, grant, func() (string, string, error) {
-		job, err := t.runLocalTTS(ctx, s, host, grant, installed, source, op, info.Binding, selected, request)
+	cancelled := false
+	result, err := t.dispatchCheckpointed(ctx, op, grant, func() (string, string, error) {
+		job, err := t.runLocalTTS(ctx, s, host, grant, installed, source, op, info.Binding, selected, request, proof)
 		if err != nil {
 			return "", "", err
 		}
+		cancelled = job.State == "cancelled"
 		view, err := localProcessJSON(t.ttsResult(ctx, job))
 		return view, "registered", err
 	})
+	if cancelled && t.audioAllowed(ctx, name, grant) {
+		return result, err
+	}
+	return t.audioResult(ctx, proof, result, err)
 }
 
-func (t *localToolSet) runLocalTTS(ctx context.Context, s *localProjectTools, host *localProjectToolHost, grant localWorkspaceGrant, installed pluginhost.InstalledPackage, source *companion.SourceRef, op companion.LocalToolCheckpoint, binding string, selected localTTSVoice, request localTTSRequest) (pluginhost.Job, error) {
+func (t *localToolSet) runLocalTTS(ctx context.Context, s *localProjectTools, host *localProjectToolHost, grant localWorkspaceGrant, installed pluginhost.InstalledPackage, source *companion.SourceRef, op companion.LocalToolCheckpoint, binding string, selected localTTSVoice, request localTTSRequest, proof localAudioProof) (pluginhost.Job, error) {
 	s.update.Lock()
 	job, jobCtx, release, err := t.claimLocalTTS(ctx, s, host, grant, installed, source, op, binding, selected, request)
 	s.update.Unlock()
@@ -209,6 +225,9 @@ func (t *localToolSet) runLocalTTS(ctx context.Context, s *localProjectTools, ho
 	defer release()
 	sourceErr := t.checkProjectRequestMemory(jobCtx, t.traceID, source)
 	var result localTTSResult
+	if sourceErr == nil && !proof.current(jobCtx, t) {
+		sourceErr = errAudioAccess
+	}
 	if sourceErr == nil {
 		result, err = s.tts.Synthesize(jobCtx, grant.FishID, binding, request)
 	}
@@ -224,7 +243,7 @@ func (t *localToolSet) runLocalTTS(ctx context.Context, s *localProjectTools, ho
 	} else {
 		return job, currentErr
 	}
-	if sourceErr != nil || job.CancelRequested || jobCtx.Err() != nil || !t.access.current(grant) || t.run.CheckSource(jobCtx) != nil ||
+	if sourceErr != nil || job.CancelRequested || jobCtx.Err() != nil || !proof.current(jobCtx, t) ||
 		t.checkProjectRequestMemory(jobCtx, t.traceID, source) != nil {
 		return host.store.FinishJob(save, job.ID, job.Revision, "cancelled", nil)
 	}
@@ -256,7 +275,7 @@ func (t *localToolSet) runLocalTTS(ctx context.Context, s *localProjectTools, ho
 	} else {
 		return job, currentErr
 	}
-	if job.CancelRequested || jobCtx.Err() != nil || !t.access.current(grant) || t.run.CheckSource(jobCtx) != nil ||
+	if job.CancelRequested || jobCtx.Err() != nil || !proof.current(jobCtx, t) ||
 		t.checkProjectRequestMemory(jobCtx, t.traceID, source) != nil {
 		return host.store.FinishJob(save, job.ID, job.Revision, "cancelled", nil)
 	}
@@ -276,7 +295,7 @@ func (t *localToolSet) runLocalTTS(ctx context.Context, s *localProjectTools, ho
 func (t *localToolSet) claimLocalTTS(ctx context.Context, s *localProjectTools, host *localProjectToolHost, grant localWorkspaceGrant, installed pluginhost.InstalledPackage, source *companion.SourceRef, op companion.LocalToolCheckpoint, binding string, selected localTTSVoice, request localTTSRequest) (pluginhost.Job, context.Context, func(), error) {
 	var empty pluginhost.Job
 	current, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localTTSPackage, capability: localTTSCapability})
-	if err != nil || current.Revision != installed.Revision || s.ttsCancel != nil || !t.access.current(grant) || t.run.CheckSource(ctx) != nil {
+	if err != nil || current.Revision != installed.Revision || s.ttsCancel != nil || !t.audioAllowed(ctx, localTTSStartTool, grant) || !grant.ownsProjectSource(source) {
 		return empty, nil, nil, errors.New("语音工具正忙，或原请求与授权已变化")
 	}
 	cfg, err := host.store.Configuration(ctx, localTTSPackage)
@@ -295,6 +314,12 @@ func (t *localToolSet) claimLocalTTS(ctx context.Context, s *localProjectTools, 
 	}
 	job, created, err := host.store.CreateJob(ctx, pluginhost.Job{Plugin: localTTSPackage, Version: current.Package.Version,
 		PackageDigest: current.Digest, ConfigRevision: strconv.Itoa(cfg.Revision), Context: call, Tool: localTTSCapability, Arguments: arguments})
+	if err == nil && !created {
+		var args localTTSJobInput
+		if json.Unmarshal(job.Arguments, &args) != nil || !localTTSJobInputValid(args) || t.localTTSJobSourceValid(ctx, grant, args, job) != nil {
+			err = errAudioAccess
+		}
+	}
 	if err != nil || !created {
 		return job, nil, nil, err
 	}
@@ -375,7 +400,7 @@ func (t *localToolSet) localTTSJobAction(ctx context.Context, s *localProjectToo
 		return "", errors.New("本机语音任务不存在或原版本、授权已变化")
 	}
 	var args localTTSJobInput
-	if json.Unmarshal(job.Arguments, &args) != nil || !localTTSJobInputValid(args) {
+	if json.Unmarshal(job.Arguments, &args) != nil || !localTTSJobInputValid(args) || !grant.ownsProjectSource(args.Origin) {
 		return "", errors.New("本机语音任务记录无效")
 	}
 	// Status may expose an output artifact and its verification receipt; retain
@@ -452,7 +477,7 @@ func localTTSJobInputValid(args localTTSJobInput) bool {
 }
 
 func (t *localToolSet) localTTSJobSourceValid(ctx context.Context, grant localWorkspaceGrant, args localTTSJobInput, job pluginhost.Job) error {
-	if t.run == nil || t.run.CheckSource(ctx) != nil || !t.access.current(grant) {
+	if !t.audioAllowed(ctx, localTTSJobTool, grant) || !grant.ownsProjectSource(args.Origin) {
 		return errors.New("speech job source unavailable")
 	}
 	if args.Origin != nil && args.Trace != "" && job.Context.SourceVersions[args.Origin.EventID] == args.Origin.Revision &&
@@ -463,9 +488,9 @@ func (t *localToolSet) localTTSJobSourceValid(ctx context.Context, grant localWo
 	// job is still readable only if its committed artifact supplies a matching
 	// original source version, belongs to this owner, and passes the normal
 	// source-validity check.  Pending legacy work never gains a replay path.
-	if job.Recovery() == "terminal" && job.State == "completed" && len(job.Artifacts) == 1 {
+	if args.Origin == nil && args.Trace == "" && job.Recovery() == "terminal" && job.State == "completed" && len(job.Artifacts) == 1 {
 		artifact, err := t.access.home.artifacts.readRecord(job.Artifacts[0])
-		if err == nil && artifact.Request == job.ID && artifact.Fish == grant.FishID && artifact.Owner == grant.OwnerID && artifact.ProjectTool == localTTSPackage && artifact.Source != nil &&
+		if err == nil && artifact.Request == job.ID && artifact.Fish == grant.FishID && artifact.Owner == grant.OwnerID && artifact.ProjectTool == localTTSPackage && artifact.Source != nil && grant.ownsProjectSource(artifact.Source) &&
 			job.Context.SourceVersions[artifact.Source.EventID] == artifact.Source.Revision && t.access.home.artifacts.sourceValid(artifact) {
 			return nil
 		}
@@ -499,7 +524,7 @@ func (t *localToolSet) ttsCheckpointView(op companion.LocalToolCheckpoint, grant
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if t.projectTools == nil || t.run == nil || t.run.CheckSource(ctx) != nil || !t.access.current(grant) {
+	if t.projectTools == nil || !t.audioAllowed(ctx, op.Tool, grant) {
 		return view
 	}
 	host, err := t.projectTools.forFish(grant.FishID)
@@ -510,8 +535,15 @@ func (t *localToolSet) ttsCheckpointView(op companion.LocalToolCheckpoint, grant
 	if err != nil || job.Tool != localTTSCapability || job.Context.Authorization != op.Grant || job.Context.Account != grant.FishID || job.Context.Requester != grant.OwnerID {
 		return view
 	}
+	installed, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localTTSPackage, capability: localTTSCapability})
+	if err != nil {
+		return view
+	}
+	if _, err := localTTSJobPackage(host, installed, job); err != nil {
+		return view
+	}
 	var args localTTSJobInput
-	if json.Unmarshal(job.Arguments, &args) != nil || t.localTTSJobSourceValid(ctx, grant, args, job) != nil {
+	if json.Unmarshal(job.Arguments, &args) != nil || !localTTSJobInputValid(args) || t.localTTSJobSourceValid(ctx, grant, args, job) != nil {
 		return view
 	}
 	view = t.ttsResult(ctx, job)

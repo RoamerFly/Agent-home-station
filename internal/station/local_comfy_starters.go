@@ -1,6 +1,7 @@
 package station
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -9,10 +10,45 @@ import (
 	"strings"
 
 	"wechat-bot/internal/comfyui"
+	"wechat-bot/internal/identity"
+	"wechat-bot/internal/workspacefs"
 )
 
 //go:embed comfy_starters/registry.json comfy_starters/image/*.json comfy_starters/video/*.json
 var localComfyStarters embed.FS
+
+// Application callers with no personal file grant can still run the
+// shipped templates. Read only embedded bytes, never an owner's edited copy.
+func (s *localProjectTools) comfyPublicCatalog(ctx context.Context, fish string) (localComfyDeployment, []localComfyWorkflow, error) {
+	dep, workflows, err := s.comfyShared(ctx, fish)
+	if err != nil {
+		return dep, nil, err
+	}
+	raw, err := localComfyStarters.ReadFile("comfy_starters/registry.json")
+	var starter localComfyWorkflowRegistry
+	if err != nil || localComfyStrictDecode(raw, &starter) != nil || starter.SchemaVersion != 1 || starter.ComfyVersion != comfyui.ReferenceVersion {
+		return dep, nil, errLocalComfyWorkflowSetup
+	}
+	seen := map[string]bool{}
+	for _, w := range workflows {
+		seen[w.ID] = true
+	}
+	for _, item := range starter.Workflows {
+		if err := ctx.Err(); err != nil {
+			return dep, nil, err
+		}
+		if seen[item.ID] {
+			continue
+		}
+		w, err := loadStarterGraph(starter.ComfyVersion, item)
+		if err != nil {
+			return dep, nil, err
+		}
+		workflows = append(workflows, w)
+		seen[item.ID] = true
+	}
+	return dep, workflows, nil
+}
 
 // Install and refresh unchanged bundled templates. User-edited graphs win.
 func localComfyInstallStarters(root string) error {
@@ -27,15 +63,14 @@ func localComfyInstallStarters(root string) error {
 	if starter.ComfyVersion != comfyui.ReferenceVersion {
 		return errors.New("ComfyUI 模板版本不匹配")
 	}
-	if err := os.MkdirAll(root, 0700); err != nil {
+	base, err := workspacefs.EnsurePath(root)
+	if err != nil {
 		return err
 	}
-	if !localComfySafeDirectory(root) {
-		return errors.New("ComfyUI 工作流目录无效")
-	}
+	defer base.Close()
 	target := filepath.Join(root, localComfyWorkflowRegistryFile)
 	registry := localComfyWorkflowRegistry{SchemaVersion: 1, ComfyVersion: comfyui.ReferenceVersion}
-	if previous, err := os.ReadFile(target); err == nil {
+	if previous, err := localComfyReadRegular(target, localComfyWorkflowMaxJSON); err == nil {
 		if err := localComfyStrictDecode(previous, &registry); err != nil {
 			return err
 		}
@@ -65,22 +100,7 @@ func localComfyInstallStarters(root string) error {
 		if !localComfyGraphName(item.Graph) {
 			return errors.New("ComfyUI 模板路径无效")
 		}
-		path := filepath.Join(root, filepath.FromSlash(item.Graph))
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return err
-		}
-		if !localComfySafeDirectory(filepath.Dir(path)) {
-			return errors.New("ComfyUI 模板目录无效")
-		}
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
-			data, err := localComfyStarters.ReadFile("comfy_starters/" + strings.ReplaceAll(item.Graph, "\\", "/"))
-			if err != nil || localComfyDigest(data) != item.SHA256 {
-				return errors.New("ComfyUI 模板校验失败")
-			}
-			if err := os.WriteFile(path, data, 0600); err != nil {
-				return err
-			}
-		} else if err != nil {
+		if err := installComfyStarter(base, item); err != nil {
 			return err
 		}
 		if _, err := localComfyBuildWorkflow(root, comfyui.ReferenceVersion, item); err != nil {
@@ -115,12 +135,55 @@ func localComfyInstallStarters(root string) error {
 	if err != nil {
 		return err
 	}
-	tmp := target + ".new"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
+	if len(data)+1 > localComfyWorkflowMaxJSON {
+		return errors.New("工作流登记内容过大")
+	}
+	return writeComfyText(context.Background(), base, localComfyWorkflowRegistryFile, append(data, '\n'))
+}
+
+func installComfyStarter(base *os.Root, item localComfyWorkflowRecord) error {
+	graph := filepath.FromSlash(item.Graph)
+	parent, err := workspacefs.EnsureDirectory(base, filepath.Dir(graph))
+	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp)
-	return os.Rename(tmp, target)
+	defer parent.Close()
+	name := filepath.Base(graph)
+	if _, err := parent.Lstat(name); !os.IsNotExist(err) {
+		return err
+	}
+	data, err := localComfyStarters.ReadFile("comfy_starters/" + filepath.ToSlash(graph))
+	if err != nil || localComfyDigest(data) != item.SHA256 {
+		return errors.New("ComfyUI 模板校验失败")
+	}
+	file, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return errors.Join(err, file.Close())
+}
+
+// Both migrations validate a unique staged graph under the pinned parent.
+// An existing user file (including a stale .new file) must never be used for staging.
+func promoteComfyStarter(root string, next localComfyWorkflowRecord, data []byte) error {
+	graph := filepath.FromSlash(next.Graph)
+	dir := filepath.Dir(graph)
+	parent, err := workspacefs.OpenPath(filepath.Join(root, dir))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	tmp := "starter-" + identity.RandomToken() + ".json"
+	if err := writeComfyText(context.Background(), parent, tmp, data); err != nil {
+		return err
+	}
+	defer parent.Remove(tmp)
+	next.Graph = filepath.ToSlash(filepath.Join(dir, tmp))
+	if _, err := localComfyBuildWorkflow(root, comfyui.ReferenceVersion, next); err != nil {
+		return err
+	}
+	return parent.Rename(tmp, filepath.Base(graph))
 }
 
 func localComfyMigrateLegacyH3(root string, item localComfyWorkflowRecord) (localComfyWorkflowRecord, error) {
@@ -158,18 +221,7 @@ func localComfyMigrateLegacyH3(root string, item localComfyWorkflowRecord) (loca
 	}
 	next := item
 	next.SHA256 = localComfyDigest([]byte(updated))
-	tmp := path + ".new.json"
-	if err := os.WriteFile(tmp, []byte(updated), 0600); err != nil {
-		return item, err
-	}
-	defer os.Remove(tmp)
-	validation := next
-	validation.Graph = filepath.ToSlash(filepath.Join(filepath.Dir(item.Graph), filepath.Base(tmp)))
-	// Validate the exact bytes before promoting them into the live registry.
-	if _, err := localComfyBuildWorkflow(root, comfyui.ReferenceVersion, validation); err != nil {
-		return item, err
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := promoteComfyStarter(root, next, []byte(updated)); err != nil {
 		return item, err
 	}
 	return next, nil
@@ -184,7 +236,7 @@ func localComfyMigrateStarter(root string, previous, next localComfyWorkflowReco
 	if err != nil || !info.Mode().IsRegular() {
 		return false, nil
 	}
-	current, err := os.ReadFile(path)
+	current, err := localComfyReadRegular(path, localComfyWorkflowMaxJSON)
 	if err != nil {
 		return false, err
 	}
@@ -197,25 +249,7 @@ func localComfyMigrateStarter(root string, previous, next localComfyWorkflowReco
 		if err != nil || localComfyDigest(updated) != next.SHA256 {
 			return false, errors.New("ComfyUI 图生视频模板校验失败")
 		}
-		file, err := os.CreateTemp(filepath.Dir(path), "comfy-starter-migrate-*.json")
-		if err != nil {
-			return false, err
-		}
-		tmp := file.Name()
-		defer os.Remove(tmp)
-		if _, err := file.Write(updated); err != nil {
-			_ = file.Close()
-			return false, err
-		}
-		if err := file.Close(); err != nil {
-			return false, err
-		}
-		validation := next
-		validation.Graph = filepath.ToSlash(filepath.Join(filepath.Dir(next.Graph), filepath.Base(tmp)))
-		if _, err := localComfyBuildWorkflow(root, comfyui.ReferenceVersion, validation); err != nil {
-			return false, err
-		}
-		if err := os.Rename(tmp, path); err != nil {
+		if err := promoteComfyStarter(root, next, updated); err != nil {
 			return false, err
 		}
 	}

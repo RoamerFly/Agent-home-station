@@ -33,7 +33,7 @@ type stationSurfAppOrigin struct {
 }
 
 func surfAppTool() mcptools.Tool {
-	return mcptools.NewTool(stationSurfAppTool, "独立冲浪时读取已授权应用。targets 列本轮 scope_id；read 按 scope_id、content_id 和 field 读取，可用 limit、refresh 续读或更新。create 登记基于已读内容的点赞或评论回复，submit 执行原 job_id；status/resume/cancel/list 管理原任务，按 next_attempt_at 续办。",
+	return mcptools.NewTool(stationSurfAppTool, "独立冲浪时读取已授权应用。targets 列本轮 scope_id；read 按 scope_id、content_id 和 field 读取，可用 limit、refresh 续读或更新。create 登记基于已读内容的点赞或评论回复。抖音评论回复需从创作者通知核验，submit 执行原 job_id；status/resume/cancel/list 管理原任务，按 next_attempt_at 续办。",
 		`{"type":"object","properties":{"action":{"type":"string","enum":["targets","read","create","submit","resume","status","cancel","list"]},"scope_id":{"type":"string"},"content_id":{"type":"string"},"field":{"type":"string"},"limit":{"type":"integer","minimum":1},"refresh":{"type":"boolean"},"kind":{"type":"string","enum":["like","reply_comment"]},"desired":{"type":"boolean"},"comment_id":{"type":"string"},"text":{"type":"string"},"job_id":{"type":"string"},"app_id":{"type":"string"},"after":{"type":"integer","minimum":0}},"required":["action"],"additionalProperties":false}`)
 }
 
@@ -148,6 +148,9 @@ func (t *stationSurfTools) callSurfApp(ctx context.Context, raw json.RawMessage)
 		result = read
 	case "create":
 		scope, ok := t.appGrant.Scopes[in.Scope]
+		if ok && scope.Target.AppID == "douyin" && in.Kind == "reply_comment" {
+			return "", mcptools.ArgumentError("$.kind", "请从抖音创作者通知核对本人作品和目标评论后再回复")
+		}
 		if !ok || scope.Actions[in.Kind] == "" || in.Content == "" ||
 			in.Kind == "like" && (in.Desired == nil || in.Comment != "" || in.Text != "") ||
 			in.Kind == "reply_comment" && (in.Desired != nil || in.Comment == "" || strings.TrimSpace(in.Text) == "") {

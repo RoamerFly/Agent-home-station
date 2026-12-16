@@ -71,7 +71,7 @@ type localDouyinVideoCheckProof struct {
 }
 
 func (t *localToolSet) checkDouyinVideoCheckProof(ctx context.Context, proof localDouyinVideoCheckProof) error {
-	if t.run == nil || t.access == nil || t.access.home == nil || t.access.home.artifacts == nil ||
+	if !t.allowsApplication("douyin") || t.run == nil || t.access == nil || t.access.home == nil || t.access.home.artifacts == nil ||
 		t.run.CheckSource(ctx) != nil || !t.access.current(proof.Grant) {
 		return errors.New("成品检查的请求来源或主人授权已变化")
 	}

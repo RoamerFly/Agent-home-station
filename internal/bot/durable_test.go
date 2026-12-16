@@ -197,14 +197,17 @@ func TestDurableInboxRecoversOldMessagesAndDoesNotReplayTerminalOnRestart(t *tes
 	if err := saveCheckpoint(filepath.Join(w.config.StateDir, "checkpoint.json"), checkpoint{Version: 1, ServerID: "server-1", Account: "test", Cursor: "0"}); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	m.before = func(string) {
 		if len(w.runtime.Inbox) != 2 {
 			t.Fatal("events not durably queued before model")
 		}
-		if m.calls == 2 {
-			defer cancel()
+	}
+	// Cancelling inside the second model call prevents its send by design.
+	sender.after = func() {
+		if sender.calls == 2 {
+			cancel()
 		}
 	}
 	if err := w.Run(ctx); err != nil {

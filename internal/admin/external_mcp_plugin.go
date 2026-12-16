@@ -248,6 +248,9 @@ func (p *externalHTTPPolicy) invokeMCP(ctx context.Context) (externalMCPWireResu
 	if err != nil {
 		return externalMCPWireResult{}, plugins.Output{}, err
 	}
+	if err := mcptools.CheckStoredMCPResult(p.mcp.server, data); err != nil {
+		return externalMCPWireResult{}, plugins.Output{}, err
+	}
 	var result externalMCPWireResult
 	if musicStrictJSON(verified, &result) != nil {
 		return result, plugins.Output{}, errors.New("external_mcp_checkpoint_invalid")

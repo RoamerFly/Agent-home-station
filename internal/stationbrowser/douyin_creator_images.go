@@ -28,6 +28,31 @@ func CreatorImageKey(raw string) string {
 	return strings.ToLower(u.Host) + u.EscapedPath()
 }
 
+func isDouyinLivePhotoHost(host string) bool {
+	return isDouyinCreatorImageHost(host) || isDouyinWebMediaHost(host)
+}
+
+func validDouyinLivePhotoURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && len(raw) <= 8192 && u.Scheme == "https" && u.User == nil &&
+		u.Port() == "" && u.Fragment == "" && u.Opaque == "" && u.Path != "" &&
+		playerProxyHostSyntax(u.Host) && isDouyinLivePhotoHost(u.Host)
+}
+
+// ReadDouyinLivePhoto fetches the motion clip paired with one creator image.
+func ReadDouyinLivePhoto(ctx context.Context, source string, authorize func() error) (DouyinWebMedia, error) {
+	client, closeClient, err := newDouyinCDNClient(ctx, isDouyinLivePhotoHost)
+	if err != nil {
+		return DouyinWebMedia{}, err
+	}
+	defer closeClient()
+	return fetchDouyinCDNMedia(ctx, source, client, authorize, validDouyinLivePhotoURL, douyinDownloadFormat{
+		accept: "video/mp4, video/webm, application/octet-stream", maxBytes: maxPlaybackMediaBytes,
+		validType: func(typ string) bool { return typ == "video/mp4" || typ == "video/webm" },
+		detect:    douyinMediaContainerType,
+	})
+}
+
 func ReadDouyinCreatorImages(ctx context.Context, urls []string, authorize func() error) ([]DouyinWebMedia, error) {
 	if len(urls) < 1 || len(urls) > 6 || authorize == nil {
 		return nil, ErrCreatorWorksUnavailable
@@ -53,8 +78,10 @@ func ReadDouyinCreatorImages(ctx context.Context, urls []string, authorize func(
 
 func fetchDouyinCreatorImage(ctx context.Context, raw string, client *http.Client, authorize func() error, allowURL func(string) bool) (DouyinWebMedia, error) {
 	return fetchDouyinCDNMedia(ctx, raw, client, authorize, allowURL, douyinDownloadFormat{
-		accept: "image/jpeg, image/png, image/webp", maxBytes: 2 << 20,
-		validType: func(typ string) bool { return typ == "image/jpeg" || typ == "image/png" || typ == "image/webp" },
-		detect:    http.DetectContentType,
+		accept: "image/jpeg, image/png, image/webp, image/gif", maxBytes: 2 << 20,
+		validType: func(typ string) bool {
+			return typ == "image/jpeg" || typ == "image/png" || typ == "image/webp" || typ == "image/gif"
+		},
+		detect: http.DetectContentType,
 	})
 }

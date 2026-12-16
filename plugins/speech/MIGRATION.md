@@ -1,9 +1,8 @@
-# 迁移
+# 从旧 speech 迁移
 
-默认云端配置仍从旧 `speech-config.json` 单向导入：Endpoint 与固定 SpeechSynthesizer 路径形成 `tts_endpoint`，Key 进入宿主私密 `tts_key`，TTSModel、Voice、Instruction 分别映射为 `tts_model`、`default_voice`、`default_instruction`。旧配置预演与批准不自动启用工具。
+1. 保留原 `speech-config.json`、声线库、模型、参考素材与任务记录。先使用迁移预览核对来源和缺失项。
+2. 旧云端字段可保留为停用配置。经管理员确认后才写入，旧密钥保留在宿主私密配置。`tts_endpoint`、`tts_model`、`default_voice` 和 `default_instruction` 只记录原设置，无法据此恢复服务。
+3. 需要本机 GPT-SoVITS 声线时，在 `station-speech` 登记自己有权使用的资源，核对声线 ID 和文件摘要后再试用。旧 `local_profile_id` 或仅存在的项目清单不能证明资源获准使用。旧声线不可用时不发起其他合成请求。
+4. 离线通用语音可选 `audio-cpp`。图片、音频观察和转写由 `media-understanding` 处理。音乐与换声由相应独立工具负责。
 
-本地命名说话声线须显式选择 `local_profile_id=gpt-sovits`。宿主复用原受管 GPT-SoVITS 项目注册和声线库；不复制、改写或下载用户模型。云端和本地配置相互独立，本地可在无云端密钥时启用。空 local_profile_id 保持本地关闭，不能自动从旧目录推断启用。
-
-完整推理实现从 `scripts/gpt_sovits_tts.py` 移至哈希索引的 `runtime/gpt_sovits.py`。宿主必须直接运行当前已安装且验证过的包脚本，不能继续执行受管项目中旧 entry 副本。源码仓库旧脚本只兼容定位正式包源码，不再复制推理业务。单独复制旧兼容脚本到其他目录不构成可运行的正式包。
-
-不迁移 ASR、音乐、YuE、RVC 或训练。命名资源始终显式绑定，失败不会回退默认声线。保留原用户数据、运行环境、素材和模型；未知任务状态先查询，禁止自动重复提交推理或投递。
+旧任务状态不确定时，请先查询原回执。不要重新提交合成或投递。回退前保留新旧数据副本，避免覆盖新增回执。

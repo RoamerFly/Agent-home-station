@@ -106,15 +106,15 @@ func (m *Manager) updateAgentDelivery(in companion.Input, delivery bot.TaskDeliv
 		}
 		if delivery.TotalParts > 0 {
 			task.LastResult = fmt.Sprintf("微信服务端已接受语音分段 %d/%d", delivery.AcceptedParts, delivery.TotalParts)
+		} else if delivery.Expected == 0 && delivery.TextExpected > 0 {
+			task.LastResult = fmt.Sprintf("微信服务端已接受文字 %d/%d", delivery.TextAccepted, delivery.TextExpected)
 		} else {
 			task.LastResult = fmt.Sprintf("微信服务端已接受内容 %d/%d", delivery.Accepted, delivery.Expected)
 		}
-		if delivery.TextExpected > 0 {
+		if delivery.TextExpected > 0 && (delivery.Expected > 0 || delivery.TotalParts > 0) {
 			task.LastResult += fmt.Sprintf("；文字 %d/%d", delivery.TextAccepted, delivery.TextExpected)
 		}
-		if delivery.TotalParts > 0 {
-			// The leading status already names the server-side voice receipt.
-		}
+		textOnly := delivery.Expected == 0 && delivery.TotalParts == 0 && delivery.TextExpected > 0
 		switch delivery.State {
 		case "accepted":
 			if !wasRunning {
@@ -138,6 +138,11 @@ func (m *Manager) updateAgentDelivery(in companion.Input, delivery bot.TaskDeliv
 				// Agent to finish the underlying request.
 				receiptOnly := task.Goal == "" && task.Checkpoint == "" && len(task.Actions) == 0 &&
 					len(task.PendingOperations) == 0 && task.Reminder == nil && task.NotificationText == "" && task.DeliveryJob == ""
+				// A request can receive a progress message before the first
+				// checkpoint is saved. Its text receipt settles only that message.
+				if textOnly && (task.OriginTrace != "" || task.RequestedText != "") {
+					receiptOnly = false
+				}
 				if task.WorkCompleted || task.resultKind() != "" || task.RecoveryMessageID != "" || task.ReportOnly || receiptOnly {
 					task.State = "completed"
 					task.WorkCompleted = true
@@ -146,7 +151,11 @@ func (m *Manager) updateAgentDelivery(in companion.Input, delivery bot.TaskDeliv
 					task.Next = time.Now().Add(bot.DeliveryRetryBackoff(task.Runs))
 				}
 			}
-			if delivery.CaptionOmitted {
+			if textOnly {
+				if task.State == "waiting" {
+					task.LastResult += "，原任务仍待完成"
+				}
+			} else if delivery.CaptionOmitted {
 				task.LastResult += "；所需媒体已获微信服务端回执，客户端显示/播放尚未核实；说明文字由模型选择省略"
 			} else {
 				task.LastResult += "；所需媒体与介绍已获微信服务端回执，客户端显示/播放尚未核实"

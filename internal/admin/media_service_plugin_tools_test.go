@@ -72,7 +72,8 @@ func TestMediaServiceReadinessIsIndependentPerCapability(t *testing.T) {
 			"asr_endpoint": json.RawMessage(`"https://provider.example/transcribe"`),
 			"asr_model":    json.RawMessage(`"synthetic-asr"`),
 		},
-		Secrets: map[string]string{"asr_key": "synthetic-private-key"},
+		Secrets:      map[string]string{"asr_key": "synthetic-private-key"},
+		ClearSecrets: []string{"vision_key"},
 	})
 	if err != nil {
 		t.Fatal(err)

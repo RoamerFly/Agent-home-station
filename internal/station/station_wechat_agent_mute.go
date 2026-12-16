@@ -32,7 +32,7 @@ func (s *stationWechat) stationMuteTargets(when time.Time) []stationMuteTarget {
 		w.mu.Lock()
 		groups := []string{}
 		for id, grant := range w.policy.GroupMuteGrants {
-			if !grant.IsZero() && !when.Before(grant) {
+			if !w.policy.Paused && !grant.IsZero() && !when.Before(grant) {
 				groups = append(groups, id)
 			}
 		}
@@ -53,7 +53,7 @@ func (s *stationWechat) stationAgentMuteGrant(connection, group string, when tim
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	grant := w.policy.GroupMuteGrants[group]
-	if when.Before(grant) {
+	if w.policy.Paused || when.Before(grant) {
 		return time.Time{}
 	}
 	return grant

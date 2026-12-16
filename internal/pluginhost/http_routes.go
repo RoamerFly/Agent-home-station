@@ -114,6 +114,21 @@ func containsString(items []string, value string) bool {
 	return false
 }
 
+func sameCredentialRoute(before HTTPRoute, old map[string]json.RawMessage, after HTTPRoute, current map[string]json.RawMessage) bool {
+	if before.Credential != after.Credential || before.CredentialHeader != after.CredentialHeader || before.CredentialPrefix != after.CredentialPrefix || before.EndpointConfig != after.EndpointConfig || before.Endpoint != after.Endpoint {
+		return false
+	}
+	key := after.EndpointConfig
+	if key == "" {
+		return true
+	}
+	if old[key] == nil && current[key] == nil {
+		return true
+	}
+	var from, to string
+	return json.Unmarshal(old[key], &from) == nil && json.Unmarshal(current[key], &to) == nil && from == to
+}
+
 func validateConfiguredRoutes(p Package, values map[string]json.RawMessage) error {
 	for _, r := range p.HTTPRoutes {
 		if r.EndpointConfig == "" {
@@ -141,18 +156,22 @@ func validateHTTPRouteResources(dir string, p Package) error {
 	if err != nil {
 		return err
 	}
+	caps, err := os.ReadFile(filepath.Join(dir, "capabilities.json"))
+	if err != nil {
+		return err
+	}
+	return validateRouteDocuments(p, raw, caps)
+}
+
+func validateRouteDocuments(p Package, raw, caps []byte) error {
 	var schema ConfigSchema
 	if json.Unmarshal(raw, &schema) != nil {
 		return errors.New("invalid HTTP route credential schema")
 	}
-	raw, err = os.ReadFile(filepath.Join(dir, "capabilities.json"))
-	if err != nil {
-		return err
-	}
 	var doc struct {
 		Capabilities []Capability `json:"capabilities"`
 	}
-	if json.Unmarshal(raw, &doc) != nil {
+	if json.Unmarshal(caps, &doc) != nil {
 		return errors.New("invalid HTTP route capabilities")
 	}
 	capabilities := map[string][]string{}

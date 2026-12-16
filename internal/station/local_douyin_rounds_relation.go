@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	"wechat-bot/internal/workbench/douyin"
 
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/mcptools"
@@ -46,58 +47,18 @@ type localDouyinRoundRelationResult struct {
 }
 
 func validDouyinRoundRelationTargetPath(path string) bool {
-	switch path {
-	case "cid", "real_cid", "comment.cid", "comment.comment.cid", "reply_comment.cid":
-		return true
-	}
-	return false
+	return douyin.TargetPath(path)
 }
 
 func validDouyinRoundRelationRootPath(path string) bool {
-	switch path {
-	case "reply_id", "comment.parent_id", "comment.reply_id", "comment.comment.reply_id", "reply_comment.reply_id":
-		return true
-	}
-	return false
+	return douyin.RootPath(path)
 }
 
 func douyinRoundRelationCandidates(round localDouyinExecutionRound) ([]stationbrowser.DouyinNoticeCandidate, string, bool) {
-	if round.DetailStatus == "observed_candidate" {
-		for _, listed := range round.Candidates {
-			for _, detailed := range round.DetailCandidates {
-				if listed.Path == detailed.Path && listed.ID != detailed.ID {
-					return nil, "", false
-				}
-			}
-		}
-		return round.DetailCandidates, "notice_detail", true
-	}
-	if (round.DetailStatus != "not_observed" && round.DetailStatus != "partial") || round.Type != 31 ||
-		!validLocalDouyinCommentID(round.NoticeID) {
-		return nil, "", false
-	}
-	targets := 0
-	seenPaths := make(map[string]struct{}, len(round.Candidates))
-	for _, candidate := range round.Candidates {
-		if !validDouyinRoundCandidate(candidate) {
-			return nil, "", false
-		}
-		if _, duplicate := seenPaths[candidate.Path]; duplicate {
-			return nil, "", false
-		}
-		seenPaths[candidate.Path] = struct{}{}
-		switch candidate.Path {
-		case "comment.comment.cid":
-			targets++
-		case "comment.parent_id":
-		default:
-			return nil, "", false
-		}
-	}
-	if targets != 1 {
-		return nil, "", false
-	}
-	return round.Candidates, "notice_list", true
+	return douyin.RelationCandidates(douyin.Notice{
+		NoticeID: round.NoticeID, Type: round.Type, DetailStatus: round.DetailStatus,
+		Candidates: round.Candidates, DetailCandidates: round.DetailCandidates,
+	})
 }
 
 func douyinRoundCandidateMatches(candidates []stationbrowser.DouyinNoticeCandidate, path, id string) bool {

@@ -42,13 +42,14 @@ type PublicationArtifact struct {
 // host, not accepted from a tool argument, and is intentionally absent from a
 // PublicationView.
 type PublicationDraft struct {
-	Target    ConnectionRef         `json:"target"`
-	Title     string                `json:"title"`
-	Body      string                `json:"body"`
-	Project   *PublicationArtifact  `json:"project,omitempty"`
-	Artifacts []PublicationArtifact `json:"artifacts,omitempty"`
-	Options   json.RawMessage       `json:"platform_options,omitempty"`
-	Origin    json.RawMessage       `json:"origin"`
+	Target     ConnectionRef         `json:"target"`
+	CreatorApp string                `json:"creator_app,omitempty"`
+	Title      string                `json:"title"`
+	Body       string                `json:"body"`
+	Project    *PublicationArtifact  `json:"project,omitempty"`
+	Artifacts  []PublicationArtifact `json:"artifacts,omitempty"`
+	Options    json.RawMessage       `json:"platform_options,omitempty"`
+	Origin     json.RawMessage       `json:"origin"`
 }
 
 type PublicationGrant struct {
@@ -66,6 +67,7 @@ type PublicationReference struct {
 }
 
 type PublicationRequest struct {
+	BeforePost     func() error                                                      `json:"-"`
 	Reference      PublicationReference                                              `json:"reference"`
 	Draft          PublicationDraft                                                  `json:"draft"`
 	OpenArtifact   func(context.Context, PublicationArtifact) (io.ReadCloser, error) `json:"-"`
@@ -134,8 +136,10 @@ type PublicationCheckpointProgressProvider interface {
 }
 
 type publicationRecord struct {
+	Prior    string           `json:"prior_submission,omitempty"`
 	Draft    PublicationDraft `json:"draft"`
 	Manifest string           `json:"manifest_sha256"`
+	Approval string           `json:"owner_approved_manifest,omitempty"`
 }
 
 // PublicationView contains only safe operational metadata. In particular it
@@ -155,6 +159,8 @@ type PublicationView struct {
 	Reconciliation   *PublicationCandidateObservation `json:"reconciliation,omitempty"`
 	UpdatedAt        string                           `json:"updated_at"`
 	AvailableActions []string                         `json:"available_actions"`
+	CreatorApp       string                           `json:"creator_app,omitempty"`
+	Title            string                           `json:"title,omitempty"`
 }
 
 // PublicationReview is an owner-only, exact-task view for a human to inspect
@@ -162,6 +168,8 @@ type PublicationView struct {
 // PublicationView, which may be returned to an Agent in list/status calls.
 // Origin and arbitrary provider options are never serialized here.
 type PublicationReview struct {
+	Prior     *PublicationMatch     `json:"prior_submission,omitempty"`
+	Revision  int                   `json:"revision"`
 	Task      PublicationView       `json:"task"`
 	Title     string                `json:"title"`
 	Body      string                `json:"body"`
@@ -177,11 +185,45 @@ type PublicationPage struct {
 }
 
 type Publisher struct {
+	historyLocks  map[string]PublicationLocker
+	held          PublicationLease
+	allowApp      func(string) bool
 	registry      Registry
 	store         *pluginhost.Store
 	validate      func(context.Context, pluginhost.Job, PublicationDraft) error
 	recoveryGuard func(context.Context, pluginhost.Job, PublicationDraft) error
 	open          func(context.Context, PublicationArtifact) (io.ReadCloser, error)
+	requireReview bool
+}
+
+var ErrPublicationReviewRequired = errors.New("publication requires owner review")
+
+// WithApplicationScope narrows a caller's access, including private creator
+// drafts stored under "local". An empty ID means an unscoped personal draft.
+func (p *Publisher) WithApplicationScope(allow func(string) bool) *Publisher {
+	cp := *p
+	cp.allowApp = intersectVisibility(p.allowApp, allow)
+	cp.registry = p.registry.Restrict(allow)
+	return &cp
+}
+
+func (p *Publisher) allowed(d PublicationDraft) bool {
+	if p.allowApp == nil {
+		return true
+	}
+	if d.Target.AppID != "" {
+		return p.allowApp(d.Target.AppID)
+	}
+	return p.allowApp(d.CreatorApp)
+}
+
+func (p *Publisher) RequireOwnerReview() *Publisher {
+	p.requireReview = true
+	return p
+}
+
+func (p *Publisher) reviewing(draft PublicationDraft) bool {
+	return p.requireReview && (draft.Target.AppID == "douyin" || draft.Target.AppID == "bilibili" || draft.CreatorApp != "")
 }
 
 func NewPublisher(registry Registry, store *pluginhost.Store, validate func(context.Context, pluginhost.Job, PublicationDraft) error, open func(context.Context, PublicationArtifact) (io.ReadCloser, error)) *Publisher {
@@ -248,6 +290,9 @@ func (p *Publisher) Draft(ctx context.Context, actor pluginhost.Invocation, draf
 	if p == nil || p.store == nil || !validDraft(draft) {
 		return PublicationView{}, ErrPublicationInvalidDraft
 	}
+	if !p.allowed(draft) {
+		return PublicationView{}, ErrNotFound
+	}
 	appID, version, digest, revision, err := p.draftContract(ctx, draft.Target)
 	if err != nil {
 		return PublicationView{}, err
@@ -272,6 +317,10 @@ func (p *Publisher) Draft(ctx context.Context, actor pluginhost.Invocation, draf
 	if err != nil {
 		return PublicationView{}, err
 	}
+	record, err = publicationFromJob(job)
+	if err != nil {
+		return PublicationView{}, err
+	}
 	return viewFor(job, record), nil
 }
 
@@ -292,12 +341,21 @@ func (p *Publisher) Action(ctx context.Context, actor pluginhost.Invocation, job
 		}
 		return PublicationView{}, ErrPublicationOwnership
 	}
+	if !p.allowed(record.Draft) {
+		return PublicationView{}, ErrNotFound
+	}
 	switch action {
 	case "status":
 		return p.status(ctx, job, record)
 	case "submit":
+		if p.reviewing(record.Draft) {
+			return viewFor(job, record), ErrPublicationReviewRequired
+		}
 		return p.submit(ctx, job, record)
 	case "resume":
+		if p.reviewing(record.Draft) && record.Approval != record.Manifest {
+			return viewFor(job, record), ErrPublicationReviewRequired
+		}
 		return p.resume(ctx, job, record)
 	case "cancel":
 		return p.cancel(ctx, job, record)
@@ -317,7 +375,7 @@ func (p *Publisher) ReviewForOwner(ctx context.Context, actor pluginhost.Invocat
 		return PublicationReview{}, ErrNotFound
 	}
 	job, err := p.store.Job(ctx, jobID)
-	if err != nil || job.Plugin != "application/"+appID || job.Tool != "publication" {
+	if err != nil || job.Tool != "publication" {
 		return PublicationReview{}, ErrNotFound
 	}
 	record, err := publicationFromJob(job)
@@ -327,11 +385,30 @@ func (p *Publisher) ReviewForOwner(ctx context.Context, actor pluginhost.Invocat
 	if !sameActor(actor, job.Context) {
 		return PublicationReview{}, ErrPublicationOwnership
 	}
-	if record.Draft.Target.AppID != appID {
+	if !p.allowed(record.Draft) || record.Draft.Target.AppID != appID && record.Draft.CreatorApp != appID {
 		return PublicationReview{}, ErrNotFound
 	}
+	var prior *PublicationMatch
+	if job.State == "pending" && p.historyLocks[appID] != nil {
+		for _, target := range p.Discover(ctx) {
+			if target.AppID != appID || !isLocal(record.Draft.Target) && record.Draft.Target != target {
+				continue
+			}
+			lease, e := p.lockMedia(target, record.Draft.Artifacts)
+			if e != nil {
+				return PublicationReview{}, e
+			}
+			match := lease.Match()
+			lease.Close()
+			if match.Version != "" {
+				prior = &match
+			}
+			break
+		}
+	}
 	return PublicationReview{
-		Task: viewFor(job, record), Title: record.Draft.Title, Body: record.Draft.Body,
+		Prior:    prior,
+		Revision: job.Revision, Task: viewFor(job, record), Title: record.Draft.Title, Body: record.Draft.Body,
 		Artifacts: append([]PublicationArtifact{}, record.Draft.Artifacts...),
 		Options:   append(json.RawMessage(nil), record.Draft.Options...),
 	}, nil
@@ -349,6 +426,9 @@ func (p *Publisher) list(ctx context.Context, actor pluginhost.Invocation, appID
 	if appID == "" {
 		appID = "local"
 	}
+	if appID != "local" && p.allowApp != nil && !p.allowApp(appID) {
+		return PublicationPage{}, ErrNotFound
+	}
 	page, err := p.store.JobsForTool(ctx, "application/"+appID, "publication", after, limit)
 	if err != nil {
 		return PublicationPage{}, err
@@ -359,7 +439,7 @@ func (p *Publisher) list(ctx context.Context, actor pluginhost.Invocation, appID
 			continue
 		}
 		record, err := publicationFromJob(job)
-		if err != nil {
+		if err != nil || !p.allowed(record.Draft) {
 			continue
 		}
 		view := viewFor(job, record)
@@ -371,6 +451,8 @@ func (p *Publisher) list(ctx context.Context, actor pluginhost.Invocation, appID
 		}
 		view.AvailableActions = p.listActions(ctx, job, record, view.Progress)
 		if ownerEvidence {
+			view.CreatorApp = record.Draft.CreatorApp
+			view.Title = record.Draft.Title
 			p.addPublicationReconciliation(ctx, job, record, &view)
 		}
 		result.Items = append(result.Items, view)
@@ -387,7 +469,9 @@ func (p *Publisher) listActions(ctx context.Context, job pluginhost.Job, record 
 	}
 	if state == "draft" || state == "local_draft" {
 		actions := []string{"cancel"}
-		if state == "draft" && p.listExactGrant(ctx, job, record) {
+		if p.reviewing(record.Draft) {
+			actions = append(actions, "review")
+		} else if state == "draft" && p.listExactGrant(ctx, job, record) {
 			actions = append(actions, "submit")
 		}
 		return actions
@@ -404,7 +488,8 @@ func (p *Publisher) listActions(ctx context.Context, job pluginhost.Job, record 
 	// Initialization, merge and post are durable uncertainty boundaries: they
 	// may be queried or cancelled, but must never be replayed from a list UI.
 	douyinPrepared := record.Draft.Target.AppID == "douyin" && progress != nil && (progress.Stage == "opening_creator" || progress.Stage == "selecting_file" || progress.Stage == "editing" || progress.Stage == "verifying_form")
-	if state == "awaiting_receipt" && progress != nil && (progress.Stage == "uploading" || progress.Stage == "merged" || douyinPrepared) && p.listExactGrant(ctx, job, record) {
+	if state == "awaiting_receipt" && progress != nil && (progress.Stage == "uploading" || progress.Stage == "merged" || douyinPrepared) && p.listExactGrant(ctx, job, record) &&
+		(!p.reviewing(record.Draft) || record.Approval == record.Manifest) {
 		actions = append(actions, "resume")
 	}
 	return actions
@@ -424,6 +509,9 @@ func (p *Publisher) listExactGrant(ctx context.Context, job pluginhost.Job, reco
 }
 
 func (p *Publisher) submit(ctx context.Context, job pluginhost.Job, record publicationRecord) (PublicationView, error) {
+	if p.reviewing(record.Draft) && record.Approval != record.Manifest {
+		return viewFor(job, record), ErrPublicationReviewRequired
+	}
 	if isLocal(record.Draft.Target) {
 		return viewFor(job, record), ErrPublicationDenied
 	}
@@ -450,7 +538,10 @@ func (p *Publisher) submit(ctx context.Context, job pluginhost.Job, record publi
 	if err != nil {
 		fresh, getErr := p.store.Job(ctx, job.ID)
 		if getErr == nil {
-			return viewFor(fresh, record), nil
+			current, parseErr := publicationFromJob(fresh)
+			if parseErr == nil && current.Manifest == record.Manifest {
+				return viewFor(fresh, current), nil
+			}
 		}
 		return viewFor(job, record), ErrPublicationConflict
 	}
@@ -490,10 +581,32 @@ func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.J
 	active.Store(true)
 	defer active.Store(false)
 	request := PublicationRequest{Reference: referenceFor(claimed, record), Draft: providerDraft, GrantVersion: claimed.ConfigRevision, OpenArtifact: p.openAllowed(ctx, &active, claimed.ID, record)}
+	// Owner approval holds the lease across the claim. A later resume must
+	// acquire it again and check the exact version the owner saw.
+	lease := p.held
+	if lease == nil && p.historyLocks[record.Draft.Target.AppID] != nil {
+		var e error
+		lease, e = p.lockMedia(record.Draft.Target, record.Draft.Artifacts)
+		if e != nil {
+			return viewFor(claimed, record), e
+		}
+		defer lease.Close()
+		if lease.Match().Version != record.Prior {
+			return viewFor(claimed, record), ErrPublicationRepeat
+		}
+	}
+	if lease != nil {
+		request.BeforePost = func() error {
+			if !active.Load() || ctx.Err() != nil || lease.Match().Version != record.Prior {
+				return ErrPublicationRepeat
+			}
+			return lease.Record(false)
+		}
+	}
 	var receipt PublicationReceipt
 	var err error
 	if workflow, ok := provider.(CheckpointedPublicationProvider); ok {
-		receipt, err = p.runCheckpointed(ctx, claimed, record, &active, workflow, request)
+		receipt, err = p.runCheckpointed(ctx, claimed, record, &active, workflow, request, lease)
 	} else {
 		receipt, err = provider.(PublicationProvider).SubmitPublication(ctx, request)
 	}
@@ -513,6 +626,10 @@ func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.J
 	settled, err := p.settle(settleCtx, claimed, record, receipt)
 	if err != nil {
 		return viewFor(claimed, record), ErrPublicationReceipt
+	}
+	if lease != nil && settled.RemoteID != "" && (receipt.State == "accepted" || receipt.State == "published") && lease.Match().Version != record.Prior {
+		// Failed promotion leaves a durable unknown marker. Never suppress a valid receipt.
+		_ = lease.Record(true)
 	}
 	return viewWithProgress(settled, record, receipt), nil
 }
@@ -535,6 +652,9 @@ func (p *Publisher) status(ctx context.Context, job pluginhost.Job, record publi
 	settled, err := p.settle(ctx, job, record, receipt)
 	if err != nil {
 		return viewFor(job, record), ErrPublicationReceipt
+	}
+	if settled.RemoteID != "" && (receipt.State == "accepted" || receipt.State == "published") {
+		p.promoteHistory(ctx, settled, record)
 	}
 	return viewWithProgress(settled, record, receipt), nil
 }
@@ -774,14 +894,15 @@ func referenceFor(job pluginhost.Job, record publicationRecord) PublicationRefer
 func publicationManifest(draft PublicationDraft) string {
 	origin := canonicalJSON(draft.Origin)
 	payload, _ := json.Marshal(struct {
-		Target    ConnectionRef         `json:"target"`
-		Title     string                `json:"title"`
-		Body      string                `json:"body"`
-		Project   *PublicationArtifact  `json:"project,omitempty"`
-		Artifacts []PublicationArtifact `json:"artifacts,omitempty"`
-		Options   json.RawMessage       `json:"platform_options,omitempty"`
-		Origin    json.RawMessage       `json:"origin"`
-	}{draft.Target, draft.Title, draft.Body, draft.Project, draft.Artifacts, canonicalJSON(draft.Options), origin})
+		Target     ConnectionRef         `json:"target"`
+		Title      string                `json:"title"`
+		Body       string                `json:"body"`
+		Project    *PublicationArtifact  `json:"project,omitempty"`
+		Artifacts  []PublicationArtifact `json:"artifacts,omitempty"`
+		Options    json.RawMessage       `json:"platform_options,omitempty"`
+		Origin     json.RawMessage       `json:"origin"`
+		CreatorApp string                `json:"creator_app,omitempty"`
+	}{draft.Target, draft.Title, draft.Body, draft.Project, draft.Artifacts, canonicalJSON(draft.Options), origin, draft.CreatorApp})
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
 }
@@ -792,7 +913,7 @@ func publicationFromJob(job pluginhost.Job) (publicationRecord, error) {
 		return publicationRecord{}, ErrPublicationConflict
 	}
 	expectedPlugin := "application/" + record.Draft.Target.AppID
-	if isLocal(record.Draft.Target) {
+	if isLocal(record.Draft.Target) || record.Draft.CreatorApp != "" {
 		expectedPlugin = "application/local"
 	}
 	if job.Plugin != expectedPlugin || record.Manifest == "" || record.Manifest != publicationManifest(record.Draft) {
@@ -805,7 +926,11 @@ func validDraft(draft PublicationDraft) bool {
 	if len(draft.Title) > 16<<10 || len(draft.Body) > 128<<10 || len(draft.Origin) == 0 || !json.Valid(draft.Origin) || !jsonObject(draft.Origin) {
 		return false
 	}
-	if len(draft.Options) != 0 && (isLocal(draft.Target) || len(draft.Options) > 16<<10 || !jsonObject(draft.Options)) {
+	if len(draft.Options) != 0 && (isLocal(draft.Target) && draft.CreatorApp == "" || len(draft.Options) > 16<<10 || !jsonObject(draft.Options)) {
+		return false
+	}
+	if draft.CreatorApp != "" && (draft.CreatorApp != "douyin" && draft.CreatorApp != "bilibili" ||
+		!isLocal(draft.Target) && draft.CreatorApp != draft.Target.AppID) {
 		return false
 	}
 	if !isLocal(draft.Target) && (draft.Target.AppID == "" || draft.Target.ConnectionID == "" || draft.Target.InstallationID == "" || draft.Target.AccountID == "") {

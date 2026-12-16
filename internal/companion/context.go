@@ -210,6 +210,9 @@ func (e *Engine) compressSnapshot(ctx context.Context, in Input, force bool, gua
 		// One schema repair is a read-only model call. Never commit a partial
 		// or malformed summary and never reinterpret it as an instruction.
 		turns = append(turns, map[string]string{"role": "assistant", "content": boundedText(result, 28000)}, map[string]string{"role": "user", "content": "摘要校验：" + validationErr.Error() + "。修复JSON并保留原资料事实；字段齐全、空集合[]、version=1，每数组最多20项，总长约2000字符。"})
+		if guard != nil && !guard() {
+			return false, ErrCompressionPermissionRevoked
+		}
 		result, err = chat(ctx, summaryPrompt, turns)
 		if err != nil {
 			return false, err
@@ -675,10 +678,13 @@ func prioritizeContextHistory(history []Turn, input Input, limit int) []Turn {
 
 // contextPriorityIndexes marks evidence which must be considered before newer
 // unrelated chatter consumes the byte/token allowance. It is intentionally
-// limited to a current quote and one previous same-member request with an
-// identity-bound media receipt; all output is still restored to chronology.
+// limited to a current quote, the latest public group reply and one previous
+// same-member request with its media receipts. Output stays chronological.
 func contextPriorityIndexes(history []Turn, input Input) map[int]bool {
 	priority := map[int]bool{}
+	if i := recentGroupReplyIndex(history, input); i >= 0 {
+		priority[i] = true
+	}
 	anchors := []int{}
 	if input.QuotedSource != nil {
 		for _, i := range sourceIndexes(history, input.QuotedSource) {

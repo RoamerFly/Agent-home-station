@@ -79,10 +79,11 @@ type Job struct {
 type JobFailureStage string
 
 const (
-	JobFailureDispatch   JobFailureStage = "dispatch"
-	JobFailureAuthority  JobFailureStage = "authority"
-	JobFailureValidation JobFailureStage = "validation"
-	JobFailureResultMode JobFailureStage = "result_mode"
+	JobFailureDispatch    JobFailureStage = "dispatch"
+	JobFailureProcessExit JobFailureStage = "process_exit"
+	JobFailureAuthority   JobFailureStage = "authority"
+	JobFailureValidation  JobFailureStage = "validation"
+	JobFailureResultMode  JobFailureStage = "result_mode"
 )
 
 // JobDiagnostic contains only fixed host-owned labels. It is independent from

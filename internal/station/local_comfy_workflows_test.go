@@ -14,7 +14,7 @@ func TestLocalComfyWorkflowPreparePatchesOnlyRegisteredValues(t *testing.T) {
 	root := t.TempDir()
 	graph := []byte(`{"1":{"class_type":"EmptyImage","inputs":{"width":32,"height":24,"batch_size":1,"color":0}},"2":{"class_type":"CLIPTextEncode","inputs":{"text":"old","clip":["3",0]}},"3":{"class_type":"KSampler","inputs":{"seed":7,"model":["4",0],"positive":["2",0]}},"9":{"class_type":"SaveImage","inputs":{"images":["1",0],"filename_prefix":"owner-prefix"}}}`)
 	workflow := writeLocalComfyWorkflow(t, root, graph, `[{"id":"width","label":"Width","kind":"integer","minimum":16,"maximum":512,"node":"1","input":"width"},{"id":"seed","label":"Seed","kind":"integer","minimum":0,"maximum":9223372036854775807,"node":"3","input":"seed"},{"id":"text","label":"Prompt","kind":"string","max_length":120,"node":"2","input":"text"}]`)
-	prepared, digest, err := workflow.prepare(map[string]json.RawMessage{"width": json.RawMessage(`64`), "seed": json.RawMessage(`42`), "text": json.RawMessage(`"blue fish"`)})
+	prepared, digest, err := workflow.Prepare(map[string]json.RawMessage{"width": json.RawMessage(`64`), "seed": json.RawMessage(`42`), "text": json.RawMessage(`"blue fish"`)})
 	if err != nil || digest != localComfyDigest(prepared) {
 		t.Fatalf("prepare: digest=%q err=%v", digest, err)
 	}
@@ -35,7 +35,7 @@ func TestLocalComfyWorkflowPreparePatchesOnlyRegisteredValues(t *testing.T) {
 	if got := items["9"].(map[string]any)["inputs"].(map[string]any)["filename_prefix"]; got != "owner-prefix" {
 		t.Fatalf("unregistered field changed: %#v", got)
 	}
-	view := workflow.view()
+	view := workflow.View()
 	if view.ID != "smoke" || view.Fingerprint == "" || len(view.Parameters) != 3 {
 		t.Fatalf("unsafe/missing view: %#v", view)
 	}
@@ -50,7 +50,7 @@ func TestLocalComfyWorkflowRejectsUnknownOrOutOfRangeWithoutClamping(t *testing.
 		"overflow":   {"width": json.RawMessage(`513`)},
 		"wrong_type": {"width": json.RawMessage(`"512"`)},
 	} {
-		if _, _, err := workflow.prepare(values); err == nil {
+		if _, _, err := workflow.Prepare(values); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
@@ -60,12 +60,12 @@ func TestLocalComfyImageInputRegistersAndPatchesFilename(t *testing.T) {
 	root := t.TempDir()
 	graph := []byte(`{"1":{"class_type":"LoadImage","inputs":{"image":"example.png"}},"9":{"class_type":"SaveImage","inputs":{"images":["1",0],"filename_prefix":"img2img"}}}`)
 	workflow := writeLocalComfyWorkflow(t, root, graph, `[{"id":"input_image","label":"Input image","kind":"image","node":"1","input":"image"}]`)
-	prepared, _, err := workflow.prepare(map[string]json.RawMessage{"input_image": json.RawMessage(`"portrait.png"`)})
+	prepared, _, err := workflow.Prepare(map[string]json.RawMessage{"input_image": json.RawMessage(`"portrait.png"`)})
 	if err != nil || !strings.Contains(string(prepared), `"portrait.png"`) {
 		t.Fatalf("image input unavailable: %s %v", prepared, err)
 	}
 	for _, name := range []string{`"../private.png"`, `"C:\\private.png"`, `"sub/image.png"`} {
-		if _, _, err := workflow.prepare(map[string]json.RawMessage{"input_image": json.RawMessage(name)}); err == nil {
+		if _, _, err := workflow.Prepare(map[string]json.RawMessage{"input_image": json.RawMessage(name)}); err == nil {
 			t.Fatalf("unsafe image filename accepted: %s", name)
 		}
 	}
@@ -109,7 +109,7 @@ func TestLocalComfyWorkflowRegistryDetectsGraphChange(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "smoke.json"), append(graph, ' '), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := workflow.prepare(nil); err == nil {
+	if _, _, err := workflow.Prepare(nil); err == nil {
 		t.Fatal("changed approved graph accepted")
 	}
 }

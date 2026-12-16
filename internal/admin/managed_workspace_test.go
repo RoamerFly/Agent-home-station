@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/companion"
 	"wechat-bot/internal/linuxnative"
 )
@@ -223,11 +224,17 @@ func TestOwnerCannotWritePublicControlDirectories(t *testing.T) {
 	}
 	for _, directory := range []string{"models", "runtimes", "manifests"} {
 		path := filepath.Join(x.Public, directory, "owner-must-not-write.txt")
-		raw, _ := json.Marshal(map[string]string{"path": path, "content": "forbidden"})
-		// Privileged calls intentionally return a durable needs_review result on
-		// admission failure, rather than a Go error that could invite replay.
-		if _, e = p.Call(context.Background(), "server_write", raw); e != nil {
-			t.Fatalf("unexpected durable admission error for %q: %v", directory, e)
+		// Scope is checked before the privileged effect ledger. A rejected
+		// write did not start and must never become an uncertain operation.
+		before := len(f.manager.agent.operations())
+		for _, global := range []bool{false, true} {
+			raw, _ := json.Marshal(map[string]any{"path": path, "content": "forbidden", "global": global})
+			if result, err := p.Call(t.Context(), "server_write", raw); err == nil || err.Error() != agenthost.ErrPathOutsideRoots.Error() || result != "" {
+				t.Fatalf("%s global=%v: expected explicit scope denial, got %q %v", directory, global, result, err)
+			}
+			if len(f.manager.agent.operations()) != before {
+				t.Fatal("out-of-scope write entered effect ledger")
+			}
 		}
 		if _, e = os.Stat(path); !os.IsNotExist(e) {
 			t.Fatalf("owner wrote public control directory %q: %v", directory, e)

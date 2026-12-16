@@ -142,6 +142,16 @@ func (r *WorkerRun) Cancel() {
 	r.cancel()
 }
 
+func (r *WorkerRun) BlockExecution(busy bool) {
+	r.SetBlocked(true)
+	if busy {
+		r.state.Store("account_busy")
+	} else {
+		r.state.Store("identity_unverified")
+	}
+	r.cancel()
+}
+
 func (r *WorkerRun) BlockCutover() {
 	r.SetBlocked(true)
 	r.state.Store("cutover_blocked")
@@ -260,8 +270,10 @@ func (r *WorkerRun) RunQueue(ctx context.Context, native *linuxnative.Sender, qu
 func (r *WorkerRun) queueConfig(account string, queue WorkerQueue, checkActivation func() error) (companion.Config, bot.Config) {
 	character := companion.Defaults()
 	character.Enabled, character.Name = true, "大肥鱼"
-	// The application model supplies the live main and application personas.
-	character.Persona = "使用宿主在本轮提供的主角色设定，并结合当前应用的子角色补充。"
+	// The application model resolves inheritance on every call. Do not add
+	// the default companion appearance, style or relationships independently.
+	character.PersonaDocument = true
+	character.Persona = "按本轮提供的应用角色设定和群聊规则回应。"
 	character.Permissions = companion.Permissions{
 		ReplyText: true, Remember: true, SendImage: queue.AllowMediaReplies,
 		SendVideo: queue.AllowMediaReplies, SendVoice: queue.AllowMediaReplies, SendFile: queue.AllowMediaReplies,
@@ -337,7 +349,7 @@ func (r *WorkerRun) queueConfig(account string, queue WorkerQueue, checkActivati
 			queue.Log(event)
 		}
 		if event == "bot_started_history_skipped" || event == "bot_resumed_saved_cursor" {
-			r.state.Store("running")
+			r.state.CompareAndSwap("waiting_login", "running")
 		}
 	}
 	config.BeforeSubmit = func(ctx context.Context) error {

@@ -49,7 +49,7 @@ func (p *permittedTools) serviceRequester() string {
 	return p.trace.Sender
 }
 func (p *permittedTools) servicePluginTools() []mcptools.Tool {
-	if !p.servicePluginsAllowed() {
+	if !p.servicePluginsAllowed() || !p.requestingTaskActive() {
 		return nil
 	}
 	store, err := p.manager.packageStore()
@@ -108,7 +108,7 @@ func (p *permittedTools) servicePluginTools() []mcptools.Tool {
 }
 
 func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	if !p.servicePluginsAllowed() {
+	if !p.servicePluginsAllowed() || !p.requestingTaskActive() {
 		return "", errors.New("service plugin permission unavailable")
 	}
 	store, err := p.manager.packageStore()
@@ -180,25 +180,11 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 		if json.Unmarshal(raw, &in) != nil {
 			return "", errors.New("invalid task arguments")
 		}
-		job, e := store.Job(ctx, in.ID)
+		job, e := p.authorizedServiceJob(ctx, in.ID)
 		if e != nil {
 			return "", errors.New("service task unavailable")
 		}
-		if job.Plugin == mediaServicePluginID {
-			return "", errors.New("media_service_tasks_are_not_retained")
-		}
-		var taskPolicy pluginruntime.CallPolicy = policy
-		if job.Plugin != "web-search" {
-			dynamic, policyErr := p.newDynamicPluginPolicy(ctx, job.Plugin, job.Tool, job.Context)
-			if policyErr != nil {
-				return "", policyErr
-			}
-			taskPolicy = dynamic
-		}
-		if e = taskPolicy.Check(ctx, job, pluginhost.Capability{}); e != nil {
-			return "", e
-		}
-		result = job
+		result = serviceJobView(job)
 	case "service_plugin_call":
 		var in struct {
 			Plugin     string          `json:"plugin"`
@@ -280,7 +266,12 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 		if e = h.EnsureStarted(ctx, in.Plugin, installed.Revision); e != nil {
 			return "", e
 		}
-		out, e := h.Invoke(ctx, request, invokePolicy)
+		var out pluginruntime.CallResult
+		if in.Plugin == "web-search" && in.Capability == "web.read" {
+			out, e = p.invokeRecoverableWebRead(ctx, store, h, installed, request, policy)
+		} else {
+			out, e = h.Invoke(ctx, request, invokePolicy)
+		}
 		if e != nil {
 			if out.Job.ID != "" {
 				// The runner discards a tool's result when it returns an error.
@@ -290,6 +281,10 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 			}
 			return "", e
 		}
+		if e = invokePolicy.Check(ctx, out.Job, pluginhost.Capability{}); e != nil {
+			return "", e
+		}
+		view := map[string]any{"job": serviceJobView(out.Job), "reused": out.Reused}
 		if out.Job.State == "failed" {
 			var failure struct {
 				Error string `json:"error"`
@@ -298,12 +293,21 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 			if failure.Error == "" {
 				failure.Error = "service_failed"
 			}
-			b, _ := json.Marshal(out)
+			b, _ := json.Marshal(view)
 			return string(b), &mcptools.WebError{Code: failure.Error, Stage: "plugin"}
 		}
-		result = out
+		if in.Plugin == "web-search" && out.Job.State == "needs_review" {
+			return "", &serviceTaskError{jobID: out.Job.ID}
+		}
+		result = view
 	default:
 		return "", errors.New("unknown service tool")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !p.servicePluginsAllowed() || !p.requestingTaskActive() {
+		return "", errors.New("service plugin permission unavailable")
 	}
 	b, err := json.Marshal(result)
 	return string(b), err
@@ -338,8 +342,11 @@ type deepSeekSearchItem struct {
 }
 
 type deepSeekSearchEvidence struct {
-	Query string
-	Items []deepSeekSearchItem
+	// Only a host-observed failure of the bound provider request permits
+	// public fallback within this invocation.
+	failedArgs string
+	Query      string
+	Items      []deepSeekSearchItem
 }
 
 type serviceWebItem struct {
@@ -383,6 +390,8 @@ type serviceWebResult struct {
 	EffectiveCount     int                      `json:"effective_provider_count"`
 	ProviderExhausted  bool                     `json:"provider_page_exhausted"`
 	Fallback           bool                     `json:"fallback_used"`
+	MatchQuality       string                   `json:"match_quality"`
+	CandidateCheck     *bool                    `json:"requires_candidate_check"`
 	Candidates         []mcptools.DiscoveryItem `json:"candidates"`
 	MetadataOnly       bool                     `json:"metadata_only"`
 	TotalItems         int                      `json:"total_items"`
@@ -436,7 +445,7 @@ func (s servicePluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap pl
 			return errors.New("service plugin task changed or cancelled")
 		}
 	}
-	if !p.servicePluginsAllowed() || j.Context.Account != p.trace.Account || j.Context.Thread != p.trace.Thread || j.Context.Requester != p.serviceRequester() || !p.manager.agentTaskActive(p.trace) {
+	if !p.servicePluginsAllowed() || j.Context.Account != p.trace.Account || j.Context.Thread != p.trace.Thread || j.Context.Requester != p.serviceRequester() || !p.requestingTaskActive() {
 		return errors.New("service request authorization changed")
 	}
 	if j.Context.Authorization == "" || j.Context.Authorization != p.serviceAuthorization() {
@@ -455,8 +464,8 @@ func (s servicePluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap pl
 		}
 		return nil
 	}
-	for id := range j.Context.SourceVersions {
-		if _, err := p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", j.Context.Account, j.Context.Thread)}, id); err != nil {
+	for id, revision := range j.Context.SourceVersions {
+		if event, err := p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", j.Context.Account, j.Context.Thread)}, id); err != nil || event.Revision != revision {
 			return errors.New("service source unavailable or changed")
 		}
 	}
@@ -493,49 +502,77 @@ func (p *permittedTools) serviceWebAllowed(tool string) bool {
 	return c.Enabled && (tool == "web.search" && c.WebSearchEnabled || (tool == "web.read" || tool == "web.discover" && p.trace.Surf) && c.WebFetchEnabled)
 }
 
-func (p *permittedTools) validateServiceOutput(ctx context.Context, name, result string) error {
-	if name != "service_plugin_call" && name != "service_plugin_task" {
-		if webServiceCapability(name) == "" {
-			return nil
-		}
-		if installed, _ := p.installedWebState(); !installed {
-			return nil
-		}
+// Rebuild pages from the authorized record. An old cache file may contain
+// raw host evidence, even if the job ID itself is still authorized.
+func (p *permittedTools) servicePage(ctx context.Context, name, result string) (string, error) {
+	if name != "service_plugin_call" && name != "service_plugin_task" && webServiceCapability(name) == "" {
+		return result, nil
 	}
 	var envelope struct {
 		Job    pluginhost.Job `json:"job"`
 		ID     string         `json:"id"`
-		TaskID string         `json:"task_id"`
+		State  string         `json:"state"`
+		Reused bool           `json:"reused"`
 	}
 	if json.Unmarshal([]byte(result), &envelope) != nil {
-		return errors.New("invalid service output")
+		return "", errors.New("invalid service output")
 	}
-	id := envelope.Job.ID
-	if id == "" {
-		id = envelope.ID
+	id, state := envelope.Job.ID, envelope.Job.State
+	if name == "service_plugin_task" {
+		id, state = envelope.ID, envelope.State
 	}
-	if id == "" {
-		id = envelope.TaskID
-	}
-	if id == "" {
-		return errors.New("service output has no original task")
-	}
-	store, e := p.manager.packageStore()
-	if e != nil {
-		return e
-	}
-	j, e := store.Job(ctx, id)
-	if e != nil {
-		return e
-	}
-	if j.Plugin == "web-search" {
-		return (servicePluginPolicy{p: p}).Check(ctx, j, pluginhost.Capability{})
-	}
-	dynamic, err := p.newDynamicPluginPolicy(ctx, j.Plugin, j.Tool, j.Context)
+	job, err := p.authorizedServiceJob(ctx, id)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return dynamic.Check(ctx, j, pluginhost.Capability{})
+	if job.State != state {
+		return "", errors.New("service task changed; read original task")
+	}
+	var view any = serviceJobView(job)
+	if name != "service_plugin_task" {
+		view = map[string]any{"job": view, "reused": envelope.Reused}
+	}
+	raw, err := json.Marshal(view)
+	return string(raw), err
+}
+
+// Clients get the local handle and validated result only. Host recovery and
+// evidence checks reload the private invocation from the durable store.
+func serviceJobView(job pluginhost.Job) map[string]any {
+	view := map[string]any{"id": job.ID, "plugin": job.Plugin, "tool": job.Tool, "state": job.State}
+	if job.State == "completed" || job.State == "failed" {
+		if len(job.Result) > 0 {
+			view["result"] = job.Result
+		}
+		if job.State == "completed" && len(job.Artifacts) > 0 {
+			view["artifacts"] = job.Artifacts
+		}
+	}
+	return view
+}
+
+func (p *permittedTools) authorizedServiceJob(ctx context.Context, id string) (pluginhost.Job, error) {
+	var empty pluginhost.Job
+	store, err := p.manager.packageStore()
+	if err != nil {
+		return empty, err
+	}
+	job, err := store.Job(ctx, id)
+	if err != nil || id == "" || job.ID != id || job.Context.Account != p.trace.Account || job.Context.Thread != p.trace.Thread || job.Context.Requester != p.serviceRequester() || job.Plugin == mediaServicePluginID || !p.requestingTaskActive() {
+		return empty, errors.New("service task unavailable")
+	}
+	var policy pluginruntime.CallPolicy = servicePluginPolicy{p: p}
+	if job.Plugin != "web-search" {
+		dynamic, err := p.newDynamicPluginPolicy(ctx, job.Plugin, job.Tool, job.Context)
+		if err != nil {
+			return empty, err
+		}
+		policy = dynamic
+	}
+	if err = policy.Check(ctx, job, pluginhost.Capability{}); err != nil {
+		return empty, err
+	}
+	return job, nil
 }
 
 // deepSeekConfiguration is intentionally separate from the generic public-web
@@ -634,7 +671,7 @@ func (s servicePluginPolicy) deepSeekRoute(ctx context.Context, j pluginhost.Job
 		Max     *int64 `json:"max_bytes"`
 		Timeout *int64 `json:"timeout_seconds"`
 	}
-	if strictServicePluginJSON(j.Arguments, &args) != nil || len(strings.TrimSpace(args.Query)) == 0 || args.Count != nil && *args.Count < 1 || args.Max != nil && *args.Max < 1 || args.Timeout != nil && *args.Timeout < 1 {
+	if strictServicePluginJSON(j.Arguments, &args) != nil || len(strings.TrimSpace(args.Query)) == 0 || args.Count != nil && *args.Count < 1 || args.Offset != nil && *args.Offset < 0 || args.Limit != nil && *args.Limit < 1 || args.Max != nil && *args.Max < 1 || args.Timeout != nil && *args.Timeout < 1 {
 		return nil, errors.New("deepseek request arguments invalid")
 	}
 	var envelope struct {
@@ -674,14 +711,21 @@ func (s servicePluginPolicy) deepSeekRoute(ctx context.Context, j pluginhost.Job
 		}
 		return nil
 	}, func(ctx context.Context, endpoint string, headers map[string]string, body json.RawMessage, maxBytes int64, timeout time.Duration) (json.RawMessage, error) {
+		delete(s.deepseek, j.ID)
 		reply, err := s.routeTransport()(ctx, endpoint, headers, body, maxBytes, timeout)
 		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+				s.deepseek[j.ID] = deepSeekSearchEvidence{failedArgs: namedSpeechSHA(j.Arguments)}
+			}
 			return nil, err
 		}
 		// The runtime returns the original query in its result while its provider
 		// body uses the trimmed form. Retain the former for result binding.
 		evidence, err := deepSeekEvidenceFromReply(args.Query, reply)
 		if err != nil {
+			if ctx.Err() == nil {
+				s.deepseek[j.ID] = deepSeekSearchEvidence{failedArgs: namedSpeechSHA(j.Arguments)}
+			}
 			return nil, err
 		}
 		s.deepseek[j.ID] = evidence
@@ -749,6 +793,13 @@ func (s servicePluginPolicy) Validate(ctx context.Context, j pluginhost.Job, cap
 		}
 		if strictServicePluginJSON(j.Arguments, &args) != nil || args.Query != result.Query {
 			return pluginruntime.VerifiedResult{}, errors.New("plugin query binding changed")
+		}
+		if result.MatchQuality != "" || result.CandidateCheck != nil {
+			if (result.Backend != "public" && result.Backend != "bilibili") ||
+				(result.MatchQuality != "exact" && result.MatchQuality != "partial_title_match") ||
+				result.CandidateCheck == nil || *result.CandidateCheck != (result.MatchQuality == "partial_title_match") {
+				return pluginruntime.VerifiedResult{}, errors.New("plugin search match quality invalid")
+			}
 		}
 		if args.Source == "bilibili" {
 			if result.Backend != "bilibili" || !s.observed[result.Source] {

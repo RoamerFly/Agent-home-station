@@ -60,6 +60,7 @@ func attachStationWechatArchive(registry apphost.Registry, dataDir string, apps 
 
 func (s *stationWechat) archiveManagementHandlers(archiveOnly bool) wechatapp.ArchiveManagementHandlers {
 	return wechatapp.ArchiveManagementHandlers{
+		DeliveryHistory:    s.deliveryHistory,
 		ListLegacyReceipts: s.listLegacyReceiptsHandler, ReadLegacyReceipt: s.readLegacyReceiptHandler,
 		ReadRelocationReceipt: s.readLegacyRelocationReceiptHandler,
 		ReadLegacySurf: func(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +70,14 @@ func (s *stationWechat) archiveManagementHandlers(archiveOnly bool) wechatapp.Ar
 }
 
 func (a *stationWechatArchive) savedConnection(id string) (apphost.Connection, error) {
-	_, account, err := a.store.deliveryCheckpoint(id)
+	worker, account, err := a.store.deliveryCheckpoint(id)
+	// A newly claimed queue can be empty while earlier receipts still exist.
+	if worker != nil && errors.Is(err, os.ErrNotExist) {
+		history, readErr := wechatapp.ReadWorkerHistory(a.store.ctx, worker.runtimeStateDir(), id, "", "", 1)
+		if readErr == nil && history.Account != "" {
+			account, err = history.Account, nil
+		}
+	}
 	if errors.Is(err, apphost.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		archive, archiveErr := a.store.legacyReceiptArchive(id)
 		account, err = archive.Plan.Account, archiveErr

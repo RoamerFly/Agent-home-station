@@ -31,12 +31,13 @@ func syntheticFollowupProcess(t *testing.T, f *localHomeFixture, request string)
 	identity, _ := f.handler.home.identity.Read()
 	scope := localProcessScope(identity.FishID, identity.LocalOwner.ID)
 	key := localCheckpointKey(localProcessTool, scope, request, directory, argv, 0)
-	hash := localCheckpointKey("windows-direct-argv-v1", directory, argv, 0, "windows")
+	hash := localCheckpointKey("windows-direct-argv-v1", directory, argv, 0, "windows", "broker-v1", false)
+	proof := localProcessAdmission(localWorkspaceGrant{FishID: identity.FishID, OwnerID: identity.LocalOwner.ID, Revision: identity.LocalOwner.Revision}, f.handler.chat.grants.View().Revision)
 	id := "process-synthetic-followup"
 	if err := os.MkdirAll(filepath.Join(f.dir, "local-processes"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	writeLocalProcessRecord(t, filepath.Join(f.dir, "local-processes"), map[string]any{"id": id, "scope": scope, "request_key": "local-" + key, "request_hash": hash, "state": "completed", "output": "SYNTHETIC VERIFIED RESULT", "exit_code": 0, "started": time.Now().UTC(), "updated": time.Now().UTC()})
+	writeLocalProcessRecord(t, filepath.Join(f.dir, "local-processes"), map[string]any{"id": id, "scope": scope, "request_key": "local-" + key, "request_hash": hash, "broker_admission": proof, "state": "completed", "output": "SYNTHETIC VERIFIED RESULT", "exit_code": 0, "started": time.Now().UTC(), "updated": time.Now().UTC()})
 	return directory, argv, id
 }
 
@@ -179,7 +180,7 @@ func setupWaitingFollowupLocked(t *testing.T, f *localHomeFixture) (*companion.S
 }
 
 func TestLocalTaskFollowupCancelledForgottenAndRevokedDoNotGenerate(t *testing.T) {
-	for _, mode := range []string{"cancelled", "forgotten", "revoked", "unknown_generation"} {
+	for _, mode := range []string{"cancelled", "forgotten", "revoked", "process-disabled", "files-disabled", "regranted", "unknown_generation"} {
 		t.Run(mode, func(t *testing.T) {
 			f := localChatFixture(t)
 			f.handler.chat.turn.Lock()
@@ -198,6 +199,20 @@ func TestLocalTaskFollowupCancelledForgottenAndRevokedDoNotGenerate(t *testing.T
 				if _, err := f.handler.home.identity.SetHomeAccess(identity.LocalOwner.Revision, false); err != nil {
 					t.Fatal(err)
 				}
+			case "process-disabled", "files-disabled", "regranted":
+				store := f.handler.chat.grants
+				g := store.View()
+				g.Process, g.Files = mode == "files-disabled", mode != "files-disabled"
+				g, err := store.Save(g)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mode == "regranted" {
+					g.Process = true
+					if _, err := store.Save(g); err != nil {
+						t.Fatal(err)
+					}
+				}
 			case "unknown_generation":
 				job, _ = store.UpdateLocalTaskFollowup(t.Context(), in, job.ID, job.Revision, "ready", time.Now().UTC(), "")
 				job, _ = store.UpdateLocalTaskFollowup(t.Context(), in, job.ID, job.Revision, "generating", time.Now().UTC(), "")
@@ -213,7 +228,7 @@ func TestLocalTaskFollowupCancelledForgottenAndRevokedDoNotGenerate(t *testing.T
 }
 
 func TestLocalTaskFollowupForegroundPriorityAndLateCancel(t *testing.T) {
-	for _, mode := range []string{"foreground", "cancel", "revoke_during_model"} {
+	for _, mode := range []string{"foreground", "cancel", "revoke_during_model", "process_during_model"} {
 		t.Run(mode, func(t *testing.T) {
 			f := localChatFixture(t)
 			f.handler.chat.turn.Lock()
@@ -249,6 +264,14 @@ func TestLocalTaskFollowupForegroundPriorityAndLateCancel(t *testing.T) {
 			} else if mode == "cancel" {
 				if code, view := f.request("POST", "/api/local/task-followups", map[string]string{"action": "cancel", "id": job.ID}, true); code != 200 || view["state"] != "cancelled" {
 					t.Fatal(code, view)
+				}
+				close(release)
+			} else if mode == "process_during_model" {
+				grants := f.handler.chat.grants
+				g := grants.View()
+				g.Process = false
+				if _, err := grants.Save(g); err != nil {
+					t.Fatal(err)
 				}
 				close(release)
 			} else {

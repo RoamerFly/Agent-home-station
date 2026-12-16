@@ -77,3 +77,31 @@ func TestNativeWindowEvidenceUsesMessageTimeBeforeReceiptOrder(t *testing.T) {
 		t.Fatalf("receipt order displaced original chronology: %#v", rows)
 	}
 }
+
+func TestOrdinaryGroupTimelinePreservesAccountAttributionThroughReview(t *testing.T) {
+	store, config, _ := memoryFixture(t)
+	engine := &Engine{Store: store, Config: config}
+	at := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	text := "已经发出的群消息"
+	hash := sha256.Sum256([]byte(text))
+	ref := &SourceRef{Account: "synthetic", Thread: "room@chatroom", Sender: "account", MessageID: "native-out",
+		MessageType: 1, OccurredAt: at, BodyHash: hex.EncodeToString(hash[:]), Integrity: "observed"}
+	event := ConversationEvent{MessageID: ref.MessageID, Sender: ref.Sender, Text: text, At: at, Source: ref,
+		NativeWindow: true, Direction: "outgoing", Relation: "request_before_outgoing"}
+	in := Input{Channel: "wechat", Account: ref.Account, Thread: ref.Thread, TraceID: "followup", Sender: "member",
+		IsGroup: true, GroupTimeline: []ConversationEvent{event}, MessageTime: time.Now().UTC().Format(time.RFC3339Nano)}
+	rows := engine.groupTimelineEvidence(in, Scope{})
+	if len(rows) != 1 || rows[0]["text"] != text || rows[0]["role"] != "wechat_account" ||
+		rows[0]["participant_relation"] != "account_outgoing_history" {
+		t.Fatalf("incorrect native outgoing attribution: %#v", rows)
+	}
+	packet := engine.groundingReviewState(t.Context(), in, Decision{}, false)
+	current := packet["current"].(map[string]any)
+	if reviewed, ok := current["group_timeline"].([]map[string]any); !ok || len(reviewed) != 1 || reviewed[0]["text"] != text {
+		t.Fatalf("review lost the native context: %#v", current["group_timeline"])
+	}
+	in.SourceOnlyContext = true
+	if got := engine.groupTimelineEvidence(in, Scope{}); len(got) != 0 {
+		t.Fatalf("source-only request received unrelated group history: %#v", got)
+	}
+}

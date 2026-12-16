@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -27,6 +28,7 @@ type Config struct {
 	ReasoningEffort         string
 	ToolMaxTokens           int
 	Compatible              bool
+	AllowLoopbackHTTP       bool // Explicitly enabled only for a local compatible server.
 	OnUsage                 func(Usage)
 }
 type Client struct {
@@ -80,6 +82,30 @@ func NewWithAPIKey(config Config, key string) (*Client, error) {
 	return newConfiguredClient(config, key)
 }
 
+// NewLocalCompatible is exclusively for an explicitly selected, keyless
+// local endpoint. It never reads a file or falls back to a hosted model.
+func NewLocalCompatible(config Config) (*Client, error) {
+	u, err := url.Parse(config.BaseURL)
+	if err != nil || !loopbackModelURL(u) || !config.Compatible || !config.AllowLoopbackHTTP || config.KeyFile != "" {
+		return nil, errors.New("local compatible endpoint required")
+	}
+	config, err = normalizeConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return newConfiguredClient(config, "")
+}
+
+// Require a literal loopback address and a specific port. Never resolve a
+// hostname or consult a proxy to select the destination of a plaintext call.
+func loopbackModelURL(u *url.URL) bool {
+	if u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "::1") {
+		return false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	return err == nil && port != 0 && u.Host == net.JoinHostPort(u.Hostname(), u.Port())
+}
+
 func normalizeConfig(config Config) (Config, error) {
 	if config.BaseURL == "" {
 		config.BaseURL = "https://api.deepseek.com"
@@ -99,7 +125,7 @@ func normalizeConfig(config Config) (Config, error) {
 	if config.ToolMaxTokens < 64 || config.ToolMaxTokens > 393216 {
 		return Config{}, errors.New("invalid tool output limit")
 	}
-	if len(config.SystemPrompt) > 16384 || !utf8.ValidString(config.SystemPrompt) || config.MaxTokens < 64 || config.MaxTokens > 393216 {
+	if len(config.SystemPrompt) > 32000 || !utf8.ValidString(config.SystemPrompt) || config.MaxTokens < 64 || config.MaxTokens > 393216 {
 		return Config{}, errors.New("invalid model role or output limit")
 	}
 	if config.ReasoningEffort == "" {
@@ -109,13 +135,26 @@ func normalizeConfig(config Config) (Config, error) {
 		return Config{}, errors.New("invalid reasoning effort")
 	}
 	u, err := url.Parse(config.BaseURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Scheme != "https" && !(config.Compatible && config.AllowLoopbackHTTP && loopbackModelURL(u))) {
 		return Config{}, errors.New("DeepSeek base URL must be HTTPS")
 	}
 	if len(config.Model) > 128 || strings.ContainsAny(config.Model, "\r\n\x00") {
 		return Config{}, errors.New("invalid model")
 	}
 	return config, nil
+}
+
+func (c *Client) reflectsKey(fields ...string) bool {
+	if c.key == "" {
+		return false
+	}
+	for _, field := range fields {
+		if strings.Contains(field, c.key) {
+			return true
+		}
+	}
+	return false
 }
 
 func validAPIKey(key string) bool {
@@ -148,16 +187,30 @@ func (c *Client) Complete(ctx context.Context, prompt string) (string, error) {
 // Chat accepts only text user/assistant turns. The caller supplies a separate
 // trusted system policy; historical group messages cannot become system roles.
 func (c *Client) Chat(ctx context.Context, system string, messages []map[string]string) (string, error) {
+	return c.chatWithOutputRecovery(ctx, system, messages, false)
+}
+
+// ChatJSONObject requests a JSON object from the provider. The caller
+// validates the application-specific payload.
+func (c *Client) ChatJSONObject(ctx context.Context, system string, messages []map[string]string) (string, error) {
+	return c.chatWithOutputRecovery(ctx, system, messages, true)
+}
+
+func (c *Client) chatWithOutputRecovery(ctx context.Context, system string, messages []map[string]string, structured bool) (string, error) {
 	var err error
 	c, err = c.taskReasoningClient(ctx)
 	if err != nil {
 		return "", err
 	}
-	answer, callErr := c.chat(ctx, system, messages, false)
+	answer, callErr := c.chat(ctx, system, messages, structured)
+	if d, ok := ErrorDiagnostics(callErr); ok && d.Code == "model_invalid_parameters" && structured && c.compatible && ctx.Err() == nil {
+		structured = false
+		answer, callErr = c.chat(ctx, system, messages, structured)
+	}
 	if d, ok := ErrorDiagnostics(callErr); ok && d.Code == "model_output_token_limit" && ctx.Err() == nil && c.maxTokens < 393216 {
 		retry := *c
 		retry.maxTokens = min(393216, max(c.maxTokens*2, 16384))
-		answer, retryErr := retry.chat(ctx, system, messages, false)
+		answer, retryErr := retry.chat(ctx, system, messages, structured)
 		if retryErr == nil {
 			return answer, nil
 		}
@@ -311,7 +364,9 @@ func (c *Client) requestOnce(ctx context.Context, body []byte) (answer string, f
 		return "", requestFailure("model_invalid_request", "request", 0, false)
 	}
 	request.GetBody = nil // Transport replay is disabled; recovery.go owns the bounded retry.
-	request.Header.Set("Authorization", "Bearer "+c.key)
+	if c.key != "" {
+		request.Header.Set("Authorization", "Bearer "+c.key)
+	}
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.http.Do(request)
 	if err != nil {
@@ -363,6 +418,16 @@ func (c *Client) requestOnce(ctx context.Context, body []byte) (answer string, f
 		return "", requestFailure("model_invalid_response", "decode", 200, false)
 	}
 	choice := result.Choices[0]
+	// Never forward a reflected bearer credential to chat history, a tool or
+	// the next reasoning turn. Keep usage from this attempt for accounting.
+	if c.reflectsKey(choice.Message.Content, choice.Message.Reasoning) {
+		return "", requestFailure("model_invalid_response", "decode", 200, false)
+	}
+	for _, item := range choice.Message.ToolCalls {
+		if c.reflectsKey(item.Function.Name, item.Function.Arguments) {
+			return "", requestFailure("model_invalid_response", "decode", 200, false)
+		}
+	}
 	transientReasoning = choice.Message.Reasoning
 	metadata.FinishReason = safeFinishReason(choice.FinishReason)
 	metadata.ContentBytes = len(choice.Message.Content)

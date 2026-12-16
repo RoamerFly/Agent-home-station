@@ -963,7 +963,7 @@ func surfWebJobID(raw string) string {
 	return envelope.Job.ID
 }
 
-func (s *surfHistoryStore) recordReadTask(in companion.Input, result string, callErr error) error {
+func (s *surfHistoryStore) recordReadTask(ctx context.Context, p *permittedTools, result string, callErr error) error {
 	envelope, ok := surfWebJobEnvelopeFromResult(result)
 	if !ok || envelope.Job.Plugin != "web-search" || envelope.Job.Tool != "web.read" {
 		return nil
@@ -971,7 +971,11 @@ func (s *surfHistoryStore) recordReadTask(in companion.Input, result string, cal
 	var args struct {
 		URL string `json:"url"`
 	}
-	if json.Unmarshal(envelope.Job.Arguments, &args) != nil || args.URL == "" {
+	job, err := p.authorizedServiceJob(ctx, envelope.Job.ID)
+	if err != nil || job.Plugin != "web-search" || job.Tool != "web.read" || job.State != envelope.Job.State {
+		return errors.New("web_read_task_unavailable")
+	}
+	if json.Unmarshal(job.Arguments, &args) != nil || args.URL == "" {
 		return nil
 	}
 	switch envelope.Job.State {
@@ -981,7 +985,7 @@ func (s *surfHistoryStore) recordReadTask(in companion.Input, result string, cal
 	default:
 		return nil
 	}
-	_, err := s.recordRead(in, "service_plugin_task", args.URL, result, callErr)
+	_, err = s.recordRead(p.trace, "service_plugin_task", args.URL, result, callErr)
 	return err
 }
 

@@ -28,21 +28,30 @@
   // The filter describes the disposition of the round. The detailed status
   // stays available for receipts, failures and partial results.
   const statusGroups = {
-    pending: ['received','queued','retrying_tool','retrying_model','retrying_delivery','waiting','waiting_receipt'],
+    pending: ['received','queued','retrying_tool','retrying_model','retrying_delivery','waiting','waiting_receipt','needs_review'],
     active: ['running','cancelling','checking_receipt'],
-    done: ['accepted','completed','silent','skipped','blocked','stopped','failed','expired','needs_review','partially_completed','partially_cancelled'],
+    done: ['accepted','completed','silent','skipped','blocked','stopped','failed','expired','partially_completed','partially_cancelled'],
   };
   const groupByStatus = Object.fromEntries(Object.entries(statusGroups).flatMap(([group, states]) => states.map(state => [state,group])));
   const groupLabels = {pending:'待处理',active:'进行中',done:'已完成'};
   function unresolvedTextReceipt(entries) {
     const open = new Map();
     for (const item of entries) {
-      const key = item.send_id ? 'id:' + item.send_id : 'text:' + (item.content || '');
+      const key = item.receipt_ref ? 'ref:' + item.receipt_ref : item.send_id ? 'id:' + item.send_id : 'text:' + (item.content || '');
       if (['delivery_waiting', 'delivery_receipt_paused'].includes(item.event)) {
         open.set(key, item);
-      } else if (item.event === 'message_sent' && item.status === 'accepted') {
-        if (open.has(key)) open.delete(key);
-        else if (item.content) open.delete('text:' + item.content);
+      } else if (item.event === 'message_sent' && item.status === 'accepted' ||
+                 item.receipt_ref && (item.event === 'delivery_attempt_ended' || item.reason === 'previous_source_delivery_failed')) {
+        // Late receipts deliberately omit the old body. Keep unrelated
+        // bubbles open even when their visible text was identical.
+        if (open.delete(key)) continue;
+        for (const [id, wait] of open) {
+          if (item.receipt_ref && wait.receipt_ref) continue;
+          if (item.send_id && wait.send_id ? item.send_id === wait.send_id : item.content && item.content === wait.content) {
+            open.delete(id);
+            break;
+          }
+        }
       }
     }
     return [...open.values()];
@@ -93,6 +102,7 @@
     const latestEntryTime = entries.reduce((latest, item) => Math.max(latest, Date.parse(item.time) || 0), 0);
     const observedTime = Math.max(latestEntryTime, Number(now) || 0);
     const parents = new Map(), sends = new Map(), groups = new Map();
+    const closed = new Set(entries.filter(item => item.event === 'round_manually_closed').map(item => messageKey(item)).filter(Boolean));
     const find = key => {
       const seen = new Set();
       while (parents.has(key) && !seen.has(key)) { seen.add(key); key = parents.get(key); }
@@ -106,7 +116,7 @@
     for (const item of entries) {
       if (['generation_followup_consumed', 'generation_followup_settled', 'backlog_message_grouped', 'background_turn_yielded', 'message_aggregated', 'task_followup_attached'].includes(item.event) && item.related_message_id) {
         const child = messageKey(item), parent = messageKey(item, item.related_message_id);
-        if (child && parent && find(parent) !== child) parents.set(child, parent);
+        if (child && parent && !closed.has(child) && find(parent) !== child) parents.set(child, parent);
       }
     }
     // Queue entries share the exact collection deadline persisted by the
@@ -116,7 +126,7 @@
     for (const item of entries) {
       if (item.event !== 'message_queued') continue;
       const child = messageKey(item);
-      if (!child) continue;
+      if (!child || closed.has(child)) continue;
       const state = inbox.loaded && inbox.states?.[item.message_id];
       const deadline = state?.direction === 'incoming' ? state.aggregate_until : '';
       const windowKey = deadline && JSON.stringify([item.thread_id, deadline]);
@@ -127,9 +137,10 @@
     }
     const activeOrigins = new Map();
     for (const item of entries) {
+      if (!isGroupThread(item.thread_id) || closed.has(messageKey(item))) continue;
       const id = identity(item), task = taskStates[item.thread_id + '\0' + id];
       const phase = inbox.loaded && inbox.states?.[id]?.phase;
-      const active = task ? task.active : isGroupThread(item.thread_id) && ['processing', 'model_running', 'tool_running', 'sending', 'following'].includes(phase);
+      const active = task ? task.active : ['processing', 'model_running', 'tool_running', 'sending', 'following'].includes(phase);
       if (!id || !active) continue;
       const known = activeOrigins.get(item.thread_id) || new Map();
       const stamp = Date.parse(item.time) || 0;
@@ -137,11 +148,13 @@
       activeOrigins.set(item.thread_id, known);
     }
     for (const item of entries) {
-      if (!item.message_id || item.event !== 'message_received' && (item.event !== 'message_queued' || !isGroupThread(item.thread_id))) continue;
+      if (!item.message_id || !isGroupThread(item.thread_id) || !['message_received','message_queued'].includes(item.event)) continue;
       const key = messageKey(item);
-      if (!key || parents.has(key)) continue;
+      if (!key || parents.has(key) || closed.has(key)) continue;
       const stamp = Date.parse(item.time) || 0;
-      const candidates = [...(activeOrigins.get(item.thread_id) || [])].filter(([id, started]) => id !== item.message_id && started <= stamp);
+      // Durable queue and follow-up edges already cover real continuations.
+      // Fallback grouping is limited to a live group collection window.
+      const candidates = [...(activeOrigins.get(item.thread_id) || [])].filter(([id, started]) => id !== item.message_id && started <= stamp && stamp - started <= 30_000);
       candidates.sort((a, b) => b[1] - a[1]);
       if (candidates.length) {
         const parent = messageKey(item, candidates[0][0]);

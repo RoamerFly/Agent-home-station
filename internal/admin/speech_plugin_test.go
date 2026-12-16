@@ -23,9 +23,9 @@ func speechPluginFixture(t *testing.T) (*webFixture, *permittedTools, *speechPlu
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	// Install the signed official package exactly as shipped. This fixture must
-	// not promote pending capabilities or rewrite the package permission set.
-	prepared, err := s.Prepare(t.Context(), "../../plugins/speech")
+	// Exercise the unmodified 0.3.3 contract that still had a provider route.
+	// The current package's retirement is covered by TestSpeechDefaultCurrentPackageRequiresMigration.
+	prepared, err := s.Prepare(t.Context(), legacySpeechPackageFixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}

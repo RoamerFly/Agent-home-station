@@ -107,6 +107,10 @@ func (a *accountRegistry) open(record accountRecord, initialize bool) (*accountR
 			a.root.manager.mu.Lock()
 			c := cloneConfig(a.root.manager.config)
 			a.root.manager.mu.Unlock()
+			if a.root.manager.bridge != nil {
+				// Standalone accounts never receive another account's key or station grant.
+				c = defaults()
+			}
 			// Reuse model/persona defaults, not other accounts' chat rules, memories,
 			// scheduled work or host/owner privileges. Starting is an explicit action.
 			c.Enabled = false
@@ -127,7 +131,7 @@ func (a *accountRegistry) open(record accountRecord, initialize bool) (*accountR
 			return nil, err
 		}
 	}
-	m, err := newManager(dir, filepath.Join(a.root.manager.stateDir, "accounts", accountDirectory(record.ID)), native, a.fish, a.root.manager.mobileRetired, a.root.manager.deviceIO)
+	m, err := newManager(dir, filepath.Join(a.root.manager.stateDir, "accounts", accountDirectory(record.ID)), native, a.fish, a.root.manager.mobileRetired, a.root.manager.deviceIO, a.root.manager.bridge)
 	if err != nil {
 		return nil, err
 	}
@@ -418,10 +422,7 @@ func (a *accountRegistry) list(w http.ResponseWriter, r *http.Request) {
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
-			native, err := item.manager.native.Status(ctx)
-			if err != nil {
-				native.Connection = "unavailable"
-			}
+			native := consoleNativeStatus(ctx, item.manager.native)
 			name := item.record.Label
 			nickname := ""
 			if resolver, ok := item.manager.native.(interface {

@@ -1,9 +1,11 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
+	"html"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,9 +15,9 @@ import (
 
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/apphttp"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/identity"
 	"wechat-bot/internal/linuxnative"
-	"wechat-bot/internal/station"
 	"wechat-bot/internal/stationui"
 	"wechat-bot/internal/websession"
 )
@@ -54,6 +56,10 @@ func NewHandler(manager *Manager, password, origin string) (http.Handler, error)
 }
 
 func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handler, error) {
+	return newConsoleHandler(manager, auth, root, false)
+}
+
+func newConsoleHandler(manager *Manager, auth *websession.Store, root, standalone bool) (http.Handler, error) {
 	autoLogin := os.Getenv("WECHAT_LEGACY_AUTOLOGIN") == "1"
 	for _, arg := range os.Args[1:] {
 		if arg == "--desktop" {
@@ -61,7 +67,11 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 			break
 		}
 	}
-	s := &Server{manager: manager, auth: auth, autoLogin: autoLogin}
+	s := &Server{manager: manager, auth: auth, autoLogin: autoLogin && !standalone}
+	var offline string
+	if native, ok := manager.native.(interface{ OfflineReason() string }); standalone && ok {
+		offline = native.OfflineReason()
+	}
 	if root {
 		var err error
 		s.accounts, err = newAccountRegistry(s)
@@ -79,7 +89,9 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		}
 		apphttp.Register(mux, s.auth, registry)
 		s.accounts.routes(mux)
-		station.RegisterLegacyHomeRoutes(s.auth, mux, manager.fish, manager.managedRoot(), manager.dir)
+		if !standalone {
+			s.registerLegacyHome(mux)
+		}
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("GET /api/startup/diagnostics", s.protected(func(w http.ResponseWriter, r *http.Request) {
@@ -93,42 +105,55 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 	}
 	mux.HandleFunc("GET /api/config", s.protected(func(w http.ResponseWriter, r *http.Request) { respond(w, 200, s.manager.Config()) }))
 	mux.HandleFunc("POST /api/config", s.protected(s.saveConfig))
+	if manager.bridge != nil {
+		if manager.projects != nil {
+			mux.HandleFunc("POST /api/desktop-project", s.protected(manager.projects.handle))
+		}
+		mux.HandleFunc("POST /api/desktop-ai/probe", s.protected(func(w http.ResponseWriter, r *http.Request) {
+			var input struct {
+				Inherit bool `json:"inherit"`
+			}
+			if !decode(w, r, &input) {
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			snap, err := manager.bridge.snapshot(ctx, manager.dir, input.Inherit)
+			if err != nil {
+				fail(w, 409, err.Error())
+				return
+			}
+			manager.mu.Lock()
+			saved := *manager.config.AI
+			manager.mu.Unlock()
+			snap.Revision = saved.Revision
+			respond(w, 200, map[string]any{"model": snap.Model, "current": snap == saved})
+		}))
+	}
 	mux.HandleFunc("GET /api/persona-document", s.protected(s.getPersonaDocument))
 	mux.HandleFunc("POST /api/persona-document", s.protected(s.savePersonaDocument))
 	mux.HandleFunc("GET /api/status", s.protected(s.status))
 	mux.HandleFunc("GET /api/logs", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Query().Has("date") {
 			s.logsByDate(w, r)
 			return
 		}
 		items := s.projectCrossMediaLogOrigins(s.manager.displayLogs(r.Context()))
 		inbox, plans, loaded := s.logRuntimeStates()
-		respond(w, 200, map[string]any{"items": items, "task_states": s.logTaskStates(items), "send_states": s.logSendStates(r.Context(), items), "inbox_states": inbox, "plan_states": plans, "inbox_loaded": loaded})
+		out := map[string]any{"items": items, "task_states": s.logTaskStates(items), "send_states": s.logSendStates(r.Context(), items), "inbox_states": inbox, "plan_states": plans, "inbox_loaded": loaded}
+		s.respondLogs(w, r, out)
 	}))
 	mux.HandleFunc("POST /api/logs/round/manual-complete", s.protected(s.manualRoundCompletion))
 	mux.HandleFunc("POST /api/logs/round/close", s.protected(s.manualRoundClose))
+	mux.HandleFunc("POST /api/logs/round/receipts", s.protected(s.roundReceipts))
 	mux.HandleFunc("POST /api/logs/round/process", s.protected(s.manualRoundProcess))
 	mux.HandleFunc("POST /api/logs/round/retry", s.protected(s.retryRound))
 	mux.HandleFunc("POST /api/logs/round/cancel", s.protected(s.cancelRound))
 	mux.HandleFunc("POST /api/bot/start", s.protected(func(w http.ResponseWriter, r *http.Request) { s.toggle(w, r, true) }))
 	mux.HandleFunc("POST /api/bot/stop", s.protected(func(w http.ResponseWriter, r *http.Request) { s.toggle(w, r, false) }))
 	mux.HandleFunc("POST /api/model/test", s.protected(s.testModel))
-	mux.HandleFunc("GET /api/model/models", s.protected(func(w http.ResponseWriter, r *http.Request) {
-		s.manager.mu.Lock()
-		c := cloneConfig(s.manager.config)
-		s.manager.mu.Unlock()
-		client, err := s.manager.makeModel(c)
-		if err != nil {
-			fail(w, 400, "请先保存服务商与密钥配置")
-			return
-		}
-		ids, err := client.Models(r.Context())
-		if err != nil {
-			fail(w, 502, "暂时无法获取模型列表，请检查服务商配置")
-			return
-		}
-		respond(w, 200, map[string]any{"items": ids, "generation_calls": 0})
-	}))
+	mux.HandleFunc("GET /api/model/models", s.modelCatalogue((*deepseek.Client).Models))
 	mux.HandleFunc("GET /api/groups", s.protected(s.groups))
 	s.companionRoutes(mux)
 	s.billingRoutes(mux)
@@ -173,7 +198,7 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		if s.autoLogin && name == "/" {
 			s.auth.AutoLogin(w, r)
 		}
-		if stationui.ServeLegacy(w, r, name) {
+		if (!standalone || name == "/assets/night-sea.webp" || name == "/assets/whale-girl-cutout.png" || name == "/assets/whale-girl-cutout.webp") && stationui.ServeLegacy(w, r, name) {
 			return
 		}
 		switch name {
@@ -270,6 +295,10 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		}
 		switch filepath.Ext(name) {
 		case ".html":
+			if standalone {
+				script := `<script src="/desktop.js" data-offline="` + html.EscapeString(offline) + `"></script>`
+				data = bytes.Replace(data, []byte("</head>"), []byte(script+"</head>"), 1)
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		case ".js":
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
@@ -290,6 +319,10 @@ func newHandler(manager *Manager, auth *websession.Store, root bool) (http.Handl
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		if offline != "" && r.Method == http.MethodPost && (r.URL.Path == "/api/bot/start" || r.URL.Path == "/api/wechat/login") {
+			s.protected(func(w http.ResponseWriter, r *http.Request) { fail(w, http.StatusServiceUnavailable, offline) })(w, r)
+			return
+		}
 		if s.accounts != nil {
 			s.accounts.selectAccount(w, r, mux)
 		} else {
@@ -333,11 +366,19 @@ func (s *Server) saveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, 200, view)
 }
-func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	native, err := s.manager.native.Status(r.Context())
-	if err != nil {
-		native = linuxnative.Status{Connection: "unavailable"}
+func consoleNativeStatus(ctx context.Context, service Native) linuxnative.Status {
+	status, err := service.Status(ctx)
+	if errors.Is(err, linuxnative.ErrAccountNotFound) {
+		return linuxnative.Status{Connection: "disconnected"}
 	}
+	if err != nil {
+		return linuxnative.Status{Connection: "unavailable"}
+	}
+	return status
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	native := consoleNativeStatus(r.Context(), s.manager.native)
 	name := ""
 	if resolver, ok := s.manager.native.(interface {
 		DisplayName(context.Context) (string, error)

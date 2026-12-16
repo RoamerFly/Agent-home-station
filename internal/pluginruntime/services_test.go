@@ -81,6 +81,12 @@ func TestInstalledServiceProxyCannotCrossPluginCapabilities(t *testing.T) {
 		{"external-tools", "music.service_control", "network", "wechat/service_control", false},
 		{"music", "music.bridge_request", "network", "wechat/service_control", false},
 		{"project-development", "project.workspace_read", "workspace.read", "wechat/workspace_request", true},
+		{"project-development", "project.workspace_read", "workspace.read", "station/workspace/read", true},
+		{"project-development", "project.workspace_write", "workspace.write", "station/workspace/write", true},
+		{"project-development", "project.workspace_execute", "process.execute", "station/workspace/execute", true},
+		{"project-development", "project.workspace_read", "workspace.read", "station/workspace/write", false},
+		{"project-development", "project.workspace_write", "workspace.write", "station/workspace/execute", false},
+		{"external-tools", "project.workspace_read", "workspace.read", "station/workspace/read", false},
 		{"project-development", "project.workspace_write", "workspace.read", "wechat/workspace_request", false},
 		{"external-tools", "project.workspace_read", "workspace.read", "wechat/workspace_request", false},
 	} {

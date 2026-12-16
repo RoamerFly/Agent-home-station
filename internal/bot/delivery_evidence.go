@@ -21,6 +21,8 @@ type DeliveryEvidence struct {
 	ResumeOriginID  string
 	Status          linuxnative.ToolStatus
 	StrictSource    bool
+	previous        *receiptCheck
+	paused, cross   bool
 }
 
 const MaxDeliveryCheckpointBytes = 24 << 20
@@ -154,12 +156,17 @@ func LegacyDeliveryEvidence(raw, cursor []byte, account string) (server string, 
 }
 
 func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *string) (map[string]DeliveryEvidence, error) {
+	return decodeEvidence(raw, account, keys, server, false)
+}
+
+func decodeEvidence(raw []byte, account string, keys []string, server *string, includeManual bool) (map[string]DeliveryEvidence, error) {
 	out := make(map[string]DeliveryEvidence, len(keys))
 	var snapshot struct {
-		Version    int    `json:"version"`
-		Account    string `json:"account"`
-		Server     string `json:"server"`
-		Deliveries []*struct {
+		ReceiptChecks []receiptCheck `json:"receipt_checks"`
+		Version       int            `json:"version"`
+		Account       string         `json:"account"`
+		Server        string         `json:"server"`
+		Deliveries    []*struct {
 			deliveryCheckpointIdentity
 			Thread        string   `json:"thread"`
 			Reason        string   `json:"reason"`
@@ -173,6 +180,9 @@ func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *s
 			Kind           string                 `json:"kind"`
 			Reason         string                 `json:"reason"`
 			SourceID       string                 `json:"source_id"`
+			Paused         bool                   `json:"paused"`
+			CrossTask      string                 `json:"cross_task"`
+			CrossRequester string                 `json:"cross_requester"`
 			DeferredSource bool                   `json:"deferred_source"`
 			ResumedFrom    string                 `json:"resumed_from"`
 			ResumeOriginID string                 `json:"resume_origin_id"`
@@ -197,6 +207,25 @@ func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *s
 		}
 		out[key] = row
 		return nil
+	}
+	for _, r := range snapshot.ReceiptChecks {
+		// Manual-only references have no reusable source handle. Never route
+		// them to general-purpose delivery or recovery callers.
+		if !hasKey(r.Key) || r.Manual && !includeManual {
+			continue
+		}
+		status := linuxnative.ToolStatus{Kind: r.kind(), ID: r.ID, ThreadID: r.Thread, State: r.State, ServerID: r.ServerID, CancelRequested: r.Cancelled}
+		if status.Kind == "voice" && status.State == "accepted" {
+			for i, id := range r.PartIDs {
+				status.VoiceChunks = append(status.VoiceChunks, linuxnative.VoiceChunkStatus{Index: r.FirstPart + i, ServerID: id, State: "accepted", HasReceipt: id != ""})
+			}
+			if len(r.PartIDs) != r.Parts || !mediaStatusConfirmed(status, "voice") {
+				return nil, errors.New("invalid voice receipt checkpoint")
+			}
+		}
+		if err := add(r.Key, DeliveryEvidence{Trace: r.Trace, Status: status, previous: &r}); err != nil {
+			return nil, err
+		}
 	}
 	for _, d := range snapshot.Deliveries {
 		if d == nil {
@@ -255,7 +284,7 @@ func decodeDeliveryEvidence(raw []byte, account string, keys []string, server *s
 				status.State = "unknown"
 			}
 		}
-		if err := add(d.Key, DeliveryEvidence{Trace: d.Trace, SourceID: d.SourceID, Status: status, StrictSource: d.DeferredSource, ResumedFrom: d.ResumedFrom, ResumeOriginID: d.ResumeOriginID}); err != nil {
+		if err := add(d.Key, DeliveryEvidence{Trace: d.Trace, paused: d.Paused, cross: d.CrossRequester != "" || d.CrossTask != "", SourceID: d.SourceID, Status: status, StrictSource: d.DeferredSource, ResumedFrom: d.ResumedFrom, ResumeOriginID: d.ResumeOriginID}); err != nil {
 			return nil, err
 		}
 	}

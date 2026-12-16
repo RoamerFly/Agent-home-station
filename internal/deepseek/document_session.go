@@ -43,6 +43,10 @@ func (c *Client) AttachDocument(ctx context.Context, name string, data []byte, r
 	return reused, nil
 }
 
+func (c *Client) uploadScope() [32]byte {
+	return sha256.Sum256([]byte(c.endpoint + "\x00" + c.key))
+}
+
 func (c *Client) uploadDocument(ctx context.Context, name string, data []byte, rich bool) (bool, error) {
 	s, ok := ctx.Value(imageSessionKey{}).(*imageSession)
 	if !ok {
@@ -67,10 +71,27 @@ func (c *Client) uploadDocument(ctx context.Context, name string, data []byte, r
 	if len(data) == 0 || len(data) > max {
 		return false, fmt.Errorf("document_provider_size_limit_%d_bytes", max)
 	}
-	key := fmt.Sprintf("%x:%s", sha256.Sum256(data), purpose)
+	check := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if guard, _ := ctx.Value(requestGuardKey{}).(func(context.Context) error); guard != nil {
+			return guard(ctx)
+		}
+		return nil
+	}
+	scope := c.uploadScope()
+	key := fmt.Sprintf("%x:%x:%s", scope, sha256.Sum256(data), purpose)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.pendingFiles) > 0 && s.pendingScope != scope {
+		return false, errors.New("document_session_provider_changed")
+	}
 	if id := s.files[key]; id != "" {
+		if err := check(); err != nil {
+			return false, err
+		}
+		s.pendingScope = scope
 		s.pendingFiles = appendUnique(s.pendingFiles, id)
 		return true, nil
 	}
@@ -98,6 +119,9 @@ func (c *Client) uploadDocument(ctx context.Context, name string, data []byte, r
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	client := *c.http
 	client.Timeout = 4 * time.Minute
+	if err := check(); err != nil {
+		return false, err
+	}
 	response, err := client.Do(req)
 	if err != nil {
 		return false, errors.New("document_upload_transport_failed")
@@ -109,14 +133,11 @@ func (c *Client) uploadDocument(ctx context.Context, name string, data []byte, r
 	var result struct {
 		ID string `json:"id"`
 	}
-	if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result) != nil || !strings.HasPrefix(result.ID, "file-") {
+	if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result) != nil || !strings.HasPrefix(result.ID, "file-") || c.reflectsKey(result.ID) || strings.ContainsAny(result.ID, "/\\?#\r\n\x00") {
 		return false, errors.New("document_upload_invalid_response")
 	}
-	if s.files == nil {
-		s.files = map[string]string{}
-	}
-	s.files[key] = result.ID
-	s.pendingFiles = appendUnique(s.pendingFiles, result.ID)
+	// Even a late upload must be cleaned up, but it must never become
+	// visible to the next generation or the reuse cache after revocation.
 	s.cleanup = append(s.cleanup, func() {
 		clean, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -130,6 +151,15 @@ func (c *Client) uploadDocument(ctx context.Context, name string, data []byte, r
 			resp.Body.Close()
 		}
 	})
+	if err := check(); err != nil {
+		return false, err
+	}
+	if s.files == nil {
+		s.files = map[string]string{}
+	}
+	s.files[key] = result.ID
+	s.pendingScope = scope
+	s.pendingFiles = appendUnique(s.pendingFiles, result.ID)
 	return false, nil
 }
 

@@ -17,11 +17,16 @@ import (
 
 func installDefaultSpeechFixture(t *testing.T, m *Manager, configured, enabled bool) pluginhost.InstalledPackage {
 	t.Helper()
+	return installSpeechPackageFixture(t, m, legacySpeechPackageFixture(t), configured, enabled)
+}
+
+func installSpeechPackageFixture(t *testing.T, m *Manager, source string, configured, enabled bool) pluginhost.InstalledPackage {
+	t.Helper()
 	s, err := m.packageStore()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.Prepare(t.Context(), "../../plugins/speech")
+	p, err := s.Prepare(t.Context(), source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,5 +365,44 @@ func TestSpeechDefaultAdminTestNeverFallsBackFromDisabledOrMisconfiguredPlugin(t
 				t.Fatal("rejected administrator test dispatched", jobs, err)
 			}
 		})
+	}
+}
+
+// The shipped speech package is retained for compatibility. Unlike the
+// historical fixture, it must never advertise or start either old capability.
+func TestSpeechDefaultCurrentPackageRequiresMigration(t *testing.T) {
+	t.Setenv("AGENT_STATION_URL", "http://127.0.0.1:1")
+	f, p := trustedAgent(t)
+	f.login()
+	setLegacyDefaultSpeechFixture(t, f.manager)
+	installSpeechPackageFixture(t, f.manager, "../../plugins/speech", true, true)
+	if hasDefaultSpeechTool(p) || f.manager.namedSpeechPluginConfigured(t.Context()) {
+		t.Fatal("retired speech advertised")
+	}
+	s, err := f.manager.packageStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, err := s.Capabilities(t.Context(), "speech")
+	if err != nil || len(caps) != 4 {
+		t.Fatal("missing migration declarations", err)
+	}
+	for _, cap := range caps {
+		if cap.Discoverable || cap.Implementation != "migration-pending" {
+			t.Fatal("unexpected live capability", cap.ID)
+		}
+	}
+	executor := &defaultSpeechTestExecutor{}
+	controller, err := pluginruntime.NewController(s, executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.manager.packageRuntime, f.manager.packageRuntimeReady = controller, true
+	code, body, _ := f.request("POST", "/api/speech/test", map[string]string{"text": "synthetic migration"}, true, true)
+	if code != 409 || !strings.Contains(string(body), "station-speech") || executor.starts != 0 || executor.calls != 0 {
+		t.Fatal(code, string(body), executor.starts, executor.calls)
+	}
+	if jobs, err := s.Jobs(t.Context(), "speech", 0, 10); err != nil || len(jobs.Items) != 0 {
+		t.Fatal("retired speech job created", err)
 	}
 }

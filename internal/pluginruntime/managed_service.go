@@ -194,9 +194,22 @@ func (r *ManagedServices) Touch(id string) bool {
 // cannot refresh or release a later process that reused the same registry ID.
 // It grants neither launch authority nor any handle to the child process.
 func (r *ManagedServices) Acquire(id string) (release func(), ok bool) {
+	return r.acquire(id, "")
+}
+
+// AcquireBound performs the version check under the same lock as the hold,
+// including recovery calls which skip Start.
+func (r *ManagedServices) AcquireBound(id, binding string) (release func(), ok bool) {
+	if binding == "" {
+		return nil, false
+	}
+	return r.acquire(id, binding)
+}
+
+func (r *ManagedServices) acquire(id, binding string) (release func(), ok bool) {
 	r.mu.Lock()
 	p := r.processes[id]
-	if p == nil || p.stopping {
+	if p == nil || p.stopping || (binding != "" && p.spec.Binding != binding) {
 		r.mu.Unlock()
 		return nil, false
 	}

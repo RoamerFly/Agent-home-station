@@ -18,6 +18,7 @@ import (
 	"wechat-bot/internal/apphost"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/stationbrowser"
+	"wechat-bot/internal/workbench/douyincatalog"
 	"wechat-bot/internal/workspacefs"
 )
 
@@ -239,18 +240,18 @@ func (p *localDouyinWebObservation) Read(ctx context.Context, in apphost.Observa
 		return p.readCreatorImages(ctx, a, in, authorize)
 	}
 	if in.Field == apphost.ObservationPageText && strings.HasPrefix(in.ContentID, douyinapp.WebCreatorWorkPrefix) {
-		work, ok := p.creatorWorks.get(in.ContentID, a.version)
+		work, ok := p.creatorWorks.Get(in.ContentID, a.version)
 		if !ok || authorize() != nil {
 			return apphost.ObservationPage{}, apphost.ErrObservationForbidden
 		}
-		page := creatorWorkPage(work, in.Limit)
+		page := douyincatalog.Details(work, in.Limit)
 		fields := []apphost.ObservationField{}
 		for _, field := range p.mediaFollowUps(ctx, a.record) {
 			if p.webObservationAllowed(a, in.ContentID, field) {
 				fields = append(fields, field)
 			}
 		}
-		if a.record.ImagesEnabled && work.imageKey != "" && p.creatorImagesReady(ctx) {
+		if a.record.ImagesEnabled && work.ImageKey != "" && p.creatorImagesReady(ctx) {
 			fields = append(fields, apphost.ObservationImages)
 		}
 		if len(fields) > 0 {

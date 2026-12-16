@@ -24,7 +24,7 @@ const (
 
 func (t *localToolSet) localAudioTools(ctx context.Context) []mcptools.Tool {
 	host := t.projectHostForDiscovery()
-	if host == nil {
+	if host == nil || !t.grants.Media || !t.currentDirectoryCaller(ctx) {
 		return nil
 	}
 	if _, err := installedLocalProject(ctx, host, projectOperation(localAudioToolName)); err != nil {
@@ -60,7 +60,28 @@ func (t *localToolSet) prepareLocalAudio(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return "", err
 	}
-	return t.invokeLocalProjectTool(ctx, localAudioToolName, arguments, input.ArtifactID)
+	if t.projectTools == nil || t.access == nil {
+		return "", errAudioAccess
+	}
+	g, err := t.access.resolve()
+	if err != nil || !t.audioAllowed(ctx, localAudioToolName, g) {
+		return "", errAudioAccess
+	}
+	host, err := t.projectTools.forFish(g.FishID)
+	if err != nil {
+		return "", errAudioAccess
+	}
+	installed, err := installedLocalProject(ctx, host, projectOperation(localAudioToolName))
+	if err != nil {
+		return "", err
+	}
+	binding, err := t.projectTools.publicAudioPrepareBinding(ctx, g.FishID)
+	if err != nil {
+		return "", err
+	}
+	proof := audioProof(g, localAudioToolName, installed, binding)
+	result, err := t.invokeLocalProjectTool(ctx, localAudioToolName, arguments, input.ArtifactID)
+	return t.audioResult(ctx, proof, result, err)
 }
 
 type localAudioVerification struct {

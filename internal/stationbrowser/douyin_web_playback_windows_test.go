@@ -50,6 +50,16 @@ func TestDouyinWebPlaybackExactSourceRules(t *testing.T) {
 		if err != nil || len(urls) != 1 || urls[0] != media {
 			t.Fatalf("exact source mapping failed: %v", err)
 		}
+		for _, id := range []string{"123", "124"} {
+			filtered := fmt.Appendf(nil, `{"status_code":0,"aweme_detail":null,"filter_detail":{"aweme_id":%q,"filter_reason":"status_audit_not_pass"}}`, id)
+			want := ErrPlaybackUnavailable
+			if id == "123" {
+				want = ErrDouyinWebMediaAuditBlocked
+			}
+			if urls, err := g.parseDetail(filtered); len(urls) != 0 || !errors.Is(err, want) {
+				t.Fatalf("filtered detail %s returned %d URLs, %v", id, len(urls), err)
+			}
+		}
 		for _, raw := range [][]byte{body("124", []string{media}), body("123", nil), body("123", []string{"https://evil.invalid/media"}), []byte(strings.Repeat(" ", maxDouyinWebDetailBytes+1))} {
 			if _, err := g.parseDetail(raw); err == nil {
 				t.Fatal("unverified detail accepted")

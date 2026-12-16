@@ -41,6 +41,9 @@ func parameterKey(key string) string {
 	}, key)
 }
 func (p *permittedTools) normalizeToolArgs(name string, args json.RawMessage) (json.RawMessage, error) {
+	return normalizeListedToolArgs(name, args, append(p.localTools(), mcptools.BuiltinTools()...))
+}
+func normalizeListedToolArgs(name string, args json.RawMessage, tools []mcptools.Tool) (json.RawMessage, error) {
 	if !utf8.Valid(args) {
 		return nil, argumentError("$", "参数必须为有效UTF-8")
 	}
@@ -80,7 +83,7 @@ func (p *permittedTools) normalizeToolArgs(name string, args json.RawMessage) (j
 		return nil, argumentError("$", "JSON对象后存在额外内容")
 	}
 	var schema *inputSchema
-	for _, tool := range append(p.localTools(), mcptools.BuiltinTools()...) {
+	for _, tool := range tools {
 		if tool.Name == name {
 			var s inputSchema
 			if json.Unmarshal(tool.InputSchema, &s) == nil {

@@ -32,6 +32,9 @@ func (p *permittedTools) mediateWorkspaceDirectory(ctx context.Context, raw json
 	x := p.executionContext()
 	base := x.Conversation
 	if in.Shared {
+		if !x.Owner {
+			return nil, toolInputError("只有当前会话获授权的主人可以创建共享项目")
+		}
 		base = x.Public
 	}
 	dir := filepath.Join(base, "projects", in.Name)

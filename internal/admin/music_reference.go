@@ -40,19 +40,32 @@ type songSpec struct {
 }
 
 func (p *permittedTools) referenceAsset(id string) (mediaAsset, []byte, error) {
+	return p.musicReferenceIn(context.Background(), id, true, nil)
+}
+
+func (p *permittedTools) musicReferenceIn(ctx context.Context, id string, verify bool, catalog *songCatalog) (mediaAsset, []byte, error) {
 	m := p.manager
-	m.assetMu.Lock()
-	defer m.assetMu.Unlock()
-	items, err := m.loadAssets()
-	if err != nil {
-		return mediaAsset{}, nil, err
+	if catalog == nil {
+		m.assetMu.Lock()
+		items, err := m.loadAssets()
+		m.assetMu.Unlock()
+		if err != nil {
+			return mediaAsset{}, nil, err
+		}
+		catalog = &songCatalog{items: items}
 	}
-	for _, a := range items {
+	for _, a := range catalog.items {
 		if a.ID != id || a.Account != p.trace.Account || a.Scope != assetScope(p.trace) && !librarySong(a, p.trace.Account) {
+			continue
+		}
+		if a.generatedSong() && !p.checkSongOrigin(ctx, a, catalog, verify) {
 			continue
 		}
 		if !strings.HasPrefix(a.MIME, "audio/") || a.Hash == "" {
 			return a, nil, toolInputError("参考素材须为已保存的原音频；请用music_library_search或media_recent选择音频asset_id；本次未提交生成")
+		}
+		if !verify {
+			return a, nil, nil
 		}
 		b, err := m.cachedAssetData(a)
 		if err != nil || len(b) == 0 || len(b) > 25<<20 {

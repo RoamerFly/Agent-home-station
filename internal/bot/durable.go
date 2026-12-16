@@ -13,6 +13,8 @@ import (
 )
 
 type inboxItem struct {
+	RestrictedReply          bool                              `json:"restricted_reply,omitempty"`
+	HistoryHash              string                            `json:"history_hash,omitempty"`
 	RecallGeneration         int                               `json:"recall_generation,omitempty"`
 	ReceivedAt               time.Time                         `json:"received_at,omitzero"`
 	Mention                  *mentionReceipt                   `json:"mention,omitempty"`
@@ -52,18 +54,19 @@ func (w *Worker) ownerModelReview(id string) bool {
 }
 
 type runtimeState struct {
-	SendGates    map[string]time.Time `json:"send_gates,omitempty"`
-	ClosedRounds map[string]bool      `json:"closed_rounds,omitempty"`
-	Recalls      []*recallIntent      `json:"recalls,omitempty"`
-	Wakes        []*conversationWake  `json:"conversation_wakes,omitempty"`
-	Plans        []*utterancePlan     `json:"utterance_plans,omitempty"`
-	Version      int                  `json:"version"`
-	Server       string               `json:"server"`
-	Account      string               `json:"account"`
-	Inbox        []inboxItem          `json:"inbox"`
-	Deliveries   []*delivery          `json:"deliveries"`
-	Media        []*mediaDelivery     `json:"media,omitempty"`
-	MediaReplies []*mediaReply        `json:"media_replies,omitempty"`
+	ReceiptChecks []receiptCheck       `json:"receipt_checks,omitempty"`
+	SendGates     map[string]time.Time `json:"send_gates,omitempty"`
+	ClosedRounds  map[string]bool      `json:"closed_rounds,omitempty"`
+	Recalls       []*recallIntent      `json:"recalls,omitempty"`
+	Wakes         []*conversationWake  `json:"conversation_wakes,omitempty"`
+	Plans         []*utterancePlan     `json:"utterance_plans,omitempty"`
+	Version       int                  `json:"version"`
+	Server        string               `json:"server"`
+	Account       string               `json:"account"`
+	Inbox         []inboxItem          `json:"inbox"`
+	Deliveries    []*delivery          `json:"deliveries"`
+	Media         []*mediaDelivery     `json:"media,omitempty"`
+	MediaReplies  []*mediaReply        `json:"media_replies,omitempty"`
 }
 
 func atomicState(path string, value any) error {
@@ -152,6 +155,9 @@ func (w *Worker) loadRuntime(server string) error {
 	if len(s.Inbox) > 5000 || len(s.Deliveries) > 3000 || len(s.Media) > 1000 || len(s.MediaReplies) > 1000 {
 		return errors.New("persistent queue exceeds bound")
 	}
+	// A verified checkpoint starts a new recovery attempt. A prior host
+	// acknowledgment error does not describe this loaded queue.
+	w.persistErr = nil
 	w.runtime = &s
 	// Preserve autonomous-surf provenance across legacy wake chains on restart.
 	for _, p := range s.Plans {
@@ -710,6 +716,13 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 		w.reconcileMedia(ctx)
 		w.reconcileMediaReplies(ctx)
 		w.reconcileDeliveries(ctx)
+		if w.persistErr != nil {
+			return w.persistErr
+		}
+		w.checkPreviousReceipts(ctx)
+		if w.persistErr != nil {
+			return w.persistErr
+		}
 		w.reconcileUtterancePlans(ctx)
 		if w.persistErr != nil {
 			return w.persistErr
@@ -804,7 +817,7 @@ func (w *Worker) pruneRuntime() {
 
 func inboxActivePhase(phase string) bool {
 	switch phase {
-	case "received", "processing", "read_pending", "sending", "model_running", "tool_running", "following":
+	case "received", "processing", "read_pending", "sending", "model_running", "retrying_model", "tool_running", "following":
 		return true
 	}
 	return false

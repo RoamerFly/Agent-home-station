@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,7 @@ const (
 var localComfyGrants = []string{"artifact.write", "gpu"}
 var errLocalComfyWorkflowSetup = errors.New("请先登记并校验至少一个获准的 ComfyUI 工作流")
 
-func (s *localProjectTools) comfySetup(ctx context.Context, fish string) (localComfyDeployment, []localComfyWorkflow, error) {
+func (s *localProjectTools) comfyShared(ctx context.Context, fish string) (localComfyDeployment, []localComfyWorkflow, error) {
 	if s.comfy == nil {
 		return localComfyDeployment{}, nil, errors.New("本机 ComfyUI 后端未登记")
 	}
@@ -43,6 +44,16 @@ func (s *localProjectTools) comfySetup(ctx context.Context, fish string) (localC
 	if err != nil || len(workflows) == 0 {
 		return deployment, nil, errLocalComfyWorkflowSetup
 	}
+	return deployment, workflows, nil
+}
+
+// Service and owner setup keep the existing personal-template location.
+// Conversation tools must use the workspace selected by their own grant.
+func (s *localProjectTools) comfySetup(ctx context.Context, fish string) (localComfyDeployment, []localComfyWorkflow, error) {
+	deployment, workflows, err := s.comfyShared(ctx, fish)
+	if err != nil {
+		return deployment, nil, err
+	}
 	record, err := s.home.identity.Read()
 	if err != nil || record.FishID != fish || record.LocalOwner == nil {
 		return deployment, nil, errors.New("ComfyUI 家目录身份不可用")
@@ -51,6 +62,26 @@ func (s *localProjectTools) comfySetup(ctx context.Context, fish string) (localC
 	if err != nil {
 		return deployment, nil, err
 	}
+	return comfyWithTemplates(ctx, home, deployment, workflows)
+}
+
+func (t *localToolSet) comfyCatalog(ctx context.Context, grant localWorkspaceGrant) (localComfyDeployment, []localComfyWorkflow, error) {
+	if !t.grants.Files || t.comfySharedOnly || t.inspectOnly {
+		return t.projectTools.comfyPublicCatalog(ctx, grant.FishID)
+	}
+	deployment, workflows, err := t.projectTools.comfyShared(ctx, grant.FishID)
+	if err != nil {
+		return deployment, workflows, err
+	}
+	err = t.files.withFileGrant(ctx, grant, func() error {
+		var loadErr error
+		deployment, workflows, loadErr = comfyWithTemplates(ctx, grant.Directory, deployment, workflows)
+		return loadErr
+	})
+	return deployment, workflows, err
+}
+
+func comfyWithTemplates(ctx context.Context, home string, deployment localComfyDeployment, workflows []localComfyWorkflow) (localComfyDeployment, []localComfyWorkflow, error) {
 	custom, err := localComfyPersonalTemplateRoot(ctx, home)
 	if err != nil {
 		return deployment, nil, err
@@ -93,18 +124,17 @@ func (t *localToolSet) localComfyTools(ctx context.Context) []mcptools.Tool {
 	if _, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localComfyPackage, capability: localComfyCapability}); err != nil {
 		return nil
 	}
-	jobTool := localComfyJobToolSpec()
-	if _, _, err := s.comfySetup(ctx, grant.FishID); err != nil {
-		return []mcptools.Tool{localComfyModelTool(), localComfyFilesToolSpec(), localComfyRegisterToolSpec(), jobTool}
+	tools := []mcptools.Tool{localComfyJobToolSpec()}
+	if !t.grants.Media || !t.currentDirectoryCaller(ctx) || t.homeRevision != grant.Revision {
+		return tools
 	}
-	return []mcptools.Tool{
-		localComfyWorkflowTool(),
-		localComfyModelTool(),
-		localComfyFilesToolSpec(),
-		localComfyRegisterToolSpec(),
-		localComfyStartToolSpec(),
-		jobTool,
+	if t.grants.Files && !t.inspectOnly && !t.comfySharedOnly {
+		tools = append(tools, localComfyModelTool(), localComfyFilesToolSpec(), localComfyRegisterToolSpec())
 	}
+	if _, _, err := t.comfyCatalog(ctx, grant); err == nil {
+		tools = append(tools, localComfyWorkflowTool(), localComfyStartToolSpec())
+	}
+	return tools
 }
 
 func localComfyWorkflowTool() mcptools.Tool {
@@ -116,7 +146,7 @@ func localComfyModelTool() mcptools.Tool {
 }
 
 func localComfyFilesToolSpec() mcptools.Tool {
-	return mcptools.NewTool(localComfyFilesTool, "浏览或编辑 ComfyUI 工具、工作流、模型与工作区目录。root 选 runtime/models/model_library/custom_nodes/workflows/home；read 可分页，修改已有文件传 expected_sha256。新图用 project_comfy_register 登记。模型路径仅向管理员披露。", `{"type":"object","properties":{"action":{"type":"string","enum":["list","read","write"]},"root":{"type":"string","enum":["runtime","models","model_library","custom_nodes","workflows","home"]},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"content":{"type":"string"},"expected_sha256":{"type":"string"}},"required":["action","root"],"additionalProperties":false}`)
+	return mcptools.NewTool(localComfyFilesTool, "用 action=roots 查询可用目录。models 和 model_library 只列举模型及读取元数据，workflows 只读已登记的图。home 只读写当前会话 templates/comfyui 和 Temp 下的图 JSON。修改传 expected_sha256，登记用 project_comfy_register。", `{"type":"object","properties":{"action":{"type":"string","enum":["roots","list","read","write"]},"root":{"type":"string","enum":["models","model_library","workflows","home"]},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"content":{"type":"string"},"expected_sha256":{"type":"string"}},"required":["action"],"additionalProperties":false}`)
 }
 
 func localComfyRegisterToolSpec() mcptools.Tool {
@@ -171,16 +201,16 @@ func (t *localToolSet) callLocalComfy(ctx context.Context, name string, raw json
 	if name == localComfyJobTool {
 		return e.jobAction(ctx, raw)
 	}
-	if name == localComfyModelsTool {
-		return s.comfyModels(ctx, grant.FishID, raw)
+	if !t.grants.Media || t.inspectOnly || !t.currentDirectoryCaller(ctx) || grant.Revision != t.homeRevision {
+		return "", errDirectoryDenied
 	}
-	if name == localComfyFilesTool {
-		return s.comfyFiles(ctx, grant.FishID, raw)
+	if name == localComfyModelsTool || name == localComfyFilesTool || name == localComfyRegisterTool {
+		if !t.grants.Files || t.comfySharedOnly {
+			return "", errDirectoryDenied
+		}
+		return e.resourceCall(ctx, name, raw)
 	}
-	if name == localComfyRegisterTool {
-		return s.comfyRegister(ctx, grant.FishID, raw)
-	}
-	e.deployment, e.workflows, err = s.comfySetup(ctx, grant.FishID)
+	e.deployment, e.workflows, err = t.comfyCatalog(ctx, grant)
 	if err != nil {
 		return "", err
 	}
@@ -188,31 +218,27 @@ func (t *localToolSet) callLocalComfy(ctx context.Context, name string, raw json
 		if strictLocalMemoryDecode(raw, &struct{}{}) != nil {
 			return "", errors.New("工作流列表不需要参数")
 		}
-		record, err := s.home.identity.Read()
-		if err != nil {
+		view := map[string]any{"workflows": localComfyWorkflowViews(e.workflows)}
+		if t.grants.Files && !t.comfySharedOnly {
+			view["personal_workflow_directory"] = filepath.Join(grant.Directory, "templates", "comfyui")
+			view["personal_registry_format"] = "用 project_comfy_files 写入当前工作区 templates/comfyui 下的图文件，再用 project_comfy_register 校验并登记。"
+		}
+		if err := e.rememberResources(ctx); err != nil {
 			return "", err
 		}
-		home, err := s.home.directory(record)
-		if err != nil {
-			return "", err
-		}
-		personal, err := localComfyPersonalTemplateRoot(ctx, home)
-		if err != nil {
-			return "", err
-		}
-		return localProcessJSON(map[string]any{"workflows": localComfyWorkflowViews(e.workflows),
-			"personal_workflow_directory": personal,
-			"personal_registry_format":    "registry.json: {schema_version:1,comfyui_version:<version>,workflows:[{id,label,graph:<filename.json>,sha256:<graph bytes SHA-256>,save_node:<node ID>,parameters:[{id,label,kind,node,input,minimum?,maximum?,max_length?,enum?}]}]}. Use server_write to create graph and registry in personal_workflow_directory, then call project_comfy_workflows again. Existing job outputs are unchanged."})
+		return localProcessJSON(view)
 	}
 	return e.start(ctx, raw)
 }
 
 type localComfyJobInput struct {
+	WechatScope string               `json:"wechat_scope,omitempty"`
 	Origin      *companion.SourceRef `json:"origin"`
 	Trace       string               `json:"trace"`
 	Binding     string               `json:"binding"`
 	Workflow    string               `json:"workflow_id"`
 	Approval    string               `json:"workflow_approval"`
+	Bundled     bool                 `json:"bundled,omitempty"`
 	GraphSHA256 string               `json:"effective_sha256"`
 	SaveNode    string               `json:"save_node"`
 	VideoOutput bool                 `json:"video_output,omitempty"`
@@ -238,7 +264,13 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 	if workflow == nil {
 		return "", errors.New("指定的 ComfyUI 工作流未获批准")
 	}
-	graph, digest, err := workflow.prepare(in.Inputs)
+	checkInputs := func() error {
+		return checkComfyInputs(*workflow, e.tool.projectTools.home.dataDir, e.grant.FishID, e.tool.comfyCaller.Scope, in.Inputs)
+	}
+	if err := checkInputs(); err != nil {
+		return "", err
+	}
+	graph, digest, err := workflow.Prepare(in.Inputs)
 	if err != nil {
 		return "", err
 	}
@@ -250,12 +282,12 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		return "", errors.New("ComfyUI 标题须为不超过 100 字的单行文字")
 	}
 	t, g := e.tool, e.grant
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: g.FishID, Thread: g.OwnerID, Sender: g.OwnerID, TraceID: t.traceID})
-	if !ok {
+	source, ok := t.artifactSource(g)
+	if !ok || source == nil {
 		return "", errors.New("本轮来源已变化，未提交 ComfyUI")
 	}
-	args := localComfyJobInput{Origin: source, Trace: t.traceID, Binding: e.deployment.Binding, Workflow: in.Workflow,
-		Approval: workflow.Fingerprint, GraphSHA256: digest, SaveNode: workflow.SaveNode, VideoOutput: workflow.OutputKind == "video", Title: in.Title}
+	args := localComfyJobInput{WechatScope: t.comfyCaller.Scope, Origin: source, Trace: t.traceID, Binding: e.deployment.Binding, Workflow: in.Workflow,
+		Approval: workflow.Fingerprint, Bundled: workflow.Bundled(), GraphSHA256: digest, SaveNode: workflow.SaveNode, VideoOutput: workflow.OutputKind == "video", Title: in.Title}
 	op := companion.LocalToolCheckpoint{Tool: localComfyStartTool, Target: in.Workflow, Grant: g.projectJobAuthorization(),
 		Key: localCheckpointKey(localComfyStartTool, source.EventID, source.Revision, args)}
 	call := pluginhost.Invocation{Account: g.FishID, Thread: g.OwnerID, Requester: g.OwnerID, Purpose: "local ComfyUI creation",
@@ -275,15 +307,19 @@ func (e localComfyInvocation) start(ctx context.Context, raw json.RawMessage) (s
 		}
 		var startErr error
 		if created {
-			job, startErr = e.submit(ctx, job, args, graph)
+			job, startErr = e.submit(ctx, job, args, graph, checkInputs)
 		}
 		view := comfyJobView(job)
 		if startErr != nil && job.State == "pending" {
 			view["reason"], view["next_step"] = localComfyStartupFailure(startErr)
 		} else if errors.Is(startErr, comfyui.ErrRejected) {
 			view["reason"] = "workflow_validation_failed"
-			view["validation"] = startErr.Error()
-			view["next_step"] = "用 project_comfy_models 和 project_comfy_files 查看实际模型文件与工作流；修正文件名后用 project_comfy_register 更新登记，再提交新作业。"
+			if t.comfySharedOnly || !t.grants.Files {
+				view["next_step"] = "请核对共享工作流参数或联系工作站主人检查模型配置。"
+			} else {
+				view["validation"] = startErr.Error()
+				view["next_step"] = "用 project_comfy_models 和 project_comfy_files 查看实际模型文件与工作流，修正后用 project_comfy_register 更新登记。"
+			}
 		}
 		value, err := localProcessJSON(view)
 		return value, "registered", err
@@ -305,8 +341,16 @@ func (e localComfyInvocation) checkSource(ctx context.Context, args localComfyJo
 }
 
 func (e localComfyInvocation) checkWorkflow(ctx context.Context, args localComfyJobInput) error {
-	_, workflows, err := e.tool.projectTools.comfySetup(ctx, e.grant.FishID)
-	if err == nil && e.deployment.Binding == args.Binding {
+	// Revalidation of a running job never installs, migrates or edits a template.
+	catalog := e.tool.projectTools.comfyShared
+	if args.Bundled {
+		catalog = e.tool.projectTools.comfyPublicCatalog
+	}
+	current, workflows, err := catalog(ctx, e.grant.FishID)
+	if err == nil && !args.Bundled && !e.tool.comfySharedOnly && !slices.ContainsFunc(workflows, func(w localComfyWorkflow) bool { return w.ID == args.Workflow }) {
+		workflows, err = loadLocalComfyWorkflows(filepath.Join(e.grant.Directory, "templates", "comfyui"))
+	}
+	if err == nil && current.Binding == args.Binding && e.deployment.Binding == args.Binding {
 		for _, workflow := range workflows {
 			if workflow.ID == args.Workflow && workflow.Fingerprint == args.Approval && (workflow.OutputKind == "video") == args.VideoOutput {
 				return nil
@@ -316,7 +360,7 @@ func (e localComfyInvocation) checkWorkflow(ctx context.Context, args localComfy
 	return errors.New("ComfyUI 部署或工作流批准已变化")
 }
 
-func (e localComfyInvocation) submit(ctx context.Context, job pluginhost.Job, args localComfyJobInput, graph []byte) (pluginhost.Job, error) {
+func (e localComfyInvocation) submit(ctx context.Context, job pluginhost.Job, args localComfyJobInput, graph []byte, checkInputs func() error) (pluginhost.Job, error) {
 	ref, err := comfyui.NewJobRef(job.ID, args.SaveNode)
 	if err != nil {
 		return job, err
@@ -330,10 +374,17 @@ func (e localComfyInvocation) submit(ctx context.Context, job pluginhost.Job, ar
 		return job, err
 	}
 	err = e.tool.projectTools.comfy.Use(ctx, e.grant.FishID, args.Binding, true, func(client localComfyClient) error {
+		if !e.tool.currentDirectoryCaller(ctx) || !e.tool.grants.Media {
+			return errDirectoryDenied
+		}
 		if err := e.checkSource(ctx, args); err != nil {
 			return err
 		}
 		if err := e.checkWorkflow(ctx, args); err != nil {
+			return err
+		}
+		// The backend may have spent time starting since the initial check.
+		if err := checkInputs(); err != nil {
 			return err
 		}
 		claimed, err := e.host.store.ClaimJob(ctx, job.ID, job.Revision)
@@ -423,7 +474,7 @@ func (t *localToolSet) comfyCheckpointView(op companion.LocalToolCheckpoint, g l
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if t.projectTools == nil || t.run == nil || t.run.CheckSource(ctx) != nil {
+	if t.projectTools == nil || t.projectTools.comfy == nil || t.run == nil || t.run.CheckSource(ctx) != nil {
 		return view
 	}
 	host, err := t.projectTools.forFish(g.FishID)
@@ -434,10 +485,10 @@ func (t *localToolSet) comfyCheckpointView(op companion.LocalToolCheckpoint, g l
 		return view
 	}
 	job, err := host.store.JobByRequest(ctx, localComfyPackage, g.OwnerID, op.Key)
-	if err != nil || job.Context.Authorization != op.Grant || job.Context.Account != g.FishID || job.Context.Requester != g.OwnerID {
+	if err != nil || !t.comfyCaller.allows(job, t.localThread(g.OwnerID)) || job.Context.Authorization != op.Grant || job.Context.Account != g.FishID || job.Context.Requester != g.OwnerID {
 		return view
 	}
-	view = comfyJobView(job)
+	view = liveComfyJobSnapshot(ctx, t.projectTools.comfy, job)
 	view["tool"], view["recovered"] = op.Tool, true
 	return view
 }

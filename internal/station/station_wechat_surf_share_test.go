@@ -55,7 +55,7 @@ func newSurfShareFixture(t *testing.T, extra ...apphost.Registration) *surfShare
 		case "/v1/accounts":
 			out = map[string]any{"items": []map[string]any{{"id": "one", "authenticated": true, "connection": "online"}, {"id": "two", "authenticated": true, "connection": "online"}}}
 		case "/v1/accounts/one", "/v1/accounts/two":
-			out = map[string]any{"id": filepath.Base(r.URL.Path), "storageMode": "managed", "authenticated": true, "connection": "online"}
+			out = map[string]any{"id": filepath.Base(r.URL.Path), "executionScope": fmt.Sprintf("%064x", filepath.Base(r.URL.Path)), "storageMode": "managed", "authenticated": true, "connection": "online"}
 		case "/v1/accounts/one/sends/by-idempotency-key":
 			if x.lookupError {
 				http.Error(w, "synthetic lookup unavailable", 503)

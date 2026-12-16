@@ -27,6 +27,14 @@ func (p *WebApp) WithWebPublication(bridge WebPublicationBridge) *WebApp {
 	return p
 }
 
+func (p *WebApp) PublicationIdentity(target apphost.ConnectionRef) (string, error) {
+	source, ok := p.publication.(apphost.PublicationIdentityProvider)
+	if !ok || target.AppID != ID || target.InstallationID != installationID || target.ConnectionID != WebReadConnectionID {
+		return "", apphost.ErrPublicationDenied
+	}
+	return source.PublicationIdentity(target)
+}
+
 func (p *WebApp) Registration() apphost.Registration {
 	return apphost.Registration{Application: apphost.Application{
 		ID: ID, Name: "抖音", InstallationID: installationID, Registration: "ordinary-web-v1",

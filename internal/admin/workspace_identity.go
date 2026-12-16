@@ -90,9 +90,26 @@ func (m *Manager) privateWorkspaceFor(account string) string {
 	return filepath.Join(m.managedRoot(), "pri_workspace", name)
 }
 
-// voiceLibraryPath reads an administrator-owned installation path, never a tool argument.
+// Do not follow a linked marker or read an unbounded file to discover a
+// library. The marker is installation metadata, never an Agent argument.
 func voiceLibraryPath(base, fallback string) string {
-	if raw, err := os.ReadFile(filepath.Join(base, "voice-library-root")); err == nil && len(raw) < 4096 {
+	root, err := workspacefs.OpenPath(base)
+	if err != nil {
+		return fallback
+	}
+	defer root.Close()
+	const marker = "voice-library-root"
+	info, err := root.Lstat(marker)
+	if err != nil || !info.Mode().IsRegular() {
+		return fallback
+	}
+	file, err := workspacefs.OpenRegular(root, marker)
+	if err != nil {
+		return fallback
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, 4096))
+	if err == nil && len(raw) < 4096 && utf8.Valid(raw) {
 		path := strings.TrimSpace(string(raw))
 		if filepath.IsAbs(path) {
 			return filepath.Clean(path)
@@ -100,6 +117,34 @@ func voiceLibraryPath(base, fallback string) string {
 	}
 	return fallback
 }
+
+// A private library may live outside the account tree. Keep those locations
+// protected even when another account registers a shared project above one.
+func (m *Manager) otherVoiceLibraries() []string {
+	a := m.accounts
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	var managers []*Manager
+	for _, item := range a.items {
+		if item != nil && item.manager != nil && item.manager != m {
+			managers = append(managers, item.manager)
+		}
+	}
+	a.mu.Unlock()
+	var paths []string
+	for _, other := range managers {
+		paths = append(paths, other.privateVoiceLibrary())
+	}
+	return paths
+}
+
+func workspacePathsOverlap(a, b string) bool { return pathWithin(a, b) || pathWithin(b, a) }
+func strictWorkspaceChild(parent, dir string) bool {
+	return pathWithin(parent, dir) && !pathWithin(dir, parent)
+}
+
 func (m *Manager) publicVoiceLibrary() string {
 	base := filepath.Join(m.managedRoot(), "public_workspace")
 	return voiceLibraryPath(base, filepath.Join(base, "models", "voice-library"))

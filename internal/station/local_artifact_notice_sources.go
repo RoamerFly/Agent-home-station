@@ -43,6 +43,7 @@ func (h *localChatService) checkArtifactNoticeSources(ctx context.Context, artif
 		if artifact.Source != nil {
 			key := localCheckpointKey(artifact.Source.InstanceID, artifact.Source.EventID, artifact.Source.Revision)
 			if !seenSources[key] {
+				in.Thread = artifact.Source.Thread
 				in.TraceID, in.Source, in.MessageTime = artifact.Request, artifact.Source, artifact.Source.OccurredAt
 				operations, err := store.LocalToolEvidence(ctx, in, localInboxToolName)
 				if err != nil {

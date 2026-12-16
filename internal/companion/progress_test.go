@@ -246,3 +246,10 @@ func TestBackgroundPluginAcknowledgementDoesNotForceDuplicateWorkOrFakeMedia(t *
 		t.Fatal(d, err, p.calls, len(m.turns))
 	}
 }
+
+func TestDirectFileRequiresExactSourceButPlayerRemainsAvailable(t *testing.T) {
+	known := map[string]bool{"https://example.org/a.mp3?k=1": true}
+	if unverifiedMediaFile("https://example.org/a.mp3?k=1#player", known) || unverifiedMediaFile("https://example.org/watch?v=1", known) || !unverifiedMediaFile("https://example.org/a.mp3?k=2", known) || !unverifiedMediaFile("https://example.org/guess.MP4", known) {
+		t.Fatal("source comparison failed")
+	}
+}

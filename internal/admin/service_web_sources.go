@@ -146,10 +146,13 @@ func (s servicePluginPolicy) validatePublicWebRead(ctx context.Context, j plugin
 		}
 		var backend string
 		_ = json.Unmarshal(config.Values["search_backend"], &backend)
-		// A configured provider may fail for one request. The installed plugin
-		// can fall back to these exact public indexes without expanding its
-		// network authority or changing the requested search query.
-		if backend != "" && backend != "public" && backend != "deepseek" {
+		// A provider error permits the documented public fallback, never a
+		// direct bypass or a retry with another query.
+		if backend == "deepseek" {
+			if j.ID == "" || s.deepseek[j.ID].failedArgs != namedSpeechSHA(j.Arguments) {
+				return errors.New("web_primary_failure_required")
+			}
+		} else if backend != "" && backend != "public" {
 			return errors.New("web_public_backend_not_selected")
 		}
 		query := strings.TrimSpace(args.Query)

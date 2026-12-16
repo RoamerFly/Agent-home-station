@@ -309,6 +309,9 @@ func TestPluginMigrationApplyRouteInstallsDisabledAndRejectsStalePlan(t *testing
 		t.Fatal(err)
 	}
 	step := previewStep(t, p, "speech")
+	if step.EligibleToEnable || !strings.Contains(step.MigrationNotice, "station-speech") || !strings.Contains(step.MigrationNotice, "audio-cpp") {
+		t.Fatal("retired speech may only import disabled settings", step)
+	}
 	if step.Status != "ready_for_administrator_review" {
 		t.Fatal(step)
 	}

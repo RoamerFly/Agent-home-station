@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"strconv"
 	"wechat-bot/internal/comfyui"
 	"wechat-bot/internal/companion"
+	"wechat-bot/internal/pluginhost"
 )
 
 func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
@@ -47,6 +49,72 @@ func TestDirectComfyStatusPublishesCompletedOutput(t *testing.T) {
 	code, again := f.request("POST", route, statusRequest, true)
 	if code != http.StatusOK || again["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
 		t.Fatalf("status published twice: %d %#v fetches=%d", code, again, backend.fetches)
+	}
+	statusRequest["request_id"] = "comfy-reload-after-complete"
+	code, restored := f.request("POST", route, statusRequest, true)
+	if code != http.StatusOK || restored["result"].(map[string]any)["artifact_ids"] == nil || backend.fetches != 2 {
+		t.Fatalf("completed artifact not restored from snapshot: %d %#v fetches=%d", code, restored, backend.fetches)
+	}
+	grants := f.handler.chat.grants.View()
+	grants.Media = false
+	if _, err := f.handler.chat.grants.Save(grants); err != nil {
+		t.Fatal(err)
+	}
+	code, denied := f.request("POST", route, statusRequest, true)
+	view := denied["result"].(map[string]any)
+	if code != 200 || view["state"] != "artifact_unavailable" || view["persisted_state"] != "completed" || view["artifact_ids"] != nil || view["verification"] != nil || backend.fetches != 2 {
+		t.Fatal("revoked output exposed", code, view)
+	}
+}
+
+func TestDirectComfyCreatorRequestStaysInApplication(t *testing.T) {
+	f := registeredCreatorFixture(t, "bilibili")
+	registration := comfyFixtureRegistration(t, f)
+	if code, result := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, result)
+	}
+	record, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewNRGBA(image.Rect(0, 0, 48, 24))); err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID,
+		image: comfyui.Image{Data: pngBytes.Bytes(), SHA256: localComfyDigest(pngBytes.Bytes()), Width: 48, Height: 24}}
+	setUpLocalComfyChat(t, f, backend)
+	const route = "/api/local/project-tools/comfyui/action"
+	id := "bili-comfy-creation-test"
+	request := map[string]any{"request_id": id, "app_id": "bilibili", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}
+	code, started := f.request("POST", route, request, true)
+	if code != http.StatusOK || backend.submits != 1 {
+		t.Fatalf("start: %d %#v submits=%d", code, started, backend.submits)
+	}
+	store, in, err := f.handler.chat.conversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := store.LocalConversationRequest(t.Context(), in, id); err != nil || saved != nil {
+		t.Fatalf("creation leaked into main chat: %#v %v", saved, err)
+	}
+	in.Thread = companion.LocalCreatorThread(in.Sender, "bilibili")
+	if saved, err := store.LocalConversationRequest(t.Context(), in, id); err != nil || saved == nil || !saved.Completed {
+		t.Fatalf("creator request missing: %#v %v", saved, err)
+	}
+	if code, reused := f.request("POST", route, request, true); code != http.StatusOK || reused["reused"] != true || backend.submits != 1 {
+		t.Fatalf("creator replay: %d %#v submits=%d", code, reused, backend.submits)
+	}
+	jobID := started["result"].(map[string]any)["job_id"]
+	for _, action := range []string{"status", "cancel"} {
+		if code, _ := f.request("POST", route, map[string]any{"request_id": "main-foreign-" + action, "action": "job", "job_action": action, "job_id": jobID}, true); code != http.StatusConflict || backend.cancels != 0 {
+			t.Fatalf("foreign job %s: status=%d cancels=%d", action, code, backend.cancels)
+		}
+	}
+	backend.state = comfyui.Completed
+	code, final := f.request("POST", route, map[string]any{"request_id": "bili-comfy-creation-status", "app_id": "bilibili", "action": "job", "job_id": jobID}, true)
+	if code != http.StatusOK || final["result"].(map[string]any)["state"] != "completed" || backend.fetches != 2 {
+		t.Fatalf("application output could not be registered: %d %#v fetches=%d", code, final, backend.fetches)
 	}
 }
 
@@ -159,5 +227,134 @@ func TestDirectComfyRunAndJobDoNotCallModel(t *testing.T) {
 	oldView, _ := old["result"].(map[string]any)
 	if oldView["state"] != "legacy_in_progress" {
 		t.Fatalf("legacy state=%#v", oldView)
+	}
+	if err := store.AcceptLocalConversation(t.Context(), legacy, []string{"private synthetic result"}, localConversationConfig(""), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	code, old = f.request("POST", route, map[string]any{"request_id": legacy.TraceID, "action": "run", "workflow_id": "smoke", "shared_only": true}, true)
+	oldView, _ = old["result"].(map[string]any)
+	if code != http.StatusOK || oldView["state"] != "legacy_completed" || oldView["messages"] != nil || backend.submits != 1 {
+		t.Fatalf("legacy replay leaked: %d %#v", code, oldView)
+	}
+}
+
+func TestDirectComfyStatusDistinguishesSavedAndLiveState(t *testing.T) {
+	f, registration := comfyDeploymentFixture(t)
+	if code, out := f.request("PUT", comfyDeploymentRoute, comfyDeploymentInput("unconfigured", registration), true); code != http.StatusOK {
+		t.Fatalf("configure deployment: %d %#v", code, out)
+	}
+	record, err := f.handler.home.identity.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &syntheticLocalComfy{root: registration.Workflows, fish: record.FishID}
+	setUpLocalComfyChat(t, f, backend)
+	const route = "/api/local/project-tools/comfyui/action"
+	code, out := f.request("POST", route, map[string]any{"request_id": "run-original", "action": "run", "workflow_id": "smoke", "inputs": map[string]any{"width": 48}}, true)
+	if code != http.StatusOK {
+		t.Fatalf("submit fixture: %d %#v", code, out)
+	}
+	id := out["result"].(map[string]any)["job_id"]
+	f.handler.chat.turn.Lock()
+	defer f.handler.chat.turn.Unlock()
+	for i, tc := range []struct {
+		live   bool
+		remote comfyui.State
+		want   string
+		reason string
+	}{
+		{true, comfyui.Pending, "queued", ""},
+		{true, comfyui.Running, "running", ""},
+		{false, comfyui.Running, "needs_review", "original_backend_not_running"},
+		{true, comfyui.Unknown, "needs_review", "original_prompt_not_found"},
+		{true, comfyui.Completed, "finalizing", ""},
+	} {
+		backend.running, backend.state = tc.live, tc.remote
+		code, out = f.request("POST", route, map[string]any{"request_id": fmt.Sprintf("check-live-%d", i), "action": "job", "job_id": id}, true)
+		if code != http.StatusOK {
+			t.Fatalf("read original job: %d %#v", code, out)
+		}
+		view := out["result"].(map[string]any)
+		if reason, _ := view["reason"].(string); view["state"] != tc.want || reason != tc.reason || tc.want == "needs_review" && view["persisted_state"] != "running" {
+			t.Fatalf("wanted %s (%s), got %#v", tc.want, tc.reason, view)
+		}
+	}
+	if backend.submits != 1 || backend.starts != 1 || backend.fetches != 0 {
+		t.Fatalf("read-only status caused new job effects: %+v", backend)
+	}
+}
+
+func TestDirectComfyHistoryPages(t *testing.T) {
+	f := localComfyFixture(t)
+	_, identity, err := f.handler.chat.conversation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeLocalComfyChatWorkflow(t, root)
+	backend := &syntheticLocalComfy{root: root, fish: identity.Account}
+	setUpLocalComfyChat(t, f, backend)
+	host, err := f.handler.chat.projectTools.forFish(identity.Account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := host.store.Installed(t.Context(), localComfyPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := host.store.Configuration(t.Context(), localComfyPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	var foreign string
+	for i := 0; i < 106; i++ {
+		args := localComfyJobInput{VideoOutput: i != 6, Title: "sensitive"}
+		if i == 7 {
+			args.WechatScope = strings.Repeat("b", 64)
+		}
+		raw, _ := json.Marshal(args)
+		job, created, err := host.store.CreateJob(t.Context(), pluginhost.Job{
+			Plugin: localComfyPackage, Version: installed.Package.Version, PackageDigest: installed.Digest, ConfigRevision: strconv.Itoa(conf.Revision),
+			Tool: localComfyCapability, Arguments: raw, Context: pluginhost.Invocation{Account: identity.Account, Thread: identity.Thread, Requester: identity.Sender, Purpose: "synthetic", RequestKey: fmt.Sprintf("test-%d", i)},
+		})
+		if err != nil || !created {
+			t.Fatal(i, err)
+		}
+		if i == 7 {
+			foreign = job.ID
+		} else if i != 6 {
+			ids = append(ids, job.ID)
+		}
+	}
+	const route = "/api/local/project-tools/comfyui/action"
+	read := func(limit int, before string, want int) map[string]any {
+		t.Helper()
+		code, response := f.request("POST", route, map[string]any{"request_id": "comfy-history", "action": "jobs", "limit": limit, "before_job_id": before, "history_only": true, "video_only": true}, true)
+		if code != want || strings.Contains(fmt.Sprint(response), "sensitive") {
+			t.Fatal(code, response)
+		}
+		v, _ := response["result"].(map[string]any)
+		return v
+	}
+	first := read(101, "", 200)
+	items := first["recent_jobs"].([]any)
+	if len(items) != 101 || first["has_more"] != true || first["next_before_job_id"] != ids[3] || first["job_id"] != nil {
+		t.Fatal("invalid first page", len(items))
+	}
+	second := read(101, ids[3], 200)
+	items = append(items, second["recent_jobs"].([]any)...)
+	if len(items) != len(ids) || second["has_more"] != false {
+		t.Fatal("incomplete page", len(items))
+	}
+	for i, row := range items {
+		if row.(map[string]any)["job_id"] != ids[len(ids)-1-i] {
+			t.Fatal("incorrect order", i)
+		}
+	}
+	read(1, foreign, 409)
+	read(-1, "", 400)
+	if backend.submits != 0 || backend.cancels != 0 || backend.running {
+		t.Fatal("history started backend")
 	}
 }

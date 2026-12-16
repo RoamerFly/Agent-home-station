@@ -143,7 +143,13 @@ func (w *Worker) applyPlanReview(p *utterancePlan, d companion.PendingReview, er
 			w.activity(Record{Event: "utterance_interruption_check_failed", Category: "decision", ThreadID: p.Input.Thread, MessageID: p.Input.TraceID, Status: p.State, Reason: "original_plan_continues"})
 			return
 		}
-		if d.Action == "cancel" && (p.Index < len(p.Messages) || len(d.RecallSentIndices) > 0) {
+		if d.Action == "delay" && p.Index < len(p.Messages) && returnState == "queued" {
+			p.State = returnState
+			later := time.Now().Add(time.Duration(d.DelaySeconds) * time.Second)
+			if later.After(p.Next) {
+				p.Next = later
+			}
+		} else if d.Action == "cancel" && (p.Index < len(p.Messages) || len(d.RecallSentIndices) > 0) {
 			p.State, p.StopReason = "stopped", "explicit_correction_cancelled"
 			p.WakePending = false
 			seen := map[int]bool{}

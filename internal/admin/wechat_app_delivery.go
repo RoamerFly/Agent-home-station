@@ -32,7 +32,7 @@ func (m *Manager) readAgentDelivery(ctx context.Context, key string) (apphost.Re
 		}
 	}
 	account := m.native.Account()
-	rows, err := bot.ReadDeliveryEvidence(m.stateDir, account, []string{key})
+	rows, err := bot.ReadDeliveryEvidence(m.currentWorkerStateDir(), account, []string{key})
 	if err != nil {
 		return apphost.Receipt{}, err
 	}
@@ -96,7 +96,7 @@ func (m *Manager) readAppMediaBatch(ctx context.Context, batch crossMediaBatch) 
 			keys = append(keys, part.Key)
 		}
 	}
-	rows, err := bot.ReadDeliveryEvidence(m.stateDir, batch.Account, keys)
+	rows, err := bot.ReadDeliveryEvidence(m.currentWorkerStateDir(), batch.Account, keys)
 	if err != nil {
 		return apphost.Receipt{}, err
 	}

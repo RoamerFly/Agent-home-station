@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -14,6 +15,28 @@ spec.loader.exec_module(runtime)
 
 
 class ProjectRuntimeTests(unittest.TestCase):
+    def test_workspace_method_negotiation(self):
+        for method in (None, 'station/workspace/read', 'station/workspace/write'):
+            meta = {'station/call_id': 'a' * 64}
+            if method:
+                meta['station/workspace_method'] = method
+            frames = [{'id': 1, 'method': 'initialize'},
+                      {'id': 2, 'method': 'tools/call', 'params': {
+                          'name': 'project.workspace_read', '_meta': meta,
+                          'arguments': {'tool': 'project_list', 'arguments': {}}}},
+                      {'jsonrpc': '2.0', 'id': 'project-workspace-1', 'result': {'records': []}}]
+            if method == 'station/workspace/write':
+                frames.pop()
+            out = io.StringIO()
+            runtime.Wire(io.StringIO(''.join(json.dumps(x) + '\n' for x in frames)), out).serve()
+            rows = [json.loads(x) for x in out.getvalue().splitlines()]
+            if method == 'station/workspace/write':
+                self.assertEqual(len(rows), 2)
+                self.assertEqual(rows[-1]['result']['error'], 'workspace_method_mismatch')
+            else:
+                self.assertEqual(len(rows), 3)
+                self.assertEqual(rows[1]['method'], method or 'wechat/workspace_request')
+
     def test_every_tool_is_mapped_and_request_parameters_are_preserved(self):
         for name, tool in runtime.TOOLS.items():
             args = {'path': '/synthetic/project', 'length': 524288, 'limit': 12345, 'max_files': 0, 'timeout_seconds': 0, 'cursor': 'original-cursor', 'command': 'echo synthetic', 'request_key': 'durable-key'}
@@ -23,6 +46,9 @@ class ProjectRuntimeTests(unittest.TestCase):
                 args = {'id': 'known-project'}
             elif name == 'project_list':
                 args = {}
+            elif name == 'server_status':
+                args = {'fish_home': True, 'limit': 12345, 'cursor': 'original-cursor'}
+                self.assertTrue(set(args).issubset(tool['input_schema']['properties']))
             elif name == 'server_tools':
                 args = {'classes': ['media'], 'id': 'media.ffmpeg'}
             calls = []

@@ -41,6 +41,18 @@ func loadSpeechMigrationSource(dir string) (mediaspec.Config, string, error) {
 	}
 	return c, migrationBytesHash(b), c.Validate()
 }
+
+// Only stable, actionable errors are suitable for the administrator.
+func speechTestFailure(err error) (int, string) {
+	switch err.Error() {
+	case "speech_plugin_migration_required", "speech_plugin_migration_required: 请在工作站启用 station-speech 并登记声线":
+		return http.StatusConflict, "speech_plugin_migration_required: 请在工作站启用 station-speech 并登记声线"
+	case "speech_plugin_unavailable", "speech_plugin_configuration_invalid", "speech_plugin_runtime_unavailable", "speech_plugin_permissions_changed", "speech_plugin_configuration_changed", "speech_plugin_version_changed", "speech_plugin_authorization_changed", "speech_admin_session_changed", "speech_admin_test_not_authorized":
+		return http.StatusConflict, "请核对当前登录、语音工具授权及声线配置后重新测试"
+	}
+	return http.StatusBadGateway, "语音合成未通过验证，请核对任务状态后再试"
+}
+
 func (s *Server) speechRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/speech/music-jobs", s.protected(s.listMusicReviewJobs))
 	mux.HandleFunc("DELETE /api/speech/music-jobs/{job}", s.protected(s.deleteMusicReviewJobs))
@@ -98,6 +110,7 @@ func (s *Server) speechRoutes(mux *http.ServeMux) {
 		fail(w, http.StatusConflict, "speech_legacy_configuration_migration_required")
 	}))
 	mux.HandleFunc("POST /api/speech/test", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if s.manager.draining() {
 			fail(w, 409, "管理端正在准备更新，请稍后测试语音工具")
 			return
@@ -121,11 +134,8 @@ func (s *Server) speechRoutes(mux *http.ServeMux) {
 			result, e = policy.synthesize(ctx)
 		}
 		if e != nil {
-			status := http.StatusBadGateway
-			if strings.HasPrefix(e.Error(), "speech_plugin_") && !strings.Contains(e.Error(), "synthesis_needs_review") {
-				status = http.StatusConflict
-			}
-			fail(w, status, e.Error())
+			status, message := speechTestFailure(e)
+			fail(w, status, message)
 			return
 		}
 		data, _, e := policy.readAudio(ctx, result.URL, 8<<20, mcptools.GetPublicMedia)
@@ -152,7 +162,7 @@ func (s *Server) speechRoutes(mux *http.ServeMux) {
 				text, e = transcription.transcribe(ctx)
 			}
 			if e != nil {
-				fail(w, 502, e.Error())
+				fail(w, 502, "测试音频未通过语音识别验证，请核对识别配置和授权")
 				return
 			}
 		}
@@ -383,6 +393,10 @@ func normalizeSpeech(ctx context.Context, dir string, data []byte) ([]byte, erro
 	return b, nil
 }
 func (a mediaUnderstanding) recognizeVoice(ctx context.Context, message linuxnative.Message) (string, error) {
+	access, e := a.manager.receivedVoiceAccess(ctx, message)
+	if e != nil {
+		return "", e
+	}
 	asset, data, e := a.rememberIncomingOriginal(ctx, message, "voice", 8<<20)
 	if e != nil {
 		if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
@@ -390,25 +404,16 @@ func (a mediaUnderstanding) recognizeVoice(ctx context.Context, message linuxnat
 		}
 		return "", toolInputError("微信语音下载失败")
 	}
-	var station *stationASR
-	text, cached, e := a.transcribeReceivedVoice(asset.Hash, func() (string, error) {
-		installed, stateErr := a.manager.installedServiceState(ctx, "media-understanding", "media")
-		if stateErr != nil {
-			return "", stateErr
-		}
-		if !installed {
-			return "", toolInputError("media_transcription_plugin_migration_required")
-		}
-		station = a.manager.readyStationASR(ctx)
-		if station == nil && !a.manager.mediaTranscriptionConfigured(ctx) {
-			return "", toolInputError("media_transcription_configuration_required")
-		}
-		wav, err := normalizeSpeech(ctx, a.manager.dir, data)
-		if err != nil {
-			return "", err
-		}
-		return a.manager.transcribeNativeAudio(ctx, message, wav, station)
+	if err := access.check(ctx); err != nil {
+		return "", err
+	}
+	station := access.station
+	text, cached, e := a.transcribeReceivedVoice(agentID(access.scope, asset.Hash), func() (string, error) {
+		return a.manager.transcribeNativeAudio(ctx, message, data, access)
 	})
+	if changed := access.verifyResult(ctx); changed != nil {
+		return "", changed
+	}
 	if mediaspec.IsNoSpeech(e) {
 		a.manager.record(bot.Record{Event: "voice_no_words", Category: "received", MessageID: message.ID, ThreadID: message.ThreadID, Sender: message.SenderID, Status: "no_recognizable_speech", Reason: "ASR_RESPONSE_HAVE_NO_WORDS", ToolCode: "ASR_RESPONSE_HAVE_NO_WORDS", Origin: "speech"})
 		return "[微信语音原件] asset_id：" + asset.ID + "；message_id：" + message.ID + "；仅作为本次消息原件保存，未获授权用作声线样本。\n[微信语音音频已取得并提交识别，但没有识别出可转写的词；可能为音乐、环境声或不清晰人声。不要编造语音正文。]", nil

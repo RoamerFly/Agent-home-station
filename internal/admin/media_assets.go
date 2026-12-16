@@ -34,6 +34,7 @@ type assetOriginal struct {
 	SynthesisTextKnown  bool
 	FormatKey           string
 	VoiceComplete       bool
+	Song                *songOrigin
 	Music               *songSpec
 	Data                []byte
 	MIME, URL, Filename string
@@ -68,6 +69,7 @@ type mediaAsset struct {
 	// False means the bytes have no unambiguous, verified speech input. Do
 	// not guess it from titles, requests, captions, or old model prose.
 	SynthesisTextKnown bool                   `json:"synthesis_text_known,omitempty"`
+	Song               *songOrigin            `json:"song_origin,omitempty"`
 	Music              *songSpec              `json:"music_generation,omitempty"`
 	FirstRequest       *assetRequest          `json:"first_request,omitempty"`
 	ParentAssetID      string                 `json:"parent_asset_id,omitempty"`
@@ -98,16 +100,9 @@ func assetScope(in companion.Input) string {
 // to clear its derived document index, while a missing or malformed catalogue
 // cannot establish that no media exists and must leave the derived index alone.
 func (m *Manager) loadAssetsSnapshot() ([]mediaAsset, error) {
-	b, err := os.ReadFile(filepath.Join(m.dir, "media-assets.json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	var items []mediaAsset
-	if err != nil || len(b) > 16<<20 || json.Unmarshal(b, &items) != nil {
-		return nil, errors.New("媒体素材索引无法读取")
-	}
-	if items == nil { // Older writers encoded an empty catalogue as null.
-		return nil, nil
+	items, err := m.loadAssetIndex()
+	if err != nil || items == nil {
+		return items, err
 	}
 	if err := m.recoverAssetHistoryPaths(items); err != nil {
 		return nil, err
@@ -118,6 +113,20 @@ func (m *Manager) loadAssetsSnapshot() ([]mediaAsset, error) {
 		}
 	}
 	return items, nil
+}
+
+// Submission checks need the immutable upload and origin fields only. Never
+// turn a send attempt into a scan or repair of every association history.
+func (m *Manager) loadAssetIndex() ([]mediaAsset, error) {
+	b, err := os.ReadFile(filepath.Join(m.dir, "media-assets.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var items []mediaAsset
+	if err != nil || len(b) > 16<<20 || json.Unmarshal(b, &items) != nil {
+		return nil, errors.New("媒体素材索引无法读取")
+	}
+	return items, nil // Legacy writers used null for an empty catalogue.
 }
 
 func (m *Manager) loadAssets() ([]mediaAsset, error) {
@@ -277,14 +286,16 @@ func (m *Manager) rememberAssetFormats(in companion.Input, original assetOrigina
 	hash := sha256.Sum256(original.Data)
 	digest := hex.EncodeToString(hash[:])
 	scope := assetScope(in)
-	identity := sha256.Sum256([]byte(scope + "|" + digest))
-	id := "asset-" + hex.EncodeToString(identity[:16])
+	id := recordingID(scope, digest, original.Song, original.Music)
 	if parentID == id {
 		parentID = ""
 	}
 	index := -1
 	for i, a := range items {
 		if a.ID == id {
+			if a.generatedSong() && (a.Song == nil || original.Song == nil || *a.Song != *original.Song) {
+				return zero, errors.New("cached_song_origin_conflict")
+			}
 			if original.VoiceID != "" && a.VoiceID != "" && (original.VoiceID != a.VoiceID || original.VoiceEngine != a.VoiceEngine) {
 				return zero, errors.New("cached_voice_identity_conflict")
 			}
@@ -305,7 +316,7 @@ func (m *Manager) rememberAssetFormats(in companion.Input, original assetOrigina
 	if e = m.writeManagedAsset(digest, original.Data); e != nil {
 		return zero, e
 	}
-	a := mediaAsset{ID: id, Scope: scope, Account: in.Account, Title: assetName(original), Filename: assetName(original), MIME: original.MIME, Hash: digest, Bytes: int64(len(original.Data)), Sources: map[string]string{}, Updated: time.Now().UTC(), VoiceID: original.VoiceID, VoiceEngine: original.VoiceEngine, VoiceProfile: original.VoiceProfile, SynthesisText: boundedAssetSynthesisText(original.SynthesisText), SynthesisTextKnown: original.SynthesisTextKnown && strings.TrimSpace(original.SynthesisText) != ""}
+	a := mediaAsset{Song: original.Song, ID: id, Scope: scope, Account: in.Account, Title: assetName(original), Filename: assetName(original), MIME: original.MIME, Hash: digest, Bytes: int64(len(original.Data)), Sources: map[string]string{}, Updated: time.Now().UTC(), VoiceID: original.VoiceID, VoiceEngine: original.VoiceEngine, VoiceProfile: original.VoiceProfile, SynthesisText: boundedAssetSynthesisText(original.SynthesisText), SynthesisTextKnown: original.SynthesisTextKnown && strings.TrimSpace(original.SynthesisText) != ""}
 	if key := webMediaURLHash(original.RequestURL); key != "" {
 		a.RequestURLHashes = append(a.RequestURLHashes, key)
 	}
@@ -455,6 +466,9 @@ func (m *Manager) findAssetPage(in companion.Input, assetID, requester, query st
 		if query != "" && !strings.Contains(strings.ToLower(a.Title+" "+a.Filename), strings.ToLower(query)) {
 			continue
 		}
+		if a.generatedSong() && !(&permittedTools{manager: m, trace: in}).songAccessible(context.Background(), a, items, false) {
+			continue
+		}
 		if requester != "" {
 			match := a.FirstRequest != nil && a.FirstRequest.RequesterID == requester
 			for _, r := range a.Requests {
@@ -530,7 +544,7 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 	}
 	index := -1
 	for i, a := range items {
-		if a.ID == id && a.Account == p.trace.Account && (a.Scope == assetScope(p.trace) || librarySong(a, p.trace.Account) || a.Music != nil && p.privileged()) {
+		if a.ID == id && a.Account == p.trace.Account && (a.Scope == assetScope(p.trace) || librarySong(a, p.trace.Account) && p.localMusicAuthorization() != "" && p.servicePluginsAllowed()) && p.songAccessible(ctx, a, items, true) {
 			index = i
 			break
 		}
@@ -573,6 +587,19 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		}
 		m.assetMu.Unlock()
 		locked = false
+		if a.Song != nil {
+			upstream := ctx
+			media := companion.GeneratedMedia{AssetID: a.ID, Kind: kind, VoiceID: a.VoiceID, VoiceProfile: a.VoiceProfile, CachedMIME: a.MIME}
+			ctx = withOutputAuthority(ctx, func(current context.Context) error {
+				if err := checkOutputAuthority(upstream); err != nil {
+					return err
+				}
+				if !p.stagedSongAllowed(current, media, false) {
+					return errMusicInputs
+				}
+				return current.Err()
+			})
+		}
 		output, err := preparePublicAudioRange(ctx, m.dir, data, conversion.effective())
 		if err != nil {
 			return "", err
@@ -581,7 +608,7 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		if conversion != nil {
 			variant = formatKey
 		}
-		result, err := p.stageOutputWithAsset(ctx, output, &assetOriginal{FormatKey: variant, VoiceComplete: conversion == nil, Data: data, MIME: a.MIME, Filename: a.Filename, URL: a.URL, VoiceID: a.VoiceID, VoiceEngine: a.VoiceEngine, VoiceProfile: a.VoiceProfile, SynthesisText: synthesisText, SynthesisTextKnown: synthesisKnown})
+		result, err := p.stageOutputWithAsset(ctx, output, &assetOriginal{Song: a.Song, Music: a.Music, FormatKey: variant, VoiceComplete: conversion == nil, Data: data, MIME: a.MIME, Filename: a.Filename, URL: a.URL, VoiceID: a.VoiceID, VoiceEngine: a.VoiceEngine, VoiceProfile: a.VoiceProfile, SynthesisText: synthesisText, SynthesisTextKnown: synthesisKnown})
 		if err != nil {
 			return "", err
 		}
@@ -633,7 +660,10 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		if e != nil {
 			return "", e
 		}
-		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: kind}); e != nil {
+		if a.generatedSong() && (!p.musicKindPermitted(kind) || !p.songAccessible(ctx, a, items, false)) {
+			return "", errMusicInputs
+		}
+		if e = m.tools.upload(stagedUpload{UploadSource: upload, Account: p.trace.Account, Kind: kind, Song: a.songUpload()}); e != nil {
 			return "", e
 		}
 		source = upload.ID
@@ -662,10 +692,14 @@ func (p *permittedTools) reuseAssetConverted(ctx context.Context, id, kind strin
 		itemsOut = append(itemsOut, media)
 	}
 	p.mediaMu.Unlock()
-	a.noteRequest(p.trace)
-	items[index] = a
-	if err := m.saveAssets(items); err != nil {
-		return "", err
+	// A public recording may be replayed in another authorized conversation.
+	// Do not append that conversation's request to the source's history.
+	if a.Scope == assetScope(p.trace) {
+		a.noteRequest(p.trace)
+		items[index] = a
+		if err := m.saveAssets(items); err != nil {
+			return "", err
+		}
 	}
 	required := []string{}
 	if kind == "voice" && len(itemsOut) > 1 {
@@ -734,6 +768,24 @@ func (m *Manager) rememberLegacyAsset(in companion.Input, kind, source string) (
 	items, e := m.loadAssets()
 	if e != nil {
 		return mediaAsset{}, e
+	}
+	// Never turn an old voice chunk into an unrelated, unrestricted file.
+	// An uncached upload is usable only by the original delivery attempt.
+	proof := m.uploadByID(source).Song
+	for _, a := range items {
+		if !a.generatedSong() || !a.hasUpload(source) && (proof == nil || proof.AssetID != a.ID) {
+			continue
+		}
+		if proof != nil && (proof.AssetID != a.ID || a.Song == nil || *a.Song != proof.Origin) {
+			return mediaAsset{}, errMusicInputs
+		}
+		if _, ok := m.tools.source(source, in.Account, kind); !ok || !(&permittedTools{manager: m, trace: in}).songAccessible(context.Background(), a, items, true) {
+			return mediaAsset{}, errMusicInputs
+		}
+		return a, nil
+	}
+	if proof != nil {
+		return mediaAsset{}, errMusicInputs
 	}
 	if kind == "file" {
 		for _, a := range items {

@@ -123,6 +123,7 @@ func enrichMemoryEvent(ev *MemoryEvent, raw []byte) {
 	if json.Unmarshal(raw, &turn) != nil {
 		return
 	}
+	ev.RequestScoped = turn.RequestScoped
 	ev.SenderName, ev.Media = turn.SenderName, turn.Media
 	ev.Source, ev.QuotedSource = turn.Source, turn.QuotedSource
 	ev.Addressees, ev.IncomingMedia = turn.Addressees, turn.IncomingMedia

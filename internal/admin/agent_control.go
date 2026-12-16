@@ -26,6 +26,8 @@ import (
 type agentSettings struct {
 	Revision          int               `json:"revision"`
 	Enabled           bool              `json:"enabled"`
+	StationForward    bool              `json:"station_forward"`
+	StationOriginals  bool              `json:"station_originals"`
 	ReadConversations bool              `json:"read_conversations"`
 	TasksEnabled      bool              `json:"tasks_enabled"`
 	CrossConversation bool              `json:"cross_conversation"`
@@ -148,6 +150,7 @@ type pluginJobState struct {
 	CancelState               string             `json:"cancel_state,omitempty"`
 }
 type agentTask struct {
+	DesktopRoundScope string `json:"desktop_round_scope,omitempty"`
 	// Console retries are new task attempts. The original native source and
 	// previous execution stay in their audit records.
 	RoundRetry             bool                          `json:"round_retry,omitempty"`
@@ -164,6 +167,7 @@ type agentTask struct {
 	WorkCompleted          bool                          `json:"work_completed,omitempty"`
 	Reminder               *reminderSpec                 `json:"reminder,omitempty"`
 	NotificationText       string                        `json:"notification_text,omitempty"`
+	DailyOccurrence        *dailyReminderOccurrence      `json:"daily_occurrence,omitempty"`
 	ReminderDue            bool                          `json:"reminder_due,omitempty"`
 	OwnerRequest           bool                          `json:"owner_request,omitempty"`
 	ParentID               string                        `json:"parent_task_id,omitempty"`
@@ -174,8 +178,10 @@ type agentTask struct {
 	ReportSourceThread     string                        `json:"report_source_thread,omitempty"`
 	OwnerRequested         bool                          `json:"owner_requested,omitempty"`
 	ProcessID              string                        `json:"process_id,omitempty"`
+	ProcessGlobal          bool                          `json:"process_global,omitempty"`
 	FishHomeID             string                        `json:"fish_home_id,omitempty"`
 	DeviceTask             string                        `json:"device_task,omitempty"`
+	MusicResources         string                        `json:"music_resources,omitempty"`
 	MusicSpec              *songSpec                     `json:"music_spec,omitempty"`
 	PluginJob              *pluginJobState               `json:"plugin_job,omitempty"`
 	RequestedText          string                        `json:"requested_text,omitempty"`
@@ -258,14 +264,15 @@ func (t agentTask) correctedWorkPrepared() bool {
 }
 
 type agentOperation struct {
-	AppAction *apphost.ActionIntent `json:"app_action,omitempty"`
-	Arguments json.RawMessage       `json:"arguments,omitempty"`
-	ID        string                `json:"id"`
-	Tool      string                `json:"tool"`
-	Thread    string                `json:"thread"`
-	State     string                `json:"state"`
-	Result    string                `json:"result"`
-	At        time.Time             `json:"at"`
+	ResourceBinding string                `json:"resource_binding,omitempty"`
+	AppAction       *apphost.ActionIntent `json:"app_action,omitempty"`
+	Arguments       json.RawMessage       `json:"arguments,omitempty"`
+	ID              string                `json:"id"`
+	Tool            string                `json:"tool"`
+	Thread          string                `json:"thread"`
+	State           string                `json:"state"`
+	Result          string                `json:"result"`
+	At              time.Time             `json:"at"`
 }
 type agentData struct {
 	Tasks      map[string]agentTask      `json:"tasks"`
@@ -394,6 +401,20 @@ func newAgentControl(dir string) (*agentControl, error) {
 			a.data.Tasks[id] = t
 			changed = true
 		}
+		if t.State == "waiting" && t.Reminder == nil && t.ProcessID == "" && t.MusicJob == "" &&
+			t.PluginJob == nil && t.DeviceTask == "" && t.Delivery == nil && len(t.PendingOperations) == 0 {
+			receipt := t.comfyJobReceipt()
+			if receipt.State == "needs_review" || receipt.State == "cancelling" {
+				// Verify interrupted or cancelling renders against the restarted
+				// host instead of preserving a stale model-generated timer.
+				now := time.Now().UTC()
+				if t.Next.After(now) {
+					t.Next = now
+					a.data.Tasks[id] = t
+					changed = true
+				}
+			}
+		}
 	}
 	if changed {
 		if err := a.persist(); err != nil {
@@ -516,6 +537,11 @@ func (a *agentControl) saveTask(t agentTask) (agentTask, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	old, exists := a.data.Tasks[t.ID]
+	if !exists && (t.State == "pending" || t.State == "waiting") {
+		if current, ok := a.findComfyFollowUpLocked(t); ok {
+			return copyTask(current), nil
+		}
+	}
 	if exists && old.RoundRetryLineage {
 		t.RoundRetryLineage = true
 	}
@@ -529,6 +555,10 @@ func (a *agentControl) saveTask(t agentTask) (agentTask, error) {
 		parent, found := a.data.Tasks[t.ParentID]
 		if !found {
 			parent, found = a.archived[t.ParentID]
+		}
+		if found && parent.DailyOccurrence != nil {
+			slot := *parent.DailyOccurrence
+			t.DailyOccurrence = &slot
 		}
 		if found && (parent.RoundRetry || parent.RoundRetryLineage) {
 			t.RoundRetryLineage = true
@@ -846,7 +876,20 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 		return nil, nil
 	}
 	seenProcessWatchers := map[[4]string]bool{}
+	scope := m.desktopRoundScope()
 	for _, t := range m.agent.active(m.native.Account(), "") {
+		if t.RoundRetry && t.DesktopRoundScope != scope {
+			continue
+		}
+		if t.DailyOccurrence != nil && (t.State == "pending" || t.State == "waiting") && !now.Before(t.Next) {
+			handled, err := m.reconcileDailyText(t, now)
+			if err != nil {
+				return nil, err
+			}
+			if handled {
+				continue
+			}
+		}
 		if t.State == "waiting_delivery" && t.WorkCompleted && t.correctedWorkPrepared() && t.Delivery == nil && len(t.PendingOperations) == 0 &&
 			(t.Next.IsZero() || !now.Before(t.Next)) {
 			t.State = "waiting"
@@ -950,6 +993,13 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 		// Recheck identity and owner authority before dispatching any specialized
 		// continuation, including music/process jobs that return earlier below.
 		access := &permittedTools{manager: m, trace: companion.Input{Account: t.Account, Thread: t.Thread, Sender: t.Sender}}
+		if t.DailyOccurrence != nil && !m.dailyOccurrenceAllowed(t, now) {
+			t.State, t.LastResult = "stopped", "此每日时段已结束或计划已取消"
+			if _, err := m.agent.updateSnapshot(t); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if constraintErr := m.validateTaskSource(t); constraintErr != nil || t.OwnerRequested && !access.privileged() {
 			t.State = "needs_review"
 			t.LastResult = "任务身份、素材或主人授权已变化，停止自动续办并保留原任务"
@@ -1049,10 +1099,11 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 			continue
 		}
 		if t.State == "waiting" && !t.ReportOnly && !t.ReminderDue && (ownerContinuation || contains(cfg.Companion.ProactiveThreads, t.Thread)) {
-			if jobID := t.runningComfyJobID(); jobID != "" && access.workspaceExecutionAllowed() {
+			if jobID := t.comfyJobIDToPoll(); jobID != "" && access.workspaceExecutionAllowed() {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				args, _ := json.Marshal(map[string]string{"action": "job", "job_id": jobID, "job_action": "status"})
 				access.trace.TraceID = "task-poll-" + t.ID
+				access.trace.TaskID = t.ID
 				result, pollErr := access.callStationComfy(ctx, args)
 				cancel()
 				if err := m.agent.finishComfyPoll(t, jobID, args, result, pollErr, now); err != nil {
@@ -1110,7 +1161,7 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 		if err := m.agent.task(t); err != nil {
 			return nil, err
 		}
-		actions := t.Actions
+		actions := processActionViews(t.Actions)
 		if !t.CorrectionAt.IsZero() {
 			current := make([]taskAction, 0, len(actions))
 			for _, action := range actions {
@@ -1132,6 +1183,9 @@ func (m *Manager) claimAgentTask(now time.Time, busy func(string) bool) (*compan
 			if !t.RoundRetryFresh {
 				in.Text = "管理员要求重新处理这条原消息。先前执行记录仍可用于判断；重新完成原请求：\n" + t.RequestedText
 			}
+		}
+		if t.DailyOccurrence != nil {
+			in.Text += "\n当前每日时段为 " + t.DailyOccurrence.ScheduledAt.Format(time.RFC3339) + "。将当天的结果合成一条文字，用 wechat_send_text 投递至 " + taskDeliveryThread(t) + "，核对回执后选择 silent。不要新建每日提醒。"
 		}
 		in.Text += t.deliveryInstruction()
 		if t.OwnerRequest && t.Runs == 1 && !t.RoundRetry {
@@ -1222,6 +1276,15 @@ func (m *Manager) finishAgentTask(in companion.Input, state string) (finishErr e
 	for _, t := range m.agent.list(in.Account, in.Thread) {
 		if t.ID != in.TaskID {
 			continue
+		}
+		if t.DailyOccurrence != nil && (t.State == "running" || t.State == "waiting") {
+			handled, err := m.reconcileDailyText(t, time.Now())
+			if err != nil {
+				saveFailure("daily_reminder_receipt_save_failed", err)
+			}
+			if handled {
+				return
+			}
 		}
 		if (t.State == "waiting" || t.State == "pending") && !t.CrossThreadChildWait && t.Runs > 0 && !t.Next.IsZero() {
 			if t.stopRepeatedNoProgress("saved_checkpoint") || t.NoProgressObservedRun == t.Runs {
@@ -1409,7 +1472,12 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 		}
 		respond(w, 200, report)
 	}))
+	mux.HandleFunc("POST /api/agent/station-reminders", s.protected(s.changeStationSchedule))
 	mux.HandleFunc("GET /api/agent", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		if queue := s.manager.stationSchedule(); queue != nil {
+			s.showStationSchedule(w, queue)
+			return
+		}
 		account := s.manager.native.Account()
 		all := s.manager.agent.list(account, "")
 		reminders := make([]agentTask, 0)
@@ -1467,6 +1535,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 		respond(w, 200, m.agent.config())
 	}))
 	mux.HandleFunc("POST /api/agent/tasks/{id}", s.protected(func(w http.ResponseWriter, r *http.Request) {
+		if s.manager.stationSchedule() != nil || strings.HasPrefix(r.PathValue("id"), "linked-") {
+			fail(w, 409, "任务来源已切换，请刷新列表")
+			return
+		}
 		var in struct {
 			Action            string   `json:"action"`
 			ContinuationNote  string   `json:"continuation_note"`
@@ -1571,6 +1643,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				return
 			}
 			if in.Action == "complete" {
+				if t.Reminder != nil && t.Reminder.Daily != nil {
+					fail(w, 409, "每日计划需使用取消来停止后续时段")
+					return
+				}
 				if t.State == "running" || t.PluginJob != nil || t.ProcessID != "" || t.DeviceTask != "" {
 					fail(w, 409, "任务正在执行或有工具任务，暂不能手动设为完成")
 					return
@@ -1608,6 +1684,10 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				return
 			}
 			if t.Reminder != nil && in.Action == "resume" {
+				if t.Reminder.Daily != nil {
+					fail(w, 409, "请修改每日规则后恢复未来时段")
+					return
+				}
 				followUpID, err := s.manager.scheduleReminderFollowUp(t)
 				if err != nil {
 					fail(w, 409, err.Error())
@@ -1670,9 +1750,6 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				t.Runs = 0
 			} else {
 				t.State, t.Next = "cancelled", time.Time{}
-				if t.ProcessID != "" {
-					_, _ = s.manager.processes.Status(agentID(t.Account, t.Thread, t.Sender), t.ProcessID, true)
-				}
 			}
 			saved, err := s.manager.agent.transitionSnapshot(t, in.Action == "resume")
 			if err != nil {
@@ -1787,6 +1864,12 @@ func (p *permittedTools) privilegedCall(ctx context.Context, name string, args j
 }
 
 func (p *permittedTools) claimPrivilegedCall(ctx context.Context, name string, args json.RawMessage, intent *apphost.ActionIntent, fn func() (any, error)) (string, error) {
+	return p.claimBoundCall(ctx, name, args, intent, "", fn)
+}
+
+// A changed resource invalidates the old receipt, but must never create a
+// different idempotency key and silently repeat an external operation.
+func (p *permittedTools) claimBoundCall(ctx context.Context, name string, args json.RawMessage, intent *apphost.ActionIntent, binding string, fn func() (any, error)) (string, error) {
 	a := p.manager.agent
 	id := p.operationID(name, args)
 	a.mu.Lock()
@@ -1795,12 +1878,12 @@ func (p *permittedTools) claimPrivilegedCall(ctx context.Context, name string, a
 	}
 	if old, ok := a.data.Operations[id]; ok {
 		a.mu.Unlock()
-		if string(old.Arguments) != string(args) {
+		if old.ResourceBinding != binding || string(old.Arguments) != string(args) {
 			return "", errors.New("相同操作编号对应的参数已改变，未重复执行")
 		}
 		return old.Result, nil
 	}
-	op := agentOperation{AppAction: intent, Arguments: args, ID: id, Tool: name, Thread: p.trace.Thread, State: "running", At: time.Now().UTC()}
+	op := agentOperation{ResourceBinding: binding, AppAction: intent, Arguments: args, ID: id, Tool: name, Thread: p.trace.Thread, State: "running", At: time.Now().UTC()}
 	claimed, _ := json.Marshal(map[string]string{"operation_id": id, "state": "unknown", "instruction": "已领取执行，勿重复提交；请核查实际结果"})
 	op.Result = string(claimed)
 	a.data.Operations[id] = op
@@ -1864,6 +1947,11 @@ func (p *permittedTools) claimPrivilegedCall(ctx context.Context, name string, a
 }
 
 func (p *permittedTools) operationID(name string, args json.RawMessage) string {
+	if name == "wechat_send_text" && p.trace.TaskID != "" {
+		if task, ok := p.manager.agent.lookupTask(p.trace.TaskID, p.trace.Account, p.trace.Thread); ok && task.DailyOccurrence != nil {
+			return task.dailyTextKey()
+		}
+	}
 	identity := string(args)
 	if name == "wechat_send_text" || name == "wechat_forward_file" || name == "wechat_send_media" {
 		var v struct {

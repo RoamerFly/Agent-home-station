@@ -19,6 +19,7 @@ const localDouyinNoticeReplyOriginKind = "douyin_notice_reply_v1"
 // text is independently checked by the interaction provider before clicking.
 type localDouyinNoticeReplyOrigin struct {
 	localPublicationOrigin
+	CreatorRound       string `json:"creator_round,omitempty"`
 	Kind               string `json:"kind"`
 	Version            int    `json:"version"`
 	Date               string `json:"date"`
@@ -91,13 +92,17 @@ func (h *localChatService) validateDouyinNoticeReply(ctx context.Context, job pl
 		job.Context.Account == "" || job.Context.Requester == "" || job.Context.Thread != job.Context.Requester {
 		return deny()
 	}
-	if h.validatePublication(ctx, job, apphost.PublicationDraft{Origin: draft.Origin}) != nil {
+	if origin.CreatorRound != "" {
+		if h.creator == nil || h.creator.validateDouyinCreatorReply(ctx, job, draft, origin) != nil {
+			return deny()
+		}
+	} else if h.validatePublication(ctx, job, apphost.PublicationDraft{Origin: draft.Origin}) != nil {
 		return deny()
 	}
 	m := h.home.douyinWeb
 	record, _, err := m.noticeState(job.Context.Account)
 	if err != nil || !record.NoticeAgent || record.Revision != origin.RecordRevision ||
-		record.NoticeAccount != origin.CreatorAccount ||
+		record.NoticeAccount == "" ||
 		localNoticeGrantVersion(job.Context.Account, job.Context.Requester, record) != localNoticeGrantVersionFromOrigin(origin) {
 		return deny()
 	}

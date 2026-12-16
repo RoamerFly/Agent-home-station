@@ -9,6 +9,34 @@ import (
 	"wechat-bot/internal/companion"
 )
 
+// Only the direct (non-companion) model runs synchronously on the worker.
+// The control goroutine can interrupt its HTTP call, but only the worker
+// mutates the inbox, closes a round and acknowledges a durable cancellation.
+type directModelCall struct {
+	thread, trace string
+	cancel        context.CancelFunc
+}
+
+func (w *Worker) completeDirect(ctx context.Context, thread, trace, prompt string) (string, error) {
+	modelCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	w.directCall.Store(&directModelCall{thread, trace, cancel})
+	defer w.directCall.Store(nil)
+	// Cover cancellation queued before the call became visible, and providers
+	// that return a successful result even after their context was cancelled.
+	if err := w.drainManualCompletions(ctx); err != nil {
+		return "", err
+	}
+	if ctx.Err() != nil || w.persistErr != nil || w.roundClosed(thread, trace) {
+		return "", context.Canceled
+	}
+	answer, err := w.model.Complete(w.modelContext(modelCtx, thread, trace), prompt)
+	if e := w.drainManualCompletions(ctx); e != nil {
+		return "", e
+	}
+	return answer, err
+}
+
 type manualCompletionRequest struct {
 	thread string
 	trace  string
@@ -44,6 +72,9 @@ func (w *Worker) ManuallyCompleteRound(ctx context.Context, thread, trace string
 	done := make(chan error, 1)
 	select {
 	case w.manualCompletions <- manualCompletionRequest{thread: thread, trace: trace, done: done}:
+		if active := w.directCall.Load(); active != nil && active.thread == thread && active.trace == trace {
+			active.cancel()
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -119,7 +150,11 @@ func inputBelongsToRound(in companion.Input, thread, trace string) bool {
 }
 
 func (w *Worker) inputRoundClosed(in companion.Input) bool {
-	return w.roundClosed(in.Thread, in.TraceID) || in.TaskID != "" && !w.taskActive(in) ||
+	return w.manuallyClosedInput(in) || in.TaskID != "" && !w.taskActive(in)
+}
+
+func (w *Worker) manuallyClosedInput(in companion.Input) bool {
+	return w.roundClosed(in.Thread, in.TraceID) ||
 		!in.ExplicitRoundRetry && in.OriginTraceID != "" && w.roundClosed(inputOriginThread(in), in.OriginTraceID)
 }
 

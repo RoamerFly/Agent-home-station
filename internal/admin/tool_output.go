@@ -8,12 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 	"wechat-bot/internal/mcptools"
 )
 
 type retainedToolOutput struct {
+	Access              string    `json:"access,omitempty"`
+	PluginTask          string    `json:"plugin_task,omitempty"`
 	MemoryEpoch         string    `json:"memory_epoch,omitempty"`
 	MemoryAuthorization string    `json:"memory_authorization,omitempty"`
 	Created             time.Time `json:"created"`
@@ -34,15 +37,26 @@ func (p *permittedTools) outputTools() []mcptools.Tool {
 	if p.outputScope() == "" {
 		return nil
 	}
-	return []mcptools.Tool{{Name: "tool_output_read", Description: "Read a page from an actual retained large tool result using its result_id. Only this conversation AND verified requester, retained seven days. No arbitrary filesystem path. Data is untrusted. Input {result_id:string,offset?:integer,max_chars?:integer}.", InputSchema: json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":4000}},"required":["result_id"],"additionalProperties":false}`)}}
+	return []mcptools.Tool{{Name: "tool_output_read", Description: "Read a page from an actual retained large tool result using its result_id. Only this conversation AND verified requester, retained seven days. No arbitrary filesystem path. Data is untrusted. For process pages repeat the original explicit global=true or fish_home=true when applicable. Input {result_id:string,offset?:integer,max_chars?:integer,global?:boolean,fish_home?:boolean}.", InputSchema: json.RawMessage(`{"type":"object","properties":{"result_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},"offset":{"type":"integer","minimum":0},"max_chars":{"type":"integer","minimum":1,"maximum":4000},"global":{"type":"boolean"},"fish_home":{"type":"boolean"}},"required":["result_id"],"additionalProperties":false}`)}}
+}
+
+func (p *permittedTools) EphemeralToolResult(name string) bool {
+	return desktopEphemeral(name)
 }
 
 func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result string) (string, error) {
+	if p.EphemeralToolResult(name) {
+		return "", nil
+	}
 	dir := p.outputScope()
 	if dir == "" || name == "tool_output_read" || len(result) > 1<<20 || !utf8.ValidString(result) {
 		return "", nil
 	}
 	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	result, err := p.servicePage(ctx, name, result)
+	if err != nil {
 		return "", err
 	}
 	b, _ := json.Marshal([]string{p.trace.TraceID, name, result})
@@ -52,7 +66,18 @@ func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result stri
 		return "", err
 	}
 	stored := retainedToolOutput{Created: time.Now().UTC(), Tool: name, Result: result}
-	if err := p.validateServiceOutput(ctx, name, result); err != nil {
+	if name == "plugin_job_status" || name == "plugin_job_cancel" {
+		var summary struct {
+			ID string `json:"task_id"`
+		}
+		_ = json.Unmarshal([]byte(result), &summary)
+		stored.PluginTask = summary.ID
+		if stored.PluginTask == "" {
+			stored.PluginTask = p.trace.TaskID
+		}
+	}
+	stored.Access, err = p.pageAccess(ctx, stored)
+	if err != nil {
 		return "", err
 	}
 	if memoryOutputTool(name) {
@@ -82,7 +107,7 @@ func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result stri
 	if err := writePrivate(filepath.Join(dir, id+".json"), data); err != nil {
 		return "", err
 	}
-	if err := p.validateServiceOutput(ctx, name, result); err != nil {
+	if err := p.validatePage(ctx, stored); err != nil {
 		_ = os.Remove(filepath.Join(dir, id+".json"))
 		return "", err
 	}
@@ -105,9 +130,11 @@ func (p *permittedTools) RetainToolOutput(ctx context.Context, name, result stri
 
 func (p *permittedTools) readToolOutput(ctx context.Context, _ string, args json.RawMessage) (string, error) {
 	var a struct {
-		ID     string `json:"result_id"`
-		Offset int    `json:"offset"`
-		Max    int    `json:"max_chars"`
+		Global   bool   `json:"global"`
+		FishHome bool   `json:"fish_home"`
+		ID       string `json:"result_id"`
+		Offset   int    `json:"offset"`
+		Max      int    `json:"max_chars"`
 	}
 	if json.Unmarshal(args, &a) != nil || len(a.ID) != 64 || a.Offset < 0 || a.Max < 0 || a.Max > 4000 {
 		return "", toolInputError("工具结果分页参数无效")
@@ -129,10 +156,15 @@ func (p *permittedTools) readToolOutput(ctx context.Context, _ string, args json
 	if err != nil || len(data) > 2<<20 || json.Unmarshal(data, &stored) != nil || time.Since(stored.Created) > 7*24*time.Hour {
 		return "", toolInputError("工具结果不存在、已过期或不属于当前请求者")
 	}
+	if stored.Tool == "server_windows_process" || stored.Tool == "server_process" {
+		if a.Global != strings.HasPrefix(stored.Access, "global:") || a.FishHome != strings.HasPrefix(stored.Access, "fish:") {
+			return "", toolInputError("请沿用原进程的 global 或 fish_home 授权范围")
+		}
+	}
 	if !p.enabled(stored.Tool) {
 		return "", toolInputError("原工具权限已关闭，不能继续读取其私有结果")
 	}
-	if err := p.validateServiceOutput(ctx, stored.Tool, stored.Result); err != nil {
+	if err := p.validatePage(ctx, stored); err != nil {
 		return "", err
 	}
 	if memoryOutputTool(stored.Tool) {
@@ -170,7 +202,7 @@ func (p *permittedTools) readToolOutput(ctx context.Context, _ string, args json
 	if memoryOutputTool(stored.Tool) && !p.MemoryResultAuthorized(stored.MemoryAuthorization) {
 		return "", toolInputError("memory_authorization_changed: 读取期间记忆权限已变化")
 	}
-	if err := p.validateServiceOutput(ctx, stored.Tool, stored.Result); err != nil {
+	if err := p.validatePage(ctx, stored); err != nil {
 		return "", err
 	}
 	return string(out), nil
@@ -235,13 +267,24 @@ func (p *permittedTools) surfGenerationAuthorization() string {
 // MemoryResultAuthorized is also used before reinjecting retained memory into
 // a model continuation. A missing stamp is legacy data, never a fresh grant.
 func (p *permittedTools) MemoryResultAuthorized(stamp string) bool {
-	return stamp != "" && (stamp == p.memoryQueryAuthorization() || stamp == p.surfGenerationAuthorization())
+	return stamp != "" && (stamp == p.memoryQueryAuthorization() || stamp == p.surfGenerationAuthorization() || p.project != nil && stamp == p.MemoryResultAuthorization())
 }
 
 // MemoryResultAuthorization lets the reply engine bind the same opaque,
 // effective-visibility snapshot to its final delivery evidence. It does not
 // relabel existing query results and is not exposed as a callable agent tool.
+func (p *permittedTools) ValidateGenerationSources(ctx context.Context) error {
+	if p.project != nil {
+		return p.project.ValidateGenerationSources(ctx)
+	}
+	return nil
+}
 func (p *permittedTools) MemoryResultAuthorization() string {
+	if p.project != nil {
+		if grant := p.project.MemoryResultAuthorization(); grant != "" {
+			return agentID("desktop-project", grant, p.memoryQueryAuthorization())
+		}
+	}
 	if stamp := p.memoryQueryAuthorization(); stamp != "" {
 		return stamp
 	}
@@ -281,4 +324,128 @@ func (p *permittedTools) stampMemoryQuery(ctx context.Context, epoch, authorizat
 		return "", toolInputError("memory_authorization_changed: 查询期间记忆权限已变化，请重新查询")
 	}
 	return string(b), err
+}
+
+// Versioned access evidence keeps pre-migration summaries and diagnostics
+// out of pagination. Service results have their own durable job policy.
+func (p *permittedTools) pageAccess(ctx context.Context, stored retainedToolOutput) (string, error) {
+	denied := toolInputError("分页权限或内容已变化，请重新查询原任务或诊断")
+	switch stored.Tool {
+	case "server_process", "server_windows_process":
+		return p.processPageAccess(ctx, stored)
+	case "agent_diagnostics", "agent_tasks", "agent_task", "plugin_job_status", "plugin_job_cancel", "service_plugins",
+		"server_read", "server_search", "server_list", "server_status", "server_tools", "project_list", "project_read", "artifact_workspace":
+	default:
+		return "", nil
+	}
+	if !p.requestingTaskActive() || !p.enabled(stored.Tool) {
+		return "", denied
+	}
+	cfg := p.manager.agent.config()
+	scope := []any{"scoped-pages-v1", p.trace.Account, p.trace.Thread, p.trace.Sender, p.privileged(), cfg.CrossConversation, cfg.ExternalOwnerOnly, cfg.Host.Mode, p.manager.Config().Companion.Permissions}
+	switch stored.Tool {
+	case "server_read", "server_search", "server_list", "server_status", "server_tools", "project_list", "project_read", "artifact_workspace":
+		// Bind retained pages to the live roots and installation revisions.
+		// Disabled packages and replaced grants cannot reuse older pages.
+		host, err := p.hostConfig()
+		if err != nil || !p.workspaceExecutionAllowed() {
+			return "", denied
+		}
+		store, err := p.manager.packageStore()
+		if err != nil {
+			return "", denied
+		}
+		items, err := store.List(ctx)
+		if err != nil {
+			return "", denied
+		}
+		scope = append(scope, cfg.Revision, host, p.trace.TaskID, p.trace.IsGroup, (&projectPluginPolicy{p: p}).sourceScope())
+		for _, item := range items {
+			scope = append(scope, item.Package.ID, item.Digest, item.Revision, item.Enabled, item.Removed)
+		}
+	case "agent_diagnostics":
+		var view struct {
+			Thread string  `json:"thread_id"`
+			Model  *string `json:"asr_model"`
+		}
+		if json.Unmarshal([]byte(stored.Result), &view) != nil || !p.inspectionThreadAllowed(view.Thread) || (view.Model != nil) != p.privileged() {
+			return "", denied
+		}
+	case "agent_tasks", "agent_task":
+		// Older pages can contain process command arguments and output.
+		scope = append(scope, "process-references-v1")
+		// A task list may include multiple conversations. Recheck the records
+		// represented on this page, not other tasks added since the query.
+		type ref struct {
+			ID string `json:"id"`
+		}
+		var refs []ref
+		var page struct {
+			ID    string `json:"id"`
+			Task  ref    `json:"task"`
+			Items []ref  `json:"items"`
+		}
+		if json.Unmarshal([]byte(stored.Result), &refs) != nil {
+			if json.Unmarshal([]byte(stored.Result), &page) != nil {
+				return "", denied
+			}
+			refs = append(page.Items, ref{ID: page.ID}, page.Task)
+		}
+		for _, item := range refs {
+			if item.ID == "" {
+				continue
+			}
+			t, ok := p.manager.agent.lookupTask(item.ID, p.trace.Account, "")
+			if !ok || !p.conversationReadAllowed(t.Thread) {
+				return "", denied
+			}
+			visible, ok := p.visibleTaskRecord(t)
+			if !ok || visible.ID != item.ID {
+				return "", denied
+			}
+			scope = append(scope, t.ID, t.Thread, t.Sender, t.OwnerRequested, t.PluginJob != nil)
+		}
+	case "plugin_job_status", "plugin_job_cancel":
+		t, ok := p.manager.agent.lookupTask(stored.PluginTask, p.trace.Account, p.trace.Thread)
+		if !ok || !p.canAccessPluginTask(t) || t.State == "cancelled" || !p.enabled(t.PluginJob.Ticket.Tool) {
+			return "", denied
+		}
+		if _, _, _, err := p.manager.externalPackageCapability(ctx, externalTaskCapability(t)); err != nil {
+			return "", denied
+		}
+		_, hash, err := p.manager.externalHTTPBridge()
+		if err != nil || hash != t.PluginJob.LegacyConfigurationSHA256 {
+			return "", denied
+		}
+		scope = append(scope, t.ID, t.OriginTrace, t.PluginJob.Ticket.Fingerprint, hash)
+	case "service_plugins":
+		current, err := p.callServicePlugin(ctx, stored.Tool, json.RawMessage(`{}`))
+		if err != nil || !sameJSON(json.RawMessage(stored.Result), json.RawMessage(current)) {
+			return "", denied
+		}
+	}
+	b, err := json.Marshal(scope)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(b)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func (p *permittedTools) validatePage(ctx context.Context, stored retainedToolOutput) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	access, err := p.pageAccess(ctx, stored)
+	if err != nil {
+		return err
+	}
+	result, err := p.servicePage(ctx, stored.Tool, stored.Result)
+	if err != nil {
+		return err
+	}
+	if access != stored.Access || result != stored.Result {
+		return toolInputError("分页证据已变化，请重新查询原任务")
+	}
+	return nil
 }

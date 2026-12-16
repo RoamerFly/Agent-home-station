@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -123,14 +124,56 @@ func TestWechatSpeechUsesWorkstationToolAndKeepsSourceInApplication(t *testing.T
 		t.Fatal("another sender staged the generated WAV", err)
 	}
 	adapter.SetTrace(in)
+	asset := prepared.Media[0]
+	if !adapter.canSubmitMedia(t.Context(), in, asset.Kind, asset.AssetID) {
+		t.Fatal("current speech blocked")
+	}
+	adapter.SetTrace(in)
+	if _, err := adapter.Call(t.Context(), localTTSVoicesTool, json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	backend.voice.Version = sha256Hex([]byte("changed voice"))
+	if adapter.ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("stale voice result")
+	}
+	adapter.SetTrace(in)
+	if _, err := adapter.Call(t.Context(), localTTSStartTool, args); err == nil || backend.calls.Load() != 1 {
+		t.Fatal("stale synthesis replay")
+	}
+	if _, ok := adapter.Media(asset.ID); ok || adapter.canSubmitMedia(t.Context(), in, asset.Kind, asset.AssetID) {
+		t.Fatal("superseded voice deliverable")
+	}
+	backend.voice.Version = strings.Repeat("a", 64)
+	audioConsent(t, f, false)
+	audioConsent(t, f, true)
+	if _, ok := adapter.Media(asset.ID); ok || adapter.canSubmitMedia(t.Context(), in, asset.Kind, asset.AssetID) {
+		t.Fatal("restored grant revived old speech")
+	}
+	if _, err := adapter.stageReply(t.Context(), in, "file", asset.AssetID); err == nil || uploads.Load() != 1 {
+		t.Fatal("old speech staged")
+	}
+	if _, err := adapter.Call(t.Context(), localTTSStartTool, args); err == nil || backend.calls.Load() != 1 {
+		t.Fatal("restored grant replayed old synthesis")
+	}
 	installed := localProjectToolByID(t, f, localTTSPackage)
+	adapter.projects.tts = revokeSpeechBackend{backend, func() { audioConsent(t, f, false) }}
+	late, _ := json.Marshal(localTTSRequest{Text: "Late synthetic test", Speed: &speed, Language: "en"})
+	if got, err := adapter.Call(t.Context(), localTTSStartTool, late); err == nil || got != "" || backend.calls.Load() != 2 {
+		t.Fatal("late WAV exposed", got, err)
+	}
+	records, err := os.ReadDir(filepath.Join(adapter.dir, "speech-products"))
+	if err != nil || len(records) != 1 {
+		t.Fatal("late product persisted", err)
+	}
+	adapter.projects.tts = backend
+	audioConsent(t, f, true)
 	if code, out := f.request("PUT", "/api/local/project-tools/station-speech", map[string]any{"action": "disable", "revision": localProjectToolRevision(t, installed)}, true); code != http.StatusOK {
 		t.Fatalf("disable workstation speech: %d %#v", code, out)
 	}
 	if _, ok := adapter.publicSpeechTool(t.Context()); ok {
 		t.Fatal("application kept the disabled workstation speech tool")
 	}
-	if _, err := adapter.Call(t.Context(), localTTSStartTool, args); err == nil || backend.calls.Load() != 1 {
+	if _, err := adapter.Call(t.Context(), localTTSStartTool, args); err == nil || backend.calls.Load() != 2 {
 		t.Fatal("disabled workstation speech was called through the application", err)
 	}
 }

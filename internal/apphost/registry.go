@@ -66,22 +66,25 @@ type ConnectionGroupRule struct {
 // ConfiguredPolicy is the existing account policy, without owner/recipient IDs
 // or credentials. A caller still needs request- and target-specific admission.
 type ConfiguredPolicy struct {
-	WorkerEnabled       bool                  `json:"worker_enabled"`
-	ConversationEnabled bool                  `json:"conversation_enabled"`
-	ToolsEnabled        bool                  `json:"tools_enabled"`
-	Grants              []string              `json:"grants"`
-	ReplyThreads        []string              `json:"reply_threads,omitempty"`
-	AttachmentThreads   []string              `json:"attachment_threads,omitempty"`
-	AutoObserveImages   bool                  `json:"auto_observe_images,omitempty"`
-	StationImageVision  bool                  `json:"station_image_vision,omitempty"`
-	StationVideoVision  bool                  `json:"station_video_vision,omitempty"`
-	StationLocalAudio   bool                  `json:"station_local_audio,omitempty"`
-	AutoObserveVideos   bool                  `json:"auto_observe_videos,omitempty"`
-	MediaReplyThreads   []string              `json:"media_reply_threads,omitempty"`
-	HistoryThreads      []string              `json:"history_threads,omitempty"`
-	ContactRead         bool                  `json:"contact_read,omitempty"`
-	GroupMuteThreads    []string              `json:"group_mute_threads,omitempty"`
-	GroupRules          []ConnectionGroupRule `json:"group_rules,omitempty"`
+	WorkerEnabled         bool                  `json:"worker_enabled"`
+	ConversationEnabled   bool                  `json:"conversation_enabled"`
+	ToolsEnabled          bool                  `json:"tools_enabled"`
+	Grants                []string              `json:"grants"`
+	ReplyThreads          []string              `json:"reply_threads,omitempty"`
+	AttachmentThreads     []string              `json:"attachment_threads,omitempty"`
+	AutoObserveImages     bool                  `json:"auto_observe_images,omitempty"`
+	StationImageVision    bool                  `json:"station_image_vision,omitempty"`
+	StationVideoVision    bool                  `json:"station_video_vision,omitempty"`
+	StationLocalAudio     bool                  `json:"station_local_audio,omitempty"`
+	AutoObserveVideos     bool                  `json:"auto_observe_videos,omitempty"`
+	MediaReplyThreads     []string              `json:"media_reply_threads,omitempty"`
+	ProjectReadThreads    []string              `json:"project_read_threads,omitempty"`
+	ProjectWriteThreads   []string              `json:"project_write_threads,omitempty"`
+	ProjectAccountThreads []string              `json:"project_account_threads,omitempty"`
+	HistoryThreads        []string              `json:"history_threads,omitempty"`
+	ContactRead           bool                  `json:"contact_read,omitempty"`
+	GroupMuteThreads      []string              `json:"group_mute_threads,omitempty"`
+	GroupRules            []ConnectionGroupRule `json:"group_rules,omitempty"`
 }
 
 type ConnectionStatus struct {
@@ -116,17 +119,20 @@ type ConnectionPolicyWriter interface {
 type ConnectionPolicyInput struct {
 	ReplyThreads []string
 	// A nil list leaves the old attachment grant on still-allowed threads.
-	AttachmentThreads  *[]string
-	AutoObserveImages  *bool
-	StationImageVision *bool
-	StationVideoVision *bool
-	StationLocalAudio  *bool
-	AutoObserveVideos  *bool
-	MediaReplyThreads  *[]string
-	HistoryThreads     *[]string
-	ContactRead        *bool
-	GroupMuteThreads   *[]string
-	GroupRules         *[]ConnectionGroupRule
+	AttachmentThreads     *[]string
+	AutoObserveImages     *bool
+	StationImageVision    *bool
+	StationVideoVision    *bool
+	StationLocalAudio     *bool
+	AutoObserveVideos     *bool
+	MediaReplyThreads     *[]string
+	ProjectReadThreads    *[]string
+	ProjectWriteThreads   *[]string
+	ProjectAccountThreads *[]string
+	HistoryThreads        *[]string
+	ContactRead           *bool
+	GroupMuteThreads      *[]string
+	GroupRules            *[]ConnectionGroupRule
 }
 
 type Provider interface {
@@ -161,6 +167,22 @@ func New(registrations ...Registration) (Registry, error) {
 		installations[entry.InstallationID] = true
 	}
 	return r, nil
+}
+
+// Restrict intersects a per-caller scope with existing visibility. An earlier
+// registration withdrawal must still take effect for an already issued view.
+func (r Registry) Restrict(allow func(string) bool) Registry {
+	return r.WithVisibility(intersectVisibility(r.visible, allow))
+}
+
+func intersectVisibility(current, extra func(string) bool) func(string) bool {
+	if current == nil {
+		return extra
+	}
+	if extra == nil {
+		return current
+	}
+	return func(id string) bool { return current(id) && extra(id) }
 }
 
 func (r Registry) Applications() []Application {

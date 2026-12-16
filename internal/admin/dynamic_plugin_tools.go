@@ -228,15 +228,15 @@ func (d *dynamicPluginPolicy) Check(ctx context.Context, job pluginhost.Job, cap
 			return errors.New("dynamic plugin task changed or cancelled")
 		}
 	}
-	if job.Context.Account != p.trace.Account || job.Context.Thread != p.trace.Thread || job.Context.Requester != p.serviceRequester() || job.Context.Purpose != "conversation service request" || job.Context.Authorization == "" || job.Context.Authorization != p.serviceAuthorization() || !p.manager.agentTaskActive(p.trace) {
+	if job.Context.Account != p.trace.Account || job.Context.Thread != p.trace.Thread || job.Context.Requester != p.serviceRequester() || job.Context.Purpose != "conversation service request" || job.Context.Authorization == "" || job.Context.Authorization != p.serviceAuthorization() || !p.requestingTaskActive() {
 		return errors.New("dynamic plugin request authorization changed")
 	}
 	epoch, err := p.serviceEvidenceEpoch(ctx)
 	if err != nil || job.Context.EvidenceEpoch == "" || job.Context.EvidenceEpoch != epoch {
 		return errors.New("dynamic plugin evidence changed")
 	}
-	for id := range job.Context.SourceVersions {
-		if _, err := p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", job.Context.Account, job.Context.Thread)}, id); err != nil {
+	for id, revision := range job.Context.SourceVersions {
+		if event, err := p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", job.Context.Account, job.Context.Thread)}, id); err != nil || event.Revision != revision {
 			return errors.New("dynamic plugin source unavailable or changed")
 		}
 	}

@@ -88,11 +88,19 @@ func (a mediaUnderstanding) understandSharedVideo(ctx context.Context, m linuxna
 	} else {
 		a.manager.record(bot.Record{Event: "shared_video_cache_unavailable", Category: "decision", ThreadID: m.ThreadID, MessageID: m.ID, Status: "unavailable", Reason: "shared_video_cache_unavailable", Origin: "media"})
 	}
-	sample, err := sampleVideo(bounded, a.manager.dir, video.Data)
-	if err != nil && (sample.Seconds == 0 || bounded.Err() != nil) {
-		return "", err
+	// The link fetch deadline covers acquisition, not the complete video
+	// length. Each recognition segment has its own bounded provider call.
+	cancel()
+	var observation string
+	if asset.ID != "" {
+		observation, err = a.observeCachedIncomingVideo(ctx, m, video.Data, asset, "public_share")
+	} else {
+		var sample videoSample
+		sample, err = sampleVideo(ctx, a.manager.dir, video.Data)
+		if err == nil || sample.Seconds > 0 && ctx.Err() == nil {
+			observation, err = a.observeVideo(ctx, m, video.Data, sample, false)
+		}
 	}
-	observation, err := a.observeVideo(bounded, m, video.Data, sample, false)
 	if err != nil {
 		return "", err
 	}

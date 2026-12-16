@@ -143,6 +143,10 @@ func (w *Worker) triggerRoundProcessing(ctx context.Context, threadID, messageID
 		item.Status, item.Reason = "unavailable", "原消息不在当前 Agent 队列"
 		return item, nil
 	}
+	if w.config.ResumeDirectModel && inbox.Phase == "retrying_model" && time.Now().Before(inbox.RetryAfter) {
+		item.Status, item.Reason = "waiting", "已安排模型重试，请等待原定时间或取消回合"
+		return item, nil
+	}
 	acceptedPart := false
 	for _, d := range w.runtime.Deliveries {
 		if d == nil || d.Trace != messageID || d.Thread != threadID {
@@ -329,6 +333,10 @@ func (w *Worker) replayMessages(ctx context.Context, ids []string) (ReplayReport
 		}
 		if found == nil {
 			report.Items = append(report.Items, ReplayItem{MessageID: id, Status: "skipped", Reason: "当前 Agent 队列中没有该原消息"})
+			continue
+		}
+		if w.config.ResumeDirectModel && found.Phase == "retrying_model" && time.Now().Before(found.RetryAfter) {
+			report.Items = append(report.Items, ReplayItem{MessageID: id, Status: "waiting", Reason: "已安排模型重试，请等待原定时间或取消回合"})
 			continue
 		}
 		if found.ToolStarted || replayHasEffects(w.runtime, id) {

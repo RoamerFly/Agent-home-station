@@ -21,7 +21,9 @@ func (w *Worker) reviewActiveGenerations(ctx context.Context) {
 		return
 	}
 	for _, j := range s.jobs {
-		if j.session != nil || j.cancelled || j.observationPending || len(j.updates) == 0 || !j.engine.Config.ConversationConfig().RecheckOnMessage || time.Now().Before(j.nextReview) {
+		// A running media download cannot consume a live follow-up until it
+		// returns. Allow the original requester to have an explicit change reviewed.
+		if j.session != nil && !j.mediaDownload || j.cancelled || j.observationPending || len(j.updates) == 0 || !j.engine.Config.ConversationConfig().RecheckOnMessage || time.Now().Before(j.nextReview) {
 			continue
 		}
 		id, fingerprint := "generation-"+j.input.TraceID, generationFingerprint(j)
@@ -48,7 +50,7 @@ func (w *Worker) reviewActiveGenerations(ctx context.Context) {
 }
 func (w *Worker) finishGenerationReview(r planReviewResult) {
 	j := r.generation
-	if w.generation.jobs[j.input.Thread] != j || j.cancelled || j.observationPending || generationFingerprint(j) != r.fingerprint {
+	if w.generation.jobs[j.input.Thread] != j || j.session != nil && !j.mediaDownload || j.cancelled || j.observationPending || generationFingerprint(j) != r.fingerprint {
 		return
 	}
 	if r.err != nil {

@@ -12,7 +12,7 @@ import (
 // catalogue. It reports registration and supervisor state without starting a
 // service or treating an unprobed backend as healthy.
 func (p *permittedTools) ToolOverview(ctx context.Context) (map[string]any, error) {
-	if !p.agentToolsAllowed() {
+	if !p.agentToolsAllowed() || !p.manager.agentTaskActive(p.trace) {
 		return nil, nil
 	}
 	overview := map[string]any{}
@@ -48,7 +48,10 @@ func (p *permittedTools) ToolOverview(ctx context.Context) (map[string]any, erro
 		overview["station_catalog"] = "unavailable"
 		return overview, nil
 	}
-	data, err := p.stationToolRequest(probeCtx, session, http.MethodGet, "/api/local/project-tools", nil)
+	if !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) {
+		return nil, nil
+	}
+	data, err := p.stationToolRequest(probeCtx, session, http.MethodGet, stationAgentCatalog, nil)
 	if err != nil {
 		overview["station_catalog"] = "unavailable"
 		return overview, nil
@@ -75,6 +78,9 @@ func (p *permittedTools) ToolOverview(ctx context.Context) (map[string]any, erro
 			item["backends"] = backends
 		}
 		services = append(services, item)
+	}
+	if !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) {
+		return nil, nil
 	}
 	overview["station_catalog"] = services
 	return overview, nil

@@ -87,3 +87,6 @@ func openPinnedRegistryLock(path string) (syscall.Handle, error) {
 	}
 	return syscall.InvalidHandle, errors.New("鱼身份锁文件创建竞争未完成")
 }
+
+// IsLockBusy reports a held file lock, as distinct from an unusable lock path.
+func IsLockBusy(err error) bool { return errors.Is(err, syscall.Errno(33)) }

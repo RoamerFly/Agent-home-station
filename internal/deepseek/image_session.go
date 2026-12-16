@@ -23,6 +23,7 @@ type imageSession struct {
 	items        []sessionImage
 	files        map[string]string
 	pendingFiles []string
+	pendingScope [32]byte
 	cleanup      []func()
 }
 
@@ -86,6 +87,9 @@ func (c *Client) appendSessionImages(ctx context.Context, messages []map[string]
 	defer s.mu.Unlock()
 	if len(s.items) == 0 && len(s.pendingFiles) == 0 {
 		return messages, nil
+	}
+	if len(s.pendingFiles) > 0 && s.pendingScope != c.uploadScope() {
+		return nil, errors.New("document_session_provider_changed")
 	}
 	if !c.SupportsDirectImages() {
 		return nil, errors.New("current_model_does_not_declare_direct_image_support")

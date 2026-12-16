@@ -9,12 +9,13 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"wechat-bot/internal/hostfile"
 )
 
 // ReadDouyinCommentRelationTarget verifies exactly one comment already found
-// through a notification. The official video page itself must emit the
+// through a notification. The official video or image post page itself must emit the
 // matching list response; this function does not call a signed API or scroll
 // through comments to find a notification. The main list may expose an
 // embedded reply preview; otherwise child replies need their exact root list
@@ -27,7 +28,7 @@ func ReadDouyinCommentRelationTarget(ctx context.Context, profile string, input 
 		input.RootID != "" && !douyinCommentID.MatchString(input.RootID) {
 		return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
 	}
-	target, err := DouyinVideoURL(input.WorkID)
+	target, err := relationURL(input.WorkID, input.Note)
 	if err != nil {
 		return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
 	}
@@ -59,8 +60,8 @@ func ReadDouyinCommentRelationTarget(ctx context.Context, profile string, input 
 }
 
 func readDouyinCommentRelationTargetSession(ctx context.Context, session readerSession, target string, input DouyinCommentRelationRequest, authorize func() error) (DouyinCommentRelation, error) {
-	expected, _ := DouyinVideoURL(input.WorkID)
-	if session == nil || authorize == nil || target != expected || !isDouyinVideoURL(target) {
+	expected, _ := relationURL(input.WorkID, input.Note)
+	if session == nil || authorize == nil || target != expected || expected == "" {
 		return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
 	}
 	var created struct {
@@ -107,7 +108,7 @@ func readDouyinCommentRelationTargetSession(ctx context.Context, session readerS
 		return DouyinCommentRelation{}, err
 	}
 	request := douyinCommentCaptureRequest{SessionID: attached.SessionID, FrameID: tree.FrameTree.Frame.ID,
-		WorkID: input.WorkID, RootID: input.RootID, TargetID: input.TargetID}
+		ExpandRoot: input.ExpandRoot && input.RootID != "", Note: input.Note, WorkID: input.WorkID, RootID: input.RootID, TargetID: input.TargetID}
 	type outcome struct {
 		page douyinCommentRelationPage
 		err  error
@@ -128,35 +129,83 @@ func readDouyinCommentRelationTargetSession(ctx context.Context, session readerS
 	if session.Call(ctx, attached.SessionID, "Page.navigate", map[string]any{"url": target}, &nav) != nil || nav.FrameID != request.FrameID || nav.LoaderID == "" || nav.ErrorText != "" || nav.IsDownload {
 		return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
 	}
-	select {
-	case got := <-result:
-		if got.err != nil {
-			return DouyinCommentRelation{}, got.err
-		}
-		if got.page.loaderID != nav.LoaderID {
-			return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
-		}
-		for _, relation := range got.page.Relations {
-			if relation.CID == input.TargetID {
-				return relation, nil
-			}
-		}
-		return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
-	case <-ctx.Done():
-		return DouyinCommentRelation{}, ctx.Err()
+	var openPanel <-chan time.Time
+	needPanel := input.Note
+	if needPanel || request.ExpandRoot {
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		openPanel = ticker.C
 	}
+	for {
+		select {
+		case <-openPanel:
+			if err := authorize(); err != nil {
+				return DouyinCommentRelation{}, err
+			}
+			if err := verifyDouyinCommentCapturePage(ctx, session, request); err != nil {
+				return DouyinCommentRelation{}, err
+			}
+			if needPanel {
+				opened, err := openDouyinNoteCommentPanel(ctx, session, attached.SessionID)
+				if err != nil {
+					return DouyinCommentRelation{}, err
+				}
+				if opened {
+					needPanel = false
+					if !request.ExpandRoot {
+						openPanel = nil
+					}
+					continue
+				}
+			}
+			if request.ExpandRoot {
+				expanded, err := tryExpandDouyinReplies(ctx, session, attached.SessionID, request.RootID)
+				if err != nil {
+					return DouyinCommentRelation{}, err
+				}
+				if expanded {
+					openPanel = nil
+				}
+			}
+		case got := <-result:
+			if got.err != nil {
+				return DouyinCommentRelation{}, got.err
+			}
+			if got.page.loaderID != nav.LoaderID {
+				return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
+			}
+			for _, relation := range got.page.Relations {
+				if relation.CID == input.TargetID {
+					return relation, nil
+				}
+			}
+			return DouyinCommentRelation{}, ErrDouyinCommentsUnavailable
+		case <-ctx.Done():
+			return DouyinCommentRelation{}, ctx.Err()
+		}
+	}
+}
+
+func relationURL(work string, note bool) (string, error) {
+	u, err := DouyinVideoURL(work)
+	if err == nil && note {
+		u = "https://www.douyin.com/note/" + work
+	}
+	return u, err
 }
 
 // douyinCommentCaptureRequest binds one page-emitted response to a notification
 // target. The caller must enable Network before causing the page to load the
-// requested list. This reader neither generates signed requests nor expands a
-// comment thread. A response that does not contain TargetID is not evidence.
+// requested list. The reader never generates signed requests. A response
+// without the requested target in the exact list is not evidence.
 type douyinCommentCaptureRequest struct {
-	SessionID string
-	FrameID   string
-	WorkID    string
-	RootID    string // empty for a main comment; otherwise the exact root comment
-	TargetID  string
+	ExpandRoot bool
+	Note       bool
+	SessionID  string
+	FrameID    string
+	WorkID     string
+	RootID     string // empty for a main comment; otherwise the exact root comment
+	TargetID   string
 }
 
 type douyinCommentRelationPage struct {
@@ -187,6 +236,7 @@ func captureDouyinCommentRelationPage(ctx context.Context, session readerSession
 	requests := make(map[string]pendingDouyinCommentResponse)
 	approved := make(map[string]string)
 	listIssued := false
+	renderedMain := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -217,6 +267,15 @@ func captureDouyinCommentRelationPage(ctx context.Context, session readerSession
 				}
 				allowed, comment := allowDouyinCommentCaptureRequest(req, paused.FrameID, paused.ResourceType,
 					paused.Request.URL, paused.Request.Method)
+				// Permit a single main list for rendering an explicitly
+				// requested root. Never read its body as reply-list proof.
+				if !allowed && req.ExpandRoot && req.RootID != "" && !renderedMain && !listIssued &&
+					paused.NetworkID != "" && exactDouyinCommentListURL(paused.Request.URL, douyinCommentCaptureRequest{WorkID: req.WorkID}) {
+					main := req
+					main.RootID = ""
+					allowed, _ = allowDouyinCommentCaptureRequest(main, paused.FrameID, paused.ResourceType, paused.Request.URL, paused.Request.Method)
+					renderedMain = allowed
+				}
 				if paused.ResponseStatusCode != 0 || paused.ResponseError != "" ||
 					comment && (listIssued || paused.NetworkID == "") {
 					allowed = false
@@ -400,7 +459,7 @@ func allowDouyinCommentCaptureRequest(req douyinCommentCaptureRequest, frameID, 
 	if frameID == "" || frameID != req.FrameID || method != "GET" {
 		return false, false
 	}
-	target, err := DouyinVideoURL(req.WorkID)
+	target, err := relationURL(req.WorkID, req.Note)
 	if err != nil {
 		return false, false
 	}
@@ -430,7 +489,7 @@ func allowDouyinCommentCaptureRequest(req douyinCommentCaptureRequest, frameID, 
 }
 
 func verifyDouyinCommentCapturePage(ctx context.Context, session readerSession, req douyinCommentCaptureRequest) error {
-	target, err := DouyinVideoURL(req.WorkID)
+	target, err := relationURL(req.WorkID, req.Note)
 	if err != nil {
 		return ErrDouyinCommentsUnavailable
 	}

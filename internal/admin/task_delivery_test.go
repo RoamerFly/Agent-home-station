@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"wechat-bot/internal/bot"
@@ -83,6 +84,9 @@ func TestProgressTextReceiptDoesNotCompleteUnfinishedGroupTask(t *testing.T) {
 	got, ok := f.manager.agent.lookupTask(task.ID, task.Account, task.Thread)
 	if !ok || got.State != "waiting" || got.WorkCompleted || got.Next.Before(time.Now()) {
 		t.Fatal("progress text prematurely completed the image request", got)
+	}
+	if strings.Contains(got.LastResult, "媒体") || !strings.Contains(got.LastResult, "文字 1/1") || !strings.Contains(got.LastResult, "仍待完成") {
+		t.Fatal("progress text reported media delivery", got.LastResult)
 	}
 }
 

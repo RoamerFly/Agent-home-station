@@ -1,5 +1,5 @@
 (() => {
- 'use strict';const $=s=>document.querySelector(s),state={items:[],pending:null,busy:false,ready:false,taskStates:{},sendStates:{},planStates:{},inbox:{loaded:false,states:{}}};
+ 'use strict';const $=s=>document.querySelector(s),state={items:[],busy:false,ready:false,taskStates:{},sendStates:{},planStates:{},inbox:{loaded:false,states:{}}};
  const categories={received:'接收消息',sent:'发送消息',decision:'处理决定',tool:'工具调用',error:'异常与失败',system:'系统运行'};
  const stickerEvents={sticker_observation_unavailable:'表情包已接收，画面暂不可读'};
  Object.assign(stickerEvents,{cross_media_recovery_blocked:'跨会话附件记录未通过校验，保留原记录待检查',cross_media_receipt_restored:'已按持久回执恢复附件投递状态'});
@@ -15,8 +15,8 @@
  Object.assign(reasons,{new_message_read_only_check:'只读检查原请求者纠错',original_plan_continues:'原回复继续发送',new_message_continue:'原回复继续发送',new_message_cancel:'原请求者已纠正，取消未发部分'});
  Object.assign(reasons,{channels_share_identity_missing:'微信未返回此作品的可验证链接；可能作品不可访问，不能据此判断具体原因。',channels_share_identity_mismatch:'微信返回的作品身份与原卡片不一致，已停止读取。',channels_share_lookup_rejected:'微信拒绝了当前作品链接查询。',channels_share_response_invalid:'微信作品链接响应格式无效。',channels_share_link_invalid:'微信未返回有效的官方作品链接。',channels_object_id_missing:'原卡片没有可查询的数字作品 ID。',channels_received_card_required:'只能查询本账号收到的视频号卡片。',persistent_task_continuation:'恢复已保存任务，结合最新上下文继续判断',persistent_checkpoint_saved:'已持久保存任务进度和下一步',durable_operation_no_replay:'操作已记录；重复调用不会重新执行',semantic_message_plan:'已生成语义消息计划，等待逐条发送',new_context_before_unsent_text:'旧版新消息触发的未发内容检查',reply_evidence_epoch_changed:'原回复依据发生变化，暂停未发文字',plan_continue:'模型决定继续旧补充',plan_cancel:'模型取消旧的未发内容',plan_replace:'模型改写未发补充',plan_delay:'模型暂缓旧补充',semantic_plan_bubble_accepted:'这条语义消息已由微信接受',short_messages_same_speaker:'同一发言者的短消息合并为一轮处理，原消息身份保留',utterance_permission_quiet_or_expired:'因当前权限或安静时段停止未发文字',pending_plan_review_invalid_or_unavailable:'复核模型暂不可用或格式无效，尚未发送旧尾部',model_requested_later_reassessment:'模型安排稍后重新判断，不保证发言',independent_conversation_wake:'按此前计划独立重新评估当前会话',new_reply_before_wake:'已收到新回复，取消等待补充',wake_permission_budget_or_context:'延时补充权限、目标预算或上下文不再满足',media_processing_failed:'附件在发送前处理失败，未自动重发',unsupported_media:'附件格式不受支持，未自动重发',media_encoder_unavailable:'媒体编码器不可用，未自动重发',voice_duration_limit:'音频超过时长限制，未自动重发',media_service_rejected:'微信拒绝了附件，未自动重发',auth_required:'微信登录需要重新验证',submission_outcome_unknown:'原生发送未取得可验证回执；结果不确定，未自动重发',receipt_wait_timeout:'等待发送回执超时；结果不确定，未自动重发',receipt_lookup_failed:'读取发送回执失败；结果不确定，未自动重发',send_outcome_unknown:'发送结果不确定，未自动重发',wechat_rejected:'微信拒绝了本次消息，未自动重发',service_rejected:'微信服务拒绝了本次消息，未自动重发',wechat_not_ready:'微信登录或发送连接未就绪',transport_unavailable:'原生发送连接不可用，未自动重发'});
  Object.assign(reasons,{background_generation:'后台生成与工具执行中，继续接收消息',new_voice_instruction:'收到新的语音或文件要求，停止旧任务',model_cancelled_superseded_task:'模型根据新上下文取消旧任务，后续请求另行处理',generation_review_unavailable:'新上下文复核两次失败，停止旧任务避免过时回复',progress_receipt_pending:'执行前回应暂未确认回执，继续核对同一发送，不重复提交'});
- Object.assign(reasons,{processed_without_reply:'本条已处理，未发送回复',reply_budget_or_quiet_hours:'回复预算或安静时段阻止发送',decision_cooldown:'旧版角色判断冷却（现已移除）',durable_inbox:'已持久化排队，等待逐条判断',message_read_pending:'正文暂时无法读取，30 秒后继续读取',media_understanding_disabled:'此类媒体理解已关闭',incoming_media_download_failed:'收到的附件下载失败',vision_provider_failed_check_model:'视觉模型调用失败，请检查模型的图片输入能力',media_analysis_ready:'已取得图片观察或视频摘要',delivery_reconciliation_pending:'已安排延迟核对回执与同步记录',delayed_retry_after_two_sync_checks:'两次同步核对未见送达，按随机退避策略继续补发',delivery_retry_limit_or_disabled:'旧版策略停止了补发（一次上限或时限）；需重新恢复该条发送',delivery_retry_disabled:'自动补发已关闭，保留未确认记录',delivery_random_backoff:'发送结果未确认，已安排随机退避核对与补发',delivery_pacing:'等待会话内两条消息的发送间隔',delivery_model_continue:'模型决定沿用原补充，重新核对回执后补发',delivery_model_replace:'模型已结合失败情况和最新对话改写补发内容',delivery_model_delay:'模型决定暂缓补发，保留待办',delivery_model_cancel:'模型判断旧补充已过时或已撤销，停止补发',delivery_review_unavailable:'补发复核暂未完成，退避后重新交给模型',delivery_confirmed_by_receipt_or_sync:'已由微信回执或同步记录确认',interrupted_media_or_legacy_send_check_receipt:'发送期间重启，缺少可查询的原投递记录；已停止，不重复提交媒体'});
- Object.assign(events,{model_retry:'模型请求准备补试',model_recovered:'模型请求已恢复',provider_test_failed:'模型连接测试失败',model_grounding_format_repair:'回复复核格式校验中',model_grounding_format_recovered:'回复复核格式已通过',model_grounding_validation_failed:'回复复核协议校验未通过'});
+ Object.assign(reasons,{processed_without_reply:'本条已处理，未发送回复',reply_budget_or_quiet_hours:'回复预算或安静时段阻止发送',decision_cooldown:'旧版角色判断冷却（现已移除）',durable_inbox:'已持久化排队，等待逐条判断',message_read_pending:'正文暂时无法读取，30 秒后继续读取',media_understanding_disabled:'此类媒体理解已关闭',incoming_media_download_failed:'收到的附件下载失败',vision_provider_failed_check_model:'视觉模型调用失败，请检查模型的图片输入能力',media_analysis_ready:'已取得图片观察或视频摘要',delivery_reconciliation_pending:'已安排延迟核对回执与同步记录',delayed_retry_after_two_sync_checks:'两次同步核对未见送达，按随机退避策略继续补发',delivery_retry_limit_or_disabled:'旧版策略停止了补发（一次上限或时限）；需重新恢复该条发送',delivery_retry_disabled:'自动补发已关闭，保留未确认记录',delivery_random_backoff:'发送结果未确认，已安排随机退避核对与补发',delivery_pacing:'等待会话内两条消息的发送间隔',delivery_model_continue:'模型决定沿用原补充，重新核对回执后补发',delivery_model_replace:'模型已结合失败情况和最新对话改写补发内容',delivery_model_delay:'模型决定暂缓补发，保留待办',delivery_model_cancel:'模型判断旧补充已过时或已撤销，停止补发',delivery_review_unavailable:'补发复核暂未完成，退避后重新交给模型',delivery_confirmed_by_receipt_or_sync:'已由微信回执或同步记录确认',previous_voice_receipt_confirmed:'切换模型前的语音已逐段核对微信回执',previous_media_receipt_confirmed:'切换模型前的附件已核对微信回执',previous_attempt_ended:'此发送编号未成功，其他编号单独核对',previous_source_delivery_failed:'切换模型前的微信发送未成功，未自动重发',interrupted_media_or_legacy_send_check_receipt:'发送期间重启，缺少可查询的原投递记录；已停止，不重复提交媒体'});
+ Object.assign(events,{station_authorization_expired:'工作站连接失效，请重新核对授权和模型来源',model_retry_scheduled:'已安排模型重试',model_retry:'模型请求准备补试',model_recovered:'模型请求已恢复',provider_test_failed:'模型连接测试失败',model_grounding_format_repair:'回复复核格式校验中',model_grounding_format_recovered:'回复复核格式已通过',model_grounding_validation_failed:'回复复核协议校验未通过'});
  Object.assign(events,{model_context_prepared:'模型上下文已准备',character_model_or_memory_failed:'角色处理出现异常，原因见对应消息详情',eligible_message_received:'收到符合会话规则的消息',voice_transcribed:'微信语音转写完成'});
  Object.assign(events,{music_generation_queued:'已提交本地音乐生成并安排后续交付',music_generation_finished:'本地音乐任务已结束，准备交付结果'});
  Object.assign(events,{mcp_tool_call_succeeded:'工具调用成功',mcp_tool_call_failed:'工具调用失败',plugin_output_ready:'附件已准备好'});
@@ -72,7 +72,17 @@
  const today=()=>dateKey(new Date().toISOString());
  $('#log-date').value=today();
  const {element: node, button} = window.WechatControls;
- function label(item){const failure=reviewFailure(item);if(failure?.stage==='source_validation')return '发送前来源或对象校验未通过';const value=reasons[item.reason]||events[item.event];return value||'运行状态已更新'}
+ Object.assign(reasons,{social_attention_silent:'群聊预判模型选择保持沉默，本条未回复'});
+ function roundResult(round){
+  if(round.system)return '运行记录';
+  return round.status==='silent'?round.lifecycle+' · 未回复':round.lifecycle;
+ }
+ function label(item){const failure=reviewFailure(item);if(failure?.stage==='source_validation')return '发送前来源或对象校验未通过';if(item.event==='character_decision'&&!reasons[item.reason]){
+   if(item.status==='silent')return '角色选择保持沉默，未记录具体原因';
+   if(item.status==='blocked')return '回复被拦截，未记录具体原因';
+   if(item.status==='wait')return '角色选择等待';
+  }
+  const value=reasons[item.reason]||events[item.event];return value||'运行状态已更新'}
   const tokenCount=value=>Number(value||0).toLocaleString('zh-CN');
   const cacheHitKnown=item=>item.cache_hit_reported===true||Number(item.cache_hit_tokens)>0;
   const elapsed=ms=>ms>=1000?(ms/1000).toFixed(ms<10000?1:0)+' 秒':ms+' 毫秒';
@@ -200,7 +210,7 @@
   const target=window.WechatRounds.activityTarget(item);if(target){const a=node(content,target.kind==='service'?'span':'a',target.label,'round-url');if(target.href){a.href=target.href;a.target='_blank';a.rel='noreferrer noopener'}else a.title=target.detail}
 
   const receiptPaused = item.event === 'delivery_waiting' && round?.entries.some(e => e.event === 'delivery_receipt_paused' && sameReceiptTarget(item,e));
-  if(item.retry_at && !receiptPaused && !(round?.receiptDormant && item.event === 'delivery_waiting'))node(content,'p',(item.event==='conversation_wake_scheduled'?'下次评估：':'下次核对：')+time(item.retry_at),'hint');
+  if(item.retry_at && !receiptPaused && !(round?.receiptDormant && item.event === 'delivery_waiting'))node(content,'p',(item.event==='conversation_wake_scheduled'?'下次评估：':item.event==='model_retry_scheduled'?'下次重试：':'下次核对：')+time(item.retry_at),'hint');
   if(item.decision_note)node(content,'p',item.decision_note,'hint');
   const clock=node(li,'time',time(item.time),'round-step-time');clock.dateTime=item.time;
  }
@@ -315,11 +325,94 @@
   if(round.timeline.length===0)node(body,'p','正在准备处理。','hint');
   if(!round.system)appendReplyEvidence(body,round.thread_id,round.triggerMessageID);
  }
+ function roundReceipts(popup,actions,round){
+  const thread_id=round.thread_id,message_id=round.triggerMessageID;
+  if(!thread_id||!message_id||!window.WechatAdmin.getConfig?.()?.desktop_ai)return;
+  const account=window.WechatAccountContext?.id;
+  const alive=()=>popup.alive()&&account===window.WechatAccountContext?.id;
+  const panel=node(popup.body,'section');
+  panel.hidden=true;
+  const query=extra=>window.WechatAdmin.api('/api/logs/round/receipts',{method:'POST',json:{thread_id,message_id,...extra}});
+  const kinds={image:'图片',voice:'语音',video:'视频',text:'文字',file:'文件'};
+  const labels={accepted:'微信服务已受理',pending:'等待受理',unconfirmed:'尚无可验证回执',prepared:'尚未提交',failed:'发送失败',cancelled:'已取消',rejected:'未获受理',no_checkpoint:'没有可核对的本机发送队列',missing_source:'缺少原附件来源编号，无法核对，请查看原会话'};
+  let generation=0,batching=false;
+  function paint(line,item,scope,live=false){
+   line.replaceChildren();
+   const route=item.destination?'跨会话 · '+window.WechatNames.display(item.destination)+' · '+item.part+' / '+item.total:'';
+   const label=[kinds[item.kind]||'消息',route,item.kind==='voice'&&item.parts?'语音分片 '+item.parts+' 段':'',item.previous?'切换前的记录':'',item.paused?'原任务已暂停':'',live?'本次查询':'本机记录',labels[item.state]||'结果待核对'].filter(Boolean).join(' · ');
+   node(line,'span',label);
+   if(item.job)node(line,'p','任务编号 '+item.job+(item.server_id?' · 受理编号 '+item.server_id:''),'hint');
+   else if(item.server_id)node(line,'p','受理编号 '+item.server_id,'hint');
+   if(!item.can_check)return;
+   const check=button(line,'核对原回执',async()=>{
+    if(!alive()||batching)return;
+    check.disabled=true;check.textContent='核对中…';
+    try{
+     const result=await query({scope,ref:item.ref});
+     if(alive())paint(line,result.item,scope,true);
+    }catch(e){if(alive()){check.disabled=false;check.textContent='核对原回执';notice.textContent=e.message}}
+   });
+   const notice=node(line,'span','','hint');
+  }
+  const list=button(actions,'查看投递记录',async()=>{
+   if(!alive())return;
+   const view=++generation;
+   batching=false;
+   if(!panel.hidden){panel.hidden=true;list.textContent='查看投递记录';return}
+   panel.hidden=false;panel.replaceChildren();list.disabled=true;list.textContent='正在读取…';
+   try{
+    const data=await query({});
+    if(!alive())return;
+    if(!data.items.length)node(panel,'p','当前账号没有可关联的聊天投递记录。定时发送请到「提醒任务」核对。','hint');
+    else node(panel,'p','仅查询原发送记录，不会重试或恢复发送。受理结果不代表对方已查看。','hint');
+    const pending=data.items.filter(item=>item.can_check&&item.state!=='accepted');
+    const lines=new Map();
+    if(pending.length>1){
+     const progress=node(panel,'p','','hint');
+     let cursor=0,accepted=0,stop=false;
+     const batch=button(panel,'核对全部待确认记录',async()=>{
+      const visible=()=>alive()&&generation===view;
+      if(!visible())return;
+      if(batching){stop=true;batch.disabled=true;batch.textContent='正在停止…';return}
+      if([...lines.values()].some(line=>line.querySelector('button:disabled'))){progress.textContent='请等待当前单条查询完成。';return}
+      batching=true;stop=false;batch.textContent='停止核对';
+      const summary=()=> '已核对 '+cursor+' / '+pending.length+' 条，其中微信服务已受理 '+accepted+' 条。';
+      progress.textContent=summary();
+      try{
+       while(cursor<pending.length&&!stop&&visible()){
+        const item=pending[cursor];
+        const result=await query({scope:data.scope,ref:item.ref});
+        if(!visible())return;
+        if(result.item?.ref!==item.ref)throw new Error('记录已变化，请重新打开投递记录。');
+        paint(lines.get(item.ref),result.item,data.scope,true);
+        if(result.item.state==='accepted')accepted++;
+        cursor++;
+        progress.textContent=summary();
+       }
+      }catch(e){if(visible())progress.textContent=summary()+' '+e.message}
+      finally{
+       if(visible()){
+        batching=false;batch.disabled=false;batch.hidden=cursor===pending.length;
+        batch.textContent='继续核对';
+       }
+      }
+     });
+    }
+    for(const item of data.items){
+     const line=node(panel,'div',undefined,'round-step-content');
+     lines.set(item.ref,line);
+     paint(line,item,data.scope);
+    }
+   }catch(e){if(alive())node(panel,'p',e.message,'hint')}
+   finally{if(alive()){list.disabled=false;list.textContent='收起投递记录'}}
+  });
+ }
  function openRound(round){
-  const popup=window.WechatDialogs.open({title:round.source+' · 执行过程',subtitle:time(round.time)+' · '+round.lifecycle});
+  const popup=window.WechatDialogs.open({title:round.source+' · 执行过程',subtitle:time(round.time)+' · '+roundResult(round)});
   if(!round.system){
    const actions=node(popup.body,'div',undefined,'dialog-actions');
-   const status=node(actions,'span','可以重试原请求或取消本回合；已发送记录保留。','hint');
+   const linked=window.WechatAdmin.getConfig?.()?.desktop_ai?.source==='station';
+   const status=node(actions,'span',linked?'仅继续当前来源的原回合，已发送记录保留。':'可以重试原请求或取消本回合；已发送记录保留。','hint');
    const ids=[...new Set((round.batchMessages?.length?round.batchMessages:round.received).map(item=>item.message_id).filter(Boolean))];
    const payload={thread_id:round.thread_id,message_id:round.triggerMessageID,task_id:round.taskID||'',message_ids:ids};
    const controls=[];
@@ -328,17 +421,34 @@
      for(const item of controls)item.disabled=true;
      status.textContent=mode==='fresh'?'正在从原消息建立全新处理…':mode?'正在重新处理原消息…':'正在取消回合…';
      try{
+      if(mode==='resume'){
+       const result=await window.WechatAdmin.api(path,{method:'POST',json:{thread_id:payload.thread_id,message_id:payload.message_id}});
+       if(!popup.alive())return;
+       status.textContent=result.item.reason||'已核对原回合，请查看执行进度。';
+       for(const item of controls)item.disabled=false;
+       await window.WechatActivity.refresh();
+       return;
+      }
       await window.WechatAdmin.api(path,{method:'POST',json:mode?{...payload,mode}:payload});
       if(!popup.alive())return;
-      status.textContent=mode?'已建立新的执行尝试，请查看执行回合。':'本回合已取消，后续不再处理。';
+      if(!mode){
+       const subtitle=popup.dialog.querySelector('.dialog-heading p');
+       if(subtitle)subtitle.textContent=time(round.time)+' · 已取消后续处理';
+      }
+      status.textContent=mode?'已建立新的执行尝试，请查看执行回合。':'已停止后续处理，已提交的消息仍可能送达。';
       await window.WechatActivity.refresh();
      }catch(e){if(popup.alive()){status.textContent=label+'失败：'+e.message;for(const item of controls)item.disabled=false}}
     });
     controls.push(control);return control;
    };
-   action('带记忆再试','/api/logs/round/retry','with_memory').className='primary';
-   action('无记忆再试','/api/logs/round/retry','fresh').className='secondary';
+   if(linked){
+    action('继续原回合','/api/logs/round/process','resume').className='primary';
+   }else{
+    action('带记忆再试','/api/logs/round/retry','with_memory').className='primary';
+    action('无记忆再试','/api/logs/round/retry','fresh').className='secondary';
+   }
    action('取消回合','/api/logs/round/cancel').className='secondary';
+   roundReceipts(popup,actions,round);
   }
   fillRound(popup.body,round);return popup;
  }
@@ -352,7 +462,8 @@
   node(overview,'span',preview,'round-preview');
   for(const sent of round.sent)if(sent.content)node(overview,'span','发送：'+sent.content,'round-preview round-sent');
   if(!round.batchSize&&round.received.length>1)node(overview,'small','本轮含 '+round.received.length+' 条消息');
-  const outcome=node(summary,'span',undefined,'round-outcome');node(outcome,'span',round.system?'运行记录':round.lifecycle,'round-status');
+  const outcome=node(summary,'span',undefined,'round-outcome');node(outcome,'span',roundResult(round),'round-status');
+  if(round.status==='retrying_model')node(outcome,'small',roundStates.retrying_model);
   const usage=roundUsage(round),tools=roundTools(round);
   node(outcome,'small',[tools.calls?tools.calls+' 次工具':'',round.duration>=1000?(round.duration/1000).toFixed(round.duration<10000?1:0)+' 秒':''].filter(Boolean).join(' / '));
   node(outcome,'small',usage.reported?'Token '+tokenCount(usage.input+usage.output)+(usage.calls>usage.reported?'（部分未记录）':''):'Token 未记录');
@@ -365,14 +476,31 @@
   lastRenderedMinute=Math.floor(Date.now()/60000);
   const pane=$('#log-list'),position=pane.scrollTop,pageY=window.scrollY;
   const anchor=[...pane.children].find(el=>el.getBoundingClientRect().bottom>pane.getBoundingClientRect().top),anchorID=anchor?.dataset.roundId,offset=anchor?anchor.offsetTop-pane.scrollTop:0;
-  pane.replaceChildren();const all=window.WechatRounds.project(dateReady?dateItems:state.items,dateReady?dateTaskStates:state.taskStates,Date.now(),state.inbox,dateReady?dateSendStates:state.sendStates,dateReady?datePlanStates:state.planStates).filter(r=>dateKey(r.time)===$('#log-date').value),filtered=all.filter(matches);
+  const day=$('#log-date').value;
+  pane.replaceChildren();const all=window.WechatRounds.project(dateReady?dateItems:state.items,dateReady?dateTaskStates:state.taskStates,Date.now(),state.inbox,dateReady?dateSendStates:state.sendStates,dateReady?datePlanStates:state.planStates).filter(r=>dateKey(r.time)===day||dateKey(r.updated)===day),filtered=all.filter(matches);
   $('#log-count').textContent=filtered.length+' 个'+($('#log-view').value==='system'?'系统时段':'执行回合');
   const counts={pending:0,active:0,done:0};for(const round of all)if(!round.system)counts[round.group]++;
   for(const [group,count] of Object.entries(counts))$('#round-'+group).textContent=count;
   if(!filtered.length)node(pane,'p','这一天没有匹配的执行回合。','empty');for(const round of filtered)roundRow(pane,round);
   if(anchorID){const restored=[...pane.children].find(el=>el.dataset.roundId===anchorID);pane.scrollTop=restored?restored.offsetTop-offset:position}else pane.scrollTop=position;
  }
- function consume(items,latest=false){for(const item of items){window.WechatNames?.remember(item.thread_id,item.source);window.WechatNames?.remember(item.sender,item.sender_name)}state.items=items;if(dateReady&&$('#log-date').value===today()){const merged=new Map(dateItems.map(x=>[key(x),x]));for(const x of items)if(dateKey(x.time)===today())merged.set(key(x),x);dateItems=[...merged.values()];dateTaskStates={...dateTaskStates,...state.taskStates};dateSendStates={...dateSendStates,...state.sendStates};datePlanStates={...datePlanStates,...state.planStates}}state.pending=null;$('#log-new').hidden=true;render();window.dispatchEvent(new CustomEvent('wechat-admin:activity-updated',{detail:{rounds:rounds()}}));if(latest)$('#log-list').scrollTop=0}
+ function mergeCurrentDate(items, day) {
+  if(day!==today())return items;
+  const merged=new Map(items.map(item=>[key(item),item]));
+  for(const item of state.items)if(dateKey(item.time)===day)merged.set(key(item),item);
+  return [...merged.values()];
+ }
+ function consume(items, latest=false) {
+  for(const item of items){
+   window.WechatNames?.remember(item.thread_id,item.source);
+   window.WechatNames?.remember(item.sender,item.sender_name);
+  }
+  state.items=items;
+  if(dateReady&&$('#log-date').value===today())dateItems=mergeCurrentDate(dateItems,today());
+  render();
+  window.dispatchEvent(new CustomEvent('wechat-admin:activity-updated',{detail:{rounds:rounds()}}));
+  if(latest)$('#log-list').scrollTop=0;
+ }
  async function refresh(force=false){
   if(!window.WechatAdmin?.isAuthenticated()||state.busy)return;
   state.busy=true;const stamp=epoch;$('#refresh-logs').disabled=true;
@@ -399,9 +527,7 @@
    if(inboxChanged)state.inbox=inbox;
    if(!state.ready){state.ready=true;consume(items);return}
    if(items.length===state.items.length&&items.every((item,index)=>key(item)===key(state.items[index]))){if(taskStatesChanged||sendStatesChanged||planStatesChanged||inboxChanged||lastRenderedMinute!==Math.floor(Date.now()/60000)){render();window.dispatchEvent(new CustomEvent('wechat-admin:activity-updated',{detail:{rounds:rounds()}}))}return}
-   if(force===true||$('#log-follow-latest').checked){consume(items,force!==true);return}
-	   state.pending=items;const old=new Set(state.items.map(key)),changed=items.filter(item=>!old.has(key(item))),changedRounds=window.WechatRounds.project(changed);
-	   $('#log-new').textContent=changedRounds.length?'有 '+changedRounds.length+' 组进展，可从侧栏刷新':'执行记录已更新';$('#log-new').hidden=false;window.dispatchEvent(new Event('wechat-admin:activity-pending'));
+   consume(items,$('#log-follow-latest').checked&&$('#log-date').value===today());
   }catch(error){if(stamp===epoch)$('#log-load-error').textContent='读取失败：'+error.message+'。当前内容已保留。'}finally{state.busy=false;$('#refresh-logs').disabled=false}
  }
  ['log-category','log-source','log-view','log-status'].forEach(id=>$('#'+id).addEventListener('change',render));
@@ -416,7 +542,14 @@
    const result=await window.WechatAdmin.api('/api/logs?'+q);
    if(request!==dateEpoch||stamp!==epoch)return;
    items.push(...(result.items||[]));batches+=result.archive_batches||0;dateTaskStates={...dateTaskStates,...(result.task_states||{})};dateSendStates={...dateSendStates,...(result.send_states||{})};datePlanStates={...datePlanStates,...(result.plan_states||{})};state.inbox={loaded:result.inbox_loaded===true,states:result.inbox_states||{}};
-   const seen=new Set();dateItems=items.filter(x=>{const id=key(x);if(seen.has(id))return false;seen.add(id);return true});dateReady=true;render();
+   const seen=new Set();
+   dateItems=mergeCurrentDate(items.filter(x=>{const id=key(x);if(seen.has(id))return false;seen.add(id);return true}),day);
+   if(day===today()){
+    dateTaskStates={...dateTaskStates,...state.taskStates};
+    dateSendStates={...dateSendStates,...state.sendStates};
+    datePlanStates={...datePlanStates,...state.planStates};
+   }
+   dateReady=true;render();
    after=result.next||'';progress.textContent=after?'正在补齐当天历史记录…':'';
   }while(after)}catch(error){if(request===dateEpoch&&stamp===epoch)progress.textContent='当天记录尚未读完，请点击刷新重试。'}
  }
@@ -424,9 +557,9 @@
  refresh=window.WechatRefresh.join(refresh);
  $('#log-date').addEventListener('change',loadDate);
  $('#log-today').addEventListener('click',()=>{$('#log-date').value=today();loadDate()});
- window.WechatRefresh.bind($('#refresh-logs'),async()=>{await refresh();if(state.pending)consume(state.pending);await loadDate()});
+ window.WechatRefresh.bind($('#refresh-logs'),async()=>{await refresh();await loadDate()});
  window.addEventListener('wechat-admin:navigate',event=>{if(event.detail.section==='logs')loadDate()});
- $('#log-follow-latest').addEventListener('change',()=>{if($('#log-follow-latest').checked&&state.pending)consume(state.pending,true)});
+ $('#log-follow-latest').addEventListener('change',()=>{if($('#log-follow-latest').checked&&$('#log-date').value===today())$('#log-list').scrollTop=0});
  window.addEventListener('wechat-admin:logs-refresh',()=>refresh());
  function activitySummary(round){
   if(round.batchSize)return '合并处理 '+round.batchSize+' 条未读消息';
@@ -434,6 +567,6 @@
   const decision=round.timeline.findLast(e=>e.event==='character_decision');
   return decision&&round.status==='silent'?'自主评估 · '+label(decision):'自主发言评估';
  }
- window.WechatActivity={rounds,openRound,openConversation,openSend,roundForMessage,time,activitySummary,status:round=>round.system?'运行记录':window.WechatRounds.groupLabels[round.group],refresh:async()=>{await refresh(true);await loadDate()},loadPending:()=>{if(state.pending)consume(state.pending)}};
- window.addEventListener('wechat-admin:logout',()=>{epoch++;dateEpoch++;dateReady=false;dateItems=[];dateTaskStates={};dateSendStates={};datePlanStates={};$('#log-date').value=today();state.items=[];state.taskStates={};state.sendStates={};state.planStates={};state.inbox={loaded:false,states:{}};state.pending=null;state.ready=false;$('#log-list').replaceChildren();$('#log-search').value='';$('#log-new').hidden=true});
+ window.WechatActivity={rounds,openRound,openConversation,openSend,roundForMessage,time,activitySummary,status:roundResult,refresh:async()=>{await refresh(true);await loadDate()}};
+ window.addEventListener('wechat-admin:logout',()=>{epoch++;dateEpoch++;dateReady=false;dateItems=[];dateTaskStates={};dateSendStates={};datePlanStates={};$('#log-date').value=today();state.items=[];state.taskStates={};state.sendStates={};state.planStates={};state.inbox={loaded:false,states:{}};state.ready=false;$('#log-list').replaceChildren();$('#log-search').value=''});
 })();

@@ -24,6 +24,8 @@ type stationWechatRVCJob struct {
 	ID, Account, Thread, Sender, Trace, Fish, RequestHash string
 	Source                                                companion.SourceRef
 	MediaGrant                                            time.Time
+	Authorization                                         string
+	Input                                                 localArtifactLink
 	Submission                                            publicRVCSubmission
 	State, WAVHash                                        string
 	Bytes                                                 int64
@@ -55,8 +57,7 @@ func (t *stationAttachmentTools) publicRVCTools(ctx context.Context) []mcptools.
 // RVC conversion needs an application-owned task and media delivery adapter.
 // Voice discovery can already use the workstation's current registration.
 func (t *stationAttachmentTools) publicRVCVoicesTool(ctx context.Context) (mcptools.Tool, bool) {
-	if t.projects == nil || t.projects.rvc == nil || t.projectOwnerAllowed == nil ||
-		!t.projectOwnerAllowed(t.trace) || !t.allowed() {
+	if t.wechatAudioStamp(ctx, t.trace, localRVCVoicesTool) == "" {
 		return mcptools.Tool{}, false
 	}
 	record, err := t.projects.home.identity.Read()
@@ -95,7 +96,29 @@ func (t *stationAttachmentTools) rvcJobAllowed(in companion.Input, j stationWech
 	}
 	original := companion.Input{Channel: "wechat", Account: j.Account, Thread: j.Thread, Sender: j.Sender, TraceID: j.Trace, Source: &j.Source}
 	current, ok := t.store.SourceForInput(original)
-	return ok && *current == j.Source
+	if !ok || *current != j.Source || !t.currentAudioReceipt(in, localRVCJobTool, j.Authorization) {
+		return false
+	}
+	return (j.Submission.InputHash == "" || j.Input.SHA256 == j.Submission.InputHash) && t.audioInputCurrent(j.Fish, j.Input)
+}
+
+func (t *stationAttachmentTools) audioInputCurrent(fish string, input localArtifactLink) bool {
+	if !artifactID(input.ID, "work-") {
+		return false
+	}
+	record, err := t.projects.home.identity.Read()
+	if err != nil || record.FishID != fish || record.LocalOwner == nil {
+		return false
+	}
+	access := &localWorkspaceAccess{home: t.projects.home, fishID: fish, ownerID: record.LocalOwner.ID}
+	grant, err := access.resolve()
+	if err != nil {
+		return false
+	}
+	store := access.home.artifacts
+	a, err := store.readRecord(input.ID)
+	return err == nil && a.Owner == grant.OwnerID && a.Fish == grant.FishID && a.SHA256 == input.SHA256 &&
+		store.checkScopedArtifactLineage(a, nil, false, &grant) && store.chat.memoryEvidenceTimeout(a) == nil
 }
 
 func (t *stationAttachmentTools) rvcJobRoot(id string) (*os.Root, error) {
@@ -204,7 +227,7 @@ func (t *stationAttachmentTools) rvcJobView(j stationWechatRVCJob) string {
 	return result
 }
 
-func (t *stationAttachmentTools) callPublicRVCConvert(ctx context.Context, raw json.RawMessage) (string, error) {
+func (t *stationAttachmentTools) callPublicRVCConvert(ctx context.Context, raw json.RawMessage, proof *wechatAudioEvidence) (string, error) {
 	if t.rvcMu == nil {
 		return "", errors.New("微信 RVC 任务暂不可用")
 	}
@@ -230,7 +253,7 @@ func (t *stationAttachmentTools) callPublicRVCConvert(ctx context.Context, raw j
 		return "", errors.New("工作站身份不可用")
 	}
 	hash := sha256.Sum256(raw)
-	j := stationWechatRVCJob{Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender,
+	j := stationWechatRVCJob{Authorization: proof.stamp, Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender,
 		Trace: t.trace.TraceID, Fish: record.FishID, Source: *source, MediaGrant: t.replies[t.trace.Thread],
 		RequestHash: hex.EncodeToString(hash[:]), State: "submitting"}
 	j.ID = j.expectedID()
@@ -238,6 +261,7 @@ func (t *stationAttachmentTools) callPublicRVCConvert(ctx context.Context, raw j
 		if !t.rvcJobAllowed(t.trace, previous) {
 			return "", wechatapp.ErrAttachmentDenied
 		}
+		proof.extra = func(context.Context) bool { return t.rvcJobAllowed(t.trace, previous) }
 		if previous.State == "submitting" {
 			previous.State = "needs_review"
 		}
@@ -254,6 +278,8 @@ func (t *stationAttachmentTools) callPublicRVCConvert(ctx context.Context, raw j
 	if err != nil {
 		return "", err
 	}
+	j.Input = localArtifactLink{ID: in.Artifact, SHA256: bound.artifact.SHA256}
+	proof.extra = func(context.Context) bool { return t.rvcJobAllowed(t.trace, j) }
 	wav, evidence, err := readRVCReference(ctx, bound)
 	if err != nil || evidence.seconds() > 600 {
 		return "", errors.New("RVC 原件不可用或超过 600 秒")
@@ -279,7 +305,7 @@ func (t *stationAttachmentTools) callPublicRVCConvert(ctx context.Context, raw j
 	return t.rvcJobView(j), nil
 }
 
-func (t *stationAttachmentTools) callPublicRVCJob(ctx context.Context, raw json.RawMessage) (string, error) {
+func (t *stationAttachmentTools) callPublicRVCJob(ctx context.Context, raw json.RawMessage, proof *wechatAudioEvidence) (string, error) {
 	if t.rvcMu == nil {
 		return "", errors.New("微信 RVC 任务暂不可用")
 	}
@@ -296,6 +322,7 @@ func (t *stationAttachmentTools) callPublicRVCJob(ctx context.Context, raw json.
 	if err != nil || !t.rvcJobAllowed(t.trace, j) || len(t.publicRVCTools(ctx)) < 3 {
 		return "", wechatapp.ErrAttachmentDenied
 	}
+	proof.extra = func(context.Context) bool { return t.rvcJobAllowed(t.trace, j) }
 	if j.State == "completed" || j.State == "cancelled" || j.State == "failed" && in.Action != "resume" {
 		return t.rvcJobView(j), nil
 	}

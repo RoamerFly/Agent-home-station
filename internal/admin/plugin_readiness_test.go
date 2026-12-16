@@ -47,6 +47,15 @@ func TestPluginPackageReadinessReportsOnlyRequiredFieldLabels(t *testing.T) {
 	if got.State != "needs_configuration" || len(got.MissingRequiredFields) != 1 || got.MissingRequiredFields[0].ID != "api_key" || got.MissingRequiredFields[0].Label != "服务密钥" {
 		t.Fatalf("unexpected overview readiness %#v", got)
 	}
+	installed, err := store.Installed(t.Context(), "speech")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := wechatToolStatus(t.Context(), store, controller, true, installed, true)
+	raw, _ := json.Marshal(view)
+	if err != nil || view.Readiness.State != got.State || strings.Contains(string(raw), "api_key") || strings.Contains(string(raw), "服务密钥") {
+		t.Fatal("private configuration field in Agent status", string(raw), err)
+	}
 	code, body, _ = f.request("GET", "/api/plugin-packages/speech", nil, true, false)
 	var detail struct {
 		Readiness pluginPackageReadiness `json:"readiness"`

@@ -9,6 +9,8 @@ import (
 // account's works. The caller must independently verify ownership and keep a
 // durable submit ledger; this browser adapter cannot establish either fact.
 type DouyinCommentLikeRequest struct {
+	Unlike, Note     bool
+	CreatorAccount   string
 	VideoID          string
 	CommentID        string
 	RootCommentID    string // Empty for a main comment; exact main CID for a reply.

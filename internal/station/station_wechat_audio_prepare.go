@@ -16,7 +16,7 @@ import (
 )
 
 func (t *stationAttachmentTools) publicAudioPrepareTool(ctx context.Context) (mcptools.Tool, bool) {
-	if t.projects == nil || t.projectOwnerAllowed == nil || !t.projectOwnerAllowed(t.trace) || !t.replyAllowed(t.trace) ||
+	if t.wechatAudioStamp(ctx, t.trace, localAudioToolName) == "" ||
 		t.externalMu == nil || t.store == nil || t.dir == "" ||
 		(t.trace.Source == nil || t.trace.Source.MessageType != 49) && (t.trace.QuotedSource == nil || t.trace.QuotedSource.MessageType != 49) {
 		return mcptools.Tool{}, false
@@ -31,7 +31,7 @@ func (t *stationAttachmentTools) publicAudioPrepareTool(ctx context.Context) (mc
 	return mcptools.NewTool(localAudioToolName, "用工作站音频工坊截取当前或引用的整数 PCM WAV 文件，可选保留声道或转为单声道。原件由微信应用核对，输出作为 WAV 文件准备。", `{"type":"object","properties":{"message_id":{"type":"string"},"filename":{"type":"string","maxLength":120},"start_seconds":{"type":"number","minimum":0},"duration_seconds":{"type":"number","exclusiveMinimum":0},"channels":{"type":"string","enum":["preserve","mono"]}},"required":["message_id"],"additionalProperties":false}`), true
 }
 
-func (t *stationAttachmentTools) callPublicAudioPrepare(ctx context.Context, raw json.RawMessage) (string, error) {
+func (t *stationAttachmentTools) callPublicAudioPrepare(ctx context.Context, raw json.RawMessage, proof *wechatAudioEvidence) (string, error) {
 	if _, ok := t.publicAudioPrepareTool(ctx); !ok {
 		return "", wechatapp.ErrAttachmentDenied
 	}
@@ -71,6 +71,7 @@ func (t *stationAttachmentTools) callPublicAudioPrepare(ctx context.Context, raw
 		return "", err
 	}
 	origin := func(ctx context.Context) error { return access.confirmObservationSource(ctx, source, epoch) }
+	proof.extra = func(ctx context.Context) bool { return origin(ctx) == nil }
 	if err := origin(ctx); err != nil {
 		return "", err
 	}
@@ -87,7 +88,7 @@ func (t *stationAttachmentTools) callPublicAudioPrepare(ctx context.Context, raw
 		return "", err
 	}
 	request := publicAudioPrepareRequest{Filename: input.Filename, Start: input.Start, Duration: input.Duration, Channels: input.Channels}
-	j := stationWechatExternalHTTPJob{Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender, Trace: t.trace.TraceID,
+	j := stationWechatExternalHTTPJob{AudioAuthorization: proof.stamp, AudioInput: input.Message, Account: t.trace.Account, Thread: t.trace.Thread, Sender: t.trace.Sender, Trace: t.trace.TraceID,
 		Fish: owner.FishID, Source: *current, Grant: t.grants[t.trace.Thread], MediaGrant: t.replies[t.trace.Thread],
 		Registration: binding, Tool: localAudioToolName, Fingerprint: localCheckpointKey(source),
 		RequestHash: localCheckpointKey(localAudioToolName, source.AssetID(), request), State: "submitting"}
@@ -110,12 +111,15 @@ func (t *stationAttachmentTools) callPublicAudioPrepare(ctx context.Context, raw
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
+	if !t.externalHTTPAllowed(t.trace, j) {
+		return "", wechatapp.ErrAttachmentDenied
+	}
 	if err := t.writeExternalHTTPJob(j, nil); err != nil {
 		return "", err
 	}
 	bound, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() {
+	go func(j stationWechatExternalHTTPJob) {
 		defer close(done)
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
@@ -130,7 +134,7 @@ func (t *stationAttachmentTools) callPublicAudioPrepare(ctx context.Context, raw
 				}
 			}
 		}
-	}()
+	}(j)
 	workDir, err := os.MkdirTemp(t.dir, "audio-prepare-input-")
 	var result publicAudioPrepareResult
 	if err == nil {
@@ -166,6 +170,9 @@ func (t *stationAttachmentTools) callPublicAudioPrepare(ctx context.Context, raw
 	}
 	cancel()
 	<-done
+	if ctx.Err() != nil || !t.externalHTTPAllowed(t.trace, j) {
+		return "", wechatapp.ErrAttachmentDenied
+	}
 	if err != nil {
 		j.State = "needs_review"
 	} else {

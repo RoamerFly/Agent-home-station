@@ -1,0 +1,90 @@
+package bilibili
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"wechat-bot/internal/workbench/reviewdata"
+)
+
+type ReviewSet = reviewdata.ReviewSet
+type ReactionTarget = reviewdata.ReactionTarget
+type ReviewTarget = reviewdata.ReviewTarget
+
+func (s Snapshot) Review(mid string) (ReviewSet, error) {
+	set := ReviewSet{Checked: s.Checked, Targets: map[string]ReviewTarget{}}
+	if !positiveID.MatchString(mid) || s.Checked == 0 {
+		return set, errors.New("请先刷新评论")
+	}
+	if s.Closed {
+		return set, nil
+	}
+	seen := map[string]bool{}
+	for _, row := range s.visible(s.Roots) {
+		root := id(row, "rpid")
+		if !positiveID.MatchString(root) || seen[root] {
+			return set, errors.New("评论编号异常，请刷新评论")
+		}
+		seen[root] = true
+		children := s.visible(s.Threads[root])
+		index := IndexReplies(mid, row, children)
+		for _, child := range children {
+			rid := id(child, "rpid")
+			if !positiveID.MatchString(rid) || seen[rid] || id(child, "root") != root {
+				return set, errors.New("楼层编号异常，请刷新评论")
+			}
+			seen[rid] = true
+		}
+		if !index.Complete() {
+			set.Unknown++
+			continue
+		}
+		add := func(r map[string]any, rootText string) {
+			rid := id(r, "rpid")
+			text := strings.TrimSpace(nested(r, "content", "message"))
+			// Bind a reviewed reply to the original author's identity, parent, text
+			// and thread without exposing additional member IDs to the model.
+			digest := sha256.Sum256([]byte(strings.Join([]string{root, id(row, "mid"), rootText, rid, id(r, "mid"), id(r, "parent"), text}, "\x00")))
+			created, _ := strconv.ParseInt(field(r["ctime"]), 10, 64)
+			t := ReviewTarget{Created: created, ID: rid, Root: root, Text: text, Author: nested(r, "member", "uname"), RootText: rootText, Identity: fmt.Sprintf("%x", digest)}
+			sources := []map[string]any{r}
+			if rid != root {
+				sources = []map[string]any{row, r}
+			}
+			for _, part := range sources {
+				c, _ := part["content"].(map[string]any)
+				links := field(c["image_sources"])
+				if links != "" || c["invalid_image"] == true {
+					t.Identity = fmt.Sprintf("%x", sha256.Sum256([]byte(t.Identity+"\x00"+id(part, "rpid")+"\x00"+links)))
+					if links != "" {
+						t.Pictures += len(strings.Split(links, "\n"))
+					}
+					if c["invalid_image"] == true || c["missing_image"] == true {
+						t.Missing = true
+					}
+					if keys := field(c["image_keys"]); keys != "" {
+						t.Keys += keys + "\n"
+					}
+					if partID := id(part, "rpid"); partID != rid {
+						t.RootPictures = t.Pictures
+					}
+				}
+			}
+			set.Targets[rid] = t
+			if a := field(r["action"]); a == "1" || a == "0" {
+				set.Reactions = append(set.Reactions, ReactionTarget{ReviewTarget: t, Liked: a == "1", Own: index.Own(rid)})
+			}
+			if index.CanReply(rid) && (text != "" || t.Pictures > t.RootPictures) {
+				set.Items = append(set.Items, t)
+			}
+		}
+		add(row, "")
+		for _, child := range children {
+			add(child, nested(row, "content", "message"))
+		}
+	}
+	return set, nil
+}

@@ -184,3 +184,45 @@ func TestMentionObservationWaitsForFinalAcceptedReply(t *testing.T) {
 		t.Fatal("final receipt did not open exactly one observation")
 	}
 }
+
+type ordinaryTimelineSource struct {
+	*fakeSource
+	window func(string, string, int, int) (linuxnative.MessageWindow, error)
+}
+
+func (s *ordinaryTimelineSource) MessageWindow(_ context.Context, thread, id string, before, after int) (linuxnative.MessageWindow, error) {
+	return s.window(thread, id, before, after)
+}
+
+func TestOrdinaryGroupReadsNativePredecessorsWithoutCreatingRequests(t *testing.T) {
+	const thread = "room@chatroom"
+	w, engine, _ := backgroundWorker(t, generationModelFunc(func(context.Context, string, []map[string]string) (string, error) {
+		t.Fatal("collecting group background started model generation")
+		return "", nil
+	}))
+	base := time.Now().UTC()
+	message := func(id, room, body, direction string, offset time.Duration) linuxnative.Message {
+		m := fixtureMessage(id, room, body, direction)
+		m.CreatedAt, m.SenderID = base.Add(offset).Format(time.RFC3339Nano), id
+		return m
+	}
+	member := message("member", thread, "这个视频还有后半段", "incoming", -time.Minute)
+	reply := message("outgoing", thread, "我先总结了前半段", "outgoing", -time.Second)
+	current := message("followup", thread, "补一下", "incoming", 0)
+	foreign := message("foreign", "other@chatroom", "其他群聊", "incoming", -time.Minute)
+	later := message("later", thread, "下一条请求", "incoming", time.Second)
+	w.allowed[thread] = true
+	w.config.MentionHistoryAllowed = func(context.Context, linuxnative.Message) bool { return true }
+	w.source = &ordinaryTimelineSource{fakeSource: &fakeSource{}, window: func(room, anchor string, before, after int) (linuxnative.MessageWindow, error) {
+		if room != thread || anchor != current.ID || before == 0 || after != 0 {
+			t.Fatalf("unexpected native window %s %s %d %d", room, anchor, before, after)
+		}
+		return linuxnative.MessageWindow{Anchor: current, Before: []linuxnative.Message{member, foreign, reply, current, later, member}}, nil
+	}}
+	in := NativeMessageInput(current)
+	w.addOrdinaryGroupContext(t.Context(), engine, current, &in)
+	if rows := in.GroupTimeline; len(rows) != 2 || rows[0].MessageID != member.ID || rows[1].MessageID != reply.ID ||
+		rows[1].Direction != "outgoing" || rows[0].NewRequest || rows[1].NewRequest || len(in.UnreadMessages) != 0 {
+		t.Fatalf("incorrect group timeline: %#v", in.GroupTimeline)
+	}
+}

@@ -11,6 +11,21 @@ import (
 	"wechat-bot/internal/pluginhost"
 )
 
+func TestActivateWorkbenchDoesNotLaunchMissingApp(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	f, _ := localAppInstallFixture(t)
+	const path = "/api/local/apps/wechat/activate"
+	if status, _ := f.request("POST", path, nil, false); status != http.StatusForbidden {
+		t.Fatal("missing CSRF", status)
+	}
+	if status, _ := f.request("POST", path, nil, true); status != http.StatusConflict {
+		t.Fatal("absent window", status)
+	}
+	if row := localCatalogApplication(t, f); row["window_open"] != false {
+		t.Fatal("unexpected window", row)
+	}
+}
+
 func localCatalogApplication(t *testing.T, f *localHomeFixture) map[string]any {
 	t.Helper()
 	code, catalog := f.request("GET", "/api/local/apps/catalog", nil, false)
@@ -52,7 +67,7 @@ func TestLocalAppSourceInstallPreservesEditsAndDoesNotConnect(t *testing.T) {
 	f, home := localAppInstallFixture(t)
 	row := localCatalogApplication(t, f)
 	version := row["version"]
-	if row["source_available"] != true || row["state"] != "source_only" || row["install_state"] != "not_installed" {
+	if row["source_available"] != true || row["catalog_state"] != "source_only" || row["state"] != "source_only" || row["install_state"] != "not_installed" {
 		t.Fatal(row)
 	}
 	in := map[string]any{"digest": row["digest"], "revision": home["revision"]}
@@ -71,7 +86,11 @@ func TestLocalAppSourceInstallPreservesEditsAndDoesNotConnect(t *testing.T) {
 	if row["install_state"] != "installed" || row["installed_version"] != version {
 		t.Fatal("installed state missing", row)
 	}
+	// Editable checkouts no longer ship an empty workspace placeholder.
 	marker := filepath.Join(want, "workspace", "my-tool.txt")
+	if err := os.MkdirAll(filepath.Dir(marker), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(marker, []byte("persistent owner edits"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +171,7 @@ func TestLocalAppCatalogPreservesInstalledStateWithoutSourceAndWhilePaused(t *te
 	// see the checked-out version instead of treating it as disappeared.
 	f.handler.home.appCatalog = t.TempDir()
 	row = localCatalogApplication(t, f)
-	if row["source_available"] != false || row["install_state"] != "installed" || row["installed_version"] != version {
+	if row["source_available"] != false || row["catalog_state"] != "missing" || row["install_state"] != "installed" || row["installed_version"] != version {
 		t.Fatal("missing source hid installed application", row)
 	}
 	if code, out := f.request("POST", "/api/local/home", map[string]any{"action": "pause", "revision": home["revision"]}, true); code != http.StatusOK {

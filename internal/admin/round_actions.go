@@ -142,6 +142,7 @@ func (s *Server) cancelRoundTasks(in roundActionRequest, exceptTask string) ([]a
 		} else if !saved {
 			return nil, errors.New("关联任务状态已变化，请刷新后重试")
 		}
+		s.manager.stopProcessTask(task)
 	}
 	return stopped, s.manager.agent.retireSettled()
 }
@@ -150,6 +151,14 @@ func (s *Server) retryRound(w http.ResponseWriter, r *http.Request) {
 	in, ok := decodeRoundAction(w, r)
 	if !ok {
 		return
+	}
+	if s.manager.bridge != nil {
+		s.manager.op.Lock()
+		defer s.manager.op.Unlock()
+		if s.manager.Config().linked() {
+			fail(w, http.StatusConflict, "连接工作站时请在原回合继续处理，不能转为独立模型任务")
+			return
+		}
 	}
 	if in.Mode != "with_memory" && in.Mode != "fresh" {
 		fail(w, http.StatusBadRequest, "请选择带记忆或无记忆再试")
@@ -171,6 +180,16 @@ func (s *Server) retryRound(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	scope := s.manager.desktopRoundScope()
+	if scope != "" {
+		found, err := s.manager.visitRoundHistory(func(entry LogEntry) bool {
+			return entry.ThreadID == in.ThreadID && entry.MessageID == in.MessageID && entry.DesktopRoundScope == scope && (entry.Event == "message_received" || entry.Event == "round_retry_queued" || entry.Event == "agent_task_started")
+		})
+		if err != nil || !found {
+			fail(w, http.StatusConflict, "此回合的账号或模型来源与当前设置不一致，无法重试")
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	task, err := s.retryTaskFromRound(ctx, in)
@@ -180,6 +199,7 @@ func (s *Server) retryRound(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep the new attempt dormant until the old queues and task are stopped.
 	// Otherwise a busy worker could claim it between the two durable writes.
+	task.DesktopRoundScope = scope
 	task.Next = time.Now().Add(10 * time.Minute)
 	if err := s.manager.agent.task(task); err != nil {
 		fail(w, http.StatusConflict, "重试任务未保存："+err.Error())
@@ -240,6 +260,9 @@ func (s *Server) retryTaskFromRound(ctx context.Context, in roundActionRequest) 
 		if !ok {
 			return agentTask{}, errors.New("原持久任务不存在")
 		}
+		if previous.DailyOccurrence != nil {
+			return agentTask{}, errors.New("每日执行回合沿用原作业和发送编号，请从提醒任务核对本次结果")
+		}
 		originalID = previous.OriginTrace
 	} else {
 		originalID = in.MessageID
@@ -255,7 +278,11 @@ func (s *Server) retryTaskFromRound(ctx context.Context, in roundActionRequest) 
 		(message.ThreadID != taskSourceThread(previous) || previous.Sender != "" && previous.Sender != message.SenderID) {
 		return agentTask{}, errors.New("原始微信消息与执行回合来源不一致")
 	}
-	if err := s.resolveRoundRetryQuote(ctx, &message); err != nil {
+	allowed := s.manager.desktopHistory(ctx)
+	if !allowed(message) {
+		return agentTask{}, errors.New("当前来源无法核对原始微信消息")
+	}
+	if err := s.resolveRoundRetryQuote(ctx, &message, allowed); err != nil {
 		return agentTask{}, err
 	}
 	text := retryNativeText(message)
@@ -291,7 +318,7 @@ func (s *Server) retryTaskFromRound(ctx context.Context, in roundActionRequest) 
 			projected.IncomingMedia[i].Source = *source
 		}
 	}
-	unread, batchMedia, err := s.roundRetryUnread(ctx, in, message)
+	unread, batchMedia, err := s.roundRetryUnread(ctx, in, message, allowed)
 	if err != nil {
 		return agentTask{}, err
 	}
@@ -339,7 +366,7 @@ func retryNativeText(message linuxnative.Message) string {
 // The console supplies only candidate IDs. Every member of a reassembled
 // collection window is read from native WeChat and verified against the same
 // account, conversation and 30-second window before it reaches the new turn.
-func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, anchor linuxnative.Message) ([]companion.ConversationEvent, []companion.IncomingMediaRef, error) {
+func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, anchor linuxnative.Message, allowed func(linuxnative.Message) bool) ([]companion.ConversationEvent, []companion.IncomingMediaRef, error) {
 	if len(in.MessageIDs) < 2 {
 		return nil, nil, nil
 	}
@@ -362,7 +389,10 @@ func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, an
 			msg.ThreadID != anchor.ThreadID || at.Sub(anchorAt) > 30*time.Second || anchorAt.Sub(at) > 30*time.Second {
 			return nil, nil, errors.New("合并消息中有无法核对的原始微信消息")
 		}
-		if err := s.resolveRoundRetryQuote(ctx, &msg); err != nil {
+		if !allowed(msg) {
+			return nil, nil, errors.New("合并消息中有不属于当前模型来源的内容")
+		}
+		if err := s.resolveRoundRetryQuote(ctx, &msg, allowed); err != nil {
 			return nil, nil, err
 		}
 		projected := bot.NativeMessageInput(msg)
@@ -385,7 +415,7 @@ func (s *Server) roundRetryUnread(ctx context.Context, in roundActionRequest, an
 	return result, media, nil
 }
 
-func (s *Server) resolveRoundRetryQuote(ctx context.Context, message *linuxnative.Message) error {
+func (s *Server) resolveRoundRetryQuote(ctx context.Context, message *linuxnative.Message, allowed func(linuxnative.Message) bool) error {
 	if message == nil || !message.IsQuotedText() || message.Quote == nil {
 		return nil
 	}
@@ -401,6 +431,9 @@ func (s *Server) resolveRoundRetryQuote(ctx context.Context, message *linuxnativ
 		quote.Message.AccountID != message.AccountID || quote.Message.ThreadID != message.ThreadID ||
 		quote.Message.ServerID != message.Quote.ServerID || quote.Message.Type != message.Quote.Type {
 		return errors.New("原引用消息当前无法核对，尚未重试")
+	}
+	if !allowed(*quote.Message) {
+		return errors.New("当前账号和模型来源无法核对原引用，尚未重试")
 	}
 	message.ResolvedQuote = quote.Message
 	message.ReplyToSelf = quote.Message.Direction == "outgoing"

@@ -15,6 +15,7 @@ import (
 // The origin is issued from the local chat event. It is not accepted in tool
 // arguments or HTTP payloads, and survives a model or station restart.
 type localPublicationOrigin struct {
+	CreatorDraft bool                          `json:"creator_draft,omitempty"`
 	Request      string                        `json:"request_id"`
 	Source       *companion.SourceRef          `json:"source"`
 	Observations []localPublicationObservation `json:"observations,omitempty"`
@@ -65,23 +66,31 @@ func (h *localChatService) validatePublication(ctx context.Context, job pluginho
 		return errors.New("原作品的家目录授权已变化")
 	}
 	var origin localPublicationOrigin
-	if json.Unmarshal(draft.Origin, &origin) != nil || origin.Source == nil || origin.Request == "" ||
-		origin.Source.Account != grant.FishID || origin.Source.Thread != grant.OwnerID || origin.Source.Sender != grant.OwnerID ||
-		job.Context.SourceVersions[origin.Source.EventID] != origin.Source.Revision ||
-		!h.home.artifacts.sourceValid(localArtifact{Fish: grant.FishID, Owner: grant.OwnerID, Request: origin.Request, Source: origin.Source}) {
+	if json.Unmarshal(draft.Origin, &origin) != nil ||
+
+		(!origin.CreatorDraft && origin.Source == nil) {
 		return errors.New("原作品请求的来源已变化")
 	}
-	store, in, err := h.conversation()
-	if err != nil || in.Account != grant.FishID || in.Sender != grant.OwnerID {
-		return errors.New("原作品请求的主人身份已变化")
-	}
-	in.TraceID, in.Source, in.MessageTime = origin.Request, origin.Source, origin.Source.OccurredAt
-	proofs, err := h.requestMemoryEvidence(ctx, store, in)
-	if err != nil {
-		return err
-	}
-	if len(proofs) > 0 {
-		return errors.New("跨来源查询结果仅供主人私下读取，不能用于应用公开发布")
+	if origin.Source != nil {
+		if origin.Request == "" || origin.Source.Account != grant.FishID || origin.Source.Sender != grant.OwnerID ||
+			!companion.IsLocalOwnerThread(grant.OwnerID, origin.Source.Thread) ||
+			job.Context.SourceVersions[origin.Source.EventID] != origin.Source.Revision ||
+			!h.home.artifacts.sourceValid(localArtifact{Fish: grant.FishID, Owner: grant.OwnerID, Request: origin.Request, Source: origin.Source}) {
+			return errors.New("原作品请求的来源已变化")
+		}
+		store, in, err := h.conversation()
+		if err != nil || in.Account != grant.FishID || in.Sender != grant.OwnerID {
+			return errors.New("原作品请求的主人身份已变化")
+		}
+		in.Thread = origin.Source.Thread
+		in.TraceID, in.Source, in.MessageTime = origin.Request, origin.Source, origin.Source.OccurredAt
+		proofs, err := h.requestMemoryEvidence(ctx, store, in)
+		if err != nil {
+			return err
+		}
+		if len(proofs) > 0 {
+			return errors.New("跨来源查询结果仅供主人私下读取，不能用于应用公开发布")
+		}
 	}
 	for _, observation := range origin.Observations {
 		if h.observations == nil || h.observations.Check(ctx, apphost.ObservationResult{

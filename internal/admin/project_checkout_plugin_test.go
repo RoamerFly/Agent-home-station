@@ -119,3 +119,44 @@ func TestProjectCheckoutPluginRejectsLinkedDestination(t *testing.T) {
 		t.Fatal("linked checkout destination was accepted")
 	}
 }
+
+func TestProjectReviewPluginReportsPinnedHashesWithoutExportingContents(t *testing.T) {
+	_, p := trustedAgent(t)
+	installProjectPluginFixture(t, p)
+	value, err := p.Call(t.Context(), "project_checkout_plugin", json.RawMessage(`{"plugin_id":"project-development"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checkout struct{ Path, Digest string }
+	if json.Unmarshal([]byte(value), &checkout) != nil || checkout.Path == "" {
+		t.Fatal("missing checkout")
+	}
+	for _, name := range []string{"README.md", "review-probe.py"} {
+		if err := os.WriteFile(filepath.Join(checkout.Path, name), []byte("local proof only"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(checkout.Path, "CHANGELOG.md")); err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"plugin_id": projectPluginID, "digest": checkout.Digest, "added_paths": []string{"review-probe.py"}, "limit": 100})
+	out, err := p.Call(t.Context(), projectReviewPluginName, args)
+	var review struct {
+		Changes       []pluginReviewChange
+		TestsVerified bool `json:"tests_verified"`
+	}
+	if err != nil || json.Unmarshal([]byte(out), &review) != nil || review.TestsVerified || strings.Contains(out, "local proof only") {
+		t.Fatal(out, err)
+	}
+	states := map[string]string{}
+	for _, row := range review.Changes {
+		states[row.Path] = row.State
+	}
+	if len(states) != 3 || states["README.md"] != "modified" || states["CHANGELOG.md"] != "missing" || states["review-probe.py"] != "added" {
+		t.Fatal(review.Changes)
+	}
+	bad, _ := json.Marshal(map[string]any{"plugin_id": projectPluginID, "digest": checkout.Digest, "added_paths": []string{"../foreign.txt"}})
+	if _, err := p.Call(t.Context(), projectReviewPluginName, bad); err == nil {
+		t.Fatal("path escape accepted")
+	}
+}

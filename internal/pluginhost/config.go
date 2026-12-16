@@ -191,6 +191,22 @@ func (s *Store) validateUpgradeConfiguration(ctx context.Context, tx *sql.Tx, pr
 	}
 	var oldSchema ConfigSchema
 	if len(private) > 0 {
+		// An upgrade cannot silently assign a saved key to a new route.
+		for _, route := range next.HTTPRoutes {
+			if route.Credential == "" || private[route.Credential] == "" {
+				continue
+			}
+			found := false
+			for _, before := range previous.HTTPRoutes {
+				if sameCredentialRoute(before, values, route, values) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return ErrConfigurationMigrationRequired
+			}
+		}
 		oldSchema, err = readSchema(previous, previousDigest)
 		if err != nil {
 			return ErrConfigurationMigrationRequired
@@ -393,8 +409,8 @@ func (s *Store) saveConfigurationMode(ctx context.Context, id string, input Conf
 	}
 	revision := 0
 	private := map[string]string{}
-	var old []byte
-	err = tx.QueryRowContext(ctx, `SELECT revision,secrets_json FROM configurations WHERE plugin=?`, id).Scan(&revision, &old)
+	var old, priorValues []byte
+	err = tx.QueryRowContext(ctx, `SELECT revision,secrets_json,values_json FROM configurations WHERE plugin=?`, id).Scan(&revision, &old, &priorValues)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return Configuration{}, err
 	}
@@ -403,6 +419,22 @@ func (s *Store) saveConfigurationMode(ctx context.Context, id string, input Conf
 	}
 	if revision != input.Revision {
 		return Configuration{}, ErrRevision
+	}
+	// A blank field preserves credentials only for the same destination.
+	// Use the transaction snapshot, including for generic and idle saves.
+	if len(private) > 0 {
+		var previous map[string]json.RawMessage
+		if json.Unmarshal(priorValues, &previous) != nil || previous == nil {
+			return Configuration{}, ErrConfigurationMigrationRequired
+		}
+		for _, route := range item.Package.HTTPRoutes {
+			if route.EndpointConfig == "" || route.Credential == "" || private[route.Credential] == "" || input.Secrets[route.Credential] != "" || containsString(input.ClearSecrets, route.Credential) {
+				continue
+			}
+			if !sameCredentialRoute(route, previous, route, values) {
+				return Configuration{}, errors.New("更改接口地址时，请重新填写或明确清除对应密钥")
+			}
+		}
 	}
 	for name, value := range input.Secrets {
 		field, ok := schema.Properties[name]

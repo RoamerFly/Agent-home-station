@@ -162,7 +162,7 @@ func ImportLegacySettings(ctx context.Context, sourceAdminDir, targetDir, expect
 	if err = writeLegacySettingsStageFile(stageRoot, "local-model.json", modelData); err != nil {
 		return LegacySettingsPlan{}, err
 	}
-	profiles, err := json.Marshal(localAppPersonaRecord{Version: 1, Apps: map[string]localAppPersona{"wechat": {Revision: 1, Persona: loaded.appPersona}}})
+	profiles, err := json.Marshal(localAppPersonaRecord{Version: 1, Apps: map[string]storedAppPersona{"wechat": {Revision: 1, Persona: loaded.appPersona}}})
 	if err != nil {
 		return LegacySettingsPlan{}, err
 	}

@@ -12,7 +12,7 @@
   if ([...document.querySelectorAll('input[type=password],form[action*="login"],iframe[src*="captcha"],iframe[src*="verify"]')].some(visible)) {
     return {...page, login: true};
   }
-  if (input.action !== 'query' && input.action !== 'reveal' && input.action !== 'submit') return {invalid: true};
+  if (input.action !== 'query' && input.action !== 'locate' && input.action !== 'reveal' && input.action !== 'submit') return {invalid: true};
   const nativeSelector = 'div.dIlRe7ZV';
   const itemSelector = '[data-e2e="comment-item"]';
   const owner = node => node.closest(itemSelector) || node.closest(nativeSelector);
@@ -57,6 +57,15 @@
     return {...page, code: 'comment_unavailable'};
   }
   const card = cards[0];
+  const root = card.parentElement?.closest(itemSelector);
+  if (input.rootID) {
+    const markers = root && [...root.querySelectorAll('[id^="tooltip_"]')].filter(node => own(node,root));
+    if (!root || root.parentElement?.closest(itemSelector) || card.closest('.replyContainer')?.closest(itemSelector) !== root ||
+        markers.length !== 1 || markers[0].id !== 'tooltip_' + input.rootID ||
+        (root.hasAttribute('data-comment-id') && root.getAttribute('data-comment-id') !== input.rootID)) {
+      return {...page, code:'comment_identity_ambiguous'};
+    }
+  } else if (root || card.closest('.replyContainer')) return {...page, code:'comment_identity_ambiguous'};
   const explicit = card.getAttribute('data-comment-id');
   const tooltips = [...card.querySelectorAll('[id^="tooltip_"]')].filter(node => own(node, card));
   if (tooltips.length > 1 || (explicit && explicit !== input.commentID) ||
@@ -77,6 +86,7 @@
   if (identities[0] !== input.authorID) return {...page, code: 'comment_author_changed'};
   const bodies = [...card.querySelectorAll('[data-e2e="comment-content"],.FduGc_lz')].filter(node => own(node, card) && visible(node));
   if (bodies.length !== 1) return {...page, code: 'comment_text_unavailable'};
+  if (input.action === 'locate') return {...page, card, body:bodies[0]};
   if ((bodies[0].innerText || bodies[0].textContent || '').trim() !== input.text.trim()) {
     return {...page, code: 'comment_changed'};
   }
@@ -103,8 +113,7 @@
     };
     const before = state();
     if (before === null) return {...page, code: 'comment_like_state_unavailable'};
-    if (before) return {...page, liked: true};
-    if (input.action !== 'submit') return {...page, liked: false};
+    if (before !== !!input.unlike || input.action !== 'submit') return {...page, liked: before};
     first.click();
     return {...page, clicked: true, liked: state() === true};
   }
@@ -125,8 +134,7 @@
   };
   const before = state();
   if (before === null) return {...page, code: 'comment_like_state_unavailable'};
-  if (before) return {...page, liked: true};
-  if (input.action !== 'submit') return {...page, liked: false};
+  if (before !== !!input.unlike || input.action !== 'submit') return {...page, liked: before};
   control.click();
   // A single click is permitted. The caller may only query after this point.
   return {...page, clicked: true, liked: state() === true};

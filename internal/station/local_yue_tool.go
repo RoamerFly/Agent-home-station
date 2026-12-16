@@ -44,6 +44,8 @@ type localYuEInvocation struct {
 	grant          localWorkspaceGrant
 	installed      pluginhost.InstalledPackage
 	configRevision string
+	proof          *localAudioProof
+	deployment     localYuEDeployment
 }
 
 func (t *localToolSet) localYuETools(ctx context.Context) []mcptools.Tool {
@@ -52,7 +54,7 @@ func (t *localToolSet) localYuETools(ctx context.Context) []mcptools.Tool {
 		return nil
 	}
 	grant, err := t.access.resolve()
-	if err != nil {
+	if err != nil || !t.audioAllowed(ctx, localYuEStartTool, grant) {
 		return nil
 	}
 	host, err := s.forFish(grant.FishID)
@@ -97,6 +99,10 @@ func (t *localToolSet) callLocalYuE(ctx context.Context, name string, raw json.R
 	if err != nil {
 		return "", err
 	}
+	cancelOnly := audioCancellation(name, raw)
+	if !t.audioAllowed(ctx, name, grant) && !(cancelOnly && t.audioControlAllowed(ctx, grant)) {
+		return "", errAudioAccess
+	}
 	host, err := s.forFish(grant.FishID)
 	if err != nil {
 		return "", err
@@ -110,10 +116,26 @@ func (t *localToolSet) callLocalYuE(ctx context.Context, name string, raw json.R
 		return "", err
 	}
 	e := localYuEInvocation{tool: t, host: host, grant: grant, installed: installed, configRevision: strconv.Itoa(cfg.Revision)}
-	if name == localYuEJobTool {
-		return e.jobAction(ctx, raw)
+	if cancelOnly {
+		result, err := e.jobAction(ctx, raw)
+		if !t.audioControlAllowed(ctx, grant) {
+			return "", errAudioAccess
+		}
+		return result, err
 	}
-	return e.start(ctx, raw)
+	e.deployment, err = s.yue.Info(ctx, grant.FishID)
+	if err != nil || e.deployment.Binding == "" {
+		return "", errors.New("请检查本机 YuE 部署登记")
+	}
+	proof := audioProof(grant, name, installed, e.deployment)
+	e.proof = &proof
+	var result string
+	if name == localYuEJobTool {
+		result, err = e.jobAction(ctx, raw)
+	} else {
+		result, err = e.start(ctx, raw)
+	}
+	return t.audioResult(ctx, proof, result, err)
 }
 
 type localYuEGenerateInput struct {
@@ -139,7 +161,7 @@ func (e localYuEInvocation) start(ctx context.Context, raw json.RawMessage) (str
 		return "", errors.New("请提供原创或参考模式、风格、歌词和时长，参考模式需指定本机成品")
 	}
 	t, g := e.tool, e.grant
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: g.FishID, Thread: g.OwnerID, Sender: g.OwnerID, TraceID: t.traceID})
+	source, ok := t.artifactSource(g)
 	if !ok {
 		return "", errors.New("本轮来源已变化")
 	}
@@ -147,13 +169,16 @@ func (e localYuEInvocation) start(ctx context.Context, raw json.RawMessage) (str
 		Key: localCheckpointKey(localYuEStartTool, source.EventID, source.Revision, in)}
 	for _, previous := range t.run.Operations {
 		if previous.Key == op.Key {
+			job, err := e.host.store.JobByRequest(ctx, localYuEPackage, g.OwnerID, op.Key)
+			var saved localYuEJobInput
+			if err != nil || !e.matches(job) || json.Unmarshal(job.Arguments, &saved) != nil || saved.Origin == nil || *saved.Origin != *source || saved.Binding != e.deployment.Binding {
+				return "", errAudioAccess
+			}
+			e.proof.yue = &saved
 			return localProcessJSON(t.checkpointView(previous, g))
 		}
 	}
-	deploy, err := t.projectTools.yue.Info(ctx, g.FishID)
-	if err != nil {
-		return "", errors.New("请检查本机 YuE 部署登记")
-	}
+	deploy := e.deployment
 	request := stationyue.Request{Mode: in.Mode, Style: *in.Style, Lyrics: *in.Lyrics, DurationSeconds: in.Duration,
 		MinDurationSeconds: in.Minimum, TextGuidanceScale: in.Guidance, VocalGender: in.Gender,
 		PlanningMode: in.Planning, ReferenceMode: in.RefMode, Sampling: in.Sampling}
@@ -165,6 +190,7 @@ func (e localYuEInvocation) start(ctx context.Context, raw json.RawMessage) (str
 		request.Seed = *in.Seed
 	}
 	args := localYuEJobInput{Origin: source, Trace: t.traceID, Binding: deploy.Binding, Request: request}
+	e.proof.yue = &args
 	versions := map[string]int{source.EventID: source.Revision}
 	var reference []byte
 	if in.Reference != "" {
@@ -213,9 +239,17 @@ func (e localYuEInvocation) authorize(call pluginhost.Invocation) error {
 }
 
 func (e localYuEInvocation) checkSource(ctx context.Context, args localYuEJobInput) error {
+	if err := e.tool.checkAppObservations(ctx); err != nil {
+		return err
+	}
+	return e.checkOriginal(ctx, args)
+}
+
+func (e localYuEInvocation) checkOriginal(ctx context.Context, args localYuEJobInput) error {
 	t, g := e.tool, e.grant
 	artifacts := t.access.home.artifacts
-	if args.Origin == nil || t.run.CheckSource(ctx) != nil || !t.access.current(g) ||
+	if args.Origin == nil || !g.ownsProjectSource(args.Origin) || !t.audioAllowed(ctx, localYuEJobTool, g) ||
+		(args.Request.Mode == stationyue.ModeCover) != (args.Reference != nil) ||
 		!artifacts.sourceValid(localArtifact{Fish: g.FishID, Owner: g.OwnerID, Request: args.Trace, Source: args.Origin}) {
 		return errors.New("YuE 原请求或本机授权已变化")
 	}
@@ -225,7 +259,7 @@ func (e localYuEInvocation) checkSource(ctx context.Context, args localYuEJobInp
 			return errors.New("YuE 原参考成品的来源或内容已变化")
 		}
 	}
-	return t.checkProjectRequestMemory(ctx, args.Trace, args.Origin)
+	return t.checkOriginalRequestMemory(ctx, args.Trace, args.Origin)
 }
 
 func (e localYuEInvocation) submitYuE(ctx context.Context, job pluginhost.Job, args localYuEJobInput, deploy localYuEDeployment, reference []byte) pluginhost.Job {
@@ -328,14 +362,15 @@ func (t *localToolSet) yueCheckpointView(op companion.LocalToolCheckpoint, g loc
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if t.projectTools == nil || t.run == nil || t.run.CheckSource(ctx) != nil {
+	if t.projectTools == nil || t.projectTools.yue == nil || !t.audioAllowed(ctx, localYuEStartTool, g) {
 		return view
 	}
 	host, err := t.projectTools.forFish(g.FishID)
 	if err != nil {
 		return view
 	}
-	if _, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localYuEPackage, capability: localYuECapability}); err != nil {
+	installed, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localYuEPackage, capability: localYuECapability})
+	if err != nil {
 		return view
 	}
 	job, err := host.store.JobByRequest(ctx, localYuEPackage, g.OwnerID, op.Key)
@@ -343,9 +378,18 @@ func (t *localToolSet) yueCheckpointView(op companion.LocalToolCheckpoint, g loc
 		return view
 	}
 	var args localYuEJobInput
-	if json.Unmarshal(job.Arguments, &args) != nil || (localYuEInvocation{tool: t, grant: g}).checkSource(ctx, args) != nil {
+	cfg, err := host.store.Configuration(ctx, localYuEPackage)
+	e := localYuEInvocation{tool: t, grant: g, installed: installed, configRevision: strconv.Itoa(cfg.Revision)}
+	if err != nil || !e.matches(job) || json.Unmarshal(job.Arguments, &args) != nil || e.checkSource(ctx, args) != nil {
 		return view
 	}
+	deploy, err := t.projectTools.yue.Info(ctx, g.FishID)
+	if err != nil || deploy.Binding == "" || deploy.Binding != args.Binding {
+		return view
+	}
+	proof := audioProof(g, op.Tool, installed, deploy)
+	proof.yue = &args
+	t.audioEvidence = append(t.audioEvidence, proof)
 	view = yueJobView(job)
 	view["tool"], view["recovered"] = op.Tool, true
 	return view

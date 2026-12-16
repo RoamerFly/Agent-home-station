@@ -10,6 +10,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -248,6 +249,7 @@ func (a stationAttachmentAccess) DownloadAttachment(ctx context.Context, thread,
 }
 
 type stationAttachmentTools struct {
+	queuePath           string
 	crossHost           *stationWechat
 	crossConnection     string
 	cross               *stationWechatCrossTurn
@@ -274,6 +276,11 @@ type stationAttachmentTools struct {
 	shareProgress       func(string, string, string)
 	projects            *localProjectTools
 	projectOwnerAllowed func(companion.Input) bool
+	projectScope        *wechatProjectScope
+	projectUsed         *wechatProjectGrant
+	readers             *readerTurn
+	fileTurn            wechatFileTurn
+	audioUsed           []wechatAudioEvidence
 	speechMu            *sync.Mutex
 	yueMu               *sync.Mutex
 	comfyMu             *sync.Mutex
@@ -282,7 +289,7 @@ type stationAttachmentTools struct {
 }
 
 func (t *stationAttachmentTools) AutonomousActions() bool {
-	return len(t.grants) != 0 || len(t.reads) != 0
+	return len(t.grants) != 0 || len(t.reads) != 0 || t.projectScope != nil && len(t.projectScope.read) > 0
 }
 
 func (t *stationAttachmentTools) ForkTools() companion.ToolAccess {
@@ -292,12 +299,20 @@ func (t *stationAttachmentTools) ForkTools() companion.ToolAccess {
 	copy.readCursors = wechatapp.HistoryCursors{}
 	copy.legacyReadCursors = nil
 	copy.cross = nil
+	copy.projectUsed = nil
+	copy.readers = nil
+	copy.fileTurn = wechatFileTurn{}
+	copy.audioUsed = nil
 	return &copy
 }
 
 func (t *stationAttachmentTools) SetTrace(in companion.Input) {
 	t.trace, t.prepared, t.readCursors, t.legacyReadCursors = in, nil, wechatapp.HistoryCursors{}, nil
 	t.cross = nil
+	t.projectUsed = nil
+	t.readers = nil
+	t.fileTurn = wechatFileTurn{}
+	t.audioUsed = nil
 }
 
 func (t *stationAttachmentTools) allowed() bool {
@@ -316,7 +331,7 @@ func (t *stationAttachmentTools) replyAllowed(in companion.Input) bool {
 }
 
 func (t *stationAttachmentTools) List(ctx context.Context) ([]mcptools.Tool, error) {
-	if err := t.checkCrossResults(ctx); err != nil {
+	if err := t.ValidateGenerationSources(ctx); err != nil {
 		return nil, err
 	}
 	if ctx.Err() != nil {
@@ -354,6 +369,12 @@ func (t *stationAttachmentTools) List(ctx context.Context) ([]mcptools.Tool, err
 	tools = append(tools, t.publicYuETools(ctx)...)
 	tools = append(tools, t.publicRVCTools(ctx)...)
 	tools = append(tools, t.publicExternalCatalogTools(ctx)...)
+	if t.readers == nil {
+		t.bindReaders(ctx)
+	}
+	tools = append(tools, t.wechatProjectTools(ctx)...)
+	tools = append(tools, t.listWechatFiles(ctx)...)
+	tools = append(tools, t.readers.tools(ctx)...)
 	tools = append(tools, t.publicAudioCppTools(ctx)...)
 	if tool, ok := t.publicAudioPrepareTool(ctx); ok {
 		tools = append(tools, tool)
@@ -415,7 +436,7 @@ func stationImageRef(ref *companion.SourceRef) bool {
 }
 
 func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	if err := t.checkCrossResults(ctx); err != nil {
+	if err := t.ValidateGenerationSources(ctx); err != nil {
 		return "", err
 	}
 	if name == stationWechatCrossToolName {
@@ -423,6 +444,15 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	}
 	if t.trace.PrivateQuote != "" || t.cross != nil && t.cross.Required {
 		return "", errors.New("跨会话查询结果仅供本轮私聊答复，其他工具请另起请求")
+	}
+	if name == nativeExternalName || name == nativeComfyName || name == nativeMusicName || name == nativeWebName || name == nativeShareName {
+		return t.readers.call(ctx, name, raw)
+	}
+	if strings.HasPrefix(name, wechatFilePrefix) {
+		return t.callWechatFile(ctx, name, raw)
+	}
+	if name == localCheckoutName || wechatProjectPermission(name) != "" {
+		return t.callWechatProject(ctx, name, raw)
 	}
 	if name == stationWechatForwardToolName {
 		return t.forwardOriginalFile(ctx, raw)
@@ -469,11 +499,10 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	if name == "wechat_work_reply" {
 		return t.workReply(ctx, raw)
 	}
-	if name == localTTSStartTool {
-		return t.callPublicSpeech(ctx, raw)
-	}
-	if name == localTTSVoicesTool {
-		return t.callPublicSpeechVoices(ctx, raw)
+	switch name {
+	case localTTSStartTool, localTTSVoicesTool, localRVCVoicesTool, localRVCStartTool, localRVCJobTool,
+		localAudioCppModelsTool, localAudioCppSynthesizeTool, localAudioCppTranscribeTool, localAudioToolName, localYuEStartTool, localYuEJobTool:
+		return t.callWechatAudio(ctx, name, raw)
 	}
 	if name == localComfyListTool {
 		return t.callPublicComfyWorkflows(ctx, raw)
@@ -484,21 +513,6 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	if name == localComfyJobTool {
 		return t.callPublicComfyJob(ctx, raw)
 	}
-	if name == localYuEStartTool {
-		return t.callPublicYuEGenerate(ctx, raw)
-	}
-	if name == localYuEJobTool {
-		return t.callPublicYuEJob(ctx, raw)
-	}
-	if name == localRVCVoicesTool {
-		return t.callPublicRVCVoices(ctx, raw)
-	}
-	if name == localRVCStartTool {
-		return t.callPublicRVCConvert(ctx, raw)
-	}
-	if name == localRVCJobTool {
-		return t.callPublicRVCJob(ctx, raw)
-	}
 	if name == localExternalHTTPCall {
 		return t.callPublicExternalHTTP(ctx, raw)
 	}
@@ -507,12 +521,6 @@ func (t *stationAttachmentTools) Call(ctx context.Context, name string, raw json
 	}
 	if name == localExternalMCPList || name == localExternalMCPCall {
 		return t.callPublicExternalMCP(ctx, name, raw)
-	}
-	if name == localAudioCppModelsTool || name == localAudioCppSynthesizeTool || name == localAudioCppTranscribeTool {
-		return t.callPublicAudioCpp(ctx, name, raw)
-	}
-	if name == localAudioToolName {
-		return t.callPublicAudioPrepare(ctx, raw)
 	}
 	if name == localExternalHTTPList || name == localExternalTaskList || name == localExternalMCPServers {
 		return t.callPublicExternalCatalog(ctx, name, raw)

@@ -127,6 +127,9 @@ func (c *Controller) Invoke(ctx context.Context, req CallRequest, policy CallPol
 	// alive forever.
 	c.touch(req.Plugin)
 	failureStage := pluginhost.JobFailureDispatch
+	if callErr != nil && ctx.Err() == nil && c.host.Status(req.Plugin).State == "failed" {
+		failureStage = pluginhost.JobFailureProcessExit
+	}
 	var verified VerifiedResult
 	if callErr == nil {
 		failureStage = pluginhost.JobFailureAuthority

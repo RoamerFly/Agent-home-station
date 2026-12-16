@@ -139,13 +139,23 @@ func (s *Store) Protect(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, value, ok := s.Lookup(r)
 		if !ok {
-			Fail(w, http.StatusUnauthorized, "请先登录管理页面")
+			Respond(w, http.StatusUnauthorized, map[string]string{
+				"error": "请先登录管理页面",
+				"code":  "session_required",
+			})
 			return
 		}
 		if r.Method != http.MethodGet {
-			header := r.Header.Get("X-CSRF-Token")
-			if !s.sameOrigin(r) || subtle.ConstantTimeCompare([]byte(header), []byte(value.CSRF)) != 1 {
+			if !s.sameOrigin(r) {
 				Fail(w, http.StatusForbidden, "页面验证失效，请刷新后重试")
+				return
+			}
+			header := r.Header.Get("X-CSRF-Token")
+			if subtle.ConstantTimeCompare([]byte(header), []byte(value.CSRF)) != 1 {
+				Respond(w, http.StatusForbidden, map[string]string{
+					"error": "页面验证失效，请刷新后重试",
+					"code":  "csrf_mismatch",
+				})
 				return
 			}
 		}

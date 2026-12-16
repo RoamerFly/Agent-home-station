@@ -41,11 +41,11 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	tools = append(tools, p.documentTools()...)
 	tools = append(tools, p.memoryTools()...)
 	tools = append(tools, p.voiceTools()...)
-	if p.workspaceExecutionAllowed() {
+	if p.diagnosticsAllowed() {
 		tools = append(tools, diagnosticsTool())
 	}
 	if p.workspaceExecutionAllowed() {
-		tools = append(tools, agentTool("station_comfy", "使用 ComfyUI：run 提交工作流；入队失败时用 files 列出实际模型目录和工作流、读取图文件，再用 files/write 修改与 register 更新登记。files/register 的具体参数放 arguments；files 用 root=model_library 查询 F 盘模型，或 root=home、path=templates/comfyui/... 读写工作流，修改已有文件需 expected_sha256。models 查模型，workflows 查工作流参数，status 直接查询最近作业；job 可指定 job_id 查询队列位置、当前节点和采样步数，取消必须指定 job_id；进度百分比只表示当前节点，不代表整段作品，attach 暂存微信附件。run 可用 source_message_id、source_path 或 own_mini 上传参考图，可传 duration_seconds。h3-image-to-video 用原图作首帧；h3-universal-single 可同时传 source_message_id 参考图与 source_video_message_id 参考视频，h3-universal-multi 可上传多张图并传 inputs.input_image_2/3；h3-image-reference-to-video 用角色参考。模型清单与本地路径仅向管理员披露。", `{"type":"object","properties":{"action":{"type":"string","enum":["workflows","models","files","register","author","upload","run","job","status","attach"]},"arguments":{"type":"object","additionalProperties":true},"source_message_id":{"type":"string"},"source_path":{"type":"string"},"source_video_message_id":{"type":"string"},"source_video_path":{"type":"string"},"own_mini":{"type":"boolean"},"fish_home":{"type":"boolean"},"duration_seconds":{"type":"number","minimum":0.1},"workflow_id":{"type":"string"},"inputs":{"type":"object","additionalProperties":{"type":["string","integer","number","boolean"]}},"job_id":{"type":"string"},"job_action":{"type":"string","enum":["status","cancel"]},"artifact_id":{"type":"string"},"category":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0},"goal":{"type":"string"}},"required":["action"],"additionalProperties":false}`))
+		tools = append(tools, agentTool("station_comfy", "使用 ComfyUI。run 提交工作流，普通会话只使用共享工作流。仅已绑定的主人私聊可查看模型元数据、读文件，有写权限时可编辑、登记个人图。files/register 的具体参数放 arguments。files 先用 action=roots 查询目录，root=home、path=templates/comfyui/... 读写工作流，修改已有文件需 expected_sha256。models 查模型，workflows 查工作流参数，status 查当前账号、会话和发起人的最近作业。job 可指定 job_id 查询队列位置、当前节点和采样步数，取消必须指定 job_id；进度百分比只表示当前节点，不代表整段作品，attach 仅暂存本会话本人作业的成品。引用 upload 返回的文件名时须使用同一会话和发起人。run 可用 source_message_id、source_path 或 own_mini 上传参考图，可传 duration_seconds。h3-image-to-video 用原图作首帧；h3-universal-single 可同时传 source_message_id 参考图与 source_video_message_id 参考视频，h3-universal-multi 可上传多张图并传 inputs.input_image_2/3；h3-image-reference-to-video 用角色参考。模型清单与本地路径仅向管理员披露。", `{"type":"object","properties":{"action":{"type":"string","enum":["workflows","models","files","register","author","upload","run","job","status","attach"]},"arguments":{"type":"object","additionalProperties":true},"source_message_id":{"type":"string"},"source_path":{"type":"string"},"source_video_message_id":{"type":"string"},"source_video_path":{"type":"string"},"own_mini":{"type":"boolean"},"fish_home":{"type":"boolean"},"duration_seconds":{"type":"number","minimum":0.1},"workflow_id":{"type":"string"},"inputs":{"type":"object","additionalProperties":{"type":["string","integer","number","boolean"]}},"job_id":{"type":"string"},"job_action":{"type":"string","enum":["status","cancel"]},"artifact_id":{"type":"string"},"category":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0},"goal":{"type":"string"}},"required":["action"],"additionalProperties":false}`))
 	}
 	if p.privileged() || p.workspaceExecutionAllowed() {
 		tools = append(tools, agentTool("music_service_start", "启动本机 YuE/RVC 受管服务；查询 music_service_status 就绪后续办原任务。", `{"type":"object","properties":{},"additionalProperties":false}`))
@@ -53,12 +53,19 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	}
 	projectTools := p.projectPluginTools(context.Background())
 	tools = append(tools, projectTools...)
-	projectWriteVisible := false
+	projectWriteVisible, snapshotWriteVisible := false, false
 	for _, tool := range projectTools {
 		projectWriteVisible = projectWriteVisible || tool.Name == "project_create"
+		snapshotWriteVisible = snapshotWriteVisible || tool.Name == "server_write"
 	}
 	if p.workspaceExecutionAllowed() && (c.Host.Mode == "files" || c.Host.Mode == "full") && projectWriteVisible {
-		tools = append(tools, agentTool("project_checkout_plugin", "Create or reopen an editable source copy of an installed plugin in the fish's conversation workspace. Copies verified package files only and preserves existing edits. Input {plugin_id:string}.", `{"type":"object","properties":{"plugin_id":{"type":"string"}},"required":["plugin_id"],"additionalProperties":false}`))
+		tools = append(tools, agentTool("project_checkout_plugin", "Create or reopen an editable source copy of an installed plugin in the fish's conversation workspace. Copies verified package files only and preserves existing edits. Pass package_digest from server_status to pin a version. Input {plugin_id:string,package_digest?:string}.", `{"type":"object","properties":{"plugin_id":{"type":"string"},"package_digest":{"type":"string","minLength":64,"maxLength":64}},"required":["plugin_id"],"additionalProperties":false}`))
+	}
+	if projectWriteVisible && p.privileged() {
+		tools = append(tools, projectReviewPluginTool())
+	}
+	if snapshotWriteVisible && p.servicePluginsAllowed() && p.serviceWebAllowed("web.read") && p.installedWebCapability(context.Background(), "web.read") == nil {
+		tools = append(tools, projectPublicInputTool())
 	}
 	for _, tool := range p.projectTools() {
 		if tool.Name == "project_create" && (!p.workspaceExecutionAllowed() || (c.Host.Mode != "files" && c.Host.Mode != "full")) {
@@ -71,7 +78,7 @@ func (p *permittedTools) workspaceAgentTools() []mcptools.Tool {
 	tools = append(tools, agentTool("agent_clock", "Read current local time and timezone before scheduling. Create reminders only for an explicit future time; immediate work continues in its current task. Input {}.", `{"type":"object","properties":{},"additionalProperties":false}`))
 	if c.TasksEnabled {
 		tools = append(tools, reminderTool())
-		tools = append(tools, agentTool("agent_tasks", "查询持久任务：active（默认，含检查点）或 history（已结束，可搜索、分页）。续办旧主题时先查已有任务。主人可跨会话，其他人限本会话。", `{"type":"object","properties":{"status":{"type":"string","enum":["active","history"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"additionalProperties":false}`), agentTool("agent_task", "用 key 创建或 id 更新持续任务；当前任务续办沿用 ID。pending/waiting 仅用于已有异步作业或待确认投递；普通搜索失败当轮处理，不建延迟任务。用户更换视频参考图时，以 origin_message_id、图片和纠错消息 source_message_ids 及 corrected_request=true 重开原任务。completed/cancelled/needs_review 结束。", `{"type":"object","properties":{"id":{"type":"string"},"key":{"type":"string"},"title":{"type":"string"},"checkpoint":{"type":"string"},"state":{"type":"string","enum":["pending","waiting","completed","cancelled","needs_review"]},"delay_seconds":{"type":"integer","minimum":0},"origin_message_id":{"type":"string"},"source_thread_id":{"type":"string"},"source_message_ids":{"type":"array","items":{"type":"string"},"maxItems":50},"delivery_thread_id":{"type":"string"},"target_task_id":{"type":"string"},"corrected_request":{"type":"boolean"}},"required":["checkpoint","state"],"additionalProperties":false}`))
+		tools = append(tools, agentTool("agent_tasks", "查询持久任务：active（默认，含检查点）或 history（已结束，可搜索、分页）。续办旧主题时先查已有任务。主人获授权后可跨会话，其他人限本会话。群内他人音乐任务只返回作业进度。", `{"type":"object","properties":{"status":{"type":"string","enum":["active","history"]},"query":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"additionalProperties":false}`), agentTool("agent_task", "用 key 创建或 id 更新持续任务；当前任务续办沿用 ID。pending/waiting 仅用于已有异步作业或待确认投递；普通搜索失败当轮处理，不建延迟任务。用户更换视频参考图时，以 origin_message_id、图片和纠错消息 source_message_ids 及 corrected_request=true 重开原任务。completed/cancelled/needs_review 结束。", `{"type":"object","properties":{"id":{"type":"string"},"key":{"type":"string"},"title":{"type":"string"},"checkpoint":{"type":"string"},"state":{"type":"string","enum":["pending","waiting","completed","cancelled","needs_review"]},"delay_seconds":{"type":"integer","minimum":0},"origin_message_id":{"type":"string"},"source_thread_id":{"type":"string"},"source_message_ids":{"type":"array","items":{"type":"string"},"maxItems":50},"delivery_thread_id":{"type":"string"},"target_task_id":{"type":"string"},"corrected_request":{"type":"boolean"}},"required":["checkpoint","state"],"additionalProperties":false}`))
 	}
 	if !p.privileged() {
 		return tools
@@ -121,7 +128,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 	if !p.agentToolEnabled(name) {
 		return "", toolInputError("当前用户、会话或预演没有此项权限")
 	}
-	if strings.HasPrefix(name, "server_") || strings.HasPrefix(name, "voice_library_") || name == "agent_owner_report" {
+	if strings.HasPrefix(name, "server_") || strings.HasPrefix(name, "voice_library_") || name == "agent_owner_report" || name == projectPublicInputName || name == projectReviewPluginName {
 		p.privateDiagnostics = true
 	}
 	if err := ctx.Err(); err != nil {
@@ -161,6 +168,12 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 	if name == "station_comfy" {
 		return p.callStationComfy(ctx, args)
 	}
+	if name == projectPublicInputName {
+		return p.callProjectPublicInput(ctx, args)
+	}
+	if name == projectReviewPluginName {
+		return p.reviewPluginCheckout(ctx, args)
+	}
 	if name == "project_checkout_plugin" {
 		return p.checkoutPluginSource(ctx, args)
 	}
@@ -168,7 +181,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		return p.callVoiceLibrary(ctx, name, args)
 	}
 	if name == "agent_diagnostics" {
-		return p.callDiagnostics(args)
+		return p.callDiagnostics(ctx, args)
 	}
 	if strings.HasPrefix(name, "project_") || name == "agent_global_search" {
 		result, err := p.callProject(ctx, name, args)
@@ -268,24 +281,31 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			if requested == 0 {
 				requested = 20
 			}
-			limit := min(requested, 100)
 			query := strings.ToLower(strings.TrimSpace(in.Query))
 			matches := []map[string]any{}
 			for _, task := range m.agent.list(p.trace.Account, thread) {
 				if freshRoundHidesTask(p.trace, task) {
 					continue
 				}
-				if task.State == "pending" || task.State == "waiting" || task.State == "running" || task.State == "waiting_delivery" || query != "" && !strings.Contains(strings.ToLower(task.Title), query) {
+				if task.State == "pending" || task.State == "waiting" || task.State == "running" || task.State == "waiting_delivery" {
 					continue
 				}
 				if task.Reminder != nil && task.Sender != p.trace.Sender && !p.privileged() {
 					continue
 				}
+				task, visible := p.visibleTaskRecord(task)
+				if !visible || query != "" && !strings.Contains(strings.ToLower(task.Title), query) {
+					continue
+				}
+				if task.ID == "" && task.MusicJob != "" {
+					matches = append(matches, task.musicProgressView())
+					continue
+				}
 				matches = append(matches, map[string]any{"id": task.ID, "title": task.Title, "state": task.State, "origin_message_id": task.OriginTrace, "thread_id": task.Thread, "updated": task.Updated, "result": logText(task.LastResult, 240)})
 			}
 			start := min(in.Offset, len(matches))
-			end := start + min(limit, len(matches)-start)
-			return encode(map[string]any{"items": matches[start:end], "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": limit}, nil)
+			end := start + min(requested, len(matches)-start)
+			return encode(map[string]any{"items": matches[start:end], "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": requested}, nil)
 		}
 		tasks := m.agent.active(p.trace.Account, thread)
 		visible := tasks[:0]
@@ -294,17 +314,14 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				continue
 			}
 			if task.Reminder == nil || task.Sender == p.trace.Sender {
-				visible = append(visible, task)
+				if view, ok := p.visibleTaskRecord(task); ok {
+					visible = append(visible, view)
+				}
 			}
 		}
 		tasks = visible
 		for i := range tasks {
 			tasks[i] = modelTaskView(tasks[i])
-			if tasks[i].PluginJob != nil {
-				// Origin is host recovery evidence, not conversation-visible data.
-				tasks[i].PluginJob.Origin = nil
-				tasks[i].PluginJob.PollState = nil
-			}
 			if tasks[i].OwnerRequested && !p.privileged() {
 				tasks[i].Actions = nil
 				tasks[i].Goal = ""
@@ -326,12 +343,11 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			if requested == 0 {
 				requested = 20
 			}
-			limit := min(requested, 100)
 			start := min(in.Offset, len(matches))
-			end := start + min(limit, len(matches)-start)
-			return encode(map[string]any{"items": matches[start:end], "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": limit}, nil)
+			end := start + min(requested, len(matches)-start)
+			return encode(map[string]any{"items": taskListItems(matches[start:end]), "total": len(matches), "next_offset": end, "has_more": end < len(matches), "requested_limit": requested, "effective_limit": requested}, nil)
 		}
-		return encode(tasks, nil)
+		return encode(taskListItems(tasks), nil)
 	case "agent_task":
 		var in struct {
 			ID               string   `json:"id"`
@@ -365,8 +381,12 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				return "", toolInputError("跨会话任务只能由可信主人明确取消")
 			}
 			target, ok := m.agent.lookupTask(in.TargetTaskID, p.trace.Account, "")
-			if !ok || target.Sender != p.trace.Sender || !p.conversationReadAllowed(taskDeliveryThread(target)) {
+			if !ok || target.Sender != p.trace.Sender || !p.conversationReadAllowed(taskDeliveryThread(target)) || !p.canEditTaskRecord(target) {
 				return "", toolInputError("指定任务不存在、不是本人任务或投递目标已撤权")
+			}
+			if target.PluginJob != nil {
+				updated, err := m.cancelPluginTask(ctx, target)
+				return encode(modelTaskView(updated), err)
 			}
 			if target.State == "cancelled" {
 				return encode(modelTaskView(target), nil)
@@ -451,7 +471,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				}
 				previous, found = candidate, true
 			}
-			if !found || previous.State == "cancelled" {
+			if !found || previous.State == "cancelled" || previous.hasMusicRecord() {
 				return "", toolInputError("未找到可纠错的原视频任务")
 			}
 			// The model chooses whether this is a correction; native records prove
@@ -508,6 +528,19 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			m.record(bot.Record{Event: "agent_task_corrected", Category: "decision", ThreadID: corrected.Thread, Sender: p.trace.Sender, MessageID: p.trace.TraceID, RelatedMessageID: corrected.ID, Status: corrected.State, Reason: "original_requester_explicit_correction", Origin: "agent"})
 			return encode(modelTaskView(corrected), nil)
 		}
+		if p.progressOnlyRequest() && (in.State == "pending" || in.State == "waiting") {
+			if current, ok := m.agent.lookupTask(in.ID, p.trace.Account, deliveryThread); ok &&
+				current.Sender == p.trace.Sender && taskSourceThread(current) == sourceThread && p.canEditTaskRecord(current) {
+				return encode(map[string]any{"task": modelTaskView(current), "unchanged": true}, nil)
+			}
+			if existing, ok := m.agent.findComfyFollowUp(agentTask{
+				Account: p.trace.Account, Thread: deliveryThread, SourceThread: sourceThread, DeliveryThread: deliveryThread,
+				Sender: p.trace.Sender, Actions: []taskAction{p.comfyObservation},
+			}); ok && p.canEditTaskRecord(existing) {
+				return encode(map[string]any{"task": modelTaskView(existing), "unchanged": true}, nil)
+			}
+			return encode(map[string]any{"state": "status_only", "instruction": "查询原任务或原作业的状态。"}, nil)
+		}
 		// A continuation already has a durable task identity. A fresh key or
 		// title in that turn updates its checkpoint instead of creating a second
 		// timer for the same work. Cross-thread tasks still get their own record.
@@ -546,6 +579,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			t.QuoteServerID = selectedOriginServerID
 		}
 		t.Constraints = p.taskConstraints("agent_task", "", "", "")
+		if t.ID == "" && p.comfyObservation.Tool != "" && sourceThread == p.trace.Thread && deliveryThread == p.trace.Thread {
+			t.Actions = []taskAction{p.comfyObservation}
+		}
 		t.Constraints.Thread = sourceThread
 		t.Constraints.DeliveryThread = deliveryThread
 		if in.OriginMessageID != "" && origin != p.trace.TraceID {
@@ -562,25 +598,7 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		if sourceThread != deliveryThread {
 			t.QuoteServerID = ""
 		}
-		if t.ID != "" {
-			if old, ok := m.agent.lookupTask(t.ID, p.trace.Account, deliveryThread); ok && (old.State == "completed" || old.State == "cancelled") {
-				return encode(modelTaskView(old), nil)
-			}
-			found := false
-			for _, old := range m.agent.list(p.trace.Account, deliveryThread) {
-				if old.ID == t.ID {
-					if old.Sender != p.trace.Sender && !strings.HasSuffix(p.trace.Thread, "@chatroom") {
-						return "", toolInputError("任务会话与当前发言者不一致")
-					}
-					t = old
-					found = true
-					break
-				}
-			}
-			if !found {
-				return "", toolInputError("未找到本会话任务")
-			}
-		} else {
+		if t.ID == "" {
 			if in.Key == "" || len(in.Key) > 128 || in.Title == "" {
 				return "", toolInputError("新任务请同时传key和title；续办现有任务请传agent_tasks返回的id")
 			}
@@ -598,15 +616,25 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 				// when the persisted source and input still match.
 				t.ID = legacyID
 			}
-			if old, ok := m.agent.lookupTask(t.ID, p.trace.Account, deliveryThread); ok && (old.State == "completed" || old.State == "cancelled") {
+		}
+		// Authorize the same snapshot we return or update, including archived
+		// receipts and retries resolved through a derived or legacy ID.
+		if old, ok := m.agent.lookupTask(t.ID, p.trace.Account, deliveryThread); ok {
+			if !p.canEditTaskRecord(old) {
+				return "", toolInputError("未找到可更新的本人任务")
+			}
+			if old.State == "completed" || old.State == "cancelled" {
 				return encode(modelTaskView(old), nil)
 			}
-			for _, old := range m.agent.list(p.trace.Account, deliveryThread) {
-				if old.ID == t.ID {
-					t = old
-					break
-				}
+			if old.Sender != p.trace.Sender && !strings.HasSuffix(p.trace.Thread, "@chatroom") {
+				return "", toolInputError("任务会话与当前发言者不一致")
 			}
+			t = old
+		} else if in.ID != "" {
+			return "", toolInputError("未找到本会话任务")
+		}
+		if t.ProcessID != "" && in.State != "cancelled" {
+			return "", toolInputError("后台程序任务按实际执行结果更新；请用进程 status 核对")
 		}
 		if t.PluginJob != nil {
 			if in.State == "cancelled" {
@@ -645,9 +673,16 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 		if in.Title != "" {
 			t.Title = in.Title
 		}
+		requestedID := t.ID
 		t, err := m.agent.saveTask(t)
 		if err != nil {
 			return "", err
+		}
+		if !p.canEditTaskRecord(t) {
+			return "", toolInputError("任务权限已变化")
+		}
+		if t.ID != requestedID {
+			return encode(map[string]any{"task": modelTaskView(t), "unchanged": true}, nil)
 		}
 		if t.State == "cancelled" {
 			if err := m.finishTaskCancellation(ctx, t); err != nil {
@@ -691,7 +726,12 @@ func (p *permittedTools) rememberAgentSend(thread, text, key string) {
 // Retry bookkeeping belongs to the host scheduler and must not become model
 // evidence through task lookup or checkpoint tool results.
 func modelTaskView(task agentTask) agentTask {
+	if task.PluginJob != nil || task.ProcessID != "" {
+		return agentTask{ID: task.ID, Thread: task.Thread, Title: task.Title, State: task.State, Updated: task.Updated}
+	}
 	task = copyTask(task)
+	task.MusicResources = ""
+	task.Actions = processActionViews(task.Actions)
 	task.RoundRetry = false
 	task.RoundRetryFresh = false
 	task.RoundRetryLineage = false

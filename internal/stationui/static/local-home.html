@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Agent-home-station · 大肥鱼的家</title>
   <link rel="stylesheet" href="/assets/local-home.css">
+  <link rel="stylesheet" href="/assets/publication-review.css">
 </head>
 <body class="local-home-page">
   <main class="home-shell">
@@ -71,7 +72,10 @@
                   <h3 id="chat-heading">和大肥鱼聊聊</h3>
                   <p id="chat-presence" hidden></p>
                 </div>
-                <button id="open-settings-button" class="button compact secondary" type="button" hidden>设置模型</button>
+                <div class="settings-actions">
+                  <button id="chat-publication-review" class="button compact secondary" type="button">发布审核</button>
+                  <button id="open-settings-button" class="button compact secondary" type="button" hidden>设置模型</button>
+                </div>
               </div>
               <div class="chat-layout">
                 <div class="chat-glass">
@@ -244,6 +248,7 @@
               <div id="project-tool-tabs" class="project-tool-actions project-tool-tabs" role="tablist" aria-label="项目工具栏目">
                 <button id="tool-catalog-tab" class="button compact secondary" role="tab" aria-selected="true" aria-controls="project-tools-list" type="button">公共工具</button>
                 <button id="app-tools-tab" class="button compact secondary" role="tab" aria-selected="false" aria-controls="app-tools-panel" tabindex="-1" type="button">应用内工具</button>
+                <button id="agent-tools-tab" class="button compact secondary" role="tab" aria-selected="false" aria-controls="agent-tools-panel" tabindex="-1" type="button">Agent 自制工具</button>
               </div>
               <section id="tool-files-panel" aria-labelledby="tool-files-tab" hidden>
                 <div class="project-tool-actions"><label>搜索文件或来源 <input id="tool-files-query" type="search" placeholder="文件名、路径、任务编号"></label><label>类别 <select id="tool-files-kind"><option value="">全部</option><option>素材</option><option>产物</option></select></label><button id="tool-files-refresh" class="button compact secondary" type="button">查询 / 刷新</button></div>
@@ -252,6 +257,50 @@
                 <button id="tool-files-more" class="button compact secondary" type="button" hidden>加载更多</button>
               </section>
               <div id="app-tools-panel" role="tabpanel" aria-labelledby="app-tools-tab" class="project-tools-list" hidden></div>
+              <section id="agent-tools-panel" role="tabpanel" aria-labelledby="agent-tools-tab" hidden>
+                <p id="agent-tools-status" class="agent-tool-hint" role="status"></p>
+                <div class="agent-tools-layout">
+                  <div id="agent-tools-list" class="agent-tools-list" role="group" aria-label="已登记的自制工具"></div>
+                  <article id="agent-tool-detail" class="agent-tool-detail" aria-labelledby="agent-tool-name" hidden>
+                    <header class="agent-tool-header">
+                      <div>
+                        <h4 id="agent-tool-name"></h4>
+                        <p id="agent-tool-entry" class="agent-tool-hint"></p>
+                      </div>
+                    </header>
+                    <form id="agent-tool-form" class="agent-tool-form">
+                      <div class="agent-tool-fields">
+                        <label>运行入口 <select id="agent-tool-script"></select></label>
+                        <label id="agent-tool-currency-field" hidden>货币 <select id="agent-tool-currency"></select></label>
+                        <label id="agent-tool-args-field">命令行参数（每行一个，可留空）
+                          <textarea id="agent-tool-args" rows="3" spellcheck="false"></textarea>
+                        </label>
+                      </div>
+                      <p id="agent-tool-availability" class="agent-tool-hint"></p>
+                      <div class="project-tool-actions">
+                        <button id="agent-tool-run" class="button compact primary" type="submit">测试执行</button>
+                        <button id="agent-tool-cancel" class="button compact secondary" type="button" hidden>停止测试</button>
+                      </div>
+                    </form>
+                    <p id="agent-tool-notice" class="agent-tool-hint" role="status" hidden></p>
+                    <section id="agent-tool-result" class="agent-tool-result" aria-labelledby="agent-tool-result-heading" hidden>
+                      <h4 id="agent-tool-result-heading">最近一次测试</h4>
+                      <p id="agent-tool-result-state" class="agent-tool-hint" role="status"></p>
+                      <pre id="agent-tool-output" aria-label="测试输出" tabindex="0" hidden></pre>
+                    </section>
+                    <details id="agent-tool-docs" class="agent-tool-docs" hidden>
+                      <summary>使用说明</summary>
+                      <p id="agent-tool-usage"></p>
+                      <pre id="agent-tool-readme" tabindex="0"></pre>
+                    </details>
+                    <details id="agent-tool-source" class="agent-tool-docs" hidden>
+                      <summary>查看入口源码</summary>
+                      <p id="agent-tool-source-status" class="agent-tool-hint" role="status" hidden></p>
+                      <pre id="agent-tool-source-code" aria-label="入口源码" tabindex="0" hidden></pre>
+                    </details>
+                  </article>
+                </div>
+              </section>
               <div id="project-tools-list" role="tabpanel" aria-labelledby="tool-catalog-tab" class="project-tools-list" aria-busy="false"></div>
             </section>
 
@@ -294,7 +343,8 @@
                   </label>
                 </div>
                 <label>接口地址
-                  <input id="model-base-url" name="base_url" type="url" placeholder="https://api.deepseek.com" required>
+                  <input id="model-base-url" name="base_url" type="url" placeholder="https://api.deepseek.com" aria-describedby="model-url-note" required>
+                  <small id="model-url-note">远程服务使用 HTTPS。本机 OpenAI 兼容服务可填 http://127.0.0.1:端口/v1。切换地址时请重新填写对应密钥。</small>
                 </label>
                 <div class="field-grid">
                   <label>单次回复上限
@@ -332,8 +382,28 @@
                 </label>
                 </fieldset>
                 <fieldset class="settings-group">
+                  <legend>独立工作台连接</legend>
+                  <p>允许同一 Windows 用户下的 B 站工作台用工作站模型聊天和生成回复，可选继承工作站人格。工作台开启读取后，可将本机作品和评论查询结果交给模型，也可经确认分析创作兴趣。下方两项需要支持图片的 OpenAI 兼容模型。生成可能产生费用。仅在本次主人会话内有效，请只在可信电脑上开启。</p>
+                  <div class="tool-grants">
+                    <label class="switch-row"><input type="checkbox" id="bili-ai-vision"><span><strong>评论图片识别</strong><small>允许 B 站逐次确认后识别评论图片和动图。</small></span></label>
+                    <label class="switch-row"><input type="checkbox" id="bili-ai-work-video"><span><strong>本人视频解读</strong><small>允许 B 站逐次确认后分析采样画面、标题、简介和已保存的号主备注，并在评论回复中参考解读文字。</small></span></label>
+                    <label class="switch-row"><input type="checkbox" id="bili-ai-work-audio"><span><strong>本人视频音轨转写</strong><small>需同时允许本人视频解读。允许调用工作站本机语音识别，另行确认后可将转写文字交给解读模型。</small></span></label>
+                  </div>
+                  <button type="button" class="button compact secondary" id="bili-ai-grant">允许 B 站连接</button>
+                  <button type="button" class="button compact secondary" id="bili-ai-revoke" hidden>撤销连接</button>
+                  <p id="bili-ai-status" class="app-scope-note" role="status"></p>
+                  <p>允许同一 Windows 用户下的抖音工作台使用工作站模型聊天和起草文字回复，可选继承工作站人格。工作台另行允许后，模型可查询本机作品和已授权的评论快照。生成可能产生费用。授权仅在本次主人会话内有效。</p>
+                  <button type="button" class="button compact secondary" id="douyin-ai-grant">允许抖音连接</button>
+                  <button type="button" class="button compact secondary" id="douyin-ai-revoke" hidden>撤销抖音连接</button>
+                  <p id="douyin-ai-status" class="app-scope-note" role="status"></p>
+                  <p>允许同一 Windows 用户下的微信工作台使用工作站模型生成文字回复。每个账号单独选择是否继承工作站人格。启用自动回复后会向模型发送消息内容，可能产生费用。授权仅在本次主人会话内有效。</p>
+                  <button type="button" class="button compact secondary" id="wechat-ai-grant">允许微信连接</button>
+                  <button type="button" class="button compact secondary" id="wechat-ai-revoke" hidden>撤销微信连接</button>
+                  <p id="wechat-ai-status" class="app-scope-note" role="status"></p>
+                </fieldset>
+                <fieldset class="settings-group">
                   <legend>能力授权</legend>
-                  <p>通用工具默认不开启。你勾选的能力才会进入她这一轮的可用工具，取消后下一句话即失效；应用接入与记忆读取另有各自的授权。</p>
+                  <p>未保存过授权设置时，以下四项默认开启。关闭文件或进程权限后，后续调用会重新检查。应用接入与记忆读取单独授权。</p>
                   <div id="tool-grants" class="tool-grants" aria-busy="false"></div>
                   <p id="tool-grants-feedback" class="app-scope-note" role="status"></p>
                 </fieldset>
@@ -395,6 +465,8 @@
   </dialog>
   <script src="/assets/wechat/rounds.js"></script>
   <script src="/assets/bilibili-workbench.js"></script>
+  <script src="/assets/publication-review.js"></script>
+  <script src="/assets/obs-panel.js"></script>
   <script src="/assets/local-home.js"></script>
 </body>
 </html>

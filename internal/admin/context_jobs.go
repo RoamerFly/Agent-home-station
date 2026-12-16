@@ -167,13 +167,24 @@ func (m *Manager) compressionStatus(scopeID string) contextCompressionView {
 	return compressionJobView(m.compressionJobs[scopeID])
 }
 
-func (m *Manager) enqueueContextCompression(scope companion.Scope) (contextCompressionView, error) {
+func (m *Manager) enqueueContextCompression(scope companion.Scope, source roleMemoryView) (contextCompressionView, error) {
 	if scope.ID == "" {
 		return contextCompressionView{}, errors.New("会话标识无效")
 	}
 	if m.draining() {
 		return contextCompressionView{}, errors.New("正在停止或等待更新，请稍后再试")
 	}
+	// Capture the same worker identity as the browser's scope. Never move
+	// a queued operation to the active provider when the goroutine starts.
+	m.mu.Lock()
+	cfg := cloneConfig(m.config)
+	token := m.desktopRoundScopeLocked()
+	dir := m.stateDirFor(cfg, m.executionEpoch)
+	m.mu.Unlock()
+	if token != source.token || source.linked != cfg.linked() {
+		return contextCompressionView{}, errStationChanged
+	}
+	key := source.publicID(scope.ID)
 	m.compressionMu.Lock()
 	if m.compressionClosed {
 		m.compressionMu.Unlock()
@@ -182,16 +193,17 @@ func (m *Manager) enqueueContextCompression(scope companion.Scope) (contextCompr
 	if m.compressionJobs == nil {
 		m.compressionJobs = map[string]*contextCompressionJob{}
 	}
-	if current := m.compressionJobs[scope.ID]; current != nil && (current.State == "queued" || current.State == "running") {
+	if current := m.compressionJobs[key]; current != nil && (current.State == "queued" || current.State == "running") {
+		view := compressionJobView(current)
 		m.compressionMu.Unlock()
-		return compressionJobView(current), companion.ErrCompressionInProgress
+		return view, companion.ErrCompressionInProgress
 	}
 	trace := "compression-" + randomToken()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	job := &contextCompressionJob{ScopeID: scope.ID, Trace: trace, State: "queued", Message: "已排队，等待压缩", StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), cancel: cancel}
-	m.compressionJobs[scope.ID] = job
+	job := &contextCompressionJob{ScopeID: key, Trace: trace, State: "queued", Message: "已排队，等待压缩", StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(), cancel: cancel}
+	m.compressionJobs[key] = job
 	if err := m.persistCompressionJobsLocked(); err != nil {
-		delete(m.compressionJobs, scope.ID)
+		delete(m.compressionJobs, key)
 		m.compressionMu.Unlock()
 		cancel()
 		return contextCompressionView{}, fmt.Errorf("压缩任务状态无法持久化: %w", err)
@@ -200,7 +212,7 @@ func (m *Manager) enqueueContextCompression(scope companion.Scope) (contextCompr
 	view := compressionJobView(job)
 	m.compressionMu.Unlock()
 	m.record(bot.Record{Event: "context_compression_started", Category: "tool", ThreadID: scope.Thread, MessageID: trace, Content: "手动压缩上下文已排队", Status: "queued", Origin: "manual"})
-	go m.runContextCompression(ctx, scope, job)
+	go m.runContextCompression(ctx, scope, job, cfg, token, dir)
 	return view, nil
 }
 
@@ -219,32 +231,14 @@ func (m *Manager) updateCompressionJob(job *contextCompressionJob, update func(*
 	}
 }
 
-func (m *Manager) runContextCompression(ctx context.Context, scope companion.Scope, job *contextCompressionJob) {
+func (m *Manager) runContextCompression(ctx context.Context, scope companion.Scope, job *contextCompressionJob, cfg Config, token, dir string) {
 	defer m.compressionWG.Done()
 	defer job.cancel()
 	m.updateCompressionJob(job, func(current *contextCompressionJob) {
 		current.State = "running"
 		current.Message = "正在调用模型并保存摘要"
 	})
-	cfg := m.runtimeConfig()
-	changed := false
-	rememberEnabled := func() bool {
-		return m.runtimeConfig().Companion.Permissions.Remember
-	}
-	var provider companion.LanguageModel
-	var err error
-	if !rememberEnabled() {
-		err = companion.ErrCompressionPermissionRevoked
-	} else {
-		provider, err = m.makeModel(cfg)
-	}
-	if err == nil {
-		var engine *companion.Engine
-		engine, err = companion.New(cfg.sharedCompanion(), m.memory, provider, cfg.SystemPrompt)
-		if err == nil {
-			changed, err = engine.CompressContextWithGuard(ctx, companion.Input{Channel: scope.Channel, Account: scope.Account, Thread: scope.Thread}, true, rememberEnabled)
-		}
-	}
+	changed, err := m.compressRoleMemory(ctx, scope, cfg, token, dir)
 	if err != nil {
 		code, message, _ := compressionFailure(err)
 		m.updateCompressionJob(job, func(current *contextCompressionJob) {
@@ -270,6 +264,82 @@ func (m *Manager) runContextCompression(ctx context.Context, scope companion.Sco
 		}
 	})
 	m.record(bot.Record{Event: "context_compression_completed", Category: "decision", ThreadID: scope.Thread, MessageID: job.Trace, Content: "会话压缩处理完成", Status: "completed", Origin: "manual"})
+}
+
+func (m *Manager) memorySourceGuard(ctx context.Context, cfg Config, token string) func() bool {
+	current := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		live := m.config
+		return ctx.Err() == nil && live.Companion.Permissions.Remember && m.desktopRoundScopeLocked() == token && live.linked() == cfg.linked() &&
+			modelForBilling(live) == modelForBilling(cfg) && live.APIKey == cfg.APIKey && live.BaseURL == cfg.BaseURL && live.Provider == cfg.Provider &&
+			(!cfg.linked() || *live.AI == *cfg.AI)
+	}
+	return current
+}
+
+// The HTTP request's memory lease ends as soon as the job is queued.
+// Use a separate lease for the pinned station store throughout the job.
+func (m *Manager) compressRoleMemory(ctx context.Context, scope companion.Scope, cfg Config, token, dir string) (bool, error) {
+	current := m.memorySourceGuard(ctx, cfg, token)
+	if !current() {
+		return false, companion.ErrCompressionPermissionRevoked
+	}
+	store := m.memory
+	var model companion.LanguageModel
+	if cfg.linked() {
+		leased, release, err := m.acquireStationMemory(dir)
+		if err != nil {
+			return false, err
+		}
+		defer release()
+		store = leased
+		model = stationSummaryModel{m: m, ai: *cfg.AI, current: current}
+	} else {
+		provider, err := m.inMemoryModel(cfg)
+		if err != nil {
+			return false, err
+		}
+		defer provider.CloseIdleConnections()
+		model = provider
+		ctx = deepseek.WithRequestGuard(ctx, func(context.Context) error {
+			if !current() {
+				return companion.ErrCompressionPermissionRevoked
+			}
+			return nil
+		})
+	}
+	engine, err := companion.New(cfg.sharedCompanion(), store, model, cfg.SystemPrompt)
+	if err != nil {
+		return false, err
+	}
+	changed, err := engine.CompressContextWithGuard(ctx, companion.Input{Channel: scope.Channel, Account: scope.Account, Thread: scope.Thread}, true, current)
+	if err != nil && token != m.desktopRoundScope() {
+		return false, errStationChanged
+	}
+	return changed, err
+}
+
+type stationSummaryModel struct {
+	m       *Manager
+	ai      DesktopAI
+	current func() bool
+}
+
+func (v stationSummaryModel) Chat(ctx context.Context, system string, messages []map[string]string) (string, error) {
+	if !v.current() || v.m.bridge.verify(ctx, v.m.dir, v.ai) != nil {
+		return "", errStationChanged
+	}
+	// reply checks the station grant after generation as well. All summary
+	// repair requests use this same route and never read the local API key.
+	if !v.current() {
+		return "", errStationChanged
+	}
+	answer, err := v.m.bridge.reply(ctx, v.m.dir, v.ai, system, messages)
+	if !v.current() {
+		return "", errStationChanged
+	}
+	return answer, err
 }
 
 func (m *Manager) closeContextCompressions() {

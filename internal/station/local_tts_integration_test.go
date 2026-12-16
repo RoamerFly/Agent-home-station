@@ -95,6 +95,9 @@ func TestWechatPublicToolsFollowWorkstationStateWithoutManagement(t *testing.T) 
 	if code, out := f.request("PUT", "/api/local/project-tools/station-speech", map[string]any{"action": "disable", "revision": localProjectToolRevision(t, installed)}, true); code != http.StatusOK {
 		t.Fatalf("disable workstation speech: %d %#v", code, out)
 	}
+	if merged.(interface{ ValidateGenerationSources(context.Context) error }).ValidateGenerationSources(t.Context()) == nil {
+		t.Fatal("disabled voice list remained available for generation")
+	}
 	if listed()[localTTSVoicesTool] {
 		t.Fatal("application retained workstation speech after it was disabled")
 	}
@@ -143,7 +146,11 @@ func (s *syntheticLocalTTS) Synthesize(ctx context.Context, _ string, binding st
 
 func newLocalTTSFixture(t *testing.T) (*localHomeFixture, *syntheticLocalTTS) {
 	t.Helper()
-	f := localChatFixture(t)
+	return installSyntheticLocalTTS(t, localChatFixture(t))
+}
+
+func installSyntheticLocalTTS(t *testing.T, f *localHomeFixture) (*localHomeFixture, *syntheticLocalTTS) {
+	t.Helper()
 	backend := &syntheticLocalTTS{voice: localTTSVoice{ID: "fixture-voice", Label: "合成夹具声线", Version: strings.Repeat("a", 64), SpeedMin: 0.5, SpeedMax: 1.5},
 		wav: syntheticMonoWAV(t, 16000, 8000)}
 	catalog, err := filepath.Abs(filepath.Join("..", "..", "plugins"))

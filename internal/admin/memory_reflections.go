@@ -23,7 +23,7 @@ func reflectionError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) memoryReflections(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.manager.memoryScope(r.PathValue("id"))
+	scope, err := s.manager.roleScope(r.Context(), r.PathValue("id"))
 	if err != nil {
 		fail(w, http.StatusNotFound, "会话不存在")
 		return
@@ -36,7 +36,7 @@ func (s *Server) memoryReflections(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	page, err := s.manager.memory.ListExperienceReflections(r.Context(), scope.ID, q)
+	page, err := s.manager.roleMemory(r.Context()).store.ListExperienceReflections(r.Context(), scope.ID, q)
 	if err != nil {
 		reflectionError(w, err)
 		return
@@ -45,7 +45,7 @@ func (s *Server) memoryReflections(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) editMemoryReflection(w http.ResponseWriter, r *http.Request) {
-	scope, err := s.manager.memoryScope(r.PathValue("id"))
+	scope, err := s.manager.roleScope(r.Context(), r.PathValue("id"))
 	if err != nil {
 		fail(w, http.StatusNotFound, "会话不存在")
 		return
@@ -71,12 +71,12 @@ func (s *Server) editMemoryReflection(w http.ResponseWriter, r *http.Request) {
 	switch input.Action {
 	case "correct":
 		if input.Feeling == nil {
-			item, err = s.manager.memory.UpdateExperienceReflection(r.Context(), scope.ID, id, input.Revision, input.Note)
+			item, err = s.manager.roleMemory(r.Context()).store.UpdateExperienceReflection(r.Context(), scope.ID, id, input.Revision, input.Note)
 		} else {
-			item, err = s.manager.memory.SetExperienceReflectionContent(r.Context(), scope.ID, id, input.Revision, input.Note, *input.Feeling)
+			item, err = s.manager.roleMemory(r.Context()).store.SetExperienceReflectionContent(r.Context(), scope.ID, id, input.Revision, input.Note, *input.Feeling)
 		}
 	case "forget":
-		item, err = s.manager.memory.ForgetExperienceReflection(r.Context(), scope.ID, id, input.Revision)
+		item, err = s.manager.roleMemory(r.Context()).store.ForgetExperienceReflection(r.Context(), scope.ID, id, input.Revision)
 	default:
 		fail(w, http.StatusBadRequest, "未知的想法操作")
 		return

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"wechat-bot/internal/pluginhost"
@@ -160,4 +161,49 @@ func (r contextReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return r.r.Read(p)
+}
+
+// PluginDirectory names a versioned working copy, never the mutable installation.
+func PluginDirectory(id, digest string) (string, error) {
+	if id == "" || len(digest) != 64 || strings.ToLower(digest) != digest {
+		return "", errors.New("plugin_checkout_invalid_identity")
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return "", errors.New("plugin_checkout_invalid_identity")
+	}
+	name := id + "-" + digest
+	if filepath.Base(name) != name || strings.ContainsAny(name, `\\/:`+"\x00") {
+		return "", errors.New("plugin_checkout_invalid_identity")
+	}
+	return name, nil
+}
+
+// CopyPlugin writes only the manifest and its declared files. The caller
+// must recheck authorization and publish the closed stage separately.
+func CopyPlugin(ctx context.Context, source, stage *os.Root, installed pluginhost.InstalledPackage) (int64, error) {
+	return CopySource(ctx, source, stage, "plugin.json", installed.Digest, installed.Package.Files)
+}
+
+// CopySource stages just the approved descriptor and its verified members.
+// In particular, additional native executables are not application source.
+func CopySource(ctx context.Context, source, stage *os.Root, descriptor, digest string, files map[string]string) (int64, error) {
+	if descriptor != "plugin.json" && descriptor != "app.json" {
+		return 0, errors.New("invalid package descriptor")
+	}
+	var total int64
+	if err := CopyCheckedFile(ctx, source, stage, descriptor, digest, &total); err != nil {
+		return 0, err
+	}
+
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := CopyCheckedFile(ctx, source, stage, name, files[name], &total); err != nil {
+			return 0, err
+		}
+	}
+	return total, nil
 }

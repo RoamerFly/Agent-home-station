@@ -265,6 +265,12 @@ func TestMemoryLinkAdmissionSnapshotAndInterruptedRetry(t *testing.T) {
 	if code, out := localChatSend(f, "snapshot-child", "继续核对这份资料"); code != 200 || modelCalls != 2 {
 		t.Fatal("retry without field discarded saved link", code, out, modelCalls)
 	}
+	if code, out := localChatSend(f, "snapshot-child", "继续核对这份资料"); code != 200 || out["reused"] != true || modelCalls != 2 {
+		t.Fatal("completed retry did not retain original link", code, out, modelCalls)
+	}
+	if code, _ := linkedChatSend(f, "snapshot-child", "different-parent"); code != 409 || modelCalls != 2 {
+		t.Fatal("completed request rebound", code, modelCalls)
+	}
 	for _, parent := range []string{"missing-parent", "setup-source"} {
 		if code, _ := linkedChatSend(f, "bad-"+parent, parent); code != 409 {
 			t.Fatal("untrusted/uncompleted parent admitted", code)

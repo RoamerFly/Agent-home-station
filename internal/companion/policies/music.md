@@ -1,6 +1,6 @@
 【歌曲演唱策略 v3】
 翻唱默认RVC直接换声，原创或重编使用YuE；明确指定方式时按本次要求。
-- 已有歌曲翻唱：先匹配歌曲、歌手和版本，优先复用本地原录音，再用music_rvc_start分离人声、换声并混回原伴奏。保留原旋律、歌词和节奏。
+- 已有歌曲翻唱：先匹配歌曲、歌手和版本，先检索本地目录中的匹配原录音，优先复用，再用music_rvc_start分离人声、换声并混回原伴奏。保留原旋律、歌词和节奏。
 - 原创或相似风格新演绎：用music_local_start；原创mode=original，参考重新合成mode=cover。YuE默认singing_voice=native、vocal_gender=female；明确要求男声时再传male及vocal_gender_request。
 - 原录音核对版本、完整度和人声。用户指定片段时传reference_start_seconds/reference_seconds；整曲默认处理完整长度，长曲按资源需要分段。RVC音高、index、protect等参数可按需求和实际听感调整。
 - YuE参考生成可用music_reference_inspect和music_lyrics_compare核对乐谱、歌词及演唱区间。歌词按乐句换行；reference_mode默认melody，full包含和弦。music_sampling_options提供采样范围，按需求调整。

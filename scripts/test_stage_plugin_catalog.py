@@ -43,6 +43,38 @@ def reindex(package):
 
 
 class StagePluginCatalogTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows station component selection")
+    def test_station_component_selection_is_explicit(self):
+        script = SCRIPT.with_name("Build-Desktop.ps1")
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "not-built"
+            for switches, apps, tools, python in (
+                ([], [], [], False),
+                (["-WithWeChatApp"], ["wechat"], [], False),
+                (["-WithWeChatRuntime"], ["wechat"], [], True),
+                (["-WithDouyinApp"], ["douyin"], [], False),
+                (["-WithBilibiliApp"], ["bilibili"], [], False),
+                (["-WithProjectDevelopment"], [], ["project-development"], True),
+                (["-WithShareReader"], [], ["share-reader"], True),
+                (["-WithWeChatApp", "-WithWebSearch", "-WithMediaUnderstanding"],
+                 ["wechat"], ["media-understanding", "web-search"], True),
+                (["-WithWeChatApp", "-WithDouyinApp", "-WithBilibiliApp", "-WithWebSearch",
+                  "-WithShareReader", "-WithMediaUnderstanding", "-WithMusicBridge", "-WithLegacySpeech"],
+                 ["wechat", "bilibili", "douyin"], ["share-reader", "media-understanding", "music", "speech", "web-search"], True),
+            ):
+                with self.subTest(switches=switches):
+                    result = subprocess.run(
+                        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                         "-File", str(script), "-ShowComponentPlan", "-OutputDirectory", str(output), *switches],
+                        capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW, timeout=30, check=True,
+                    )
+                    plan = json.loads(result.stdout)
+                    self.assertEqual(plan["applications"], apps)
+                    self.assertCountEqual(plan["public_tools"], tools)
+                    self.assertEqual(plan["managed_python"], python)
+                    self.assertEqual(plan["wechat_runtime"], "-WithWeChatRuntime" in switches)
+                    self.assertFalse(output.exists())
+
     @unittest.skipUnless(os.name == "nt", "Windows desktop build")
     def test_windows_desktop_rejects_retired_phone_files_without_overwriting(self):
         script = SCRIPT.with_name("Build-Desktop.ps1")

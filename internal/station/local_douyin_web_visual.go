@@ -111,7 +111,7 @@ func (p *localDouyinWebObservation) readVisual(ctx context.Context, a localDouyi
 	defer cancelModel()
 	stopModel := context.AfterFunc(p.home.douyinWeb.ctx, cancelModel)
 	defer stopModel()
-	text, err := visual.observe(modelCtx, source, prompt, images, 0, authorize)
+	text, err := visual.observe(withCreatorVisualUsage(modelCtx, "douyin", target.videoID), source, prompt, images, 0, authorize)
 	if authErr := authorize(); authErr != nil {
 		return empty, authErr
 	}

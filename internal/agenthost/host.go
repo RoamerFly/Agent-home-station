@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -20,12 +22,14 @@ import (
 )
 
 type Config struct {
-	Isolation      *Isolation     `json:"isolation,omitempty"`
-	Windows        *WindowsConfig `json:"windows,omitempty"`
-	Mode           string         `json:"mode"` // disabled, read, files, full
-	Roots          []string       `json:"roots"`
-	TimeoutSeconds int            `json:"timeout_seconds"`
-	OutputBytes    int            `json:"output_bytes"`
+	// ProcessAdmission is opaque broker evidence, never a client setting.
+	ProcessAdmission string         `json:"-"`
+	Isolation        *Isolation     `json:"isolation,omitempty"`
+	Windows          *WindowsConfig `json:"windows,omitempty"`
+	Mode             string         `json:"mode"` // disabled, read, files, full
+	Roots            []string       `json:"roots"`
+	TimeoutSeconds   int            `json:"timeout_seconds"`
+	OutputBytes      int            `json:"output_bytes"`
 }
 
 func Defaults() Config {
@@ -84,7 +88,7 @@ func (h Host) rooted(path string) (*os.Root, string, error) {
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
 			continue
 		}
-		root, err := os.OpenRoot(base)
+		root, err := workspacefs.OpenPath(base)
 		if err != nil {
 			return nil, "", errors.New("已授权工作目录不可用")
 		}
@@ -93,6 +97,45 @@ func (h Host) rooted(path string) (*os.Root, string, error) {
 	return nil, "", ErrPathOutsideRoots
 }
 func (h Host) Call(ctx context.Context, tool string, raw json.RawMessage) (any, error) {
+	return h.call(ctx, tool, raw, nil)
+}
+
+// Package reads have a closed set of paths. Never let a neighboring runtime,
+// private file or hidden cache enter a listing, a search or a resumed search.
+type packageIndex struct {
+	members map[string]bool // true for directories
+	scope   string
+}
+
+func (p *packageIndex) allows(name string, dir bool) bool {
+	if p == nil {
+		return true
+	}
+	isDir, ok := p.members[filepath.ToSlash(name)]
+	return ok && dir == isDir
+}
+
+// ReadPackage uses a caller-verified manifest and one read-only package root.
+func (h Host) ReadPackage(ctx context.Context, tool string, raw json.RawMessage, descriptor, scope string, files map[string]string) (any, error) {
+	if scope == "" || h.Config.Mode != "read" || len(h.Config.Roots) != 1 || h.Config.Isolation != nil ||
+		(descriptor != "app.json" && descriptor != "plugin.json") ||
+		(tool != "server_list" && tool != "server_read" && tool != "server_search") {
+		return nil, ErrPathOutsideRoots
+	}
+	index := &packageIndex{scope: scope, members: map[string]bool{".": true, descriptor: false}}
+	for name := range files {
+		if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:") {
+			return nil, ErrPathOutsideRoots
+		}
+		index.members[name] = false
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			index.members[parent] = true
+		}
+	}
+	return h.call(ctx, tool, raw, index)
+}
+
+func (h Host) call(ctx context.Context, tool string, raw json.RawMessage, index *packageIndex) (any, error) {
 	if err := h.Config.Validate(); err != nil {
 		return nil, err
 	}
@@ -138,6 +181,9 @@ func (h Host) Call(ctx context.Context, tool string, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	defer root.Close()
+	if !index.allows(rel, tool == "server_list") && !(tool == "server_search" && index.allows(rel, true)) {
+		return nil, ErrPathOutsideRoots
+	}
 	switch tool {
 	case "server_list":
 		f, err := workspacefs.OpenDirectory(root, rel)
@@ -148,6 +194,15 @@ func (h Host) Call(ctx context.Context, tool string, raw json.RawMessage) (any, 
 		entries, err := f.ReadDir(-1)
 		if err != nil && err != io.EOF {
 			return nil, errors.New("目录无法读取")
+		}
+		if index != nil {
+			visible := entries[:0]
+			for _, e := range entries {
+				if e.Type()&os.ModeSymlink == 0 && index.allows(filepath.Join(rel, e.Name()), e.IsDir()) {
+					visible = append(visible, e)
+				}
+			}
+			entries = visible
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 		if in.Offset < 0 || in.Offset > len(entries) || in.Limit < 0 {
@@ -188,7 +243,7 @@ func (h Host) Call(ctx context.Context, tool string, raw json.RawMessage) (any, 
 	case "server_edit":
 		return h.edit(root, rel, in)
 	case "server_search":
-		return h.searchPage(ctx, root, rel, in)
+		return h.searchPage(ctx, root, rel, in, index)
 	case "server_write":
 		if h.Config.Mode != "files" && h.Config.Mode != "full" {
 			return nil, errors.New("没有文件写入权限")

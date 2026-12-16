@@ -140,7 +140,8 @@ window.createBilibiliWorkbench = function (request, options = {}) {
         const key = String(liked); row.ids[key] ||= crypto.randomUUID();
         try {
           const r = await api({ action: "like", ...identity(current), root: row.root, liked, request_id: row.ids[key] });
-          row.result.textContent = r.state === "accepted" ? (liked ? "平台已接受评论点赞" : "平台已接受取消评论点赞") : r.error || "结果未确认";
+          row.result.textContent = r.matched ? (liked ? "已核对，当前已点赞" : "已核对，当前未点赞") :
+            r.state === "accepted" ? (liked ? "平台已接受评论点赞" : "平台已接受取消评论点赞") : r.error || "结果未确认";
           if (r.state === "accepted") delete row.ids[String(!liked)]; else stopped = true;
         } catch (e) { row.result.textContent = e.message; stopped = true; }
       }

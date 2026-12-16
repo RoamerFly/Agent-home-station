@@ -17,7 +17,7 @@ import (
 	"wechat-bot/internal/companion"
 )
 
-func uploadChatFixtureFile(t *testing.T, f *localHomeFixture, name string, data []byte, csrf bool) (int, map[string]any) {
+func uploadChatFixtureFile(t *testing.T, f *localHomeFixture, name string, data []byte, csrf bool, app ...string) (int, map[string]any) {
 	t.Helper()
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
@@ -31,7 +31,11 @@ func uploadChatFixtureFile(t *testing.T, f *localHomeFixture, name string, data 
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPost, f.server.URL+"/api/local/chat/attachments", &body)
+	url := f.server.URL + "/api/local/chat/attachments"
+	if len(app) > 0 {
+		url += "?app_id=" + app[0]
+	}
+	req, err := http.NewRequest(http.MethodPost, url, &body)
 	if err != nil {
 		t.Fatal(err)
 	}

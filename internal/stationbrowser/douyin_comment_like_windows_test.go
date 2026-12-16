@@ -52,7 +52,7 @@ func TestExactDouyinCommentDiggRequest(t *testing.T) {
 		{base + "&cid=456", "", false, false},
 		{"https://evil.example" + douyinCommentDiggPath + "?cid=456&aweme_id=123&digg_type=1", "", false, false},
 	} {
-		if got := exactDouyinCommentDiggRequest(tc.url, tc.body, tc.has, origin, "123", "456"); got != tc.want {
+		if got := exactDouyinCommentDiggRequest(tc.url, tc.body, tc.has, origin, "123", "456", false); got != tc.want {
 			t.Fatalf("request match=%t want=%t", got, tc.want)
 		}
 	}

@@ -22,13 +22,30 @@ import (
 const localAppPersonasFile = "app-personas.json"
 
 type localAppPersona struct {
-	Revision uint64 `json:"revision"`
-	Persona  string `json:"persona"`
+	Revision           uint64 `json:"revision"`
+	Persona            string `json:"persona"`
+	IncludeWorkstation bool   `json:"include_workstation"`
+}
+
+// Older app records omitted the inheritance flag. Keep that distinct from
+// an owner explicitly saving false, including on text-only edits.
+type storedAppPersona struct {
+	Revision           uint64 `json:"revision"`
+	Persona            string `json:"persona"`
+	IncludeWorkstation *bool  `json:"include_workstation,omitempty"`
+}
+
+func (p storedAppPersona) profile(id string) localAppPersona {
+	inherit := id == "wechat" || id == "douyin"
+	if p.IncludeWorkstation != nil {
+		inherit = *p.IncludeWorkstation
+	}
+	return localAppPersona{Revision: p.Revision, Persona: p.Persona, IncludeWorkstation: inherit}
 }
 
 type localAppPersonaRecord struct {
-	Version int                        `json:"version"`
-	Apps    map[string]localAppPersona `json:"apps"`
+	Version int                         `json:"version"`
+	Apps    map[string]storedAppPersona `json:"apps"`
 }
 
 type localAppPersonaStore struct{ dir string }
@@ -40,7 +57,7 @@ func validAppPersona(value localAppPersona) bool {
 }
 
 func (s localAppPersonaStore) read() (localAppPersonaRecord, error) {
-	record := localAppPersonaRecord{Version: 1, Apps: map[string]localAppPersona{}}
+	record := localAppPersonaRecord{Version: 1, Apps: map[string]storedAppPersona{}}
 	root, err := workspacefs.OpenPath(s.dir)
 	if err != nil {
 		return record, err
@@ -59,7 +76,7 @@ func (s localAppPersonaStore) read() (localAppPersonaRecord, error) {
 		return record, errors.New("应用子角色配置损坏，原文件保留")
 	}
 	for id, value := range record.Apps {
-		if !validLocalAppID(id) || !validAppPersona(value) {
+		if !validLocalAppID(id) || !validAppPersona(value.profile(id)) {
 			return record, errors.New("应用子角色配置损坏，原文件保留")
 		}
 	}
@@ -82,13 +99,19 @@ func (s localAppPersonaStore) View(id string) (localAppPersona, error) {
 	if !validLocalAppID(id) {
 		return localAppPersona{}, errors.New("应用标识无效")
 	}
+	if isCreatorPersonaApp(id) {
+		return s.viewCreatorPersona(id)
+	}
 	record, err := s.read()
-	return record.Apps[id], err
+	return record.Apps[id].profile(id), err
 }
 
 func (s localAppPersonaStore) Save(id string, input localAppPersona) (localAppPersona, error) {
 	if !validLocalAppID(id) || input.Revision == ^uint64(0) {
 		return localAppPersona{}, errors.New("应用子角色版本或标识无效")
+	}
+	if isCreatorPersonaApp(id) {
+		return s.saveCreatorPersona(id, input)
 	}
 	next := localAppPersona{Revision: input.Revision + 1, Persona: strings.TrimSpace(input.Persona)}
 	if !validAppPersona(next) {
@@ -109,7 +132,12 @@ func (s localAppPersonaStore) Save(id string, input localAppPersona) (localAppPe
 	if len(record.Apps) >= 100 && record.Apps[id].Revision == 0 {
 		return localAppPersona{}, errors.New("应用子角色记录已满")
 	}
-	record.Apps[id] = next
+	stored := storedAppPersona{Revision: next.Revision, Persona: next.Persona}
+	if id == "wechat" {
+		next.IncludeWorkstation = input.IncludeWorkstation
+		stored.IncludeWorkstation = &next.IncludeWorkstation
+	}
+	record.Apps[id] = stored
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return localAppPersona{}, err
@@ -144,12 +172,21 @@ func (h *localHomeService) appPersonaRoutes(s *websession.Store, mux *http.Serve
 		var value localAppPersona
 		var err error
 		if r.Method == http.MethodPut {
-			r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
-			var input localAppPersona
+			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+			var input storedAppPersona
 			if !websession.Decode(w, r, &input) {
 				return
 			}
-			value, err = store.Save(id, input)
+			profile := input.profile(id)
+			if input.IncludeWorkstation == nil && (id == "wechat" || isCreatorPersonaApp(id)) {
+				current, e := store.View(id)
+				if e != nil {
+					websession.Fail(w, 409, "应用角色暂不可读，原设置已保留")
+					return
+				}
+				profile.IncludeWorkstation = current.IncludeWorkstation
+			}
+			value, err = store.Save(id, profile)
 		} else {
 			value, err = store.View(id)
 		}
@@ -168,7 +205,16 @@ func (h *localHomeService) appPersonaRoutes(s *websession.Store, mux *http.Serve
 }
 
 func applicationPersonaPolicy(main string, app localAppPersona) string {
-	return "\n主角色设定：\n" + main + applicationPersonaSupplement(app)
+	policy := "\n仅按本次提供的角色设定回应。角色不改变工具权限或资料可见范围。"
+	if app.IncludeWorkstation && main != "" {
+		policy += "\n工作站角色设定（补充本应用未指定的内容）\n" + main
+	}
+	if strings.TrimSpace(app.Persona) != "" {
+		policy += "\n应用内角色设定（在本应用的表达和创作偏好中优先）\n" + app.Persona
+	} else if !app.IncludeWorkstation {
+		policy += "\n按当前任务提供帮助，使用中性表达。"
+	}
+	return policy
 }
 
 func applicationPersonaSupplement(app localAppPersona) string {
@@ -240,7 +286,7 @@ func migrateLegacyAppPersona(dir string) error {
 		return err
 	}
 	if profile.Revision == 0 {
-		profile, err = store.Save("wechat", localAppPersona{Persona: legacy})
+		profile, err = store.Save("wechat", localAppPersona{Persona: legacy, IncludeWorkstation: true})
 		if err != nil {
 			return err
 		}

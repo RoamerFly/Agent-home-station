@@ -23,6 +23,7 @@ type localWorkspaceGrant struct {
 	OwnerID   string
 	Directory string
 	Revision  uint64
+	AppID     string `json:",omitempty"`
 }
 
 // A project job follows the persisted owner grant. Filesystem operations still
@@ -36,12 +37,23 @@ func (g localWorkspaceGrant) matchesProjectJobAuthorization(key string) bool {
 	return key == g.projectJobAuthorization() || key == localCheckpointKey(g)
 }
 
-// localWorkspaceAccess exposes the fish's own home only.  It deliberately has
-// no account, conversation, or platform identity: applications are connected
-// resources, not the owner of the fish's private working directory.
+// The station owner grants the home. A creator thread narrows it to its
+// own work area. Neither the app ID nor the mount comes from model input.
 type localWorkspaceAccess struct {
 	home            *localHomeService
 	fishID, ownerID string
+	appID           string
+}
+
+func (a *localWorkspaceAccess) directory(record fishidentity.Record) (string, error) {
+	path, err := a.home.directory(record)
+	if err != nil || a.appID == "" {
+		return path, err
+	}
+	if a.appID != "bilibili" && a.appID != "douyin" {
+		return "", errors.New("工作台目录未授权")
+	}
+	return filepath.Join(path, "Workbenches", a.appID), nil
 }
 
 func (a *localWorkspaceAccess) matches(fishID, ownerID string) bool {
@@ -62,10 +74,12 @@ func (a *localWorkspaceAccess) resolve() (localWorkspaceGrant, error) {
 	if !a.matches(record.FishID, record.LocalOwner.ID) {
 		return localWorkspaceGrant{}, errors.New("本机身份已变化，请重新开启会话")
 	}
-	if err := a.home.ensureDirectory(record); err != nil {
-		return localWorkspaceGrant{}, err
+	if a.appID == "" {
+		if err := a.home.ensureDirectory(record); err != nil {
+			return localWorkspaceGrant{}, err
+		}
 	}
-	directory, err := a.home.directory(record)
+	directory, err := a.directory(record)
 	if err != nil {
 		return localWorkspaceGrant{}, err
 	}
@@ -76,6 +90,15 @@ func (a *localWorkspaceAccess) resolve() (localWorkspaceGrant, error) {
 	if err != nil {
 		return localWorkspaceGrant{}, errors.New("家目录暂不可用，身份与已有文件保留")
 	}
+	if a.appID != "" {
+		for _, name := range []string{"projects", "Project Tools", "works", "templates", "Temp"} {
+			child, openErr := workspacefs.EnsureDirectory(root, name)
+			if openErr != nil || child.Close() != nil {
+				root.Close()
+				return localWorkspaceGrant{}, errors.New("工作台目录暂不可用")
+			}
+		}
+	}
 	if err := root.Close(); err != nil {
 		return localWorkspaceGrant{}, errors.New("家目录暂不可用，身份与已有文件保留")
 	}
@@ -85,14 +108,14 @@ func (a *localWorkspaceAccess) resolve() (localWorkspaceGrant, error) {
 	if resolveErr != nil || statErr != nil || relErr != nil || rel != "." || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return localWorkspaceGrant{}, errors.New("家目录暂不可用，身份与已有文件保留")
 	}
-	return localWorkspaceGrant{FishID: record.FishID, OwnerID: record.LocalOwner.ID, Directory: directory, Revision: record.LocalOwner.Revision}, nil
+	return localWorkspaceGrant{FishID: record.FishID, OwnerID: record.LocalOwner.ID, Directory: directory, Revision: record.LocalOwner.Revision, AppID: a.appID}, nil
 }
 
 // current re-reads the durable identity on every operation boundary.  A
 // revision change (including pause) invalidates an already discovered tool.
 func (a *localWorkspaceAccess) current(grant localWorkspaceGrant) bool {
 	latest, err := a.resolve()
-	return err == nil && latest.FishID == grant.FishID && latest.OwnerID == grant.OwnerID && latest.Directory == grant.Directory && latest.Revision == grant.Revision
+	return err == nil && latest == grant
 }
 
 // withCurrentWriteGrant serializes a file mutation with a pause/resume.  A
@@ -105,8 +128,8 @@ func (a *localWorkspaceAccess) withCurrentWriteGrant(grant localWorkspaceGrant, 
 		return errors.New("本机家目录文件工具不可用")
 	}
 	err := a.home.identity.GuardHome(grant.FishID, grant.OwnerID, grant.Revision, func(record fishidentity.Record) error {
-		directory, err := a.home.directory(record)
-		if err != nil || directory != grant.Directory {
+		directory, err := a.directory(record)
+		if err != nil || a.appID != grant.AppID || directory != grant.Directory {
 			return fishidentity.ErrHomeRevisionConflict
 		}
 		return write()
@@ -121,21 +144,48 @@ func (a *localWorkspaceAccess) withCurrentWriteGrant(grant localWorkspaceGrant, 
 	}
 }
 
-type localWorkspaceFileTools struct{ access *localWorkspaceAccess }
+type localWorkspaceFileTools struct {
+	access *localWorkspaceAccess
+	// Only the chat dispatcher supplies an owner policy. Tests and internal
+	// standalone file calls have no execution surface.
+	turn *localToolSet
+}
 
 func newLocalFileTools(access *localWorkspaceAccess) *localWorkspaceFileTools {
 	return &localWorkspaceFileTools{access: access}
 }
 
-func (t *localWorkspaceFileTools) List(context.Context) ([]mcptools.Tool, error) {
+func localWorkspaceFileSpecs() []mcptools.Tool {
 	return []mcptools.Tool{
-		mcptools.NewTool("server_status", "查看大肥鱼家目录的文件工具状态。文件能力在此处提供；程序运行请使用 server_windows_process，并以宿主实际配置为准。Input {}.", `{"type":"object","properties":{},"additionalProperties":false}`),
-		mcptools.NewTool("server_list", "列出大肥鱼家目录中的文件或目录。path 可为相对家目录路径或家目录内绝对路径。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
-		mcptools.NewTool("server_read", "读取大肥鱼家目录中的一个 UTF-8 文本文件。返回 sha256 和续读位置；path 可为相对路径。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
-		mcptools.NewTool("server_search", "在大肥鱼家目录内搜索文本。content 是要搜索的文字；按返回 cursor 继续，不要自行编造 cursor。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"},"max_files":{"type":"integer","minimum":0},"timeout_seconds":{"type":"number","minimum":0},"exclude_dirs":{"type":"array","items":{"type":"string"}}},"required":["path","content"],"additionalProperties":false}`),
-		mcptools.NewTool("server_write", "在大肥鱼家目录中新建一个 UTF-8 文件。不会覆盖已有文件；需要修改时先读再用 server_edit。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","maxLength":64000}},"required":["path","content"],"additionalProperties":false}`),
-		mcptools.NewTool("server_edit", "按刚读取到的 sha256 修改大肥鱼家目录内一个 UTF-8 文本文件。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"expected_sha256":{"type":"string","minLength":64,"maxLength":64},"old_text":{"type":"string","minLength":1},"new_text":{"type":"string","maxLength":64000}},"required":["path","expected_sha256","old_text","new_text"],"additionalProperties":false}`),
-	}, nil
+		mcptools.NewTool("server_status", "查询本轮授权目录、来源、操作和版本。limit 指定每页数量，下一页用返回的 next_cursor 作为 cursor。", `{"type":"object","properties":{"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"}},"additionalProperties":false}`),
+		mcptools.NewTool("server_list", "列出本轮授权工作目录中的文件或目录。path 可为相对路径或根内绝对路径。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
+		mcptools.NewTool("server_read", "读取本轮授权工作目录中的一个 UTF-8 文本文件。返回 sha256 和续读位置；path 可为相对路径。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}`),
+		mcptools.NewTool("server_search", "在本轮授权工作目录内搜索文本。content 是要搜索的文字；按返回 cursor 继续，不要自行编造 cursor。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","minLength":1},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"cursor":{"type":"string"},"max_files":{"type":"integer","minimum":0},"timeout_seconds":{"type":"number","minimum":0},"exclude_dirs":{"type":"array","items":{"type":"string"}}},"required":["path","content"],"additionalProperties":false}`),
+		mcptools.NewTool("server_write", "在本轮授权工作目录中新建一个 UTF-8 文件。不会覆盖已有文件；需要修改时先读再用 server_edit。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"content":{"type":"string","maxLength":64000}},"required":["path","content"],"additionalProperties":false}`),
+		mcptools.NewTool("server_edit", "按刚读取到的 sha256 修改本轮授权工作目录内一个 UTF-8 文本文件。", `{"type":"object","properties":{"path":{"type":"string","minLength":1},"expected_sha256":{"type":"string","minLength":64,"maxLength":64},"old_text":{"type":"string","minLength":1},"new_text":{"type":"string","maxLength":64000}},"required":["path","expected_sha256","old_text","new_text"],"additionalProperties":false}`),
+	}
+}
+
+func (t *localWorkspaceFileTools) List(context.Context) ([]mcptools.Tool, error) {
+	tools := localWorkspaceFileSpecs()
+	if t.turn != nil && len(t.turn.sourceGrants()) > 0 {
+		for i := range tools {
+			switch tools[i].Name {
+			case "server_status":
+				tools[i].Description += " installed_tool 是已授权的只读安装目录，tool_checkout 是当前工作区中的开发副本。application_package 和 application_adapter 为只读应用源码，application_checkout 与 owner_app_checkout 为工作区副本。"
+			case "server_read", "server_list", "server_search":
+				tools[i].Description += " 读取已授权安装包时使用 server_status 返回的绝对路径。"
+			}
+		}
+	}
+	if t.turn != nil && t.turn.inspectOnly {
+		for i := range tools {
+			if tools[i].Name == "server_write" || tools[i].Name == "server_edit" {
+				tools[i].Description = "本轮只读，仅可用原参数核对已登记操作，不能发起新写入。"
+			}
+		}
+	}
+	return tools, nil
 }
 
 // localWorkspaceFileInput intentionally omits command and all execution
@@ -190,24 +240,35 @@ func (t *localWorkspaceFileTools) Call(ctx context.Context, name string, raw jso
 	if err != nil {
 		return "", err
 	}
+	return t.callGranted(ctx, name, raw, grant)
+}
+
+func (t *localWorkspaceFileTools) callGranted(ctx context.Context, name string, raw json.RawMessage, grant localWorkspaceGrant) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if name == "server_status" {
+		return t.status(ctx, grant, raw)
+	}
 	var in localWorkspaceFileInput
 	if err := strictLocalMemoryDecode(raw, &in); err != nil {
 		return "", errors.New("本机家目录文件参数无效")
+	}
+	if t.turn != nil && filepath.IsAbs(in.Path) && (name == "server_read" || name == "server_list" || name == "server_search") {
+		if _, err := localWorkspacePath(grant, in.Path); err != nil {
+			return t.turn.readToolSource(ctx, grant, name, in)
+		}
 	}
 	return t.call(ctx, name, in, grant)
 }
 
 func (t *localWorkspaceFileTools) call(ctx context.Context, name string, in localWorkspaceFileInput, grant localWorkspaceGrant) (string, error) {
-	if name != "server_status" && name != "server_list" && name != "server_read" && name != "server_search" && name != "server_write" && name != "server_edit" {
+	if name != "server_list" && name != "server_read" && name != "server_search" && name != "server_write" && name != "server_edit" {
 		return "", fmt.Errorf("未知本机家目录文件工具: %s", name)
 	}
-	var err error
-	path := ""
-	if name != "server_status" {
-		path, err = localWorkspacePath(grant, in.Path)
-		if err != nil {
-			return "", err
-		}
+	path, err := localWorkspacePath(grant, in.Path)
+	if err != nil {
+		return "", err
 	}
 	// Check after parsing too: callers cannot reuse an old grant while a turn
 	// is waiting for model/tool scheduling.  For writes this is repeated at the
@@ -222,7 +283,7 @@ func (t *localWorkspaceFileTools) call(ctx context.Context, name string, in loca
 	host := localWorkspaceFileHost(grant)
 	var result any
 	if name == "server_write" || name == "server_edit" {
-		err = t.access.withCurrentWriteGrant(grant, func() error {
+		err = t.withFileGrant(ctx, grant, func() error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -234,19 +295,6 @@ func (t *localWorkspaceFileTools) call(ctx context.Context, name string, in loca
 	}
 	if err != nil {
 		return "", err
-	}
-	if name == "server_status" {
-		// Host's GPU fields describe Linux device probes, not the Windows
-		// station's configured runner. Do not turn their absence into a false
-		// claim that no GPU is available. Execution capability is separate.
-		if status, ok := result.(map[string]any); ok {
-			delete(status, "gpu_devices_available")
-			delete(status, "gpu_mounted")
-			delete(status, "gpu_instruction")
-			status["capabilities"] = []string{"list", "read", "search", "write", "edit"}
-			status["execution_tool"] = "server_windows_process"
-			status["execution_scope"] = "host-configured isolated runner"
-		}
 	}
 	encoded, err = json.Marshal(result)
 	if err != nil {

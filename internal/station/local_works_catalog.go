@@ -7,7 +7,6 @@ import (
 	"mime"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -467,11 +466,6 @@ func (s *localArtifactStore) revealWork(w http.ResponseWriter, r *http.Request) 
 		websession.Fail(w, 501, "当前平台不支持文件资源管理器")
 		return
 	}
-	system := os.Getenv("SystemRoot")
-	if !filepath.IsAbs(system) {
-		websession.Fail(w, 503, "系统目录不可用")
-		return
-	}
 	var selected string
 	if ref.kind == "artifact" {
 		a, err := s.read(ref.rel)
@@ -504,12 +498,10 @@ func (s *localArtifactStore) revealWork(w http.ResponseWriter, r *http.Request) 
 		websession.Fail(w, 503, "作品路径不可用")
 		return
 	}
-	cmd := exec.Command(filepath.Join(system, "explorer.exe"), "/select,", selected)
-	if err := cmd.Start(); err != nil {
-		websession.Fail(w, 503, "文件夹打开失败")
+	if err := selectInExplorer(selected); err != nil {
+		websession.Fail(w, 503, "文件夹打开失败："+err.Error())
 		return
 	}
-	go cmd.Wait()
 	w.Header().Set("Cache-Control", "no-store")
 	websession.Respond(w, 200, map[string]any{"opened": true, "folder": filepath.Dir(selected), "selected_file": selected})
 }

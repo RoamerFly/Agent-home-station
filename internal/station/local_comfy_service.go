@@ -88,21 +88,22 @@ type localComfyDeployment struct {
 }
 
 type localComfyRegistration struct {
-	SchemaVersion int    `json:"schema_version"`
-	Enabled       bool   `json:"enabled"`
-	Runtime       string `json:"runtime"`
-	Python        string `json:"python"`
-	Entry         string `json:"entry"`
-	Frontend      string `json:"frontend"`
-	Manifest      string `json:"manifest"`
-	Models        string `json:"models"`
-	Workflows     string `json:"workflows"`
-	CustomNodes   string `json:"custom_nodes,omitempty"`
-	ModelLibrary  string `json:"model_library,omitempty"`
-	Port          int    `json:"port"`
-	IdleSeconds   int    `json:"idle_seconds,omitempty"`
-	Device        string `json:"device"`
-	CUDADevice    int    `json:"cuda_device,omitempty"`
+	SchemaVersion     int    `json:"schema_version"`
+	Enabled           bool   `json:"enabled"`
+	Runtime           string `json:"runtime"`
+	Python            string `json:"python"`
+	Entry             string `json:"entry"`
+	Frontend          string `json:"frontend"`
+	Manifest          string `json:"manifest"`
+	Models            string `json:"models"`
+	Workflows         string `json:"workflows"`
+	CustomNodes       string `json:"custom_nodes,omitempty"`
+	CustomNodesSHA256 string `json:"custom_nodes_sha256,omitempty"`
+	ModelLibrary      string `json:"model_library,omitempty"`
+	Port              int    `json:"port"`
+	IdleSeconds       int    `json:"idle_seconds,omitempty"`
+	Device            string `json:"device"`
+	CUDADevice        int    `json:"cuda_device,omitempty"`
 }
 
 type localComfyManifest struct {
@@ -180,6 +181,8 @@ func (s *localComfyService) Info(ctx context.Context, fish string) (localComfyDe
 	}, nil
 }
 
+var errLocalComfyDeploymentChanged = errors.New("station_comfyui_deployment_changed")
+
 func (s *localComfyService) Use(ctx context.Context, fish, binding string, start bool, fn func(localComfyClient) error) error {
 	if err := checkLocalComfyFish(fish); err != nil {
 		return err
@@ -192,7 +195,7 @@ func (s *localComfyService) Use(ctx context.Context, fish, binding string, start
 		return err
 	}
 	if binding == "" || binding != localComfyBinding(registration, manifest) {
-		return errors.New("station_comfyui_deployment_changed")
+		return errLocalComfyDeploymentChanged
 	}
 	id := localComfyServiceID(fish)
 	s.cancelIdle(id)
@@ -203,21 +206,21 @@ func (s *localComfyService) Use(ctx context.Context, fish, binding string, start
 	} else if !s.services.Status(id).Running {
 		return errLocalComfyNotRunning
 	}
-	release, ok := s.services.Acquire(id)
+	release, ok := s.services.AcquireBound(id, binding)
 	if !ok {
 		return errLocalComfyNotRunning
 	}
 	defer func() {
 		release()
-		s.scheduleIdle(id, registration.idleTimeout())
+		s.scheduleIdle(id, registration.Port, registration.idleTimeout())
 	}()
 
 	// This final registration check prevents a job pinned to an old deployment
 	// from inheriting a newly edited source/model registration while startup was
 	// in progress.
-	current, currentManifest, err := s.loadRegistration(ctx)
-	if err != nil || localComfyBinding(current, currentManifest) != binding {
-		return errors.New("station_comfyui_deployment_changed")
+	verify := func(ctx context.Context) error { return s.checkLease(ctx, fish, binding) }
+	if err := verify(ctx); err != nil {
+		return err
 	}
 	client, err := s.ownedClient(id, registration.Port)
 	if err != nil {
@@ -227,7 +230,19 @@ func (s *localComfyService) Use(ctx context.Context, fish, binding string, start
 	if err := client.CheckVersion(ctx, comfyui.ReferenceVersion); err != nil {
 		return errors.New("station_comfyui_owned_process_unhealthy")
 	}
-	return fn(&localComfyLeasedClient{client: client, journal: s, fish: fish, binding: binding})
+	return fn(&localComfyLeasedClient{client: client, journal: s, fish: fish, binding: binding, verify: verify})
+}
+
+func (s *localComfyService) checkLease(ctx context.Context, fish, binding string) error {
+	current, manifest, err := s.loadRegistration(ctx)
+	if err != nil || localComfyBinding(current, manifest) != binding {
+		return errLocalComfyDeploymentChanged
+	}
+	if current.CustomNodes == "" {
+		return nil
+	}
+	private := filepath.Join(stationToolPrivateDir(s.dataDir, "comfyui"), localComfyFishHash(fish))
+	return checkComfyNodes(ctx, comfyNodeSnapshot(private, current.CustomNodesSHA256), current.CustomNodesSHA256)
 }
 
 func (s *localComfyService) Stop(ctx context.Context) error {
@@ -258,7 +273,7 @@ func (s *localComfyService) start(ctx context.Context, fish, expectedBinding str
 		return errors.New("station_comfyui_service_closed")
 	}
 	if expectedBinding != localComfyBinding(registration, manifest) {
-		return errors.New("station_comfyui_deployment_changed")
+		return errLocalComfyDeploymentChanged
 	}
 	private, err := s.ensurePrivateScope(fish)
 	if err != nil {
@@ -279,11 +294,19 @@ func (s *localComfyService) start(ctx context.Context, fish, expectedBinding str
 		return errors.New("station_comfyui_log_directory_unavailable")
 	}
 	python, entry, frontend := registration.paths()
-	arguments := localComfyArguments(registration, entry, frontend, private)
+	launch := registration
+	launch.CustomNodes, err = stageComfyNodes(ctx, private, registration)
+	if err != nil {
+		return err
+	}
+	arguments := localComfyArguments(launch, entry, frontend, private)
 	check := func(checkCtx context.Context) error {
 		current, currentManifest, err := s.loadRegistration(checkCtx)
 		if err != nil || localComfyBinding(current, currentManifest) != expectedBinding {
 			return errors.New("station_comfyui_registration_changed")
+		}
+		if err := checkComfyNodes(checkCtx, launch.CustomNodes, launch.CustomNodesSHA256); err != nil {
+			return err
 		}
 		if !localComfySafeRegular(python) || !localComfySafeRegular(entry) || !localComfyServiceSafeDirectory(frontend) {
 			return errors.New("station_comfyui_source_unavailable")
@@ -418,11 +441,14 @@ func (s *localComfyService) loadRegistration(ctx context.Context) (localComfyReg
 		return localComfyRegistration{}, localComfyManifest{}, errors.New("station_comfyui_not_installed_or_authorized")
 	}
 	if portable != "" {
+		if registration.CustomNodes != "" || registration.CustomNodesSHA256 != "" {
+			return localComfyRegistration{}, localComfyManifest{}, errComfyNodes
+		}
 		if err := resolvePortablePaths(portable, &registration.Runtime, &registration.Models, &registration.Workflows); err != nil {
 			return localComfyRegistration{}, localComfyManifest{}, err
 		}
 	}
-	if err := registration.validate(s.dataDir, s.editableRoot); err != nil {
+	if err := registration.validateContext(ctx, s.dataDir, s.editableRoot); err != nil {
 		return localComfyRegistration{}, localComfyManifest{}, err
 	}
 	manifest, err := localComfyLoadManifest(registration)
@@ -433,7 +459,7 @@ func (s *localComfyService) loadRegistration(ctx context.Context) (localComfyReg
 }
 
 func localComfyRegistrationFields(fields map[string]json.RawMessage) bool {
-	allowed := map[string]bool{"schema_version": true, "enabled": true, "runtime": true, "python": true, "entry": true, "frontend": true, "manifest": true, "models": true, "workflows": true, "custom_nodes": true, "model_library": true, "port": true, "idle_seconds": true, "device": true, "cuda_device": true}
+	allowed := map[string]bool{"schema_version": true, "enabled": true, "runtime": true, "python": true, "entry": true, "frontend": true, "manifest": true, "models": true, "workflows": true, "custom_nodes": true, "custom_nodes_sha256": true, "model_library": true, "port": true, "idle_seconds": true, "device": true, "cuda_device": true}
 	for name := range fields {
 		if !allowed[name] {
 			return false
@@ -448,14 +474,20 @@ func localComfyRegistrationFields(fields map[string]json.RawMessage) bool {
 }
 
 func (r localComfyRegistration) validate(dataDir, editableRoot string) error {
+	return r.validateContext(context.Background(), dataDir, editableRoot)
+}
+
+func (r localComfyRegistration) validateContext(ctx context.Context, dataDir, editableRoot string) error {
 	if r.Port < 1024 || r.Port > 65535 || r.IdleSeconds < 0 || int64(r.IdleSeconds) > localComfyMaxIdleSeconds || !localComfyServiceSafeDirectory(r.Runtime) || !localComfyServiceSafeDirectory(r.Models) || !localComfyServiceSafeDirectory(r.Workflows) {
 		return errors.New("station_comfyui_registration_invalid")
 	}
 	managedComfy := filepath.Join(dataDir, "resources", "comfyui")
 	managedWorkflows := filepath.Join(managedComfy, "workflows")
-	managedNodes := filepath.Join(managedComfy, "custom_nodes")
-	if r.CustomNodes != "" && (r.CustomNodes != managedNodes || !localComfyServiceSafeDirectory(r.CustomNodes)) {
-		return errors.New("station_comfyui_custom_nodes_invalid")
+	if r.CustomNodes != "" && r.CustomNodes != comfyNodesPath(dataDir) {
+		return errComfyNodes
+	}
+	if err := checkComfyNodes(ctx, r.CustomNodes, r.CustomNodesSHA256); err != nil {
+		return err
 	}
 	if r.ModelLibrary != "" && (!localComfyServiceSafeDirectory(r.ModelLibrary) || localComfyPathsOverlap(r.ModelLibrary, dataDir) || localComfyPathsOverlap(r.ModelLibrary, editableRoot)) {
 		return errors.New("station_comfyui_model_library_invalid")
@@ -638,7 +670,7 @@ func (s *localComfyService) resetStaleJournal(private string) error {
 	return nil
 }
 
-func (s *localComfyService) scheduleIdle(id string, timeout time.Duration) {
+func (s *localComfyService) scheduleIdle(id string, port int, timeout time.Duration) {
 	if timeout <= 0 {
 		return
 	}
@@ -651,6 +683,29 @@ func (s *localComfyService) scheduleIdle(id string, timeout time.Duration) {
 	s.timers[id] = time.AfterFunc(timeout, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
 		defer cancel()
+		// Network checks must precede StopIfIdleGuarded: the guard runs
+		// under the process registry lock and ownedClient checks that registry.
+		probe, stopProbe := context.WithTimeout(ctx, 5*time.Second)
+		client, err := s.ownedClient(id, port)
+		idle := false
+		if err == nil {
+			idle = client.QueueIdle(probe)
+			client.CloseIdleConnections()
+		}
+		stopProbe()
+		if !idle {
+			_, live := s.services.ProcessID(id)
+			s.mu.Lock()
+			if s.gens[id] == generation {
+				if live {
+					s.timers[id].Reset(timeout)
+				} else {
+					delete(s.timers, id)
+				}
+			}
+			s.mu.Unlock()
+			return
+		}
 		_, _ = s.services.StopIfIdleGuarded(ctx, id, timeout, func() bool {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -691,6 +746,7 @@ func (s *localComfyService) cancelAllIdle() {
 type localComfyLeasedClient struct {
 	client  *comfyui.Client
 	journal localComfyJobJournal
+	verify  func(context.Context) error
 	fish    string
 	binding string
 }
@@ -707,6 +763,13 @@ type localComfyJobJournal interface {
 func (c *localComfyLeasedClient) Check(ctx context.Context) error { return c.client.Check(ctx) }
 
 func (c *localComfyLeasedClient) Submit(ctx context.Context, prepared comfyui.Prepared) error {
+	// Recheck immediately before admission. Leave status and cancellation
+	// available for already submitted jobs with an uncertain outcome.
+	if c.verify != nil {
+		if err := c.verify(ctx); err != nil {
+			return err
+		}
+	}
 	ref := prepared.Ref()
 	if err := c.journal.recordJob(c.fish, c.binding, ref.ID, "submitted"); err != nil {
 		return err
@@ -740,11 +803,35 @@ func (c *localComfyLeasedClient) VideoStatus(ctx context.Context, ref comfyui.Jo
 	return status, err
 }
 
+// Never return an artifact if approval changed during the download.
+func fetchComfyResult[T any](ctx context.Context, verify func(context.Context) error, fetch func() (T, error)) (T, error) {
+	if verify == nil {
+		return fetch()
+	}
+	var zero T
+	if err := verify(ctx); err != nil {
+		return zero, err
+	}
+	value, err := fetch()
+	if err != nil {
+		return zero, err
+	}
+	if err := verify(ctx); err != nil {
+		return zero, err
+	}
+	return value, nil
+}
+
 func (c *localComfyLeasedClient) FetchMP4(ctx context.Context, ref comfyui.JobRef) (comfyui.MP4, error) {
-	return c.client.FetchMP4(ctx, ref)
+	return fetchComfyResult(ctx, c.verify, func() (comfyui.MP4, error) { return c.client.FetchMP4(ctx, ref) })
 }
 
 func (c *localComfyLeasedClient) observe(ref comfyui.JobRef, remote comfyui.State) {
+	if remote == comfyui.Unknown {
+		// A lookup after restart can miss an old prompt. Only submission
+		// records can keep a lease for an unconfirmed backend operation.
+		return
+	}
 	state := string(remote)
 	if remote == comfyui.Completed {
 		state = "ready"
@@ -784,7 +871,7 @@ func (c *localComfyLeasedClient) Cancel(ctx context.Context, ref comfyui.JobRef)
 }
 
 func (c *localComfyLeasedClient) FetchPNG(ctx context.Context, ref comfyui.JobRef, index int) (comfyui.Image, error) {
-	return c.client.FetchPNG(ctx, ref, index)
+	return fetchComfyResult(ctx, c.verify, func() (comfyui.Image, error) { return c.client.FetchPNG(ctx, ref, index) })
 }
 
 func (c *localComfyLeasedClient) MarkSettled(_ context.Context, ref comfyui.JobRef) error {
@@ -798,7 +885,7 @@ func (s *localComfyService) recordJob(fish, binding, jobID, state string) error 
 	}
 	registration, manifest, err := s.loadRegistration(context.Background())
 	if err != nil || localComfyBinding(registration, manifest) != binding {
-		return errors.New("station_comfyui_deployment_changed")
+		return errLocalComfyDeploymentChanged
 	}
 	private, err := s.ensurePrivateScope(fish)
 	if err != nil {
@@ -865,6 +952,9 @@ func localComfyBinding(registration localComfyRegistration, manifest localComfyM
 		files = append(files, name+":"+digest)
 	}
 	sort.Strings(files)
+	if registration.CustomNodesSHA256 != "" {
+		files = append(files, "custom_nodes:"+registration.CustomNodesSHA256)
+	}
 	if registration.ModelLibrary != "" {
 		value, _ := json.Marshal(struct {
 			Schema, Port, CUDADevice                                                               int

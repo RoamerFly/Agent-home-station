@@ -318,7 +318,7 @@ func (p *musicPluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap p
 		if p.p.manager.billing == nil || p.p.manager.billing.Record(model, usage) != nil {
 			return nil, errors.New("music_usage_record_failed")
 		}
-		if err != nil {
+		if err = pluginruntime.CheckModelReply(headers, reply, err); err != nil {
 			return nil, err
 		}
 		if err := p.Check(ctx, j, cap); err != nil {
@@ -422,9 +422,9 @@ func (p *permittedTools) generatePluginMusic(ctx context.Context, raw json.RawMe
 	if err = policy.Check(ctx, policy.completedJob, pluginhost.Capability{}); err != nil {
 		return "", err
 	}
-	staged, err := p.stageSongOutput(withOutputAuthority(ctx, func(ctx context.Context) error {
+	staged, err := p.stageSongOutputSpec(withOutputAuthority(ctx, func(ctx context.Context) error {
 		return policy.Check(ctx, policy.completedJob, pluginhost.Capability{})
-	}), data, mime, policy.title, policy.kind)
+	}), data, mime, policy.title, policy.kind, nil, cloudSongOrigin(policy.completedJob))
 	if err != nil {
 		return "", err
 	}

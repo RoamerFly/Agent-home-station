@@ -25,6 +25,9 @@ func RunDouyinInteraction(ctx context.Context, profile string, req DouyinInterac
 	if err != nil {
 		return DouyinInteractionResult{State: DouyinInteractionFailed, Code: "invalid_video"}, ErrDouyinInteractionInput
 	}
+	if req.Note {
+		target = "https://www.douyin.com/note/" + req.VideoID
+	}
 	return runDouyinInteraction(ctx, profile, target, req, authorize, false)
 }
 
@@ -35,7 +38,7 @@ func runDouyinInteraction(ctx context.Context, profile, target string, req Douyi
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	if authorize == nil || !validDouyinInteraction(req) || (!fixture && !isDouyinVideoURL(target)) {
+	if authorize == nil || !validDouyinInteraction(req) || (!fixture && !validDouyinInteractionURL(target, req.VideoID, req.Note)) {
 		result.State, result.Code = DouyinInteractionFailed, "invalid_request"
 		return result, ErrDouyinInteractionInput
 	}
@@ -71,6 +74,13 @@ func runDouyinInteraction(ctx context.Context, profile, target string, req Douyi
 	return runDouyinInteractionSession(workCtx, session, target, req, authorize, fixture)
 }
 
+func validDouyinInteractionURL(target, work string, note bool) bool {
+	if note {
+		return douyinVideoID.MatchString(work) && target == "https://www.douyin.com/note/"+work
+	}
+	return isDouyinVideoURL(target)
+}
+
 type douyinInteractionPageState struct {
 	Ready, Invalid, Login, Challenge, Prepared    bool
 	URL, Code, RemoteID, ParentText, ParentSHA256 string
@@ -79,7 +89,7 @@ type douyinInteractionPageState struct {
 
 func douyinInteractionPage(ctx context.Context, s readerSession, id string, world int64, target, action string, req DouyinInteractionRequest) (douyinInteractionPageState, error) {
 	input, _ := json.Marshal(map[string]any{"target": target, "action": action, "kind": req.Kind, "videoID": req.VideoID,
-		"commentID": req.CommentID, "text": req.Text, "desired": req.Desired, "remoteID": req.RemoteID, "expectedParentText": req.expectedParentText})
+		"authorID": req.ExpectedAuthorID, "rootID": req.RootCommentID, "commentID": req.CommentID, "text": req.Text, "desired": req.Desired, "remoteID": req.RemoteID, "expectedParentText": req.expectedParentText})
 	var out struct {
 		Result struct {
 			Type  string
@@ -87,7 +97,7 @@ func douyinInteractionPage(ctx context.Context, s readerSession, id string, worl
 		}
 		Exception json.RawMessage `json:"exceptionDetails"`
 	}
-	err := s.Call(ctx, id, "Runtime.evaluate", map[string]any{"expression": "(" + douyinInteractionUI + ")(" + string(input) + ")", "contextId": world, "returnByValue": true}, &out)
+	err := s.Call(ctx, id, "Runtime.evaluate", map[string]any{"expression": "(" + douyinInteractionUI + ")(" + string(input) + "," + douyinCommentLikeUI + ")", "contextId": world, "returnByValue": true}, &out)
 	if err != nil || out.Result.Type != "object" || len(out.Exception) != 0 || out.Result.Value.Invalid {
 		return douyinInteractionPageState{}, ErrDouyinInteractionUnavailable
 	}
@@ -141,12 +151,28 @@ func runDouyinInteractionSession(ctx context.Context, session readerSession, tar
 		case <-time.After(60 * time.Millisecond):
 		}
 	}
+	var panelOpened bool
 	var state douyinInteractionPageState
 	for until := time.Now().Add(6 * time.Second); time.Now().Before(until); time.Sleep(80 * time.Millisecond) {
 		var err error
 		state, err = douyinInteractionPage(ctx, session, id, world, target, "query", req)
 		if err != nil {
 			return result, err
+		}
+		if req.Note && !panelOpened && state.Ready && state.Code == "comment_unavailable" {
+			panelOpened, err = openDouyinNoteCommentPanel(ctx, session, id)
+			if err != nil {
+				return result, err
+			}
+		}
+		if state.Ready && state.Code == "comment_unavailable" && req.ExpectedAuthorID != "" {
+			if err := authorize(); err != nil {
+				return result, err
+			}
+			_, err = douyinCommentLikePage(ctx, session, id, world, target, "reveal", DouyinCommentLikeRequest{CommentID: req.CommentID, RootCommentID: req.RootCommentID, ExpectedAuthorID: req.ExpectedAuthorID})
+			if err != nil {
+				return result, err
+			}
 		}
 		if state.Ready && (state.Code == "" || state.Code == "platform_rate_limited") && sameDouyinHomeLocation(state.URL, target) {
 			break
@@ -219,6 +245,20 @@ func runDouyinInteractionSession(ctx context.Context, session readerSession, tar
 			}
 		}
 	}
+	if req.CreatorAccount != "" || req.BindCreator != nil {
+		actor := noticePageState(ctx, session, id, world, target, false).CreatorAccount
+		if actor == "" || req.CreatorAccount != "" && actor != req.CreatorAccount {
+			result.State, result.Code = DouyinInteractionCancelled, "creator_changed"
+			return result, ErrDouyinWebLoginRequired
+		}
+		if req.BindCreator != nil {
+			if err := req.BindCreator(actor); err != nil {
+				result.State, result.Code = DouyinInteractionCancelled, "creator_guard"
+				return result, err
+			}
+			req.CreatorAccount = actor
+		}
+	}
 	if err := req.BeforeSubmit(ctx); err != nil {
 		result.State, result.Code = DouyinInteractionCancelled, "cancelled_before_submit"
 		return result, err
@@ -228,6 +268,10 @@ func runDouyinInteractionSession(ctx context.Context, session readerSession, tar
 	if err := authorize(); err != nil {
 		result.State, result.Code = DouyinInteractionCancelled, "authorization_changed"
 		return result, err
+	}
+	if req.CreatorAccount != "" && noticePageState(ctx, session, id, world, target, false).CreatorAccount != req.CreatorAccount {
+		result.State, result.Code = DouyinInteractionCancelled, "creator_changed"
+		return result, ErrDouyinWebLoginRequired
 	}
 	state, err := douyinInteractionPage(ctx, session, id, world, target, "submit", req)
 	if err != nil {

@@ -25,22 +25,16 @@ import (
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/pluginruntime"
+	"wechat-bot/internal/projectplugin"
 	"wechat-bot/internal/workspacefs"
 )
 
-const projectPluginID = "project-development"
+const projectPluginID = projectplugin.ID
 
-func projectPluginCapability(permission string) string {
-	return map[string]string{"workspace.read": "project.workspace_read", "workspace.write": "project.workspace_write", "process.execute": "project.workspace_execute"}[permission]
-}
+type projectPluginTool = projectplugin.Tool
 
-type projectPluginTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Schema      json.RawMessage `json:"input_schema"`
-	Permission  string          `json:"permission"`
-	Operation   string          `json:"operation"`
-}
+func projectPluginCapability(permission string) string { return projectplugin.Capability(permission) }
+
 type projectPluginRequest struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
@@ -74,57 +68,8 @@ func (p *permittedTools) projectPluginCatalog(ctx context.Context) ([]projectPlu
 	if err != nil {
 		return nil, nil, installed, err
 	}
-	installed, err = s.Installed(ctx, projectPluginID)
-	if err != nil || !installed.Enabled || installed.Removed || s.CheckConfiguration(ctx, projectPluginID) != nil {
-		return nil, s, installed, errors.New("project_plugin_required")
-	}
-	dir, err := s.PackageDirectory(installed.Digest)
-	if err != nil {
-		return nil, s, installed, err
-	}
-	if _, err = pluginhost.Verify(dir); err != nil {
-		return nil, s, installed, err
-	}
-	manifest, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
-	if err != nil || namedSpeechSHA(manifest) != installed.Digest {
-		return nil, s, installed, errors.New("project_plugin_integrity_changed")
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "runtime", "catalog.json"))
-	if err != nil || namedSpeechSHA(data) != installed.Package.Files["runtime/catalog.json"] {
-		return nil, s, installed, errors.New("project_plugin_catalog_changed")
-	}
-	var catalog struct {
-		Version int                 `json:"version"`
-		Tools   []projectPluginTool `json:"tools"`
-	}
-	if musicStrictJSON(data, &catalog) != nil || catalog.Version != 1 {
-		return nil, s, installed, errors.New("project_plugin_catalog_invalid")
-	}
-	caps, err := s.Capabilities(ctx, projectPluginID)
-	if err != nil {
-		return nil, s, installed, err
-	}
-	available := map[string]bool{}
-	for _, cap := range caps {
-		if cap.Implementation != "ready" || !cap.Discoverable || cap.Async {
-			continue
-		}
-		for _, permission := range []string{"workspace.read", "workspace.write", "process.execute"} {
-			if cap.ID == projectPluginCapability(permission) && slices.Equal(cap.Permissions, []string{permission}) {
-				available[permission] = true
-			}
-		}
-	}
-	rows := []projectPluginTool{}
-	for _, row := range catalog.Tools {
-		if available[row.Permission] {
-			rows = append(rows, row)
-		}
-	}
-	if len(rows) == 0 {
-		return nil, s, installed, errors.New("project_plugin_required")
-	}
-	return rows, s, installed, nil
+	rows, installed, err := projectplugin.Catalog(ctx, s)
+	return rows, s, installed, err
 }
 
 func (p *permittedTools) projectPluginToolAllowed(tool projectPluginTool, grants []string) bool {
@@ -180,23 +125,25 @@ func (p *permittedTools) projectPluginTools(ctx context.Context) []mcptools.Tool
 }
 
 type projectPluginPolicy struct {
-	p              *permittedTools
-	store          *pluginhost.Store
-	installed      pluginhost.InstalledPackage
-	configRevision int
-	tool           projectPluginTool
-	request        projectPluginRequest
-	arguments      json.RawMessage
-	invocation     pluginhost.Invocation
-	authorization  string
-	admin          *speechAdminTestAuthority
-	mu             sync.Mutex
-	requested      bool
-	observed       json.RawMessage
+	p               *permittedTools
+	store           *pluginhost.Store
+	installed       pluginhost.InstalledPackage
+	configRevision  int
+	catalog         []projectPluginTool
+	sources, copies []pluginhost.InstalledPackage
+	tool            projectPluginTool
+	request         projectPluginRequest
+	arguments       json.RawMessage
+	invocation      pluginhost.Invocation
+	authorization   string
+	admin           *speechAdminTestAuthority
+	mu              sync.Mutex
+	requested       bool
+	observed        json.RawMessage
 }
 
 func (p *permittedTools) projectPluginAuthorization(raw json.RawMessage) string {
-	if !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) {
+	if !p.workspaceExecutionAllowed() || !p.requestingTaskActive() {
 		return ""
 	}
 	cfg, err := p.scopedHostConfig(raw)
@@ -251,7 +198,7 @@ func (p *permittedTools) newProjectPluginPolicy(ctx context.Context, name string
 	if err != nil {
 		return nil, errors.New("project_plugin_required")
 	}
-	policy := &projectPluginPolicy{p: p, store: store, installed: installed, request: projectPluginRequest{Tool: name, Arguments: append(json.RawMessage(nil), raw...)}}
+	policy := &projectPluginPolicy{p: p, store: store, installed: installed, catalog: rows, request: projectPluginRequest{Tool: name, Arguments: append(json.RawMessage(nil), raw...)}}
 	policy.admin, _ = ctx.Value(speechAdminTestContextKey{}).(*speechAdminTestAuthority)
 	for _, row := range rows {
 		if row.Name == name {
@@ -309,6 +256,9 @@ func (p *permittedTools) newProjectPluginPolicy(ctx context.Context, name string
 	if policy.admin != nil {
 		policy.invocation = pluginhost.Invocation{Account: policy.admin.Account, Thread: "host:project-console", Requester: "administrator", Purpose: "admin public project registry inspection", RequestKey: key, Authorization: policy.authorization}
 	}
+	if err := policy.pinSources(ctx); err != nil {
+		return nil, err
+	}
 	policy.arguments, _ = json.Marshal(policy.request)
 	return policy, nil
 }
@@ -348,9 +298,9 @@ func (p *projectPluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap p
 	if err != nil || epoch != p.invocation.EvidenceEpoch {
 		return errors.New("project_plugin_evidence_changed")
 	}
-	for id := range p.invocation.SourceVersions {
+	for id, revision := range p.invocation.SourceVersions {
 		ev, e := p.p.manager.memory.ReadEvent(ctx, []string{companion.ScopeID("wechat", p.invocation.Account, p.invocation.Thread)}, id)
-		if e != nil {
+		if e != nil || ev.Revision != revision {
 			return errors.New("project_plugin_source_changed")
 		}
 		if source := p.p.trace.Source; source != nil && source.EventID == id && (ev.Role != "user" || ev.Sender != p.p.trace.Sender) {
@@ -366,13 +316,13 @@ func (p *projectPluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap p
 			return errors.New("project_plugin_job_changed")
 		}
 	}
-	return nil
+	return p.checkSources(ctx)
 }
 
 func (p *projectPluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, method string, raw json.RawMessage) (json.RawMessage, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if method != "wechat/workspace_request" || p.requested || j.ID == "" {
+	if !projectplugin.AllowsMethod(p.tool.Permission, method) || p.requested || j.ID == "" {
 		return nil, errors.New("project_plugin_service_denied")
 	}
 	if err := p.Check(ctx, j, cap); err != nil {
@@ -416,15 +366,29 @@ func (p *projectPluginPolicy) mediate(ctx context.Context, authorized func() boo
 		value, err = p.p.mediateWorkspaceDirectory(ctx, p.request.Arguments)
 	} else if p.tool.Operation == "process" || p.tool.Operation == "windows_process" {
 		var result string
-		result, err = p.p.mediateWorkspaceProcess(ctx, p.request.Arguments, p.tool.Operation == "windows_process", authorized)
+		result, err = p.mediateWorkspaceProcess(ctx, p.request.Arguments, p.tool.Operation == "windows_process", authorized)
 		if err == nil {
 			observation.Value = json.RawMessage(result)
 		}
 	} else {
 		var cfg agenthost.Config
 		cfg, err = p.p.scopedHostConfig(p.request.Arguments)
+		// Refuse out-of-scope writes before the privileged effect ledger
+		// can describe a request that never ran as an uncertain write.
+		if err == nil && (p.tool.Operation == "write" || p.tool.Operation == "edit") {
+			var input agenthost.Input
+			if json.Unmarshal(p.request.Arguments, &input) != nil || !filepath.IsAbs(input.Path) || !slices.ContainsFunc(cfg.Roots, func(base string) bool { return pathWithin(base, input.Path) }) {
+				err = agenthost.ErrPathOutsideRoots
+			}
+		}
 		if err == nil {
 			call := func() (any, error) {
+				if p.tool.Operation == "status" {
+					return p.directoryStatus(ctx, cfg)
+				}
+				if len(p.sources) > 0 {
+					return p.readSource(ctx, cfg)
+				}
 				return (agenthost.Host{Config: cfg}).Call(ctx, "server_"+p.tool.Operation, p.request.Arguments)
 			}
 			if p.p.privileged() && slices.Contains([]string{"exec", "write", "edit"}, p.tool.Operation) {
@@ -471,6 +435,8 @@ func (p *projectPluginPolicy) mediate(ctx context.Context, authorized func() boo
 // The package alone interprets JSON registrations and builds the project index.
 func (p *projectPluginPolicy) snapshot(ctx context.Context) projectPluginObservation {
 	x := p.p.executionContext()
+	// A public catalog never grants the account-wide private parent.
+	x.Private = ""
 	out := projectPluginObservation{Records: []projectPluginRecord{}, Execution: &x}
 	if p.admin != nil {
 		x = ExecutionContext{Account: p.admin.Account, Public: filepath.Join(p.p.manager.managedRoot(), "public_workspace"), Owner: true}

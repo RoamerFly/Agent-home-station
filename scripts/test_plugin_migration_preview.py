@@ -472,6 +472,16 @@ class PluginMigrationPreviewTests(unittest.TestCase):
             self.assertEqual(before, {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()})
             self.assertEqual(handoff["accounts"][0]["secrets"]["speech.tts_key"], secret)
 
+    def test_retired_speech_settings_are_never_eligible_to_enable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            step, _ = preview._speech_plan(MODULE.parents[1], Path(temp), {
+                "tts_enabled": True, "tts_model": "synthetic", "voice": "sample",
+                "endpoint": "https://example.com", "key": "synthetic-private"})
+            self.assertFalse(step["eligible_to_enable_after_confirmation"])
+            self.assertIn("station-speech", step["migration_notice"])
+            self.assertIn("audio-cpp", step["migration_notice"])
+            self.assertNotIn("synthetic-private", json.dumps(step))
+
     def test_no_named_manifest_keeps_cloud_only_speech_preview(self):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)

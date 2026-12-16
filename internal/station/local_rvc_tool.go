@@ -119,7 +119,7 @@ func (t *localToolSet) localRVCTools(ctx context.Context) []mcptools.Tool {
 		return nil
 	}
 	grant, err := t.access.resolve()
-	if err != nil || !t.projectTools.rvcRegistered(grant.FishID) {
+	if err != nil || !t.audioAllowed(ctx, localRVCVoicesTool, grant) || !t.projectTools.rvcRegistered(grant.FishID) {
 		return nil
 	}
 	host, err := t.projectTools.forFish(grant.FishID)
@@ -171,6 +171,10 @@ func (t *localToolSet) callLocalRVCMode(ctx context.Context, name string, raw js
 	if err != nil {
 		return "", err
 	}
+	cancelOnly := audioCancellation(name, raw)
+	if !t.audioAllowed(ctx, name, grant) && !(cancelOnly && t.audioControlAllowed(ctx, grant)) {
+		return "", errAudioAccess
+	}
 	host, err := s.forFish(grant.FishID)
 	if err != nil {
 		return "", err
@@ -191,13 +195,21 @@ func (t *localToolSet) callLocalRVCMode(ctx context.Context, name string, raw js
 		return "", err
 	}
 	env := localRVCInvocation{tool: t, host: host, grant: grant, installed: installed, deployment: deployment,
-		configRevision: strconv.Itoa(cfg.Revision), existingOnly: existingOnly}
+		configRevision: strconv.Itoa(cfg.Revision), existingOnly: existingOnly, cancelOnly: cancelOnly}
+	result, err := env.dispatch(ctx, name, raw)
+	if cancelOnly {
+		return result, err
+	}
+	return t.audioResult(ctx, audioProof(grant, name, installed, deployment), result, err)
+}
+
+func (env localRVCInvocation) dispatch(ctx context.Context, name string, raw json.RawMessage) (string, error) {
 	switch name {
 	case localRVCVoicesTool:
 		if strictLocalMemoryDecode(raw, &struct{}{}) != nil {
 			return "", errors.New("声线查询不需要参数")
 		}
-		return localProcessJSON(map[string]any{"voices": deployment.Profiles})
+		return localProcessJSON(map[string]any{"voices": env.deployment.Profiles})
 	case localRVCStartTool:
 		return env.start(ctx, raw)
 	default:
@@ -213,6 +225,7 @@ type localRVCInvocation struct {
 	deployment     localRVCDeployment
 	configRevision string
 	existingOnly   bool
+	cancelOnly     bool
 }
 
 func (e localRVCInvocation) voiceAvailable(id string) bool {
@@ -234,6 +247,9 @@ func (e localRVCInvocation) profileID(id string) string {
 }
 
 func (e localRVCInvocation) request(ctx context.Context, method, route, key string, data any) ([]byte, int, error) {
+	if !e.tool.audioAllowed(ctx, localRVCJobTool, e.grant) && !(e.cancelOnly && e.tool.audioControlAllowed(ctx, e.grant)) {
+		return nil, 0, errAudioAccess
+	}
 	var body []byte
 	if data != nil {
 		var err error
@@ -284,7 +300,7 @@ func (e localRVCInvocation) start(ctx context.Context, raw json.RawMessage) (str
 		return "", errors.New("RVC 标题须为不超过 100 字的单行文字")
 	}
 	t, g := e.tool, e.grant
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: g.FishID, Thread: g.OwnerID, Sender: g.OwnerID, TraceID: t.traceID})
+	source, ok := t.artifactSource(g)
 	if !ok {
 		return "", errors.New("本轮来源已变化，未提交换声")
 	}
@@ -405,7 +421,7 @@ func knownRVCRejection(status int, reason string) bool {
 func (e localRVCInvocation) checkSource(ctx context.Context, args localRVCInput, bound *localProjectArtifactInput) error {
 	t, g := e.tool, e.grant
 	if args.Origin == nil || args.Binding != e.deployment.Binding || !e.voiceAvailable(args.VoiceID) ||
-		t.run.CheckSource(ctx) != nil || !t.access.current(g) {
+		!g.ownsProjectSource(args.Origin) || !audioProof(g, localRVCStartTool, e.installed, e.deployment).current(ctx, t) {
 		return errors.New("RVC 原任务来源、授权或部署已变化")
 	}
 	artifactStore := t.access.home.artifacts
@@ -444,14 +460,15 @@ func (t *localToolSet) rvcCheckpointView(op companion.LocalToolCheckpoint, g loc
 	view := map[string]any{"tool": op.Tool, "state": "needs_review", "recovered": true}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if t.projectTools == nil || t.run == nil || t.run.CheckSource(ctx) != nil {
+	if t.projectTools == nil || !t.audioAllowed(ctx, op.Tool, g) {
 		return view
 	}
 	host, err := t.projectTools.forFish(g.FishID)
 	if err != nil {
 		return view
 	}
-	if _, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localRVCPackage, capability: localRVCCapability}); err != nil {
+	installed, err := installedLocalProject(ctx, host, localProjectOperation{pkg: localRVCPackage, capability: localRVCCapability})
+	if err != nil || t.projectTools.rvc == nil {
 		return view
 	}
 	var job pluginhost.Job
@@ -462,6 +479,19 @@ func (t *localToolSet) rvcCheckpointView(op companion.LocalToolCheckpoint, g loc
 	}
 	if err != nil || job.Plugin != localRVCPackage || job.Context.Authorization != op.Grant ||
 		job.Context.Account != g.FishID || job.Context.Requester != g.OwnerID {
+		return view
+	}
+	cfg, err := host.store.Configuration(ctx, localRVCPackage)
+	if err != nil {
+		return view
+	}
+	deployment, err := t.projectTools.rvc.Info(ctx, g.FishID)
+	if err != nil {
+		return view
+	}
+	e := localRVCInvocation{tool: t, host: host, grant: g, installed: installed, deployment: deployment, configRevision: strconv.Itoa(cfg.Revision)}
+	job, _, _, err = e.readJob(ctx, job.ID, false)
+	if err != nil {
 		return view
 	}
 	view = rvcJobView(job)

@@ -293,6 +293,25 @@ func TestLiveNamedSpeechExactSourceFileMounts(t *testing.T) {
 	if err = os.WriteFile(sentinel, []byte("synthetic private file outside selected resources"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	public := policy.p.executionContext().Public
+	project, _, err := readSpeechProject(t.Context(), public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectedModel := filepath.Join(project.Models, "base.txt")
+	if err := writePrivate(selectedModel, []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	unselected := []string{sentinel, filepath.Join(public, "manifests", "gpt-sovits.json")}
+	for _, path := range []string{filepath.Join(public, "projects", "other", "private.py"), filepath.Join(public, "runtimes", "other", "other.bin"), filepath.Join(public, "models", "voice-library", "other.pth")} {
+		if err := ensureManaged(filepath.Dir(path)); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePrivate(path, []byte("fixture")); err != nil {
+			t.Fatal(err)
+		}
+		unselected = append(unselected, path)
+	}
 	helper, err := filepath.Abs("../../scripts/windows_agent_host.pyw")
 	if err != nil {
 		t.Fatal(err)
@@ -321,19 +340,21 @@ func TestLiveNamedSpeechExactSourceFileMounts(t *testing.T) {
 			cfg.Windows = &agenthost.WindowsConfig{Pythonw: filepath.Join(filepath.Dir(python), "pythonw.exe"), Helper: helper, Spool: spool}
 		}
 		probe := `import pathlib,sys
-for name in sys.argv[1:5]:
+for name in sys.argv[1:7]:
  p=pathlib.Path(name)
  assert p.read_bytes()
  try: p.write_bytes(b'forbidden')
  except PermissionError: pass
  else: raise AssertionError('selected file was writable')
-try: pathlib.Path(sys.argv[5]).read_bytes()
-except PermissionError: pass
-else: raise AssertionError('unselected private file readable')
+for name in sys.argv[7:]:
+ try: pathlib.Path(name).read_bytes()
+ except PermissionError: pass
+ else: raise AssertionError('unselected file readable')
 print('exact_files_verified')
 `
 		args := append([]string{python, "-X", "utf8", "-c", probe}, selected...)
-		args = append(args, sentinel)
+		args = append(args, project.Python, selectedModel)
+		args = append(args, unselected...)
 		out, err := agenthost.RunIsolated(ctx, cfg, cwd, args)
 		if err != nil || strings.TrimSpace(string(out)) != "exact_files_verified" {
 			var diagnostic []byte

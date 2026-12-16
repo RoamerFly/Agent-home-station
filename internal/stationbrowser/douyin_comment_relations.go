@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"unicode/utf16"
 )
 
 // DouyinCommentRelation is a strictly parsed row from the web comment list or
@@ -16,6 +17,17 @@ type DouyinCommentRelation struct {
 	ReplyToReplyID string
 	AuthorUID      string
 	Text           string
+	AuthorName     string
+	Mentions       []DouyinCommentMention
+	SecUID         string `json:"-"`
+	Liked          bool   `json:"-"`
+	LikeKnown      bool   `json:"-"`
+	CreatedAt      int64  `json:"-"`
+}
+
+type DouyinCommentMention struct {
+	Name string
+	UID  string
 }
 
 // parseDouyinCommentRelations accepts a response only for the exact work and,
@@ -112,8 +124,53 @@ func parseDouyinCommentRelationRow(raw []byte, workID, rootID string, seen map[s
 	if json.Unmarshal(row["text"], &body) != nil || len(body) > 8192 || strings.TrimSpace(body) == "" {
 		return DouyinCommentRelation{}, nil, ErrDouyinCommentsUnavailable
 	}
+	var created int64
+	_ = json.Unmarshal(row["create_time"], &created)
+	var name, sec string
+	_ = json.Unmarshal(user["sec_uid"], &sec)
+	digg := string(bytes.TrimSpace(row["user_digged"]))
+	_ = json.Unmarshal(user["nickname"], &name)
 	return DouyinCommentRelation{CID: cid, WorkID: workID, ReplyID: replyID,
-		ReplyToReplyID: directID, AuthorUID: uid, Text: body}, row, nil
+		ReplyToReplyID: directID, AuthorUID: uid, AuthorName: name, CreatedAt: created, SecUID: sec, Liked: digg == "1" || digg == "true", LikeKnown: digg == "1" || digg == "0" || digg == "true" || digg == "false", Text: body,
+		Mentions: parseDouyinCommentMentions(body, row["text_extra"])}, row, nil
+}
+
+// The web editor's offsets count UTF-16 code units. Reject malformed spans
+// without making a comment's otherwise valid reply relation unavailable.
+func parseDouyinCommentMentions(text string, raw json.RawMessage) []DouyinCommentMention {
+	if !strings.ContainsAny(text, "@＠") || len(raw) == 0 {
+		return nil
+	}
+	var extras []json.RawMessage
+	if json.Unmarshal(raw, &extras) != nil || len(extras) == 0 {
+		return nil
+	}
+	units := utf16.Encode([]rune(text))
+	var mentions []DouyinCommentMention
+	seen := map[DouyinCommentMention]bool{}
+	for _, extra := range extras {
+		fields, ok := noticeObject(extra)
+		uid, valid := commentRelationID(fields["user_id"], false)
+		if !ok || !valid {
+			continue
+		}
+		var start, end *int
+		if json.Unmarshal(fields["start"], &start) != nil || json.Unmarshal(fields["end"], &end) != nil ||
+			start == nil || end == nil || *start < 0 || *end <= *start || *end > len(units) {
+			continue
+		}
+		prefix := units[*start]
+		if prefix != '@' && prefix != '＠' || *end < len(units) && units[*end] >= 0xDC00 && units[*end] <= 0xDFFF {
+			continue
+		}
+		name := strings.TrimSpace(string(utf16.Decode(units[*start+1 : *end])))
+		mention := DouyinCommentMention{Name: name, UID: uid}
+		if name != "" && !strings.ContainsAny(name, "@＠\\r\\n") && !seen[mention] {
+			mentions = append(mentions, mention)
+			seen[mention] = true
+		}
+	}
+	return mentions
 }
 
 func commentRelationID(raw json.RawMessage, allowZero bool) (string, bool) {

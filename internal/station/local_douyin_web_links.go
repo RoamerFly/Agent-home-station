@@ -52,19 +52,19 @@ func (p *localDouyinWebObservation) webObservationAllowed(a localDouyinWebAccess
 		if !a.record.WorksEnabled {
 			return false
 		}
-		row, ok := p.creatorWorks.get(id, a.version)
-		ok = ok && creatorOwnerCurrent(a, row.account)
+		row, ok := p.creatorWorks.Get(id, a.version)
+		ok = ok && creatorOwnerCurrent(a, row.Account)
 		if field == apphost.ObservationPageText {
 			return ok
 		}
 		if field == apphost.ObservationImages {
-			return a.record.ImagesEnabled && ok && row.imageKey != ""
+			return a.record.ImagesEnabled && ok && row.ImageKey != ""
 		}
 		if !a.record.ReadEnabled || !localDouyinWebFieldAllowed(a.record, id, field) {
 			return false
 		}
 		if ok {
-			return row.work.Video && row.work.Visibility == "公开" && !row.work.Reviewing
+			return row.Work.Video && row.Work.Visibility == "公开" && !row.Work.Reviewing
 		}
 		// Only an actually observed comment page may retain its video
 		// reference across restart. It does not grant other media reads.
@@ -79,12 +79,12 @@ func (p *localDouyinWebObservation) webObservationAllowed(a localDouyinWebAccess
 
 func (p *localDouyinWebObservation) resolveTarget(a localDouyinWebAccess, id string) (localDouyinWebTarget, bool) {
 	if strings.HasPrefix(id, douyinapp.WebCreatorWorkPrefix) {
-		row, ok := p.creatorWorks.get(id, a.version)
-		if !ok || !creatorOwnerCurrent(a, row.account) {
+		row, ok := p.creatorWorks.Get(id, a.version)
+		if !ok || !creatorOwnerCurrent(a, row.Account) {
 			return p.creatorCommentTarget(a, id)
 		}
-		url, _ := stationbrowser.DouyinVideoURL(row.work.ID)
-		return localDouyinWebTarget{url: url, videoID: row.work.ID, creatorAccount: row.account, creatorPage: row.request}, true
+		url, _ := stationbrowser.DouyinVideoURL(row.Work.ID)
+		return localDouyinWebTarget{url: url, videoID: row.Work.ID, creatorAccount: row.Account, creatorPage: row.Request}, true
 	}
 	if id == douyinapp.WebReadContentID {
 		return localDouyinWebTarget{url: localDouyinWebHomeURL}, true

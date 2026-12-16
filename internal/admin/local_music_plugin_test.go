@@ -309,6 +309,27 @@ func TestLocalMusicFreshObservationsStableMutationKeysAndOriginalTaskBinding(t *
 		t.Fatal("arbitrary job ID granted access")
 	}
 	task := agentTask{ID: "original-task", Account: "test", Thread: "filehelper", Sender: access.trace.Sender, State: "waiting", MusicJob: "original-job", OriginTrace: access.trace.TraceID, MusicSpec: &songSpec{VoiceID: "requested-voice", VoiceProfile: "private-requested-profile"}, Constraints: access.taskConstraints("music", "requested-voice", "private-requested-profile", "")}
+	if _, err = access.musicResourceDigest(t.Context(), task.MusicSpec, task.Sender, true); err == nil {
+		t.Fatal("unregistered private voice accepted")
+	}
+	settings := f.manager.agent.config()
+	settings.OwnerIDs = []string{task.Sender}
+	settings.PrivilegedThreads = []string{task.Thread}
+	if err = f.manager.agent.save(settings); err != nil {
+		t.Fatal(err)
+	}
+	dir := f.manager.privateVoiceLibrary()
+	if err = ensureManaged(dir); err != nil {
+		t.Fatal(err)
+	}
+	catalog, _ := json.Marshal(map[string]any{"items": []voiceEntry{{ID: task.MusicSpec.VoiceID, Engine: "RVC", ProfileID: task.MusicSpec.VoiceProfile}}})
+	if err = writePrivate(filepath.Join(dir, "catalog.json"), catalog); err != nil {
+		t.Fatal(err)
+	}
+	task.MusicResources, err = access.musicResourceDigest(t.Context(), task.MusicSpec, task.Sender, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = f.manager.agent.task(task); err != nil {
 		t.Fatal(err)
 	}
@@ -506,57 +527,65 @@ func TestLocalMusicSamplingErrorFieldGrammarRetainsOnlySafeNativeKeys(t *testing
 }
 
 func TestLocalMusicAdministratorOverrideRevocationStopsMutation(t *testing.T) {
-	for _, phase := range []string{"before", "during"} {
-		t.Run(phase, func(t *testing.T) {
-			f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
-			if err := f.manager.agent.task(agentTask{ID: "original-task", Account: "test", Thread: "filehelper", Sender: access.trace.Sender, State: "waiting", MusicJob: "original-job"}); err != nil {
-				t.Fatal(err)
-			}
-			cfg := f.manager.agent.config()
-			cfg.OwnerIDs = []string{"synthetic-administrator"}
-			cfg.PrivilegedThreads = []string{"filehelper"}
-			if err := f.manager.agent.save(cfg); err != nil {
-				t.Fatal(err)
-			}
-			access.trace.Source = nil
-			access.trace.Sender = "synthetic-administrator"
-			p, err := access.newLocalMusicPluginPolicy(t.Context(), "POST", "/jobs/original-job/resume", map[string]bool{}, "")
-			if err != nil {
-				t.Fatal("explicit administrator override rejected", err)
-			}
-			j, cap := localMusicDurableJob(t, p)
-			revoke := func() {
-				cfg = f.manager.agent.config()
-				cfg.OwnerIDs = nil
+	for _, request := range []struct {
+		method, path string
+		body         any
+	}{
+		{"POST", "/jobs/original-job/resume", map[string]bool{}},
+		{"GET", "/jobs/original-job/audio", nil},
+	} {
+		for _, phase := range []string{"before", "during"} {
+			t.Run(request.method+"-"+phase, func(t *testing.T) {
+				f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
+				if err := f.manager.agent.task(agentTask{ID: "original-task", Account: "test", Thread: "filehelper", Sender: access.trace.Sender, State: "waiting", MusicJob: "original-job"}); err != nil {
+					t.Fatal(err)
+				}
+				cfg := f.manager.agent.config()
+				cfg.OwnerIDs = []string{"synthetic-administrator"}
+				cfg.PrivilegedThreads = []string{"filehelper"}
 				if err := f.manager.agent.save(cfg); err != nil {
 					t.Fatal(err)
 				}
-			}
-			calls := 0
-			p.post = func(context.Context, string, string, []byte, string, string, string) ([]byte, string, int, error) {
-				calls++
-				if phase == "during" {
+				access.trace.Source = nil
+				access.trace.Sender = "synthetic-administrator"
+				p, err := access.newLocalMusicPluginPolicy(t.Context(), request.method, request.path, request.body, "")
+				if err != nil {
+					t.Fatal("explicit administrator override rejected", err)
+				}
+				j, cap := localMusicDurableJob(t, p)
+				revoke := func() {
+					cfg = f.manager.agent.config()
+					cfg.OwnerIDs = nil
+					if err := f.manager.agent.save(cfg); err != nil {
+						t.Fatal(err)
+					}
+				}
+				calls := 0
+				p.post = func(context.Context, string, string, []byte, string, string, string) ([]byte, string, int, error) {
+					calls++
+					if phase == "during" {
+						revoke()
+					}
+					return []byte(`{"id":"original-job"}`), "application/json", 200, nil
+				}
+				if phase == "before" {
 					revoke()
 				}
-				return []byte(`{"id":"original-job"}`), "application/json", 200, nil
-			}
-			if phase == "before" {
-				revoke()
-			}
-			if _, err = p.Service(t.Context(), j, cap, "wechat/music_bridge", p.arguments); err == nil {
-				t.Fatal("revoked administrator mutated original requester job")
-			}
-			want := 0
-			if phase == "during" {
-				want = 1
-			}
-			if calls != want {
-				t.Fatal("revoked administrator transport replayed", calls, want)
-			}
-			if _, err = p.Validate(t.Context(), j, cap, json.RawMessage(`{}`)); err == nil {
-				t.Fatal("revoked administrator retained result")
-			}
-		})
+				if _, err = p.Service(t.Context(), j, cap, "wechat/music_bridge", p.arguments); err == nil {
+					t.Fatal("revoked administrator retained access to original job")
+				}
+				want := 0
+				if phase == "during" {
+					want = 1
+				}
+				if calls != want {
+					t.Fatal("revoked administrator transport replayed", calls, want)
+				}
+				if _, err = p.Validate(t.Context(), j, cap, json.RawMessage(`{}`)); err == nil {
+					t.Fatal("revoked administrator retained result")
+				}
+			})
+		}
 	}
 }
 
@@ -723,7 +752,7 @@ func TestLocalMusicProviderErrorsRequireObservedProof(t *testing.T) {
 
 func TestLocalMusicAdministratorRecoveryGrantCannotExpandJobOrSource(t *testing.T) {
 	f, access, _ := localMusicPluginFixture(t, "http://127.0.0.1:8765")
-	native := &localMusicRecoveryNative{fakeNative: f.native, message: linuxnative.Message{ID: "original-request", ThreadID: "filehelper", SenderID: "synthetic-owner", Direction: "incoming", Body: "唱个生日歌", CreatedAt: time.Now().Format(time.RFC3339Nano)}}
+	native := &localMusicRecoveryNative{fakeNative: f.native, message: linuxnative.Message{ID: "original-request", AccountID: "test", ThreadID: "filehelper", SenderID: "synthetic-owner", Direction: "incoming", Body: "唱个生日歌", CreatedAt: time.Now().Format(time.RFC3339Nano)}}
 	f.manager.native = native
 	access.trace = companion.Input{Channel: "wechat", Account: "test", Thread: "filehelper", Sender: "synthetic-owner", TraceID: "original-request"}
 	task := agentTask{ID: "adoption-task", Account: "test", Thread: "filehelper", Sender: "synthetic-owner", OriginTrace: "original-request", RecoveryMessageID: "original-request", RequestedText: native.message.Body}
@@ -743,6 +772,11 @@ func TestLocalMusicAdministratorRecoveryGrantCannotExpandJobOrSource(t *testing.
 		calls++
 		return []byte(`{"id":"prepared-job"}`), "application/json", 200, nil
 	}
+	native.message.AccountID = "another"
+	if _, err = access.newLocalMusicPluginPolicy(ctx, "GET", "/jobs/prepared-job", nil, ""); err == nil {
+		t.Fatal("foreign account adopted")
+	}
+	native.message.AccountID = "test"
 	native.message.Body = "已更正的原始消息"
 	if _, err = p.Service(ctx, j, cap, "wechat/music_bridge", p.arguments); err == nil || calls != 0 {
 		t.Fatal("changed original source retained recovery authority", err, calls)

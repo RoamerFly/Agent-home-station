@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"wechat-bot/internal/agenthost"
 	"wechat-bot/internal/mcptools"
 )
 
@@ -56,9 +57,16 @@ func (p *permittedTools) rememberTaskAction(name string, args json.RawMessage, r
 		}
 	}
 	entry := taskAction{Tool: name, Arguments: logText(string(args), 1200), Result: logText(result, 2200), State: state, ErrorCode: code, At: time.Now().UTC()}
+	if name == "station_comfy" && err == nil && !json.Valid([]byte(entry.Result)) {
+		var receipt comfyPollReceipt
+		if json.Unmarshal([]byte(result), &receipt) == nil && receipt.JobID != "" && receipt.State == state {
+			compact, _ := json.Marshal(receipt)
+			entry.Result = string(compact)
+		}
+	}
 	// A long video prompt can cut the stored arguments in the middle of a
 	// JSON string. Preserve the verified action type alongside the excerpt.
-	if name == "station_comfy" && err == nil && state == "running" && !json.Valid([]byte(entry.Arguments)) {
+	if name == "station_comfy" && err == nil && !json.Valid([]byte(entry.Arguments)) {
 		var input struct{ Action string }
 		entry.ComfyRun = json.Unmarshal(args, &input) == nil && input.Action == "run"
 	}
@@ -130,8 +138,17 @@ func (p *permittedTools) rememberTaskAction(name string, args json.RawMessage, r
 		return
 	}
 	if name == "server_process" || name == "server_windows_process" {
-		var in struct{ Action, ID string }
-		_ = json.Unmarshal(args, &in)
+		var in struct {
+			Action, ID string
+			Global     bool `json:"global"`
+			FishHome   bool `json:"fish_home"`
+		}
+		var job agenthost.Process
+		if json.Unmarshal(args, &in) != nil || json.Unmarshal([]byte(result), &job) != nil || job.ID == "" {
+			return
+		}
+		entry.Arguments = ""
+		entry.Result = processNotice(job, in.Global, in.FishHome)
 		if in.Action == "status" {
 			for i := len(t.Actions) - 1; i >= 0; i-- {
 				var old map[string]any
@@ -158,6 +175,32 @@ func (p *permittedTools) rememberTaskAction(name string, args json.RawMessage, r
 	if e := a.persist(); e != nil {
 		p.manager.log("task_action_evidence_save_failed")
 	}
+}
+
+// Legacy histories may include command arguments and whole output tails.
+// Project on read without rewriting the original task evidence.
+func processActionViews(actions []taskAction) []taskAction {
+	if len(actions) == 0 {
+		return actions
+	}
+	out := make([]taskAction, 0, len(actions))
+	for _, a := range actions {
+		switch a.Tool {
+		case "server_process", "server_windows_process", "background_process_result":
+			var ref struct {
+				agenthost.Process
+				Global   bool `json:"global"`
+				FishHome bool `json:"fish_home"`
+			}
+			if json.Unmarshal([]byte(a.Result), &ref) != nil || !strings.HasPrefix(ref.ID, "process-") {
+				continue
+			}
+			a.Arguments = ""
+			a.Result = processNotice(ref.Process, ref.Global, ref.FishHome)
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func recordsTaskAction(name string) bool {

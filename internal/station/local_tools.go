@@ -19,7 +19,28 @@ import (
 	"wechat-bot/internal/stationruntime"
 )
 
+const (
+	nativeComfyName          = "local_comfy"
+	nativeMusicName          = "local_yue"
+	nativeExternalName       = "local_registered_external"
+	nativeWebName            = "public_web"
+	nativeShareName          = "public_share"
+	nativeMediaName          = "project_workspace_media"
+	nativeRVCName            = "project_workspace_rvc"
+	nativeVoiceName          = "project_workspace_voice"
+	nativeSpeechName         = "project_workspace_synthesize"
+	nativeTranscriptName     = "project_workspace_transcribe"
+	nativeDocumentOutputName = "project_workspace_document_output"
+	nativeAudioName          = "project_workspace_audio"
+	nativeDocumentName       = "project_workspace_document"
+	nativeQueryName          = "project_workspace_query"
+	nativeChangeName         = "project_workspace_change"
+	nativeTaskName           = "project_workspace_task"
+	nativeRunName            = "project_workspace_run"
+)
+
 type localToolSet struct {
+	native                      *nativeTurn
 	directMedia                 *deepseek.Client
 	memory                      companion.ToolAccess
 	files                       *localWorkspaceFileTools
@@ -30,6 +51,10 @@ type localToolSet struct {
 	python                      string
 	run                         *companion.LocalToolRun
 	traceID                     string
+	threadID                    string
+	creatorApp                  string
+	appRoles                    map[string]localAppPersona
+	modelGuard                  func(context.Context) error
 	inspectOnly                 bool
 	store                       *companion.Store
 	wechat                      *stationWechat
@@ -45,6 +70,7 @@ type localToolSet struct {
 	wechatMemoryPages           map[string]localWechatMemoryPage
 	douyinMemoryRequested       bool
 	douyinMemoryOrigin          func(context.Context) error
+	creatorNoticeOrigin         func(context.Context) error
 	douyinMemoryProofs          map[localDouyinMemoryProof]struct{}
 	douyinMemoryRefs            map[string]localDouyinMemoryReference
 	douyinMemoryPages           map[string]localDouyinMemoryPage
@@ -58,7 +84,16 @@ type localToolSet struct {
 	catalog map[string]any
 	// grants are the owner's general-capability consents for this turn. Groups
 	// the owner withdrew never reach the tool surface.
-	grants localToolGrants
+	grants          localToolGrants
+	homeRevision    uint64
+	fileEvidence    *localWorkspaceGrant
+	mediaChecks     map[string]func(context.Context) error
+	readers         *readerTurn
+	audioEvidence   []localAudioProof
+	sourceEvidence  []localSourceGrant
+	comfySharedOnly bool
+	comfyCaller     comfyCaller
+	comfyEvidence   *comfyResourceEvidence
 	// Application turns can call workstation tools, but never manage their lifecycle.
 	publicUseOnly bool
 }
@@ -66,6 +101,13 @@ type localToolSet struct {
 // Local owner actions already pass the actual tool's grant checks. Reuse the
 // runner's existing autonomous loop instead of a zero/default tool-call quota.
 func (*localToolSet) AutonomousActions() bool { return true }
+
+func (t *localToolSet) localThread(owner string) string {
+	if companion.IsLocalOwnerThread(owner, t.threadID) {
+		return t.threadID
+	}
+	return owner
+}
 
 func (t *localToolSet) RequestScopedMemory() bool {
 	return t.memoryLinked || len(t.wechatMemoryProofs) > 0 || len(t.douyinMemoryProofs) > 0 || len(t.noticeReads) > 0 || len(t.douyinRoundProofs) > 0 || len(t.douyinVideoCheckProofs) > 0
@@ -86,31 +128,102 @@ func (h *localChatService) tools(store *companion.Store, in companion.Input) *lo
 	h.mu.Unlock()
 	tools := &localToolSet{
 		memory: newLocalMemoryTools(store, in), files: newLocalFileTools(access), process: process,
-		access: access, processError: err, python: python, traceID: in.TraceID,
+		access: access, processError: err, python: python, traceID: in.TraceID, threadID: in.Thread,
 		store: store, grants: h.grants.View(),
 	}
-	if in.Channel == "local" && in.Mode == "direct" && in.Directed && in.Thread == in.Sender && !in.Preview && !in.Surf && !in.ReportOnly {
+	if in.Channel == "local" && in.Mode == "direct" && in.Directed && companion.IsLocalOwnerThread(in.Sender, in.Thread) && !in.Preview && !in.Surf && !in.ReportOnly {
 		// A switched-off application is not at home: its memory, contacts and
 		// group tools are not attached at all. The catalog still lists it as
 		// off so the companion remembers that the home has it.
-		if h.wechat != nil && !h.wechat.appPower().off() {
+		tools.creatorApp = creatorScope(in)
+		tools.files.turn = tools
+		scoped := *access
+		scoped.appID = tools.creatorApp
+		tools.access, tools.files.access = &scoped, &scoped
+		if record, readErr := h.home.identity.Read(); readErr == nil && record.LocalOwner != nil && record.LocalOwner.HomeAccess {
+			tools.homeRevision = record.LocalOwner.Revision
+		}
+		// The legacy process registry is keyed by owner only. Never expose its
+		// jobs, output or writable home mount to a narrower application turn.
+		if tools.creatorApp != "" {
+			tools.process, tools.python, tools.processError = nil, "", nil
+		} else if process != nil {
+			perTurn := *process
+			perTurn.access = &scoped
+			perTurn.authority = h.grants
+			perTurn.permissions = tools.grants
+			perTurn.homeRevision = tools.homeRevision
+			tools.process = &perTurn
+		}
+		if tools.creatorApp == "" && h.wechat != nil && !h.wechat.appPower().off() {
 			tools.wechat = h.wechat
 		}
 		tools.observations = h.observations
 		tools.publications = h
 		tools.projectTools = h.projectTools
 		tools.requestTime, _ = time.Parse(time.RFC3339Nano, in.MessageTime)
-		tools.catalog = h.homeCatalog()
+		tools.catalog = h.homeCatalogFor(tools.creatorApp)
 		// Discoverability follows the home, not the wording. An attached
 		// application stays queryable even when the owner says "短视频那边",
 		// which no keyword list can cover; the tool itself still checks the
 		// registration, the switch state and the owner's grants on every call.
-		tools.douyinMemoryRequested = h.homeHasApp(douyinapp.ID)
+		tools.douyinMemoryRequested = tools.allowsApplication(douyinapp.ID)
 	}
 	return tools
 }
 
 func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
+	if t.modelGuard != nil {
+		if err := t.modelGuard(ctx); err != nil {
+			return err
+		}
+	}
+	if t.creatorApp != "" && !t.allowsApplication(t.creatorApp) {
+		return apphost.ErrObservationForbidden
+	}
+	for id, original := range t.appRoles {
+		if !t.allowsApplication(id) {
+			return apphost.ErrObservationForbidden
+		}
+		current, err := (localAppPersonaStore{dir: t.publications.home.dataDir}).View(id)
+		if err != nil || current != original {
+			return apphost.ErrObservationForbidden
+		}
+	}
+	for _, check := range t.mediaChecks {
+		if err := check(ctx); err != nil {
+			return err
+		}
+	}
+	if err := t.readers.validate(ctx); err != nil {
+		return err
+	}
+	for _, proof := range t.audioEvidence {
+		if !proof.current(ctx, t) {
+			return errAudioAccess
+		}
+	}
+	if t.comfyEvidence != nil {
+		if err := t.comfyEvidence.check(ctx, t); err != nil {
+			return err
+		}
+	}
+	if t.process != nil && t.process.outputGrant != nil {
+		if !t.processAvailable(ctx) || t.checkDirectory(ctx, *t.process.outputGrant) != nil {
+			return errDirectoryDenied
+		}
+	}
+	if err := t.validateNativeProject(ctx); err != nil {
+		return err
+	}
+	if t.fileEvidence != nil {
+		if err := t.checkDirectory(ctx, *t.fileEvidence); err != nil {
+			return err
+		}
+	}
+	if err := t.checkSourceEvidence(ctx); err != nil {
+		return err
+	}
 	if err := t.checkMemoryLink(ctx); err != nil {
 		return err
 	}
@@ -164,33 +277,29 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	if t.projectTools != nil && !t.inspectOnly {
 		all = append(all, stationLifecycleTools()...)
 	}
+	all = append(all, t.readers.tools(ctx)...)
 	all = append(all, t.localExternalHTTPTools(ctx)...)
 	all = append(all, t.localExternalTaskTools(ctx)...)
 	all = append(all, t.localExternalMCPTools(ctx)...)
-	if t.publications != nil && t.run != nil {
-		all = append(all, stationOverviewTool(), localPublicationTool(), localInteractionTool(), localLiveTool(), localFollowupTool(), localInboxTool())
-		if !t.publicUseOnly && t.run.Tracked {
-			all = append(all, homeAttachmentTool())
-		}
-		if t.douyinMemoryRequested {
-			all = append(all, localDouyinRoundsTool(), localDouyinNoticeReplyTool())
-		}
+	all = append(all, t.applicationTools(ctx)...)
+	if t.publications != nil && t.run != nil && t.run.Tracked && t.grants.Files && !t.publicUseOnly {
+		all = append(all, homeAttachmentTool())
 	}
-	if t.observations.HasDiscoverable(ctx) {
-		all = append(all, localAppObservationTool())
-	}
-	if t.wechat != nil && t.wechat.hasContactGrant() {
+	wechatOn := t.wechat != nil && !t.wechat.appPower().off()
+	if wechatOn && t.wechat.hasContactGrant() {
 		all = append(all, wechatapp.StationContactsTool())
 	}
-	if (t.wechat != nil || t.douyinMemoryRequested && t.publications != nil) && t.run != nil && t.run.Tracked {
+	if (wechatOn || t.douyinMemoryRequested && t.allowsApplication(douyinapp.ID)) && t.run != nil && t.run.Tracked {
 		all = append(all, localWechatMemorySchema())
 	}
-	if t.wechat != nil && t.run != nil && t.run.Tracked && len(t.wechat.stationMuteTargets(t.requestTime)) > 0 {
+	if wechatOn && t.run != nil && t.run.Tracked && len(t.wechat.stationMuteTargets(t.requestTime)) > 0 {
 		all = append(all, wechatapp.StationGroupMuteTool())
 	}
 	if t.access.home.artifacts != nil && t.run != nil {
 		all = append(all, mcptools.NewTool(localArtifactPublishTool, "把家目录中已完成的文件登记为不可变成品快照。path 为家目录相对路径，宿主自动计算并返回实际 SHA-256；已知哈希时可选 expected_sha256 核对指定版本，无需仅为登记另起进程算哈希。返回 artifact_id，不会向应用发送。", `{"type":"object","properties":{"path":{"type":"string"},"expected_sha256":{"type":"string","minLength":64,"maxLength":64}},"required":["path"],"additionalProperties":false}`))
-		all = append(all, localDouyinVideoCheckTool())
+		if t.allowsApplication(douyinapp.ID) {
+			all = append(all, localDouyinVideoCheckTool())
+		}
 	}
 	// Execution and generation only appear after the owner hands them over.
 	if t.grants.Documents {
@@ -216,16 +325,23 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 	}
 	var failures error
 	accesses := []companion.ToolAccess{t.memory}
-	if t.grants.Files {
+	if grant, err := t.fileGrant(ctx); err == nil {
+		if t.canCheckout(ctx, grant, localAppCheckoutName) {
+			all = append(all, localAppCheckoutTool())
+		}
+		if t.canCheckout(ctx, grant, localCheckoutName) {
+			all = append(all, localCheckoutTool())
+		}
+		all = append(all, t.nativeProjectTools(ctx)...)
 		accesses = append(accesses, t.files)
 	}
-	if t.grants.Process && t.process != nil {
+	if t.processAvailable(ctx) {
 		accesses = append(accesses, t.process)
 	}
 	for _, access := range accesses {
 		tools, err := access.List(ctx)
 		if t.run != nil && access == t.process && len(tools) > 0 {
-			tools[0].Description = "在大肥鱼家目录中启动、查看或取消 Windows 隔离进程。启动只接受绝对 exe 路径与 argv。聊天宿主按原请求和实际命令绑定启动编号，旧参数 request_key 可省略。跨请求查看或取消旧程序请用已有 id。"
+			tools[0].Description = "在大肥鱼家目录中启动、查看或取消 Windows 隔离进程。启动只接受绝对 exe 路径与 argv。聊天宿主按原请求和实际命令绑定启动编号，旧参数 request_key 可省略。跨请求查看或取消旧程序请用已有 id。list 和 cancel 仅返回状态。status 仅在启动时的家目录和工具授权仍有效时包含输出，read 需要原授权。"
 		}
 		all = append(all, tools...)
 		failures = errors.Join(failures, err)
@@ -244,6 +360,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	if t.publicUseOnly && strings.HasPrefix(name, "station_tool_") {
 		return "", errors.New("公共工具的安装、配置和启停由工作站管理")
 	}
+	if t.publicUseOnly && name != localTTSVoicesTool {
+		return "", errors.New("本轮未授权本机媒体生成和管理，仅可查询获准声线")
+	}
 	if err := t.ValidateGenerationSources(ctx); err != nil {
 		return "", err
 	}
@@ -255,10 +374,31 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	if len(t.douyinMemoryProofs) > 0 && name != localWechatMemoryTool {
 		switch name {
 		case "memory_search", "memory_read":
-			return t.memory.Call(ctx, name, raw)
+			return t.callLocalMemory(ctx, name, raw)
 		default:
 			return "", apphost.ErrObservationForbidden
 		}
+	}
+	if name == nativeExternalName || name == nativeComfyName || name == nativeMusicName || name == nativeWebName || name == nativeShareName {
+		return t.readers.call(ctx, name, raw)
+	}
+	if name == nativeChangeName || name == nativeTaskName || name == nativeRunName {
+		return t.callNativeChange(ctx, name, raw)
+	}
+	if name == nativeAudioName || name == nativeDocumentOutputName {
+		return t.callWorkspaceProduct(ctx, name, raw)
+	}
+	if name == nativeMediaName {
+		return t.callWorkspaceMedia(ctx, raw)
+	}
+	if name == nativeRVCName || name == nativeVoiceName || name == nativeSpeechName || name == nativeTranscriptName {
+		return t.callWorkspaceNativeAudio(ctx, name, raw)
+	}
+	if name == nativeDocumentName {
+		return t.callWorkspaceDocument(ctx, raw)
+	}
+	if name == nativeQueryName {
+		return t.callNativeProject(ctx, raw)
 	}
 	if strings.HasPrefix(name, "station_tool_") {
 		return t.callStationLifecycle(ctx, name, raw)
@@ -294,6 +434,9 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		return result, nil
 	}
 	if name == localLiveToolName {
+		if t.creatorApp != "" || t.publicUseOnly {
+			return "", apphost.ErrLiveDenied
+		}
 		return t.callLive(ctx, raw)
 	}
 	if name == localInteractionToolName {
@@ -322,6 +465,11 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 	}
 	if name == wechatapp.StationGroupMuteToolName {
 		return t.localWechatGroupMute(ctx, raw)
+	}
+	if documentToolCapability(name) != "" || name == "project_document_memory" {
+		if !t.grants.Documents || !t.currentDirectoryCaller(ctx) {
+			return "", errDirectoryDenied
+		}
 	}
 	if name == localDocumentToolName {
 		return t.createLocalDocument(ctx, raw)
@@ -359,56 +507,84 @@ func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessag
 		return t.publishCheckpointed(ctx, raw)
 	}
 	if name == localDouyinVideoCheckToolName {
+		if !t.allowsApplication(douyinapp.ID) {
+			return "", apphost.ErrObservationForbidden
+		}
 		return t.callDouyinVideoCheck(ctx, raw)
 	}
 	if strings.HasPrefix(name, "memory_") {
-		return t.memory.Call(ctx, name, raw)
+		return t.callLocalMemory(ctx, name, raw)
 	}
-	if name == "server_windows_process" {
-		if t.process == nil {
-			return "", errors.New("本机进程记录不可用，程序未启动；请保留记录并检查私有目录")
+	if name == localProcessTool {
+		if !t.processAvailable(ctx) {
+			return "", errDirectoryDenied
 		}
-		if t.run != nil {
-			var in localProcessInput
-			if err := strictLocalMemoryDecode(raw, &in); err != nil {
-				return "", errors.New("本机程序参数无效")
+		var in localProcessInput
+		if err := strictLocalMemoryDecode(raw, &in); err != nil {
+			return "", errors.New("本机程序参数无效")
+		}
+		if in.Action == "start" {
+			grant, err := t.fileGrant(ctx)
+			if err != nil {
+				return "", err
 			}
-			if in.Action == "start" {
-				return t.startCheckpointed(ctx, in)
+			if t.run != nil {
+				return t.startCheckpointed(ctx, in, grant)
 			}
+			if t.inspectOnly {
+				return "", errDirectoryDenied
+			}
+			return t.process.start(ctx, in, grant)
 		}
 		return t.process.Call(ctx, name, raw)
 	}
-	if t.run != nil && (name == "server_write" || name == "server_edit") {
-		return t.writeCheckpointed(ctx, name, raw)
+	grant, err := t.fileGrant(ctx)
+	if err != nil {
+		return "", err
 	}
-	result, err := t.files.Call(ctx, name, raw)
-	if err == nil && name == "server_status" {
-		var state map[string]any
-		if json.Unmarshal([]byte(result), &state) == nil {
-			state["windows_hidden_executor"] = t.python != "" && t.processError == nil
-			state["execution_tool"] = "server_windows_process"
-			data, _ := json.Marshal(state)
-			result = string(data)
+	var result string
+	if name == localCheckoutName || name == localAppCheckoutName {
+		result, err = t.checkoutSource(ctx, grant, name, raw)
+	} else if (name == "server_write" || name == "server_edit") && t.run != nil {
+		result, err = t.writeCheckpointed(ctx, name, raw, grant)
+	} else {
+		if t.inspectOnly && (name == "server_write" || name == "server_edit") {
+			return "", errDirectoryDenied
+		}
+		result, err = t.files.callGranted(ctx, name, raw, grant)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err = t.checkDirectory(ctx, grant); err != nil {
+		return "", err
+	}
+	t.fileEvidence = &grant
+	if name == "server_status" {
+		if err = t.checkSourceEvidence(ctx); err != nil {
+			return "", err
 		}
 	}
-	return result, err
+	return result, nil
 }
 
 func (t *localToolSet) AgentContext(ctx context.Context) string {
 	if ctx.Err() != nil {
 		return ""
 	}
-	grant, err := t.access.resolve()
+	grant, err := t.fileGrant(ctx)
 	var data map[string]any
 	if err != nil {
 		data = map[string]any{"kind": "local_workspace", "authorized": false, "note": "家目录操作已暂停或尚未授权；文字聊天和本机对话读取仍可用。"}
 	} else {
-		data = map[string]any{"kind": "local_workspace", "authorized": true, "home": grant.Directory, "python_executable": t.python, "tool_directory": "Project Tools", "note": "家目录内可保存、修改、读取自己的项目与工具。先按需发现准确工具schema；只有实际进程结果能证明程序已运行成功。指定Python仅在运行器已配置时可用；无应用接入，不代表具有平台外发能力。"}
+		data = map[string]any{"kind": "local_workspace", "authorized": true, "home": grant.Directory, "tool_directory": "Project Tools", "note": "先用 server_status 确认授权目录和各项操作。只在工作区写入，installed_tool 是只读安装包，允许 checkout 时可按 plugin_id 和 package_digest 建立开发副本。application_package 的应用内工具见 application_adapter，允许复制时用 project_checkout_app，副本不代表运行版本。先按需发现准确工具schema；只有实际进程结果能证明程序已运行成功。指定Python仅在运行器已配置时可用；无应用接入，不代表具有平台外发能力。"}
 		// Publish only host-selected, present command dependencies. Without this
 		// small index the model has to guess executable locations, which produces
 		// avoidable denied launches before it can write its own processing tool.
-		if t.process != nil {
+		if t.canStart(ctx, grant) {
+			if info, err := os.Lstat(t.python); err == nil && info.Mode().IsRegular() {
+				data["python_executable"] = t.python
+			}
 			programs := map[string]string{}
 			for _, root := range stationruntime.PackagedCommandRuntimeRoots(t.process.cfg) {
 				for _, name := range []string{"ffmpeg", "ffprobe"} {
@@ -431,7 +607,7 @@ func (t *localToolSet) AgentContext(ctx context.Context) string {
 		// on-demand app_memory lookup inside its own authorized scope.
 		data["home_apps"] = t.catalog
 	}
-	if t.run != nil && t.inspectOnly && t.run.CheckSource(ctx) == nil {
+	if err == nil && t.run != nil && t.inspectOnly && t.run.CheckSource(ctx) == nil {
 		const preview = 8
 		ops := t.run.Operations
 		items := make([]map[string]any, 0, min(preview, len(ops)))

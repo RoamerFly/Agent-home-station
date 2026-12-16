@@ -19,24 +19,32 @@ func (t *stationAttachmentTools) Media(id string) (companion.GeneratedMedia, boo
 		// prepared. Never let that cache bypass the durable job state.
 		return companion.GeneratedMedia{}, false
 	}
+	// Durable media must never fall back to a stale in-memory handle.
 	if asset, ok := strings.CutPrefix(id, "reply-"); ok {
-		if j, allowed := t.yueMediaAllowed(t.trace, asset); allowed {
-			return j.media(), true
+		switch {
+		case strings.HasPrefix(asset, "yue-"):
+			if j, allowed := t.yueMediaAllowed(t.trace, asset); allowed {
+				return j.media(), true
+			}
+		case strings.HasPrefix(asset, "rvc-"):
+			if j, allowed := t.rvcMediaAllowed(t.trace, asset); allowed {
+				return j.media(), true
+			}
+		case strings.HasPrefix(asset, "external-task-"):
+			if j, allowed := t.externalTaskMediaAllowed(t.trace, asset); allowed {
+				return j.media(), true
+			}
+		case strings.HasPrefix(asset, "external-mcp-"):
+			if j, index, allowed := t.externalMCPMediaAllowed(t.trace, asset); allowed {
+				return j.mcpMedia(index), true
+			}
+		case strings.HasPrefix(asset, "external-"):
+			if j, allowed := t.externalHTTPMediaAllowed(t.trace, asset); allowed {
+				return j.media(), true
+			}
 		}
-	}
-	if asset, ok := strings.CutPrefix(id, "reply-"); ok {
-		if j, allowed := t.rvcMediaAllowed(t.trace, asset); allowed {
-			return j.media(), true
-		}
-	}
-	if asset, ok := strings.CutPrefix(id, "reply-"); ok {
-		if j, allowed := t.externalHTTPMediaAllowed(t.trace, asset); allowed {
-			return j.media(), true
-		}
-	}
-	if asset, ok := strings.CutPrefix(id, "reply-"); ok {
-		if j, allowed := t.externalTaskMediaAllowed(t.trace, asset); allowed {
-			return j.media(), true
+		if strings.HasPrefix(asset, "yue-") || strings.HasPrefix(asset, "rvc-") || strings.HasPrefix(asset, "external-") {
+			return companion.GeneratedMedia{}, false
 		}
 	}
 	if asset, ok := strings.CutPrefix(id, "reply-"); ok && artifactID(asset, "speech-") {
@@ -184,6 +192,18 @@ func (t *stationAttachmentTools) canSubmitMedia(ctx context.Context, in companio
 	if strings.HasPrefix(asset, "rvc-") {
 		_, allowed := t.rvcMediaAllowed(in, asset)
 		return kind == "file" && allowed
+	}
+	if strings.HasPrefix(asset, "external-task-") {
+		_, ok := t.externalTaskMediaAllowed(in, asset)
+		return kind == "file" && ok
+	}
+	if strings.HasPrefix(asset, "external-mcp-") {
+		_, _, ok := t.externalMCPMediaAllowed(in, asset)
+		return kind == "file" && ok
+	}
+	if strings.HasPrefix(asset, "external-") {
+		j, ok := t.externalHTTPMediaAllowed(in, asset)
+		return kind == "file" && ok && t.audioOriginalCurrent(ctx, in, j)
 	}
 	if artifactID(asset, "speech-") {
 		p, file, err := t.speechProduct(asset)

@@ -23,27 +23,13 @@ import (
 	"wechat-bot/internal/mcptools"
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/plugins"
+	"wechat-bot/internal/strictjson"
 )
 
-// stationToolView is deliberately a projection of the Station public tool
-// view. It keeps paths, tokens and implementation details out of the Agent
-// conversation while allowing future tools to appear without a Go enum.
-type stationToolView struct {
-	ExecutionHost    string                       `json:"execution_host,omitempty"`
-	DirectoryPackage bool                         `json:"directory_package"`
-	Backends         []pluginhost.ToolBackendView `json:"backends,omitempty"`
-	ExternalPackage  bool                         `json:"external_package,omitempty"`
-	ID               string                       `json:"id"`
-	Name             string                       `json:"name"`
-	Installed        bool                         `json:"installed"`
-	Enabled          bool                         `json:"enabled"`
-	Busy             bool                         `json:"busy"`
-	Revision         int                          `json:"revision"`
-	State            string                       `json:"state"`
-	RuntimeReady     bool                         `json:"runtime_ready"`
-	Reason           string                       `json:"reason,omitempty"`
-	VoiceProfiles    any                          `json:"voice_profiles,omitempty"`
-}
+// The shared wire type also discards private fields returned by older hosts.
+type stationToolView = pluginhost.AgentToolStatus
+
+const stationAgentCatalog = "/api/local/project-tools?view=agent"
 
 func compactStationToolStatus(views []stationToolView) []map[string]any {
 	tools := make([]map[string]any, 0, len(views))
@@ -51,7 +37,7 @@ func compactStationToolStatus(views []stationToolView) []map[string]any {
 		tools = append(tools, map[string]any{
 			"execution_host": "station", "id": tool.ID, "name": tool.Name, "installed": tool.Installed,
 			"enabled": tool.Enabled, "state": tool.State, "busy": tool.Busy,
-			"runtime_ready": tool.RuntimeReady, "reason": tool.Reason,
+			"runtime_ready": tool.RuntimeReady,
 		})
 	}
 	return tools
@@ -223,7 +209,7 @@ func (p *permittedTools) stationToolBaseURL() string {
 		base = "http://127.0.0.1:8082"
 	}
 	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return ""
 	}
 	return strings.TrimRight(base, "/")
@@ -238,12 +224,17 @@ func (p *permittedTools) stationToolPasswordPath() string {
 	return filepath.Clean(filepath.Join(p.manager.dir, "..", "..", "..", "main_setting", "authority", "admin-password"))
 }
 
+// A loopback station session and its media payload must stay on that station.
+func stationToolClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
 func (p *permittedTools) stationToolLogin(ctx context.Context) (stationToolSession, error) {
 	base := p.stationToolBaseURL()
 	if base == "" {
 		return stationToolSession{}, errors.New("station_tool_endpoint_invalid")
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := stationToolClient(15 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/session", nil)
 	if err != nil {
 		return stationToolSession{}, err
@@ -307,7 +298,7 @@ func (p *permittedTools) stationToolRequest(ctx context.Context, session station
 	if (path == "/api/local/chat" || path == "/api/local/project-tools/comfyui/action") && method == http.MethodPost {
 		timeout = 3 * time.Minute
 	}
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	resp, err := stationToolClient(timeout).Do(req)
 	if err != nil {
 		if comfyRequest {
 			failure := &stationComfyFailure{Code: "station_comfy_connection_unavailable", Action: comfyAction, RequestID: comfyRequestID,
@@ -326,6 +317,9 @@ func (p *permittedTools) stationToolRequest(ctx context.Context, session station
 		if comfyRequest {
 			return nil, stationComfyHTTPFailure(resp.StatusCode, data, comfyAction, comfyRequestID)
 		}
+		if strings.HasPrefix(path, "/api/local/project-tools") && strings.HasSuffix(path, "?view=agent") {
+			return nil, fmt.Errorf("station_tool_request_failed_%d", resp.StatusCode)
+		}
 		var failure struct {
 			Error string `json:"error"`
 		}
@@ -337,13 +331,63 @@ func (p *permittedTools) stationToolRequest(ctx context.Context, session station
 	return data, nil
 }
 
+// The compatibility client signs in as the workstation owner. Keep its
+// private workflow and model privileges narrower than that HTTP session.
+func (p *permittedTools) comfyResourceAuthority(action string, args json.RawMessage) (string, bool) {
+	if !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) || p.trace.TraceID == "" {
+		return "", false
+	}
+	// An ordinary conversation can only invoke the deployment's shared catalog.
+	if (action == "workflows" || action == "run" || action == "job" || action == "status") && (p.trace.IsGroup || !p.privileged() || p.trace.Thread != p.trace.Sender) {
+		return "shared", true
+	}
+	_, fish, err := p.boundFishHome()
+	if err != nil {
+		switch action {
+		case "workflows", "run", "job", "status":
+			return "shared", true
+		default:
+			return "", false
+		}
+	}
+	mode := p.manager.agent.config().Host.Mode
+	if mode == "read" {
+		switch action {
+		case "workflows", "run", "job", "status":
+			return "shared", true
+		case "models":
+		case "files":
+			value, err := strictjson.Decode(args)
+			fields, ok := value.(map[string]any)
+			if err != nil || !ok {
+				return "", false
+			}
+			for key := range fields {
+				if key != "action" && strings.EqualFold(key, "action") {
+					return "", false
+				}
+			}
+			switch fields["action"] {
+			case "list", "read", "roots":
+			default:
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	return agentID(fish, p.trace.Account, p.trace.Thread, p.trace.Sender, p.trace.TraceID, mode), true
+}
+
 // The legacy WeChat worker remains the sole owner of its native session. This
 // compatibility call gives it the same registered workstation generator as
 // local chat without transferring group delivery or duplicating a worker.
 func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessage) (string, error) {
-	if !p.workspaceExecutionAllowed() || p.trace.TraceID == "" {
+	scope := p.stationComfyScope()
+	if scope == "" {
 		return "", toolInputError("station_comfy_not_authorized")
 	}
+	currentScope := func() bool { return ctx.Err() == nil && p.stationComfyScope() == scope }
 	var in struct {
 		Action               string                     `json:"action"`
 		WorkflowID           string                     `json:"workflow_id"`
@@ -373,10 +417,8 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		return "", toolInputError("station_comfy_duration_invalid")
 	}
 	var instruction string
-	var effectiveFrames int
 	switch in.Action {
 	case "workflows":
-		instruction = "只调用本机 project_comfy_workflows，逐项返回工作流编号、用途和参数，不发送到微信。"
 	case "models":
 		if in.Offset < 0 || in.Limit < 0 || len(in.Category) > 32 {
 			return "", toolInputError("station_comfy_arguments_invalid")
@@ -485,15 +527,9 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 					}
 				}
 				in.Inputs["length"], _ = json.Marshal(frames)
-				effectiveFrames = frames
 			}
 		} else if in.DurationSeconds != 0 {
 			return "", toolInputError("station_comfy_duration_requires_video_workflow")
-		}
-		parameters, _ := json.Marshal(in.Inputs)
-		instruction = "调用本机 project_comfy_run，workflow_id=" + in.WorkflowID + "，inputs=" + string(parameters) + "。返回实际 job_id、状态和有效参数；若已完成也返回 artifact_id。不发送到微信。"
-		if effectiveFrames > 0 {
-			instruction += fmt.Sprintf(" 目标时长 %.2f 秒，必须保留 inputs.length=%d 帧。", float64(effectiveFrames)/24, effectiveFrames)
 		}
 	case "upload":
 		if in.OwnMini {
@@ -511,6 +547,7 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		var data []byte
 		var mime string
 		var err error
+		sourceAllowed := func() bool { return true }
 		if in.SourceMessageID != "" {
 			if len(in.SourceMessageID) > 8192 {
 				return "", toolInputError("station_comfy_image_source_unavailable")
@@ -518,6 +555,10 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 			message, err := p.manager.native.Message(ctx, in.SourceMessageID)
 			if err != nil || message.AccountID != p.trace.Account || message.ThreadID != p.trace.Thread || message.Direction != "incoming" || (message.Type != 3 && message.Type != 43) {
 				return "", toolInputError("station_comfy_image_source_unavailable")
+			}
+			sourceAllowed = func() bool {
+				now, err := p.manager.native.Message(ctx, in.SourceMessageID)
+				return err == nil && now.ID == message.ID && now.ThreadID == message.ThreadID && now.AccountID == message.AccountID && now.Direction == "incoming" && now.Type == message.Type
 			}
 			reader, ok := p.manager.native.(incomingReader)
 			if !ok {
@@ -528,30 +569,42 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 				return "", err
 			}
 		} else {
-			// A verified owner can upload the fish's shared character references
-			// from any authorized conversation, without mounting the rest of home.
+			// Keep the built-in mini reference available for normal creation.
+			// Other gallery files require a bound private owner.
 			root := ""
 			if characterrefs.Contains(p.manager.personaDocumentPath(), in.SourcePath) {
 				root = characterrefs.Directory(p.manager.personaDocumentPath())
+				sourceAllowed = func() bool {
+					if root != characterrefs.Directory(p.manager.personaDocumentPath()) {
+						return false
+					}
+					if in.SourcePath == filepath.Join(root, "大肥鱼-mini可爱版.jpg") {
+						return true
+					}
+					_, _, err := p.boundFishHome()
+					return err == nil
+				}
+				if !sourceAllowed() {
+					return "", toolInputError("station_comfy_image_source_unavailable")
+				}
 			} else {
 				cfg, err := p.scopedHostConfig(raw)
 				if err != nil || len(cfg.Roots) == 0 {
 					return "", toolInputError("station_comfy_workspace_unavailable")
 				}
 				root = cfg.Roots[0]
+				sourceAllowed = func() bool {
+					cfg, err := p.scopedHostConfig(raw)
+					return err == nil && len(cfg.Roots) > 0 && cfg.Roots[0] == root
+				}
 			}
 			rel, err := filepath.Rel(root, in.SourcePath)
 			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 				return "", toolInputError("station_comfy_image_source_unavailable")
 			}
-			base, err := os.OpenRoot(root)
+			file, err := openComfySource(root, rel)
 			if err != nil {
-				return "", err
-			}
-			defer base.Close()
-			file, err := base.Open(rel)
-			if err != nil {
-				return "", err
+				return "", toolInputError("station_comfy_image_source_unavailable")
 			}
 			defer file.Close()
 			data, err = io.ReadAll(io.LimitReader(file, (128<<20)+1))
@@ -572,8 +625,24 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if err != nil {
 			return "", err
 		}
-		result, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/input", map[string]string{"data_base64": base64.StdEncoding.EncodeToString(data), "sha256": hex.EncodeToString(digest[:])})
-		return string(result), err
+		if !currentScope() || !sourceAllowed() {
+			return "", toolInputError("station_comfy_not_authorized")
+		}
+		sha := hex.EncodeToString(digest[:])
+		result, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/input", map[string]string{"data_base64": base64.StdEncoding.EncodeToString(data), "sha256": sha, "wechat_scope": scope})
+		if err != nil {
+			return "", err
+		}
+		var staged struct {
+			Scope    string `json:"wechat_scope"`
+			Filename string `json:"filename"`
+			SHA      string `json:"sha256"`
+		}
+		if !currentScope() || !sourceAllowed() || json.Unmarshal(result, &staged) != nil || staged.Scope != scope || staged.SHA != sha || !strings.HasPrefix(staged.Filename, "wxref-") {
+			return "", toolInputError("station_comfy_image_stage_failed")
+		}
+		view, _ := json.Marshal(map[string]string{"filename": staged.Filename, "sha256": sha})
+		return string(view), nil
 	case "job", "status":
 		if in.JobID != "" && (len(in.JobID) > 128 || !validID(in.JobID)) {
 			return "", toolInputError("station_comfy_job_required")
@@ -587,7 +656,6 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if in.JobAction == "cancel" && in.JobID == "" {
 			return "", toolInputError("station_comfy_job_required")
 		}
-		instruction = "查询 ComfyUI 作业状态和进度。"
 	case "attach":
 		if !strings.HasPrefix(in.ArtifactID, "work-") || len(in.ArtifactID) != len("work-")+64 || !validID(in.ArtifactID) {
 			return "", toolInputError("station_comfy_artifact_required")
@@ -596,13 +664,37 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if err != nil {
 			return "", err
 		}
+		if !currentScope() {
+			return "", toolInputError("station_comfy_not_authorized")
+		}
 		return p.attachStationComfyArtifact(ctx, session, in.ArtifactID)
 	default:
 		return "", toolInputError("station_comfy_action_invalid")
 	}
+	authority, allowed := p.comfyResourceAuthority(in.Action, in.Arguments)
+	if !allowed {
+		return "", toolInputError("station_comfy_resource_denied")
+	}
 	session, err := p.stationToolLogin(ctx)
 	if err != nil {
 		return "", err
+	}
+	current := func() bool {
+		next, ok := p.comfyResourceAuthority(in.Action, in.Arguments)
+		return ok && next == authority && currentScope()
+	}
+	if !current() {
+		return "", toolInputError("station_comfy_resource_denied")
+	}
+	legacy := func(id string) (string, error) {
+		if authority == "shared" || !current() {
+			return "", toolInputError("station_comfy_resource_denied")
+		}
+		value, err := p.stationComfyLegacyChat(ctx, session, id, instruction)
+		if !current() {
+			return "", toolInputError("station_comfy_resource_denied")
+		}
+		return value, err
 	}
 	if in.Action == "run" || in.Action == "job" || in.Action == "status" || in.Action == "workflows" || in.Action == "models" || in.Action == "files" || in.Action == "register" {
 		requestID := "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw))
@@ -612,7 +704,7 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 				Action string `json:"action"`
 			}
 			_ = json.Unmarshal(in.Arguments, &file)
-			readOnlyFile = file.Action == "list" || file.Action == "read"
+			readOnlyFile = file.Action == "list" || file.Action == "read" || file.Action == "roots"
 		}
 		if in.Action == "workflows" || in.Action == "models" || readOnlyFile || ((in.Action == "job" || in.Action == "status") && in.JobAction != "cancel") {
 			// Status and catalog are read-only snapshots. A later poll must
@@ -624,6 +716,17 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 			requestAction = "job"
 		}
 		request := map[string]any{"request_id": requestID, "action": requestAction}
+		if requestAction == "run" || requestAction == "job" {
+			request["wechat_scope"] = scope
+		}
+		if requestAction == "job" {
+			if old := p.legacyComfyRun(in.JobID); old != "" {
+				request["legacy_job_id"] = old
+			}
+		}
+		if authority == "shared" && (requestAction == "workflows" || requestAction == "run") {
+			request["shared_only"] = true
+		}
 		if in.Action == "run" {
 			request["workflow_id"], request["inputs"] = in.WorkflowID, in.Inputs
 		}
@@ -636,13 +739,8 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		}
 		data, err := p.stationToolRequest(ctx, session, http.MethodPost, "/api/local/project-tools/comfyui/action", request)
 		if err != nil {
-			// An in-flight request created by an older release already owns this
-			// ID in local chat. Re-read that exact request through its old route;
-			// do not create a second ComfyUI job under a new ID.
-			var conflict *stationComfyFailure
-			if (in.Action == "run" || in.JobAction == "cancel") && errors.As(err, &conflict) && conflict.Code == "station_comfy_request_id_conflict" {
-				return p.stationComfyLegacyChat(ctx, session, requestID, instruction)
-			}
+			// A changed scope or a legacy receipt must never start another
+			// conversation or create a second render on request-ID conflict.
 			return "", err
 		}
 		var reply struct {
@@ -651,10 +749,22 @@ func (p *permittedTools) callStationComfy(ctx context.Context, raw json.RawMessa
 		if json.Unmarshal(data, &reply) != nil || !json.Valid(reply.Result) {
 			return "", errors.New("station_comfy_result_unavailable")
 		}
+		if !current() {
+			return "", toolInputError("station_comfy_resource_denied")
+		}
+		if requestAction == "job" && in.JobID != "" {
+			var result comfyPollReceipt
+			if json.Unmarshal(reply.Result, &result) != nil || result.JobID != in.JobID {
+				return "", toolInputError("station_comfy_job_receipt_mismatch")
+			}
+		}
+		if requestAction == "run" || requestAction == "job" && in.JobAction == "status" {
+			p.observeComfyJob(requestAction, in.JobID, reply.Result)
+		}
 		return string(reply.Result), nil
 	}
 	requestID := "wechat-comfy-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, string(raw))
-	return p.stationComfyLegacyChat(ctx, session, requestID, instruction)
+	return legacy(requestID)
 }
 
 func (p *permittedTools) stationComfyLegacyChat(ctx context.Context, session stationToolSession, requestID, instruction string) (string, error) {
@@ -778,6 +888,10 @@ func stationComfyExplicitReference(text string) bool {
 // native upload and delivery ledger. Import the verified bytes through the
 // owner's artifact API, then use the normal WeChat staging path.
 func (p *permittedTools) attachStationComfyArtifact(ctx context.Context, session stationToolSession, id string) (string, error) {
+	scope := p.stationComfyScope()
+	if err := p.verifyComfyAttachment(ctx, session, scope, id); err != nil {
+		return "", err
+	}
 	data, err := p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/artifacts/"+id, nil)
 	if err != nil {
 		return "", err
@@ -835,13 +949,34 @@ func (p *permittedTools) attachStationComfyArtifact(ctx context.Context, session
 	if !bytes.Equal(digest[:], want) {
 		return "", errors.New("station_comfy_artifact_digest_mismatch")
 	}
+	if err := p.verifyComfyAttachment(ctx, session, scope, id); err != nil {
+		return "", err
+	}
 	return p.stageOutputWithAsset(ctx, plugins.Output{Text: "工作站成品已准备为微信附件，尚未发送。", Media: []plugins.MediaResult{{Kind: kind, Data: content, MIMEType: mimeType, Filename: artifact.Filename}}}, &assetOriginal{Data: content, MIME: mimeType, Filename: artifact.Filename})
 }
 
-func (p *permittedTools) callStationTool(ctx context.Context, action string, raw json.RawMessage) (string, error) {
-	if !p.privileged() && !p.workspaceExecutionAllowed() {
-		return "", toolInputError("station_tool_not_authorized")
+// Pin the caller's role for this operation. A catalogue lookup, health probe
+// or idle stop may outlive the task or the caller's original permission.
+func (p *permittedTools) checkToolControl(ctx context.Context, owner bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	if !p.agentToolsAllowed() || owner != p.privileged() || !owner && !p.workspaceExecutionAllowed() || !p.manager.agentTaskActive(p.trace) {
+		return toolInputError("station_tool_not_authorized")
+	}
+	return nil
+}
+
+func (p *permittedTools) callStationTool(ctx context.Context, action string, raw json.RawMessage) (reply string, callErr error) {
+	owner := p.privileged()
+	if err := p.checkToolControl(ctx, owner); err != nil {
+		return "", err
+	}
+	defer func() {
+		if err := p.checkToolControl(ctx, owner); err != nil {
+			reply, callErr = "", err
+		}
+	}()
 	var in struct {
 		Action        string `json:"action"`
 		ToolID        string `json:"tool_id"`
@@ -859,18 +994,15 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 	if in.ExecutionHost != "" && in.ExecutionHost != "auto" && in.ExecutionHost != "station" && in.ExecutionHost != "wechat" {
 		return "", toolInputError("station_tool_execution_host_invalid")
 	}
-	if in.ToolID != "" {
-		if _, err := stationToolIDs(in.ToolID); err != nil {
+	if in.ToolID != "" || action != "status" {
+		id, err := stationToolIDs(in.ToolID)
+		if err != nil {
 			return "", err
 		}
-	}
-	if action != "status" {
-		if _, err := stationToolIDs(in.ToolID); err != nil {
-			return "", err
-		}
+		in.ToolID = id
 	}
 	if in.ToolID == "music-bridge" {
-		return p.manageMusicBridge(ctx, action)
+		return p.manageMusicBridge(ctx, action, owner)
 	}
 	if action == "status" && in.ToolID == "" {
 		result := map[string]any{"detail": "station_tool_manage action=status tool_id=<id> execution_host=wechat|station"}
@@ -883,16 +1015,22 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 			}
 		}
 		if in.ExecutionHost != "wechat" {
+			if err := p.checkToolControl(ctx, owner); err != nil {
+				return "", err
+			}
 			session, err := p.stationToolLogin(ctx)
 			if err == nil {
 				var data []byte
-				data, err = p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/project-tools", nil)
+				data, err = p.stationToolRequest(ctx, session, http.MethodGet, stationAgentCatalog, nil)
 				if err == nil {
 					var view struct {
 						Tools []stationToolView `json:"tools"`
 					}
 					err = json.Unmarshal(data, &view)
 					if err == nil {
+						if err := p.checkToolControl(ctx, owner); err != nil {
+							return "", err
+						}
 						result["station_tools"] = compactStationToolStatus(view.Tools)
 						result["music_bridge"] = p.musicBridgeStatus(ctx)
 					}
@@ -912,22 +1050,25 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 	preferStation = preferStation && (in.ToolID == "rvc" || in.ToolID == "yue")
 	if in.ExecutionHost != "station" && !preferStation {
 		if in.ExecutionHost == "wechat" {
-			return p.manageWechatTool(ctx, action, in.ToolID)
+			return p.manageWechatTool(ctx, action, in.ToolID, owner)
 		}
 		installed, err := p.wechatToolInstalled(ctx, in.ToolID)
 		if err != nil {
 			return "", errors.New("wechat_tool_status_unavailable")
 		}
 		if installed {
-			return p.manageWechatTool(ctx, action, in.ToolID)
+			return p.manageWechatTool(ctx, action, in.ToolID, owner)
 		}
 	}
 	session, err := p.stationToolLogin(ctx)
 	if err != nil {
 		return "", err
 	}
+	if err := p.checkToolControl(ctx, owner); err != nil {
+		return "", err
+	}
 	if action == "status" {
-		data, err := p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/project-tools", nil)
+		data, err := p.stationToolRequest(ctx, session, http.MethodGet, stationAgentCatalog, nil)
 		if err != nil {
 			return "", err
 		}
@@ -946,8 +1087,8 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 		}
 		return "", errors.New("station_tool_not_found")
 	}
-	id, _ := stationToolIDs(in.ToolID)
-	data, err := p.stationToolRequest(ctx, session, http.MethodGet, "/api/local/project-tools", nil)
+	id := in.ToolID
+	data, err := p.stationToolRequest(ctx, session, http.MethodGet, stationAgentCatalog, nil)
 	if err != nil {
 		return "", err
 	}
@@ -967,7 +1108,10 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 	if current == nil {
 		return "", errors.New("station_tool_not_found")
 	}
-	if action == "enable" && (!current.Installed || !current.ExternalPackage && !p.privileged()) {
+	if err := p.checkToolControl(ctx, owner); err != nil {
+		return "", err
+	}
+	if action == "enable" && (!current.Installed || !current.ExternalPackage && !owner) {
 		return "", errors.New("station_tool_owner_install_required")
 	}
 	if action == "start" || action == "restart" {
@@ -975,10 +1119,10 @@ func (p *permittedTools) callStationTool(ctx context.Context, action string, raw
 			return "", errors.New("station_tool_disabled")
 		}
 	}
-	path := "/api/local/project-tools/" + url.PathEscape(id)
-	response, err := p.stationToolRequest(ctx, session, http.MethodPut, path, map[string]any{"action": action, "revision": current.Revision, "idle_only": action == "repair" || !p.privileged()})
+	path := "/api/local/project-tools/" + url.PathEscape(id) + "?view=agent"
+	response, err := p.stationToolRequest(ctx, session, http.MethodPut, path, map[string]any{"action": action, "revision": current.Revision, "idle_only": action == "repair" || !owner})
 	if err != nil {
 		return "", err
 	}
-	return string(response), nil
+	return pluginhost.AgentToolChange(response, id)
 }

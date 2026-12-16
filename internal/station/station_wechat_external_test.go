@@ -237,6 +237,27 @@ func TestWechatExternalHTTPTextSubmitOnce(t *testing.T) {
 	if err != nil || requests.Load() != 1 || !strings.Contains(second, "reused\":true") || strings.Contains(second, secret) {
 		t.Fatal("continuation repeated request or leaked secret", second, err, requests.Load())
 	}
+	var saved struct {
+		ID string `json:"task_id"`
+	}
+	if json.Unmarshal([]byte(first), &saved) != nil {
+		t.Fatal("missing HTTP receipt")
+	}
+	prior, err := adapter.readExternalHTTPJob(saved.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsafe := prior
+	unsafe.Text = "stale " + secret
+	if err := adapter.writeExternalHTTPJob(unsafe, nil); err != nil {
+		t.Fatal(err)
+	}
+	if view, err := adapter.Call(t.Context(), localExternalHTTPCall, call); err == nil || strings.Contains(view, secret) || requests.Load() != 1 {
+		t.Fatal("unsafe historical reply accepted or repeated")
+	}
+	if err := adapter.writeExternalHTTPJob(prior, nil); err != nil {
+		t.Fatal(err)
+	}
 	fileResult, err := adapter.Call(t.Context(), localExternalHTTPCall, json.RawMessage(`{"tool":"synthetic__file","arguments":{}}`))
 	var mediaView struct {
 		State string                     `json:"state"`
@@ -278,6 +299,9 @@ func TestWechatExternalHTTPTextSubmitOnce(t *testing.T) {
 	if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := adapter.stageReply(t.Context(), in, "file", mediaView.Media[0].AssetID); err == nil || uploads.Load() != 2 {
+		t.Fatal("registration change allowed old media upload")
+	}
 	changed, err := adapter.Call(t.Context(), localExternalHTTPCall, call)
 	if err != nil || !strings.Contains(changed, "needs_review") || requests.Load() != 1 {
 		t.Fatal("registration change resubmitted original request", changed, err, requests.Load())
@@ -285,6 +309,12 @@ func TestWechatExternalHTTPTextSubmitOnce(t *testing.T) {
 	installed := localProjectToolByID(t, f, localExternalPackage)
 	if code, out := f.request("PUT", route, map[string]any{"action": "disable", "revision": localProjectToolRevision(t, installed)}, true); code != http.StatusOK {
 		t.Fatal(code, out)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.stageReply(t.Context(), in, "file", mediaView.Media[0].AssetID); err == nil || uploads.Load() != 2 {
+		t.Fatal("disabled tool allowed old media upload")
 	}
 	if _, err := adapter.Call(t.Context(), localExternalHTTPCall, call); err == nil || requests.Load() != 1 {
 		t.Fatal("disabled external HTTP call remained available")

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"wechat-bot/internal/pluginhost"
+	catalog "wechat-bot/plugins"
 )
 
 // writeNamedSpeechMigrationManifest creates only public synthetic registration
@@ -55,6 +57,42 @@ func configureNamedSpeechMigrationLegacy(t *testing.T, f *webFixture) []byte {
 	return raw
 }
 
+// Exercise the historical preview with its real declaration. The shipped
+// speech adapter has since retired this route and must block installation.
+func legacyNamedPreview(t *testing.T, m *Manager) pluginMigrationPreview {
+	t.Helper()
+	dir := legacySpeechPackageFixture(t)
+	pkg, err := pluginhost.Verify(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string, dst any) {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || json.Unmarshal(raw, dst) != nil {
+			t.Fatal("invalid historical speech fixture", name)
+		}
+	}
+	contract := catalog.Contract{Package: pkg}
+	read("config.schema.json", &contract.Configuration)
+	var caps struct {
+		Capabilities []pluginhost.Capability `json:"capabilities"`
+	}
+	read("capabilities.json", &caps)
+	contract.Capabilities = caps.Capabilities
+	packages := migrationCatalog()
+	raw, err := os.ReadFile(filepath.Join(dir, "plugin.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := namedSpeechSHA(raw)
+	packages["speech"] = pluginMigrationPackage{Version: pkg.Version, CatalogSHA256: digest, ExpectedDigest: digest, Status: pkg.Status, Permissions: pkg.Permissions, namedSpeech: catalogDeclaresNamedSpeech(contract)}
+	a, err := m.pluginMigrationPreviewFor(t.Context(), packages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pluginMigrationPreview{Accounts: []pluginMigrationAccount{a}}
+}
+
 func TestNamedSpeechMigrationUsesVerifiedPublicManifestOnly(t *testing.T) {
 	useOfficialMigrationCatalog(t)
 	f := setup(t)
@@ -62,10 +100,7 @@ func TestNamedSpeechMigrationUsesVerifiedPublicManifestOnly(t *testing.T) {
 	public, _, _ := writeNamedSpeechMigrationManifest(t, f.manager)
 	resources := migrationRegistrationSnapshot(t, public)
 
-	preview, err := f.manager.pluginMigrationPreview(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	preview := legacyNamedPreview(t, f.manager)
 	step := previewStep(t, preview, "speech")
 	if step.Status != "ready_for_administrator_review" || !step.LegacyEnabled || !step.EligibleToEnable || step.ProposedEnabled || string(step.Values["local_profile_id"]) != `"gpt-sovits"` || string(step.update.Values["local_profile_id"]) != `"gpt-sovits"` || step.ResourceProof == nil || step.ResourceProof.Source != "gpt-sovits-manifest" || !step.ResourceProof.Present || len(step.ResourceProof.VersionSHA256) != 64 || preview.Accounts[0].SourceHashes["named_speech_resource_version"] != step.ResourceProof.VersionSHA256 {
 		t.Fatalf("named resource was not safely mapped: %#v %#v", step, preview.Accounts[0].SourceHashes)
@@ -79,10 +114,18 @@ func TestNamedSpeechMigrationUsesVerifiedPublicManifestOnly(t *testing.T) {
 		t.Fatal("read-only named migration changed public registration")
 	}
 
-	installed, config, _, err := f.manager.applyPluginMigration(context.Background(), "test", "speech", step.ApplySourceHash, step.Package.ExpectedDigest, step.Permissions)
-	if err != nil || installed.Enabled || string(config.Values["local_profile_id"]) != `"gpt-sovits"` {
-		t.Fatalf("named speech migration did not install disabled exact profile: installed=%+v config=%+v err=%v", installed, config, err)
+	current, err := f.manager.pluginMigrationPreview(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
+	retired := previewStep(t, current, "speech")
+	if retired.Status != "blocked" || retired.ResourceProof != nil || retired.EligibleToEnable || !migrationStringContains(retired.RequiredMissing, "official_named_speech_adapter_not_declared_by_speech_plugin") {
+		t.Fatal("retired named adapter admitted")
+	}
+	if _, _, _, err = f.manager.applyPluginMigration(context.Background(), "test", "speech", retired.ApplySourceHash, retired.Package.ExpectedDigest, retired.Permissions); err == nil {
+		t.Fatal("retired speech adapter installed with named profile")
+	}
+	assertMigrationStoreAbsent(t, f.manager)
 	if source, readErr := os.ReadFile(filepath.Join(f.dir, "speech-config.json")); readErr != nil || string(source) != string(legacy) {
 		t.Fatal("migration changed legacy speech configuration", readErr)
 	}
@@ -93,27 +136,21 @@ func TestNamedSpeechMigrationProofChangeInvalidatesApproval(t *testing.T) {
 	f := setup(t)
 	configureNamedSpeechMigrationLegacy(t, f)
 	public, _, python := writeNamedSpeechMigrationManifest(t, f.manager)
-	first, err := f.manager.pluginMigrationPreview(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := legacyNamedPreview(t, f.manager)
 	before := previewStep(t, first, "speech")
 	if before.ResourceProof == nil || before.Status != "ready_for_administrator_review" {
 		t.Fatal("synthetic named registration was not verified", before)
 	}
-	if err = os.WriteFile(python, []byte("synthetic managed interpreter changed"), 0600); err != nil {
+	if err := os.WriteFile(python, []byte("synthetic managed interpreter changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	resources := migrationRegistrationSnapshot(t, public)
-	second, err := f.manager.pluginMigrationPreview(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := legacyNamedPreview(t, f.manager)
 	after := previewStep(t, second, "speech")
 	if after.ResourceProof == nil || before.ApplySourceHash == after.ApplySourceHash || before.ResourceProof.VersionSHA256 == after.ResourceProof.VersionSHA256 || first.Accounts[0].SourceHashes["named_speech_resource_version"] == second.Accounts[0].SourceHashes["named_speech_resource_version"] {
 		t.Fatalf("changed managed resource did not invalidate approval: before=%#v after=%#v", before, after)
 	}
-	if _, _, _, err = f.manager.applyPluginMigration(t.Context(), "test", "speech", before.ApplySourceHash, before.Package.ExpectedDigest, before.Permissions); err == nil {
+	if _, _, _, err := f.manager.applyPluginMigration(t.Context(), "test", "speech", before.ApplySourceHash, before.Package.ExpectedDigest, before.Permissions); err == nil {
 		t.Fatal("stale named speech approval was applied")
 	}
 	assertMigrationStoreAbsent(t, f.manager)

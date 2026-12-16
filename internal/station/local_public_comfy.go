@@ -20,7 +20,7 @@ type publicComfyProduct struct {
 	Progress comfyui.JobProgress
 }
 
-// publicComfyWorkflows reads the workstation's one installed workflow catalog.
+// publicComfyWorkflows reads only shared deployment graphs and shipped templates.
 // The caller owns message admission and delivery; no application source enters
 // this operation.
 func (s *localProjectTools) publicComfyWorkflows(ctx context.Context, fish string) ([]localComfyWorkflowView, error) {
@@ -36,7 +36,7 @@ func (s *localProjectTools) publicComfyWorkflows(ctx context.Context, fish strin
 	if _, err = installedLocalProject(ctx, host, localProjectOperation{pkg: localComfyPackage, capability: localComfyCapability}); err != nil {
 		return nil, err
 	}
-	_, workflows, err := s.comfySetup(ctx, fish)
+	_, workflows, err := s.comfyPublicCatalog(ctx, fish)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func (s *localProjectTools) submitPublicComfy(ctx context.Context, fish, jobID, 
 	if _, err = installedLocalProject(ctx, host, localProjectOperation{pkg: localComfyPackage, capability: localComfyCapability}); err != nil {
 		return submission, err
 	}
-	deployment, workflows, err := s.comfySetup(ctx, fish)
+	deployment, workflows, err := s.comfyPublicCatalog(ctx, fish)
 	if err != nil {
 		return submission, err
 	}
@@ -73,7 +73,10 @@ func (s *localProjectTools) submitPublicComfy(ctx context.Context, fish, jobID, 
 	if selected == nil {
 		return submission, errors.New("指定的 ComfyUI 工作流未获批准")
 	}
-	graph, digest, err := selected.prepare(inputs)
+	if err := checkComfyInputs(*selected, s.home.dataDir, fish, "", inputs); err != nil {
+		return submission, err
+	}
+	graph, digest, err := selected.Prepare(inputs)
 	if err != nil {
 		return submission, err
 	}
@@ -112,7 +115,7 @@ func (s *localProjectTools) publicComfyStatus(ctx context.Context, fish, jobID s
 	if _, err = installedLocalProject(ctx, host, localProjectOperation{pkg: localComfyPackage, capability: localComfyCapability}); err != nil {
 		return comfyui.Unknown, product, err
 	}
-	deployment, workflows, err := s.comfySetup(ctx, fish)
+	deployment, workflows, err := s.comfyPublicCatalog(ctx, fish)
 	if err != nil || deployment.Binding != submission.Binding {
 		return comfyui.Unknown, product, errors.New("ComfyUI 部署已变化")
 	}

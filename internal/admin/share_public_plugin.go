@@ -363,13 +363,14 @@ func (p *publicSharePolicy) Service(ctx context.Context, j pluginhost.Job, cap p
 	callID := agentID(j.ID, in.URL, strconv.FormatInt(started.UnixNano(), 10))
 	p.manager.record(bot.Record{Event: "tool_started", Category: "tool", ThreadID: p.message.ThreadID, MessageID: p.message.ID, Tool: "share.resolve_public", ToolStage: "read_public_page", CallID: callID, TargetURL: sharePublicURL(in.URL), Status: "running", Origin: "media"})
 	body, kind, final, err := p.read(ctx, in.URL, in.MaxBytes, time.Duration(in.Timeout)*time.Second)
-	state, code := "succeeded", ""
+	state, code, stage, status := "succeeded", "", "read_public_page", 0
 	if err != nil {
-		state, code = "failed", "share_public_read_failed"
+		failure := diagnosePublicShareRead(err)
+		state, code, stage, status = "failed", failure.code, failure.stage, failure.status
 	}
-	p.manager.record(bot.Record{Event: "tool_completed", Category: "tool", ThreadID: p.message.ThreadID, MessageID: p.message.ID, Tool: "share.resolve_public", ToolStage: "read_public_page", CallID: callID, TargetURL: sharePublicURL(in.URL), Status: state, ToolCode: code, Bytes: int64(len(body)), DurationMS: time.Since(started).Milliseconds(), Origin: "media"})
+	p.manager.record(bot.Record{Event: "tool_completed", Category: "tool", ThreadID: p.message.ThreadID, MessageID: p.message.ID, Tool: "share.resolve_public", ToolStage: stage, CallID: callID, TargetURL: sharePublicURL(in.URL), Status: state, ToolCode: code, ToolHTTPStatus: status, Bytes: int64(len(body)), DurationMS: time.Since(started).Milliseconds(), Origin: "media"})
 	if err != nil {
-		return json.Marshal(map[string]any{"ok": false, "error": "public_read_failed"})
+		return json.Marshal(map[string]any{"ok": false, "error": code})
 	}
 	if err = p.Check(ctx, j, cap); err != nil {
 		return nil, err
@@ -505,22 +506,40 @@ func (p *publicSharePolicy) resolve(ctx context.Context) (publicShareObservation
 		return result, j, err
 	}
 	p.setReadOnlyResolutionSnapshot(args, i, configuration)
-	j.Context = p.invocation()
-	out, err := h.Invoke(ctx, pluginruntime.CallRequest{Plugin: j.Plugin, Capability: j.Tool, Context: j.Context, Arguments: args}, p)
-	// A read-only parse interrupted by a workstation restart is safe to resume
-	// under a new immutable job. Keep the old record for diagnosis; completed
-	// parses still deduplicate and media delivery is never replayed here.
-	if err == nil && out.Reused && (out.Job.State == "failed" || out.Job.State == "needs_review") {
-		var failure struct {
-			Error string `json:"error"`
+	invoke := func() (pluginruntime.CallResult, error) {
+		j.Context = p.invocation()
+		return h.Invoke(ctx, pluginruntime.CallRequest{Plugin: j.Plugin, Capability: j.Tool, Context: j.Context, Arguments: args}, p)
+	}
+	out, err := invoke()
+	if err != nil && ctx.Err() == nil && !out.Job.CancelRequested && h.Status(j.Plugin).State == "failed" && shareDispatchInterrupted(out.Job) {
+		p.manager.record(bot.Record{Event: "share_recovery_started", Category: "tool", ThreadID: p.message.ThreadID, MessageID: p.message.ID, Tool: j.Tool, ToolStage: "plugin_start", ToolCode: "share_runtime_interrupted", Status: "running", Origin: "media"})
+		if startErr := h.EnsureStarted(ctx, j.Plugin, i.Revision); startErr != nil {
+			return result, out.Job, startErr
 		}
-		if out.Job.State == "needs_review" || out.Job.State == "failed" && json.Unmarshal(out.Job.Result, &failure) == nil && failure.Error == "public_read_failed" {
-			p.resolutionSnapshotSuffix += "-retry-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-			j.Context = p.invocation()
-			out, err = h.Invoke(ctx, pluginruntime.CallRequest{Plugin: j.Plugin, Capability: j.Tool, Context: j.Context, Arguments: args}, p)
+		p.manager.record(bot.Record{Event: "share_recovery_ready", Category: "tool", ThreadID: p.message.ThreadID, MessageID: p.message.ID, Tool: j.Tool, ToolStage: "plugin_start", ToolCode: "share_runtime_recovered", Status: "succeeded", Origin: "media"})
+		p.resetResolutionAttempt("-runtime-recovery")
+		out, err = invoke()
+	} else if err == nil && out.Reused && retryablePublicShareJob(out.Job) {
+		suffix := "-retry-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		if out.Job.State == "needs_review" {
+			suffix = "-runtime-recovery"
 		}
+		p.resetResolutionAttempt(suffix)
+		out, err = invoke()
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return result, out.Job, ctx.Err()
+		}
+		if out.Job.Diagnostic != nil && out.Job.Diagnostic.Stage == pluginhost.JobFailureAuthority {
+			code := "share_public_authority_changed"
+			return result, out.Job, &publicShareFailure{code: code, message: publicShareFailureActions[code].message}
+		}
+		if out.Job.Diagnostic != nil && out.Job.Diagnostic.Stage == pluginhost.JobFailureValidation {
+			code := "share_public_parser_invalid"
+			p.manager.record(bot.Record{Event: "share_resolution_failed", Category: "error", ThreadID: p.message.ThreadID, MessageID: p.message.ID, Tool: j.Tool, ToolStage: "result_validation", ToolCode: code, Status: "needs_review", Origin: "media"})
+			return result, out.Job, &publicShareFailure{code: code, message: publicShareFailureActions[code].message}
+		}
 		return result, out.Job, safeShareResolutionFailure("plugin_invoke", err)
 	}
 	if out.Job.State != "completed" {
@@ -532,9 +551,22 @@ func (p *publicSharePolicy) resolve(ctx context.Context) (publicShareObservation
 				if failure.Error == "public_read_failed" {
 					return result, out.Job, errors.New("share_public_read_failed")
 				}
+				if diagnostic, ok := publicShareFailureActions[failure.Error]; ok {
+					return result, out.Job, &publicShareFailure{code: failure.Error, message: diagnostic.message}
+				}
 				return result, out.Job, errors.New(failure.Error)
 			}
 			return result, out.Job, errors.New("share_plugin_resolution_failed")
+		}
+		if out.Job.Diagnostic != nil {
+			switch out.Job.Diagnostic.Stage {
+			case pluginhost.JobFailureValidation, pluginhost.JobFailureResultMode:
+				const code = "share_public_parser_invalid"
+				return result, out.Job, &publicShareFailure{code: code, message: publicShareFailureActions[code].message}
+			case pluginhost.JobFailureAuthority:
+				const code = "share_public_authority_changed"
+				return result, out.Job, &publicShareFailure{code: code, message: publicShareFailureActions[code].message}
+			}
 		}
 		return result, out.Job, errors.New("share_plugin_resolution_needs_review")
 	}

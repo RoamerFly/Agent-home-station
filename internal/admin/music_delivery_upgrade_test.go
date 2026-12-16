@@ -40,7 +40,7 @@ func TestMusicBothFormatsStageSameOriginalWithPersonalTitle(t *testing.T) {
 	f.manager.native = stager
 	p, _, _ := f.manager.toolAccess()
 	p.SetTrace(companion.Input{Channel: "wechat", Account: "test", Thread: "filehelper", Sender: "owner", TraceID: "both-original"})
-	raw, err := p.stageSongOutput(context.Background(), b.Bytes(), "audio/wav", "把晚风装进口袋", "both")
+	raw, err := p.stageSongOutputSpec(context.Background(), b.Bytes(), "audio/wav", "把晚风装进口袋", "both", nil, localSongOrigin(agentTask{ID: "both-original"}))
 	if err != nil {
 		t.Fatal(err)
 	}

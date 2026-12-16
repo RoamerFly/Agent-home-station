@@ -65,6 +65,9 @@ func (p *permittedTools) toolEffect(name string, args json.RawMessage, result st
 			}
 			return "已提交歌曲任务：job_id=" + id
 		}
+	case projectPublicInputName:
+		path, _ = output["path"].(string)
+		verb = "已保存公开来源快照"
 	case "server_write":
 		path, _ = input["path"].(string)
 		verb = "已创建文件"

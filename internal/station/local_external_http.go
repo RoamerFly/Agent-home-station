@@ -59,33 +59,16 @@ func (s *localProjectTools) externalRegistration() ([]byte, error) {
 	return bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), nil
 }
 
-func externalBridgeRegistration(raw []byte) ([]plugins.Installed, *plugins.ExternalBridge, error) {
+func externalBridgeRegistration(raw []byte) (*plugins.ExternalBridge, error) {
 	config, err := parseLocalExternalRegistration(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	bridge, err := plugins.NewExternalBridge(config.Connections)
 	if err != nil {
-		return nil, nil, errors.New("外部工具声明或凭据不完整")
+		return nil, errors.New("外部工具声明或凭据不完整")
 	}
-	return config.Connections, bridge, nil
-}
-
-func externalConnectionSecrets(connections []plugins.Installed, tool string) []string {
-	for _, connection := range connections {
-		if !strings.HasPrefix(tool, connection.Manifest.ID+"__") {
-			continue
-		}
-		var secrets []string
-		for _, secret := range connection.Secrets {
-			if secret != "" {
-				secrets = append(secrets, secret)
-			}
-		}
-		slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
-		return secrets
-	}
-	return nil
+	return bridge, nil
 }
 
 func (t *localToolSet) localExternalHTTPTools(ctx context.Context) []mcptools.Tool {
@@ -100,7 +83,7 @@ func (t *localToolSet) localExternalHTTPTools(ctx context.Context) []mcptools.To
 	if err != nil {
 		return nil
 	}
-	_, bridge, err := externalBridgeRegistration(raw)
+	bridge, err := externalBridgeRegistration(raw)
 	if err != nil || len(bridge.Protocol().Tools) == 0 {
 		return nil
 	}
@@ -135,7 +118,7 @@ func (t *localToolSet) callLocalExternalHTTP(ctx context.Context, name string, r
 	if err != nil {
 		return "", errors.New("工作站外部工具登记不可读")
 	}
-	connections, bridge, err := externalBridgeRegistration(registration)
+	bridge, err := externalBridgeRegistration(registration)
 	if err != nil {
 		return "", err
 	}
@@ -176,7 +159,7 @@ func (t *localToolSet) callLocalExternalHTTP(ctx context.Context, name string, r
 	if err != nil {
 		return "", err
 	}
-	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	source, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 	if !ok || source.EventID == "" {
 		return "", errors.New("本轮外部工具请求来源已变化")
 	}
@@ -192,14 +175,16 @@ func (t *localToolSet) callLocalExternalHTTP(ctx context.Context, name string, r
 		Authorization: localCheckpointKey(grant.projectJobAuthorization(), digest), SourceVersions: map[string]int{source.EventID: source.Revision}}
 	binding := localExternalBinding{tools: t, host: host, installed: installed, configRev: config.Revision, grant: grant, source: source,
 		registration: digest, invocation: inv, capability: localExternalHTTPCap, arguments: encoded}
-	policy := &localExternalHTTPPolicy{localExternalBinding: binding, request: request, tool: selected, bridge: bridge,
-		secrets: externalConnectionSecrets(connections, selected.Name)}
+	policy := &localExternalHTTPPolicy{localExternalBinding: binding, request: request, tool: selected, bridge: bridge}
 	view, output, err := binding.invoke(ctx, policy, localExternalHTTPCall, input.Tool, true, input.Offset > 0)
 	if err != nil {
 		return "", err
 	}
 	if output == nil {
 		return localProcessJSON(view)
+	}
+	if err := bridge.CheckStoredResponse(input.Tool, output, "application/json"); err != nil {
+		return "", errors.New("外部工具历史结果含受保护的连接信息，请核对原请求")
 	}
 	page, err := localExternalTextPage(output, input.Offset, input.Limit)
 	if err != nil {
@@ -219,7 +204,7 @@ func (t *localToolSet) localExternalHost(ctx context.Context) *localProjectToolH
 	if err != nil {
 		return nil
 	}
-	_, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: grant.OwnerID, Sender: grant.OwnerID, TraceID: t.traceID})
+	_, ok := t.store.SourceForInput(companion.Input{Channel: "local", Account: grant.FishID, Thread: t.localThread(grant.OwnerID), Sender: grant.OwnerID, TraceID: t.traceID})
 	if !ok {
 		return nil
 	}
@@ -366,7 +351,6 @@ type localExternalHTTPPolicy struct {
 	request localExternalHTTPRequest
 	tool    plugins.ExternalProtocolTool
 	bridge  *plugins.ExternalBridge
-	secrets []string
 
 	mu       sync.Mutex
 	started  bool
@@ -483,16 +467,10 @@ func (p *localExternalHTTPPolicy) Validate(ctx context.Context, job pluginhost.J
 	if err != nil {
 		return pluginruntime.VerifiedResult{}, err
 	}
-	return p.saveOutput(ctx, job, cap, p.tool.Name, output, p.secrets, nil)
+	return p.saveOutput(ctx, job, cap, p.tool.Name, output, nil)
 }
 
-func (p *localExternalBinding) saveOutput(ctx context.Context, job pluginhost.Job, cap pluginhost.Capability, label string, output plugins.Output, secrets []string, metadata map[string]any) (pluginruntime.VerifiedResult, error) {
-	for _, secret := range secrets {
-		output.Text = strings.ReplaceAll(output.Text, secret, "[已隐藏]")
-		for i := range output.Media {
-			output.Media[i].URL = strings.ReplaceAll(output.Media[i].URL, secret, "[已隐藏]")
-		}
-	}
+func (p *localExternalBinding) saveOutput(ctx context.Context, job pluginhost.Job, cap pluginhost.Capability, label string, output plugins.Output, metadata map[string]any) (pluginruntime.VerifiedResult, error) {
 	var assets []string
 	private := map[string]any{"text": output.Text}
 	for name, value := range metadata {

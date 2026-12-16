@@ -28,6 +28,7 @@ func (m *Manager) closeCancelledTaskRounds(ctx context.Context, task agentTask) 
 
 // Background callbacks must not keep an actor plan alive after cancellation.
 func (m *Manager) finishTaskCancellation(ctx context.Context, task agentTask) error {
+	m.stopProcessTask(task)
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	return m.closeCancelledTaskRounds(bounded, task)

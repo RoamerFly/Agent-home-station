@@ -49,6 +49,18 @@ func (s *Store) CanImportUnboundNative(ctx context.Context, in Input) (bool, err
 // sender, time and platform identity. It never clears forgetting, manual
 // quarantine, or a same-time collision within the current dataset.
 func (s *Store) ReconcileLegacySource(ctx context.Context, in Input) (*SourceRef, bool, error) {
+	return s.reconcileLegacySource(ctx, in, nil)
+}
+
+// ReconcileReviewedSource never creates an event or selects another message
+// sharing the native row ID. Restrict restoration to the reviewed revision.
+func (s *Store) ReconcileReviewedSource(ctx context.Context, in Input, item SourceAudit) (*SourceRef, bool, error) {
+	if item.Scope != ScopeID(in.Channel, in.Account, in.Thread) || item.Trace != in.TraceID || item.Reason != "source_identity_conflict" || item.EventID == "" || item.Revision < 1 || item.Hash == "" {
+		return nil, false, nil
+	}
+	return s.reconcileLegacySource(ctx, in, &item)
+}
+func (s *Store) reconcileLegacySource(ctx context.Context, in Input, review *SourceAudit) (*SourceRef, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if in.Source == nil || in.Source.InstanceID != s.SourceInstanceID() || in.Source.ServerID == "" || in.Sender == "" || in.TraceID == "" {
@@ -96,6 +108,9 @@ func (s *Store) ReconcileLegacySource(ctx context.Context, in Input) (*SourceRef
 		return nil, false, nil
 	}
 	turn := sc.Messages[position]
+	if review != nil && (turn.EventID != review.EventID || turn.Source.Revision != review.Revision || turn.Source.BodyHash != review.Hash) {
+		return nil, false, nil
+	}
 	if turn.Source.Integrity != "conflicted" {
 		return nil, false, nil
 	}
@@ -195,6 +210,7 @@ func (s *Store) ReconcileLegacySource(ctx context.Context, in Input) (*SourceRef
 	}
 	sc.Messages[position] = turn
 	sc.Summary = ""
+	sc.SummaryUpdated = time.Time{}
 	sc.CompressedCount = 0
 	sc.SummaryBoundary = 0
 	encoded, _ = json.Marshal(sc)

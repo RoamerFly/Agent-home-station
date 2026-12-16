@@ -1,10 +1,10 @@
 (() => {
   "use strict";
   const $ = (selector) => document.querySelector(selector);
-  const workbenchQuery = new URLSearchParams(window.location.search).get("workbench");
-  const standaloneWorkbenchApp = ["douyin", "bilibili"].includes(workbenchQuery) ? workbenchQuery : "";
   const state = { csrf: "", home: null, model: null, personaDocument: { content: "", revision: 0, path: "", loaded: false, loading: false, saving: false, dirty: false }, busy: false, chat: newChatView(), toolGrants: null };
   const tabs = ["chat", "memory", "apps", "works", "project-tools", "settings"];
+  const projectToolTabs = [["tool-catalog-tab", "public"], ["app-tools-tab", "applications"], ["agent-tools-tab", "agent"]];
+  const agentToolsRoute = "/api/local/project-tools/agent";
   let activeView = "chat";
   let apps = newAppView();
   let works = newWorksView();
@@ -38,6 +38,7 @@
     if (status === 502) return "模型暂时没有返回结果。可以稍后手动重试这条消息。";
     return "暂时无法完成操作，请确认本机服务后再试。";
   }
+  let sessionRefresh;
   async function request(url, options = {}) {
     const headers = new Headers(options.headers || {});
     headers.set("Accept", "application/json");
@@ -47,21 +48,25 @@
       delete fetchOptions.formData;
       headers.delete("Content-Type");
     } else if (options.body) headers.set("Content-Type", "application/json");
-    if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
-    let response;
-    try { response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" }); }
-    catch (_) { const error = new Error("无法连接本机服务。"); error.status = 0; throw error; }
-    if (response.status === 401 && url !== "/api/session") {
-      const renewal = await fetch("/api/session", { headers: { Accept: "application/json" }, credentials: "same-origin" });
-      if (renewal.ok) {
-        const session = await renewal.json();
-        state.csrf = String(session.csrf || "");
-        if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
-        response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" });
-      }
+    const send = async () => {
+      if (state.csrf && options.method && options.method !== "GET") headers.set("X-CSRF-Token", state.csrf);
+      let response;
+      try { response = await fetch(url, { ...fetchOptions, headers, credentials: "same-origin" }); }
+      catch (_) { const error = new Error("无法连接本机服务。"); error.status = 0; throw error; }
+      const body = await response.json().catch(() => null);
+      return { response, body };
+    };
+    let { response, body } = await send();
+    if (url !== "/api/session" &&
+        ((response.status === 401 && body?.code === "session_required") ||
+         (response.status === 403 && body?.code === "csrf_mismatch"))) {
+      sessionRefresh ??= request("/api/session", { cache: "no-store" }).then((session) => {
+        if (!session.csrf) return false;
+        state.csrf = session.csrf;
+        return true;
+      }).finally(() => { sessionRefresh = undefined; });
+      if (await sessionRefresh) ({ response, body } = await send());
     }
-    let body = null;
-    try { body = await response.json(); } catch (_) { /* Do not render non-JSON error bodies. */ }
     if (!response.ok) { const error = new Error(safeServerMessage(body, responseMessage(response.status))); error.status = response.status; error.body = body; throw error; }
     return body || {};
   }
@@ -96,7 +101,7 @@
     return { items: [], nextCursor: "", hasMore: false, olderLoaded: false, initialLoaded: false, initialLatestPending: false, busy: false, backgroundPending: false, loading: false, refreshRequested: false, retry: 0, pending: new Map(), failed: new Map(), memoryLinks: new Set(), submittedLinks: new Map(), submittedAttachments: new Map(), submittedOptions: new Map(), submittedScopes: new Map(), draftAppID: "", draftFiles: [], modelChoices: [], link: null, poll: 0 };
   }
   function newAppView() {
-    return { loading: false, installing: "", catalog: null, registered: null, personas: new Map(), connections: new Map(), accountStatuses: new Map(), setupBusy: false, provisionKey: "", logins: new Map(), selectedLogin: "", loginTimer: 0, workerDrafts: new Map(), historyDrafts: new Map(), attachmentDrafts: new Map(), autoImagesDrafts: new Map(), stationImageVisionDrafts: new Map(), stationVideoVisionDrafts: new Map(), stationLocalAudioDrafts: new Map(), autoVideosDrafts: new Map(), mediaReplyDrafts: new Map(), groupMuteDrafts: new Map(), groupRuleDrafts: new Map(), workDrafts: new Map(), resumeDrafts: new Map(), editWorker: "",
+    return { loading: false, installing: "", catalog: null, registered: null, personas: new Map(), connections: new Map(), accountStatuses: new Map(), setupBusy: false, provisionKey: "", logins: new Map(), selectedLogin: "", loginTimer: 0, workerDrafts: new Map(), historyDrafts: new Map(), projectDrafts: new Map(), attachmentDrafts: new Map(), autoImagesDrafts: new Map(), stationImageVisionDrafts: new Map(), stationVideoVisionDrafts: new Map(), stationLocalAudioDrafts: new Map(), autoVideosDrafts: new Map(), mediaReplyDrafts: new Map(), groupMuteDrafts: new Map(), groupRuleDrafts: new Map(), workDrafts: new Map(), resumeDrafts: new Map(), editWorker: "",
       wechatRelocation: new Map(),
       wechatSurfDrafts: new Map(),
       wechatSurfShareDrafts: new Map(),
@@ -106,6 +111,7 @@
       wechatArchiveDrafts: new Map(),
       douyinWebLogin: { value: null, loaded: false, loading: false, applying: "", error: "", poll: 0, generation: 0, autoAttempt: "" },
       power: { value: null, loaded: false, loading: false, applying: false, error: "" },
+      bilibiliPower: { value: null, applying: false },
       douyinLiveClient: { path: "", manual: false, result: null, busy: false, error: "", generation: 0, controller: null },
       bilibiliPublic: null, bilibiliDraft: null, bilibiliSaving: false, bilibiliError: "", bilibiliAuthorization: null, bilibiliAuthorizationError: "", bilibiliAuthorizationSaving: false,
       bilibiliOAuth: { saving: false, authorizeURL: "", expiresAt: "" },
@@ -118,7 +124,7 @@
     return { items: [], nextCursor: "", hasMore: false, loading: false, application: "all", status: "active", category: "works", query: "", filterKey: "", generation: 0, controller: null, selected: "", focusedItem: null, focusID: "", selectedIDs: new Set(), batchBusy: false };
   }
   function newProjectToolsView() {
-    return { loading: false, applying: "", tools: [], panel: "public", catalogPanel: "public", appToolsLoading: false, aliyunBalance: null, vision: { loading: false, saving: false, generation: 0, server: null, draft: null, apiKey: "", clearKey: false, approved: false, error: "", notice: "" }, comfyDeployment: newDeploymentState(), yueDeployment: newDeploymentState(), obsDeployment: { generation: 0, loading: false, saving: false, readable: false, server: null, archivePath: "", approved: false, needsRefresh: false, error: "", notice: "" }, obsPreview: { loading: false, applying: false, polling: false, starting: false, stopping: false, timer: 0, generation: 0, configured: false, port: 4455, configRevision: 0, active: false, enabled: false, scene: "", observedAt: "", imageURL: "", error: "" } };
+    return { loading: false, applying: "", tools: [], panel: "public", catalogPanel: "public", appToolsLoading: false, agent: { items: [], selected: "", tool: null, run: null, busy: false, loading: false, runner: false, timer: 0, detailRequest: 0 }, aliyunBalance: null, vision: { loading: false, saving: false, generation: 0, server: null, draft: null, apiKey: "", clearKey: false, approved: false, error: "", notice: "" }, comfyDeployment: newDeploymentState(), yueDeployment: newDeploymentState(), obsDeployment: { generation: 0, loading: false, saving: false, readable: false, server: null, archivePath: "", approved: false, needsRefresh: false, error: "", notice: "" }, obsPreview: { loading: false, applying: false, polling: false, starting: false, stopping: false, timer: 0, generation: 0, configured: false, port: 4455, configRevision: 0, active: false, enabled: false, scene: "", observedAt: "", imageURL: "", error: "" } };
   }
   function appElement(tag, text, className = "") {
     const node = document.createElement(tag);
@@ -207,6 +213,29 @@
       renderAppConfiguration();
     }
   }
+  async function setBilibiliPower(enabled) {
+    const current = apps, power = current.bilibiliPower;
+    if (!power.value || power.applying) return;
+    const path = "/api/local/apps/bilibili/power";
+    power.applying = true;
+    renderApps(false);
+    try {
+      power.value = await request(path, { method: "POST", body: JSON.stringify({ enabled, revision: power.value.revision }) });
+      if (current === apps) appFeedback(enabled ? "哔哩哔哩已启用。" : "哔哩哔哩已暂停，登录资料和任务记录已保留。");
+    } catch (error) {
+      if (current !== apps || appSessionExpired([{ status: "rejected", reason: error }])) return;
+      if (error.status === 409) {
+        try { power.value = await request(path); } catch { power.value = null; }
+      }
+      appFeedback(error.message || "哔哩哔哩应用开关暂不可用。", true);
+    } finally {
+      power.applying = false;
+      if (current === apps) {
+        renderApps(false);
+        $("#apps-list [data-app-power='bilibili']")?.focus({ preventScroll: true });
+      }
+    }
+  }
   function projectToolsFeedback(text, warn = false) {
     const feedback = $("#project-tools-feedback");
     feedback.textContent = text || "";
@@ -223,6 +252,19 @@
     if (result.status !== "fulfilled" || !Array.isArray(result.value[key])) return null;
     return result.value[key].filter((item) => item && typeof item.id === "string" && item.id);
   }
+  function componentPreviewNote(record) {
+    if (record?.catalog_state === "duplicate") return "多个目录使用同一 ID，请保留一个版本后刷新。";
+    const preview = record?.native;
+    if (!preview) return "";
+    if (!preview.verified) return "独立包校验失败，请检查清单和程序文件。";
+    const label = "独立命令行预览 " + preview.version;
+    if (!preview.dependencies_ready) return label + " · 待核对依赖";
+    const names = (preview.capabilities || []).map((id) => ({ "project.digest": "文件摘要", "server_status": "授权目录", "server_list": "目录列表", "server_read": "分段读取", "server_search": "搜索文件", "server_delete_preview": "预览目录删除", "server_mkdir": "新建目录", "server_write": "新建文件", "server_edit": "修改文件", "server_delete": "可恢复删除", "server_restore": "恢复文件", "server_copy": "复制文件", "server_rename": "重命名", "server_move": ["0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) ? "同卷与跨卷移动" : "同卷移动", "server_windows_process": "隔离执行程序", "server_process_read": "读取进程输出", "server_copy_preview": "预览并复制目录", "tools.list": "列出公共工具", "bilibili.comments": "离线评论浏览" }[id] || id));
+    if (["0.1.8", "0.1.9", "0.1.10", "0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) && preview.capabilities?.includes("server_delete")) names.push("永久删除（需单独授权）");
+    if (["0.1.11", "0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) && preview.capabilities?.includes("server_copy")) names.push("文件复制续传");
+    if (["0.1.12", "0.1.13", "0.1.14", "0.1.15", "0.1.16", "0.1.17", "0.1.18", "0.1.19", "0.1.20", "0.1.21", "0.1.22", "0.1.23"].includes(preview.version) && preview.capabilities?.includes("server_copy_preview") && preview.capabilities.includes("server_copy")) names.push("目录复制续传");
+    return label + " · " + (names.join("、") || "暂无可用命令");
+  }
   function appSourceRow(record, listing) {
     const row = appElement("div", "", "app-layer");
     const detail = appElement("div", "");
@@ -236,6 +278,9 @@
       } else if (listing.install_state === "conflict") {
         title = "应用目录待整理";
         note = listing.installed_version ? `已有版本 ${listing.installed_version}，请先保留现有修改。` : "家目录已有同名内容，请先保留并整理该目录。";
+      } else if (componentPreviewNote(listing)) {
+        title = "未安装源码副本";
+        note = componentPreviewNote(listing);
       } else if (!listing.source_available) {
         title = "随包源码暂不可用";
         note = "请检查应用发行目录是否完整并与工作站版本配套。";
@@ -254,7 +299,9 @@
     }
     detail.append(appElement("strong", title), appElement("p", note));
     row.append(appElement("h5", "接入源码"), detail);
-    if (listing?.install_state === "installed" && !listing.source_available) {
+    if (listing?.install_state === "installed" && componentPreviewNote(listing)) {
+      detail.append(appElement("p", componentPreviewNote(listing), "app-scope-note"));
+    } else if (listing?.install_state === "installed" && !listing.source_available) {
       detail.append(appElement("p", "随包源码暂不可用，工作区副本仍保留。", "app-scope-note"));
     }
     if (title === "可安装源码副本" && state.home?.home_access) {
@@ -365,6 +412,7 @@
   const appWorkerLabels = {
     disabled: "Agent 未启动", needs_setup: "Agent 待配置", waiting_login: "Agent 等待登录",
     running: "Agent 运行中", stopping: "Agent 正在停止", paused: "Agent 已暂停", error: "Agent 运行异常",
+    account_busy: "另一端正在处理此账号", identity_unverified: "待核对微信身份",
     cutover_blocked: "等待完成启用核对", rollback_frozen: "此连接已为回退停发"
   };
   function clearWechatRelocation(current) {
@@ -456,6 +504,11 @@
     if (["import_receipt_path_changed", "relocation_confirmation_required"].includes(status.worker_blocker) && !running) toggle.disabled = true;
     buttons.append(toggle);
     panel.append(buttons);
+    if (status.worker === "account_busy") {
+      panel.append(appElement("small", "请先暂停另一端的 Agent，再在这里启动。"));
+    } else if (status.worker === "identity_unverified") {
+      panel.append(appElement("small", "请核对当前登录的微信账号和原生服务版本，再启动 Agent。"));
+    }
     if (status.worker_blocker === "relocation_confirmation_required") {
       panel.append(wechatRelocationPanel(id));
     } else if (status.worker_blocker === "import_receipt_path_changed") {
@@ -477,6 +530,28 @@
     history.setAttribute("aria-label", "历史与成员读取会话 ID");
     history.value = apps.historyDrafts.get(id) ?? (status.configured_policy?.history_threads || []).join("\n");
     history.addEventListener("input", () => apps.historyDrafts.set(id, history.value));
+    const projectFiles = document.createElement("details");
+    const projectDraft = apps.projectDrafts.get(id) || {};
+    projectFiles.append(appElement("summary", "项目文件授权（默认关闭）"),
+      appElement("p", "需先绑定微信本人，开启家目录和文件权限。使用独立项目工具时，请在「项目目录授权」勾选微信并批准。仅本人在允许回复的会话中直接发起请求时生效。每个会话使用独立目录，群内答复对群成员可见。"),
+      appElement("p", "清空读取列表会同时撤销对应写入和账号读取。保存变更后需重新启用接收。"));
+    const projectField = (key, title, hint) => {
+      const input = document.createElement("textarea");
+      input.rows = 2;
+      input.placeholder = hint;
+      input.setAttribute("aria-label", title);
+      input.value = projectDraft[key] ?? (status.configured_policy?.[key] || []).join("\n");
+      input.addEventListener("input", () => {
+        projectDraft[key] = input.value;
+        apps.projectDrafts.set(id, projectDraft);
+      });
+      projectFiles.append(appElement("p", title), input);
+      return input;
+    };
+    const projectRead = projectField("project_read_threads", "读取本会话项目文件", "填允许回复的会话 ID");
+    const projectWrite = projectField("project_write_threads", "写入本会话项目文件", "填已允许项目读取的会话 ID");
+    const projectAccount = projectField("project_account_threads", "只读此账号下所有会话的项目文件", "仅填已允许项目读取的本人私聊 ID");
+    projectFiles.append(appElement("p", "账号只读可让本人在私聊中查找其他会话的项目文件。群聊不能使用。写入、回收和恢复仅限本会话，即使本人私聊已获写入权限也无法修改其他会话的文件。"));
     const attachments = document.createElement("textarea");
     attachments.rows = 2;
     attachments.placeholder = "可留空，或填写上方已允许回复的会话 ID";
@@ -665,6 +740,13 @@
         if (!input.closest("label")?.hidden && !input.reportValidity()) return;
       }
       const reply_threads = field.value.split(/[\s，,]+/u).filter(Boolean);
+      const projectThreads = (field, parent, key) => {
+        const previous = status.configured_policy?.[key] || [];
+        return field.value.split(/[\s，,]+/u).filter((thread) => thread && (parent.includes(thread) || !previous.includes(thread)));
+      };
+      const project_read_threads = projectThreads(projectRead, reply_threads, "project_read_threads");
+      const project_write_threads = projectThreads(projectWrite, project_read_threads, "project_write_threads");
+      const project_account_threads = projectThreads(projectAccount, project_read_threads, "project_account_threads");
       const history_threads = history.value.split(/[\s，,]+/u).filter(Boolean);
       const attachment_threads = attachmentThreadIDs();
       const revokedAttachmentThreads = new Set((status.configured_policy?.attachment_threads || []).filter((threadID) => !attachment_threads.includes(threadID)));
@@ -679,10 +761,10 @@
       // Media providers are configured once in Project Tools. Once a WeChat
       // attachment scope is authorized, the worker automatically uses the
       // available shared image/video/audio capabilities.
-      runWorkerAction(id, "PUT", "policy", { reply_threads, history_threads, attachment_threads, station_image_vision: attachment_threads.length > 0, auto_observe_images: attachment_threads.length > 0 && autoImages.checked, auto_observe_videos: attachment_threads.length > 0 && autoVideos.checked, station_video_vision: attachment_threads.length > 0, station_local_audio: attachment_threads.length > 0, media_reply_threads, contact_read: contactRead.checked, group_mute_threads, group_rules });
+      runWorkerAction(id, "PUT", "policy", { reply_threads, history_threads, project_read_threads, project_write_threads, project_account_threads, attachment_threads, station_image_vision: attachment_threads.length > 0, auto_observe_images: attachment_threads.length > 0 && autoImages.checked, auto_observe_videos: attachment_threads.length > 0 && autoVideos.checked, station_video_vision: attachment_threads.length > 0, station_local_audio: attachment_threads.length > 0, media_reply_threads, contact_read: contactRead.checked, group_mute_threads, group_rules });
     });
     panel.append(appElement("p", "每行一个会话 ID。群聊默认在被提及时回复。图片、视频和语音处理由项目工具统一提供，授权附件读取后自动使用可用能力。"), field,
-      appElement("p", "历史消息与群成员须单独授权；大肥鱼仅能读取当前所在会话。"), history,
+      appElement("p", "历史消息与群成员须单独授权；大肥鱼仅能读取当前所在会话。"), history, projectFiles,
       appElement("p", "附件读取须在回复范围内单独开启，原件保存在宿主私有目录。"), attachments, autoImagesLabel, autoVideosLabel,
       groupRules,
       appElement("p", "附件回复须单独授权，只能把附件发回原会话。撤销附件读取时同时撤销附件回复。"), mediaReplies,
@@ -1262,16 +1344,21 @@
     const note = appElement("small", readOnly ? "当前只读取本机保存的证据，未确认的发送仍待核对。" : "核对只查询原任务。停止作用于本回合的剩余投递，已接受的消息保留。");
     const connection = "/api/apps/wechat/connections/" + encodeURIComponent(id);
     const base = connection + "/receipts";
-    let source;
-    if (readOnly) {
-      source = document.createElement("select");
-      source.setAttribute("aria-label", "投递记录来源");
-      for (const [value, label] of [["", "本机投递"], ["agent", "旧助手投递"], ["management", "旧管理页投递"]]) {
-        const option = appElement("option", label);
-        option.value = value;
-        source.append(option);
-      }
+    const initialNote = note.textContent;
+    const source = document.createElement("select");
+    source.setAttribute("aria-label", "投递记录来源");
+    const origins = [["", "当前投递"], ["handoff", "换端前的投递"]];
+    if (readOnly) origins.push(["agent", "旧助手投递"], ["management", "旧管理页投递"]);
+    for (const [value, label] of origins) {
+      const option = appElement("option", label);
+      option.value = value;
+      source.append(option);
     }
+    const batch = document.createElement("select");
+    batch.setAttribute("aria-label", "按保存时间选择交接批次");
+    batch.hidden = true;
+    const historyURL = connection + "/delivery-history";
+    const historyNote = "按本机保存时间排列。以下状态记录于换端前，仅供查阅。";
     let after = "", snapshot = "", loading = false;
     function describe(item) {
       const labels = { accepted: "微信已接受", not_submitted: "待发送", submitted_pending: "等待微信回执", submission_unknown: "发送结果待核对", failed: "发送失败", cancelled: "已取消" };
@@ -1283,6 +1370,10 @@
       if ((item.cancel_requested || item.state === "cancelled") && item.state !== "accepted") {
         status = item.state === "cancelled" && !pending && !item.parts_incomplete ? "已取消" : "正在停止，等待回执";
       }
+      if (item.lookup === "handoff_snapshot") {
+        if (status === "待发送") status = "当时未提交";
+        if (status === "正在停止，等待回执") status = "已请求停止，结果待核对";
+      }
       const parts = [];
       if (accepted) parts.push(`已接受 ${accepted} 段`);
       if (pending) parts.push(`待核对 ${pending} 段`);
@@ -1293,8 +1384,11 @@
     function append(item) {
       const row = appElement("div", "", "work-record");
       const text = appElement("small", describe(item));
-      if (readOnly) {
+      if (readOnly || source.value || item.lookup === "handoff_snapshot") {
         row.append(text, appElement("small", item.idempotency_key, "publication-reference"));
+        if (item.lookup === "handoff_snapshot" && item.server_id) {
+          row.append(appElement("small", "微信回执编号 " + item.server_id, "publication-reference"));
+        }
         records.append(row);
         return;
       }
@@ -1478,46 +1572,74 @@
       renderRecall();
       row.append(text, check, stop, resume, recall); records.append(row);
     }
-    const more = appSetupButton("查看投递记录", async () => {
+    const more = appSetupButton("查看投递记录", loadPage);
+    function resetPage() {
+      after = ""; snapshot = "";
+      records.replaceChildren();
+      more.textContent = "查看投递记录";
+    }
+    async function loadPage() {
       if (loading) return;
       loading = true; more.disabled = true; more.textContent = "正在读取…";
-      if (source) source.disabled = true;
+      source.disabled = batch.disabled = true;
+      const origin = source.value;
+      const history = origin === "handoff";
       try {
-        const origin = source?.value;
-        const endpoint = origin ? connection + "/legacy-import/receipts" : base;
+        if (history && !batch.value) {
+          const index = await request(historyURL);
+          note.textContent = historyNote + (index.skipped ? ` 有 ${index.skipped} 份记录无法核对，已跳过。` : "");
+          for (const [i, row] of (index.batches || []).entries()) {
+            const option = appElement("option", `第 ${i + 1} 批 · ${workDate(row.saved)}`);
+            option.value = row.id;
+            batch.append(option);
+          }
+          batch.hidden = !batch.value;
+          if (!batch.value) {
+            records.replaceChildren(appElement("small", "此连接没有可查看的换端前记录。"));
+            more.textContent = "刷新批次";
+            return;
+          }
+        }
+        const endpoint = history ? historyURL : origin ? connection + "/legacy-import/receipts" : base;
         const query = new URLSearchParams({ limit: "20", after });
-        if (origin) query.set("origin", origin);
+        if (history) query.set("batch", batch.value);
+        else if (origin) query.set("origin", origin);
         const result = await request(endpoint + "?" + query);
         if (after && snapshot !== (result.snapshot || "")) {
-          after = ""; snapshot = "";
+          resetPage();
           note.textContent = "投递记录已更新，请重新查看。";
           more.textContent = "重新查看";
           return;
         }
         if (!after) records.replaceChildren();
         for (const item of result.items || []) append(item);
-        if (!records.children.length) records.append(appElement("small", "此连接还没有当前投递记录。"));
+        if (!records.children.length) records.append(appElement("small", history ? "此批次没有投递记录。" : "此来源没有投递记录。"));
         snapshot = result.snapshot || ""; after = result.next_after || "";
-        if (!readOnly) note.textContent = "仅含当前连接队列保存的记录；旧版导入回执仍可按原编号查询。";
+        if (!origin) note.textContent = initialNote;
+        if (history && !note.textContent.startsWith(historyNote)) note.textContent = historyNote;
         more.textContent = after ? "继续查看" : "重新查看";
       } catch (error) {
-        if (source?.value && error.status === 404) records.replaceChildren(appElement("small", "此连接没有这类投递归档。"));
+        resetPage();
+        if (history) { batch.replaceChildren(); batch.hidden = true; }
+        if (origin && error.status === 404) records.append(appElement("small", "此连接没有这类投递归档。"));
         else appFeedback(error.message, true);
         more.textContent = "重新查看";
       } finally {
         loading = false; more.disabled = false;
-        if (source) source.disabled = false;
+        source.disabled = batch.disabled = false;
       }
-    });
-    if (source) {
-      source.addEventListener("change", () => {
-        after = ""; snapshot = "";
-        records.replaceChildren();
-        note.textContent = "当前只读取本机保存的证据，未确认的发送仍待核对。";
-        more.textContent = "查看投递记录";
-      });
-      panel.append(source);
     }
+    source.addEventListener("change", () => {
+      resetPage();
+      batch.replaceChildren(); batch.hidden = true;
+      note.textContent = source.value === "handoff" ? historyNote : initialNote;
+      loadPage();
+    });
+    batch.addEventListener("change", () => {
+      resetPage();
+      loadPage();
+    });
+    panel.append(source, batch);
     panel.append(note, records, more);
     return panel;
   }
@@ -1577,21 +1699,27 @@
   }
   async function trashWork(item, button) {
     button.disabled = true;
+    const signal = AbortSignal.timeout(30000);
+    workActionNotice(`正在移动 ${item.name || "文件"}…`);
     try {
-      const value = await request(`/api/local/works/${encodeURIComponent(item.id)}/trash`, { method: "POST", body: JSON.stringify({ expected_version: item.version }) });
+      const value = await request(`/api/local/works/${encodeURIComponent(item.id)}/trash`, { method: "POST", body: JSON.stringify({ expected_version: item.version }), signal });
       workActionNotice(`${item.name || "文件"}已移至待删除。`, false, value.item?.can_restore ? value.item : null);
       works.selectedIDs.delete(item.id);
       if (works.selected === item.id) renderWorkPreview(null);
       await loadWorks();
-    } catch (error) { workActionNotice(error.message || "移至待删除失败，请重试。", true); button.disabled = false; }
+    } catch (error) {
+      workActionNotice(signal.aborted ? "等待移动结果超时，请刷新列表确认作品位置。" : error.message || "移至待删除失败，请重试。", true);
+    } finally { button.disabled = false; }
   }
   async function revealWork(item, button) {
     button.disabled = true;
+    const signal = AbortSignal.timeout(120000);
+    workActionNotice(`正在打开 ${item.name || "文件"} 所在目录…`);
     try {
-      await request(`/api/local/works/${encodeURIComponent(item.id)}/reveal`, { method: "POST" });
+      await request(`/api/local/works/${encodeURIComponent(item.id)}/reveal`, { method: "POST", signal });
       workActionNotice(`${item.name || "文件"}已在文件夹中选中。`);
     } catch (error) {
-      workActionNotice(error.message || "打开所在文件夹失败，请重试。", true);
+      workActionNotice(signal.aborted ? "等待 Windows 打开目录超时，请重试。" : error.message || "打开所在文件夹失败，请重试。", true);
     } finally { button.disabled = false; }
   }
   function focusWorkRow(id) {
@@ -1931,6 +2059,7 @@
       if (action === "policy") {
         current.workerDrafts.delete(id);
         current.historyDrafts.delete(id);
+        current.projectDrafts.delete(id);
         current.attachmentDrafts.delete(id);
         current.autoImagesDrafts.delete(id);
         current.stationImageVisionDrafts.delete(id);
@@ -2433,7 +2562,7 @@
             replies.disabled = busy || (!replies.checked && (!available || !douyinWebCommentsEnabled(value)));
             replies.setAttribute("aria-label", "保留回复评论许可，当前暂停发送");
             replies.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_interactions", { allowReplies: replies.checked }); });
-            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "保留回复许可（当前暂停发送）"));
+            repliesLabel.append(replies, appElement("span", web.applying === "set_interactions" ? "正在保存互动许可…" : "允许按作品与评论关系提交回复"));
             interactionActions.append(repliesLabel);
             if ((!section || section === "browse") && value.visual_ready !== true) detail.append(appElement("p", "画面分析需先启用媒体理解工具。", "publication-authorization-note"));
           }
@@ -3051,16 +3180,26 @@
       };
     }
     const registered = apps.registered?.some((item) => item.id === id);
-    const authorization = id === "bilibili" ? apps.bilibiliAuthorization : null;
-    let state = registered ? "on" : "not_connected";
-    if (authorization && authorization.state !== "ready") state = "off";
+    if (id === "bilibili") {
+      const power = apps.bilibiliPower.value;
+      const authorization = apps.bilibiliAuthorization;
+      const grant = authorization ? publicationAuthorizationSummary(authorization)[0] : unknown;
+      return {
+        service: !registered ? "待登记" : power?.enabled === true ? "可用" : power?.enabled === false ? "已暂停" : unknown,
+        account: !power ? unknown : power.login_saved ? "登录资料已保存" : "待登录",
+        grant,
+        state: !power ? "not_connected" : power.enabled ? "on" : "off",
+        connected: power?.login_saved === true,
+        capabilities: [["作品发布", grant, "发布结果按任务核对。"]],
+      };
+    }
     return {
       service: registered ? "已登记" : apps.registered ? "待登记" : unknown,
-      account: authorization?.state === "ready" ? "授权资料可用" : unknown,
-      grant: authorization ? publicationAuthorizationSummary(authorization)[0] : unknown,
-      state,
-      connected: state !== "not_connected",
-      capabilities: id === "bilibili" ? [["作品发布", authorization ? publicationAuthorizationSummary(authorization)[0] : unknown, "发布结果按任务核对。"]] : [],
+      account: unknown,
+      grant: unknown,
+      state: registered ? "on" : "not_connected",
+      connected: Boolean(registered),
+      capabilities: [],
     };
   }
   function appEvidenceRows(evidence) {
@@ -3070,32 +3209,58 @@
     }
     return rows;
   }
+  function addWorkbenchWindow(card, record) {
+    if (!record?.window_open) return;
+    const button = appElement("button", "切到独立窗口", "button compact secondary app-window-action");
+    button.type = "button";
+    button.setAttribute("aria-label", "切到" + (record.name || record.id) + "独立窗口");
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await request("/api/local/apps/" + encodeURIComponent(record.id) + "/activate", { method: "POST" });
+        appFeedback("已通知独立工作台。若窗口未前置，请在任务栏选择它。");
+      } catch (error) {
+        appFeedback(error.message, true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+    card.append(button);
+  }
   function appPowerSwitch(record) {
-    if (!record || !["wechat", "douyin"].includes(record.id)) return null;
+    if (!record || !["wechat", "douyin", "bilibili"].includes(record.id)) return null;
     const control = appElement("label", "", "app-power-control");
     const input = document.createElement("input");
     input.type = "checkbox"; input.setAttribute("role", "switch");
     input.setAttribute("aria-label", (record.name || record.id) + "应用开关");
+    input.dataset.appPower = record.id;
     let enabled = null, busy = false, note = "读取中…";
     if (record.id === "wechat") {
       enabled = apps.power.loaded && typeof apps.power.value?.enabled === "boolean" ? apps.power.value.enabled : null;
       busy = apps.power.loading || apps.power.applying;
       note = enabled === null ? "读取中…" : enabled ? "已开启" : "已暂停";
-    } else {
+    } else if (record.id === "douyin") {
       const value = apps.douyinWebLogin.value;
       enabled = apps.douyinWebLogin.loaded && value?.state === "saved" && !value.detached ? value.paused !== true : null;
       busy = apps.douyinWebLogin.loading || Boolean(apps.douyinWebLogin.applying);
       note = enabled === null ? (value?.detached ? "已撤下" : "读取中…") : enabled ? "已开启" : "已暂停";
+    } else {
+      const { value, applying } = apps.bilibiliPower;
+      enabled = typeof value?.enabled === "boolean" ? value.enabled : null;
+      busy = apps.loading || applying;
+      note = enabled === null ? (apps.loading ? "读取中…" : "暂不可读") : enabled ? "已开启" : "已暂停";
     }
     input.checked = enabled === true;
     input.disabled = enabled === null || busy;
     input.addEventListener("change", () => {
       if (record.id === "wechat") void setWechatPower(input.checked);
-      else void updateDouyinWebLogin(apps, input.checked ? "resume" : "pause");
+      else if (record.id === "douyin") void updateDouyinWebLogin(apps, input.checked ? "resume" : "pause");
+      else void setBilibiliPower(input.checked);
     });
     const track = appElement("span", "", "app-power-track");
     track.append(appElement("span", "", "app-power-thumb"));
-    control.append(input, track, appElement("span", "应用开关 · " + note + (enabled === true ? "（自主功能另行授权）" : ""), "app-power-label"));
+    const text = record.id === "bilibili" && enabled === false ? "启用哔哩哔哩" : "应用开关 · " + note + (enabled === true ? "（自主功能另行授权）" : "");
+    control.append(input, track, appElement("span", text, "app-power-label"));
     return control;
   }
   function openLegacyWechatConsole() {
@@ -3113,7 +3278,7 @@
       window.chrome.webview.postMessage({ type: "application-workbench-open", app_id: id });
       return;
     }
-    window.location.href = "/?workbench=" + encodeURIComponent(id);
+    window.location.href = "/workbench/" + encodeURIComponent(id);
   }
   function renderApps(renderDetail = true) {
     const list = $("#apps-list");
@@ -3128,26 +3293,40 @@
     const cards = [];
     const ordered = [...records.values()].sort((left, right) => (appPriority.get(left.id) ?? 2) - (appPriority.get(right.id) ?? 2));
     for (const record of ordered) {
-      const label = record.name || record.id, evidence = appEvidence(record.id);
+      const label = record.name || record.id;
+      const missing = record.catalog_state === "missing" && record.install_state === "not_installed" && !record.detached;
+      const inactive = !record.workbench_mounted && !apps.registered?.some((item) => item.id === record.id);
+      const evidence = inactive ? { state: "not_connected", service: "未登记", account: "未接入", grant: "未授权" } : appEvidence(record.id);
       if (!(label + " " + record.id).toLowerCase().includes(search)) continue;
       if (filter && (filter === "connected") !== (evidence.state !== "not_connected")) continue;
       const card = appElement("article", "", "app-record");
       const head = appElement("header", "", "app-record-head");
       const source = catalog.get(record.id);
-      const version = source?.install_state === "installed" ? "接入版本已安装" : source?.source_available ? "有可用版本" : "暂无可用版本";
+      const preview = componentPreviewNote(source);
+      const version = source?.install_state === "installed" ? ["源码副本已安装", preview].filter(Boolean).join(" · ") : preview || (source?.source_available ? "有可用版本" : "暂无可用版本");
       // Three states the owner can act on: connected, switched off, never connected.
       // The label is text, not colour alone, so it survives a greyscale screen.
       const connectionLabel = { on: "已开启", off: "已暂停", not_connected: "未接入" }[evidence.state];
       card.dataset.connection = evidence.state;
       head.append(appMark(record.id, label), appElement("h4", label), appElement("span", connectionLabel, "app-card-status"));
+      if (inactive) {
+        const previewBody = appElement("div", "", "app-card-entry");
+        previewBody.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"),
+          appElement("span", source?.window_open ? "独立工作台正在运行" : missing ? "将应用包解压到 applications 目录后刷新" : source?.native?.verified ? "请按包内说明独立运行" : record.source_available ? "已发现源码，请重启工作站核对登记" : "未登记工作台，请检查应用包", "app-card-footer"));
+        card.append(previewBody);
+        addWorkbenchWindow(card, source);
+        cards.push(card);
+        continue;
+      }
       const open = appElement("button", "", "app-card-entry");
       open.type = "button"; open.setAttribute("aria-label", "打开" + label + "工作台");
       if (!["wechat", "douyin", "bilibili"].includes(record.id)) open.setAttribute("aria-controls", "app-configuration");
       open.dataset.app = record.id;
-      const foot = appElement("span", "打开工作台  ›", "app-card-footer");
+      const foot = appElement("span", source?.window_open ? "打开内置工作台  ›" : "打开工作台  ›", "app-card-footer");
       open.append(head, appEvidenceRows(evidence), appElement("p", version, "app-card-version"), foot); card.append(open);
       const power = appPowerSwitch(record);
       if (power) card.append(power);
+      addWorkbenchWindow(card, source);
       open.addEventListener("click", () => {
         if (record.id === "wechat") {
           openLegacyWechatConsole();
@@ -5876,101 +6055,8 @@
     }
     return nodes;
   }
-  const douyinConsoleGroups = [
-    { label: "总览", icon: "overview", sections: ["overview"] },
-    { label: "活动", icon: "activity", sections: ["rounds", "interactions"] },
-    { label: "内容与创作", icon: "content", sections: ["browse", "publications"] },
-    { label: "账号与服务", icon: "account", sections: ["account", "persona", "live", "source"] },
-  ];
-  function douyinConsoleIcon(name) {
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "18");
-    svg.setAttribute("height", "18");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.8");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-    svg.innerHTML = ({
-      overview: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
-      activity: '<path d="M5 3h10l4 4v14H5Z"/><path d="M14 3v5h5M8 12h8m-8 4h6"/>',
-      content: '<path d="M4 4h16v16H4zM8 4v16M12 9h5m-5 4h5m-5 4h3"/>',
-      account: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M6 16c1-3 5-3 6 0M15 9h3m-3 5h3"/>',
-      refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.3 8a7.5 7.5 0 0 1 12.4-2L20 9M4 15l2.3 3A7.5 7.5 0 0 0 18.7 16"/>',
-      light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/>',
-      dark: '<path d="M20.1 15.5A8 8 0 0 1 8.5 3.9 8 8 0 1 0 20.1 15.5Z"/>',
-    })[name];
-    return svg;
-  }
-  function douyinConsoleTheme() {
-    try { return localStorage.getItem("douyin-console-theme") === "dark" ? "dark" : "light"; }
-    catch { return "light"; }
-  }
-  function renderDouyinConsoleNavigation(view, nav, contextNav) {
-    const available = new Map(view.sections.map((item) => [item.id, item]));
-    const currentGroup = douyinConsoleGroups.find((group) => group.sections.includes(view.section)) || douyinConsoleGroups[0];
-    const brand = appElement("div", "", "douyin-console-brand");
-    const avatar = document.createElement("img");
-    avatar.src = "/assets/whale-girl-cutout.png";
-    avatar.alt = "";
-    avatar.width = 68;
-    avatar.height = 68;
-    const brandName = document.createElement("b");
-    brandName.append("Agent-home-", document.createElement("br"), "station");
-    brand.append(avatar, brandName);
-    const primary = appElement("div", "", "douyin-console-primary-nav");
-    for (const group of douyinConsoleGroups) {
-      const target = group.sections.find((id) => available.has(id));
-      const active = group === currentGroup;
-      const button = memoryButton("", "douyin-console-nav-link" + (active ? " is-active" : ""), () => {
-        if (target && view.section !== target) selectAppConfiguration(view, target);
-      });
-      button.append(douyinConsoleIcon(group.icon), appElement("span", group.label));
-      button.disabled = !target;
-      button.setAttribute("aria-pressed", String(active));
-      button.setAttribute("aria-controls", "app-configuration-body");
-      if (active) button.setAttribute("aria-current", "page");
-      primary.append(button);
-    }
-    const bottom = appElement("div", "", "douyin-console-sidebar-bottom");
-    const refresh = memoryButton("", "douyin-console-refresh", () => $("#app-configuration-refresh").click());
-    refresh.append(douyinConsoleIcon("refresh"), appElement("span", "刷新"));
-    refresh.setAttribute("aria-label", "刷新抖音工作台");
-    const themeControl = appElement("div", "", "douyin-console-theme-control");
-    const dialog = $("#app-configuration");
-    const selectedTheme = dialog.dataset.consoleTheme || douyinConsoleTheme();
-    dialog.dataset.consoleTheme = selectedTheme;
-    for (const [theme, label] of [["light", "浅色主题"], ["dark", "深色主题"]]) {
-      const button = memoryButton("", "douyin-console-theme-button", () => {
-        dialog.dataset.consoleTheme = theme;
-        try { localStorage.setItem("douyin-console-theme", theme); } catch { /* storage may be unavailable */ }
-        themeControl.querySelectorAll("button").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
-      });
-      button.append(douyinConsoleIcon(theme));
-      button.setAttribute("aria-label", label);
-      button.setAttribute("title", label);
-      button.setAttribute("aria-pressed", String(selectedTheme === theme));
-      themeControl.append(button);
-    }
-    bottom.append(refresh, themeControl);
-    nav.replaceChildren(brand, primary, bottom);
-    contextNav.replaceChildren(...currentGroup.sections.filter((id) => available.has(id)).map((id) => {
-      const active = id === view.section;
-      const button = memoryButton(available.get(id).title, "local-tab douyin-console-context-link" + (active ? " is-active" : ""), () => {
-        if (!active) selectAppConfiguration(view, id);
-      });
-      button.setAttribute("aria-pressed", String(active));
-      button.setAttribute("aria-controls", "app-configuration-body");
-      if (active) button.setAttribute("aria-current", "page");
-      return button;
-    }));
-    contextNav.hidden = false;
-    $("#app-configuration-title").textContent = currentGroup.label;
-  }
   function prepareDouyinWorkbenchChat(raw) {
-    if (standaloneWorkbenchApp || !state.home?.initialized || state.home.chat_available === false || typeof raw !== "string" || !raw.trim() || raw.length > 6000) return false;
+    if (!state.home?.initialized || state.home.chat_available === false || typeof raw !== "string" || !raw.trim() || raw.length > 6000) return false;
     if ($("#app-configuration").open) $("#app-configuration").close();
     if ($("#app-dialog").open) $("#app-dialog").close();
     setActiveView("chat");
@@ -5983,14 +6069,8 @@
     showMessage("请求已放入聊天输入框，请核对后手动发送。", "success");
     return true;
   }
-  function handoffDouyinWorkbenchChat(draft, feedback, fallbackInput = null) {
-    if (window.chrome?.webview && standaloneWorkbenchApp) {
-      window.chrome.webview.postMessage({ type: "application-workbench-chat-draft", text: draft });
-      feedback.textContent = "正在交给主工作站聊天框…";
-    } else if (standaloneWorkbenchApp) {
-      try { window.sessionStorage.setItem("douyin-creation-chat-draft", draft); window.location.href = "/"; }
-      catch (_) { feedback.textContent = "无法暂存请求，请复制草稿后在主工作站粘贴。"; fallbackInput?.focus(); fallbackInput?.select(); }
-    } else if (!prepareDouyinWorkbenchChat(draft)) feedback.textContent = "主聊天尚未就绪，请稍后重试。";
+  function handoffDouyinWorkbenchChat(draft, feedback) {
+    if (!prepareDouyinWorkbenchChat(draft)) feedback.textContent = "主聊天尚未就绪，请稍后重试。";
   }
   function douyinCreationRow(view) {
     const row = appElement("section", "", "app-layer publication-layer douyin-creation-row");
@@ -6008,14 +6088,12 @@
     const openChat = memoryButton("带到主聊天", "button compact primary", () => {
       const draft = input.value.trim();
       if (!draft) { feedback.textContent = "请先填写创作请求。"; input.focus(); return; }
-      handoffDouyinWorkbenchChat(draft, feedback, input);
+      handoffDouyinWorkbenchChat(draft, feedback);
     });
     const openTools = memoryButton("打开项目工具", "button compact secondary", () => {
-      if (window.chrome?.webview && standaloneWorkbenchApp) window.chrome.webview.postMessage({ type: "application-workbench-project-tools" });
-      else if (standaloneWorkbenchApp) {
-        try { window.sessionStorage.setItem("douyin-open-project-tools", "1"); window.location.href = "/"; }
-        catch (_) { feedback.textContent = "无法切换页面，请在主工作站打开项目工具。"; }
-      } else { if ($("#app-configuration").open) $("#app-configuration").close(); if ($("#app-dialog").open) $("#app-dialog").close(); setActiveView("project-tools"); }
+      if ($("#app-configuration").open) $("#app-configuration").close();
+      if ($("#app-dialog").open) $("#app-dialog").close();
+      setActiveView("project-tools");
     });
     actions.append(openChat, openTools, feedback);
     detail.append(field, actions);
@@ -6038,12 +6116,9 @@
     const selected = connections.find((row) => row.id === view.connection);
     $("#app-configuration-status").textContent = [evidence.service, selected?.label || evidence.account, evidence.grant].join(" · ");
     $("#app-configuration-feedback").append($("#apps-feedback"));
-    if (standaloneWorkbenchApp === "douyin" && record.id === "douyin") renderDouyinConsoleNavigation(view, nav, contextNav);
-    else {
-      nav.replaceChildren(...appConfigurationNavigation(view));
-      contextNav.replaceChildren();
-      contextNav.hidden = true;
-    }
+    nav.replaceChildren(...appConfigurationNavigation(view));
+    contextNav.replaceChildren();
+    contextNav.hidden = true;
     if (focusSection) nav.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     if (focusContext) contextNav.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
     const listing = apps.catalog?.find((row) => row.id === record.id);
@@ -6322,7 +6397,6 @@
     // their sections and operations remain specific to the selected app.
     dialog.classList.toggle("wechat-legacy-skin", id === "wechat" || id === "douyin" || id === "bilibili");
     dialog.classList.toggle("douyin-workbench-skin", id === "douyin");
-    document.body.classList.toggle("standalone-workbench", Boolean(standaloneWorkbenchApp));
     $("#app-dialog-body").replaceChildren();
     $("#app-configuration-title").replaceChildren(appMark(id, record.name || id), document.createTextNode((record.name || id) + "工作台"));
     dialog.showModal();
@@ -6462,7 +6536,7 @@
   }
   function appPersonaRow(record) {
     const current = apps, id = record.id, label = record.name || id;
-    const douyin = id === "douyin";
+    const douyin = id === "douyin", wechat = id === "wechat";
     const draft = current.personas.get(id) || { revision: 0, text: "", loaded: false, editing: false, busy: false, error: "" };
     current.personas.set(id, draft);
     const form = appElement("form", "", "app-persona-form");
@@ -6471,10 +6545,23 @@
     const edit = appElement("button", draft.busy ? "读取中…" : "编辑", "text-action");
     edit.type = "button"; edit.disabled = draft.busy; edit.hidden = draft.editing;
     heading.append(appElement("strong", douyin ? "抖音子角色" : "应用补充设定"), edit);
-    const note = appElement("p", draft.error || (draft.editing ? (douyin ? "仅用于明确选择抖音范围的请求。留空时只使用工作站主角色设定。" : "仅在本应用使用。留空时只使用共享主角色设定。") : draft.loaded && draft.text ? draft.text : (douyin ? "可用 Markdown 补充抖音场景下的表达方式、兴趣和偏好。" : "可用 Markdown 补充本应用的表达方式、兴趣和偏好。")), "app-persona-note");
+    const tip = wechat ? "微信使用工作站 AI。关闭继承后仅使用微信角色，留空时采用中性表达。" :
+      "仅在本应用中使用。可用 Markdown 描述表达方式、兴趣和偏好。";
+    const note = appElement("p", draft.error || (!draft.editing && draft.loaded && draft.text || tip), "app-persona-note");
+    if (wechat && draft.editing) {
+      const label = appElement("label", "", "app-persona-note");
+      const inherit = document.createElement("input");
+      inherit.type = "checkbox";
+      inherit.checked = draft.includeWorkstation;
+      inherit.disabled = draft.busy;
+      inherit.addEventListener("change", () => { draft.includeWorkstation = inherit.checked; });
+      label.append(inherit, " 继承工作站人格");
+      note.append(document.createElement("br"), label);
+    }
     const input = document.createElement("textarea");
     input.setAttribute("aria-label", `${label}补充设定 Markdown 内容`); input.maxLength = 4000; input.rows = 5;
-    input.placeholder = "留空时只使用主角色。例如：在这个应用里更喜欢聊音乐…"; input.value = draft.text; input.hidden = !draft.editing;
+    input.disabled = draft.busy;
+    input.placeholder = "例如，在这个应用里更喜欢聊音乐…"; input.value = draft.text; input.hidden = !draft.editing;
     input.addEventListener("input", () => { draft.text = input.value; });
     const actions = appElement("div", "", "settings-actions"); actions.hidden = !draft.editing;
     const save = appElement("button", draft.busy ? "保存中…" : "保存补充设定", "button compact primary"); save.type = "submit"; save.disabled = draft.busy;
@@ -6483,7 +6570,14 @@
     edit.addEventListener("click", async () => {
       draft.busy = true; edit.disabled = true;
       try {
-        if (!draft.loaded) { const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`); if (current !== apps) return; draft.revision = value.revision || 0; draft.text = value.persona || ""; draft.loaded = true; }
+        if (!draft.loaded) {
+          const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`);
+          if (current !== apps) return;
+          draft.revision = value.revision || 0;
+          draft.text = value.persona || "";
+          draft.includeWorkstation = !!value.include_workstation;
+          draft.loaded = true;
+        }
         draft.editing = true; draft.error = "";
       } catch (error) { draft.error = error.message; }
       finally { draft.busy = false; if (current === apps) renderApps(); }
@@ -6491,15 +6585,18 @@
     cancel.addEventListener("click", () => { draft.editing = false; draft.loaded = false; draft.error = ""; renderApps(); });
     form.addEventListener("submit", async (event) => {
       event.preventDefault(); if (draft.busy || !draft.editing) return;
-      draft.busy = true; save.disabled = true;
+      draft.busy = true;
+      renderApps();
       try {
-        const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`, { method: "PUT", body: JSON.stringify({ revision: draft.revision, persona: draft.text }) });
+        const value = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`, { method: "PUT", body: JSON.stringify({ revision: draft.revision, persona: draft.text, include_workstation: wechat ? draft.includeWorkstation : undefined }) });
         if (current !== apps) return;
-        draft.revision = value.revision; draft.text = value.persona; draft.editing = false; draft.error = "";
+        draft.revision = value.revision; draft.text = value.persona;
+        draft.includeWorkstation = !!value.include_workstation;
+        draft.editing = false; draft.error = "";
         appFeedback(douyin ? "抖音应用内角色设定已保存，下次明确选择抖音范围的模型调用生效。" : `${label}补充设定已保存，下次模型调用生效。`);
       } catch (error) {
         draft.error = error.message;
-        if (error.status === 409) { try { const latest = await request(`/api/local/apps/${encodeURIComponent(id)}/persona`); if (current === apps) draft.revision = latest.revision; } catch (_) { /* Keep the draft and its revision until a fresh read succeeds. */ } }
+        if (error.status === 409) draft.error += " 请先复制草稿，再取消并重新编辑以读取最新设置。";
       } finally { draft.busy = false; if (current === apps) renderApps(); }
     });
     form.append(heading, note, input, actions); return form;
@@ -6538,20 +6635,31 @@
       const hasBilibili = registered?.some((app) => app.id === "bilibili");
       let bilibili = null;
       let authorization = null;
+      let bilibiliPower = null;
       // Douyin activity is loaded only when the owner opens its application
       // detail and selects a record tab. A catalogue refresh never reads it.
       if (hasBilibili) {
         const result = await Promise.allSettled([
           request("/api/local/apps/bilibili/public"),
           request("/api/local/apps/bilibili/publication-authorization"),
+          request("/api/local/apps/bilibili/power"),
           loadBilibiliWork(current, current.bilibiliWork.cursors)
         ]);
         if (current !== apps || appSessionExpired(result)) return;
         bilibili = result[0];
         authorization = result[1];
+        bilibiliPower = result[2];
       }
       current.catalog = appRows(result[0], "applications");
       current.registered = registered;
+      if (!current.bilibiliPower.applying) {
+        const incoming = bilibiliPower?.status === "fulfilled" ? bilibiliPower.value : null;
+        if (typeof incoming?.enabled === "boolean" && incoming.revision >= (current.bilibiliPower.value?.revision ?? 0)) {
+          current.bilibiliPower.value = incoming;
+        } else if (!hasBilibili || !current.bilibiliPower.value) {
+          current.bilibiliPower.value = null;
+        }
+      }
       current.connections = connectionMap;
       current.accountStatuses = new Map(nativeAccounts.map((account, index) => {
         const entry = statuses[index];
@@ -6622,7 +6730,12 @@
     posting: ["投稿结果待核对", "平台尚未返回原投稿的稿件编号。"],
     part_pending: ["分片结果待核对", "有一个分片没有回执，后续上传已暂停。"],
   };
-  const publicationActions = { submit: "提交投稿", resume: "继续任务", status: "查询状态", cancel: "停止后续" };
+  const publicationActions = { review: "审核作品", resume: "继续任务", status: "查询状态", cancel: "停止后续" };
+  const publicationReview = window.createPublicationReview({ request, onChange: (updated) => {
+    const app = updated.target?.app_id;
+    if (app) return loadPublicationWork(apps, app, publicationWork(apps, app).cursors);
+  } });
+  $("#chat-publication-review").addEventListener("click", () => void publicationReview.list());
   function publicationStatus(task) {
     if (task.state === "failed" && task.progress?.stage === "rejected") return ["未提交成功", "本次发布已被拒绝。"];
     const normal = publicationStates[task.state] || publicationStates.awaiting_receipt;
@@ -7119,16 +7232,16 @@
       if (!available.includes(action)) continue;
       if (appID === "douyin" && douyinIsDetached(current) && action !== "cancel") continue;
       if (action === "resume" && task.progress?.stage === "part_pending") continue;
-      const button = appElement("button", label, `button compact ${action === "submit" ? "primary" : "quiet"}`);
+      const button = appElement("button", label, `button compact ${action === "review" ? "primary" : "quiet"}`);
       button.type = "button";
       button.dataset.action = action;
       // Cancellation remains possible while an upload request is running.
       button.disabled = Boolean(pending?.has(action) || (pending?.size && action !== "cancel"));
-      button.addEventListener("click", () => applyPublicationAction(current, task, action, appID));
+      button.addEventListener("click", () => action === "review" ? publicationReview.open(appID, task.job_id) : applyPublicationAction(current, task, action, appID));
       buttons.append(button);
     }
     if (appID === "bilibili" && available.includes("reconcile") && task.state === "awaiting_receipt" && task.progress?.stage === "posting" && !task.remote_id) {
-      details.append(publicationReconciliation(current, task));
+      details.append(publicationReconciliation(current.bilibiliWork, task));
     }
     row.append(details, buttons);
     return row;
@@ -7240,93 +7353,13 @@
     row.append(details, buttons);
     return row;
   }
-  function validBilibiliBVID(value) { return typeof value === "string" && /^BV[0-9A-Za-z]{10}$/.test(value); }
-  function publicationReconciliation(current, task) {
-    const work = current.bilibiliWork;
-    const state = work.reconciliation.get(task.job_id) || { candidates: null, page: 1, nextPage: 0, hasMore: false, bvid: "", busy: false, error: "" };
-    work.reconciliation.set(task.job_id, state);
-    const panel = appElement("details", "", "publication-reconciliation");
-    panel.open = state.busy || Boolean(state.error) || Array.isArray(state.candidates);
-    panel.append(appElement("summary", "核对投稿结果"));
-    const body = appElement("div", "", "publication-reconciliation-body");
-    const saved = task.reconciliation;
-    if (validBilibiliBVID(saved?.bvid)) {
-      const checked = saved.checked_at && Number.isFinite(new Date(saved.checked_at).getTime()) ? `，核对于 ${new Date(saved.checked_at).toLocaleString()}` : "";
-      body.append(appElement("p", `已核对 BV 号 ${saved.bvid}${saved.published ? "，平台显示已公开" : "，平台尚未显示公开"}${checked}。这条观察不会改变原投稿任务状态。`, "publication-reference"));
-    } else {
-      body.append(appElement("p", "候选稿件仅供核对。选择候选或粘贴已知 BV 号后，任务仍保持待核对。", "publication-reference"));
-    }
-    const actions = appElement("div", "", "publication-actions");
-    const discover = appElement("button", state.busy ? "正在查找…" : "查找候选稿件", "button compact quiet");
-    discover.type = "button"; discover.disabled = state.busy;
-    discover.addEventListener("click", () => reconcilePublication(current, task, "candidates", 1));
-    const bvid = document.createElement("input");
-    bvid.type = "text"; bvid.autocomplete = "off"; bvid.placeholder = "粘贴 BV 号"; bvid.value = state.bvid; bvid.setAttribute("aria-label", `任务 ${task.job_id.slice(0, 10)} 的 BV 号`);
-    bvid.addEventListener("input", () => { state.bvid = bvid.value.trim(); });
-    const verify = appElement("button", "核对 BV 号", "button compact quiet");
-    verify.type = "button"; verify.disabled = state.busy;
-    verify.addEventListener("click", () => reconcilePublication(current, task, "verify", 0, bvid.value.trim()));
-    actions.append(discover, bvid, verify);
-    body.append(actions);
-    if (state.error) body.append(appElement("p", state.error, "publication-feedback is-warn"));
-    if (Array.isArray(state.candidates)) {
-      const candidates = appElement("ul", "", "publication-reconciliation-list");
-      for (const item of state.candidates) {
-        if (!validBilibiliBVID(item?.bvid)) continue;
-        const row = appElement("li", "", "publication-reconciliation-item");
-        const created = item.created_at && Number.isFinite(new Date(item.created_at).getTime()) ? `稿件创建时间 ${new Date(item.created_at).toLocaleString()}` : "";
-        const text = [item.bvid, typeof item.title === "string" && item.title.trim() ? item.title.trim() : "未提供标题", created].filter(Boolean).join(" · ");
-        row.append(appElement("span", text));
-        const check = appElement("button", "核对此稿件", "button compact quiet");
-        check.type = "button"; check.disabled = state.busy;
-        check.addEventListener("click", () => reconcilePublication(current, task, "verify", 0, item.bvid));
-        row.append(check);
-        candidates.append(row);
-      }
-      if (!candidates.childElementCount) candidates.append(appElement("li", "暂未找到可核对的候选稿件。", "publication-reference"));
-      body.append(candidates);
-      if (state.hasMore && Number.isSafeInteger(state.nextPage) && state.nextPage > state.page) {
-        const next = appElement("button", `继续查找第 ${state.nextPage} 页`, "button compact quiet");
-        next.type = "button"; next.disabled = state.busy;
-        next.addEventListener("click", () => reconcilePublication(current, task, "candidates", state.nextPage));
-        body.append(next);
-      }
-    }
-    panel.append(body);
-    return panel;
-  }
-  async function reconcilePublication(current, task, action, page = 1, bvid = "") {
-    if (current !== apps) return;
-    const work = current.bilibiliWork;
-    const state = work.reconciliation.get(task.job_id);
-    if (!state || state.busy) return;
-    if (action === "verify") state.bvid = bvid;
-    if (action === "verify" && !validBilibiliBVID(bvid)) {
-      state.error = "请输入完整的 BV 号后再核对。";
-      updatePublicationRow(current);
-      return;
-    }
-    state.busy = true; state.error = "";
-    updatePublicationRow(current);
-    try {
-      const body = action === "candidates" ? { job_id: task.job_id, action, page, page_size: 10 } : { job_id: task.job_id, action, bvid };
-      const result = await request("/api/local/publications/reconcile", { method: "POST", body: JSON.stringify(body) });
-      if (current !== apps || result.job_id !== task.job_id) return;
-      if (action === "candidates") {
-        if (!Array.isArray(result.items) || !Number.isSafeInteger(result.page) || !Number.isSafeInteger(result.page_size)) throw new Error("本机返回的候选稿件格式无效。");
-        state.candidates = result.items; state.page = result.page; state.nextPage = result.next_page; state.hasMore = result.has_more === true;
-      } else if (result.item?.bvid !== bvid || !validBilibiliBVID(result.item?.bvid) || typeof result.item.published !== "boolean") {
-        throw new Error("本机返回的稿件核对结果无效。");
-      } else {
-        work.notice = `已核对 ${result.item.bvid}。原投稿任务仍待核对。`;
-        await loadBilibiliWork(current, work.cursors);
-      }
-    } catch (error) {
-      if (current === apps && !appSessionExpired([{ status: "rejected", reason: error }])) state.error = error.message;
-    } finally {
-      if (current === apps) { state.busy = false; updatePublicationRow(current); }
-    }
-  }
+  const publicationReconciliation = window.createPublicationReconciliation({
+    request, appElement,
+    isCurrent: work => work === apps.bilibiliWork,
+    update: () => updatePublicationRow(apps),
+    reload: work => loadBilibiliWork(apps, work.cursors),
+    expired: error => appSessionExpired([{ status: "rejected", reason: error }])
+  });
   function updatePublicationRow(current, appID = "bilibili") {
     if (current !== apps) return;
     const row = $(`#${appID}-publication`);
@@ -7635,7 +7668,27 @@
     void refresh();
     return section;
   }
+  function workshopScopes(tool, output = false) {
+    const setting = output ? (tool?.native_tts || tool?.native_document_output) : tool?.native_comfy || tool?.native_rvc || tool?.native_voice || tool?.native_media || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document;
+    return setting ? [setting, ...(setting.apps || [])] : [];
+  }
   function projectToolStatus(tool) {
+    if (!tool?.installed && tool?.catalog_state === "duplicate") return ["目录冲突", componentPreviewNote(tool)];
+    if (!tool?.installed && (tool?.native_comfy || tool?.native_tts || tool?.native_rvc || tool?.native_voice || tool?.native_media || tool?.native_asr || tool?.native_reader || tool?.native_audio || tool?.native_document || tool?.native_document_output)) {
+      const scopes = [...workshopScopes(tool), ...workshopScopes(tool, true)];
+      const count = new Set(scopes.filter(scope => scope.active).map(scope => scope.caller)).size;
+      if (scopes.some((scope) => scope.unavailable || (scope.approved && !scope.active))) return ["有授权待复核", componentPreviewNote(tool) || "请核对已批准的独立包。"];
+      if (count) return [count + " 个入口已授权", componentPreviewNote(tool)];
+    }
+    if (!tool?.installed && tool?.native_project?.approved) return [tool.native_project.active?.length ? "独立工具已授权" : "独立工具待复核", componentPreviewNote(tool) || "未找到已批准的独立包。"];
+    if (tool?.id === "obs-preview" && !tool.installed && tool.native?.verified) return ["独立预览", "仅供主人查看，不向 Agent 提供画面或密码。"];
+    if (!tool?.installed && tool?.native) return [tool.native.verified ? "独立预览" : "独立包异常", componentPreviewNote(tool) + "。工作站未获调用授权。"];
+    if (tool?.business_state === "unavailable") return ["安装状态未知", tool.reason];
+    if (tool?.business_state === "permission_missing") return ["授权未就绪", "请检查工作空间授权与已安装工具的权限。"];
+    if (tool?.business_state === "migration_pending") return ["能力待迁移", "当前安装版本尚未开放可调用的能力。"];
+    if (tool?.business_state === "capabilities_invalid") return ["能力声明不可读", "请检查已安装副本中的能力清单。"];
+    if (tool?.business_state === "dependencies_unavailable") return ["依赖或配置未就绪", tool.dependency_id ? "请检查 " + tool.dependency_id + " 的版本、配置和授权。" : "请刷新后检查安装与依赖。"];
+    if (tool?.business_state === "no_discoverable_capability" && tool.id !== "obs-preview") return ["未开放 Agent 调用", "此版本没有可供 Agent 发现的能力。"];
     if (tool?.external_package && !tool.installed) {
       if (!tool.catalog_available) return ["工具包不可用", tool.reason || "请检查工具包清单。"];
       return ["已发现，待安装", `版本 ${tool.package_version}。确认工具来源和权限后即可安装。`];
@@ -7696,6 +7749,7 @@
     }
     if (!tool.runtime_ready) return ["本地环境未就绪", projectToolReason(tool) || "请先补齐本机运行环境或依赖包。"];
     if (!tool.installed) return ["尚未安装", "安装后才会把工具放入大肥鱼的项目环境。"];
+    if (!tool.enabled && tool.update_available && tool.external_package) return ["外部更新待确认", "已保留现有版本和配置。"];
     if (!tool.enabled && tool.update_available) return ["已安装，可更新", "已发现随当前发行包提供的新版本；更新会保留已登记的本地成品。"];
     if (!tool.enabled) return ["已安装，未启用", "需要时启用；停用不会删除已生成的本地成品。"];
     if (tool.state === "running") return ["已启动", tool.id === "audio-workshop" ? "本次音频处理结束后关闭运行器。" : "本地运行器空闲一段时间后会自动关闭。"];
@@ -7880,7 +7934,7 @@
     }
     const keyLabel = appElement("label", "API Key");
     const key = document.createElement("input"); key.type = "password"; key.autocomplete = "new-password"; key.id = "local-vision-key";
-    key.value = vision.apiKey; key.placeholder = vision.server.key_configured ? "已配置，留空保留" : "填写此服务的密钥"; key.disabled = busy || vision.clearKey;
+    key.value = vision.apiKey; key.placeholder = vision.server.key_configured ? "原地址可留空，换地址请重填或清除" : "填写此服务的密钥"; key.disabled = busy || vision.clearKey;
     key.addEventListener("input", () => { vision.apiKey = key.value; }); keyLabel.append(key); form.append(keyLabel);
     const switches = appElement("div", "", "local-vision-switches");
     for (const [label, checked, onChange] of [
@@ -7958,12 +8012,25 @@
     if (typeof checked === "string") {
       deployment.error = checked; renderProjectToolDialog(current.tools.find((tool) => tool.id === id)); return;
     }
+    const payload = { revision: deployment.revision, approve_execution: true, configuration: checked };
+    if (id === "comfyui" && checked.custom_nodes) {
+      const review = deployment.server.custom_nodes_review;
+      if (!review || review.path !== checked.custom_nodes || !/^[a-f0-9]{64}$/.test(review.sha256)) {
+        deployment.error = "请使用工作站 data/resources/comfyui/custom_nodes 目录，检查目录内的文件和链接后重新读取，或清空此项禁用节点。";
+        renderProjectToolDialog(current.tools.find((tool) => tool.id === id)); return;
+      }
+      const details = [review.path, review.files + " 个文件，共 " + review.bytes + " 字节", "SHA-256 " + review.sha256];
+      if (!window.confirm(["允许 ComfyUI 执行这个版本的自定义节点吗？", ...details,
+        "节点可使用本机进程的权限。请先审核目录下的全部代码与依赖。文件变更后需重新授权。"].join("\n"))) return;
+      payload.approve_custom_nodes = true;
+      checked.custom_nodes_sha256 = review.sha256;
+    }
     const generation = ++deployment.generation;
     deployment.saving = true; deployment.error = ""; deployment.notice = "";
     renderProjectToolDialog(current.tools.find((tool) => tool.id === id));
     try {
       const view = await request(`/api/local/project-tools/${id}/deployment`, {
-        method: "PUT", body: JSON.stringify({ revision: deployment.revision, approve_execution: true, configuration: checked })
+        method: "PUT", body: JSON.stringify(payload)
       });
       if (!deploymentSelected(current, id) || deployment.generation !== generation) return;
       if (!validDeploymentView(view)) throw new Error("部署登记返回格式无效，请重新读取核对；当前编辑已保留。");
@@ -8052,7 +8119,7 @@
       [id === "yue" ? "审核清单（选填，留空由宿主生成）" : "审核清单", "manifest", { placeholder: id === "yue" ? "已有清单可填写；留空自动生成" : "相对安装目录或宿主私有绝对路径" }]
     ];
     if (id === "yue") fields.push(["FFmpeg 程序", "ffmpeg", { placeholder: "已审核的 ffmpeg.exe 绝对路径" }]);
-    if (id === "comfyui") fields.push(["自建节点目录", "custom_nodes", { placeholder: "留空禁用；启用时使用工作站 data/resources/comfyui/custom_nodes", pickDirectory: true, toolID: id }]);
+    if (id === "comfyui") fields.push(["自定义节点目录（需单独授权）", "custom_nodes", { placeholder: "留空禁用，启用前请审核 data/resources/comfyui/custom_nodes", pickDirectory: true, toolID: id }]);
     if (id === "comfyui") fields.push(["有权限的外部模型库", "model_library", { placeholder: "例如 F:\\AI_Comfyui模型库；读取 image/video 下的模型", pickDirectory: true, toolID: id }]);
     fields.forEach(([label, key, options]) => {
       const field = comfyDeploymentField(label, key, draft, { ...options, disabled: fieldsDisabled });
@@ -8419,78 +8486,34 @@
     if (!shouldStop || !state.csrf) return;
     request("/api/local/project-tools/obs-preview/preview", { method: "POST", body: JSON.stringify({ action: "stop" }) }).catch(() => {});
   }
-  function renderOBSPreview(tool) {
-    const preview = projectTools.obsPreview;
-    const panel = appElement("section", "", "obs-preview-panel"); panel.id = "obs-preview-panel";
-    panel.append(appElement("strong", "OBS 当前节目画面"));
-    const note = !tool.installed ? "安装后可登记本机 OBS WebSocket，再按需查看节目画面。"
-      : !tool.enabled ? "先保存本机 OBS 凭据，再启用工具；停用时不会保留浏览器中的画面。"
-      : !preview.configured ? "还没有保存 OBS 凭据。请先停用工具并登记本机回环端口与密码。"
-      : preview.active ? "离开本页、停用工具或 60 秒无操作后自动清除预览。"
-      : "已准备好，可以查看当前节目画面和本机 OBS 状态。";
-    panel.append(appElement("span", note, "obs-preview-note"));
-    if (preview.error) panel.append(appElement("p", preview.error, "obs-preview-error"));
-    if (tool.installed && !tool.enabled) {
-      const form = document.createElement("form"); form.className = "obs-preview-config";
-      form.noValidate = true;
-      const port = document.createElement("input"); port.id = "obs-preview-port"; port.name = "port"; port.type = "number"; port.min = "1"; port.max = "65535"; port.value = String(preview.port || 4455); port.required = true;
-      const password = document.createElement("input"); password.id = "obs-preview-password"; password.name = "password"; password.type = "password"; password.autocomplete = "new-password"; password.required = true;
-      const portLabel = document.createElement("label"); portLabel.htmlFor = port.id; portLabel.textContent = "OBS 回环端口"; portLabel.append(port);
-      const passwordLabel = document.createElement("label"); passwordLabel.htmlFor = password.id; passwordLabel.textContent = "OBS WebSocket 密码"; passwordLabel.append(password);
-      const save = appElement("button", preview.applying ? "正在保存…" : "保存凭据", "button compact secondary"); save.type = "submit"; save.disabled = preview.applying;
-      form.append(portLabel, passwordLabel, save);
-      form.addEventListener("submit", (event) => { event.preventDefault(); void requestOBSPreview("configure", false, form); });
-      panel.append(form);
-    }
-    if (tool.installed && tool.enabled) {
-      const controls = appElement("div", "", "project-tool-actions");
-      const start = appElement("button", preview.applying ? "正在启动…" : "开始预览", "button compact primary"); start.type = "button"; start.disabled = preview.applying || preview.stopping || !preview.configured || preview.active;
-      start.addEventListener("click", () => void requestOBSPreview("start"));
-      const stop = appElement("button", preview.stopping ? "正在停止…" : "停止预览", "button compact secondary"); stop.type = "button"; stop.disabled = preview.stopping || !preview.active;
-      stop.addEventListener("click", () => void requestOBSPreview("stop"));
-      controls.append(preview.active || preview.starting || preview.stopping ? stop : start);
-      if (preview.active) {
-        const inspect = appElement("button", "读取 OBS 状态", "button compact secondary");
-        inspect.id = "obs-preview-inspect";
-        inspect.type = "button";
-        inspect.disabled = preview.applying || preview.polling || preview.stopping;
-        inspect.addEventListener("click", () => void requestOBSPreview("inspect"));
-        controls.append(inspect);
-      }
-      panel.append(controls);
-    }
-    if (preview.active && preview.imageURL) {
-      const image = document.createElement("img"); image.className = "obs-preview-image"; image.alt = preview.scene ? `OBS 节目画面：${preview.scene}` : "OBS 当前节目画面"; image.src = preview.imageURL;
-      panel.append(image);
-      const timestamp = new Date(preview.observedAt);
-      const updated = Number.isFinite(timestamp.getTime()) ? timestamp.toLocaleString("zh-CN", { hour12: false }) : "";
-      const metadata = [preview.scene ? `场景：${preview.scene}` : "当前节目画面", updated ? `更新于 ${updated}` : "正在读取"].join(" · ");
-      panel.append(appElement("span", metadata, "obs-preview-meta"));
-    }
-    if (preview.active && preview.obsStatus) {
-      const status = preview.obsStatus;
-      const statusPanel = appElement("div", "", "obs-preview-status");
-      const describe = (active) => active === true ? "运行中" : active === false ? "已停止" : "读取不到";
-      const stream = status.streaming?.reconnecting === true ? "重连中" : describe(status.streaming?.active);
-      statusPanel.append(appElement("span", [`虚拟摄像头 ${describe(status.virtual_camera)}`, `OBS 推流 ${stream}`, `OBS 录制 ${describe(status.recording)}`].join(" · "), "obs-preview-meta"));
-      const readAt = new Date(status.observed_at);
-      if (Number.isFinite(readAt.getTime())) statusPanel.append(appElement("span", `状态读取于 ${readAt.toLocaleString("zh-CN", { hour12: false })}`, "obs-preview-meta"));
-      const audio = status.audio;
-      if (audio && Array.isArray(audio.inputs)) {
-        const inputs = appElement("ul", "", "obs-preview-inputs");
-        for (const input of audio.inputs) {
-          const gain = typeof input.volume === "number" ? ` · 音量设置 ${Math.round(input.volume * 100)}%` : "";
-          inputs.append(appElement("li", `${input.name} · ${input.muted ? "静音" : "未静音"}${gain}`, "obs-preview-meta"));
+  function standaloneOBSControls(current) {
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const info = appElement("span", "在单独的窗口输入端口和密码。可同时打开多个窗口，不共用工作站已保存的凭据。");
+    info.setAttribute("role", "status");
+    const open = appElement("button", "打开独立预览", "button compact secondary");
+    open.type = "button";
+    open.disabled = current.loading || Boolean(current.applying);
+    const send = body => request("/api/local/project-tools/obs-preview/window", { method: "POST", body: JSON.stringify(body) });
+    open.onclick = async () => {
+      open.disabled = true;
+      info.textContent = "正在核对 obs-preview…";
+      try {
+        const selected = await send({ action: "inspect" });
+        if (!open.isConnected || current !== projectTools) return;
+        if (!window.confirm(["打开独立 OBS 节目预览 " + selected.version + "？", "仅打开可信来源的工具。", selected.directory, "Tool.exe SHA-256", selected.binary].join("\n"))) {
+          info.textContent = "已取消打开。"; return;
         }
-        if (audio.inputs.length) statusPanel.append(inputs);
-        else if (audio.complete) statusPanel.append(appElement("span", "当前 OBS 没有音源", "obs-preview-meta"));
-        if (!audio.complete) statusPanel.append(appElement("span", `部分输入状态未读到，已核对 ${audio.checked}/${audio.total} 个输入`, "obs-preview-meta"));
-      } else {
-        statusPanel.append(appElement("span", "读取不到 OBS 音源", "obs-preview-meta"));
-      }
-      panel.append(statusPanel);
-    }
-    return panel;
+        info.textContent = "正在打开独立窗口…";
+        await send({ action: "open", selected });
+        info.textContent = "窗口已打开。可再次打开以预览其他实例。";
+      } catch (e) { info.textContent = e.message; }
+      finally { open.disabled = false; }
+    };
+    box.append(appElement("strong", "独立 OBS 节目预览"), info, open);
+    return box;
+  }
+  function renderOBSPreview(tool) {
+    return window.renderOBSPanel(tool, projectTools.obsPreview, requestOBSPreview, appElement);
   }
   let toolFileOffset = 0, toolFilesLoading = false;
   const selectedToolFiles = new Set();
@@ -8502,17 +8525,226 @@
     $("#tool-files-panel").hidden = panel !== "files";
     $("#project-tools-list").hidden = panel !== "public";
     $("#app-tools-panel").hidden = panel !== "applications";
+    $("#agent-tools-panel").hidden = panel !== "agent";
     $("#tool-files-tab").textContent = panel === "files" ? "返回工具列表" : "工具缓存与产物";
     $("#tool-files-tab").setAttribute("aria-expanded", String(panel === "files"));
-    for (const [id, selected] of [["tool-catalog-tab", panel === "public"], ["app-tools-tab", panel === "applications"]]) {
+    for (const [id, name] of projectToolTabs) {
+      const selected = panel === name;
       $("#" + id).setAttribute("aria-selected", String(selected)); $("#" + id).tabIndex = selected ? 0 : -1;
     }
     refreshProjectToolsPanel();
   }
   function refreshProjectToolsPanel() {
+    if (projectTools.panel === "agent") return loadAgentTools();
     if (projectTools.panel === "files") return loadToolFiles(false);
     if (projectTools.panel === "applications") return loadApplicationTools();
     return loadProjectTools();
+  }
+  function renderAgentToolsList(view) {
+    const list = $("#agent-tools-list");
+    list.replaceChildren(...view.items.map((item) => {
+      const button = appElement("button", "", "button secondary");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(item.id === view.selected));
+      button.append(appElement("strong", item.name), appElement("small", item.script || "未找到 Python 入口"));
+      button.dataset.agentTool = item.id;
+      button.addEventListener("click", () => { void selectAgentTool(view, item.id); });
+      return button;
+    }));
+  }
+  async function loadAgentTools() {
+    const view = projectTools.agent, status = $("#agent-tools-status"), refresh = $("#project-tools-refresh");
+    if (view.loading || !state.home?.initialized) return;
+    view.loading = true;
+    refresh.disabled = true;
+    refresh.textContent = "读取中…";
+    status.textContent = "正在读取自制工具…";
+    try {
+      const data = await request(agentToolsRoute);
+      if (view !== projectTools.agent) return;
+      view.items = data.tools || [];
+      view.runner = Boolean(data.runner_available);
+      const selected = view.items.find((item) => item.id === view.selected)?.id || view.items[0]?.id || "";
+      const count = view.items.length ? `已登记 ${view.items.length} 项` : "还没有登记的自制工具。让 Agent 创建并登记共享工具后，可在这里查看。";
+      status.textContent = count + (data.skipped ? ` · ${data.skipped} 项登记或目录无法读取` : "");
+      if (selected) {
+        if (!view.busy || view.selected !== selected) await selectAgentTool(view, selected);
+        else renderAgentToolResult(view);
+      } else {
+        view.selected = "";
+        view.detailRequest++;
+        window.clearTimeout(view.timer);
+        renderAgentToolsList(view);
+        $("#agent-tool-detail").hidden = true;
+      }
+    } catch (error) {
+      if (view === projectTools.agent) status.textContent = error.message;
+    } finally {
+      view.loading = false;
+      if (view === projectTools.agent && projectTools.panel === "agent") {
+        refresh.disabled = false;
+        refresh.textContent = "刷新";
+      }
+    }
+  }
+  async function selectAgentTool(view, id) {
+    if (view.busy && view.selected === id) return;
+    const current = ++view.detailRequest;
+    const restore = view.tool?.id === id;
+    const script = restore ? $("#agent-tool-script").value : "";
+    const currency = restore ? $("#agent-tool-currency").value : "";
+    window.clearTimeout(view.timer);
+    view.selected = id;
+    view.tool = null;
+    view.busy = false;
+    const focused = document.activeElement?.dataset.agentTool;
+    renderAgentToolsList(view);
+    if (focused) {
+      const target = [...$("#agent-tools-list").children].find((button) => button.dataset.agentTool === focused);
+      target?.focus({ preventScroll: true });
+    }
+    $("#agent-tool-detail").hidden = true;
+    try {
+      const data = await request(`${agentToolsRoute}/${encodeURIComponent(id)}`);
+      if (view !== projectTools.agent || current !== view.detailRequest) return;
+      view.tool = data.tool;
+      view.run = data.latest;
+      const tool = view.tool;
+      $("#agent-tool-name").textContent = tool.name;
+      $("#agent-tool-entry").textContent = tool.entry;
+      $("#agent-tool-script").replaceChildren(...(tool.scripts || []).map((name) => new Option(name, name)));
+      $("#agent-tool-script").value = tool.scripts?.includes(script) ? script : tool.script || "";
+      const currencies = tool.currencies || [];
+      $("#agent-tool-currency").replaceChildren(...currencies.map((code) => new Option({ USD: "USD · 美元", EUR: "EUR · 欧元" }[code] || code, code)));
+      if (currencies.includes(currency)) $("#agent-tool-currency").value = currency;
+      if (!restore) $("#agent-tool-args").value = "";
+      $("#agent-tool-usage").textContent = tool.usage || "";
+      $("#agent-tool-usage").hidden = !tool.usage;
+      $("#agent-tool-readme").textContent = tool.readme || "";
+      $("#agent-tool-readme").hidden = !tool.readme;
+      $("#agent-tool-docs").hidden = !tool.readme && !tool.usage;
+      if (!restore) $("#agent-tool-docs").open = false;
+      $("#agent-tool-source").hidden = !tool.script;
+      if (!restore) $("#agent-tool-source").open = false;
+      $("#agent-tool-detail").hidden = false;
+      agentToolNotice("");
+      renderAgentToolResult(view);
+      if ($("#agent-tool-source").open) void loadAgentToolSource(view);
+      scheduleAgentToolRun(view);
+    } catch (error) {
+      if (view === projectTools.agent && current === view.detailRequest) $("#agent-tools-status").textContent = error.message;
+    }
+  }
+  async function loadAgentToolSource(view) {
+    const script = $("#agent-tool-script").value, current = view.detailRequest;
+    const status = $("#agent-tool-source-status"), code = $("#agent-tool-source-code");
+    if (!view.tool || !script || $("#agent-tool-source").hidden) return;
+    code.hidden = true;
+    status.hidden = false;
+    status.textContent = "正在读取入口源码…";
+    const stillSelected = () => view === projectTools.agent && view.detailRequest === current && $("#agent-tool-script").value === script;
+    try {
+      const data = await request(`${agentToolsRoute}/${encodeURIComponent(view.selected)}/source?script=${encodeURIComponent(script)}`);
+      if (!stillSelected()) return;
+      code.textContent = data.source;
+      code.hidden = false;
+      status.hidden = true;
+    } catch (error) {
+      if (stillSelected()) status.textContent = error.message;
+    }
+  }
+  function agentToolUsesRate(view) {
+    return Boolean(view.tool?.source_url && $("#agent-tool-script").value === view.tool.script);
+  }
+  function agentToolNotice(text, error = false) {
+    const notice = $("#agent-tool-notice");
+    notice.textContent = text;
+    notice.hidden = !text;
+    notice.dataset.error = String(error);
+  }
+  function renderAgentToolResult(view) {
+    if (!view.tool) return;
+    const running = view.run?.state === "running", locked = view.busy || running;
+    const runnable = Boolean(view.tool.script && view.runner), rate = agentToolUsesRate(view);
+    $("#agent-tool-currency-field").hidden = !rate;
+    $("#agent-tool-args-field").hidden = rate || !view.tool.script;
+    $("#agent-tool-script").disabled = locked || !view.tool.script;
+    $("#agent-tool-currency").disabled = locked;
+    $("#agent-tool-args").disabled = locked;
+    $("#agent-tool-run").disabled = locked || !runnable;
+    $("#agent-tool-cancel").hidden = !running;
+    $("#agent-tool-cancel").disabled = view.busy;
+    $("#agent-tool-availability").textContent = !view.tool.script ? "项目中暂未找到可执行的 Python 脚本。" :
+      !view.runner ? "Windows 隔离 Python 或测试记录暂不可用。" :
+      rate ? "测试时读取中国银行公开牌价，再交给脚本离线解析。" : "脚本在独立临时目录内运行，项目文件只读。";
+    const result = $("#agent-tool-result");
+    result.hidden = !view.run;
+    if (!view.run) return;
+    const run = view.run;
+    const labels = { running: "运行中", completed: "执行成功", failed: "执行失败", cancelled: "已停止", timed_out: "运行超时", interrupted: "因工作站重启中断", needs_review: "测试记录保存失败" };
+    result.dataset.state = run.state;
+    const exit = ["completed", "failed"].includes(run.state) ? ` · 退出码 ${run.exit_code}` : "";
+    const details = labels[run.state] || "状态待确认";
+    const status = `${details}${exit}${run.truncated ? " · 仅显示输出末尾" : ""}`;
+    if ($("#agent-tool-result-state").textContent !== status) $("#agent-tool-result-state").textContent = status;
+    const output = $("#agent-tool-output");
+    if (output.textContent !== (run.output || "")) output.textContent = run.output || "";
+    output.hidden = !run.output;
+  }
+  function scheduleAgentToolRun(view) {
+    window.clearTimeout(view.timer);
+    if (activeView !== "project-tools" || projectTools.panel !== "agent" || view.run?.state !== "running") return;
+    view.timer = window.setTimeout(() => { void updateAgentToolRun(view, false); }, 900);
+  }
+  async function updateAgentToolRun(view, cancel) {
+    const current = view.detailRequest;
+    if (!view.run || view.busy) return;
+    const url = `${agentToolsRoute}/${encodeURIComponent(view.selected)}/runs/${encodeURIComponent(view.run.id)}`;
+    if (cancel) {
+      view.busy = true;
+      renderAgentToolResult(view);
+    }
+    try {
+      const run = await request(url, { method: cancel ? "DELETE" : "GET" });
+      if (view !== projectTools.agent || view.detailRequest !== current || (!cancel && view.busy)) return;
+      view.run = run;
+      agentToolNotice(cancel && run.state === "running" ? "正在停止测试…" : "");
+    } catch (error) {
+      if (view === projectTools.agent && view.detailRequest === current) agentToolNotice(error.message, true);
+    } finally {
+      if (view === projectTools.agent && view.detailRequest === current && (cancel || !view.busy)) {
+        view.busy = false;
+        renderAgentToolResult(view);
+        scheduleAgentToolRun(view);
+      }
+    }
+  }
+  async function startAgentToolRun(event) {
+    event.preventDefault();
+    const view = projectTools.agent, current = view.detailRequest;
+    if (!view.tool?.script || !view.runner || view.busy || view.run?.state === "running") return;
+    const rate = agentToolUsesRate(view);
+    const argLines = $("#agent-tool-args").value;
+    const body = { request_key: newRequestID(), script: $("#agent-tool-script").value };
+    if (rate) body.currency = $("#agent-tool-currency").value;
+    else if (argLines) body.args = argLines.replace(/\n$/, "").split("\n");
+    view.busy = true;
+    agentToolNotice(rate ? "正在读取牌价并准备测试…" : "正在启动隔离测试…");
+    renderAgentToolResult(view);
+    try {
+      const run = await request(`${agentToolsRoute}/${encodeURIComponent(view.selected)}/runs`, { method: "POST", body: JSON.stringify(body) });
+      if (view !== projectTools.agent || view.detailRequest !== current) return;
+      view.run = run;
+      agentToolNotice("");
+    } catch (error) {
+      if (view === projectTools.agent && view.detailRequest === current) agentToolNotice(error.message, true);
+    } finally {
+      if (view === projectTools.agent && view.detailRequest === current) {
+        view.busy = false;
+        renderAgentToolResult(view);
+        scheduleAgentToolRun(view);
+      }
+    }
   }
   async function loadApplicationTools() {
     const current = projectTools, panel = $("#app-tools-panel");
@@ -8528,12 +8760,23 @@
     };
     const wechatLabels = { "share-reader": "微信分享解析", "music": "微信音乐与投递" };
     try {
-      const [catalog, config] = await Promise.allSettled([request("/api/local/apps/catalog"), request("/api/local/project-tools/applications")]);
+      const [catalog, config, registration, grants] = await Promise.allSettled([
+        request("/api/local/apps/catalog"), request("/api/local/project-tools/applications"), request("/api/apps"), request("/api/local/tool-grants")
+      ]);
+      const registered = new Set((appRows(registration, "items") || []).map((row) => row.id));
       if (current !== projectTools) return;
       if (catalog.status === "rejected") throw catalog.reason;
       const cards = (catalog.value.applications || []).map((app) => {
         const card = appElement("article", "", "app-tool-group");
         const head = appElement("div", "", "app-tool-group-heading");
+        if (!registered.has(app.id)) {
+          head.append(appElement("h3", app.name || app.id));
+          const note = registration.status === "rejected" ? "暂时无法核对应用登记，请刷新。" :
+            app.detached ? "已撤下，请在应用中心重新登记。" :
+            componentPreviewNote(app) || (app.source_available || app.install_state === "installed" ? "仅有源码副本，工作站尚未登记应用工具。" : "未发现已登记的应用工具。");
+          card.append(head, appElement("p", note, "local-vision-note"));
+          return card;
+        }
         const manage = appElement("button", ["wechat", "douyin", "bilibili"].includes(app.id) ? "打开工作台" : "应用中心", "button compact secondary");
         manage.type = "button";
         manage.setAttribute("aria-label", ["wechat", "douyin", "bilibili"].includes(app.id) ? `打开${app.name || app.id}工作台` : `在应用中心管理${app.name || app.id}工具`);
@@ -8543,9 +8786,15 @@
           else { setActiveView("apps"); $("#apps-tab").focus(); }
         });
         head.append(appElement("h3", app.name || app.id), manage);
+        if (app.switch !== "on") {
+          const note = app.switch === "off" ? "应用已暂停。可在应用中心恢复授权。" :
+            app.switch === "not_connected" ? "尚未连接账号，请在工作台配置账号与权限。" : "应用状态暂不可用，请刷新。";
+          card.append(head, appElement("p", note, "local-vision-note"));
+          return card;
+        }
         const capabilities = appElement("ul", "", "app-tool-capabilities");
         for (const label of labels[app.id] || []) capabilities.append(appElement("li", label));
-        card.append(head, capabilities);
+        card.append(head, appElement("p", "工作台功能范围，实际操作以当前账号授权为准。", "local-vision-note"), capabilities);
         if (app.id === "wechat" && config.status === "fulfilled") {
           for (const live of config.value.wechat || []) {
             if (!wechatLabels[live.id] || !live.backends?.length) continue;
@@ -8559,6 +8808,17 @@
           else if (!config.value.wechat?.length) card.append(appElement("p", "微信当前没有独有工具；文档工坊、分享读取、媒体理解、音乐等公共工具请在“公共工具”标签管理。", "local-vision-note"));
         }
         return card;
+      });
+      state.toolGrants = grants.status === "fulfilled" ? grants.value : null;
+      cards.forEach((card, index) => {
+        const app = catalog.value.applications[index];
+        const old = state.toolGrants?.sources?.some((grant) => grant.app_id === app.id);
+        if (!app.source_binding && !old) return;
+        const details = appElement("details", "", "app-tool-settings-summary");
+        details.dataset.sourceApp = app.id;
+        details.open = Array.from(panel.querySelectorAll("details[open]")).some((row) => row.dataset.sourceApp === app.id);
+        details.append(appElement("summary", "源码和开发副本"), toolSourceSettings(app, current, true));
+        card.append(details);
       });
       panel.replaceChildren(...(cards.length ? cards : [appElement("p", "没有可显示的应用工具。", "project-tools-empty")]));
     } catch (error) {
@@ -8601,14 +8861,16 @@
   function renderProjectTools() {
     const list = $("#project-tools-list"), current = projectTools;
     list.setAttribute("aria-busy", String(current.loading || Boolean(current.applying)));
-    $("#project-tools-refresh").disabled = current.loading || Boolean(current.applying);
-    $("#project-tools-refresh").textContent = current.loading ? "扫描中…" : "扫描 / 重载";
+    if (current.panel === "public") {
+      $("#project-tools-refresh").disabled = current.loading || Boolean(current.applying);
+      $("#project-tools-refresh").textContent = current.loading ? "扫描中…" : "扫描 / 重载";
+    }
     if (current.loading && !current.tools.length) {
       list.replaceChildren(appElement("p", "正在扫描公共工具目录…", "project-tools-empty"));
       return;
     }
     if (!current.tools.length) {
-      list.replaceChildren(appElement("p", "公共工具目录中没有可显示的工具包。", "project-tools-empty"));
+      list.replaceChildren(appElement("p", "尚未发现公共工具。将工具包解压到 publictools 目录后，点击扫描。", "project-tools-empty"));
       return;
     }
     list.replaceChildren(...current.tools.map((tool) => {
@@ -8661,14 +8923,886 @@
     $("#tool-dialog-refresh").disabled = current.loading || Boolean(current.applying);
     $("#tool-dialog-refresh").textContent = current.loading ? "刷新中…" : "刷新";
   }
+  function toolSourceSettings(tool, current, application = false) {
+    const panel = appElement("div", "", "project-tool-permissions");
+    panel.append(appElement("strong", "Agent 源码权限"));
+    const grants = state.toolGrants;
+    if (!grants) {
+      panel.append(appElement("span", "授权记录暂时不可读，请刷新。"));
+      return panel;
+    }
+    const installed = application ? Boolean(tool.source_binding) : tool.enabled;
+    const packageIdentity = application
+      ? { app_id: tool.id, package_digest: tool.digest, source_binding: tool.source_binding }
+      : { plugin_id: tool.id, package_digest: tool.installed_digest, revision: tool.revision };
+    const scopes = [["main", "主聊天"], ["bilibili", "B 站工作台"], ["douyin", "抖音工作台"]];
+    if (application) {
+      panel.append(appElement("span", "只开放随包源码和应用内工具声明。账号登录、平台操作和程序替换需另行授权。"),
+        appElement("span", "在相应工作区的 projects/app-sources 下创建副本，保留 Connected Apps 中已有的修改。"));
+    } else {
+      panel.append(appElement("span", "仅限当前已启用的安装版本。停用或更新后需重新授权。"),
+        appElement("span", "副本保存在相应工作区的 projects/tool-sources 中。"));
+    }
+    panel.append(appElement("span", "需开启家目录文件权限。收回授权后，已复制的文件仍归工作区管理。"));
+    const previous = grants.sources || [];
+    const controls = [];
+    if (!application) {
+      const targets = current.wechatTargets || [];
+      for (const target of targets) {
+        scopes.push(["wechat", "微信 " + target.account + " · " + target.thread, target]);
+      }
+      for (const old of previous) {
+        if (old.scope !== "wechat" || old.plugin_id !== tool.id || targets.some((target) => target.source_binding === old.source_binding)) continue;
+        scopes.push(["wechat", "微信旧授权 " + old.source_binding.slice(0, 8), { source_binding: old.source_binding, unavailable: true }]);
+      }
+    }
+    let explained = false;
+    for (const [scope, label, target] of scopes) {
+      if (application && scope !== "main" && scope !== tool.id) continue;
+      if (target && !explained) {
+        panel.append(appElement("strong", "微信会话"),
+          appElement("span", "仅绑定的本人可在所选会话发起请求。群内回复对全群可见。副本存入微信会话项目目录，需另开项目写入。使用独立工具创建副本还需在「项目目录授权」给工作站微信勾选「新建文件」。"));
+        explained = true;
+      }
+      const enabled = installed && !target?.unavailable;
+      const identity = target ? { ...packageIdentity, source_binding: target.source_binding } : packageIdentity;
+      const match = (item) => item.scope === scope && (application ? item.app_id : item.plugin_id) === tool.id &&
+        (!target || target.source_binding === item.source_binding);
+      const old = previous.find(match);
+      const active = old && enabled && Object.entries(identity).every(([key, value]) => old[key] === value);
+      const row = appElement("label", "", "switch-row");
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", (application ? tool.name + " · " : "") + label + "源码权限");
+      select.add(new Option("关闭", "off"));
+      if (old && !active) select.add(new Option("旧授权已失效", "stale", false, true));
+      if (enabled) {
+        select.add(new Option("只读安装包", "read"));
+        if (!target || target.write) select.add(new Option("读取并创建开发副本", "checkout"));
+      }
+      if (active) select.value = old.checkout ? "checkout" : "read";
+      select.disabled = current.loading || Boolean(current.applying) || (!enabled && !old);
+      controls.push(select);
+      select.addEventListener("change", async () => {
+        if (select.value === "stale") return;
+        const sources = previous.filter((item) => !match(item));
+        if (select.value !== "off") sources.push({ ...identity, scope, checkout: select.value === "checkout" });
+        controls.forEach((control) => { control.disabled = true; });
+        try {
+          const saved = await request("/api/local/tool-grants", { method: "PUT", body: JSON.stringify({ ...grants, sources }) });
+          if (current !== projectTools) return;
+          state.toolGrants = saved;
+          renderToolGrants();
+          if (application) await loadApplicationTools(); else renderProjectTools();
+          projectToolsFeedback(label + "源码权限已保存。新的授权从下一条消息生效。");
+        } catch (error) {
+          if (current !== projectTools) return;
+          if (application) await loadApplicationTools(); else await loadProjectTools();
+          projectToolsFeedback(error.message || "源码权限未能保存。", true);
+        }
+      });
+      row.append(appElement("span", label), select);
+      panel.append(row);
+    }
+    if (!application && !current.wechatTargets?.length) {
+      panel.append(appElement("span", current.wechatTargets ? "如需在微信中查读源码，请先绑定本人并为对应会话开启项目读取。" : "微信会话列表暂不可用，请刷新后核对授权。"));
+    }
+    return panel;
+  }
+  async function saveNativeProject(tool, decision, output = false) {
+    const current = projectTools;
+    if (current.loading || current.applying) return;
+    current.applying = tool.id;
+    projectToolsFeedback("");
+    renderProjectTools();
+    try {
+      const route = output && tool.native_tts ? "/api/local/project-tools/audio-cpp/native/synthesize"
+        : tool.native_comfy ? "/api/local/project-tools/comfyui/native"
+        : tool.native_reader || tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr ? "/api/local/project-tools/" + tool.id + "/native"
+        : output ? "/api/local/project-tools/document-workshop/output"
+        : tool.id === "audio-workshop" ? "/api/local/project-tools/audio-workshop/native"
+        : tool.id === "document-workshop" ? "/api/local/project-tools/document-workshop/native" : "";
+      const permission = route ? workshopScopes(tool, output).find((scope) => scope.caller === decision.caller) : tool.native_project;
+      await request(route || "/api/local/project-tools/project-development/native", {
+        method: "PUT", body: JSON.stringify({ revision: permission.revision, ...(tool.native_comfy ? { music: tool.id === "yue" } : {}), ...decision })
+      });
+      if (current !== projectTools) return;
+      projectToolsFeedback(decision.action === "disable" ? "已停用独立工具。" : "已保存授权，新请求按所选范围调用。");
+    } catch (error) {
+      if (current === projectTools) projectToolsFeedback(error.message, true);
+    } finally {
+      if (current === projectTools) {
+        await loadProjectTools();
+        current.applying = "";
+        renderProjectTools();
+      }
+    }
+  }
+  const projectOperations = { server_mkdir: "建目录", server_write: "新建文件", server_edit: "编辑文件", server_copy: "复制文件", server_move: "移动文件", server_rename: "重命名文件", copy_directory: "复制目录", move_directory: "移动目录", rename_directory: "重命名目录", server_windows_process: "在临时副本中隔离运行", server_delete: "可恢复删除文件", server_restore: "原位恢复文件", delete_directory: "可恢复删除目录", restore_directory: "原位恢复目录", recursive: "允许递归处理目录", permanent_file: "永久删除文件", permanent_directory: "永久删除目录", permanent_recursive: "允许递归永久删除" };
+  function nativeProjectTasks(project, caller, label, retired = false) {
+    const container = appElement("div", "", "native-project-tasks");
+    const rows = appElement("div", "");
+    const notice = appElement("span", "");
+    notice.setAttribute("role", "status");
+    const call = (action, extra) => request("/api/local/project-tools/project-development/tasks" + (retired ? "/history" : ""), {
+      method: "POST", body: JSON.stringify({ caller, revision: project.revision, action, ...extra })
+    });
+    const button = (title, run) => {
+      const el = appElement("button", title, "button compact secondary");
+      el.type = "button";
+      el.addEventListener("click", async () => {
+        if (container.getAttribute("aria-busy") === "true") return;
+        container.setAttribute("aria-busy", "true");
+        el.disabled = true;
+        notice.textContent = "";
+        try { await run(); }
+        catch (error) { notice.textContent = error.message; }
+        finally { el.disabled = false; container.setAttribute("aria-busy", "false"); }
+      });
+      return el;
+    };
+    const supportsControl = project.task_controls === true;
+    const includesRuns = project.writes?.[caller]?.includes("server_windows_process");
+    const task = (item) => {
+      const row = appElement("div", "", "native-project-task");
+      const header = appElement("span", [new Date(item.at).toLocaleString(), item.version, item.task_id].filter(Boolean).join(" · "));
+      const status = appElement("span", retired ? "已失效的授权" : item.recorded ? "已有回执，请查询结果。" : "请求已登记，尚未收到回执。");
+      const controls = appElement("div", "", "native-project-rights");
+      const output = appElement("div", "", "native-project-output");
+      const showOutput = async (stream, offset = 0, previous = []) => {
+        output.replaceChildren();
+        const page = await call("output", { task_id: item.task_id, output: { stream, offset } });
+        const data = page.result;
+        const label = stream === "stderr" ? "错误输出" : "标准输出";
+        const caption = appElement("span", label + " · " + (data.bytes ? (data.offset + 1) + "–" + (data.offset + data.bytes) + " / " + data.file_bytes + " 字节" : "无内容") + (data.encoding === "base64" ? " · Base64" : ""));
+        const text = appElement("pre", "");
+        text.textContent = data.content;
+        text.tabIndex = 0;
+        text.setAttribute("aria-label", label);
+        const nav = appElement("div", "", "native-project-rights");
+        if (previous.length) nav.append(button("上一页", () => showOutput(stream, previous.at(-1), previous.slice(0, -1))));
+        if (page.continuation) nav.append(button("下一页", () => showOutput(stream, page.continuation.offset, [...previous, offset])));
+        nav.append(button("收起输出", () => output.replaceChildren()));
+        output.append(caption, text, nav);
+      };
+      const inspect = async (action, confirmation, taskID = item.task_id) => {
+        output.replaceChildren();
+        if (retired) {
+          controls.replaceChildren(refresh);
+          status.textContent = "正在核对历史记录…";
+        }
+        let r;
+        try { r = await call(action, { task_id: taskID, confirmation }); }
+        catch (error) {
+          if (retired) status.textContent = "未核实，请重新预览。";
+          throw error;
+        }
+        const states = { pending: "等待执行", in_progress_or_unknown: "执行中或结果待核对", needs_review: "需核对", completed: "已完成", partial: "已分段保存", cancelled: "已取消", failed: "未完成", rejected: "无法确认" };
+        const directory = r.effective_parameters?.directory || r.directory;
+        const permanent = r.effective_parameters?.permanent || r.permanent;
+        const kind = directory ? r.operation?.replace(/^server_/, "") + "_directory" : r.operation;
+        const op = permanent ? (directory ? projectOperations.permanent_directory : projectOperations.permanent_file) :
+          projectOperations[kind] || projectOperations[r.operation];
+        const params = retired ? r : r.effective_parameters;
+        const run = r.operation === "server_windows_process";
+        const path = run && params?.program ? params.source + "/" + params.program :
+          params?.source ? params.source + " → " + params.path : params?.path;
+        const pending = ["pending", "in_progress_or_unknown", "needs_review"].includes(r.state);
+        const detail = r.error_code === "not_deleted" ? "原件仍在，未删除" :
+          r.error_code === "not_published" ? (r.operation === "server_restore" ? "未恢复到原位置，副本保留" : "新内容未提交，原件已核对") : r.error_code;
+        const progress = r.progress?.total > 0 ? r.progress.processed + "/" + r.progress.total + (r.progress.unit === "bytes" ? " 字节" : " 项") : "";
+        status.textContent = [op, path, directory && (directory.entries + " 项，" + (directory.recursive ? "递归处理" : "空目录")), permanent && r.state === "partial" ? "已部分删除，剩余内容需重新预览" : states[r.state] || "未知", progress, detail,
+          pending && r.cancel_requested ? "已请求取消，请继续查询" : ""].filter(Boolean).join(" · ");
+        if (run && r.process) status.textContent += " · 退出码 " + r.process.exit_code;
+        if (run && r.cleanup_pending) status.textContent += " · 临时文件待清理";
+        if (r.operation === "server_delete" && r.state === "completed" && r.effective_parameters?.restore_id) {
+          status.textContent += " · 原删除任务号 " + r.effective_parameters.restore_id + " · SHA-256 " + r.effective_parameters.expected_sha256;
+        }
+        if (permanent) {
+          const confirmed = retired ? r.confirmed : r.manifest;
+          status.textContent += " · 无法恢复。已确认移除 " + (confirmed?.length || 0) + " 项。";
+          if (confirmed?.length) status.textContent += confirmed.map((entry) => entry.path === "." ? path : path + "/" + entry.path).join("、");
+        }
+        controls.replaceChildren(refresh);
+        if (retired) {
+          if (r.backup) status.textContent += (r.backup.directory ? " · 已核验目录副本 " : " · 已核验旧副本 ") + r.backup.bytes + " 字节 · SHA-256 " + r.backup.sha256 +
+            " · 相对工作站数据目录 " + r.backup.relative_to_data + "。如需取回，请复制到空闲位置，保留原副本。";
+          if (taskID !== item.task_id) status.textContent += " · 首次复制任务 " + taskID;
+          if (run) {
+            const review = r.run_review;
+            const outcome = { busy: "运行或清理中，请稍后刷新", cancelled: "已取消运行", timeout: "运行超时", failed: "运行失败", exited: "程序已退出" };
+            if (review?.authorization_lost) status.textContent += " · 运行授权已失效";
+            status.textContent += " · " + (outcome[review?.status] || "未核实退出结果");
+            if (Number.isInteger(review?.exit_code)) status.textContent += " · 退出码 " + review.exit_code;
+            if (review?.profile_pending) status.textContent += " · 隔离配置清理失败";
+            if (review?.copy === "absent" && !r.cleanup?.removed) status.textContent += " · 无残留运行副本";
+            if (review?.copy === "unknown" && review.status !== "busy") status.textContent += " · 未核实运行副本";
+          }
+          if (r.cleanup?.removed) status.textContent += run ? " · 已清理临时副本，原项目保留。" : " · 已清理旧暂存，项目文件保留。";
+          else if (r.cleanup?.confirmation) {
+            const confirm = appElement("label", "");
+            const check = appElement("input", "");
+            check.type = "checkbox";
+            confirm.append(check, document.createTextNode(run ? "删除本次运行的临时副本及其中的改动，无法恢复" : "放弃这次传输的 " + r.cleanup.bytes + " 字节暂存，清理后无法续传"));
+            const remove = button(run ? "确认清理临时副本" : "确认清理暂存", () => check.checked && inspect("cleanup", r.cleanup.confirmation, taskID));
+            remove.disabled = true;
+            check.addEventListener("change", () => { remove.disabled = !check.checked; });
+            controls.append(confirm, remove);
+          } else if (r.initial_task_id) {
+            controls.append(button("核对首次复制和暂存", () => inspect("preview", undefined, r.initial_task_id)));
+          } else if (r.segmented) status.textContent += " · 此记录没有可安全清理的暂存。";
+          return;
+        }
+        if (supportsControl && r.operation === "server_copy" && r.state === "partial") {
+          controls.append(button("核对复制进度", () => inspect("probe_copy")));
+          status.textContent += action === "probe_copy" ? " · 已核对当前暂存进度" : " · 此为该批回执，可核对当前进度";
+        }
+        if (run && r.process && project.process_enabled) {
+          controls.append(button("标准输出", () => showOutput("stdout")), button("错误输出", () => showOutput("stderr")));
+        }
+        if (!pending || !supportsControl) return;
+        if (!r.cancel_requested) controls.append(button("请求取消", () => inspect("cancel")));
+        if (!run && r.state !== "pending" && r.operation !== "server_mkdir") {
+          const confirm = appElement("label", "");
+          const check = appElement("input", "");
+          check.type = "checkbox";
+          confirm.append(check, document.createTextNode("原工具进程已退出，允许核对结果并在必要时恢复原件"));
+          const recover = button("核对中断", () => check.checked && inspect("recover"));
+          recover.disabled = true;
+          check.addEventListener("change", () => { recover.disabled = !check.checked; });
+          controls.append(confirm, recover);
+        }
+      };
+      const refresh = retired ? button("核对旧任务", () => inspect("preview")) : button("查询结果", () => inspect("status"));
+      controls.append(refresh);
+      row.append(header, status, controls, output);
+      return row;
+    };
+    const load = async (cursor) => {
+      const page = await call("list", { cursor });
+      if (!cursor) rows.replaceChildren();
+      rows.append(...page.items.map(task));
+      if (!rows.childElementCount) notice.textContent = retired ? "没有可核对的旧任务。" : includesRuns ? "当前授权下还没有项目任务。" : "当前授权下还没有写入任务。";
+      more.replaceChildren();
+      if (page.next_cursor) more.append(button("更早的任务", () => load(page.next_cursor)));
+    };
+    const more = appElement("div", "");
+    container.append(button(label + (retired ? " · 查看旧任务" : includesRuns ? " · 查看项目任务" : " · 查看写入任务"), () => load("")), notice, rows, more);
+    return container;
+  }
+  function nativeComfySettings(tool, current) {
+    const music = tool.id === "yue";
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const busy = current.loading || Boolean(current.applying);
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
+    box.append(appElement("strong", music ? "独立 YuE 作曲 · 按入口授权" : "独立 ComfyUI · 按入口授权"),
+      appElement("span", "仅允许可信的本机服务和工作流。媒体权限开启后，新请求可提交任务。用任务编号查进度或请求取消。停用授权不会停止已提交的任务。"),
+      appElement("span", music ? "翻唱需为同一入口授权项目读取，提交会把指定的 PCM16 WAV 复制到本机 YuE2 服务。保存 FLAC 需允许项目新建并安装 FFmpeg。微信仅限已绑定的本人私聊。" : "另存 PNG 或 MP4 需在「项目开发」为同一入口授权新建文件。微信还需绑定本人并允许该私聊回复，另存时须允许私聊项目读写。"));
+    const choices = appElement("div", "", "native-project-choices");
+    for (const scope of workshopScopes(tool)) {
+      const { caller, approved, active, review } = scope, name = labels[caller];
+      const row = appElement("div", "", "native-project-scope");
+      row.append(appElement("strong", name));
+      if (scope.unavailable) row.append(appElement("span", "授权记录无法读取，请核对本机数据目录。"));
+      else if (active) row.append(appElement("span", "已批准 · " + scope.resources));
+      else if (approved) row.append(appElement("span", "请停用后重新核对本机进程和工具版本。"));
+      if (approved) {
+        const stop = appElement("button", "停用" + name + "生成授权", "button compact secondary");
+        stop.type = "button";
+        stop.disabled = busy;
+        stop.onclick = () => void saveNativeProject(tool, { action: "disable", caller });
+        row.append(stop);
+      } else if (review) {
+        const port = appElement("input", ""), dir = appElement("input", "");
+        port.type = "number"; port.min = "1"; port.max = "65535"; port.required = true; port.value = "8188";
+        port.setAttribute("aria-label", name + "本机端口");
+        dir.type = "text"; dir.placeholder = "工作流目录，留空使用内置模板";
+        dir.setAttribute("aria-label", name + "工作流目录");
+        const check = appElement("button", "核对工作流", "button compact secondary");
+        const allow = appElement("button", "批准" + name + "生成", "button compact primary");
+        const status = appElement("span", ""), list = appElement("div", "", "native-project-output");
+        status.setAttribute("role", "status");
+        check.type = allow.type = "button";
+        port.disabled = dir.disabled = check.disabled = busy;
+        allow.disabled = true;
+        const selected = new Set();
+        let verified;
+        function clear() {
+          verified = null;
+          allow.disabled = true;
+          selected.clear();
+          list.replaceChildren();
+          status.textContent = "";
+        }
+        dir.addEventListener("input", clear);
+        port.addEventListener("input", clear);
+        check.addEventListener("click", async () => {
+          clear();
+          if (!port.reportValidity()) return;
+          const options = { music, port: Number(port.value), directory: music ? "" : dir.value.trim().replace(/^"|"$/g, "") };
+          check.disabled = port.disabled = dir.disabled = true;
+          status.textContent = "正在核对本机服务…";
+          try {
+            const data = await request("/api/local/project-tools/comfyui/native/inspect", { method: "POST", body: JSON.stringify(options) });
+            if (current !== projectTools || !row.isConnected) return;
+            const { tool: pkg, backend, workflows } = data.info;
+            if (pkg.descriptor !== tool.native_comfy.manifest) throw new Error("工具版本已变化，请刷新。");
+            verified = { ...options, stamp: data.stamp };
+            status.textContent = "127.0.0.1:" + options.port + " · 进程 " + backend.PID + " · " + pkg.directory + " · 清单 SHA-256 " + pkg.descriptor;
+            for (const w of workflows) {
+              const label = appElement("label", ""), box = appElement("input", "");
+              box.type = "checkbox";
+              box.onchange = () => {
+                if (box.checked) selected.add(w.id); else selected.delete(w.id);
+                allow.disabled = !selected.size;
+              };
+              label.append(box, document.createTextNode(" " + w.label + " · " + (w.output_kind === "audio" ? "音乐" : w.output_kind === "video" ? "视频" : "图片")));
+              const detail = appElement("details", "");
+              detail.append(appElement("summary", w.id + " · 参数和指纹"),
+                appElement("span", "ComfyUI " + w.comfyui_version + " · " + w.fingerprint));
+              for (const p of w.parameters) {
+                const line = [p.label + " (" + p.id + ")", p.kind, p.required ? "必填" : "", p.enum?.join("、"),
+                  p.minimum != null ? "最小 " + p.minimum : "", p.maximum != null ? "最大 " + p.maximum : "", p.max_length ? "最长 " + p.max_length : ""];
+                detail.append(appElement("div", line.filter(Boolean).join(" · ")));
+              }
+              list.append(label, detail);
+            }
+          } catch (err) { status.textContent = err.message; }
+          finally { check.disabled = port.disabled = dir.disabled = false; }
+        });
+        allow.addEventListener("click", () => {
+          if (verified && selected.size) void saveNativeProject(tool, { ...verified, action: "approve", caller, review, selected: [...selected] });
+        });
+        row.append(port);
+        if (!music) row.append(dir);
+        row.append(check, status, list, allow);
+      }
+      choices.append(row);
+    }
+    box.append(choices);
+    return box;
+  }
+  const mediaServiceNames = { image: "图片分析", audio: "音频听辨", transcribe: "服务端转写" };
+  const rvcChoiceLabel = v => (v.mode === "convert" ? "换声 " : "分离 ") + v.id;
+  function serviceReviewFields(row, name, manifest, scope, trust, allow, busy, route, onChange) {
+    const voice = route === "station-speech", rvc = route === "rvc";
+    const input = appElement("input", "");
+    input.type = "text";
+    input.autocomplete = "off";
+    input.setAttribute("aria-label", name + (rvc ? "的 RVC 配置文件" : voice ? "的声线登记文件" : "的媒体服务配置路径"));
+    input.placeholder = "家目录和微信项目目录外的 JSON 完整路径";
+    input.value = scope.resources || "";
+    const check = appElement("button", rvc ? "核对 RVC 资源" : voice ? "核对登记声线" : "核对媒体服务", "button compact secondary");
+    check.type = "button";
+    check.disabled = busy;
+    const details = appElement("span", "");
+    details.setAttribute("role", "status");
+    const services = appElement("div", "", "native-project-choices");
+    const reset = () => {
+      trust.checked = false;
+      trust.disabled = allow.disabled = true;
+      onChange(undefined);
+    };
+    const clear = () => {
+      reset();
+      details.textContent = "";
+      services.replaceChildren();
+    };
+    clear();
+    input.addEventListener("input", clear);
+    check.addEventListener("click", async () => {
+      clear();
+      check.disabled = input.disabled = true;
+      details.textContent = rvc ? "正在核对换声与分离模型…" : voice ? "正在核对声线、权重和参考文件…" : "正在核对媒体服务…";
+      try {
+        const source = input.value.trim().replace(/^"|"$/g, "");
+        const data = await request("/api/local/project-tools/" + route + "/native/inspect", {
+          method: "POST", body: JSON.stringify({ source })
+        });
+        const { approval } = data;
+        if (approval.tool.descriptor !== manifest) throw Error("工具版本已变化，请刷新。");
+        details.textContent = approval.tool.directory + " · " + approval.source + " · 配置 SHA-256 " + approval.config_sha256;
+        if (voice) details.textContent += " · " + [data.device, data.project, data.runner, data.python, "Python SHA-256 " + approval.python_sha256].join(" · ");
+        if (rvc) {
+          details.textContent += " · " + [data.project, data.separation, data.python, "Python SHA-256 " + approval.python_sha256].filter(Boolean).join(" · ");
+          if (data.unavailable?.length) details.textContent += " · 未就绪 " + data.unavailable.join("、");
+        }
+        const items = rvc
+          ? data.choices.map((v, i) => [String(i), rvcChoiceLabel(v) + (v.mode === "convert" ? " · 说话人 " + v.speaker_id + (v.has_index ? " · 已有索引" : " · 无索引") : "")])
+          : voice ? data.voices.map(v => [v.voice_id, v.label + " · " + v.voice_id + " · " + v.text_language + " · 语速 " + v.speed_min + " 至 " + v.speed_max])
+          : data.services.map(v => [v.mode, mediaServiceNames[v.mode] + " · " + v.origin + " · " + v.model]);
+        for (const [mode, caption] of items) {
+          const label = appElement("label", "");
+          const toggle = appElement("input", "");
+          toggle.type = "checkbox";
+          toggle.value = mode;
+          toggle.addEventListener("change", () => {
+            reset();
+            const selected = services.querySelectorAll("input:checked");
+            if (!selected.length) return;
+            const grant = { ...approval };
+            if (rvc) grant.selected = Array.from(selected, item => data.choices[Number(item.value)]);
+            else if (voice) grant.voice_ids = Array.from(selected, item => item.value).join(",");
+            else for (const item of selected) grant[item.value] = true;
+            onChange(grant);
+            trust.disabled = busy;
+          });
+          label.append(toggle, document.createTextNode(" " + caption));
+          services.append(label);
+          if (rvc) {
+            const choice = data.choices[Number(mode)], hashes = appElement("details", "");
+            hashes.style.overflowWrap = "anywhere";
+            hashes.append(appElement("summary", "核对版本"), document.createTextNode("资源版本 " + choice.version + " · 程序入口 SHA-256 " + choice.engine_sha256));
+            services.append(hashes);
+          }
+        }
+      } catch (error) { details.textContent = error.message; }
+      finally { input.disabled = check.disabled = false; }
+    });
+    row.append(input, check, details, services);
+  }
+  function nativeExternalSettings(tool, current) {
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
+    const busy = current.loading || Boolean(current.applying);
+    box.append(appElement("strong", "已登记的外部工具 · 按入口授权"),
+      appElement("span", "登记文件须保存在家目录和微信项目目录外。核对文件仅读取本机配置，读取 MCP 目录会连接指定服务。"),
+      appElement("span", "调用参数会发给服务，返回文本交给当前 AI。外部调用可能扣费或写入数据。停用授权不会停止已提交的任务。"));
+    const choices = appElement("div", "", "native-project-choices");
+    for (const scope of workshopScopes(tool)) {
+      const { caller, revision, review, approved, active } = scope, name = labels[caller];
+      const row = appElement("div", "", "native-project-scope");
+      row.append(appElement("strong", name));
+      if (scope.unavailable) row.append(appElement("span", "授权记录无法读取，请核对本机数据目录。"));
+      else if (approved) {
+        row.append(appElement("span", active ? "已批准 · " + scope.resources : "授权失效，请停用后重新核对。"));
+        const stop = appElement("button", "停用" + name + "外部工具", "button compact secondary");
+        stop.type = "button"; stop.disabled = busy;
+        stop.onclick = () => void saveNativeProject(tool, { action: "disable", caller });
+        row.append(stop);
+      } else if (review) {
+        const file = appElement("input", ""), status = appElement("span", ""), list = appElement("div", "", "native-project-output");
+        file.type = "text"; file.autocomplete = "off"; file.placeholder = "本机登记文件 services.json 的完整路径";
+        file.setAttribute("aria-label", name + "登记文件"); status.setAttribute("role", "status");
+        const check = appElement("button", "核对登记文件", "button compact secondary");
+        const grant = appElement("button", "批准" + name + "所选工具", "button compact primary");
+        grant.type = check.type = "button";
+        const selected = new Set();
+        let stamp = "";
+        function lock(value) {
+          file.disabled = check.disabled = value || busy;
+          grant.disabled = value || busy || !stamp || !selected.size;
+          list.querySelectorAll("button,input").forEach(el => el.disabled = value);
+        }
+        function clear() {
+          stamp = ""; selected.clear(); list.replaceChildren(); status.textContent = ""; lock(false);
+        }
+        async function load(server) {
+          if (!server) clear();
+          lock(true);
+          status.textContent = server ? "正在读取所选服务的目录…" : "正在核对登记文件…";
+          try {
+            const q = server ? { action: "page", server, stamp } : { action: "inspect", file: file.value.trim().replace(/^"|"$/g, "") };
+            const data = await request("/api/local/project-tools/external-tools/native/inspect", {
+              method: "POST", body: JSON.stringify({ caller, revision, review, ...q })
+            });
+            if (current !== projectTools || !row.isConnected) return;
+            const { program, entries, servers, digest } = data.info;
+            if (program.descriptor !== tool.native_reader.manifest) throw new Error("工具版本已变化，请刷新。");
+            stamp = data.stamp;
+            status.textContent = program.directory + " · 工具清单 SHA-256 " + program.descriptor + " · 登记文件 SHA-256 " + digest;
+            list.replaceChildren();
+            for (const v of entries || []) {
+              const label = appElement("label", ""), toggle = appElement("input", "");
+              toggle.type = "checkbox"; toggle.checked = selected.has(v.id);
+              toggle.onchange = () => {
+                if (toggle.checked) selected.add(v.id); else selected.delete(v.id);
+                lock(false);
+              };
+              const text = v.server ? v.server + " / " + v.name + " · HTTP MCP" : v.name + (v.action === "start" ? " · 异步任务" : " · HTTP");
+              label.append(toggle, document.createTextNode(" " + text));
+              const detail = appElement("details", "");
+              detail.append(appElement("summary", "工具说明与参数"), appElement("div", v.description || "无说明"), appElement("div", JSON.stringify(v.input_schema)));
+              list.append(label, detail);
+            }
+            for (const s of servers || []) {
+              if (!s.more) { list.append(appElement("span", "已读完 MCP 目录 · " + s.id)); continue; }
+              const next = appElement("button", (s.loaded ? "读取下一页 · " : "读取 MCP 目录 · ") + s.id, "button compact secondary");
+              next.type = "button"; next.onclick = () => void load(s.id); list.append(next);
+            }
+          } catch (e) { status.textContent = e.message; }
+          finally { lock(false); }
+        }
+        file.oninput = clear; check.onclick = () => void load();
+        grant.onclick = () => {
+          if (stamp && selected.size) void saveNativeProject(tool, { action: "approve", caller, review, stamp, selected: [...selected] });
+        };
+        lock(false);
+        row.append(file, check, status, list, grant);
+      }
+      choices.append(row);
+    }
+    box.append(choices);
+    return box;
+  }
+  function nativeWorkshopSettings(tool, current) {
+    if (tool.id === "external-tools" && tool.native_reader) return nativeExternalSettings(tool, current);
+    const media = Boolean(tool.native_media), voice = Boolean(tool.native_voice), rvc = Boolean(tool.native_rvc);
+    const reader = Boolean(tool.native_reader), asr = Boolean(tool.native_asr || tool.native_tts);
+    const audio = tool.id === "audio-workshop";
+    const setting = tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output;
+    const { manifest, python_sha256: python } = setting;
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const busy = current.loading || Boolean(current.applying);
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "微信本人私聊" };
+    if (rvc) {
+      box.append(appElement("strong", "RVC 换声与人声分离 · 按入口授权"),
+        appElement("span", "先在项目开发中允许该入口读取和新建文件。填写 rvc.json 完整路径，核对程序和模型，只勾选有权使用的声线与分离模型。"),
+        appElement("span", "请将可信程序、模型和配置放在家目录和微信项目目录外。成品逐轨另存 WAV，不会自动发送。部分成功时请先核对文件和操作记录。"));
+    } else if (voice) {
+      box.append(appElement("strong", "登记声线合成 · 按入口授权"),
+        appElement("span", "先在项目开发中为该入口允许新建文件。填写本机 GPT-SoVITS 声线登记文件路径，核对运行程序后，只勾选有权使用的声线。"),
+        appElement("span", "登记文件、程序和模型需放在家目录及微信项目目录外。AI 可见已选声线编号、语种和语速范围。只另存项目 WAV，不自动发送。"));
+    } else if (media) {
+      box.append(appElement("strong", "媒体理解 · 按入口授权"),
+        appElement("span", "先在项目开发中允许该入口读取项目。核对服务地址和模型后，勾选允许的用途。只处理批准后的新请求。"),
+        appElement("span", "指定素材和提示词会发往所选服务，可能计费。结果交给当前 AI。只需本机转写时请用 audio.cpp。"),
+        appElement("span", "请把服务配置放在家目录和微信项目目录外。更换配置或模型后请重新授权。"));
+    } else if (asr) {
+      box.append(appElement("strong", "本机语音转写与合成 · 按入口授权"),
+        appElement("span", "需在项目开发中批准读取。每个入口单独核对资源，只转写该项目内的 WAV，文字交给当前模型。无需新建文件或安装音频工坊。"),
+        appElement("span", "合成语音另需勾选新建文件。使用 Kokoro 和 eSpeak NG 合成新 WAV，不覆盖文件，不自动发送。"),
+        appElement("span", "请将引擎、发音器和模型放在项目目录外。更换资源后请停用并重新授权。"));
+    } else if (reader) {
+      const operation = tool.id === "web-search" ? "检索网页、读取网页或订阅" : "解析公开分享链接";
+      box.append(appElement("strong", "公开联网 · 按入口授权"),
+        appElement("span", "允许当前 AI 在新消息中按需" + operation + "。检索词和链接会发往公网，结果交给模型。请勿提交私人信息或含凭据的链接。停用无法撤回已发出的请求。"),
+        appElement("span", "无需项目目录或文件权限。独立工作台请在各自的聊天或微信设置中另行授权。"));
+    } else box.append(appElement("strong", audio ? "独立音频工坊 · 按入口剪辑" : "独立文档工坊 · 按入口查读和另存"),
+      appElement("span", audio ? "仅在各自项目内裁剪整数 PCM WAV 或转为单声道，另存为新 WAV。剪辑只向模型返回处理信息，不会自动发送文件。" : "查读会将提取的文字交给当前模型。另存单独授权，可生成 Word 或修改主标题字号，含 PDF 或 OCR 的版本还可导出 PDF 或提取文字。只在本入口项目中新建文件。"));
+    if (manifest) {
+      box.append(appElement("span", "工具清单 SHA-256 · " + manifest));
+      if (python) box.append(appElement("span", "Python 清单 SHA-256 · " + python));
+    }
+    else box.append(appElement("span", "请检查独立包是否完整，目录中只保留一个版本。"));
+    const choices = appElement("div", "", "native-project-choices");
+    const addPermission = (row, scope, output) => {
+      const { caller, review, approved, active, unavailable } = scope;
+      const synthesis = asr && output;
+      const name = labels[caller], action = rvc ? "RVC 换声与分离" : voice ? "登记声线合成" : media ? "媒体理解" : synthesis ? "合成语音" : asr ? "转写" : reader ? "联网" : audio ? "剪辑" : output ? "另存" : "查读";
+      if (unavailable) row.append(appElement("span", action + "授权记录无法读取，已拒绝接入。"));
+      else if (active && rvc) {
+        row.append(appElement("span", "已批准 " + scope.rvc.map(rvcChoiceLabel).join("、") + " · " + scope.resources + " · 调用时复核模型"));
+      } else if (active && voice) {
+        row.append(appElement("span", "已批准声线 " + scope.voice_ids.split(",").join("、") + " · " + scope.resources));
+      } else if (active && media) {
+        const modes = Object.keys(mediaServiceNames).filter(key => scope.media?.[key]).map(key => mediaServiceNames[key]);
+        row.append(appElement("span", "已批准" + modes.join("、") + " · " + scope.resources));
+      } else if (active) row.append(appElement("span", "已批准" + action + (asr ? " · " + scope.resources + " · 调用时复核资源" : "")));
+      else if (approved) row.append(appElement("span", reader ? "联网授权已失效，请核对主人及工具版本。" : action + "授权已失效，请核对项目权限和工具版本。"));
+      if (manifest && !review && !unavailable) row.append(appElement("span", reader ? "请核对当前主人和工具安装目录。" : action + "需在「项目开发」批准" + name + (audio || output || voice || rvc ? "读取项目并勾选新建文件。" : "访问项目目录。")));
+      if (review && !active) {
+        const label = appElement("label", "");
+        const trust = appElement("input", "");
+        trust.type = "checkbox";
+        trust.disabled = busy;
+        label.append(trust, document.createTextNode(" 我信任此版本的工具和运行环境，允许" + name + action));
+        const allow = appElement("button", "批准" + name + action, "button compact primary");
+        allow.type = "button";
+        allow.disabled = true;
+        let verified;
+        if (media || voice || rvc) serviceReviewFields(row, name, manifest, scope, trust, allow, busy, tool.id, value => { verified = value; });
+        if (asr) {
+          const input = appElement("input", "");
+          input.type = "text";
+          input.setAttribute("aria-label", name + action + "的 audio.cpp 资源目录或 audio.json");
+          input.placeholder = "资源目录或 audio.json，留空使用工具旁的资源";
+          input.value = scope.resources || "";
+          const check = appElement("button", synthesis ? "核对本机合成资源" : "核对本机转写资源", "button compact secondary");
+          check.type = "button";
+          check.disabled = busy;
+          const details = appElement("span", "");
+          details.setAttribute("role", "status");
+          trust.disabled = true;
+          const clear = () => {
+            verified = undefined;
+            trust.checked = false;
+            trust.disabled = allow.disabled = true;
+            details.textContent = "";
+          };
+          input.addEventListener("input", clear);
+          check.addEventListener("click", async () => {
+            clear();
+            check.disabled = input.disabled = true;
+            details.textContent = "正在核对引擎、运行库和模型…";
+            try {
+              const source = input.value.trim().replace(/^"|"$/g, "");
+              const route = synthesis ? "/api/local/project-tools/audio-cpp/native/synthesize/inspect" : "/api/local/project-tools/audio-cpp/native/inspect";
+              const result = await request(route, { method: "POST", body: JSON.stringify({ source }) });
+              if (result.tool.descriptor !== manifest) throw Error("工具版本已变化，请刷新。");
+              verified = result;
+              details.textContent = "工具 " + result.tool.directory + " · 引擎 " + result.engine + " · 引擎与依赖 SHA-256 " + result.engine_sha256 + " · 模型 " + result.model + " · 模型 SHA-256 " + result.model_sha256;
+              if (synthesis) details.textContent += " · 发音器 " + result.phonemizer + " · SHA-256 " + result.phonemizer_sha256;
+              trust.disabled = false;
+            } catch (error) { details.textContent = error.message; }
+            finally { input.disabled = check.disabled = false; }
+          });
+          row.append(input, check, details);
+        }
+        trust.addEventListener("change", () => { allow.disabled = busy || !trust.checked || ((asr || media || voice || rvc) && !verified); });
+        allow.addEventListener("click", () => {
+          if (!allow.disabled) void saveNativeProject(tool, { action: "approve", caller, review, [rvc ? "rvc" : voice ? "voice" : media ? "media" : synthesis ? "tts" : "asr"]: verified }, output);
+        });
+        row.append(label, allow);
+      }
+      if (approved) {
+        const stop = appElement("button", "停用" + name + action, "button compact secondary");
+        stop.type = "button";
+        stop.disabled = busy;
+        stop.addEventListener("click", () => { void saveNativeProject(tool, { action: "disable", caller }, output); });
+        row.append(stop);
+      }
+    };
+    const primary = workshopScopes(tool), outputs = workshopScopes(tool, true);
+    for (const [caller, name] of Object.entries(labels)) {
+      const main = primary.find(s => s.caller === caller);
+      const output = outputs.find(s => s.caller === caller);
+      if (!main && !output) continue;
+      const row = appElement("div", "", "native-project-scope");
+      const path = caller === "station" ? "projects" : caller === "wechat" ? "本人私聊的 projects" : "Workbenches/" + caller + "/projects";
+      row.append(appElement("strong", reader ? name : name + " · " + path));
+      if (caller === "wechat") row.append(appElement("span", reader ? "须绑定微信本人并允许该私聊回复。仅处理批准后的新消息。" : "须绑定微信本人并允许该私聊读取项目，保存成品还需写入权限。仅处理批准后的新消息。"));
+      if (main) addPermission(row, main, false);
+      if (output) addPermission(row, output, true);
+      choices.append(row);
+    }
+    box.append(choices);
+    return box;
+  }
+  function nativeProjectSettings(tool, current) {
+    const { candidate, approved, targets, active, review, writes, process_enabled: processEnabled } = tool.native_project;
+    const operations = projectOperations;
+    const box = appElement("div", "", "project-tool-permissions native-project-settings");
+    const labels = { station: "主聊天", bilibili: "B 站", douyin: "抖音", wechat: "工作站微信" };
+    const busy = current.loading || Boolean(current.applying);
+    const line = (value) => box.append(appElement("span", value));
+    box.append(appElement("strong", "独立工具 · 项目目录授权"));
+    line("选中入口即可列出、读取和搜索该入口的 projects 目录。调用时还需主人登录、目录授权和对应应用可用。");
+    if (tool.native_project.wechat_available) line("微信还需绑定本人，在微信的「项目文件授权」填写会话 ID。只有本人在获准会话发来的新消息能使用各自的 projects。写入需两处同时允许，群内答复对群成员可见。");
+    if (candidate?.can_write) line("写入权限按入口另选。新建不会覆盖同名文件，编辑前须核对原文件的完整摘要。");
+    if (candidate?.can_delete || candidate?.can_restore) line("要让 Agent 能撤销删除，请同时勾选对应的原位恢复。恢复需要原删除任务号和同一次批准，已有同名内容时会停止。");
+    if (candidate?.can_delete_tree || candidate?.can_restore_tree) line("目录权限单独选择，默认只处理空目录。回收和原位恢复要求项目与工作站数据在同一卷。");
+    if (candidate?.can_run) line(processEnabled ?
+      "仅主聊天可在项目副本中运行 .py 或 .exe。请同时勾选允许递归处理目录，副本中的改动不会写回原项目。" :
+      "如需隔离运行项目，请先在工具授权中开启「启动本机程序」。");
+    if (candidate?.can_purge) line("永久删除不会保留副本。仅在需要时授权，永久删除目录及其内容还须单独允许递归永久删除。");
+    if (approved) {
+      line("上次批准 " + approved.version + " · " + targets.map((id) => labels[id]).join("、"));
+      if (active?.length) line("授权有效 · " + active.map((id) => labels[id]).join("、"));
+      for (const id of targets) {
+        if (writes?.[id]?.length) line(labels[id] + "上次批准 · " + writes[id].map((op) => operations[op]).join("、"));
+      }
+      if (writes) line("停用或重新批准后，原任务无法续写或恢复原件。请先核对未完成任务。");
+      if (active?.length !== targets.length) line("部分或全部授权已失效，请核对工具版本和目录后重新批准。");
+      if (!candidate || approved.exe_sha256 !== candidate.exe_sha256) line("上次批准的程序 SHA-256 · " + approved.exe_sha256);
+    }
+    const actions = appElement("div", "", "project-tool-actions");
+    if (candidate) {
+      line("当前版本 " + candidate.version + " · Tool.exe SHA-256 · " + candidate.exe_sha256);
+      line("清单 SHA-256 · " + candidate.manifest_sha256);
+      if (candidate.can_transfer) line("复制、移动和重命名仅限各入口自己的 projects，不覆盖同名内容。非空目录还需允许递归处理。");
+      if (!review) line("请先恢复家目录和文件授权。");
+      else {
+        const choices = appElement("div", "", "native-project-choices");
+        const inputs = [], rights = new Map();
+        const approve = appElement("button", "批准只读接入", "button compact primary");
+        approve.type = "button";
+        const selected = () => inputs.filter((input) => input.checked).map((input) => input.value);
+        const chosenWrites = () => {
+          const result = {};
+          for (const [target, options] of rights) {
+            const ops = options.filter((input) => input.checked).map((input) => input.value);
+            if (target.checked && ops.length) result[target.value] = ops;
+          }
+          return result;
+        };
+        const update = () => {
+          for (const [target, options] of rights) {
+            for (const option of options) {
+              const tree = options.some((item) => item.checked && ["delete_directory", "restore_directory", "copy_directory", "move_directory", "rename_directory", "server_windows_process"].includes(item.value));
+              const purgeTree = options.some((item) => item.checked && item.value === "permanent_directory");
+              const unavailable = !target.checked || (option.value === "recursive" && !tree) ||
+                (option.value === "permanent_recursive" && !purgeTree);
+              option.disabled = busy || unavailable;
+              if (unavailable) option.checked = false;
+            }
+          }
+          const station = chosenWrites().station || [];
+          const missingTree = station.includes("server_windows_process") && !station.includes("recursive");
+          approve.textContent = missingTree ? "请勾选允许递归处理目录" : station.includes("server_windows_process") ? "批准所选权限" : Object.keys(chosenWrites()).length ? "批准所选读写权限" : "批准只读接入";
+          const permanent = Object.values(chosenWrites()).some((ops) => ops.some((op) => op.startsWith("permanent_")));
+          if (warning) {
+            warning.parentElement.hidden = !permanent;
+            warning.disabled = busy || !permanent;
+            if (!permanent) warning.checked = false;
+          }
+          approve.disabled = busy || missingTree || !trust.checked || !selected().length || (permanent && !warning?.checked);
+        };
+        const check = (parent, text, value, checked) => {
+          const label = appElement("label", "");
+          const input = appElement("input", "");
+          input.type = "checkbox";
+          input.value = value;
+          input.checked = checked;
+          input.disabled = busy;
+          input.addEventListener("change", update);
+          label.append(input, document.createTextNode(" " + text));
+          parent.append(label);
+          return input;
+        };
+        for (const [id, label] of Object.entries(labels)) {
+          if (id === "wechat" && !tool.native_project.wechat_available) continue;
+          const row = appElement("div", "", "native-project-scope");
+          const target = check(row, label + " · " + (id === "wechat" ? "各会话的 projects" : id === "station" ? "projects" : "Workbenches/" + id + "/projects"), id, active?.includes(id) === true);
+          inputs.push(target);
+          if (candidate.can_write) {
+            const options = appElement("div", "", "native-project-rights");
+            const checks = Object.entries(operations).filter(([op]) =>
+              (id !== "wechat" || ["server_mkdir", "server_write", "server_edit", "server_copy", "server_move", "server_rename", "server_delete", "server_restore"].includes(op)) &&
+              (op !== "server_delete" || candidate.can_delete) && (op !== "server_restore" || candidate.can_restore) &&
+              (op !== "delete_directory" || candidate.can_delete_tree) && (op !== "restore_directory" || candidate.can_restore_tree) &&
+              (candidate.can_transfer || !["server_copy", "server_move", "server_rename", "copy_directory", "move_directory", "rename_directory"].includes(op)) &&
+              (op !== "server_windows_process" || (id === "station" && candidate.can_run && processEnabled)) &&
+              (op !== "recursive" || candidate.can_delete_tree || candidate.can_restore_tree || candidate.can_transfer || (id === "station" && candidate.can_run && processEnabled)) &&
+              (!op.startsWith("permanent_") || candidate.can_purge)
+            ).map(([op, text]) => {
+              const input = check(options, text, op, target.checked && writes?.[id]?.includes(op) === true);
+              input.setAttribute("aria-label", label + " · " + text);
+              return input;
+            });
+            rights.set(target, checks);
+            row.append(options);
+          }
+          choices.append(row);
+        }
+        box.append(choices);
+        const warning = candidate.can_purge ? check(box, "我了解永久删除无法恢复，允许所选入口执行", "permanent", false) : null;
+        const trust = check(box, "我信任此版本的本机程序，允许工作站运行它", "trust", false);
+        update();
+        approve.addEventListener("click", () => {
+          if (!approve.disabled) void saveNativeProject(tool, { action: "approve", review, targets: selected(), writes: chosenWrites() });
+        });
+        actions.append(approve);
+      }
+    } else line("未找到可接入的兼容版本，请检查独立工具目录。");
+    if (approved) {
+      const disable = appElement("button", "停用独立工具", "button compact secondary");
+      disable.type = "button";
+      disable.disabled = busy;
+      disable.addEventListener("click", () => { void saveNativeProject(tool, { action: "disable" }); });
+      actions.append(disable);
+    }
+    if (actions.childElementCount) box.append(actions);
+    for (const id of active || []) {
+      if (id !== "wechat" && writes?.[id]?.length && !busy) box.append(nativeProjectTasks(tool.native_project, id, labels[id]));
+    }
+    if (tool.native_project.wechat_writes?.length) {
+      const log = appElement("details", "");
+      log.append(appElement("summary", "微信项目写入记录"),
+        appElement("p", "目录位置相对工作站家目录。结果未核实时请先检查文件，避免重复提交。"));
+      const states = { completed: "已完成", failed: "未完成", cancelled: "已取消", rejected: "未受理" };
+      for (const row of [...tool.native_project.wechat_writes].reverse()) {
+        const path = row.source ? row.source + " → " + row.path : row.path;
+        log.append(appElement("p", [new Date(row.time).toLocaleString(), row.operation === "wechat_project_checkout" ? "创建工具开发副本" : operations[row.operation], row.root, path,
+          states[row.state] || "结果待核实", row.task].join(" · ")));
+      }
+      box.append(log);
+    }
+    if (tool.native_project.revision && !busy) {
+      const history = appElement("details", "");
+      history.append(appElement("summary", "旧授权下的写入任务"),
+        appElement("p", "主人可核对仍有来源记录的旧任务。历史结果不代表文件现状。要放弃分段暂存，请核对首次写入任务。复制的后续批次可定位首次记录。"));
+      for (const [id, label] of Object.entries(labels)) if (id !== "wechat") history.append(nativeProjectTasks(tool.native_project, id, label, true));
+      box.append(history);
+    }
+    return box;
+  }
+  function comfyJobHistory(current) {
+    const panel = appElement("div", "", "project-tool-permissions");
+    const jobs = appElement("select", "");
+    jobs.setAttribute("aria-label", "主会话生成任务");
+    const note = appElement("span", "按当前主会话查询，核对原任务不会重新生成。");
+    const latest = appElement("button", "读取历史", "button compact secondary");
+    const earlier = appElement("button", "更早", "button compact secondary");
+    const check = appElement("button", "核对原任务", "button compact secondary");
+    const states = { pending: "等待提交", queued: "排队中", running: "生成中", finalizing: "登记中",
+      completed: "已完成", cancelled: "已取消", cancelling: "取消中", failed: "失败", artifact_unavailable: "成品不可用" };
+    const reasons = { original_backend_not_running: "原生成服务未运行", original_prompt_not_found: "原服务未返回任务记录",
+      original_prompt_id_unavailable: "原任务编号无法核对", original_job_binding_unavailable: "缺少原部署记录",
+      original_backend_query_failed: "原服务查询失败", original_deployment_changed: "原部署已变化" };
+    let cursor = "", busy = false;
+    function update() {
+      latest.disabled = busy;
+      earlier.disabled = busy || !cursor;
+      jobs.disabled = check.disabled = busy || !jobs.value;
+      jobs.hidden = check.hidden = !jobs.value;
+      earlier.hidden = !cursor;
+    }
+    async function query(action, before = "") {
+      if (busy || current !== projectTools || !panel.isConnected) return;
+      busy = true;
+      update();
+      note.textContent = "正在核对…";
+      try {
+        const params = action === "jobs" ? { limit: 10, history_only: true, before_job_id: before } : { job_id: jobs.value, job_action: "status" };
+        const { result } = await request("/api/local/project-tools/comfyui/action", {
+          method: "POST", body: JSON.stringify({ action, request_id: crypto.randomUUID(), ...params })
+        });
+        if (current !== projectTools || !panel.isConnected) return;
+        if (action === "jobs") {
+          cursor = result.next_before_job_id || "";
+          jobs.replaceChildren(...result.recent_jobs.map((row) => {
+            const label = new Date(row.created).toLocaleString() + " · " + (states[row.state] || "待核对") + " · " + row.job_id.slice(0, 8);
+            const item = appElement("option", label);
+            item.value = row.job_id;
+            return item;
+          }));
+          note.textContent = jobs.value ? "列表显示本机记录。核对时可登记已完成的成品。" : "主会话暂无生成任务。";
+        } else {
+          if (result.job_id !== jobs.value) throw new Error("原任务编号不一致，请刷新历史。");
+          note.textContent = (reasons[result.reason] || states[result.state] || "结果待核对") + " · " + jobs.value.slice(0, 8);
+        }
+      } catch (error) { note.textContent = error.message; }
+      finally { busy = false; update(); }
+    }
+    for (const button of [latest, earlier, check]) button.type = "button";
+    latest.addEventListener("click", () => void query("jobs"));
+    earlier.addEventListener("click", () => void query("jobs", cursor));
+    check.addEventListener("click", () => void query("job"));
+    jobs.addEventListener("change", () => { note.textContent = "核对时只查询所选原任务。"; });
+    panel.append(appElement("strong", "主会话生成历史"), latest, earlier, jobs, check, note);
+    update();
+    return panel;
+  }
+
   function projectToolDetails(tool, current) {
       const card = appElement("article", "", "project-tool-record");
       const [status, note] = projectToolStatus(tool);
       const detail = appElement("div", "", "project-tool-detail");
       const summary = appElement("div", "", "project-tool-permissions");
       summary.append(appElement("strong", `运行状态 · ${status}`));
+      if (tool.installed_version) summary.append(appElement("span", `宿主已安装 ${tool.installed_version} · ${tool.installed_transport}`));
+      if (tool.installed && componentPreviewNote(tool)) summary.append(appElement("span", componentPreviewNote(tool) + "。已保留宿主安装副本。"));
       if (note && tool.id !== "obs-preview" && tool.id !== "media-understanding") summary.append(appElement("span", note));
       detail.append(summary);
+      if (tool.id === "obs-preview" && tool.native?.verified && tool.catalog_state !== "duplicate") detail.append(standaloneOBSControls(current));
+      if (tool.native_project) detail.append(nativeProjectSettings(tool, current));
+      if (tool.native_comfy) detail.append(nativeComfySettings(tool, current));
+      if (tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output) detail.append(nativeWorkshopSettings(tool, current));
+      if (!tool.installed && (componentPreviewNote(tool) || tool.native_project?.approved || tool.native_comfy || tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output)) {
+        card.append(detail);
+        return card;
+      }
+      if (tool.installed && tool.installed_digest) detail.append(toolSourceSettings(tool, current));
       if (tool.backends?.length) detail.append(toolBackendDetails(tool));
       if (tool.id === "media-understanding" && tool.installed) detail.append(renderLocalVision(tool));
       if (tool.id === "audio-workshop") {
@@ -8684,7 +9818,7 @@
       if (tool.id === "comfyui") {
         const permissions = appElement("div", "", "project-tool-permissions");
         permissions.append(appElement("strong", "图像任务"), appElement("span", "运行获准的工作流，使用本机计算资源并登记 PNG 成品。"));
-        detail.append(permissions, renderDeployment(tool), renderComfyWorkflows(tool));
+        detail.append(permissions, comfyJobHistory(current), renderDeployment(tool), renderComfyWorkflows(tool));
       }
       if (tool.id === "yue") {
         const permissions = appElement("div", "", "project-tool-permissions");
@@ -8719,8 +9853,23 @@
       const controls = appElement("div", "", "project-tool-actions");
       const busy = current.applying === tool.id;
       const controlsDisabled = current.loading || Boolean(current.applying);
+      const needsApproval = tool.external_package && tool.catalog_available && (!tool.installed || tool.update_available);
+      if (needsApproval) {
+        const permissions = tool.package_permissions?.join("、") || "未声明额外权限";
+        const approval = appElement("div", "", "project-tool-permissions");
+        approval.append(appElement("strong", "请先核对外部工具来源"),
+          appElement("span", tool.id + " · " + tool.package_version + " · " + permissions),
+          appElement("span", "清单 SHA-256 " + tool.package_digest));
+        const action = tool.installed ? "upgrade" : "install";
+        const confirm = appElement("button", tool.installed ? "授权并更新" : "授权并安装", "button compact primary");
+        confirm.type = "button";
+        confirm.disabled = controlsDisabled || tool.enabled || tool.busy;
+        confirm.addEventListener("click", () => updateProjectTool(tool, action, true));
+        approval.append(confirm);
+        detail.append(approval);
+      }
       if (!tool.installed) {
-        controls.append(appElement("span", tool.reason || "工具包会在扫描目录时自动登记。", "project-tool-update-note"));
+        if (!needsApproval) controls.append(appElement("span", tool.reason || "请检查工具目录和运行环境。", "project-tool-update-note"));
       } else {
         const action = tool.enabled ? "disable" : "enable";
         const button = appElement("button", busy ? "正在处理…" : (tool.enabled ? "停用" : "启用"), tool.enabled ? "button compact secondary" : "button compact primary");
@@ -8736,7 +9885,7 @@
           }
         }
         if (tool.update_available || tool.reason) {
-          const guidance = tool.reason || "新版工具包将在扫描目录时重载。";
+          const guidance = tool.reason || (needsApproval ? "停用后可确认更新。" : "新版工具包将在扫描目录时重载。");
           controls.append(appElement("span", projectToolReason(tool) || guidance, "project-tool-update-note"));
         }
       }
@@ -8748,9 +9897,15 @@
     if (current.loading || !state.home?.initialized) return;
     current.loading = true; renderProjectTools();
     try {
-      const payload = await request("/api/local/project-tools");
+      const [payload, grants, wechat] = await Promise.all([request("/api/local/project-tools"), request("/api/local/tool-grants").catch(() => null),
+        request("/api/local/tool-grants/wechat").catch(() => null)]);
       if (current !== projectTools) return;
-      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && tool.directory_package === true) : [];
+      state.toolGrants = grants;
+      current.wechatTargets = wechat ? (wechat.targets || []) : null;
+      current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_comfy || tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
+      for (const id of payload.duplicate_ids || []) {
+        if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });
+      }
       const obs = current.tools.find((tool) => tool.id === "obs-preview");
       if (obs?.obs_preview) applyOBSPreview(obs.obs_preview);
       if (obs?.installed) await loadOBSPreview(current);
@@ -8770,6 +9925,7 @@
       if (current !== projectTools) return;
       const updated = result && result.tool;
       if (updated && typeof updated.id === "string") current.tools = current.tools.map((item) => item.id === updated.id ? updated : item);
+      if (tool.native_project) await loadProjectTools();
       if (tool.id === "obs-preview") { current.obsPreview.enabled = updated?.enabled === true; if (action === "disable") clearOBSPreview(); }
       if (tool.id === "obs-preview" && (action === "install" || action === "upgrade")) await loadOBSPreview(current);
       const statuses = { install: "已安装", enable: "已启用", upgrade: "已更新", disable: "已停用", start: "已启动", stop: "已停止", restart: "已重启" };
@@ -8929,14 +10085,14 @@
     if (home.initialized && home.chat_available !== false) {
       void refreshLiveSafety();
       if (activeView === "chat") void loadRecentMemory();
-      await Promise.all([standaloneWorkbenchApp ? undefined : loadModel(state.model === null), standaloneWorkbenchApp ? undefined : loadChat(true), activeView === "apps" ? loadApps() : undefined, activeView === "works" ? loadWorks() : undefined, activeView === "project-tools" ? loadProjectTools() : undefined]);
+      await Promise.all([loadModel(state.model === null), loadChat(true), activeView === "apps" ? loadApps() : undefined, activeView === "works" ? loadWorks() : undefined, activeView === "project-tools" ? loadProjectTools() : undefined]);
     }
   }
   // General capabilities are the owner's to hand over. The list is explicit so
   // a withdrawal is one click, not a hidden setting.
   const TOOL_GRANT_ITEMS = [
-    { key: "files", label: "家目录文件", note: "在专属目录里读取、保存并整理自己的文件。" },
-    { key: "process", label: "启动本机程序", note: "运行隔离进程；每次启动仍按你当时的请求绑定。" },
+    { key: "files", label: "家目录文件", note: "主聊天使用家目录，B 站和抖音工作台各用自己的子目录。" },
+    { key: "process", label: "启动本机程序", note: "仅主聊天可启动隔离进程，还需开启家目录文件权限。独立项目工具另需批准隔离运行，自带运行器。" },
     { key: "documents", label: "文档工具", note: "生成与导出文档，需要本机已备好文档运行时。" },
     { key: "media", label: "音频与生成", note: "音频、RVC、Comfy、YuE、TTS 等本机生成能力。" },
   ];
@@ -8971,7 +10127,7 @@
     try {
       state.toolGrants = await request("/api/local/tool-grants", { method: "PUT", body: JSON.stringify({ ...state.toolGrants, [key]: value }) });
       renderToolGrants();
-      feedback.textContent = value ? "已授权，从下一句话开始生效。" : "已收回，下一句话起不再提供这项能力。";
+      feedback.textContent = value ? "已授权，从下一句话开始生效。" : (key === "files" || key === "process") ? "已收回，后续调用将重新检查授权。" : "已收回，下一句话起不再提供这项能力。";
       showMessage(feedback.textContent, "success");
     } catch (error) {
       input.checked = !value; input.disabled = false;
@@ -9085,10 +10241,45 @@
     } catch (error) { showMessage(error.message || "模型列表暂时不可读取，可直接输入模型名称。", "warn"); }
     finally { button.disabled = false; }
   }
+  async function workbenchAI(action, app = "bili") {
+    const bili = app === "bili";
+    const grant = $("#" + app + "-ai-grant"), revoke = $("#" + app + "-ai-revoke"), status = $("#" + app + "-ai-status");
+    if (!grant || !revoke || !status || grant.disabled) return;
+    grant.disabled = revoke.disabled = true;
+    try {
+      const vision = bili && $("#bili-ai-vision"), video = bili && $("#bili-ai-work-video"), audio = bili && $("#bili-ai-work-audio");
+      const options = action ? {method: "POST", body: JSON.stringify({action,vision:action==="grant" && !!vision?.checked,work_audio:action==="grant" && !!audio?.checked,work_video:action==="grant" && !!video?.checked})} : {};
+      const {active, vision:enabled, work_audio:allowAudio,work_video:allowVideo} = await request(bili ? "/api/local/workbench-ai" : "/api/local/workbench-ai/" + app, options);
+      if (video) {
+        if (audio) {
+          audio.checked = active && !!allowAudio;
+          audio.disabled = active;
+        }
+        video.checked = active && !!allowVideo;
+        video.disabled = active;
+      }
+      if (vision) {
+        vision.checked = active && !!enabled;
+        vision.disabled = active;
+      }
+      grant.hidden = active;
+      revoke.hidden = !active;
+      status.textContent = active ? app === "wechat" ? "已允许。请在微信工作台的「模型与语音」中为当前账号选择连接工作站并保存。" : "已允许。请在" + (bili ? " B 站" : "抖音") + "工作台的「角色及设置」中选择连接工作站并保存。" : "未开放连接。请先保存模型配置。";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally { grant.disabled = revoke.disabled = false; }
+  }
+  $("#wechat-ai-grant")?.addEventListener("click", () => workbenchAI("grant", "wechat"));
+  $("#wechat-ai-revoke")?.addEventListener("click", () => workbenchAI("revoke", "wechat"));
+  $("#douyin-ai-grant")?.addEventListener("click", () => workbenchAI("grant", "douyin"));
+  $("#douyin-ai-revoke")?.addEventListener("click", () => workbenchAI("revoke", "douyin"));
+  $("#bili-ai-grant")?.addEventListener("click", () => workbenchAI("grant"));
+  $("#bili-ai-revoke")?.addEventListener("click", () => workbenchAI("revoke"));
+
   async function loadModel(syncForm = false) {
     try {
       state.model = await request("/api/local/model");
-      if (syncForm) setModelForm(state.model);
+      if (syncForm) { setModelForm(state.model); void workbenchAI(); void workbenchAI(undefined, "douyin"); void workbenchAI(undefined, "wechat"); }
       syncChatComposerModel(state.model);
       $("#model-setup-note").hidden = chatConfigured(); $("#open-settings-button").hidden = chatConfigured();
     } catch (error) {
@@ -9418,9 +10609,8 @@
     try {
       const session = await request("/api/session"); state.csrf = String(session.csrf || session.csrf_token || "");
       if (!authenticated(session)) { showConnection(); return; }
-      if (standaloneWorkbenchApp) activeView = "apps";
       await loadHome();
-      if (!standaloneWorkbenchApp && state.home?.initialized) {
+      if (state.home?.initialized) {
         try {
           const draft = window.sessionStorage.getItem("douyin-creation-chat-draft");
           if (draft && prepareDouyinWorkbenchChat(draft)) window.sessionStorage.removeItem("douyin-creation-chat-draft");
@@ -9429,12 +10619,6 @@
             setActiveView("project-tools"); selectToolPanel("public");
           }
         } catch (_) { /* Browser storage may be unavailable; keep the page usable. */ }
-      }
-      if (standaloneWorkbenchApp && state.home?.initialized) {
-        apps.openID = standaloneWorkbenchApp;
-        $("#app-configuration-close").textContent = "关闭工作台";
-        openAppConfiguration("overview");
-        if (!$("#app-configuration").open) showMessage("应用工作台暂时无法读取，请稍后刷新。", "error");
       }
     } catch (error) { if (error.status === 401 || error.status === 403) { state.csrf = ""; showConnection(); return; } showConnection(); showMessage("暂时无法连接本机服务，请稍后再试。", "error"); }
   }
@@ -9539,14 +10723,7 @@
     if (opener && activeView === "project-tools") opener.focus({ preventScroll: true });
   });
   $("#app-configuration-open").addEventListener("click", openAppConfiguration);
-  $("#app-configuration-close").addEventListener("click", () => {
-    if (standaloneWorkbenchApp && window.chrome?.webview) {
-      window.chrome.webview.postMessage({ type: "application-workbench-close" });
-      return;
-    }
-    if (standaloneWorkbenchApp) { window.location.href = "/"; return; }
-    $("#app-configuration").close();
-  });
+  $("#app-configuration-close").addEventListener("click", () => $("#app-configuration").close());
   $("#app-configuration-refresh").addEventListener("click", async () => {
     const view = appConfiguration;
     if (!view) return;
@@ -9555,12 +10732,6 @@
   });
   $("#app-configuration").addEventListener("close", () => {
     if ($("#app-configuration").open) return;
-    document.body.classList.remove("standalone-workbench");
-    if (standaloneWorkbenchApp && state.home?.initialized) {
-      if (window.chrome?.webview) window.chrome.webview.postMessage({ type: "application-workbench-close" });
-      else window.location.href = "/";
-      return;
-    }
     const closed = appConfiguration;
     appConfiguration?.controller.abort();
     appConfiguration?.douyinReadAbort?.abort();
@@ -9617,17 +10788,28 @@
     }catch(error){$("#tool-files-status").textContent=error.message;}finally{updateFileSelection();}
   });
   $("#tool-files-tab").addEventListener("click", () => selectToolPanel(projectTools.panel === "files" ? projectTools.catalogPanel : "files"));
-  for (const [id, panel] of [["tool-catalog-tab", "public"], ["app-tools-tab", "applications"]]) {
+  for (const [index, [id, panel]] of projectToolTabs.entries()) {
     const tab = $("#" + id);
     tab.addEventListener("click", () => selectToolPanel(panel));
     tab.addEventListener("keydown", (event) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
-      const next = event.key === "Home" ? "public" : event.key === "End" ? "applications" : panel === "public" ? "applications" : "public";
+      const length = projectToolTabs.length;
+      const offset = event.key === "ArrowRight" ? 1 : -1;
+      const [nextID, next] = projectToolTabs[event.key === "Home" ? 0 : event.key === "End" ? length - 1 : (index + offset + length) % length];
       selectToolPanel(next);
-      $(next === "public" ? "#tool-catalog-tab" : "#app-tools-tab").focus();
+      $("#" + nextID).focus();
     });
   }
+  $("#agent-tool-form").addEventListener("submit", startAgentToolRun);
+  $("#agent-tool-script").addEventListener("change", () => {
+    renderAgentToolResult(projectTools.agent);
+    if ($("#agent-tool-source").open) void loadAgentToolSource(projectTools.agent);
+  });
+  $("#agent-tool-source").addEventListener("toggle", (event) => {
+    if (event.currentTarget.open) void loadAgentToolSource(projectTools.agent);
+  });
+  $("#agent-tool-cancel").addEventListener("click", () => { void updateAgentToolRun(projectTools.agent, true); });
   $("#tool-files-refresh").addEventListener("click", () => loadToolFiles(false));
   $("#tool-files-more").addEventListener("click", () => loadToolFiles(true));
   $("#tool-files-query").addEventListener("keydown", (event) => { if (event.key === "Enter") loadToolFiles(false); });
@@ -9707,7 +10889,7 @@
     window.chrome.webview.addEventListener("message", (event) => {
       const value = event.data || {};
       if (value.type === "open-public-tools") { setActiveView("project-tools"); selectToolPanel("public"); return; }
-      if (value.type === "open-douyin-project-tools" && !standaloneWorkbenchApp) {
+      if (value.type === "open-douyin-project-tools") {
         if ($("#app-configuration").open) $("#app-configuration").close();
         if ($("#app-dialog").open) $("#app-dialog").close();
         setActiveView("project-tools"); selectToolPanel("public");

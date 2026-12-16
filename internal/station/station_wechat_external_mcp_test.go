@@ -72,7 +72,7 @@ func TestWechatExternalMCPDirectoryAndSubmitOnce(t *testing.T) {
 				t.Error("MCP page lost its session")
 			}
 			if request.Params.Cursor == "" {
-				result = json.RawMessage(`{"tools":[{"name":"allowed","description":"public tool","inputSchema":{"type":"object"}},{"name":"images","inputSchema":{"type":"object"}},{"name":"denied"}],"nextCursor":"private-provider-cursor"}`)
+				result = json.RawMessage(`{"tools":[{"name":"allowed","description":"public tool synthetic-session","inputSchema":{"type":"object","examples":["synthetic-mcp-private-secret"]}},{"name":"images","inputSchema":{"type":"object"}},{"name":"denied"}],"nextCursor":"private-provider-cursor"}`)
 			} else if request.Params.Cursor == "private-provider-cursor" {
 				result = json.RawMessage(`{"tools":[{"name":"second","inputSchema":{"type":"object"}}]}`)
 			}
@@ -139,7 +139,7 @@ func TestWechatExternalMCPDirectoryAndSubmitOnce(t *testing.T) {
 		t.Fatal("MCP tools missing", err)
 	}
 	first, err := adapter.Call(t.Context(), localExternalMCPList, json.RawMessage(`{"server_id":"remote"}`))
-	if err != nil || !strings.Contains(first, "remote__allowed") || strings.Contains(first, "denied") || strings.Contains(first, "private-provider-cursor") || strings.Contains(first, secret) {
+	if err != nil || !strings.Contains(first, "remote__allowed") || strings.Contains(first, "denied") || strings.Contains(first, "private-provider-cursor") || strings.Contains(first, secret) || strings.Contains(first, "synthetic-session") {
 		t.Fatal("first page invalid", first, err)
 	}
 	var page struct {
@@ -165,5 +165,30 @@ func TestWechatExternalMCPDirectoryAndSubmitOnce(t *testing.T) {
 	images, err := adapter.Call(t.Context(), localExternalMCPCall, json.RawMessage(`{"server_id":"remote","tool":"remote__images","arguments":{}}`))
 	if err != nil || calls.Load() != 2 || !strings.Contains(images, "external-mcp-") || strings.Count(images, `"asset_id"`) != 2 || !strings.Contains(images, `"state":"completed"`) {
 		t.Fatal("multiple MCP media not preserved", images, err)
+	}
+	var view struct {
+		Media []companion.GeneratedMedia `json:"media"`
+	}
+	if json.Unmarshal([]byte(images), &view) != nil || len(view.Media) != 2 {
+		t.Fatal("missing MCP media")
+	}
+	record, index, ok := adapter.externalMCPMediaAllowed(in, view.Media[0].AssetID)
+	if !ok {
+		t.Fatal("active MCP media denied")
+	}
+	item := record.MCPMedia[index]
+	proof := externalMediaProof{fish: record.Fish, registration: record.Registration, tool: record.Tool, mcp: true, mime: item.MIME, size: item.Bytes, digest: item.SHA256}
+	if _, err := adapter.projects.externalMediaSnapshot(t.Context(), strings.NewReader("synthetic-image-one"), proof); err != nil {
+		t.Fatal("authorized image refused", err)
+	}
+	proof.size, proof.digest = int64(len(secret)), externalDigest([]byte(secret))
+	if _, err := adapter.projects.externalMediaSnapshot(t.Context(), strings.NewReader(secret), proof); err == nil {
+		t.Fatal("legacy image contains connection credential")
+	}
+	if err := os.WriteFile(path, append(registration, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := adapter.externalMCPMediaAllowed(in, view.Media[0].AssetID); ok {
+		t.Fatal("stale MCP media available")
 	}
 }

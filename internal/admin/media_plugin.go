@@ -47,12 +47,15 @@ func (m *Manager) newMediaPluginPolicy(ctx context.Context, message linuxnative.
 	if host, shared := m.sharedStationVision(); shared {
 		base.sharedVision = true
 		source := agentID(message.AccountID, message.ThreadID, message.ID, strconv.Itoa(base.source.Revision), base.fingerprint)
-		return &mediaPluginPolicy{receivedSharePolicy: base, shared: func(ctx context.Context) (string, error) {
-			check := func(ctx context.Context) error {
-				return base.Check(ctx, pluginhost.Job{Plugin: "media-understanding", Tool: "media.observe", Context: base.invocation()}, pluginhost.Capability{})
-			}
-			return host.observeSharedVision(ctx, source, prompt, images, tokens, check)
-		}}, nil
+		check := func(ctx context.Context) error {
+			return base.Check(ctx, pluginhost.Job{Plugin: "media-understanding", Tool: "media.observe", Context: base.invocation()}, pluginhost.Capability{})
+		}
+		policy, err := host.bindSharedVision(ctx, source, prompt, images, tokens, check)
+		if err != nil {
+			return nil, err
+		}
+		policy.receivedSharePolicy = base
+		return policy, nil
 	}
 	p, err := newLegacyVisualPolicy(ctx, base.store, base.source.Revision, prompt, images, tokens)
 	if err != nil {

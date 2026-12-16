@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -80,6 +81,21 @@ func TestModelRouteConfiguredDestinationAndPermissionIsolation(t *testing.T) {
 	j.ConfigRevision = "0"
 	if _, err = store.ResolveModelRequest(ctx, j, cap, "vision", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("stale configuration accepted")
+	}
+	i, err = store.SetEnabled(ctx, p.ID, i.Revision, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := prepareUpgradeFixture(t, store, i, func(manifest *Package, _ *ConfigSchema) {
+		manifest.HTTPRoutes[0].EndpointConfig = ""
+		manifest.HTTPRoutes[0].Endpoint = "https://other.example/chat/completions"
+	})
+	if _, err = store.Install(ctx, next.Token, next.Digest, next.Package.Permissions); !errors.Is(err, ErrConfigurationMigrationRequired) {
+		t.Fatal("upgrade redirected saved key", err)
+	}
+	unchanged, err := store.Installed(ctx, p.ID)
+	if err != nil || unchanged.Digest != i.Digest {
+		t.Fatal("old package lost", err)
 	}
 }
 

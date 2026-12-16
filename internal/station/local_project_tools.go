@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"wechat-bot/internal/billing"
+	"wechat-bot/internal/companion"
+	"wechat-bot/internal/deepseek"
 	"wechat-bot/internal/fishidentity"
 	"wechat-bot/internal/localasr"
 	"wechat-bot/internal/pluginhost"
@@ -28,6 +30,7 @@ import (
 const localProjectToolIdle = 5 * time.Minute
 
 type localProjectTools struct {
+	conversation    func() (*companion.Store, companion.Input, error)
 	legacyClientMu  sync.Mutex
 	legacyClient    *legacyToolClient
 	legacyMu        sync.Mutex
@@ -36,6 +39,7 @@ type localProjectTools struct {
 	mcpMu           sync.Mutex
 	mcpSessions     map[string]publicExternalMCPSession
 	home            *localHomeService
+	grants          *localToolGrantsStore
 	options         pluginruntime.Options
 	mu              sync.Mutex
 	update          sync.Mutex
@@ -63,29 +67,52 @@ type localProjectToolHost struct {
 }
 
 type localProjectToolView struct {
-	DirectoryPackage   bool                         `json:"directory_package"`
-	Backends           []pluginhost.ToolBackendView `json:"backends,omitempty"`
-	PackageVersion     string                       `json:"package_version,omitempty"`
-	PackageDigest      string                       `json:"package_digest,omitempty"`
-	PackagePermissions []string                     `json:"package_permissions,omitempty"`
-	ExternalPackage    bool                         `json:"external_package,omitempty"`
-	Host               string                       `json:"host,omitempty"`
-	ID                 string                       `json:"id"`
-	Name               string                       `json:"name"`
-	CatalogAvailable   bool                         `json:"catalog_available"`
-	RuntimeReady       bool                         `json:"runtime_ready"`
-	Busy               bool                         `json:"busy"`
-	PDFReady           bool                         `json:"pdf_ready"`
-	UpdateAvailable    bool                         `json:"update_available"`
-	Installed          bool                         `json:"installed"`
-	Enabled            bool                         `json:"enabled"`
-	Revision           int                          `json:"revision"`
-	State              string                       `json:"state"`
-	Reason             string                       `json:"reason,omitempty"`
-	VoiceProfiles      []localRVCVoice              `json:"voice_profiles,omitempty"`
-	SpeechVoices       []localTTSVoice              `json:"speech_voices,omitempty"`
-	AudioModels        []localAudioCppModelView     `json:"audio_models,omitempty"`
-	Workflows          []localComfyWorkflowView     `json:"workflows,omitempty"`
+	NativeComfy          *workshopReview              `json:"native_comfy,omitempty"`
+	NativeDocumentOutput *workshopReview              `json:"native_document_output,omitempty"`
+	NativeTTS            *workshopReview              `json:"native_tts,omitempty"`
+	NativeMedia          *workshopReview              `json:"native_media,omitempty"`
+	NativeRVC            *workshopReview              `json:"native_rvc,omitempty"`
+	NativeVoice          *workshopReview              `json:"native_voice,omitempty"`
+	NativeASR            *workshopReview              `json:"native_asr,omitempty"`
+	NativeReader         *workshopReview              `json:"native_reader,omitempty"`
+	NativeAudio          *workshopReview              `json:"native_audio,omitempty"`
+	NativeDocument       *workshopReview              `json:"native_document,omitempty"`
+	NativeProject        *projectReview               `json:"native_project,omitempty"`
+	Native               *nativeComponentStatus       `json:"native,omitempty"`
+	InstalledDigest      string                       `json:"installed_digest,omitempty"`
+	InstalledVersion     string                       `json:"installed_version,omitempty"`
+	Transport            string                       `json:"installed_transport,omitempty"`
+	Authorized           bool                         `json:"authorized"`
+	DependenciesReady    bool                         `json:"dependencies_ready"`
+	DependencyIssue      string                       `json:"dependency_issue,omitempty"`
+	DependencyID         string                       `json:"dependency_id,omitempty"`
+	DeclaredCapabilities []string                     `json:"declared_capabilities,omitempty"`
+	PendingCapabilities  []string                     `json:"pending_capabilities,omitempty"`
+	BusinessState        string                       `json:"business_state,omitempty"`
+	CatalogState         string                       `json:"catalog_state,omitempty"`
+	DirectoryPackage     bool                         `json:"directory_package"`
+	Backends             []pluginhost.ToolBackendView `json:"backends,omitempty"`
+	PackageVersion       string                       `json:"package_version,omitempty"`
+	PackageDigest        string                       `json:"package_digest,omitempty"`
+	PackagePermissions   []string                     `json:"package_permissions,omitempty"`
+	ExternalPackage      bool                         `json:"external_package,omitempty"`
+	Host                 string                       `json:"host,omitempty"`
+	ID                   string                       `json:"id"`
+	Name                 string                       `json:"name"`
+	CatalogAvailable     bool                         `json:"catalog_available"`
+	RuntimeReady         bool                         `json:"runtime_ready"`
+	Busy                 bool                         `json:"busy"`
+	PDFReady             bool                         `json:"pdf_ready"`
+	UpdateAvailable      bool                         `json:"update_available"`
+	Installed            bool                         `json:"installed"`
+	Enabled              bool                         `json:"enabled"`
+	Revision             int                          `json:"revision"`
+	State                string                       `json:"state"`
+	Reason               string                       `json:"reason,omitempty"`
+	VoiceProfiles        []localRVCVoice              `json:"voice_profiles,omitempty"`
+	SpeechVoices         []localTTSVoice              `json:"speech_voices,omitempty"`
+	AudioModels          []localAudioCppModelView     `json:"audio_models,omitempty"`
+	Workflows            []localComfyWorkflowView     `json:"workflows,omitempty"`
 }
 
 func (s *localProjectTools) runtimeReady() bool {
@@ -238,7 +265,13 @@ func (s *localProjectTools) isActive(id string) bool {
 }
 
 func (s *localProjectTools) projectView(ctx context.Context, host *localProjectToolHost, id, name string, discovered ...map[string]discoveredToolPackage) (view localProjectToolView, err error) {
-	view = localProjectToolView{ID: id, Name: name, RuntimeReady: s.runtimeReady(), State: "not_installed"}
+	return s.projectViewFor(ctx, host, id, name, true, discovered...)
+}
+
+// Agent status is observational. In particular it must not create, migrate,
+// load or validate another caller's personal workflow directory.
+func (s *localProjectTools) projectViewFor(ctx context.Context, host *localProjectToolHost, id, name string, personal bool, discovered ...map[string]discoveredToolPackage) (view localProjectToolView, err error) {
+	view = localProjectToolView{ID: id, Name: name, RuntimeReady: s.runtimeReady(), State: "not_installed", CatalogState: "missing", BusinessState: "not_installed"}
 	var sources map[string]discoveredToolPackage
 	if len(discovered) > 0 {
 		sources = discovered[0]
@@ -247,6 +280,13 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 	}
 	defer func() {
 		_, view.DirectoryPackage = sources[id]
+		if !view.Installed && view.Native != nil {
+			view.RuntimeReady = false
+			view.BusinessState = "standalone_only"
+			if !view.Native.Verified {
+				view.BusinessState = "invalid_package"
+			}
+		}
 		if err == nil {
 			s.populateToolBackends(ctx, host, &view)
 		}
@@ -254,6 +294,22 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 	// A catalog migration placeholder is not an executable tool. Keep it visible
 	// with an actionable reason instead of reporting a ready Python runtime.
 	contract, contractErr := catalog.ContractFor(id)
+	if source, ok := sources[id]; ok {
+		switch {
+		case source.Runtime.Transport == "native-cli" || source.standalone:
+			view.Native = nativePreview(source, "plugin.json")
+			view.CatalogState = view.Native.catalogState()
+		case contractErr == nil && source.digest != contract.ManifestSHA256:
+			view.CatalogState = "version_mismatch"
+		case source.Runtime.Transport == "unbound":
+			view.CatalogState = "unbound"
+		case !source.hostCompatible() || (contractErr != nil && !source.compatible()):
+			view.CatalogState = "incompatible"
+		default:
+			view.CatalogState = "manifest_compatible"
+			view.CatalogAvailable = true
+		}
+	}
 	if contractErr == nil && contract.Package.Runtime.Transport == "unbound" {
 		view.RuntimeReady = false
 		view.Reason = "该工具包尚未绑定执行后端。"
@@ -261,15 +317,12 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 			view.Reason = "本机图像和视频生成使用「ComfyUI 创作」中已登记的工作流。"
 		}
 		view.State = "not_available"
+		view.BusinessState = "unbound"
 		return view, nil
 	}
 
 	var backendBusy bool
 	var backendRunning bool
-	if s.options.CatalogDirectory != "" {
-		_, err := catalogPackageDir(s.options.CatalogDirectory, view.ID)
-		view.CatalogAvailable = err == nil
-	}
 	if id == localRVCPackage {
 		view.RuntimeReady = false
 		if host != nil && s.rvc != nil {
@@ -288,7 +341,11 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		view.RuntimeReady = false
 		view.Reason = "comfyui_backend_not_configured"
 		if host != nil && s.comfy != nil {
-			info, workflows, err := s.comfySetup(ctx, host.store.Account())
+			catalog := s.comfyShared
+			if personal {
+				catalog = s.comfySetup
+			}
+			info, workflows, err := catalog(ctx, host.store.Account())
 			view.RuntimeReady = err == nil
 			backendRunning = err == nil && info.Running
 			backendBusy = err == nil && info.Busy
@@ -362,7 +419,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		}
 	}
 	if contractErr != nil {
-		if source, ok := sources[id]; ok {
+		if source, ok := sources[id]; ok && view.Native == nil {
 			view.ExternalPackage = true
 			view.PackageVersion, view.PackageDigest = source.Version, source.digest
 			view.PackagePermissions = source.Permissions
@@ -384,10 +441,13 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		return view, err
 	}
 	view.Installed, view.Enabled, view.Revision = true, item.Enabled, item.Revision
+	view.InstalledDigest = item.Digest
+	mediaMissing := false
 	if id == localasr.PluginID && item.Enabled {
 		if _, err := s.home.localStationASRVersion(ctx); err != nil {
 			if _, visionErr := s.home.localStationVisionVersion(ctx); visionErr != nil {
 				view.RuntimeReady = false
+				mediaMissing = true
 				view.Reason = "本机媒体资源未就绪，请核对语音识别资源或配置视觉服务。"
 			}
 		}
@@ -410,7 +470,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 		options.DocumentRuntimeRoot = ""
 		grant := pluginhost.Grant{Account: host.store.Account(), Plugin: item.Package.ID, Version: item.Package.Version, Permissions: item.Permissions}
 		_, resolveErr := stationruntime.InstalledToolExecutor(host.store, options, s.home.root).Resolve(ctx, item.Package, grant)
-		view.RuntimeReady = resolveErr == nil
+		view.RuntimeReady = resolveErr == nil && !mediaMissing
 		if resolveErr != nil {
 			view.Reason = "tool_runtime_unavailable"
 		}
@@ -431,6 +491,7 @@ func (s *localProjectTools) projectView(ctx context.Context, host *localProjectT
 			view.State = "idle"
 		}
 	}
+	s.hostPreflight(ctx, host, item, &view)
 	return view, nil
 }
 
@@ -473,10 +534,12 @@ func (s *localProjectTools) packages(ctx context.Context, host *localProjectTool
 
 func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) {
 	s.toolFileRoutes(owner, mux)
-	mux.HandleFunc("POST /api/local/project-tools/{id}/balance", owner.Protect(s.publicToolBalance))
+	s.projectApprovalRoutes(owner, mux)
+	mux.HandleFunc("POST /api/local/project-tools/{id}/balance", s.toolBalanceHandler(owner, (*deepseek.Client).Balance))
 	s.visionConfigurationRoutes(owner, mux)
-	mux.HandleFunc("GET "+sharedASRRoute, owner.Protect(s.sharedASR))
-	mux.HandleFunc("POST "+sharedASRRoute, owner.Protect(s.sharedASR))
+	for _, method := range []string{"GET", "POST"} {
+		mux.HandleFunc(method+" "+sharedASRRoute, owner.Protect(func(w http.ResponseWriter, r *http.Request) { s.sharedASR(owner, w, r) }))
+	}
 	mux.HandleFunc("GET "+sharedSpeechRoute, owner.Protect(s.sharedSpeech))
 	mux.HandleFunc("POST "+sharedSpeechRoute, owner.Protect(s.sharedSpeech))
 	s.comfyDeploymentRoutes(owner, mux)
@@ -506,13 +569,26 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 			}
 		}
 		views := make([]localProjectToolView, 0, len(localProjectPackages))
-		sources := discoverToolPackages(s.options.CatalogDirectory)
-		notes := s.refreshDirectoryTools(r.Context(), host, sources)
+		scan := scanToolDirectory(s.options.CatalogDirectory)
+		sources := scan.packages
+		agent := r.URL.Query().Get("view") == "agent"
+		var notes map[string]string
+		if !agent {
+			notes = s.refreshDirectoryTools(r.Context(), host, sources)
+		}
 		for _, pkg := range s.packages(r.Context(), host, sources) {
-			view, err := s.projectView(r.Context(), host, pkg.ID, pkg.Name, sources)
+			view, err := s.projectViewFor(r.Context(), host, pkg.ID, pkg.Name, !agent, sources)
 			if err != nil {
-				websession.Fail(w, 503, "项目工具安装状态不可读")
-				return
+				view.State, view.BusinessState = "unavailable", "unavailable"
+				view.Reason = "此工具安装记录不可读。"
+				view.RuntimeReady, view.CatalogAvailable = false, false
+			}
+			if scan.conflicts[pkg.ID] {
+				view.CatalogState = "duplicate"
+				view.Reason = "有多个目录声明同一工具 ID，请保留一个版本后重新扫描。"
+			}
+			if !agent {
+				s.reviewProject(r.Context(), &view, sources[pkg.ID])
 			}
 			if note := notes[pkg.ID]; note != "" {
 				view.Reason = note
@@ -520,7 +596,11 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 			views = append(views, view)
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		websession.Respond(w, 200, map[string]any{"tools": views})
+		if agent {
+			websession.Respond(w, 200, map[string]any{"tools": agentProjectTools(views), "duplicate_ids": scan.duplicateIDs()})
+			return
+		}
+		websession.Respond(w, 200, map[string]any{"tools": views, "duplicate_ids": scan.duplicateIDs()})
 	}))
 	mux.HandleFunc("PUT /api/local/project-tools/{id}", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
@@ -551,6 +631,20 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 }
 
 func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Request, id, name string) {
+	agent := r.URL.Query().Get("view") == "agent"
+	respond := func(result map[string]any) {
+		if agent {
+			raw, _ := json.Marshal(result)
+			filtered, err := pluginhost.AgentToolChange(raw, id)
+			if err != nil {
+				websession.Fail(w, 503, "工具回执不可读")
+				return
+			}
+			websession.Respond(w, 200, json.RawMessage(filtered))
+			return
+		}
+		websession.Respond(w, 200, result)
+	}
 	var in struct {
 		Action           string `json:"action"`
 		Revision         int    `json:"revision"`
@@ -596,6 +690,11 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 	}
 	current, err := host.store.Installed(ctx, id)
 	if in.Action == "install" || in.Action == "upgrade" {
+		scan := scanToolDirectory(s.options.CatalogDirectory)
+		if scan.conflicts[id] || scan.packages[id].standalone || scan.packages[id].Runtime.Transport == "native-cli" {
+			websession.Fail(w, 409, "独立程序或重复目录不能用于安装或更新宿主工具")
+			return
+		}
 		missing := errors.Is(err, sql.ErrNoRows) || err == nil && current.Removed
 		if in.Action == "upgrade" && (err != nil || current.Removed || current.Enabled || current.Revision != in.Revision) {
 			websession.Fail(w, 409, "请先停用该工具并刷新版本，再确认更新")
@@ -605,9 +704,16 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 			websession.Fail(w, 503, "项目工具安装状态不可读")
 			return
 		}
+		if in.Action == "upgrade" {
+			busy, checkErr := host.store.HasUnfinishedJobs(ctx, id)
+			if checkErr != nil || busy || s.isActive(id) || host.controller.Status(id).ActiveCalls > 0 {
+				websession.Fail(w, 409, "请等待在途任务结束后再更新")
+				return
+			}
+		}
 		contract, contractErr := catalog.ContractFor(id)
 		if contractErr != nil {
-			source, ok := discoverToolPackages(s.options.CatalogDirectory)[id]
+			source, ok := scan.packages[id]
 			if !ok || !source.compatible() || in.PackageDigest != source.digest {
 				websession.Fail(w, 409, "工具包未就绪或版本已变化，请刷新并重新确认")
 				return
@@ -649,21 +755,21 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 			return
 		}
 		if in.Action == "ensure_ready" || in.Action == "repair" {
-			view, viewErr := s.projectView(ctx, host, id, name)
+			view, viewErr := s.projectViewFor(ctx, host, id, name, !agent)
 			if viewErr != nil {
 				websession.Fail(w, 503, "项目工具状态暂不可读")
 				return
 			}
 			state, recoverErr := s.ensureProjectToolReady(ctx, host, view, in.Action == "repair")
 			if recoverErr == nil && (state == "ready" || state == "restarted") {
-				view, viewErr = s.projectView(ctx, host, id, name)
+				view, viewErr = s.projectViewFor(ctx, host, id, name, !agent)
 				if viewErr != nil {
 					websession.Fail(w, 503, "项目工具恢复后状态暂不可读")
 					return
 				}
 			}
 			w.Header().Set("Cache-Control", "no-store")
-			websession.Respond(w, 200, projectToolRepairResult(view, state, recoverErr))
+			respond(projectToolRepairResult(view, state, recoverErr))
 			return
 		}
 		if (in.Action == "start" || in.Action == "stop" || in.Action == "restart") && !current.Enabled {
@@ -781,7 +887,11 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 			}
 		} else if id == localComfyPackage {
 			if in.Action == "enable" {
-				if _, _, checkErr := s.comfySetup(ctx, record.FishID); checkErr != nil {
+				catalog := s.comfySetup
+				if agent {
+					catalog = s.comfyShared
+				}
+				if _, _, checkErr := catalog(ctx, record.FishID); checkErr != nil {
 					websession.Fail(w, 409, checkErr.Error())
 					return
 				}
@@ -863,11 +973,11 @@ func (s *localProjectTools) changeProjectTool(w http.ResponseWriter, r *http.Req
 		websession.Fail(w, 409, "项目工具设置未保存，请核对版本、依赖和运行中的任务")
 		return
 	}
-	view, err := s.projectView(ctx, host, id, name)
+	view, err := s.projectViewFor(ctx, host, id, name, !agent)
 	if err != nil {
 		websession.Fail(w, 503, "项目工具状态暂不可读")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	websession.Respond(w, 200, map[string]any{"tool": view})
+	respond(map[string]any{"tool": view})
 }

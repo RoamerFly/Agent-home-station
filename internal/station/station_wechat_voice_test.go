@@ -289,6 +289,15 @@ func TestStationWechatVoiceTranscriptionUsesVerifiedPlayableVoice(t *testing.T) 
 		if err != nil || backend.TranscribeCalls.Load() != 1 || normalTransfers.Load() != before+1 || !strings.Contains(second, `"reused":true`) {
 			t.Fatal("audio.cpp transcription repeated", second, err)
 		}
+		audioConsent(t, f, false)
+		if tools.ValidateGenerationSources(t.Context()) == nil {
+			t.Fatal("revoked transcript available for generation")
+		}
+		audioConsent(t, f, true)
+		tools.SetTrace(direct)
+		if value, err := tools.Call(t.Context(), localAudioCppTranscribeTool, request); value != "" || err == nil || backend.TranscribeCalls.Load() != 1 || normalTransfers.Load() != before+1 {
+			t.Fatal("stale transcription replayed", value, err)
+		}
 	})
 	t.Run("audio_workshop_prepares_verified_wav_once", func(t *testing.T) {
 		if os.Getenv("AHS_LOCAL_PROJECT_AUDIO_LPAC_TEST") != "1" {
@@ -336,6 +345,23 @@ func TestStationWechatVoiceTranscriptionUsesVerifiedPlayableVoice(t *testing.T) 
 		second, err := tools.Call(t.Context(), localAudioToolName, request)
 		if err != nil || !strings.Contains(second, `"reused":true`) || originalTransfers.Load() != before+1 {
 			t.Fatal("audio workshop request repeated", second, err)
+		}
+		var prepared struct{ Media []companion.GeneratedMedia }
+		if json.Unmarshal([]byte(second), &prepared) != nil || len(prepared.Media) != 1 {
+			t.Fatal(second)
+		}
+		item := prepared.Media[0]
+		if !tools.canSubmitMedia(t.Context(), fileInput, item.Kind, item.AssetID) {
+			t.Fatal("verified work unavailable")
+		}
+		audioConsent(t, f, false)
+		if _, ok := tools.Media(item.ID); ok || tools.canSubmitMedia(t.Context(), fileInput, item.Kind, item.AssetID) || tools.ValidateGenerationSources(t.Context()) == nil {
+			t.Fatal("workshop stale receipt")
+		}
+		audioConsent(t, f, true)
+		tools.SetTrace(fileInput)
+		if got, err := tools.Call(t.Context(), localAudioToolName, request); got != "" || err == nil || originalTransfers.Load() != before+1 {
+			t.Fatal("revoked operation replayed", got, err)
 		}
 	})
 
@@ -431,6 +457,7 @@ func TestStationWechatVoiceTranscriptionUsesVerifiedPlayableVoice(t *testing.T) 
 		}
 	})
 	t.Run("standalone_audio_uses_verified_original", func(t *testing.T) {
+		before := originalTransfers.Load()
 		blocked.Store(false)
 		var calls int
 		tools.localASR = stationLocalASR{
@@ -470,8 +497,8 @@ func TestStationWechatVoiceTranscriptionUsesVerifiedPlayableVoice(t *testing.T) 
 				t.Fatalf("unsupported or mislabelled file %s reached ASR: %s, %v", id, out, err)
 			}
 		}
-		if calls != 3 || originalTransfers.Load() != 4 {
-			t.Fatalf("unexpected transfers or ASR calls: originals=%d ASR=%d", originalTransfers.Load(), calls)
+		if calls != 3 || originalTransfers.Load()-before != 4 {
+			t.Fatalf("unexpected transfers or ASR calls: originals=%d ASR=%d", originalTransfers.Load()-before, calls)
 		}
 		blocked.Store(true)
 		if out, err := call(fileTrace("audio-mp3"), `{"message_id":"audio-mp3"}`); err == nil || out != "" || calls != 3 {

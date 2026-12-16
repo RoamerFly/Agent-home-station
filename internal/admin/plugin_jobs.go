@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"time"
 	"wechat-bot/internal/bot"
 	"wechat-bot/internal/companion"
@@ -24,7 +25,7 @@ func (m *Manager) agentTaskActive(in companion.Input) bool {
 		return true
 	}
 	if t, ok := m.agent.lookupTask(in.TaskID, in.Account, in.Thread); ok {
-		return (!m.mobileRetired || t.DeviceTask == "") && t.State != "cancelled" && t.State != "stopped"
+		return (!m.mobileRetired || t.DeviceTask == "") && t.State != "cancelled" && t.State != "stopped" && m.dailyOccurrenceAllowed(t, time.Now())
 	}
 	return false
 }
@@ -32,8 +33,49 @@ func (m *Manager) pluginRuntime() (*plugins.Runtime, error) {
 	return plugins.New(m.plugins.installed())
 }
 func (p *permittedTools) pluginTaskAllowed() bool {
+	if p.trace.Surf || p.privateSurfOrigin != nil || p.trace.Thread == "" || !p.servicePluginsAllowed() || !p.requestingTaskActive() {
+		return false
+	}
 	a := p.manager.agent.config()
-	return a.Enabled && a.TasksEnabled && !p.trace.Preview && !p.trace.Surf && p.trace.Account == p.manager.native.Account() && p.trace.Thread != "" && permittedRecipient(p.manager.Config().Config, p.trace.Thread)
+	p.manager.mu.Lock()
+	enabled := p.manager.mcp.Enabled
+	p.manager.mu.Unlock()
+	return enabled && a.TasksEnabled && (!a.ExternalOwnerOnly || p.privileged())
+}
+
+func (p *permittedTools) requestingTaskActive() bool {
+	if p.trace.TaskID == "" {
+		return true
+	}
+	task, ok := p.manager.agent.lookupTask(p.trace.TaskID, p.trace.Account, p.trace.Thread)
+	return ok && task.Sender == p.trace.Sender && p.manager.agentTaskActive(p.trace)
+}
+
+func pluginOriginMatches(t agentTask) bool {
+	if t.PluginJob == nil || t.Sender == "" {
+		return false
+	}
+	o := t.PluginJob.Origin
+	// TraceID is not persisted inside companion.Input. The outer task owns it.
+	return o != nil && o.Account == t.Account && o.Thread == t.Thread && o.Sender == t.Sender && (o.TraceID == "" || o.TraceID == t.OriginTrace)
+}
+
+func (p *permittedTools) canAccessPluginTask(t agentTask) bool {
+	if !pluginOriginMatches(t) || t.Account != p.trace.Account || t.Sender != p.trace.Sender || !p.pluginTaskAllowed() || t.OwnerRequested && !p.privileged() {
+		return false
+	}
+	if t.Thread != p.trace.Thread && !(p.privileged() && p.manager.agent.config().CrossConversation && permittedRecipient(p.manager.Config().Config, t.Thread) && p.conversationReadAllowed(t.Thread)) {
+		return false
+	}
+	return p.manager.validateTaskSource(t) == nil
+}
+
+func (p *permittedTools) existingPluginSummary(t agentTask, name string) (string, error) {
+	if t.Thread != p.trace.Thread || !p.canAccessPluginTask(t) || t.PluginJob.Ticket.Tool != name {
+		return "", toolInputError("当前会话没有这个工具任务")
+	}
+	b, _ := json.Marshal(pluginJobSummary(t))
+	return string(b), nil
 }
 func (p *permittedTools) pluginTaskTools() []mcptools.Tool {
 	if !p.pluginTaskAllowed() {
@@ -45,7 +87,7 @@ func (p *permittedTools) pluginTaskTools() []mcptools.Tool {
 	}
 }
 func pluginJobSummary(t agentTask) map[string]any {
-	return map[string]any{"task_id": t.ID, "job_id": t.PluginJob.Ticket.RemoteID, "state": t.State, "remote_state": t.PluginJob.Ticket.State, "automatic_followup": t.State == "waiting" || t.State == "pending", "cancel_state": t.PluginJob.CancelState, "instruction": "这是同一条已保存外部任务的状态，不代表微信已发送。等待完成后自动交付原会话，不重新创建；也可以查询plugin_job_status或取消plugin_job_cancel。不要向群友展示内部编号。"}
+	return map[string]any{"task_id": t.ID, "state": t.State, "remote_state": t.PluginJob.Ticket.State, "automatic_followup": t.State == "waiting" || t.State == "pending", "cancel_state": t.PluginJob.CancelState, "instruction": "这是同一条已保存外部任务的状态，不代表微信已发送。等待完成后自动交付原会话，不重新创建；也可以查询plugin_job_status或取消plugin_job_cancel。不要向群友展示内部编号。"}
 }
 func (p *permittedTools) startPluginJob(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	if !p.pluginTaskAllowed() {
@@ -68,8 +110,7 @@ func (p *permittedTools) startPluginJob(ctx context.Context, name string, args j
 	id := "plugin-" + agentID(p.trace.Account, p.trace.Thread, p.trace.TraceID, name)[:48]
 	for _, old := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
 		if old.PluginJob != nil && (old.ID == id || p.trace.TaskID == old.ID) {
-			b, _ := json.Marshal(pluginJobSummary(old))
-			return string(b), nil
+			return p.existingPluginSummary(old, name)
 		}
 	}
 	bridge, legacyHash, err := p.manager.externalHTTPBridge()
@@ -117,11 +158,14 @@ func (p *permittedTools) startPluginJob(ctx context.Context, name string, args j
 	// Claim the task before the POST. The claim itself is scoped and atomic.
 	a := p.manager.agent
 	a.mu.Lock()
-	if _, exists := a.data.Tasks[id]; exists {
-		old := a.data.Tasks[id]
+	old, exists := a.data.Tasks[id]
+	if !exists {
+		old, exists = a.archived[id]
+	}
+	if exists {
+		old = copyTask(old)
 		a.mu.Unlock()
-		b, _ := json.Marshal(pluginJobSummary(old))
-		return string(b), nil
+		return p.existingPluginSummary(old, name)
 	}
 	t.Updated = time.Now().UTC()
 	a.data.Tasks[id] = t
@@ -161,18 +205,16 @@ func (p *permittedTools) startPluginJob(ctx context.Context, name string, args j
 	if !saved {
 		for _, old := range a.list(t.Account, t.Thread) {
 			if old.ID == t.ID {
-				b, _ := json.Marshal(pluginJobSummary(old))
-				return string(b), nil
+				return p.existingPluginSummary(old, name)
 			}
 		}
 		return "", toolInputError("工具任务状态已改变")
 	}
-	p.manager.record(bot.Record{Event: "plugin_job_submitted", Category: "tool", ThreadID: t.Thread, MessageID: t.OriginTrace, Tool: name, Status: t.State, Reason: "plugin_job_durable_claim", Content: t.LastResult, Origin: "agent"})
+	p.manager.record(bot.Record{Event: "plugin_job_submitted", Category: "tool", Sender: t.Sender, ThreadID: t.Thread, MessageID: t.OriginTrace, Tool: name, Status: t.State, Reason: "plugin_job_durable_claim", Content: t.LastResult, Origin: "agent"})
 	if callErr != nil {
 		return "", toolInputError("plugin_job_submission_unknown")
 	}
-	b, _ := json.Marshal(pluginJobSummary(t))
-	return string(b), nil
+	return p.existingPluginSummary(t, name)
 }
 func (p *permittedTools) callPluginJob(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	var in struct {
@@ -181,18 +223,12 @@ func (p *permittedTools) callPluginJob(ctx context.Context, name string, args js
 	if json.Unmarshal(args, &in) != nil || len(in.TaskID) > 128 {
 		return "", toolInputError("工具任务参数无效")
 	}
-	var task *agentTask
-	for _, old := range p.manager.agent.list(p.trace.Account, p.trace.Thread) {
-		if old.ID == in.TaskID && old.PluginJob != nil {
-			copy := copyTask(old)
-			task = &copy
-		}
-	}
-	if task == nil || !p.workspaceExecutionAllowed() {
+	task, ok := p.manager.agent.lookupTask(in.TaskID, p.trace.Account, p.trace.Thread)
+	if !ok || task.ID != in.TaskID || !p.canAccessPluginTask(task) {
 		return "", toolInputError("当前会话没有这个工具任务")
 	}
 	if name == "plugin_job_cancel" {
-		out, err := p.manager.cancelPluginTask(ctx, *task)
+		out, err := p.manager.cancelPluginTask(ctx, task)
 		if err != nil {
 			return "", err
 		}
@@ -200,24 +236,36 @@ func (p *permittedTools) callPluginJob(ctx context.Context, name string, args js
 		return string(b), nil
 	}
 	if task.State == "cancelled" || task.State == "completed" || task.PluginJob.Ticket.State != "completed" {
-		b, _ := json.Marshal(pluginJobSummary(*task))
+		b, _ := json.Marshal(pluginJobSummary(task))
 		return string(b), nil
 	}
 	if p.trace.TaskID != task.ID || task.State != "running" {
-		b, _ := json.Marshal(pluginJobSummary(*task))
+		b, _ := json.Marshal(pluginJobSummary(task))
 		return string(b), nil
 	}
 	if task.PluginJob.LegacyConfigurationSHA256 == "" || task.PluginJob.Origin == nil {
 		return "", toolInputError("legacy_configuration_or_source_proof_missing")
 	}
-	if _, _, _, err := p.manager.externalPackageCapability(ctx, externalTaskCapability(*task)); err != nil {
-		return "", err
-	}
-	_, configurationHash, err := p.manager.externalHTTPBridge()
-	if err != nil || configurationHash != task.PluginJob.LegacyConfigurationSHA256 {
-		return "", plugins.ErrJobConfigChanged
-	}
-	if err = p.manager.validateTaskSource(*task); err != nil {
+	var err error
+	parent := ctx
+	ctx = withOutputAuthority(ctx, func(check context.Context) error {
+		if err := checkOutputAuthority(parent); err != nil {
+			return err
+		}
+		current, ok := p.manager.agent.lookupTask(task.ID, p.trace.Account, p.trace.Thread)
+		if !ok || p.trace.TaskID != task.ID || !p.canAccessPluginTask(current) || !samePluginSnapshot(current, task) || !p.enabled(task.PluginJob.Ticket.Tool) {
+			return toolInputError("任务或权限已改变，未交付结果")
+		}
+		if _, _, _, err := p.manager.externalPackageCapability(check, externalTaskCapability(task)); err != nil {
+			return err
+		}
+		bridge, hash, err := p.manager.externalHTTPBridge()
+		if err != nil || hash != task.PluginJob.LegacyConfigurationSHA256 {
+			return plugins.ErrJobConfigChanged
+		}
+		return bridge.CheckStoredTicket(task.PluginJob.Ticket)
+	})
+	if err = checkOutputAuthority(ctx); err != nil {
 		return "", err
 	}
 	if task.Delivery != nil || task.PluginJob.Prepared {
@@ -247,11 +295,15 @@ func (p *permittedTools) callPluginJob(ctx context.Context, name string, args js
 	output := task.PluginJob.Ticket.Output
 	if task.PluginJob.PollState != nil {
 		var readPolicy *externalHTTPPolicy
-		output, readPolicy, err = p.manager.externalPollCachedOutput(ctx, *task)
+		output, readPolicy, err = p.manager.externalPollCachedOutput(ctx, task)
 		if err != nil {
 			return "", err
 		}
+		jobContext := ctx
 		ctx = withOutputAuthority(ctx, func(check context.Context) error {
+			if err := checkOutputAuthority(jobContext); err != nil {
+				return err
+			}
 			return readPolicy.Check(check, pluginhost.Job{Plugin: externalHTTPPluginID, Tool: externalPollCapability, Context: readPolicy.invocation, Arguments: readPolicy.arguments}, pluginhost.Capability{})
 		})
 	}
@@ -259,8 +311,11 @@ func (p *permittedTools) callPluginJob(ctx context.Context, name string, args js
 	if err != nil {
 		return "", err
 	}
+	if err = checkOutputAuthority(ctx); err != nil {
+		return "", err
+	}
 	task.PluginJob.Prepared = true
-	if saved, err := p.manager.agent.updateSnapshot(*task); err != nil {
+	if saved, err := p.manager.agent.updateSnapshot(task); err != nil {
 		return "", err
 	} else if !saved {
 		return "", toolInputError("任务状态已改变，未交付过期结果")
@@ -386,13 +441,17 @@ func (m *Manager) claimPluginTask(task agentTask, now time.Time) (*companion.Inp
 		in.ExpectedVoiceID = job.Origin.ExpectedVoiceID
 		in.ExpectedVoiceProfile = job.Origin.ExpectedVoiceProfile
 	}
-	m.record(bot.Record{Event: "plugin_job_result_ready", Category: "tool", ThreadID: task.Thread, MessageID: task.OriginTrace, Tool: job.Ticket.Tool, Status: job.Ticket.State, Reason: "plugin_job_same_task_result", Origin: "agent"})
+	m.record(bot.Record{Event: "plugin_job_result_ready", Category: "tool", Sender: task.Sender, ThreadID: task.Thread, MessageID: task.OriginTrace, Tool: job.Ticket.Tool, Status: job.Ticket.State, Reason: "plugin_job_same_task_result", Origin: "agent"})
 	return in, nil
+}
+func samePluginSnapshot(a, b agentTask) bool {
+	return a.ID == b.ID && a.Account == b.Account && a.Sender == b.Sender && a.Thread == b.Thread && a.OwnerRequested == b.OwnerRequested && a.OriginTrace == b.OriginTrace && a.Updated.Equal(b.Updated) && a.State == b.State && reflect.DeepEqual(a.PluginJob, b.PluginJob) && reflect.DeepEqual(a.Constraints, b.Constraints) && reflect.DeepEqual(a.Delivery, b.Delivery)
 }
 func (m *Manager) cancelPluginTask(ctx context.Context, task agentTask) (agentTask, error) {
 	if task.State == "cancelled" || task.State == "completed" {
 		return task, nil
 	}
+	original := task
 	task = copyTask(task)
 	task.State = "cancelled"
 	task.LastResult = "已停止本地跟进和后续交付；正在核对远端取消能力"
@@ -408,11 +467,7 @@ func (m *Manager) cancelPluginTask(ctx context.Context, task agentTask) (agentTa
 		a.mu.Unlock()
 		return task, errors.New("任务不存在")
 	}
-	if current.State == "cancelled" {
-		a.mu.Unlock()
-		return current, nil
-	}
-	if !current.Updated.Equal(task.Updated) {
+	if !samePluginSnapshot(copyTask(current), original) {
 		a.mu.Unlock()
 		return task, errors.New("任务状态已改变，请刷新")
 	}
@@ -427,6 +482,7 @@ func (m *Manager) cancelPluginTask(ctx context.Context, task agentTask) (agentTa
 	if task.PluginJob.PollState != nil {
 		return task, nil
 	}
+	claimed := copyTask(task)
 	bound, cancel := context.WithTimeout(ctx, 10*time.Second)
 	_, err := m.callExternalJobPhase(bound, task, "cancel", json.RawMessage(`{}`))
 	cancel()
@@ -439,7 +495,7 @@ func (m *Manager) cancelPluginTask(ctx context.Context, task agentTask) (agentTa
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	current = a.data.Tasks[task.ID]
-	if current.State == "cancelled" && current.PluginJob.CancelState == "claimed" {
+	if samePluginSnapshot(copyTask(current), claimed) {
 		a.data.Tasks[task.ID] = copyTask(task)
 		if err := a.persist(); err != nil {
 			a.data.Tasks[task.ID] = current

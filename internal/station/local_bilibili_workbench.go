@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,25 +15,50 @@ import (
 	"sync"
 	"time"
 
+	biliapp "wechat-bot/connected-apps/bilibili/adapter"
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
+	"wechat-bot/internal/workbench/biliplatform"
+	"wechat-bot/internal/workbench/creatorledger"
 )
 
 // Cookie login is independent of the official publication OAuth grant.
 // Only the authenticated workstation owner can access this local controller.
+type videoPermit = biliplatform.Permit
+
 type biliWorkbench struct {
-	mu     sync.Mutex
-	dir    string
-	client *http.Client
-	qr     *biliQRLogin
+	receiptSnapshot    func(string) (creatorledger.SharedReceipts, error)
+	coordinate         func(mid, work string, in biliWorkbenchInput) (videoPermit, error)
+	mu                 sync.Mutex
+	browseSync         sync.Mutex
+	app                *biliapp.PublicApp
+	dir                string
+	client             *http.Client
+	qr                 *biliQRLogin
+	publicWorksMu      sync.RWMutex
+	publicWorks        map[string]biliPublicWork
+	publicWorksSession [32]byte
+	publicWorksMID     string
+	backoffMu          sync.Mutex
+	backoff            biliBackoff
+	backoffLoaded      bool
+	recognitionMu      sync.Mutex
+	recognitionActive  bool
+	recognitionKey     string
+	recognitionNext    time.Time
+	onLatestWork       func(cookie, mid, id string)
 }
 
 var biliBV = regexp.MustCompile(`BV[0-9A-Za-z]{10}`)
 var biliInteger = regexp.MustCompile(`^[1-9][0-9]*$`)
 var biliRequestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
-func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *http.ServeMux) {
-	b := &biliWorkbench{dir: filepath.Join(h.dataDir, "applications", "bilibili", "workbench"), client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *http.ServeMux, app *biliapp.PublicApp) {
+	b := &biliWorkbench{app: app, dir: filepath.Join(h.dataDir, "applications", "bilibili", "workbench"), client: &http.Client{Timeout: 25 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	h.biliWorkbench = b
+	b.interactionRoutes(s, mux, h)
+	b.onLatestWork = func(cookie, mid, id string) { b.scheduleLatestRecognition(h, cookie, mid, id) }
+	b.powerRoutes(s, mux, h)
 	mux.HandleFunc("POST /api/local/apps/bilibili/workbench", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		record, err := h.identity.Read()
@@ -48,20 +71,68 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 		if !websession.Decode(w, r, &in) {
 			return
 		}
+		if in.Kind == "" {
+			in.Kind = "video"
+		}
+		if in.CacheMode != "" {
+			b.browse(w, r, h, in)
+			return
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		binding, _, _ := s.Lookup(r)
 		var out any
 		if strings.HasPrefix(in.Action, "login_") {
-			out, err = b.login(r.Context(), in, binding)
+			if err = b.powerCheck(); err == nil {
+				out, err = b.login(r.Context(), in, binding)
+			}
 		} else {
-			out, err = b.execute(r.Context(), in)
+			if in.Action == "cleanup-block" {
+				out, err = b.blockCleanedAuthor(r.Context(), h.dataDir, record.FishID, record.LocalOwner.ID, in)
+			} else if in.ReviewReply {
+				out, err = b.sendReviewReply(r.Context(), h.dataDir, record.FishID, record.LocalOwner.ID, in)
+			} else {
+				if in.Kind == "video" && in.CleanupAuthor == "" && (in.Action == "like" || in.Action == "reply" || in.Action == "delete") {
+					in.afterHumanWrite = func(mid string) error {
+						ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
+						defer cancel()
+						scope := localCheckpointKey("creator-automation-v1", record.FishID, record.LocalOwner.ID, "bilibili", mid)
+						return syncBiliHumanAction(ctx, h.dataDir, scope, in)
+					}
+				}
+				out, err = b.execute(r.Context(), in)
+				if err == nil && in.CleanupAuthor != "" && biliMap(out)["state"] == "accepted" {
+					ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
+					defer cancel()
+					db, openErr := openCreatorLedger(ctx, h.dataDir)
+					if openErr == nil {
+						defer db.Close()
+						mid := biliString(biliMap(out)["account_mid"])
+						scope := localCheckpointKey("creator-automation-v1", record.FishID, record.LocalOwner.ID, "bilibili", mid)
+						openErr = recordBiliCleanup(ctx, db, scope, in, biliMap(out))
+					}
+					if openErr != nil {
+						biliMap(out)["round_warning"] = "B 站已受理删除，清理记录暂未同步"
+					}
+				}
+			}
 		}
 		if err != nil {
 			websession.Fail(w, 400, err.Error())
 			return
 		}
 		websession.Respond(w, 200, out)
+	}))
+	b.recognitionRoutes(s, mux, h)
+	note := s.Protect(func(w http.ResponseWriter, r *http.Request) { b.workNote(w, r, h) })
+	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/work-note/{id}", note)
+	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/work-note/{id}", note)
+	b.interestRoutes(s, mux, h)
+	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/media/{id}/{kind}", s.Protect(b.serveCreatorMedia))
+	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/avatar", s.Protect(b.serveCreatorAvatar))
+	mux.HandleFunc("GET "+biliCreatorCommentImageRoute, s.Protect(b.serveCreatorCommentImage))
+	mux.HandleFunc("POST /api/local/apps/bilibili/workbench/reply-drafts", s.Protect(func(w http.ResponseWriter, r *http.Request) {
+		b.draftCreatorReplies(w, r, h)
 	}))
 	mux.HandleFunc("GET /api/local/apps/bilibili/workbench/qr/{id}", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		binding, _, _ := s.Lookup(r)
@@ -78,169 +149,209 @@ func (h *localHomeService) bilibiliWorkbenchRoutes(s *websession.Store, mux *htt
 }
 
 type biliWorkbenchInput struct {
-	Action    string `json:"action"`
-	Kind      string `json:"kind"`
-	DynamicID string `json:"dynamic_id"`
-	Cursor    string `json:"cursor"`
-	Keyword   string `json:"keyword"`
-	LoginID   string `json:"login_id"`
-	Cookie    string `json:"cookie"`
-	BVID      string `json:"bvid"`
-	Root      string `json:"root"`
-	Message   string `json:"message"`
-	RequestID string `json:"request_id"`
-	Page      int    `json:"page"`
-	PageSize  int    `json:"page_size"`
-	Liked     bool   `json:"liked"`
+	Action          string   `json:"action"`
+	CacheMode       string   `json:"cache_mode,omitempty"`
+	Kind            string   `json:"kind"`
+	DynamicID       string   `json:"dynamic_id"`
+	Cursor          string   `json:"cursor"`
+	Keyword         string   `json:"keyword"`
+	LoginID         string   `json:"login_id"`
+	Cookie          string   `json:"cookie"`
+	BVID            string   `json:"bvid"`
+	Root            string   `json:"root"`
+	Target          string   `json:"target,omitempty"`
+	Message         string   `json:"message"`
+	RequestID       string   `json:"request_id"`
+	Page            int      `json:"page"`
+	PageSize        int      `json:"page_size"`
+	Sort            string   `json:"sort,omitempty"`
+	Liked           bool     `json:"liked"`
+	AccountMID      string   `json:"account_mid,omitempty"`
+	ReviewReply     bool     `json:"review_reply,omitempty"`
+	CleanupAuthors  []string `json:"cleanup_authors,omitempty"`
+	CleanupAuthor   string   `json:"cleanup_author,omitempty"`
+	CleanupByUID    bool     `json:"cleanup_by_uid,omitempty"`
+	CleanupThread   bool     `json:"cleanup_thread,omitempty"`
+	expectedMID     string
+	beforeWrite     func() error
+	verifyCleanup   func(map[string]any) error
+	afterHumanWrite func(mid string) error
 }
 
-func biliCookieValue(cookie, name string) string {
-	for _, item := range strings.Split(cookie, ";") {
-		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
-		if ok && k == name {
-			return v
-		}
-	}
-	return ""
-}
+type biliSavedSession struct{ Cookie, MID string }
 
-func (b *biliWorkbench) cookie() string {
+func (b *biliWorkbench) savedSession() biliSavedSession {
 	raw, _ := os.ReadFile(filepath.Join(b.dir, "session.json"))
-	var v struct{ Cookie string }
-	_ = json.Unmarshal(raw, &v)
-	return v.Cookie
-}
-
-func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cookie string, post bool) (map[string]any, error) {
-	var body io.Reader
-	endpoint := "https://api.bilibili.com" + path
-	method := "GET"
-	if post {
-		method = "POST"
-		body = strings.NewReader(q.Encode())
-	} else {
-		endpoint += "?" + q.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	req.Header.Set("Referer", "https://www.bilibili.com/")
-	req.Header.Set("Origin", "https://www.bilibili.com")
-	if cookie != "" {
-		req.Header.Set("Cookie", cookie)
-	}
-	if post {
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	}
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return nil, errors.New("B站连接失败，请检查连接后重试；若已提交互动，请先核对原操作结果")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("B站接口 HTTP %d", resp.StatusCode)
-	}
-	var env struct {
-		Code    *int           `json:"code"`
-		Message string         `json:"message"`
-		Data    map[string]any `json:"data"`
-	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
-	dec.UseNumber()
-	if dec.Decode(&env) != nil || env.Code == nil {
-		return nil, errors.New("B站返回格式无效")
-	}
-	if *env.Code != 0 {
-		return nil, fmt.Errorf("B站返回 %d：%s", *env.Code, env.Message)
-	}
-	return env.Data, nil
-}
-
-func biliString(v any) string {
-	switch x := v.(type) {
-	case string:
-		return x
-	case json.Number:
-		return string(x)
-	}
-	return ""
-}
-
-// IDs can exceed JavaScript's integer precision. Send platform numbers as strings.
-func biliWire(v any) any {
-	switch x := v.(type) {
-	case json.Number:
-		return string(x)
-	case map[string]any:
-		for k, v := range x {
-			x[k] = biliWire(v)
-		}
-	case []any:
-		for i, v := range x {
-			x[i] = biliWire(v)
-		}
+	var v biliSavedSession
+	if json.Unmarshal(raw, &v) != nil {
+		return biliSavedSession{}
 	}
 	return v
 }
 
-func (b *biliWorkbench) video(ctx context.Context, bvid, cookie string) (map[string]any, error) {
-	return b.api(ctx, "/x/web-interface/view", url.Values{"bvid": {bvid}}, cookie, false)
+func (b *biliWorkbench) cookie() string {
+	return b.savedSession().Cookie
+}
+
+type biliResponseError = biliplatform.ResponseError
+
+func biliCommentsClosed(err error) bool { return biliplatform.CommentsClosed(err) }
+
+func (b *biliWorkbench) platformError(err error) error {
+	if limit := biliplatform.RateLimit(err); limit != nil {
+		return b.throttlePlatform(time.Now(), limit.HTTPStatus, limit.RetryAfter)
+	}
+	return err
+}
+
+func (b *biliWorkbench) api(ctx context.Context, path string, q url.Values, cookie string, post bool) (map[string]any, error) {
+	return b.requestAPI(ctx, path, q, cookie, post, "")
+}
+
+func (b *biliWorkbench) requestAPI(ctx context.Context, path string, q url.Values, cookie string, post bool, mid string) (map[string]any, error) {
+	if err := b.powerCheck(); err != nil {
+		return nil, err
+	}
+	comment := strings.HasPrefix(path, "/x/v2/reply")
+	if comment || strings.HasPrefix(path, "/x/v2/dm/") || path == biliCleanupRelationPath || path == biliCleanupBlockPath {
+		if pause, active := b.platformBackoff(time.Now()); active {
+			return nil, pause
+		}
+	}
+	req, err := biliplatform.NewRequest(ctx, path, q, cookie, post)
+	if err != nil {
+		return nil, err
+	}
+	var data map[string]any
+	if post {
+		data, _, err = biliplatform.Submit(b.client, req, q, mid)
+	} else {
+		var raw []byte
+		raw, err = biliplatform.Raw(b.client, req)
+		if err == nil {
+			data, err = biliplatform.Decode(raw)
+		}
+	}
+	if err != nil {
+		return nil, b.platformError(err)
+	}
+	if comment {
+		b.clearExpiredPlatformBackoff()
+	}
+	return data, nil
+}
+
+func biliString(v any) string { return biliplatform.String(v) }
+func biliWire(v any) any      { return biliplatform.Wire(v) }
+
+func (b *biliWorkbench) platformReader(cookie string) biliplatform.Get {
+	return func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.api(ctx, path, q, cookie, false)
+	}
 }
 
 func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any, error) {
-	cookie := b.cookie()
+	session := b.savedSession()
+	cookie := session.Cookie
+	if in.Action != "logout" {
+		if err := b.powerCheck(); err != nil {
+			if in.Action == "status" && errors.Is(err, errBiliAppPaused) {
+				return map[string]any{"logged_in": false, "paused": true, "login_saved": cookie != ""}, nil
+			}
+			return nil, err
+		}
+	}
 	switch in.Action {
 	case "status", "login":
+		expected := session.MID
 		if in.Action == "login" {
-			cookie = strings.TrimSpace(in.Cookie)
-			if len(cookie) > 16000 || strings.ContainsAny(cookie, "\r\n") || biliCookieValue(cookie, "SESSDATA") == "" || biliCookieValue(cookie, "bili_jct") == "" {
-				return nil, errors.New("请填写含 SESSDATA 和 bili_jct 的 B站 Cookie")
+			var err error
+			cookie, err = biliplatform.LoginCookie(in.Cookie)
+			if err != nil {
+				return nil, err
 			}
+			expected = ""
 		}
 		if cookie == "" {
 			return map[string]any{"logged_in": false}, nil
 		}
-		nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+		profile, err := biliplatform.FetchProfile(ctx, b.platformReader(cookie), cookie, expected)
+		if errors.Is(err, biliplatform.ErrSignedOut) {
+			return map[string]any{"logged_in": false}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
-		if nav["isLogin"] != true {
-			return map[string]any{"logged_in": false}, nil
-		}
-		if in.Action == "login" {
+		// A successful online check also restores offline access for older logins.
+		if in.Action == "login" || session.MID == "" {
 			if err := os.MkdirAll(b.dir, 0700); err != nil {
 				return nil, err
 			}
-			raw, _ := json.Marshal(map[string]string{"Cookie": cookie})
+			raw, _ := json.Marshal(biliSavedSession{Cookie: cookie, MID: profile.MID})
 			if err := hostfile.WritePrivate(filepath.Join(b.dir, "session.json"), raw); err != nil {
 				return nil, err
 			}
-			b.qr = nil
 		}
-		return map[string]any{"logged_in": true, "name": nav["uname"], "mid": biliString(nav["mid"])}, nil
+		if in.Action == "login" {
+			b.qr = nil
+			b.publicWorksMu.Lock()
+			b.publicWorks = nil
+			b.publicWorksMu.Unlock()
+		}
+		return map[string]any{"logged_in": true, "name": profile.Name, "mid": profile.MID, "avatar": biliCreatorAvatarPath(profile.Avatar)}, nil
 	case "logout":
 		b.qr = nil
+		b.publicWorksMu.Lock()
+		b.publicWorks = nil
+		b.publicWorksMu.Unlock()
 		if err := os.Remove(filepath.Join(b.dir, "session.json")); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
 		return map[string]any{"logged_in": false}, nil
 	}
-	if in.Action != "works" && in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" {
+	if in.Action != "works" && in.Action != "video" && in.Action != "comments" && in.Action != "thread" && in.Action != "like" && in.Action != "reply" && in.Action != "delete" && in.Action != "cleanup-check" {
 		return nil, errors.New("未知B站操作")
 	}
 	if cookie == "" {
 		return nil, errors.New("请先连接B站账号，读取我的作品")
 	}
-	nav, err := b.api(ctx, "/x/web-interface/nav", nil, cookie, false)
+	profile, err := biliplatform.FetchProfile(ctx, b.platformReader(cookie), cookie, session.MID)
 	if err != nil {
 		return nil, err
 	}
-	mid := biliString(nav["mid"])
-	if nav["isLogin"] != true || !biliInteger.MatchString(mid) {
-		return nil, errors.New("B站登录已失效，请重新连接账号")
+	mid, nav := profile.MID, profile.Nav
+	if in.expectedMID != "" && in.expectedMID != mid || in.AccountMID != "" && in.AccountMID != mid {
+		return nil, errors.New("B 站账号已变化")
+	}
+	if in.Action == "cleanup-check" {
+		if in.AccountMID != mid {
+			return nil, errors.New("请先核对当前 B 站账号")
+		}
+		return b.checkCleanupAuthors(ctx, cookie, mid, nav, in.CleanupAuthors)
+	}
+	var cleanupRecord biliCleanupRecord
+	if in.CleanupAuthor != "" {
+		if in.Action != "delete" || in.Kind != "video" || in.AccountMID != mid ||
+			!validCreatorWorkID("bilibili", in.BVID) || !biliInteger.MatchString(in.CleanupAuthor) || in.CleanupAuthor == mid {
+			return nil, errors.New("空间清理的评论或作者无效")
+		}
+		in.verifyCleanup = func(row map[string]any) error {
+			if biliCommentAuthor(row) != in.CleanupAuthor {
+				return errBiliCleanupChanged
+			}
+			if !in.CleanupByUID {
+				relation, err := b.readCleanupRelation(ctx, cookie, mid, in.CleanupAuthor, nav)
+				if err != nil {
+					return err
+				}
+				if relation != "blocked" {
+					return errBiliCleanupChanged
+				}
+			}
+			event := biliEvent(in.BVID, in.Target, in.Root, mid, row)
+			cleanupRecord = biliCleanupRecord{UID: in.CleanupAuthor, Name: event.Author, SentAt: event.Time}
+			return nil
+		}
 	}
 	if in.Kind == "" {
 		in.Kind = "video"
@@ -248,12 +359,23 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 	if in.Kind != "video" && in.Kind != "dynamic" {
 		return nil, errors.New("请选择我的视频或我的动态")
 	}
+	if in.Action == "delete" && (in.Kind != "video" || in.AccountMID != mid || !biliInteger.MatchString(in.Target)) {
+		return nil, errors.New("请选择当前账号作品下要删除的评论")
+	}
 	if in.Action == "works" {
 		return b.myWorks(ctx, in, cookie, mid, nav)
 	}
-	content, err := b.ownedContent(ctx, in, cookie, mid)
-	if err != nil {
-		return nil, err
+	var content biliOwnContent
+	if in.Kind == "video" && (in.Action == "comments" || in.Action == "thread") {
+		if work := b.catalogWork(cookie, mid, in.BVID); biliInteger.MatchString(work.aid) {
+			content = biliOwnContent{OID: work.aid, Type: "1"}
+		}
+	}
+	if content.OID == "" {
+		content, err = b.ownedContent(ctx, in, cookie, mid)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if in.Action == "video" {
 		return biliWire(content.Data), nil
@@ -262,106 +384,79 @@ func (b *biliWorkbench) execute(ctx context.Context, in biliWorkbenchInput) (any
 		return nil, errors.New("该作品暂未提供评论区")
 	}
 	bvid := biliBV.FindString(in.BVID)
-	if in.Action == "like" || in.Action == "reply" {
+	if in.Action == "like" || in.Action == "reply" || in.Action == "delete" {
 		if !biliRequestID.MatchString(in.RequestID) {
 			return nil, errors.New("写操作需要稳定请求编号")
 		}
-		if !biliInteger.MatchString(in.Root) {
+		if !biliInteger.MatchString(in.Root) || in.Target != "" && !biliInteger.MatchString(in.Target) {
 			return nil, errors.New("请选择自己作品下的主评论")
 		}
 		if in.Action == "reply" && (strings.TrimSpace(in.Message) == "" || len(in.Message) > 12000) {
 			return nil, errors.New("请提供主评论编号和回复正文")
 		}
-		// Claim before any network write. An uncertain submission is never replayed.
-		hash := sha256.Sum256([]byte(in.RequestID))
-		path := filepath.Join(b.dir, "operations", hex.EncodeToString(hash[:])+".json")
+		// Claim immediately before the platform write, after read-only validation.
+		path := b.operationReceiptPath(in.RequestID)
 		normalized := in
 		normalized.Cookie = ""
 		normalized.BVID = bvid
 		args, _ := json.Marshal(normalized)
-		fp := sha256.Sum256(append([]byte(mid+"\x00"), args...))
-		fingerprint := hex.EncodeToString(fp[:])
-		if raw, err := os.ReadFile(path); err == nil {
-			var saved map[string]any
-			if json.Unmarshal(raw, &saved) != nil {
-				return nil, errors.New("原操作记录无法读取")
-			}
-			if saved["fingerprint"] != fingerprint {
-				return nil, errors.New("请求编号已用于其他操作或账号")
-			}
-			return saved, nil
+		job := biliplatform.Interaction{
+			Path: path, Args: args, MID: mid, BVID: bvid, Action: in.Action, Kind: in.Kind, DynamicID: in.DynamicID, Root: in.Root, Target: in.Target, RequestID: in.RequestID, Liked: in.Liked, Automatic: in.expectedMID != "",
+			Before: in.beforeWrite, After: in.afterHumanWrite,
+			Skipped: func(err error) bool {
+				return errors.Is(err, errBiliCleanupChanged) || errors.Is(err, errBiliCleanupThread)
+			},
+			Paused: func(err error) bool {
+				var pause biliBackoff
+				return errors.As(err, &pause) || errors.Is(err, errBiliAppPaused)
+			},
+			Missing: biliCommentTargetUnavailable,
+			Write: func(before func() error) (map[string]any, error) {
+				in.beforeWrite = before
+				return b.write(ctx, in, content, cookie, mid)
+			},
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return nil, err
+		if b.coordinate != nil {
+			job.Claim = func(work string) (videoPermit, error) { return b.coordinate(mid, work, in) }
 		}
-		pending := map[string]any{"state": "unknown", "request_id": in.RequestID, "fingerprint": fingerprint, "bvid": bvid, "dynamic_id": in.DynamicID, "kind": in.Kind, "root": in.Root, "account_mid": mid, "action": in.Action}
-		raw, _ := json.Marshal(pending)
-		if err := hostfile.WritePrivate(path, raw); err != nil {
-			return nil, err
+		if in.verifyCleanup != nil {
+			job.Cleanup = func() any { cleanupRecord.DeletedAt = time.Now().UnixMilli(); return cleanupRecord }
 		}
-		data, err := b.write(ctx, in, content, cookie)
-		if err != nil {
-			pending["error"] = err.Error()
-		} else {
-			pending["state"] = "accepted"
-			pending["result"] = biliWire(data)
-		}
-		raw, _ = json.Marshal(pending)
-		if err := hostfile.WritePrivate(path, raw); err != nil {
-			return nil, errors.New("平台操作已执行，回执保存失败；请先核对平台记录")
-		}
-		return pending, nil
+		return job.Execute(ctx)
 	}
-	if in.Page == 0 {
-		in.Page = 1
-	}
-	if in.PageSize == 0 {
-		in.PageSize = 20
-	}
-	if in.Page < 1 || in.PageSize < 1 || in.PageSize > 30 {
-		return nil, errors.New("页码需大于0；B站评论协议每页1至30条")
-	}
-	q := url.Values{"oid": {content.OID}, "type": {content.Type}, "pn": {fmt.Sprint(in.Page)}, "ps": {fmt.Sprint(in.PageSize)}, "sort": {"2"}}
-	path := "/x/v2/reply"
-	if in.Action == "thread" {
-		if !biliInteger.MatchString(in.Root) || in.PageSize > 20 {
-			return nil, errors.New("楼中楼需要主评论编号，每页最多20条")
-		}
-		q.Set("root", in.Root)
-		path += "/reply"
-	}
-	data, err := b.api(ctx, path, q, cookie, false)
-	return biliWire(data), err
+	return (biliplatform.Browse{
+		OID: content.OID, Type: content.Type, Kind: in.Kind, Action: in.Action, Root: in.Root, Sort: in.Sort, Page: in.Page, PageSize: in.PageSize,
+		Get: b.platformReader(cookie), Record: func(data map[string]any) error { return b.recordCreatorCommentReceipts(ctx, mid, bvid, data) },
+		Recent: func() []map[string]any { return b.recentBiliThreadReplies(ctx, mid, bvid, in.Root, time.Now()) },
+		Paused: func(err error) bool { var pause biliBackoff; return errors.As(err, &pause) }, Media: biliAddCommentMedia,
+	}).Read(ctx)
 }
 
-func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, content biliOwnContent, cookie string) (map[string]any, error) {
-	csrf := biliCookieValue(cookie, "bili_jct")
+func (b *biliWorkbench) operationReceiptPath(requestID string) string {
+	hash := sha256.Sum256([]byte(requestID))
+	return filepath.Join(b.dir, "operations", hex.EncodeToString(hash[:])+".json")
+}
+
+func (b *biliWorkbench) write(ctx context.Context, in biliWorkbenchInput, content biliOwnContent, cookie, mid string) (map[string]any, error) {
+	csrf := biliplatform.CSRF(cookie)
 	if csrf == "" {
 		return nil, errors.New("登录缺少 bili_jct，请重新连接")
 	}
-	q := url.Values{"csrf": {csrf}, "csrf_token": {csrf}}
-	// Check the root belongs to this video's primary comment thread.
-	thread, err := b.api(ctx, "/x/v2/reply/reply", url.Values{"oid": {content.OID}, "type": {content.Type}, "root": {in.Root}, "pn": {"1"}, "ps": {"1"}}, cookie, false)
+	write := biliplatform.CommentWrite{Action: in.Action, OID: content.OID, Type: content.Type, Root: in.Root, Target: in.Target, Liked: in.Liked, Message: strings.TrimSpace(in.Message)}
+	live, already, err := write.LiveTarget(ctx, b.platformReader(cookie), mid, in.expectedMID != "", in.verifyCleanup != nil && !in.CleanupThread)
 	if err != nil {
 		return nil, err
 	}
-	root, _ := thread["root"].(map[string]any)
-	if biliString(root["rpid"]) != in.Root || biliString(root["oid"]) != content.OID || biliString(root["type"]) != content.Type || biliString(root["root"]) != "0" {
-		return nil, errors.New("主评论与该视频不匹配")
-	}
-	q.Set("oid", content.OID)
-	q.Set("type", content.Type)
-	if in.Action == "like" {
-		q.Set("rpid", in.Root)
-		q.Set("action", "0")
-		if in.Liked {
-			q.Set("action", "1")
+	if in.verifyCleanup != nil {
+		if err := in.verifyCleanup(live); err != nil {
+			return nil, err
 		}
-		return b.api(ctx, "/x/v2/reply/action", q, cookie, true)
 	}
-	q.Set("root", in.Root)
-	q.Set("parent", in.Root)
-	q.Set("message", strings.TrimSpace(in.Message))
-	q.Set("plat", "1")
-	return b.api(ctx, "/x/v2/reply/add", q, cookie, true)
+	result, err := write.Submit(ctx, live, already, csrf, mid, in.beforeWrite, func(ctx context.Context, path string, q url.Values) (map[string]any, error) {
+		return b.requestAPI(ctx, path, q, cookie, true, mid)
+	})
+	if err == nil && in.Action == "reply" && result != nil && !already {
+		biliAddCommentMedia(biliMap(result["reply"]))
+	}
+	return result, err
 }

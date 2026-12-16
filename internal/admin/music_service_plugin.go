@@ -140,39 +140,42 @@ func (p *musicServiceControlPolicy) Validate(ctx context.Context, j pluginhost.J
 }
 
 func (p *permittedTools) controlMusicService(ctx context.Context, action string) (string, error) {
-	if action == "start" && runtime.GOOS == "windows" {
-		if _, err := p.startMusicServiceHost(ctx); err != nil {
-			return "", err
-		}
-	}
 	policy, err := p.newMusicServiceControlPolicy(ctx, action)
 	if err != nil {
 		return "", err
 	}
 	if action == "start" && runtime.GOOS == "windows" {
-		// The Windows supervisor is already bound to the installed music package
-		// by startWindowsMusic. Starting it through the plugin callback can lose
-		// the host result and strand an otherwise valid local launch.
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
+		// Recheck the original request at process admission, not only after
+		// the supervisor is running. No synthetic durable plugin job is needed.
 		base := policy.base
+		job := pluginhost.Job{Plugin: "music", Tool: musicServiceControlCapability, Context: base.invocation}
+		check := func(checkCtx context.Context) error {
+			if err := checkMusicServiceControl(ctx); err != nil {
+				return err
+			}
+			return policy.Check(checkCtx, job, pluginhost.Capability{})
+		}
+		launch := context.WithValue(ctx, musicServiceControlCheckKey{}, check)
+		if _, err := p.startMusicServiceHost(launch); err != nil {
+			return "", err
+		}
+		// Launch can select a new loopback port when the preferred one is
+		// occupied. Keep the original credentials and configuration revision.
+		endpoint, token, err := p.manager.localMusicPluginConnection(ctx)
+		if err != nil || token != base.token {
+			return "", errors.New("music_local_configuration_changed")
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
 		ready := func(probeCtx context.Context) (yueHealth, int, error) {
-			body, _, status, err := localMusicHTTP(probeCtx, "GET", base.endpoint+"/health", nil, "", base.token, accountDirectory(p.manager.native.Account()))
+			body, _, status, err := localMusicHTTP(probeCtx, "GET", endpoint+"/health", nil, "", base.token, accountDirectory(p.manager.native.Account()))
 			var health yueHealth
 			if err == nil && status == 200 && json.Unmarshal(body, &health) != nil {
 				err = yueError("yue_response_limit")
 			}
 			return health, status, err
 		}
-		if err := waitWindowsMusicReady(ctx, func(checkCtx context.Context) error {
-			if base.admin != nil {
-				return base.admin.valid(checkCtx, p.manager)
-			}
-			if !p.privileged() && !p.workspaceExecutionAllowed() {
-				return toolInputError("music_service_start_requires_owner")
-			}
-			return checkCtx.Err()
-		}, func() bool { return p.manager.windowsMusicStatus().Running }, ready, time.Second); err != nil {
+		if err := waitWindowsMusicReady(waitCtx, check, func() bool { return p.manager.windowsMusicStatus().Running }, ready, time.Second); err != nil {
 			return "", err
 		}
 		return `{"state":"ready","backend":"windows-native","ready":true}`, nil

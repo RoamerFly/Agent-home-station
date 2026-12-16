@@ -97,6 +97,16 @@ test('only an actual receipt check is shown as Agent work until the receipt arri
  assert.equal(project([wait,update,end,receipt])[0].group,'done');
  assert.equal(project([entry(1,{event:'delivery_waiting',category:'decision',status:'waiting',retry_at:at(12)}),entry(2,{event:'send_failed',category:'error',status:'failed',reason:'receipt_wait_timeout'})])[0].status,'checking_receipt');
 });
+test('late receipt without a body settles only the matching send attempt',()=>{
+ const received=entry(1,{event:'message_received',category:'received',status:'received'});
+ const wait=entry(2,{event:'delivery_waiting',category:'decision',status:'waiting',content:'同一文字',receipt_ref:'first',retry_at:at(15)});
+ const other=entry(3,{...wait,id:'3',time:at(3),receipt_ref:'second'});
+ const receipt=entry(4,{event:'message_sent',category:'sent',status:'accepted',send_id:'native-id',receipt_ref:'first'});
+ assert.equal(project([received,wait,receipt])[0].group,'done');
+ assert.equal(project([received,wait,other,receipt])[0].status,'checking_receipt');
+ assert.equal(project([received,wait,other,receipt,entry(5,{...receipt,receipt_ref:'second',id:'5',time:at(5),send_id:'second-id'})])[0].group,'done');
+});
+
 test('orphan receipt wait without an inbound turn is settled instead of shown as active forever',()=>{
  const row=entry(1,{thread_id:'wxid-owner',source_kind:'private',source:'主人',event:'delivery_waiting',category:'decision',status:'waiting',retry_at:at(12),content:'未提交的旧草稿'});
  const [round]=project([row]);
@@ -308,6 +318,25 @@ test('messages queued during an active group turn join it before and after recei
  rows=project([root,linkedQueue,received],states,Date.parse(at(4)),{loaded:true,states:{'active-root':{phase:'completed'},'new-message':{phase:'model_running'}}});
  assert.equal(rows.length,1);
  assert.equal(rows[0].group,'active');
+});
+test('an older private continuation cannot absorb a new private message',()=>{
+ const thread_id='private-owner',original='old-video';
+ const rows=project([
+  entry(1,{thread_id,message_id:original,event:'message_received',category:'received'}),
+  entry(2,{thread_id,message_id:'cancelled-followup',related_message_id:original,event:'task_followup_attached',category:'decision'}),
+  entry(3600,{thread_id,message_id:'new-private',event:'message_received',category:'received',content:'新的私聊'}),
+  entry(3601,{thread_id,message_id:'cancelled-followup',event:'round_manually_closed',category:'decision'}),
+ ],{[thread_id+'\0'+original]:{state:'waiting',active:true,updated:at(1)}},Date.parse(at(3601)));
+ assert.equal(rows.length,2);
+ assert(rows.some(round=>round.triggerMessageID===original));
+ assert(rows.some(round=>round.triggerMessageID==='new-private'));
+});
+test('an inherited active group state cannot absorb a later collection window',()=>{
+ const root=entry(1,{message_id:'group-active',event:'generation_started',category:'decision',status:'running'});
+ const later=entry(80,{message_id:'next-window',event:'message_received',category:'received'});
+ const inbox={loaded:true,states:{'group-active':{phase:'model_running'},'next-window':{phase:'received'}}};
+ const rows=project([root,later],{},Date.parse(at(80)),inbox);
+ assert.equal(rows.length,2);
 });
 test('old queued cards use a successful inbox snapshot before being settled',()=>{
  const queued=entry(1,{message_id:'old-queue',event:'message_queued',status:'queued'});

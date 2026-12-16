@@ -68,12 +68,15 @@ func (e *Engine) refreshMemoryPackets(ctx context.Context, turns []map[string]st
 					changed = true
 				}
 			}
-			var unread []map[string]any
-			if json.Unmarshal(packet["unread_messages"], &unread) == nil && len(unread) > 0 {
-				for _, row := range unread {
+			for _, key := range []string{"unread_messages", "group_timeline"} {
+				var rows []map[string]any
+				if json.Unmarshal(packet[key], &rows) != nil || len(rows) == 0 {
+					continue
+				}
+				for _, row := range rows {
 					e.refreshEmbeddedEvidence(ctx, row)
 				}
-				packet["unread_messages"], _ = json.Marshal(unread)
+				packet[key], _ = json.Marshal(rows)
 				changed = true
 			}
 		case "conversation_summary":
@@ -235,10 +238,26 @@ func (e *Engine) refreshEmbeddedEvidence(ctx context.Context, row map[string]any
 		for _, key := range []string{"text", "literal_user_text", "media_observations", "incoming_media", "runtime_context"} {
 			delete(row, key)
 		}
-		row["text"] = ""
-		row["user_text_state"] = "invalidated"
-		row["invalidated"] = true
+		invalidateEmbeddedEvidence(row)
 	}
+	if generation, ok := row["native_recall_generation"].(float64); ok {
+		raw, _ := json.Marshal(row["source"])
+		var ref SourceRef
+		if json.Unmarshal(raw, &ref) == nil && e.Store.NativeRecallGeneration(ref.Account, ref.Thread) == int(generation) {
+			allowed, err := e.Store.NativeRecallAllowed(ctx, Input{Channel: "wechat", Account: ref.Account, Thread: ref.Thread,
+				Sender: ref.Sender, TraceID: ref.MessageID, MessageTime: ref.OccurredAt, Source: &ref})
+			if allowed && err == nil {
+				return
+			}
+		}
+		invalidateEmbeddedEvidence(row)
+	}
+}
+
+func invalidateEmbeddedEvidence(row map[string]any) {
+	row["text"] = ""
+	row["user_text_state"] = "invalidated"
+	row["invalidated"] = true
 }
 
 func (e *Engine) refreshMemoryToolValue(ctx context.Context, value any) any {

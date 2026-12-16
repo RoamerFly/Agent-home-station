@@ -6,29 +6,30 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sync"
+	"time"
 
 	"wechat-bot/internal/hostfile"
 	"wechat-bot/internal/websession"
 )
 
-// localToolGrants records which general-purpose capability groups the owner has
-// handed to the companion. The home is deliberately quiet by default: only
-// memory retrieval and saved-output reading work without an explicit grant, so
-// a fresh installation cannot start processes, write outside its own workspace
-// files, or drive the local generators on its own.
+// localToolGrants records the owner's general-purpose capability groups.
 type localToolGrants struct {
-	Revision  uint64 `json:"revision"`
-	Files     bool   `json:"files"`
-	Process   bool   `json:"process"`
-	Documents bool   `json:"documents"`
-	Media     bool   `json:"media"`
+	Revision  uint64             `json:"revision"`
+	Files     bool               `json:"files"`
+	Process   bool               `json:"process"`
+	Documents bool               `json:"documents"`
+	Media     bool               `json:"media"`
+	Sources   []localSourceGrant `json:"sources,omitempty"`
 }
+
+func (g localToolGrants) equal(other localToolGrants) bool { return reflect.DeepEqual(g, other) }
 
 // defaultLocalToolGrants keeps the capabilities an existing home already had:
 // turning them off by default would silently remove work the owner relies on.
-// The record exists so the owner can withdraw a group, and a withdrawal is
-// effective from the next message.
+// File and process calls also recheck the persisted snapshot within a turn.
 func defaultLocalToolGrants() localToolGrants {
 	return localToolGrants{Files: true, Process: true, Documents: true, Media: true}
 }
@@ -45,24 +46,29 @@ func newLocalToolGrantsStore(dir string) *localToolGrantsStore {
 }
 
 func (s *localToolGrantsStore) View() localToolGrants {
+	value, _ := s.load()
+	return value
+}
+
+func (s *localToolGrantsStore) load() (localToolGrants, error) {
 	if s == nil {
-		return defaultLocalToolGrants()
+		return defaultLocalToolGrants(), nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readLocked()
 }
 
-func (s *localToolGrantsStore) readLocked() localToolGrants {
+func (s *localToolGrantsStore) readLocked() (localToolGrants, error) {
 	raw, err := os.ReadFile(s.path)
-	if err != nil {
-		return defaultLocalToolGrants()
+	if errors.Is(err, os.ErrNotExist) {
+		return defaultLocalToolGrants(), nil
 	}
-	value := defaultLocalToolGrants()
-	if json.Unmarshal(raw, &value) != nil {
-		return defaultLocalToolGrants()
+	var value localToolGrants
+	if err != nil || json.Unmarshal(raw, &value) != nil || value.Revision == 0 || !validSourceGrants(value.Sources) {
+		return localToolGrants{}, errors.New("能力授权记录不可读，已保留原文件")
 	}
-	return value
+	return value, nil
 }
 
 // Save applies a compare-and-swap on Revision so two open windows cannot
@@ -70,11 +76,28 @@ func (s *localToolGrantsStore) readLocked() localToolGrants {
 func (s *localToolGrantsStore) Save(input localToolGrants) (localToolGrants, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.readLocked()
+	current, err := s.readLocked()
+	if err != nil {
+		return current, err
+	}
 	if input.Revision != current.Revision {
 		return current, errLocalToolGrantsRevision
 	}
+	if !validSourceGrants(input.Sources) {
+		return current, errSourceGrant
+	}
 	next := input
+	// Only the server can date new source grants. Old messages cannot
+	// acquire permission by reusing the timestamp of a revoked consent.
+	next.Sources = slices.Clone(input.Sources)
+	for i, g := range next.Sources {
+		if g.Scope == "wechat" && !slices.Contains(current.Sources, g) {
+			next.Sources[i].Since = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+	}
+	if len(next.Sources) == 0 {
+		next.Sources = nil
+	}
 	next.Revision = current.Revision + 1
 	raw, err := json.Marshal(next)
 	if err != nil {
@@ -88,10 +111,19 @@ func (h *localChatService) toolGrantsRoutes(owner *websession.Store, mux *http.S
 		w.Header().Set("Cache-Control", "no-store")
 		switch r.Method {
 		case http.MethodGet:
-			websession.Respond(w, http.StatusOK, h.grants.View())
+			value, err := h.grants.load()
+			if err != nil {
+				websession.Fail(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			websession.Respond(w, http.StatusOK, value)
 		case http.MethodPut:
 			var in localToolGrants
 			if !websession.Decode(w, r, &in) {
+				return
+			}
+			if err := h.validateNewSources(r.Context(), in); err != nil {
+				websession.Fail(w, http.StatusConflict, err.Error())
 				return
 			}
 			next, err := h.grants.Save(in)
@@ -109,6 +141,10 @@ func (h *localChatService) toolGrantsRoutes(owner *websession.Store, mux *http.S
 			websession.Fail(w, http.StatusMethodNotAllowed, "不支持的请求方式")
 		}
 	}
+	mux.HandleFunc("GET /api/local/tool-grants/wechat", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		websession.Respond(w, http.StatusOK, map[string]any{"targets": h.wechatSourceTargets()})
+	}))
 	mux.HandleFunc("GET /api/local/tool-grants", owner.Protect(serve))
 	mux.HandleFunc("PUT /api/local/tool-grants", owner.Protect(serve))
 }

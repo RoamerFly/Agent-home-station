@@ -24,11 +24,12 @@ type toolRecord struct {
 }
 type stagedUpload struct {
 	linuxnative.UploadSource
-	Account       string `json:"account"`
-	Kind          string `json:"kind"`
-	AITitle       string `json:"ai_title,omitempty"`
-	AIDescription string `json:"ai_description,omitempty"`
-	AIEnabled     bool   `json:"ai_enabled"`
+	Song          *songUpload `json:"song,omitempty"`
+	Account       string      `json:"account"`
+	Kind          string      `json:"kind"`
+	AITitle       string      `json:"ai_title,omitempty"`
+	AIDescription string      `json:"ai_description,omitempty"`
+	AIEnabled     bool        `json:"ai_enabled"`
 }
 type toolData struct {
 	Version int                     `json:"version"`
@@ -168,6 +169,11 @@ func (s *toolStore) upload(source stagedUpload) error {
 	return s.change(func(data *toolData) error {
 		if len(data.Uploads) >= 1000 {
 			return errors.New("附件记录达到上限")
+		}
+		if old, ok := data.Uploads[source.ID]; ok && (old.Song != nil || source.Song != nil) {
+			if old.Song == nil || source.Song == nil || *old.Song != *source.Song || old.Account != source.Account || old.Kind != source.Kind {
+				return errors.New("song_upload_identity_conflict")
+			}
 		}
 		data.Uploads[source.ID] = source
 		return nil

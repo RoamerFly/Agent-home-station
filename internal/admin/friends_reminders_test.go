@@ -494,6 +494,9 @@ func TestOwnerCanFindAndEditOriginalReminderWithoutRecreatingIt(t *testing.T) {
 	f.manager.config.PrivateEnabled = true
 	f.manager.config.DirectIDs = []string{sender}
 	native.contacts = []map[string]any{{"roomId": "other@chatroom", "displayName": "验收群"}}
+	if err := f.manager.rememberNativeConversations(map[string]string{group: "原验收群"}); err != nil {
+		t.Fatal(err)
+	}
 	create := `{"action":"create","kind":"execute","text":"准备音乐","delay_seconds":7200,"request_key":"music"}`
 	first, err := p.Call(t.Context(), "agent_reminder", json.RawMessage(create))
 	if err != nil {
@@ -509,17 +512,23 @@ func TestOwnerCanFindAndEditOriginalReminderWithoutRecreatingIt(t *testing.T) {
 	if _, err := p.Call(t.Context(), "agent_reminder", json.RawMessage(create)); err == nil {
 		t.Fatal("reading another conversation recreated its reminder")
 	}
-	list, err := p.Call(t.Context(), "agent_reminder", json.RawMessage(`{"action":"list","scope":"account","query":"准备音乐","limit":1}`))
-	if err != nil || !strings.Contains(list, original.ID) || !strings.Contains(list, `"total":1`) {
+	list, err := p.Call(t.Context(), "agent_reminder", json.RawMessage(`{"action":"list","query":"原验收群","limit":1}`))
+	if err != nil || !strings.Contains(list, original.ID) || !strings.Contains(list, `"total":1`) ||
+		!strings.Contains(list, `"scope":"account"`) || !strings.Contains(list, `"delivery_name":"原验收群"`) {
 		t.Fatal(list, err)
 	}
 	p.SetTrace(companion.Input{Channel: "wechat", Account: "test", Thread: sender, Sender: sender, TraceID: "private-edit"})
+	local, err := p.Call(t.Context(), "agent_reminder", json.RawMessage(`{"action":"list","scope":"current"}`))
+	if err != nil || !strings.Contains(local, `"total":0`) || strings.Contains(local, original.ID) {
+		t.Fatal(local, err)
+	}
 	edit, _ := json.Marshal(map[string]any{
-		"action": "update", "scope": "account", "id": original.ID,
+		"action": "update", "id": original.ID,
 		"title": "更新标题", "text": "改用新歌曲", "delivery_group": "验收群", "delay_seconds": 10800,
 	})
-	if _, err := p.Call(t.Context(), "agent_reminder", edit); err != nil {
-		t.Fatal(err)
+	result, err := p.Call(t.Context(), "agent_reminder", edit)
+	if err != nil || !strings.Contains(result, `"delivery_name":"验收群"`) {
+		t.Fatal(result, err)
 	}
 	after, ok := f.manager.agent.lookupTask(original.ID, original.Account, group)
 	if !ok || after.OriginTrace != original.OriginTrace || after.Thread != original.Thread || after.Title != "更新标题" ||

@@ -2,12 +2,9 @@ package station
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime"
 	"os"
 	"slices"
@@ -80,6 +77,14 @@ func (t *stationAttachmentTools) callPublicExternalMCP(ctx context.Context, name
 	return t.invokePublicExternalMCP(ctx, input, servers[index], base)
 }
 
+func checkWechatMCPResult(server mcptools.ServerConfig, job stationWechatExternalHTTPJob) error {
+	raw, err := json.Marshal(map[string]any{"tools": job.Tools, "text": job.Text, "nextCursor": job.NextCursor})
+	if err != nil || mcptools.CheckStoredMCPResult(server, raw) != nil {
+		return errors.New("MCP 历史结果含受保护的连接信息，请核对原请求")
+	}
+	return nil
+}
+
 func (t *stationAttachmentTools) mcpPageJob(base stationWechatExternalHTTPJob, serverID, cursor string) stationWechatExternalHTTPJob {
 	base.Tool, base.Cursor, base.RequestHash, base.State = serverID, cursor, localCheckpointKey("mcp-list", serverID, cursor), "cursor"
 	base.ID = base.expectedID()
@@ -133,6 +138,9 @@ func (t *stationAttachmentTools) listPublicExternalMCP(ctx context.Context, in l
 		if err := t.writeExternalHTTPJob(page, nil); err != nil {
 			return "", err
 		}
+	}
+	if err := checkWechatMCPResult(server, page); err != nil {
+		return "", err
 	}
 	if in.PageOffset > len(page.Tools) {
 		return "", mcptools.ArgumentError("$.offset", "目录偏移超过当前页")
@@ -218,6 +226,9 @@ func (t *stationAttachmentTools) invokePublicExternalMCP(ctx context.Context, in
 		if previous.State == "submitting" {
 			previous.State = "needs_review"
 		}
+		if err := checkWechatMCPResult(server, previous); err != nil {
+			return "", err
+		}
 		return t.externalHTTPView(previous, in.TextOffset, in.TextLimit, true)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -302,7 +313,7 @@ func (t *stationAttachmentTools) externalMCPMediaAllowed(in companion.Input, ass
 	j, err := t.readExternalHTTPJob(id)
 	if err != nil || j.State != "completed" || index >= len(j.MCPMedia) || j.MCPMedia[index].Bytes <= 0 ||
 		!validLocalRVCHex(j.MCPMedia[index].SHA256, 64) || !strings.Contains(j.Tool, "__") ||
-		!j.MediaGrant.Equal(t.replies[in.Thread]) || !t.replyAllowed(in) || !t.externalHTTPAllowed(in, j) {
+		!j.MediaGrant.Equal(t.replies[in.Thread]) || !t.replyAllowed(in) || !t.externalHTTPAllowed(in, j) || !t.projects.currentExternalMedia(j.Fish, j.Registration) {
 		return empty, 0, false
 	}
 	return j, index, true
@@ -324,17 +335,16 @@ func (t *stationAttachmentTools) stageExternalMCP(ctx context.Context, in compan
 	}
 	defer file.Close()
 	item := j.MCPMedia[index]
-	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(file, item.Bytes+1))
-	if err != nil || n != item.Bytes || hex.EncodeToString(hash.Sum(nil)) != item.SHA256 {
-		return "", errors.New("MCP 媒体成品内容已变化")
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
+	payload, err := t.projects.externalMediaSnapshot(ctx, file, externalMediaProof{
+		fish: j.Fish, registration: j.Registration, tool: j.Tool, mcp: true,
+		mime: item.MIME, size: item.Bytes, digest: item.SHA256,
+	})
+	if err != nil {
 		return "", err
 	}
 	upload, err := wechatapp.StageMediaUpload(ctx, t.native, wechatapp.MediaUpload{
 		Account: in.Account, Filename: j.mcpMedia(index).Title, MIME: item.MIME, Bytes: item.Bytes, SHA256: item.SHA256,
-	}, file, func() bool { _, _, allowed := t.externalMCPMediaAllowed(in, asset); return allowed })
+	}, payload, func() bool { _, _, allowed := t.externalMCPMediaAllowed(in, asset); return allowed })
 	if err != nil {
 		return "", err
 	}

@@ -91,7 +91,7 @@ func ensureSharedPersonaDocument(dataDir string) error {
 		}
 		return createSharedPersonaDocument(root, content)
 	}
-	model, err := newLocalModelStore(stationAuthorityDir(dataDir)).View()
+	model, err := newLocalModelStore(dataDir).View()
 	if err != nil {
 		return err
 	}

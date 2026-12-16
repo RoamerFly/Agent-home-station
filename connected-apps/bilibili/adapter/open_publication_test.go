@@ -28,7 +28,7 @@ func TestOpenArchivePostAndViewWireContract(t *testing.T) {
 			if r.Method != http.MethodPost || r.URL.Path != "/arcopen/fn/archive/add-by-utoken" || r.URL.Query().Get("upload_token") != uploadToken {
 				t.Fatal("post target changed")
 			}
-			want := `{"title":"合成投稿","desc":"离线测试","tid":21,"tag":"生活,测试","copyright":1,"no_reprint":1}`
+			want := `{"title":"合成投稿","desc":"离线测试","tid":21,"tag":"生活,测试","copyright":1,"no_reprint":1,"cover":"https://archive.biliimg.com/bfs/archive/test.png"}`
 			if string(body) != want {
 				t.Fatalf("post body = %s", body)
 			}
@@ -43,7 +43,7 @@ func TestOpenArchivePostAndViewWireContract(t *testing.T) {
 			return nil, nil
 		}
 	})
-	resource, err := c.Post(t.Context(), uploadToken, ArchiveMetadata{Title: "合成投稿", Description: "离线测试", CategoryID: 21, Tags: []string{"生活", "测试"}, Copyright: 1, NoReprint: true})
+	resource, err := c.Post(t.Context(), uploadToken, ArchiveMetadata{Title: "合成投稿", Description: "离线测试", CategoryID: 21, Tags: []string{"生活", "测试"}, Copyright: 1, NoReprint: true, CoverURL: "https://archive.biliimg.com/bfs/archive/test.png"})
 	if err != nil || resource != resourceID {
 		t.Fatalf("post = %q, %v", resource, err)
 	}

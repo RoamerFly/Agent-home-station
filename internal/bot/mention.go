@@ -29,8 +29,8 @@ type mentionReceipt struct {
 }
 
 func (w *Worker) mentionRecallGeneration(thread string) int {
-	if c, ok := w.model.(*companion.Engine); ok && c.Store != nil && w.mentionRoom(thread) {
-		return c.Store.NativeRecallGeneration(w.source.Account(), thread)
+	if store := w.historyStore(); store != nil && (w.config.ScopeHistory || w.mentionRoom(thread)) {
+		return store.NativeRecallGeneration(w.source.Account(), thread)
 	}
 	return 0
 }
@@ -146,6 +146,11 @@ func (w *Worker) prepareMentionReceipts(ctx context.Context) error {
 		w.routeMentionReceipt(item, m)
 		if err := w.saveRuntime(); err != nil {
 			return err
+		}
+		if item.Mention != nil || item.Phase == "backlog_grouped" {
+			w.activity(Record{Event: "message_queued", Category: "received", ThreadID: m.ThreadID, Sender: m.SenderID,
+				Content: messageSummary(m), MessageID: m.ID, RelatedMessageID: item.BacklogParent, MessageTime: m.CreatedAt,
+				Status: "queued", Reason: "durable_inbox", Origin: "wechat"})
 		}
 	}
 	return w.persistErr

@@ -98,11 +98,11 @@ func TestSharedPersonaHTTPAndApplicationOverlay(t *testing.T) {
 	if _, snapshot, err := f.handler.chat.models.ClientSnapshot(); err != nil || !strings.Contains(snapshot.Persona, content) {
 		t.Fatalf("model did not inherit shared document: %q, %v", snapshot.Persona, err)
 	}
-	if _, err := (localAppPersonaStore{dir: f.dir}).Save("wechat", localAppPersona{Persona: "只在微信简短说话"}); err != nil {
+	if _, err := (localAppPersonaStore{dir: f.dir}).Save("wechat", localAppPersona{Persona: "只在微信简短说话", IncludeWorkstation: true}); err != nil {
 		t.Fatal(err)
 	}
 	_, policy, err := (localApplicationModel{store: f.handler.chat.models, app: "wechat"}).prepare("应用协议")
-	if err != nil || !strings.Contains(policy, content) || !strings.Contains(policy, "只在微信简短说话") || !strings.Contains(policy, "与主角色冲突时以主角色为准") {
+	if err != nil || !strings.Contains(policy, content) || !strings.Contains(policy, "只在微信简短说话") || !strings.Contains(policy, "在本应用的表达和创作偏好中优先") {
 		t.Fatalf("app overlay did not supplement shared role: %q, %v", policy, err)
 	}
 	_, other, err := (localApplicationModel{store: f.handler.chat.models, app: "douyin"}).prepare("应用协议")

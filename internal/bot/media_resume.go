@@ -77,9 +77,17 @@ func (w *Worker) submitMissingMedia(ctx context.Context, native resumeMissingMed
 	var status linuxnative.ToolStatus
 	err := w.guardedDeliverySubmit(callCtx, d.Input, func() error {
 		var err error
+		if !w.mediaAttemptAllowed(callCtx, d) {
+			return errMediaAuthorityChanged
+		}
 		status, err = native.ResumeMissingMediaJob(callCtx, d.ResumeOriginID, d.Key)
 		return err
 	})
+	if errors.Is(err, errMediaAuthorityChanged) {
+		d.State, d.Reason = "stopped", "media_resume_missing_not_authorized"
+		w.mediaRecord(d, "media_stopped", "decision")
+		return d.Reason
+	}
 	if errors.Is(err, ErrDeliveryCancelled) {
 		// The guard proves that no native call was entered for this new job.
 		d.State, d.Reason, d.UserCancelled = "stopped", "media_cancelled_before_native_submission", true

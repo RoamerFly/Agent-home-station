@@ -12,6 +12,8 @@ func TestActivityLogsUnapprovedReceivedTextWithoutCallingModel(t *testing.T) {
 	model := &fakeModel{answer: "answer"}
 	sender := &fakeSender{}
 	worker := newTestWorker(t, source, model, sender)
+	// Mention-only rooms suppress unrelated traffic before the activity log.
+	worker.config.GroupRules = map[string]GroupRule{message.ThreadID: {Mode: "social"}}
 	records := []Record{}
 	worker.config.Record = func(record Record) { records = append(records, record) }
 	worker.handle(context.Background(), fixtureEvent("1", message.ID, message.ThreadID, "incoming", "sync"))

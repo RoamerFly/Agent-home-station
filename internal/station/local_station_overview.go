@@ -39,6 +39,12 @@ func (t *localToolSet) callStationOverview(ctx context.Context, raw json.RawMess
 		if in.ToolID != "" {
 			return "", apphost.ErrObservationInvalid
 		}
+		if t.creatorApp != "" {
+			if in.AppID != "" && in.AppID != t.creatorApp {
+				return "", apphost.ErrNotFound
+			}
+			in.AppID = t.creatorApp
+		}
 		result, err := t.publications.applicationOverview(ctx, in.AppID)
 		if err != nil {
 			return "", err
@@ -88,8 +94,12 @@ func (h *localChatService) applicationOverview(ctx context.Context, appID string
 			continue
 		}
 		item := map[string]any{"id": app.ID, "name": app.Name, "registration": app.Registration}
-		if h.wechat != nil && app.ID == "wechat" {
-			item["switch"] = h.wechat.appPower().state()
+		state := h.applicationSwitch(app.ID)
+		item["switch"] = state
+		if state == "off" || state == "unavailable" || state == "not_registered" {
+			item["state"] = state
+			items = append(items, item)
+			continue
 		}
 		connections, err := entry.Provider.Connections(ctx)
 		if err != nil {

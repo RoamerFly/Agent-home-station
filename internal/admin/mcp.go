@@ -82,6 +82,7 @@ func redactedMCP(c mcpSettings) mcpSettings {
 }
 
 type permittedTools struct {
+	project           desktopProjectAccess
 	privateSurfOrigin *privateSurfOrigin
 	// privateMobileObservation is a host-minted, single-use capability which
 	// only exists inside one private surf claim.  It is deliberately separate
@@ -108,6 +109,7 @@ type permittedTools struct {
 	media                  map[string]companion.GeneratedMedia
 	mediaOrigin            map[string]string
 	songFollowups          []string
+	comfyObservation       taskAction
 	privateDiagnostics     bool
 	// Minted only after a trusted owner actually reads another conversation
 	// from a group. The final text is delivered to the owner privately while
@@ -123,7 +125,13 @@ type permittedTools struct {
 
 func (p *permittedTools) SetTrace(input companion.Input) {
 	p.trace = input
+	p.project = nil
+	if p.manager != nil && p.manager.projects != nil && p.privateSurfOrigin == nil {
+		p.project = p.manager.projects.session()
+		p.project.SetTrace(input)
+	}
 	p.songFollowups = nil
+	p.comfyObservation = taskAction{}
 	p.privateDiagnostics = false
 	p.privateReplyTarget = ""
 	p.privateReplyRequired = false
@@ -155,7 +163,7 @@ func (p *permittedTools) enabled(name string) bool {
 		return false
 	}
 	if name == "service_plugins" || name == "service_plugin_call" || name == "service_plugin_task" {
-		return p.servicePluginsAllowed()
+		return p.servicePluginsAllowed() && p.requestingTaskActive()
 	}
 	if capability := webServiceCapability(name); capability != "" {
 		allowed := p.installedWebCapability(context.Background(), capability) == nil && p.servicePluginsAllowed() && p.serviceWebAllowed(capability)
@@ -184,7 +192,12 @@ func (p *permittedTools) enabled(name string) bool {
 		return p.pluginTaskAllowed()
 	}
 	if name == "music_rvc_start" || name == "music_sampling_options" || name == "music_local_start" || name == "music_local_status" || name == "music_reference_inspect" || name == "music_lyrics_compare" || name == "music_service_status" {
-		return len(p.yueTools()) > 0
+		for _, tool := range p.yueTools() {
+			if tool.Name == name {
+				return true
+			}
+		}
+		return false
 	}
 	if name == "speech_synthesize" || name == "music_generate" {
 		for _, t := range p.speechTools() {
@@ -206,9 +219,15 @@ func (p *permittedTools) enabled(name string) bool {
 	if name == "web_discover" {
 		return p.trace.Surf && p.servicePluginsAllowed() && p.serviceWebAllowed("web.discover") && p.installedWebCapability(context.Background(), "web.discover") == nil
 	}
-	if name == "web_media_download" {
+	if name == "web_douyin_resolve" || name == "web_media_download" {
+		if !p.settings.WebFetchEnabled || !p.serviceWebAllowed("web.read") {
+			return false
+		}
+		if name == "web_douyin_resolve" {
+			return true
+		}
 		c := p.manager.Config().Companion.Permissions
-		return p.settings.WebFetchEnabled && (c.SendImage || c.SendVoice || c.SendVideo || c.SendFile)
+		return c.SendImage || c.SendVoice || c.SendVideo || c.SendFile
 	}
 	if name == "media_recent" || name == "media_reuse" || name == "media_history" || name == "music_library_search" {
 		return p.trace.Thread != "" && p.manager.Config().Companion.Permissions.Remember
@@ -266,6 +285,11 @@ func (p *permittedTools) List(ctx context.Context) ([]mcptools.Tool, error) {
 			}
 		}
 	}
+	if p.project != nil {
+		extra, e := p.project.List(ctx)
+		out = append(out, extra...)
+		err = errors.Join(err, e)
+	}
 	return out, err
 }
 func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMessage) (result string, callErr error) {
@@ -284,6 +308,12 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 	}()
 	if strings.HasPrefix(name, "music_") || strings.HasPrefix(name, "workspace_") || name == "wechat_recall" {
 		p.privateDiagnostics = true
+	}
+	if p.manager != nil && p.manager.projects != nil && (name == privateExternalTool || name == privateComfyTool || desktopReader(name) || strings.HasPrefix(name, "desktop_project_")) {
+		if p.project == nil {
+			return "", errors.New("未授权此会话使用本机工具")
+		}
+		return p.project.Call(ctx, name, args)
 	}
 	defer func() { p.rememberTaskAction(name, args, result, callErr) }()
 	ctx = p.mcpContext(ctx)
@@ -343,7 +373,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 		origin = "surf"
 	}
 	if strings.HasPrefix(name, "web_") {
-		p.manager.record(bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: "tool", ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: "running", Reason: "tool_started"})
+		p.manager.record(bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: "tool", Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: "running", Reason: "tool_started"})
 	}
 	defer func() {
 		if callErr == nil && p.trace.Surf && name == "web_search" {
@@ -361,7 +391,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 			case webReadName != "":
 				_, historyErr = p.manager.surfHistory.recordRead(p.trace, webReadName, webReadURL, result, callErr)
 			case name == "service_plugin_task":
-				historyErr = p.manager.surfHistory.recordReadTask(p.trace, result, callErr)
+				historyErr = p.manager.surfHistory.recordReadTask(ctx, p, result, callErr)
 			case name == "web_media_download":
 				_, historyErr = p.manager.surfHistory.recordRead(p.trace, name, webArgs.URL, result, callErr)
 			}
@@ -412,7 +442,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 					reason = mcptools.FailureDescription(callErr)
 				}
 			}
-			record := bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: category, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: status, Reason: reason, DurationMS: time.Since(started).Milliseconds(), Bytes: downloadBytes, MediaCount: len(media.Media), ToolCacheHit: media.CatalogCacheHit, ToolRequests: requests, ToolRetries: retries, ToolHTTPStatus: lastStatus, ToolCode: lastCode, ToolStage: lastStage}
+			record := bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: category, Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: status, Reason: reason, DurationMS: time.Since(started).Milliseconds(), Bytes: downloadBytes, MediaCount: len(media.Media), ToolCacheHit: media.CatalogCacheHit, ToolRequests: requests, ToolRetries: retries, ToolHTTPStatus: lastStatus, ToolCode: lastCode, ToolStage: lastStage}
 			diagnosticMu.Unlock()
 			p.manager.record(record)
 		}
@@ -421,14 +451,14 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 			if reason == "" {
 				reason = mcptools.FailureDescription(callErr)
 			}
-			p.manager.record(bot.Record{ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_failed", Category: "error", Tool: name, ToolArgs: toolArgsSummary(args), ToolCode: code, Content: name, Reason: reason, Status: "failed", Origin: "tool"})
+			p.manager.record(bot.Record{Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_failed", Category: "error", Tool: name, ToolArgs: toolArgsSummary(args), ToolCode: code, Content: name, Reason: reason, Status: "failed", Origin: "tool"})
 		}
 		if callErr == nil && !strings.HasPrefix(name, "web_") {
 			origin := "tool"
 			if name == "media_recent" || name == "media_reuse" || name == "media_history" || name == "music_library_search" {
 				origin = "local_asset"
 			}
-			p.manager.record(bot.Record{ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_succeeded", Category: "tool", Tool: name, ToolArgs: toolArgsSummary(args), Content: name, Effect: p.toolEffect(name, args, result), Status: "succeeded", Origin: origin})
+			p.manager.record(bot.Record{Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Event: "tool_call_succeeded", Category: "tool", Tool: name, ToolArgs: toolArgsSummary(args), Content: name, Effect: p.toolEffect(name, args, result), Status: "succeeded", Origin: origin})
 		}
 	}()
 	if p.privateSurfOrigin != nil {
@@ -733,7 +763,6 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 
 func (p *permittedTools) Media(id string) (companion.GeneratedMedia, bool) {
 	p.mediaMu.Lock()
-	defer p.mediaMu.Unlock()
 	out, ok := p.media[id]
 	if !ok {
 		// Accept an unambiguous asset alias only among attachments prepared in
@@ -746,6 +775,12 @@ func (p *permittedTools) Media(id string) (companion.GeneratedMedia, bool) {
 			}
 		}
 		ok = matches == 1
+	}
+	p.mediaMu.Unlock()
+	// Asset reuse locks the catalogue before registering an alias. Do not
+	// reverse that lock order while resolving a later reply.
+	if ok && !p.stagedSongAllowed(context.Background(), out, false) {
+		return companion.GeneratedMedia{}, false
 	}
 	return out, ok
 }
@@ -822,10 +857,14 @@ func (p *permittedTools) stageOutputWithAsset(ctx context.Context, output plugin
 		if err = checkOutputAuthority(ctx); err != nil {
 			return "", err
 		}
-		if err = p.manager.tools.upload(stagedUpload{UploadSource: source, Account: p.manager.native.Account(), Kind: media.Kind}); err != nil {
+		upload := stagedUpload{UploadSource: source, Account: p.manager.native.Account(), Kind: media.Kind}
+		if original != nil && original.Song != nil {
+			upload.Song = p.bindSongUpload(original)
+		}
+		if err = p.manager.tools.upload(upload); err != nil {
 			return "", err
 		}
-		item := companion.GeneratedMedia{ID: source.ID, Kind: media.Kind, Title: filename}
+		item := companion.GeneratedMedia{ID: source.ID, Kind: media.Kind, Title: filename, RequiresSourceProof: upload.Song != nil && upload.Song.AssetID == ""}
 		if original != nil {
 			item.URL = original.URL
 			item.VoiceID, item.VoiceEngine, item.VoiceProfile = original.VoiceID, original.VoiceEngine, original.VoiceProfile
@@ -840,7 +879,7 @@ func (p *permittedTools) stageOutputWithAsset(ctx context.Context, output plugin
 			originalMedia = &assetOriginal{VoiceComplete: media.Kind == "voice", Data: data, MIME: contentType, Filename: filename}
 		}
 		originals = append(originals, *originalMedia)
-		uploads = append(uploads, stagedUpload{UploadSource: source, Account: p.trace.Account, Kind: media.Kind})
+		uploads = append(uploads, upload)
 		items = append(items, item)
 	}
 	if err := checkOutputAuthority(ctx); err != nil {
@@ -884,7 +923,7 @@ func (p *permittedTools) stageOutputWithAsset(ctx context.Context, output plugin
 			required = append(required, item.ID)
 		}
 	}
-	p.manager.record(bot.Record{Event: "plugin_output_ready", Category: "tool", ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, MediaCount: len(items), Status: "succeeded", Origin: "tool"})
+	p.manager.record(bot.Record{Event: "plugin_output_ready", Category: "tool", Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, MediaCount: len(items), Status: "succeeded", Origin: "tool"})
 	result, _ := json.Marshal(map[string]any{"required_media_ids": required, "text": output.Text, "media": items, "instruction": "媒体已准备；发送时将本轮 media[].id 放入 reply.media_ids。asset_id 用于以后复用原件。"})
 	return string(result), nil
 }

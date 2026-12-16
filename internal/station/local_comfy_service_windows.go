@@ -9,32 +9,18 @@ package station
 import (
 	"errors"
 	"syscall"
-	"unsafe"
 
-	"golang.org/x/sys/windows"
+	"wechat-bot/internal/comfyui"
 )
 
 var (
-	localComfyIPHelper      = windows.NewLazySystemDLL("iphlpapi.dll")
-	localComfyExtendedTCP   = localComfyIPHelper.NewProc("GetExtendedTcpTable")
-	errLocalComfyNoListener = errors.New("station_comfyui_listener_missing")
+	errLocalComfyNoListener = comfyui.ErrNoListener
 	errLocalComfyWrongOwner = errors.New("station_comfyui_listener_owner_invalid")
 )
 
-const (
-	localComfyAFInet            = 2
-	localComfyTCPTableOwnerPID  = 3
-	localComfyTCPStateListening = 2
-)
+const localComfyTCPStateListening = 2
 
-type localComfyTCPRowOwnerPID struct {
-	State      uint32
-	LocalAddr  uint32
-	LocalPort  uint32
-	RemoteAddr uint32
-	RemotePort uint32
-	OwnerPID   uint32
-}
+type localComfyTCPRowOwnerPID = comfyui.ListenerRow
 
 func localComfyListenerOwner(port, expectedPID int) error {
 	return localIPv4ListenerOwner(port, expectedPID, false)
@@ -50,22 +36,10 @@ func localIPv4ListenerOwner(port, expectedPID int, allowWildcard bool) error {
 	if port < 1 || port > 65535 || expectedPID <= 0 {
 		return errLocalComfyWrongOwner
 	}
-	var size uint32
-	r1, _, _ := localComfyExtendedTCP.Call(0, uintptr(unsafe.Pointer(&size)), 0, localComfyAFInet, localComfyTCPTableOwnerPID, 0)
-	if syscall.Errno(r1) != windows.ERROR_INSUFFICIENT_BUFFER || size < 4 {
-		return errLocalComfyNoListener
+	rows, err := comfyui.IPv4Listeners()
+	if err != nil {
+		return err
 	}
-	buffer := make([]byte, size)
-	r1, _, callErr := localComfyExtendedTCP.Call(uintptr(unsafe.Pointer(&buffer[0])), uintptr(unsafe.Pointer(&size)), 0, localComfyAFInet, localComfyTCPTableOwnerPID, 0)
-	if r1 != 0 {
-		return callErr
-	}
-	count := *(*uint32)(unsafe.Pointer(&buffer[0]))
-	rowSize := int(unsafe.Sizeof(localComfyTCPRowOwnerPID{}))
-	if count == 0 || count > uint32((len(buffer)-4)/rowSize) {
-		return errLocalComfyNoListener
-	}
-	rows := unsafe.Slice((*localComfyTCPRowOwnerPID)(unsafe.Pointer(&buffer[4])), count)
 	return verifyLocalIPv4ListenerRows(rows, port, expectedPID, allowWildcard)
 }
 
