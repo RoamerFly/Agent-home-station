@@ -199,10 +199,15 @@ func checkIdle(base string, componentDir string, entry string) error {
 		var buf [32768]uint16
 		n := uint32(len(buf))
 		e = windows.QueryFullProcessImageName(proc, 0, &buf[0], &n)
-		windows.CloseHandle(proc)
 		if e != nil || n == 0 {
+			exited := confirmedExit(proc)
+			windows.CloseHandle(proc)
+			if exited {
+				continue
+			}
 			return fmt.Errorf("无法确认 %s 的路径，请稍后再试", name)
 		}
+		windows.CloseHandle(proc)
 		abs := windows.UTF16ToString(buf[:n])
 		rel, e := filepath.Rel(base, abs)
 		if e != nil || !filepath.IsLocal(rel) {
@@ -213,4 +218,12 @@ func checkIdle(base string, componentDir string, entry string) error {
 			return fmt.Errorf("%w，本目录中的 %s 仍在运行。请先等待任务结束或在原程序取消，再退出并重试", busyProcess, name)
 		}
 	}
+}
+
+// Check the same handle, never a reopened PID. A short-lived helper may exit
+// between the snapshot and path query. Unknown exit status still blocks a swap.
+func confirmedExit(proc windows.Handle) bool {
+	const stillActive = 259 // Windows STILL_ACTIVE
+	var code uint32
+	return windows.GetExitCodeProcess(proc, &code) == nil && code != stillActive
 }
