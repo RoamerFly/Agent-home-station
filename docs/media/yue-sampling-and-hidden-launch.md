@@ -2,7 +2,7 @@
 
 ## 无窗口启动
 
-根目录`启动大肥鱼.vbs`是GUI启动入口，保留BAT作为命令行兼容入口。BAT由cmd解释，不能保证双击时没有短暂窗口。服务从`pythonw → CREATE_NO_WINDOW → PowerShell/Python/WSL`创建，FFmpeg、FFprobe和换声子进程也不分配控制台。仅给控制台程序传`-WindowStyle Hidden`不能避免Windows Terminal接管，不能作为后台启动保证。
+`scripts/Launch-Local.vbs`是GUI启动入口，保留BAT作为命令行兼容入口。BAT由cmd解释，不能保证双击时没有短暂窗口。服务从`pythonw → CREATE_NO_WINDOW → PowerShell/Python/WSL`创建，FFmpeg、FFprobe和换声子进程也不分配控制台。仅给控制台程序传`-WindowStyle Hidden`不能避免Windows Terminal接管，不能作为后台启动保证。
 
 `Install-Local-YuE-Service.ps1`注册当前工作区的手动守护任务，没有登录/开机触发器；显式启动音乐服务时才启动守护。不会修改全局Windows Terminal设置。`Stop-Local-YuE.ps1`仍检查任务队列和进程归属后停止。
 

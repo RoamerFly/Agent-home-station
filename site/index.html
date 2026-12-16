@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="大肥鱼工作站是一款 Windows 桌面 AI 工作站。独立使用微信、哔哩哔哩、抖音工作台，按需下载文档、音频与项目开发等工具。">
+<title>大肥鱼工作站 · Agent-home-station</title>
+<link rel="icon" href="whale.webp">
+<link rel="stylesheet" href="home.css">
+<script defer src="home.js"></script>
+</head>
+<body>
+<header class="wrap">
+<a class="brand" href="index.html"><svg viewBox="0 0 54 40" width="42" aria-hidden="true"><path fill="#1364cf" d="M4 21C4 8 25 6 32 15Q39 24 44 14Q39 11 40 5Q46 5 48 11Q49 5 54 6Q54 14 49 15C48 37 11 42 5 26L17 24Q9 24 4 21Z"/><circle cx="14" cy="18" r="2" fill="white"/><path d="M23 8Q20 0 16 3M25 8Q28 1 31 4" fill="none" stroke="#24a7bf" stroke-width="3" stroke-linecap="round"/></svg>大肥鱼工作站</a>
+<nav aria-label="主导航"><a href="#downloads">下载</a><a href="#guide">安装指南</a><a href="handbook.html">使用手册</a><a href="https://github.com/RoamerFly/Agent-home-station">GitHub ↗</a></nav>
+</header>
+<main>
+<section class="hero">
+<div class="wrap intro">
+<div class="copy">
+<h1>大肥鱼工作站</h1>
+<p>让 AI 伙伴住进你的 Windows 桌面。和大肥鱼聊聊今天的想法，让她在你授权的目录里整理文档，或帮你给作品评论拟一份回复。</p>
+<div class="buttons"><a class="primary" href="#downloads">选择我的下载 <span>↓</span></a><a href="#guide">第一次安装 →</a></div>
+<small>Windows x64　·　PREVIEW_DATE 预览版</small>
+</div>
+<div class="scene" aria-hidden="true">
+<svg viewBox="0 0 600 500">
+<circle cx="310" cy="243" r="209" fill="#ffe2a0"/>
+<path fill="#fff4d5" d="M102 216h416l1 16H101zM110 184h400l3 9H108zM124 148h373l5 10H119z"/>
+<g fill="#fff" stroke="#cee4ed" stroke-width="2"><path d="M15 196q6-20 35-20q9-41 56-34q34 6 37 31q37-4 54 23z"/><path d="M409 154q9-18 29-15q9-36 42-35q34-1 45 38q32-4 39 12z"/></g>
+<g fill="none" stroke="#1b5486" stroke-linecap="round" stroke-width="4"><path d="M92 87q20-7 31 6q2-18 26-24M158 45q12-2 18 8q5-11 19-12M492 224q12-8 22-2q2-12 15-16"/></g>
+<path d="M22 340l52-21 38-6 45-45 40 3 99 61 159-44 79 11 40 31v122H22" fill="#92cfdb"/>
+<path fill="#4eabd1" d="M3 359l78-10 29-9 65-3 120 20 100-6 120-34 77 17v141H3"/>
+</svg>
+<img src="whale.webp" alt="" width="256" height="378">
+</div>
+</div>
+<svg class="sea" viewBox="0 0 1500 160" preserveAspectRatio="none" aria-hidden="true">
+<path fill="#84d7e8" d="M0 46Q133 56 325 95T813 65T1150 44T1500 17V161H0Z"/>
+<path fill="#289ecc" d="M0 61Q110 20 315 79T746 84T1098 62T1500 52V161H0Z"/>
+<path fill="#1464b6" d="M0 96Q101 42 312 88C702 183 793 3 1110 73Q1355 112 1500 47V161H0Z"/>
+<path fill="none" stroke="#9de3ec" stroke-linecap="round" stroke-width="4" d="M73 63l48-7m20 1h20M640 101l73-13m22-3 15-3m515 2 58-3m26-5 17-3"/>
+<path fill="#083b77" d="M0 118C194 50 294 135 512 131S800 48 1042 90S1360 127 1500 77V161H0Z"/>
+</svg>
+</section>
+<section class="deep" aria-label="产品功能"><div class="wrap features">
+<div><h2>工作站</h2><p>一处管理模型、记忆和工作目录。只想和大肥鱼聊天，装这一个就够了。</p></div>
+<div><h2>应用工作台</h2><p>微信、哔哩哔哩和抖音各自管理账号与任务。可以独立配置 AI，也可以连接工作站。</p></div>
+<div><h2>公共工具</h2><p>按需添加文档识别、音频剪辑或项目开发。安装工具后，文件访问范围仍由你决定。</p></div>
+</div></section>
+<section class="wrap downloads" id="downloads">
+<div class="row"><h2>选你需要的程序</h2><a href="RELEASE">全部发布文件 ↗</a></div>
+<p>点击名称下载独立 ZIP。只想用一个程序，直接解压即可。</p>
+<div class="filters" hidden role="group" aria-label="按组件类型筛选">
+<button data-kind="core" aria-pressed="true">工作站与应用</button><button data-kind="tools" aria-pressed="false">公共工具</button><button data-kind="all" aria-pressed="false">全部</button>
+</div>
+<div id="catalog">CATALOG</div>
+<div class="setup"><strong>想把多个程序装在一起？</strong><a href="SETUP">下载安装助手 ↓</a><a href="CHECKSUMS">SHA-256 校验表</a></div>
+</section>
+<section id="guide"><div class="wrap">
+<h2>第一次安装</h2>
+<ol>
+<li><strong>选好程序包</strong>单独使用时，将 ZIP 完整解压到新目录。组合安装时，先解压安装助手，把需要的 ZIP 原样放在助手旁边。</li>
+<li><strong>打开程序</strong>在单包目录打开对应的 EXE，项目开发工具从 PowerShell 运行。组合安装则双击「安装组件.exe」，选好组件和目标目录。</li>
+<li><strong>选择 AI 来源</strong>工作台连接工作站后，可选择是否继承人格。使用独立 AI 时，在应用里填写模型设置，不能继承工作站人格。</li>
+</ol>
+<p>从旧版更新？请先备份程序和数据，退出相关服务。<a href="https://github.com/RoamerFly/Agent-home-station#校验更新与回退">查看回退步骤 →</a></p>
+</div></section>
+</main>
+<footer class="wrap"><strong>Agent-home-station</strong><a href="handbook.html">使用手册</a><a href="https://github.com/RoamerFly/Agent-home-station/issues">反馈问题 ↗</a></footer>
+</body></html>

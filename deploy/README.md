@@ -2,7 +2,7 @@
 
 ## 已配置的 Windows 本机
 
-双击根目录 `启动大肥鱼.vbs` 恢复已有WSL实例并打开管理页。
+双击`scripts/Launch-Local.vbs` 恢复已有WSL实例并打开管理页。
 
 - WSL：`Ubuntu-New`，用户 `fly`。
 - 管理端：http://127.0.0.1:8081/ 。
@@ -21,7 +21,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/Start-Local-Admin.ps
   -Account background-test-20261024
 ```
 
-本机YuE按需运行 `启动大肥鱼.bat Music`。登录Windows自动启动的触发器已关闭；启动器不会重新开启它。未安装本机YuE时可单独启动管理端和微信聊天。
+本机YuE按需运行 `scripts\Launch-Local.bat Music`。登录Windows自动启动的触发器已关闭；启动器不会重新开启它。未安装本机YuE时可单独启动管理端和微信聊天。
 
 本机管理端的源代码更新入口统一为 `scripts/update_local_web.py`（在WSL内执行，先准备`dist/linux-amd64/wechat-admin`）；旧`research/scripts/update_local_web.py`仅保留兼容转发。更新前等待活动工作结束，更新后检查健康再保留近期回滚程序。独立预览历史程序清理可运行`python scripts/binary_retention.py --directory <私有运行目录>/bin --keep 3`，默认只输出清单，实际执行须指定匹配的`--apply-plan-hash`。
 
@@ -37,7 +37,7 @@ go build -o dist/wechat-admin ./cmd/wechat-admin
 
 Linux管理端使用环境变量配置：`WECHAT_ADMIN_DATA_DIR`、`WECHAT_ADMIN_LISTEN`、`WECHAT_NATIVE_URL`、`WECHAT_NATIVE_TOKEN_FILE`、`WECHAT_NATIVE_ACCOUNT`、`WECHAT_BOT_STATE_DIR`、`WECHAT_WORKSPACE_ROOT`。Windows本机启动器依赖WSL，不能作为Linux服务器的服务管理器。
 
-跨平台新机环境和按需工具安装路径见[镜像构建方案](../镜像构建方案.md)。本机启动器不会自动安装新机器的 WSL、原生微信程序或模型。
+跨平台新机环境和按需工具安装路径见[镜像构建方案](../docs/guide/镜像构建方案.md)。本机启动器不会自动安装新机器的 WSL、原生微信程序或模型。
 
 ## 容器草稿
 

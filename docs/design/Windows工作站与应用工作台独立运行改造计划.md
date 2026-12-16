@@ -341,7 +341,7 @@
 
 - 2026-12-13，从 `6a8af844` 恢复。复核开发树、远端、正式运行版本及 [Windows 构建入口](../../scripts/build_windows_component.py)。原生应用 3 个与项目工具可分别构建，B 站 0.2.15 仅有命令行评论入口。重新排序后先交付独立工作台和双 AI，保留原验收范围。正式程序未替换，未发行。
 
-- 2026-12-13，P1 从 `20061e7b` 接续。B 站 Windows 开发预览 0.2.16 新增[桌面入口](../../cmd/application-workbench/desktop_windows.go)与[内嵌界面](../../cmd/application-workbench/bili-ui/index.html)。[本机服务](../../internal/workbench/desktop/server_windows.go)按窗口会话复核来源，默认通过本机 Microsoft Edge 应用窗口打开，保留原 CLI。不需要工作站、全局 Python 或另一应用。未改变正式安装。
+- 2026-12-13，P1 从 `20061e7b` 接续。B 站 Windows 开发预览 0.2.16 新增[桌面入口](../../cmd/application-workbench/desktop_windows.go)与[内嵌界面](../../internal/stationui/static/creator-workbench.html)。[本机服务](../../internal/workbench/desktop/server_windows.go)按窗口会话复核来源，默认通过本机 Microsoft Edge 应用窗口打开，保留原 CLI。不需要工作站、全局 Python 或另一应用。未改变正式安装。
   - [独立包测试](../../scripts/test_bilibili_desktop.py)通过构建脚本生成四文件包，用临时目录和清空 PATH 的进程启动。另将四文件压成 ZIP 解压到含中文和空格的目录，核验清单与程序后复跑 CLI 和无头 Edge。已验示例、主评论最新与最热、楼中楼、双栏分页、合成 JSON 导入、正文按纯文本显示、错误文件保留旧内容、重新加载及关闭窗口后进程退出。已查看实测桌面截图。Go 测试核对无参数分派、来源与窗口凭据。应用带标签及默认构建相关测试、六项构建检查、JS 语法、相关标签 vet 与 `go vet ./...` 通过。
   - Edge 测试通过 `--desktop-stdio` 取得临时本机地址，未人工双击验证系统拉起 Edge，未验全新机器与账号登录。没有调用平台或模型，未对外发布。下一项为 P2，独立 AI 与草稿优先，紧接工作站代调。
 

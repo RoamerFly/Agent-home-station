@@ -1,6 +1,6 @@
 # Docker 运行与镜像更新（后续参考）
 
-> 2026-10-28：已改回本机 WSL 运行，暂停镜像构建与导出。当前实施选择和环境要求以[镜像构建方案](../../镜像构建方案.md)为准。以下命令留作后续参考，不是本机当前启动步骤。
+> 2026-10-28：已改回本机 WSL 运行，暂停镜像构建与导出。当前实施选择和环境要求以[镜像构建方案](镜像构建方案.md)为准。以下命令留作后续参考，不是本机当前启动步骤。
 
 `wechat-agent` 镜像一起启动管理网页和微信原生服务。`wechat-music` 是独立的可选 GPU 音乐镜像；日常聊天不加载 Torch、CUDA 或歌曲模型。
 
@@ -25,7 +25,7 @@ docker compose -f deploy/docker/compose.agent.yaml up -d --pull never
 
 ## 后续只更新镜像
 
-Windows 双击「更新Docker镜像.vbs」选择 `.tar` 文件。启动器核对同名 `.sha256`（若交付）、导入镜像、排空任务、重建服务并检查网页健康。镜像包统一携带 `wechat-agent:local` 标签，可选音乐镜像携带 `wechat-music:local`。部署参数在本机私有的 `secrets/docker-deployment.json`，不随版本覆盖。
+Windows 双击「scripts/Update-Docker.vbs」选择 `.tar` 文件。启动器核对同名 `.sha256`（若交付）、导入镜像、排空任务、重建服务并检查网页健康。镜像包统一携带 `wechat-agent:local` 标签，可选音乐镜像携带 `wechat-music:local`。部署参数在本机私有的 `secrets/docker-deployment.json`，不随版本覆盖。
 
 Linux 先在管理端暂停/排空任务，再执行：
 

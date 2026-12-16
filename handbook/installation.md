@@ -1,6 +1,10 @@
 # 安装与启动
 
-## Windows 工作站
+## Windows 独立分包
+
+在[下载页](https://roamerfly.github.io/Agent-home-station/#downloads)选择需要的 ZIP，完整解压到新目录。单独使用时直接打开包内入口。组合使用时，可以用安装助手，也可以把完整工作台目录放入 `applications`，公共工具目录放入 `publictools`。先备份旧程序和数据，不要覆盖正在使用的目录。详见[安装和摆放](https://github.com/RoamerFly/Agent-home-station#安装和摆放)。
+
+## Windows 工作站与源码构建
 
 把完整程序包解压到可写目录，双击 `AgentHomeStation.exe`。完成本机主人身份和模型设置后，即可在软件里和大肥鱼聊天。微信等应用从应用页另行接入。只构建主体时，在仓库目录执行：
 
@@ -9,7 +13,7 @@
 .\dist\local-station-preview\AgentHomeStation.exe
 ```
 
-现有微信资料的接续与选装组件见[工作站使用说明](../docs/guide/local-home-preview.md)。
+现有微信资料的接续与选装组件见[工作站使用说明](https://github.com/RoamerFly/Agent-home-station/blob/main/docs/guide/local-home-preview.md)。
 
 ## 旧版 Windows 微信便携包
 

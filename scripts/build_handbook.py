@@ -22,7 +22,7 @@ pre{padding:1rem;background:color-mix(in srgb,CanvasText 7%,Canvas)}th,td{paddin
 def page_link(slug, target):
     if target == "wiki":
         return WIKI + ("Home" if slug == "index" else slug)
-    return slug + ".html"
+    return ("handbook" if slug == "index" else slug) + ".html"
 
 
 def build(target, output):
@@ -55,9 +55,9 @@ def build(target, output):
         html = (f'<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
                 f'<meta name="viewport" content="width=device-width,initial-scale=1">'
                 f'<title>{escape(title)} · Agent-home-station</title><style>{STYLE}</style>'
-                f'<header>Agent-home-station　<a href="{REPO}">GitHub</a></header>'
+                f'<header><a href="index.html">大肥鱼工作站</a>　<a href="{REPO}">GitHub</a></header>'
                 f'<main><nav aria-label="手册目录">{nav}</nav><article>{content}</article></main></html>')
-        (output / (slug + ".html")).write_text(html, encoding="utf-8")
+        (output / page_link(slug, target)).write_text(html, encoding="utf-8")
     if target == "wiki":
         sidebar = "\n".join(f"- [{data[0]}]({page_link(slug, target)})" for slug, data in chapters.items())
         (output / "_Sidebar.md").write_text(sidebar + "\n", encoding="utf-8")

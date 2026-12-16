@@ -1,12 +1,16 @@
 # Agent-home-station · 大肥鱼工作站
 
-大肥鱼是一个可以聊天、记忆、管理项目文件和参与创作的 AI 伙伴。你可以在 Windows 上单独运行工作站，也可以只用微信、哔哩哔哩或抖音工作台。文档处理、音频剪辑等工具按需安装。
+[项目主页](https://roamerfly.github.io/Agent-home-station/) · [按用途选包](https://roamerfly.github.io/Agent-home-station/#downloads) · [使用手册](https://roamerfly.github.io/Agent-home-station/handbook.html) · [更新与回退](#校验更新与回退)
+
+大肥鱼是一位住在 Windows 桌面上的 AI 伙伴。你可以和她聊天、整理记忆，授权她在项目目录里读写文件，也可以让她在创作者工作台里整理评论、准备回复草稿。
+
+**第一次使用只需下载一个 ZIP。** 基础工作站、3 个应用工作台和 13 个公共工具都能单独启动。只想处理一份文档，可以直接下载文档工坊。想让多个工作台共用模型，再安装基础工作站。
 
 **Windows x64 · 2026-12-16 预览版 · `17012103`**
 
 [打开本次预发布](https://github.com/RoamerFly/Agent-home-station/releases/tag/windows-2026.12.16-preview.1) · [下载安装助手](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/Windows-Setup-17012103.zip) · [文件校验表](https://github.com/RoamerFly/Agent-home-station/releases/download/windows-2026.12.16-preview.1/SHA256SUMS.txt) · [全部版本](https://github.com/RoamerFly/Agent-home-station/releases)
 
-本页对应上方预发布。要查看生成这批程序的代码，请打开[构建提交](https://github.com/RoamerFly/Agent-home-station/tree/170121039fefa8d2a6ae1ed7a8f8dc84412d610b)。默认分支和本批构建提交可能不同。
+本页对应上方预发布。生成这批程序的源码见[构建提交](https://github.com/RoamerFly/Agent-home-station/tree/170121039fefa8d2a6ae1ed7a8f8dc84412d610b)。下载程序请选择 Assets 中的 ZIP。
 
 ## 从这里开始
 
@@ -18,7 +22,7 @@
 | 三个工作台共用一个模型 | 安装助手、基础工作站和所需工作台 | 工作站配置一次 AI，每个工作台分别授权连接 |
 | 让 Agent 编辑项目文件 | 再加项目开发工具 | 核对工具身份，选择项目目录，按入口批准读写操作 |
 
-在 GitHub 的 **Assets** 中选择带 `Windows-x64` 的程序包。自动生成的 **Source code** 只包含源码。单独使用时可跳过安装助手。助手 ZIP 只含安装程序、兼容清单和中文安装说明。
+在 GitHub 的 **Assets** 中选择带 `Windows-x64` 的程序包。单独使用时可跳过安装助手。助手 ZIP 只含安装程序、兼容清单和中文安装说明。
 
 ## 下载工作台
 
@@ -143,12 +147,24 @@ foreach ($line in Get-Content -LiteralPath .\SHA256SUMS.txt) {
 
 离线自检通过只说明对应程序能完成样例检查。平台登录、外部服务、模型质量和消息实际送达需要分别核实。历史回执不明时先查原平台，不要直接重发。
 
+## 仓库导航
+
+| 目录 | 内容 |
+| --- | --- |
+| [cmd](cmd/) · [internal](internal/) · [desktop](desktop/) | 程序入口、核心服务和 Windows 桌面界面 |
+| [connected-apps](connected-apps/) · [plugins](plugins/) | 平台接入和工具源码 |
+| [handbook](handbook/) · [docs](docs/) | 使用手册、设计与验收记录 |
+| [site](site/) · [网站维护](handbook/PUBLISHING.md) | GitHub Pages 项目主页、下载目录和构建步骤 |
+| [scripts](scripts/) | 构建、测试和兼容脚本 |
+
+旧版 WSL 用户如有桌面快捷方式，请将原 `启动大肥鱼.vbs`、`启动大肥鱼.bat` 分别改指 `scripts/Launch-Local.vbs`、`scripts/Launch-Local.bat`。旧 Docker 更新入口已移至 `scripts/Update-Docker.vbs`。Windows 分包用户直接打开解压出的程序。
+
 ## 验证范围与开发资料
 
 本批 17 个分包在隔离目录完成安装、离线运行及切换检查。基础工作站使用并排目录验证。五包组合使用本机模拟服务验证重启、授权与模型切换。前一批另在新建 Windows 标准用户下验证过安装与回退。尚未覆盖所有干净电脑、真实断电和全部外部服务。
 
 - [使用手册](handbook/index.md) · [应用接入与项目工具规范](docs/design/应用接入与项目工具规范.md)
-- [Windows 改造计划](https://github.com/RoamerFly/Agent-home-station/blob/170121039fefa8d2a6ae1ed7a8f8dc84412d610b/docs/design/Windows工作站与应用工作台独立运行改造计划.md) · [全面功能检查](https://github.com/RoamerFly/Agent-home-station/blob/170121039fefa8d2a6ae1ed7a8f8dc84412d610b/docs/design/Windows工作站与独立工作台全面功能检查计划.md)
-- [分包构建脚本](https://github.com/RoamerFly/Agent-home-station/blob/170121039fefa8d2a6ae1ed7a8f8dc84412d610b/scripts/build_windows_preview_set.py) · [独立安装验收脚本](https://github.com/RoamerFly/Agent-home-station/blob/170121039fefa8d2a6ae1ed7a8f8dc84412d610b/scripts/test_windows_fresh_profile.py)
+- [Windows 改造计划](docs/design/Windows工作站与应用工作台独立运行改造计划.md) · [全面功能检查](docs/design/Windows工作站与独立工作台全面功能检查计划.md)
+- [分包构建脚本](scripts/build_windows_preview_set.py) · [独立安装验收脚本](scripts/test_windows_fresh_profile.py)
 
 当前优先支持 Windows x64。仓库沿用部分兼容名称。请勿向仓库或问题报告上传密钥、登录文件、真实对话、浏览器凭据或私人模型。
