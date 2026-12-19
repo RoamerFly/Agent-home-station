@@ -88,7 +88,6 @@ func (p *permittedTools) RunScheduledWorkflow(ctx context.Context, in companion.
 	handler := dailyHandlerFor(in.ScheduledWorkflow)
 	t, ok := p.boundWorkflow(ctx)
 	if handler.run == nil || !ok {
-		p.workflowRecord("blocked", "daily_workflow_unavailable")
 		return "daily_workflow_unavailable"
 	}
 	p.manager.agent.mu.Lock()
@@ -99,22 +98,49 @@ func (p *permittedTools) RunScheduledWorkflow(ctx context.Context, in companion.
 	}
 	text, err := handler.run(p, ctx, t)
 	if err != nil {
-		p.workflowRecord("needs_review", "daily_workflow_authorization_or_storage_failed")
-		return "daily_workflow_interrupted"
+		if ctx.Err() != nil {
+			return "scheduled_workflow_cancelled"
+		}
+		return "daily_workflow_authorization_or_storage_failed"
 	}
 	if _, ok := p.boundWorkflow(ctx); !ok {
-		p.workflowRecord("blocked", "daily_workflow_binding_changed")
-		return "daily_workflow_interrupted"
+		return "daily_workflow_binding_changed"
 	}
 	args, _ := json.Marshal(map[string]string{"thread_id": taskDeliveryThread(t), "text": text, "request_key": t.dailyTextKey()})
 	if _, err := p.Call(ctx, "wechat_send_text", args); err != nil {
-		p.workflowRecord("needs_review", "daily_workflow_check_original_submission")
 		return "daily_workflow_check_original_submission"
 	}
 	// finishAgentTask reconciles the original operation. A queued operation is
 	// never treated as a receipt here, even if the tool returned success.
 	p.workflowRecord("submitted", "daily_workflow_check_receipt")
 	return "daily_workflow_check_receipt"
+}
+
+// Only stable, local explanations may reach the task card and activity log.
+// A ledger entry always takes precedence over this fallback.
+func workflowFailure(reason string) (string, string) {
+	switch reason {
+	case "scheduled_workflow_unavailable":
+		return reason, "后台执行器未接入固定流程，未开始查询，请检查微信工作台版本"
+	case "scheduled_workflow_scope_denied", "text_reply_permission_denied", "character_disabled", "unsupported_mode":
+		return "scheduled_workflow_scope_denied", "任务运行条件或文字回复权限不满足，未启动固定流程"
+	case "scheduled_workflow_thread_denied":
+		return reason, "未能验证任务会话的访问权限，未启动固定流程"
+	case "scheduled_workflow_cancelled", "yielded_to_message":
+		return "scheduled_workflow_cancelled", "本次执行被中断，未取得发送记录"
+	case "scheduled_workflow_start_failed":
+		return reason, "无法保存后台执行状态，未启动固定流程"
+	case "daily_workflow_unavailable":
+		return reason, "固定流程、任务绑定或工具授权校验未通过，未开始查询"
+	case "daily_workflow_binding_changed":
+		return reason, "投递前计划、来源或授权已改变，已停止投递"
+	case "daily_workflow_authorization_or_storage_failed":
+		return reason, "查询期间未能验证来源、权限或保存汇率记录，已停止投递"
+	case "daily_workflow_check_original_submission":
+		return reason, "发送提交未得到确认，请核对原发送记录，避免重复发送"
+	default:
+		return "daily_workflow_no_submission", "固定流程未取得投递记录，请核查执行日志和微信回执"
+	}
 }
 
 var errSnapshot = errors.New("invalid daily public snapshot")

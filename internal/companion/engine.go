@@ -369,11 +369,15 @@ func (e *Engine) Respond(ctx context.Context, input Input) (result Decision, res
 	// Only a scheduler-created occurrence can run an explicitly bound workflow.
 	// Never fall through to open-ended planning on a missing handler or failure.
 	if input.ScheduledWorkflow != "" {
-		runner, ok := e.Tools.(interface {
-			RunScheduledWorkflow(context.Context, Input) string
-		})
-		if !ok || !input.BackgroundResult || !input.SilentExecution || input.TaskID == "" || input.Mode != "direct" || input.Preview || input.Surf || !c.Permissions.ReplyText {
+		runner, ok := e.Tools.(ScheduledWorkflowRunner)
+		if !ok {
 			return blocked("scheduled_workflow_unavailable"), nil
+		}
+		if !input.BackgroundResult || !input.SilentExecution || input.TaskID == "" || input.Mode != "direct" || input.Preview || input.Surf || input.ReportOnly || !c.Permissions.ReplyText {
+			return blocked("scheduled_workflow_scope_denied"), nil
+		}
+		if ctx.Err() != nil {
+			return blocked("scheduled_workflow_cancelled"), nil
 		}
 		return Decision{Action: "silent", Reason: runner.RunScheduledWorkflow(ctx, input)}, nil
 	}

@@ -181,6 +181,9 @@ func (m *Manager) reconcileDailyText(t agentTask, now time.Time) (bool, error) {
 		t.LastResult = "本次报告未取得微信接受回执，保留原发送记录"
 	}
 	saved, saveErr := m.agent.updateSnapshot(t)
+	if saved && t.State == "needs_review" {
+		m.record(bot.Record{Event: "daily_workflow_failed", Category: "error", ThreadID: t.Thread, Sender: t.Sender, MessageID: "reminder-" + t.DailyOccurrence.ID, Status: "needs_review", Reason: "daily_reminder_receipt_unconfirmed", Content: t.LastResult, Origin: "reminder"})
+	}
 	if saved && t.State == "completed" {
 		m.record(bot.Record{Event: "daily_reminder_delivery_accepted", Category: "decision", ThreadID: t.Thread, Sender: t.Sender, MessageID: "reminder-" + t.DailyOccurrence.ID, SendID: t.DeliveryJob, Status: "accepted", Origin: "reminder"})
 	}

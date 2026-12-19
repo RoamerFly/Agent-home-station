@@ -790,10 +790,18 @@ func (w *Worker) respondCharacter(ctx context.Context, character *companion.Engi
 	if errors.As(err, &changed) {
 		return "generation_paused"
 	}
+	if input.ScheduledWorkflow != "" {
+		return taskOutcome(input, decision)
+	}
 	return ""
 }
 
 func (w *Worker) finishCharacter(ctx context.Context, character *companion.Engine, input companion.Input, decision companion.Decision, err, processingErr error, toolStarted, progressDelivered bool) {
+	// Fixed workflow results are reconciled by finishAgentTask. Do not
+	// overwrite a failure or a pending receipt with a generic silent decision.
+	if input.ScheduledWorkflow != "" && err == nil {
+		return
+	}
 	if err == nil && input.SilentExecution && w.config.AgentTaskReplyReady != nil && !w.config.AgentTaskReplyReady(input, decision) {
 		w.activity(Record{Event: "task_execution_waiting", Category: "decision", ThreadID: input.Thread, MessageID: input.TraceID, Status: "waiting", Reason: "silent_execution_pending", Origin: "agent"})
 		return

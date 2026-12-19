@@ -34,13 +34,14 @@ const history={
    const url=new URL(route.request().url());
    assert.equal(url.origin,'http://synthetic.local','offline replay attempted a non-synthetic request');
    const name=url.pathname==='/'?'index.html':path.basename(url.pathname);
-   let body=await fs.readFile(path.join(root,name));
+   const asset=path.join(root,name);
+   let body=await fs.readFile(fsSync.existsSync(asset)?asset:path.resolve('internal/stationui/static',name));
    if(name==='index.html')body=Buffer.from(body.toString().replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,''));
    await route.fulfill({body,contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'text/javascript':'text/html'});
   });
   await page.goto('http://synthetic.local');
   await page.evaluate(data=>{
-   document.querySelector('#login-view').hidden=true;document.querySelector('#app-view').hidden=false;
+   document.querySelector('#app-view').hidden=false;
    document.querySelectorAll('.page').forEach(node=>{node.hidden=node.id!=='surf';node.classList.toggle('active-page',node.id==='surf')});
    window.calls=[];
    window.WechatRounds={activityTarget:()=>null};
@@ -49,6 +50,10 @@ const history={
     if(url==='/api/surf'&&method==='GET')return {settings:{enabled:false,force_share:false,topics:['合成'],threads:[],discovery:{sources:[{id:'fixture',name:'合成来源',type:'rss',url:'https://content.example/feed',kind:'text',enabled:true}],weights:{recommendations:1},cooldown_days:7,max_sources:1,max_depth:0}},quiet_now:false,next:'',sessions:0,quiet_start:'23:00',quiet_end:'08:00',timezone:'Asia/Shanghai',share_permission:false,allowed_threads:[],items:[]};
     if(url==='/api/companion/targets'&&method==='GET')return {items:[]};
     if(url==='/api/surf/history'&&method==='GET')return data;
+    if(url==='/api/agent'&&method==='GET')return {reminders:[
+     {id:'plan',state:'waiting',title:'合成汇率提醒',owner_requested:true,reminder:{daily:{time:'09:20',timezone:'Asia/Shanghai'},workflow:'usd-cny-v1',follow_up_task_id:'round'}},
+     {id:'round',state:'needs_review',daily_occurrence:{schedule_id:'plan',scheduled_at:'2026-12-19T09:20:00+08:00'},last_result:'后台执行器未接入固定流程，未开始查询',workflow_diagnostic:'合成来源日期不符'}
+    ]};
     throw new Error('unexpected synthetic API '+method+' '+url);
    }};
   },history);
@@ -67,7 +72,7 @@ const history={
   assert.match(text,/已准备媒体/,'prepared media must remain distinct from body text');
   assert.match(text,/旧记录未保存读取范围/,'legacy visits need an explicit compatibility label');
   const initialCalls=await page.evaluate(()=>window.calls.slice());
-  const allowedReadCalls=new Set(['/api/surf','/api/companion/targets','/api/surf/history']);
+  const allowedReadCalls=new Set(['/api/surf','/api/companion/targets','/api/surf/history','/api/agent']);
   assert(initialCalls.some(call=>call.url==='/api/surf/history'),'opening history did not request synthetic history');
   assert(initialCalls.every(call=>allowedReadCalls.has(call.url)),'opening history contacted more than its metadata endpoints');
   assert(initialCalls.every(call=>call.method==='GET'),'offline history view attempted to mutate state');
@@ -85,6 +90,11 @@ const history={
     await page.screenshot({path:path.join(process.env.WECHAT_ADMIN_UI_SCREENSHOTS,`surf-history-${theme}-${width}.png`),fullPage:true});
    }
   }
+  await page.locator('#reminder-tab').evaluate(button=>button.click());
+  await page.locator('#reminder-list .reminder-card').waitFor({state:'attached'});
+  const reminder=await page.locator('#reminder-list').textContent();
+  assert.match(reminder,/未开始查询/);
+  assert.match(reminder,/合成来源日期不符/);
   assert.deepEqual(errors,[],'production surf page raised browser errors: '+errors.join('; '));
   console.log(JSON.stringify({offline:true,observations:['candidate_metadata','partial_body','read_failed','read_unverified','legacy_unproven','media_prepared','legacy_visited'],viewports:2,themes:2,providerCalls:0,wechatSends:0}));
  }finally{await browser.close()}

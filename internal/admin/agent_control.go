@@ -1292,7 +1292,9 @@ func (m *Manager) finishAgentTask(in companion.Input, state string) (finishErr e
 			}
 		}
 		if t.State == "running" && t.DailyOccurrence != nil && t.DailyOccurrence.Workflow != "" {
-			t.State, t.Next, t.LastResult = "needs_review", time.Time{}, "固定流程未取得投递记录，请核查授权、来源及执行记录"
+			reason, detail := workflowFailure(state)
+			t.State, t.Next, t.LastResult = "needs_review", time.Time{}, detail
+			m.record(bot.Record{Event: "daily_workflow_failed", Origin: "reminder", Category: "error", ThreadID: t.Thread, Sender: t.Sender, MessageID: in.TraceID, Status: "needs_review", Reason: reason, Content: detail})
 			if _, err := m.agent.updateSnapshot(t); err != nil {
 				saveFailure("daily_workflow_save_failed", err)
 			}

@@ -45,7 +45,7 @@
  const toolDetails=x=>(x.tool_requests||x.tool_cache_hit)?(x.tool_cache_hit?' / 使用已验证的公开目录缓存':'')+(x.tool_requests?' / HTTP请求 '+x.tool_requests+' 次':'')+(x.tool_retries?' / 只读补试 '+x.tool_retries+' 次':'')+(x.tool_http_status?(x.tool_http_status>=400?' / 最近异常 HTTP ':' / HTTP ')+x.tool_http_status:'')+(x.tool_stage?' / '+x.tool_stage:'')+(x.tool_code?' / '+x.tool_code:''):'';
  Object.assign(events,{media_queued:'附件已排队',media_sending:'附件发送中',media_retry_waiting:'延迟核对并续发',media_waiting:'等待原任务回执',media_stopped:'附件停止发送',media_cancel_requested:'已请求停止后续分段',media_worker_suspended:'服务暂停，原任务保留'});
  Object.assign(reasons,{media_cancel_requested_by_user:'已按本会话要求停止后续语音；已提交的分段可能仍会到达',media_cancelled_by_user:'用户取消后续语音，不会自动续发',media_worker_suspended:'服务暂停中断；保留原任务，恢复后延迟核对',media_worker_cancelled:'服务停止中断了等待，不代表微信拒绝',media_cancelled:'原任务已取消；若未提交且原生允许，将延迟核对并续发',media_retry_same_job_pending:'已续发原任务，跳过取得回执的分段，不重复说明文字',media_server_accepted:'微信已接受附件',media_receipt_lookup_pending:'暂时无法读取原任务回执，继续查询同一任务',media_receipt_unverified_native_retry_denied:'延迟核对后仍无可验证回执；原生未允许安全续发，保留已成功分段并待核查',media_retry_not_permitted:'原任务不允许安全续发或已达到续发上限',media_permission_or_quiet_changed:'权限、会话白名单或安静时段变化，已请求停止',media_queue_deadline_exceeded:'排队或发送超过30分钟，已请求停止',media_status_unavailable_after_deadline:'超过30分钟仍无法核对任务，请查看原生服务连接',media_preparing:'正在整理视频或音频格式',media_reserving:'正在准备微信附件上传',media_processing:'微信附件正在处理中',media_pacing:'等待模拟录音时长，继续接收会话消息',media_readback:'正在核验微信附件上传结果',media_uploading:'正在上传附件',media_submitting:'等待微信回执',media_queued:'等待原生发送队列',media_completed:'附件处理完成'});
- Object.assign(events,{daily_workflow:'每日固定流程',daily_reminder_delivery_accepted:'微信已受理本次报告'});
+ Object.assign(events,{daily_workflow:'每日固定流程',daily_workflow_failed:'每日固定流程未完成，需核对',daily_reminder_delivery_accepted:'微信已受理本次报告'});
  Object.assign(reasons,{
   daily_usd_started:'开始核对美元汇率',
   daily_usd_history:'通过中国货币网核对上一交易日',
@@ -98,7 +98,7 @@
   if(round.system)return '运行记录';
   return round.status==='silent'?round.lifecycle+' · 未回复':round.lifecycle;
  }
- function label(item){const failure=reviewFailure(item);if(failure?.stage==='source_validation')return '发送前来源或对象校验未通过';if(item.event==='character_decision'&&!reasons[item.reason]){
+ function label(item){if(item.event==='daily_workflow_failed')return events[item.event];const failure=reviewFailure(item);if(failure?.stage==='source_validation')return '发送前来源或对象校验未通过';if(item.event==='character_decision'&&!reasons[item.reason]){
    if(item.status==='silent')return '角色选择保持沉默，未记录具体原因';
    if(item.status==='blocked')return '回复被拦截，未记录具体原因';
    if(item.status==='wait')return '角色选择等待';
@@ -223,7 +223,7 @@
     const priceSource={reference:'参考单价',custom:'自定义单价'}[item.usage_price_source]||item.usage_price_source;
     node(content,'small',item.usage_priced&&costLabel(item.estimated_costs)?'模型 Token 费用估算：'+costLabel(item.estimated_costs)+(priceSource?' · '+priceSource:''):'模型 Token 费用未计价'+(item.usage_reported&&!cacheHitKnown(item)?'（缓存数据未返回）':''),'hint');
    }
-  else if(item.reason){const reason=reasons[item.reason];if(reason&&reason!==label(item))node(content,'p',reason,'hint')}
+  else if(item.reason&&!(item.event==='daily_workflow_failed'&&item.content)){const reason=reasons[item.reason];if(reason&&reason!==label(item))node(content,'p',reason,'hint')}
   for(const detail of reviewDetails(item))node(content,'p',detail,'hint review-detail');
   if(item.event==='plugin_output_ready'&&item.media_count)node(content,'p','已准备 '+item.media_count+' 个附件，尚未发送微信。','tool-effect');
   if(item.message_time)node(content,'small','原消息时间：'+time(item.message_time),'hint');if(item.content&&item.content!==item.tool)readable(content,item.content,'完整执行内容');

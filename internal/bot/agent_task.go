@@ -7,6 +7,15 @@ import (
 	"wechat-bot/internal/companion"
 )
 
+// A fixed workflow has its own submission ledger. Carry a diagnostic to the
+// task finalizer without promoting a silent decision to successful delivery.
+func taskOutcome(in companion.Input, d companion.Decision) string {
+	if in.ScheduledWorkflow != "" && d.Reason != "" {
+		return d.Reason
+	}
+	return d.Action
+}
+
 func (w *Worker) finishAgentTask(in companion.Input, outcome string) {
 	if w.config.AgentTaskDone == nil {
 		return
@@ -51,11 +60,16 @@ func (w *Worker) tickAgentTask(ctx context.Context) bool {
 		return false
 	}
 	if !w.allowed[in.Thread] {
-		if w.config.AuthorizeThread == nil {
-			return false
+		allowed := false
+		if w.config.AuthorizeThread != nil {
+			var e error
+			allowed, e = w.config.AuthorizeThread(ctx, in.Thread)
+			allowed = allowed && e == nil
 		}
-		allowed, e := w.config.AuthorizeThread(ctx, in.Thread)
-		if e != nil || !allowed {
+		if !allowed {
+			if in.ScheduledWorkflow != "" {
+				w.finishAgentTask(*in, "scheduled_workflow_thread_denied")
+			}
 			return false
 		}
 		w.allowed[in.Thread] = true

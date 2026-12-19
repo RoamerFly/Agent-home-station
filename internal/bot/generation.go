@@ -542,6 +542,11 @@ func (w *Worker) finishGeneration(ctx context.Context, r generationResult) {
 			delete(s.reviews, "generation-"+r.input.TraceID)
 		}
 		w.finishAgentTask(r.input, "yielded_to_message")
+		if r.input.ScheduledWorkflow != "" {
+			// A fixed occurrence can only reconcile the original request or
+			// finish for review. It will not resume as an open-ended task.
+			return
+		}
 		w.activity(Record{Event: "background_turn_yielded", Category: "decision", ThreadID: r.input.Thread, MessageID: r.input.TraceID, RelatedMessageID: r.job.yieldMessageID, Reason: "saved_task_retained_for_continuation", Status: "waiting"})
 		return
 	}
@@ -571,7 +576,7 @@ func (w *Worker) finishGeneration(ctx context.Context, r generationResult) {
 		return
 	}
 	if r.input.TaskID != "" && w.config.AgentTaskDone != nil {
-		state := r.decision.Action
+		state := taskOutcome(r.input, r.decision)
 		var changed *companion.GenerationEvidenceChangedError
 		if errors.As(r.err, &changed) {
 			state = "generation_paused"
@@ -823,26 +828,57 @@ func (t *generationTools) RetainToolOutput(ctx context.Context, name, result str
 	}
 	return "", nil
 }
-func (t *generationTools) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
-	if (name == "incoming_media_read" || name == "wechat_queue_control") && (t.job.input.PrivateQuote != "" || t.PrivateReplyRequired()) {
-		return "", errors.New("private_memory_tool_scope_not_authorized")
+func (t *generationTools) SelectedVoiceIdentity() (string, string) {
+	if p, ok := t.inner.(interface{ SelectedVoiceIdentity() (string, string) }); ok {
+		return p.SelectedVoiceIdentity()
 	}
-	policy, scoped := t.inner.(interface{ EphemeralToolResult(string) bool })
-	ephemeral := scoped && policy.EphemeralToolResult(name)
-	if !ephemeral {
-		key := generationToolCallKey(name, args)
-		for _, checkpoint := range t.job.input.RecoveryToolResults {
-			if checkpoint.CallKey == key {
-				// A retry after a model-only fault must not recreate the same external
-				// action. Return the original bounded observation/result instead.
-				return checkpoint.Result, nil
-			}
+	return "", ""
+}
+
+func (t *generationTools) ToolOverview(ctx context.Context) (map[string]any, error) {
+	if p, ok := t.inner.(interface {
+		ToolOverview(context.Context) (map[string]any, error)
+	}); ok {
+		return p.ToolOverview(ctx)
+	}
+	return nil, nil
+}
+
+func (t *generationTools) ListSpokenReply(ctx context.Context) ([]mcptools.Tool, error) {
+	if p, ok := t.inner.(interface {
+		ListSpokenReply(context.Context) ([]mcptools.Tool, error)
+	}); ok {
+		return p.ListSpokenReply(ctx)
+	}
+	return t.List(ctx)
+}
+
+// Preserve the scheduler's cancellation and in-flight boundaries. The inner
+// runner owns binding checks, per-operation keys and the delivery ledger.
+func (t *generationTools) RunScheduledWorkflow(ctx context.Context, in companion.Input) string {
+	runner, ok := t.inner.(companion.ScheduledWorkflowRunner)
+	if !ok {
+		return "scheduled_workflow_unavailable"
+	}
+	job := t.job.input
+	if job.TaskID == "" || job.TaskID != in.TaskID || job.ScheduledWorkflow != in.ScheduledWorkflow || job.Account != in.Account || job.Thread != in.Thread || job.Sender != in.Sender || job.TraceID != in.TraceID {
+		return "scheduled_workflow_scope_denied"
+	}
+	if err := t.beginTool(ctx, "", nil); err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			return "scheduled_workflow_cancelled"
 		}
+		return "scheduled_workflow_start_failed"
 	}
-	if name == "wechat_queue_control" && (t.job.input.Sender == "" || t.job.input.Preview || t.job.input.ReportOnly || t.job.input.Surf) {
-		return "", errors.New("queue_scope_not_authorized")
+	defer t.endTool(ctx)
+	if ctx.Err() != nil {
+		return "scheduled_workflow_cancelled"
 	}
-	if err := t.scheduler.call(ctx, func() error {
+	return runner.RunScheduledWorkflow(ctx, in)
+}
+
+func (t *generationTools) beginTool(ctx context.Context, name string, args json.RawMessage) error {
+	return t.scheduler.call(ctx, func() error {
 		if t.job.yieldRequested {
 			t.job.cancel()
 			return context.Canceled
@@ -862,7 +898,42 @@ func (t *generationTools) Call(ctx context.Context, name string, args json.RawMe
 		}
 		t.worker.queuePhase(t.job.input.TraceID, "tool_running")
 		return t.worker.persistErr
-	}); err != nil {
+	})
+}
+
+func (t *generationTools) endTool(ctx context.Context) {
+	// Finish the current tool and its durable effect ledger before cancelling
+	// reasoning. Do not cancel a running command merely to answer a new chat.
+	_ = t.scheduler.call(ctx, func() error {
+		t.job.toolInFlight = false
+		t.job.mediaDownload = false
+		if t.job.yieldRequested {
+			t.job.cancel()
+		}
+		return nil
+	})
+}
+
+func (t *generationTools) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if (name == "incoming_media_read" || name == "wechat_queue_control") && (t.job.input.PrivateQuote != "" || t.PrivateReplyRequired()) {
+		return "", errors.New("private_memory_tool_scope_not_authorized")
+	}
+	policy, scoped := t.inner.(interface{ EphemeralToolResult(string) bool })
+	ephemeral := scoped && policy.EphemeralToolResult(name)
+	if !ephemeral {
+		key := generationToolCallKey(name, args)
+		for _, checkpoint := range t.job.input.RecoveryToolResults {
+			if checkpoint.CallKey == key {
+				// A retry after a model-only fault must not recreate the same external
+				// action. Return the original bounded observation/result instead.
+				return checkpoint.Result, nil
+			}
+		}
+	}
+	if name == "wechat_queue_control" && (t.job.input.Sender == "" || t.job.input.Preview || t.job.input.ReportOnly || t.job.input.Surf) {
+		return "", errors.New("queue_scope_not_authorized")
+	}
+	if err := t.beginTool(ctx, name, args); err != nil {
 		return "", err
 	}
 	var result string
@@ -880,16 +951,7 @@ func (t *generationTools) Call(ctx context.Context, name string, args json.RawMe
 	} else {
 		result, err = t.inner.Call(ctx, name, args)
 	}
-	// Finish the current tool and its durable effect ledger before cancelling
-	// reasoning. Do not cancel a running command merely to answer a new chat.
-	_ = t.scheduler.call(ctx, func() error {
-		t.job.toolInFlight = false
-		t.job.mediaDownload = false
-		if t.job.yieldRequested {
-			t.job.cancel()
-		}
-		return nil
-	})
+	t.endTool(ctx)
 	if err == nil && !ephemeral && name != "discover_tools" && name != "tool_output_read" {
 		resultID, _ := t.RetainToolOutput(ctx, name, result)
 		evidence, hasEvidence := companion.GenerationEvidenceFromContext(ctx)

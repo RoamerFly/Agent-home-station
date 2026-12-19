@@ -590,3 +590,14 @@ test('startup journals without message owners are not pending work',()=>{
  const result=project([{id:'startup',time:at(1),event:'bot_resumed_saved_cursor',category:'system'}]);
  assert.equal(result[0].system,true);assert.equal(result[0].group,'done');
 });
+
+test('failed fixed workflow stays visible for review', () => {
+ const [round]=project([
+  entry(1,{event:'agent_task_started',category:'decision',status:'running'}),
+  entry(2,{event:'generation_started',category:'decision',status:'processing'}),
+  entry(3,{event:'daily_workflow_failed',category:'error',status:'needs_review',reason:'scheduled_workflow_unavailable',content:'后台执行器未接入固定流程，未开始查询'})
+ ]);
+ assert.equal(round.status,'needs_review');
+ assert.equal(round.group,'pending');
+ assert.equal(round.entries.at(-1).reason,'scheduled_workflow_unavailable');
+});

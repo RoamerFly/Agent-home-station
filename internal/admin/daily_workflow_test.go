@@ -102,7 +102,7 @@ func dailyWorkflowFixture(t *testing.T, sameGroup bool) (*Manager, *permittedToo
 }
 
 func TestDailyWorkflowEndToEnd(t *testing.T) {
-	for _, mode := range []string{"pass", "same_group", "repair", "missing", "bank_backup", "both_failed", "hot_cache", "revoke", "cancel", "not_current", "timeout", "rollback"} {
+	for _, mode := range []string{"pass", "same_group", "receipt_unknown", "repair", "missing", "bank_backup", "both_failed", "hot_cache", "revoke", "cancel", "not_current", "timeout", "rollback"} {
 		t.Run(mode, func(t *testing.T) {
 			m, p, n, parent, in := dailyWorkflowFixture(t, mode == "same_group")
 			calls := map[string]int{}
@@ -169,7 +169,7 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 			if err != nil || result.Action != "silent" {
 				t.Fatal(err, result.Action, result.Reason)
 			}
-			if err := m.finishAgentTask(in, result.Action); err != nil {
+			if err := m.finishAgentTask(in, result.Reason); err != nil {
 				t.Fatal(err)
 			}
 			child, _ := m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
@@ -201,6 +201,21 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			m.agent = restored
+			if mode == "receipt_unknown" {
+				if handled, err := m.reconcileDailyText(child, child.DailyOccurrence.ExpiresAt); !handled || err != nil {
+					t.Fatal(handled, err)
+				}
+				child, _ = m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+				if child.State != "needs_review" || len(n.requests) != 1 || !strings.Contains(child.LastResult, "未取得微信接受回执") {
+					t.Fatal(child.State, child.LastResult, len(n.requests))
+				}
+				for _, x := range m.Logs() {
+					if x.Event == "daily_workflow_failed" && x.Reason == "daily_reminder_receipt_unconfirmed" && x.Content == child.LastResult {
+						return
+					}
+				}
+				t.Fatal("missing receipt diagnostic")
+			}
 			n.status.State, n.status.ServerID = "accepted", "12345"
 			if next, err := m.claimAgentTask(child.Next, func(string) bool { return false }); err != nil || next != nil {
 				t.Fatal(err, next)
@@ -218,4 +233,22 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScheduledFailureVisibleAndNoRetry(t *testing.T) {
+	m, _, n, parent, in := dailyWorkflowFixture(t, true)
+	if err := m.finishAgentTask(in, "scheduled_workflow_unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	child, _ := m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
+	schedule, _ := m.agent.lookupTask(parent.ID, in.Account, in.Thread)
+	if child.State != "needs_review" || !strings.Contains(child.LastResult, "未开始查询") || !child.Next.IsZero() || schedule.State != "waiting" || !schedule.Next.Equal(parent.Next) || len(n.requests) != 0 {
+		t.Fatal(child.State, child.LastResult, schedule.State, schedule.Next)
+	}
+	for _, x := range m.Logs() {
+		if x.Event == "daily_workflow_failed" && x.MessageID == in.TraceID && x.Reason == "scheduled_workflow_unavailable" && x.Status == "needs_review" && x.Content == child.LastResult {
+			return
+		}
+	}
+	t.Fatal("missing workflow diagnostic")
 }

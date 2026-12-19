@@ -19,6 +19,12 @@ type ToolAccess interface {
 	List(context.Context) ([]mcptools.Tool, error)
 	Call(context.Context, string, json.RawMessage) (string, error)
 }
+
+// ScheduledWorkflowRunner is a scheduler-only capability, never a model tool.
+type ScheduledWorkflowRunner interface {
+	RunScheduledWorkflow(context.Context, Input) string
+}
+
 type surfReviewer interface {
 	ReviewSurf(context.Context, Decision) (Decision, error)
 }

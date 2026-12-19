@@ -98,7 +98,11 @@
    }
    if (item.last_result) node(card, 'p', item.last_result, 'hint');
    if (item.workflow_diagnostic) node(card,'p',item.workflow_diagnostic,'hint');
-   if (followUp && daily) node(card, 'p', '最近一轮：' + time(followUp.daily_occurrence?.scheduled_at) + ' · ' + reminderStatus(followUp, tasks).label, 'hint');
+   if (followUp && daily) {
+    node(card, 'p', '最近一轮：' + time(followUp.daily_occurrence?.scheduled_at) + ' · ' + reminderStatus(followUp, tasks).label, 'hint');
+    if (['needs_review','failed','expired'].includes(followUp.state) && followUp.last_result) node(card,'p',followUp.last_result,'form-error');
+    if (followUp.workflow_diagnostic && followUp.workflow_diagnostic !== followUp.last_result) node(card,'p',followUp.workflow_diagnostic,'hint');
+   }
    else if (followUp?.checkpoint) node(card, 'p', followUp.checkpoint, 'hint');
    const actions = node(card, 'div', undefined, 'inline-actions');
    if(item.station){

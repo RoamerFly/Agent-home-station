@@ -157,3 +157,76 @@ func TestGenerationEphemeralToolUsesLiveGateWithoutCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+type scheduledProbe struct {
+	backgroundCapabilityProbe
+	ran int
+}
+
+func (p *scheduledProbe) ForkTools() companion.ToolAccess { return p }
+func (p *scheduledProbe) RunScheduledWorkflow(ctx context.Context, in companion.Input) string {
+	if in.ScheduledWorkflow == "usd-cny-v1" && in.TaskID == "scheduled" && ctx.Err() == nil {
+		p.ran++
+	}
+	return "daily_workflow_check_receipt"
+}
+func (*scheduledProbe) SelectedVoiceIdentity() (string, string) { return "voice", "profile" }
+func (*scheduledProbe) ListSpokenReply(ctx context.Context) ([]mcptools.Tool, error) {
+	return []mcptools.Tool{{Name: "speech_synthesize"}}, ctx.Err()
+}
+func (*scheduledProbe) ToolOverview(ctx context.Context) (map[string]any, error) {
+	return map[string]any{"station_catalog": "ready"}, ctx.Err()
+}
+
+func TestScheduledBackgroundDispatch(t *testing.T) {
+	for _, mode := range []string{"bound", "missing", "denied"} {
+		t.Run(mode, func(t *testing.T) {
+			model := &backgroundCapabilityModel{}
+			w, c, n := backgroundWorker(t, model)
+			probe := &scheduledProbe{}
+			c.Tools = probe
+			if mode == "missing" {
+				c.Tools = &backgroundCapabilityProbe{}
+			}
+			w.enableGenerations()
+			defer w.closeGenerations()
+			in := companion.Input{Channel: "wechat", Account: "test", Thread: "filehelper", Sender: "owner", Mode: "direct", TraceID: "task-scheduled", TaskID: "scheduled", ScheduledWorkflow: "usd-cny-v1", BackgroundResult: true, SilentExecution: true, ReportOnly: mode == "denied"}
+			outcome := ""
+			w.config.AgentTaskDone = func(input companion.Input, state string) error { outcome = state; return nil }
+			w.config.AgentTaskReplyReady = func(companion.Input, companion.Decision) bool {
+				t.Fatal("scheduled task treated as generic pending reply")
+				return false
+			}
+			w.startSyntheticGeneration(t, t.Context(), c, in, nil)
+			pumpGeneration(t, w, func() bool { return len(w.generation.jobs) == 0 })
+			want := map[string]string{"bound": "daily_workflow_check_receipt", "missing": "scheduled_workflow_unavailable", "denied": "scheduled_workflow_scope_denied"}[mode]
+			runs := 0
+			if mode == "bound" {
+				runs = 1
+			}
+			if probe.ran != runs || outcome != want || model.n != 0 || probe.count != 0 || len(n.submissions) != 0 {
+				t.Fatal(outcome, probe.ran, model.n, probe.count, len(n.submissions))
+			}
+		})
+	}
+}
+
+func TestGenerationVoiceAndOverviewCapabilities(t *testing.T) {
+	original := &generationTools{inner: &scheduledProbe{}, job: &generationJob{input: companion.Input{PrivateQuote: "synthetic"}}}
+	for _, tools := range []*generationTools{original, original.ForkTools().(*generationTools)} {
+		voice, profile := tools.SelectedVoiceIdentity()
+		list, e := tools.ListSpokenReply(t.Context())
+		view, err := tools.ToolOverview(t.Context())
+		if voice != "voice" || profile != "profile" || e != nil || len(list) != 1 || list[0].Name != "speech_synthesize" || err != nil || view["station_catalog"] != "ready" {
+			t.Fatal(voice, profile, list, e, view, err)
+		}
+		if reason := tools.RunScheduledWorkflow(t.Context(), companion.Input{TaskID: "forged"}); reason != "scheduled_workflow_scope_denied" {
+			t.Fatal(reason)
+		}
+	}
+	fallback := &generationTools{inner: &backgroundCapabilityProbe{}, job: original.job}
+	list, err := fallback.ListSpokenReply(t.Context())
+	if err != nil || len(list) != 1 || list[0].Name != "server_read" {
+		t.Fatal(list, err)
+	}
+}
