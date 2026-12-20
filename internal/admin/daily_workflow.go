@@ -180,37 +180,56 @@ func (p *permittedTools) readRateBody(ctx context.Context, src dailyrate.Source)
 	return saved.Body, receipt.FetchedAt, nil
 }
 
-// Keep two dates per schedule and source. Missing days are never
-// filled with a near match. History is not loaded from writable project files.
-func (m *Manager) rateHistory(t agentTask, q dailyrate.Quote) (dailyrate.Quote, error) {
-	name := agentID(t.Account, t.Thread, t.ParentID, t.DailyOccurrence.Workflow, string(q.Source))
+// Keep two published dates per schedule and source, including a verified
+// historical baseline. Never read old public-input files as a trusted cache.
+type ratePair struct{ Current, Previous dailyrate.Quote }
+
+func (m *Manager) rateCache(t agentTask, source dailyrate.Source) (ratePair, string, error) {
+	name := agentID(t.Account, t.Thread, t.ParentID, t.DailyOccurrence.Workflow, string(source))
 	path := filepath.Join(m.agent.dir, "usd-"+name+".json")
-	var prev dailyrate.Quote
+	var pair ratePair
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
-		return prev, err
+		return pair, path, err
 	}
-	// Re-running a date before delivery must retain the previous day's baseline.
-	var pair struct{ Current, Previous dailyrate.Quote }
-	if json.Unmarshal(data, &pair) == nil {
-		prev = pair.Current
-		if prev.Published.In(q.Published.Location()).Format(time.DateOnly) == q.Published.Format(time.DateOnly) {
-			prev = pair.Previous
+	if json.Unmarshal(data, &pair) != nil {
+		pair = ratePair{}
+	}
+	return pair, path, nil
+}
+
+func (pair ratePair) basis(q dailyrate.Quote) dailyrate.Quote {
+	for _, candidate := range []dailyrate.Quote{pair.Current, pair.Previous} {
+		if dailyrate.Comparable(q, candidate) {
+			return candidate
 		}
 	}
-	pair.Current, pair.Previous = q, prev
-	encoded, err := json.Marshal(pair)
-	if err != nil {
-		return prev, err
+	return dailyrate.Quote{}
+}
+
+func (pair ratePair) save(path string, q, prior dailyrate.Quote) error {
+	if pair.Current.Published.After(q.Published) {
+		return nil
 	}
-	return prev, writePrivate(path, encoded)
+	if !dailyrate.Comparable(q, prior) {
+		prior = dailyrate.Quote{}
+	}
+	encoded, err := json.Marshal(ratePair{Current: q, Previous: prior})
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, encoded)
+}
+
+func (p *permittedTools) rateSnapshot(ctx context.Context, source dailyrate.Source) (string, time.Time, error) {
+	if _, ok := p.boundWorkflow(ctx); !ok {
+		return "", time.Time{}, errSnapshot
+	}
+	return p.readRateBody(ctx, source)
 }
 
 func (p *permittedTools) rateFeed(ctx context.Context, source dailyrate.Source) (dailyrate.Quote, dailyrate.Quote, error) {
-	if _, ok := p.boundWorkflow(ctx); !ok {
-		return dailyrate.Quote{}, dailyrate.Quote{}, errSnapshot
-	}
-	body, when, err := p.readRateBody(ctx, source)
+	body, when, err := p.rateSnapshot(ctx, source)
 	if err != nil {
 		return dailyrate.Quote{}, dailyrate.Quote{}, err
 	}
@@ -290,23 +309,53 @@ func (p *permittedTools) dailyUSD(ctx context.Context, t agentTask) (string, err
 		if _, ok := p.boundWorkflow(ctx); !ok {
 			return "", errSnapshot
 		}
-		cached, err := p.manager.rateHistory(t, q)
+		cache, path, err := p.manager.rateCache(t, src)
 		if err != nil {
 			return "", err
 		}
 		if !fallback || src == dailyrate.Bank {
-			prior = cached
+			prior = cache.basis(q)
 		}
-		if src == dailyrate.Mid && !fallback && !dailyrate.Comparable(q, prior) {
+		scheduled := t.DailyOccurrence.ScheduledAt
+		if src == dailyrate.Mid && !fallback && (!dailyrate.SameDay(q.Published, scheduled) || !dailyrate.Comparable(q, prior)) {
 			p.workflowRecord("running", "daily_usd_history")
 			series, base, herr := p.rateFeed(ctx, dailyrate.MidHistory)
 			if herr != nil {
 				if partial, _ := rateFailure(herr); !partial {
 					return "", herr
 				}
+				p.workflowRecord("unavailable", "daily_usd_history_unavailable")
+			} else if series.Published.After(q.Published) {
+				// The intraday feed can lag the official daily series.
+				q, prior = series, base
 			} else {
 				q, prior = dailyrate.Corroborate(q, series, base)
 			}
+		}
+		if src == dailyrate.Bank && !dailyrate.Comparable(q, prior) && q.Pages > 1 {
+			p.workflowRecord("running", "daily_usd_bank_history")
+			prior, err = dailyrate.BankHistory(q, scheduled, func(page dailyrate.Source) (string, time.Time, error) {
+				return p.rateSnapshot(ctx, page)
+			})
+			if err != nil {
+				if partial, _ := rateFailure(err); !partial {
+					return "", err
+				}
+				reason := "daily_usd_bank_history_unavailable"
+				if errors.Is(err, dailyrate.ErrDate) {
+					reason = "daily_usd_bank_history_window"
+				}
+				p.workflowRecord("unavailable", reason)
+			}
+		}
+		if _, ok := p.boundWorkflow(ctx); !ok {
+			return "", errSnapshot
+		}
+		if err := cache.save(path, q, prior); err != nil {
+			return "", err
+		}
+		if !dailyrate.SameDay(q.Published, scheduled) {
+			p.workflowRecord("succeeded", key+"_last_published")
 		}
 		if !dailyrate.Comparable(q, prior) {
 			issues = append(issues, label+"无可核实历史基准")

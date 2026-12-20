@@ -31,7 +31,7 @@ func History(body string, fetched time.Time) (Quote, Quote, error) {
 		d.Data.PageNum != 1 || len(d.Data.SearchList) != 1 || d.Data.SearchList[0] != "USD/CNY" || len(d.Records) < 2 {
 		return Quote{}, Quote{}, ErrFormat
 	}
-	if d.Data.EndDate != date(fetched) || d.Records[0].Date != date(fetched) {
+	if d.Data.EndDate != date(fetched) || d.Records[0].Date > date(fetched) {
 		return Quote{}, Quote{}, ErrDate
 	}
 	var quotes [2]Quote

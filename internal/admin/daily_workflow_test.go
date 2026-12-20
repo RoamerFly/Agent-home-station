@@ -38,22 +38,31 @@ func TestDailyWorkflowEditor(t *testing.T) {
 	}
 }
 
+func storeTestRate(m *Manager, t agentTask, q dailyrate.Quote) (dailyrate.Quote, error) {
+	cache, path, err := m.rateCache(t, q.Source)
+	if err != nil {
+		return dailyrate.Quote{}, err
+	}
+	prior := cache.basis(q)
+	return prior, cache.save(path, q, prior)
+}
+
 func TestDailyWorkflowHistory(t *testing.T) {
 	f, _, _, parent := dailyReportFixture(t)
 	task := agentTask{Account: parent.Account, Thread: parent.Thread, ParentID: parent.ID, DailyOccurrence: &dailyReminderOccurrence{Workflow: usdWorkflow}}
 	q := dailyrate.Quote{Source: dailyrate.Bank, Published: time.Date(2026, 12, 15, 1, 20, 0, 0, time.UTC), Points: 70000}
-	if prev, err := f.manager.rateHistory(task, q); err != nil || prev.Points != 0 {
+	if prev, err := storeTestRate(f.manager, task, q); err != nil || prev.Points != 0 {
 		t.Fatal(prev, err)
 	}
 	q.Points = 69999
 	q.Published = q.Published.AddDate(0, 0, 1)
 	for range 2 {
-		if prev, err := f.manager.rateHistory(task, q); err != nil || prev.Points != 70000 {
+		if prev, err := storeTestRate(f.manager, task, q); err != nil || prev.Points != 70000 {
 			t.Fatal(prev, err)
 		}
 	}
 	task.ParentID = "different"
-	if prev, err := f.manager.rateHistory(task, q); err != nil || prev.Points != 0 {
+	if prev, err := storeTestRate(f.manager, task, q); err != nil || prev.Points != 0 {
 		t.Fatal(prev, err)
 	}
 }
@@ -102,13 +111,17 @@ func dailyWorkflowFixture(t *testing.T, sameGroup bool) (*Manager, *permittedToo
 }
 
 func TestDailyWorkflowEndToEnd(t *testing.T) {
-	for _, mode := range []string{"pass", "same_group", "receipt_unknown", "repair", "missing", "bank_backup", "both_failed", "hot_cache", "revoke", "cancel", "not_current", "timeout", "rollback"} {
+	for _, mode := range []string{"pass", "bank_history", "same_group", "receipt_unknown", "repair", "missing", "bank_backup", "both_failed", "hot_cache", "revoke", "cancel", "not_current", "timeout", "rollback"} {
 		t.Run(mode, func(t *testing.T) {
 			m, p, n, parent, in := dailyWorkflowFixture(t, mode == "same_group")
 			calls := map[string]int{}
+			occurrence, _ := m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
 			if mode == "hot_cache" {
-				child, _ := m.agent.lookupTask(in.TaskID, in.Account, in.Thread)
-				if _, err := m.rateHistory(child, dailyrate.Quote{Source: dailyrate.Mid, Published: dailyrate.PreviousDay(dailyrate.Mid, time.Now()), Points: 69990}); err != nil {
+				child := occurrence
+				if _, err := storeTestRate(m, child, dailyrate.Quote{Source: dailyrate.Bank, Published: time.Now().AddDate(0, 0, -1), Points: 69900}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := storeTestRate(m, child, dailyrate.Quote{Source: dailyrate.Mid, Published: dailyrate.PreviousDay(dailyrate.Mid, time.Now()), Points: 69990}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -145,11 +158,21 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 					}
 					day := now.Format(time.DateOnly)
 					return []byte(fmt.Sprintf(`{"head":{"rep_code":"200"},"data":{"pageNum":1,"endDate":"%s","currency":"USD/CNY","searchlist":["USD/CNY"]},"records":[{"date":"%s","values":["7.0000"]},{"date":"%s","values":["6.9990"]}]}`, day, day, now.AddDate(0, 0, -5).Format(time.DateOnly))), "application/json", u, nil
-				case string(dailyrate.Bank), string(dailyrate.BankIndex):
+				case string(dailyrate.Bank), string(dailyrate.BankIndex), string(dailyrate.BankPage(1)):
 					if mode == "bank_backup" && u == string(dailyrate.Bank) {
 						return nil, "", "", &mcptools.WebError{Status: 410, Code: "http_status"}
 					}
-					return []byte(fmt.Sprintf(`<table id="priceTable"><tr><th>货币名称</th><th>现汇买入价</th><th>现钞买入价</th><th>现汇卖出价</th><th>现钞卖出价</th><th>中行折算价</th><th>发布日期</th><th>发布时间</th></tr><tr><td>美元</td><td>699.01</td><td>1</td><td>2</td><td>3</td><td>4</td><td>%s</td><td>%s</td></tr></table>`, now.Format("2006/01/02 15:04:05"), now.Format("15:04:05"))), "text/html", u, nil
+					extra := ""
+					if mode == "bank_history" || mode == "hot_cache" {
+						page := 0
+						if u == string(dailyrate.BankPage(1)) {
+							page = 1
+							// Freeze the historical row at the cutoff, independent of test duration.
+							now = occurrence.DailyOccurrence.ScheduledAt.In(now.Location()).AddDate(0, 0, -1)
+						}
+						extra = fmt.Sprintf(`createPageHTML(2, %d, "index", "html");`, page)
+					}
+					return []byte(extra + fmt.Sprintf(`<table id="priceTable"><tr><th>货币名称</th><th>现汇买入价</th><th>现钞买入价</th><th>现汇卖出价</th><th>现钞卖出价</th><th>中行折算价</th><th>发布日期</th><th>发布时间</th></tr><tr><td>美元</td><td>699.01</td><td>1</td><td>2</td><td>3</td><td>4</td><td>%s</td><td>%s</td></tr></table>`, now.Format("2006/01/02 15:04:05"), now.Format("15:04:05"))), "text/html", u, nil
 				default:
 					t.Fatal("unexpected URL")
 					return nil, "", "", nil
@@ -180,7 +203,7 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 				return
 			}
 			history, bankBackup := 1, 0
-			if mode == "hot_cache" || mode == "not_current" {
+			if mode == "hot_cache" {
 				history = 0
 			}
 			if mode == "bank_backup" {
@@ -190,10 +213,19 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 				t.Fatal("submit", calls, len(n.requests), child.State, result.Reason)
 			}
 			msg := n.requests[0]
-			if strings.Contains(msg.Text, "较上一交易日+10 点") != (mode != "both_failed" && mode != "not_current") || child.WorkflowDiagnostic == "" {
+			if mode == "bank_history" {
+				cache, _, err := m.rateCache(child, dailyrate.Bank)
+				if err != nil || calls[string(dailyrate.BankPage(1))] != 1 || !strings.Contains(msg.Text, "持平") || cache.Previous.Points != 69901 {
+					t.Fatal(err, calls, msg.Text, cache)
+				}
+			}
+			if mode == "hot_cache" && (len(calls) != 2 || !strings.Contains(msg.Text, "上涨0.0001元")) {
+				t.Fatal(calls, msg.Text)
+			}
+			if strings.Contains(msg.Text, "6.9990）上涨10个基点") != (mode != "both_failed") || (child.WorkflowDiagnostic == "") != (mode == "bank_history" || mode == "hot_cache") {
 				t.Fatal(mode, msg.Text, child.WorkflowDiagnostic)
 			}
-			if msg.ThreadID != n.status.ThreadID || !strings.Contains(msg.Text, "6.9901") || strings.Contains(msg.Text, "7.0000") != (mode != "both_failed" && mode != "not_current") {
+			if msg.ThreadID != n.status.ThreadID || !strings.Contains(msg.Text, "6.9901") || strings.Contains(msg.Text, "7.0000") != (mode != "both_failed") {
 				t.Fatal(msg.Text)
 			}
 			restored, err := newAgentControl(m.agent.dir)

@@ -47,6 +47,10 @@
  Object.assign(reasons,{media_cancel_requested_by_user:'已按本会话要求停止后续语音；已提交的分段可能仍会到达',media_cancelled_by_user:'用户取消后续语音，不会自动续发',media_worker_suspended:'服务暂停中断；保留原任务，恢复后延迟核对',media_worker_cancelled:'服务停止中断了等待，不代表微信拒绝',media_cancelled:'原任务已取消；若未提交且原生允许，将延迟核对并续发',media_retry_same_job_pending:'已续发原任务，跳过取得回执的分段，不重复说明文字',media_server_accepted:'微信已接受附件',media_receipt_lookup_pending:'暂时无法读取原任务回执，继续查询同一任务',media_receipt_unverified_native_retry_denied:'延迟核对后仍无可验证回执；原生未允许安全续发，保留已成功分段并待核查',media_retry_not_permitted:'原任务不允许安全续发或已达到续发上限',media_permission_or_quiet_changed:'权限、会话白名单或安静时段变化，已请求停止',media_queue_deadline_exceeded:'排队或发送超过30分钟，已请求停止',media_status_unavailable_after_deadline:'超过30分钟仍无法核对任务，请查看原生服务连接',media_preparing:'正在整理视频或音频格式',media_reserving:'正在准备微信附件上传',media_processing:'微信附件正在处理中',media_pacing:'等待模拟录音时长，继续接收会话消息',media_readback:'正在核验微信附件上传结果',media_uploading:'正在上传附件',media_submitting:'等待微信回执',media_queued:'等待原生发送队列',media_completed:'附件处理完成'});
  Object.assign(events,{daily_workflow:'每日固定流程',daily_workflow_failed:'每日固定流程未完成，需核对',daily_reminder_delivery_accepted:'微信已受理本次报告'});
  Object.assign(reasons,{
+  daily_usd_history_unavailable:'中间价历史序列暂时无法核实',
+  daily_usd_bank_history:'通过中行公开牌价分页补查前一日数据',
+  daily_usd_bank_history_window:'中行公开分页未覆盖前一日计划时间内的报价',
+  daily_usd_bank_history_unavailable:'中行历史页面暂时无法核实',
   daily_usd_started:'开始核对美元汇率',
   daily_usd_history:'通过中国货币网核对上一交易日',
   daily_workflow_unavailable:'固定流程或所需权限不可用',
@@ -59,6 +63,7 @@
  });
  for(const [source,name] of [['mid','中间价'],['bank','中行现汇买入价']]){
   const key='daily_usd_'+source;
+  reasons[key+'_last_published']=name+'尚无当日新报价，已标明最近发布日期';
   reasons[key+'_verified']=name+'已核实';
   reasons[key+'_not_current']=name+'的发布日期或时间不符';
   reasons[key+'_alternate']='使用官方备用入口核对'+name;

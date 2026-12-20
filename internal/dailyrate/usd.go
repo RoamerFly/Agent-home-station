@@ -38,6 +38,7 @@ type Quote struct {
 	Change             *int64
 	DateOnly           bool
 	PreviousTradingDay string
+	Pages              int `json:"-"`
 }
 
 func units(raw string, places int) (int64, error) {
@@ -144,7 +145,8 @@ func parseBank(body string) (Quote, error) {
 
 func date(t time.Time) string { return t.In(china).Format(time.DateOnly) }
 
-// Parse checks the snapshot against its capture time, including when replayed.
+// Parse accepts a dated last publication during breaks. Report must display
+// its actual date and the workflow checks stale fixing data against History.
 func Parse(source Source, body string, fetched time.Time) (Quote, error) {
 	var q Quote
 	var err error
@@ -153,6 +155,7 @@ func Parse(source Source, body string, fetched time.Time) (Quote, error) {
 		q, err = parseMid(body)
 	case Bank, BankIndex:
 		q, err = parseBank(body)
+		q.Pages, _ = bankPages(body, 0)
 	default:
 		return Quote{}, ErrFormat
 	}
@@ -162,11 +165,13 @@ func Parse(source Source, body string, fetched time.Time) (Quote, error) {
 	if q.Points < 10000 || q.Points >= 1000000 {
 		return Quote{}, ErrFormat
 	}
-	if date(q.Published) != date(fetched) || q.Published.After(fetched.Add(5*time.Minute)) {
+	if date(q.Published) > date(fetched) || q.Published.After(fetched.Add(5*time.Minute)) {
 		return Quote{}, ErrDate
 	}
 	return q, nil
 }
+
+func SameDay(a, b time.Time) bool { return date(a) == date(b) }
 
 func PreviousDay(source Source, day time.Time) time.Time {
 	prev := day.In(china).AddDate(0, 0, -1)
@@ -184,49 +189,85 @@ func Comparable(q, prev Quote) bool {
 	return prev.Points >= 10000 && prev.Points < 1000000 && prev.Source == q.Source && date(prev.Published) == expected && prev.Published.Before(q.Published) && (q.Source == Bank || q.Change != nil && *q.Change == q.Points-prev.Points)
 }
 
+func price(points int64) string {
+	return fmt.Sprintf("%d.%04d", points/10000, points%10000)
+}
+
 func comparison(q, prev Quote) string {
-	diff := q.Points - prev.Points
 	if !Comparable(q, prev) {
-		return "暂无法对比"
+		if q.Source == Bank {
+			return "未查到前一日可核实的现汇买入价，暂无法对比。"
+		}
+		return "未能核实上一交易日的中间价，暂无法对比。"
 	}
-	label := "较前一日"
-	if q.Source == Mid {
-		label = "较上一交易日"
+	label, stamp := "较上一交易日", "1月2日"
+	if q.Published.In(china).Year() != prev.Published.In(china).Year() {
+		stamp = "2006年" + stamp
 	}
+	if q.Source == Bank {
+		label, stamp = "较前一日同一口径", stamp+" 15:04"
+	}
+	basis := fmt.Sprintf("%s（%s %s）", label, prev.Published.In(china).Format(stamp), price(prev.Points))
+	diff := q.Points - prev.Points
 	if diff == 0 {
-		return label + "持平（0 点，0.00%）"
+		return basis + "持平，变动 0.00%，人民币汇率不变。"
 	}
-	sign, direction := "+", "贬值"
+	move, sign, direction := "上涨", "+", "贬值"
 	if diff < 0 {
-		sign, direction = "-", "升值"
+		move, sign, direction = "下跌", "-", "升值"
 		diff = -diff
 	}
-	pct := (diff*10000 + prev.Points/2) / prev.Points
-	return fmt.Sprintf("%s%s%d 点（%s%d.%02d%%），人民币%s", label, sign, diff, sign, pct/100, pct%100, direction)
+	amount, digits := fmt.Sprintf("%d个基点", diff), 3
+	if q.Source == Bank {
+		amount, digits = price(diff)+"元", 2
+	}
+	// Keep small moves visible even when rounding to two decimals gives zero.
+	scale := int64(100)
+	if digits == 2 && diff*100*scale*2 < prev.Points {
+		digits++
+	}
+	if digits == 3 {
+		scale = 1000
+	}
+	pct := (diff*100*scale + prev.Points/2) / prev.Points
+	change := fmt.Sprintf("%s%d.%0*d%%", sign, pct/scale, digits, pct%scale)
+	if pct == 0 {
+		change = "变动幅度不足0.001%"
+	}
+	if diff*200 < prev.Points {
+		direction = "小幅" + direction
+	}
+	return fmt.Sprintf("%s%s%s，%s，人民币%s。", basis, move, amount, change, direction)
 }
 
 func Report(day time.Time, now, previous map[Source]Quote) string {
+	day = day.In(china)
 	parts := []string{"今日汇率（" + date(day) + "）"}
 	for _, src := range []Source{Mid, Bank} {
 		q := now[src]
-		title, provider := "【中间价】", "央行授权中国外汇交易中心 "
+		title, provider, action := "【中间价】", "央行授权中国外汇交易中心 ", " 发布"
 		if src == Bank {
-			title, provider = "【中国银行现汇买入价】", ""
+			title, provider, action = "【中国银行现汇买入价】", "", " 更新"
 		}
-		if q.Source != src || q.Points <= 0 || date(q.Published) != date(day) {
+		if q.Source != src || q.Points <= 0 || q.Published.IsZero() || date(q.Published) > date(day) {
 			parts = append(parts, title+"当日数据暂无法核对")
 			continue
 		}
 		stamp := q.Published.In(china).Format("15:04")
-		action := " 发布"
+		if date(q.Published) < date(day) {
+			reason := "暂未查到今日新报价"
+			if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+				reason = "今日为周末，" + reason
+			} else if src == Mid {
+				reason = "暂未查到今日新中间价，可能遇节假日或发布延迟"
+			}
+			title += reason + "。以下为最近一期。\n"
+			stamp = date(q.Published) + " " + stamp
+		}
 		if q.DateOnly {
-			stamp = "历史数据"
-			action = "（当日）"
+			stamp, action = date(q.Published), " 公布（历史记录）"
 		}
-		if src == Bank {
-			action = " 更新"
-		}
-		parts = append(parts, fmt.Sprintf("%s%s%s%s\n1美元兑换%d.%04d元人民币，%s", title, provider, stamp, action, q.Points/10000, q.Points%10000, comparison(q, previous[src])))
+		parts = append(parts, fmt.Sprintf("%s%s%s%s\n1美元兑换%s元人民币\n%s", title, provider, stamp, action, price(q.Points), comparison(q, previous[src])))
 	}
-	return strings.Join(parts, "\n\n") + "\n\n数字变大表示人民币贬值，变小表示升值。中间价是官方参考，卖美元给银行看现汇买入价，实际成交以经办银行当笔报价为准。"
+	return strings.Join(parts, "\n\n") + "\n\n数字变大代表人民币贬值，变小代表升值。中间价是官方参考价，把美元卖给银行看的是现汇买入价，实际成交以经办银行当笔报价为准。"
 }
