@@ -35,7 +35,7 @@ type fixtureTransport struct {
 	Fail   func() bool
 }
 
-var reviewFixture, deliveryFixture, pictureFixture bool
+var reviewFixture, deliveryFixture, pictureFixture, rootReceiptFixture bool
 var dynamicLike atomic.Int32
 var rootLike atomic.Int32
 var missedReceipt atomic.Bool
@@ -287,6 +287,9 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
         {"oid":777,"type":1,"mid":101,"rpid":104,"root":0,"action":0,"rcount":1,"member":{"uname":"作者"},"content":{"message":"作者根评论"}},
         {"oid":777,"type":1,"mid":305,"rpid":105,"root":0,"action":1,"rcount":1,"member":{"uname":"访客丙"},"content":{"message":"已回复"}}]}}`
 		}
+		if rootReceiptFixture {
+			raw = strings.Replace(raw, `"mid":101,"rpid":104,"root":0,"action":0,"rcount":1,"member":{"uname":"作者"},"content":{"message":"作者根评论"}`, `"mid":304,"rpid":106,"root":0,"action":0,"rcount":0,"member":{"uname":"访客丁"},"content":{"message":"第三条"}`, 1)
+		}
 		if pictureFixture {
 			raw = strings.ReplaceAll(raw, `"message":"第一条"`, `"message":"","pictures":[{"img_src":"https://cover.hdslb.com/bfs/photo.png?private=1"}]`)
 			raw = strings.ReplaceAll(raw, `"message":"第二条"`, `"message":"第二条","pictures":[{"img_src":"https://example.invalid/bfs/untrusted.png"}]`)
@@ -310,6 +313,12 @@ func (f fixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				switch root {
 				case "101":
 					raw = fmt.Sprintf(`{"code":0,"data":{"root":{"rpid":101,"action":%d,"mid":302,"oid":777,"type":1,"root":0,"content":{"message":"第一条"}},"page":{"count":0},"replies":[]}}`, rootLike.Load())
+					return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(raw))}, nil
+				case "106":
+					raw = `{"code":0,"data":{"root":{"rpid":106,"oid":777,"type":1,"mid":304,"root":0,"content":{"message":"第三条"}},"page":{"count":0},"replies":[]}}`
+					if missedReceipt.Load() {
+						raw = strings.Replace(raw, `"count":0},"replies":[]`, `"count":1},"replies":[{"oid":777,"type":1,"rpid":987654321012345679,"mid":101,"root":106,"parent":106,"content":{"message":"模拟草稿"}}]`, 1)
+					}
 					return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(raw))}, nil
 				case "103":
 					return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(`{"code":12006}`))}, nil

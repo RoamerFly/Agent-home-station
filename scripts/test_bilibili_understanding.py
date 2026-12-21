@@ -228,14 +228,14 @@ def exercise(browser, root, exe, package, model):
         before = log.read_bytes()
         page.once("dialog", lambda d: (notices.append(d.message), d.accept()))
         click(page, "一键回复")
-        expect(page.locator(".cw-review-progress")).to_contain_text("已保存 3 条草稿")
+        expect(page.locator(".cw-review-progress")).to_contain_text("已保存 2 条草稿")
         assert len(notices) == 1 and "作品解读文字" in notices[0]
-        assert len(model.drafts) == 7 and log.read_bytes() == before
-        for auth, req in model.drafts[-3:]:
+        assert len(model.drafts) == 6 and log.read_bytes() == before
+        for auth, req in model.drafts[-2:]:
             comment = json.loads(req["messages"][-1]["content"])
             assert comment["work_understanding"] == "合成作品解读 · 时间与色彩"
             assert auth == "Bearer synthetic-independent-value" and "工作站合成角色" not in str(req)
-        assert comment["root"] == "作者根评论"
+            assert not comment.get("root")
         account(page)
         connect(page, "second", "202")
         click(page, "返回设置")

@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS manual_action_delay(
  scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, like_after INTEGER NOT NULL, reply_after INTEGER NOT NULL,
  PRIMARY KEY(scope,work,id)
 );
+CREATE TABLE IF NOT EXISTS bili_review_ignore(
+ scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL,
+ PRIMARY KEY(scope,work,id)
+);
 CREATE TABLE IF NOT EXISTS bili_comment_media(
  scope TEXT NOT NULL, work TEXT NOT NULL, id TEXT NOT NULL, images TEXT NOT NULL,
  PRIMARY KEY(scope,work,id)

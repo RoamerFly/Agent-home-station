@@ -36,30 +36,29 @@ def batch_review(browser, root, exe, model):
         prompts = []
         page.once("dialog", lambda d: (prompts.append(d.message), d.accept()))
         click(page, "一键回复")
-        expect(page.locator(".cw-review-progress")).to_contain_text("已保存 2 条草稿", timeout=12000)
+        expect(page.locator(".cw-review-progress")).to_contain_text("已保存 1 条草稿", timeout=12000)
         assert len(prompts) == 1 and "动态正文" in prompts[0] and "逐条确认" in prompts[0]
         inputs = [json.loads(body["messages"][-1]["content"]) for _, body in model.calls[calls:]]
-        assert len(inputs) == 2 and {x["message"] for x in inputs} == {"动态主评论", "回复号主"}
+        assert [x["message"] for x in inputs] == ["动态主评论"]
         assert all(x["dynamic_text"] == "动态完整内容202" and "owner_note" not in x for x in inputs)
-        assert next(x for x in inputs if x["message"] == "回复号主")["root"] == "号主主评"
+        expect(page.locator(child)).to_have_count(0)
         expect(page.get_by_role("button", name="确认发送", exact=False)).to_have_count(0)
         expect(page.get_by_role("button", name="自动回复", exact=True)).to_have_count(0)
         page.locator(parent + " textarea").fill("主评论已核对")
-        page.locator(child + " textarea").fill("楼中楼已核对")
         click(page, "保存全部修改")
         expect(page.get_by_role("button", name="保存全部修改")).to_be_disabled()
-        expect(page.locator(child).get_by_role("button", name="发送")).to_be_enabled()
+        expect(page.locator(parent).get_by_role("button", name="发送")).to_be_enabled()
     with launch(browser, exe, root) as page:
         click(page, "执行回合")
         click(page, "已保存草稿")
-        saved = page.locator("article").filter(has_text="楼中楼已核对")
+        saved = page.locator("article").filter(has_text="主评论已核对")
         click(saved, "定位原评论")
         expect(page.locator(parent + " textarea")).to_have_value("主评论已核对")
-        expect(page.locator(child + " textarea")).to_have_value("楼中楼已核对")
-        click(page.locator(child), "发送")
+        expect(page.locator(child)).to_have_count(0)
+        click(page.locator(parent), "发送")
         dialog = page.get_by_role("dialog", name="核对发送内容")
-        expect(dialog).to_contain_text("楼中楼已核对")
-        expect(dialog).not_to_contain_text("主评论已核对")
+        expect(dialog).to_contain_text("主评论已核对")
+        expect(dialog).not_to_contain_text("回复号主")
         click(dialog, "返回修改")
         assert (root / "reads.log").read_bytes() == before
     print("Dynamic batch drafts, text context, edits, restart and individual approval OK")

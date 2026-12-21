@@ -250,7 +250,7 @@
       model: "", settingsDraft: null, material: "", materials: [], draftTitle: "", draftBody: "", draftJob: null,
       includeWorkstationDraft: false, interestReport: null, interestLimit: 5,
       accountPage: false,
-      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), reviewJobs: new Map(), reviewPolls: new Set(), commentLoads: new Map(), reviewLoads: new Map(), fullReviewLists: new Set(), reviewSelection: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
+      workMedia: new Map(), workComments: new Map(), commentSort: "hot", commentStatus: new Map(), reviews: new Map(), reviewIgnored: new Map(), reviewJobs: new Map(), reviewPolls: new Set(), commentLoads: new Map(), reviewLoads: new Map(), fullReviewLists: new Set(), reviewSelection: new Map(), busy: new Set(), errors: new Map(), editor: null, publicPlayer: null
     };
 
     const batchReview = standalone || localDouyin;
@@ -431,6 +431,7 @@
       state.commentStatus.clear();
       state.workMedia.clear();
       state.reviews.clear();
+      state.reviewIgnored.clear();
       state.reviewJobs.clear();
       state.reviewSelection.clear();
       state.fullReviewLists.clear();
@@ -455,7 +456,7 @@
       dyAssistant.showAccount();
       void usageBoard.refresh();
       state.works = []; state.workID = ""; state.query = "";
-      state.reviews.clear(); state.reviewJobs.clear(); state.reviewSelection.clear(); state.fullReviewLists.clear();
+      state.reviews.clear(); state.reviewIgnored.clear(); state.reviewJobs.clear(); state.reviewSelection.clear(); state.fullReviewLists.clear();
       state.deliveries = [];
       state.notices = null; state.expanded = state.workFilter = state.statusFilter = "";
       state.allDays = true; state.noticePages = 1;
@@ -2184,13 +2185,22 @@
 
     function workReviewBusy(work) {
       const key = reviewKey(work);
-      return state.busy.has("review-" + key) || state.busy.has("review-save-" + key) || state.reviewJobs.get(key)?.state === "running";
+      return state.busy.has("review-ignore-" + key) || state.busy.has("review-" + key) || state.busy.has("review-save-" + key) || state.reviewJobs.get(key)?.state === "running";
     }
 
     async function fetchWorkReview(work, key, readOnly = false) {
       const result = batchReview ? await batchReview.review(work, "list") : await request(workReviewURL(work));
       if (batchReview && !interactionWorks().includes(work)) return result;
       if (reviewKey(work) === key && (!readOnly || !state.busy.has("review-" + key) && !state.reviewPolls.has(key))) {
+        if (!douyin) state.reviewIgnored.set(key, new Set(result.ignored_ids || []));
+        if (!douyin && !standalone) {
+          const previous = work.manualReviewKey === key ? work.manualReviews : null;
+          work.manualReviewKey = key;
+          work.manualReviews = new Map((result.manual_items || []).map(row => {
+            const saved = previous?.get(row.id);
+            return [row.id, saved?.draft === row.draft ? saved : { ...row, editor: row.draft, requestID: "" }];
+          }));
+        }
         setWorkReview(key, result.items);
         if (!douyin || localDouyin) {
           state.reviewJobs.set(key, result.job || null);
@@ -2265,7 +2275,7 @@
       const phases = { checking: "正在核对 B 站账号", waiting: "正在等待评论读取",
         scanning: "正在检查未回复的评论", understanding: "正在读取作品解读", drafting: "正在生成回复草稿" };
       const title = running ? (phases[job.phase] || "正在生成回复草稿")
-        : ready ? "已保存 " + ready + " 条草稿" : job.state === "failed" && job.phase === "scanning" ? "评论扫描未完成" : job.state === "completed" && !items.length ? "当前没有可生成草稿的未回复评论" : "目前没有可审核的草稿";
+        : ready ? "已保存 " + ready + " 条草稿" : job.state === "failed" && job.phase === "scanning" ? "评论扫描未完成" : job.state === "completed" && !items.length ? (douyin ? "当前没有可生成草稿的未回复评论" : "当前没有待生成的主评论，已跳过已回复和已忽略的评论") : "目前没有可审核的草稿";
       const summary = element("div", "cw-review-progress-text", element("strong", "", title),
         running && job.total ? element("span", "", "已处理 " + job.processed + " / " + job.total + " 条")
           : !running && missing ? element("span", "", "还有 " + missing + " 条待补写") : null);
@@ -2350,6 +2360,30 @@
       });
       updateCommentColumn(work);
       return load.task;
+    }
+
+    async function toggleReviewIgnore(work, id, ignored) {
+      const key = reviewKey(work);
+      const name = "review-ignore-" + key;
+      const saving = run(name, async () => {
+        const change = { comment_id: id, ignored };
+        if (standalone) await standalone.review(work, "ignore", change);
+        else await sendJSON(appURL + "/creator-rounds", { action: "review-ignore", work_id: work.id, ...reviewAccount(), ...change });
+        if (key !== reviewKey(work) || currentWork() !== work) {
+          state.reviews.delete(key);
+          return;
+        }
+        // Reflect a successful write even if the subsequent list read fails.
+        const ids = state.reviewIgnored.get(key) || new Set();
+        if (ignored) ids.add(id);
+        else ids.delete(id);
+        state.reviewIgnored.set(key, ids);
+        if (ignored) state.reviews.set(key, (state.reviews.get(key) || []).filter(row => row.id !== id));
+        await fetchWorkReview(work, key);
+      }, false);
+      updateCommentColumn(work);
+      await saving;
+      updateCommentColumn(work);
     }
 
     async function loadWorkReview(work) {
@@ -2671,6 +2705,7 @@
         if (state.reviews.has(scope)) {
           state.reviews.set(scope, state.reviews.get(scope).filter((item) => item.id !== row.id));
         }
+        if (work.manualReviewKey === scope) work.manualReviews.delete(row.id);
         const threadKey = commentKey(work, root);
         const entry = state.workComments.get(threadKey) || { rows: [], page: 0, more: true };
         rememberBiliThreadReply(entry, created);
@@ -2780,6 +2815,12 @@
 
     function commentBody(work, row, root, parentName = "", review = null) {
       const key = commentKey(work, row.id);
+      // Keep legacy nested drafts editable only when their original thread
+      // is opened. They never participate in bulk generation or approval.
+      if (!review && row.id !== root && work.manualReviewKey === reviewKey(work)) {
+        const saved = work.manualReviews.get(row.id);
+        if (saved?.root === root) review = { row: saved, busy: workReviewBusy(work), updateConfirm: () => {} };
+      }
       const author = row.author || (row.placeholder ? "主评论" : "评论者");
       const content = element("div", "cw-public-comment-body");
       content.append(element("div", "cw-comment-author", element("strong", "", author),
@@ -2846,6 +2887,27 @@
         standalone.pictureControl(actions, content, work, row);
       }
       if (!review) (standalone || dyAssistant)?.replyButtons(actions, work, row, root);
+      if (!douyin && row.id === root && !row.placeholder && !row.localReceipt && interactive && connected() && /^[1-9]\d*$/.test(row.id)) {
+        const scope = reviewKey(work);
+        const ignored = state.reviewIgnored.get(scope);
+        const check = element("input");
+        check.type = "checkbox";
+        check.checked = !!ignored?.has(row.id);
+        check.dataset.focusKey = "ignore-" + key;
+        check.disabled = !ignored || workReviewBusy(work) || !!review?.row.requestID ||
+          state.busy.has("review-read-" + scope) || state.busy.has("review-draft-" + scope + "/" + row.id) || state.busy.has("reply-" + key);
+        check.addEventListener("change", () => {
+          if (check.checked && review && review.row.editor !== review.row.draft &&
+              !window.confirm("忽略后将放弃此条未保存的修改，已保存的草稿仍会保留。继续吗？")) {
+            check.checked = false;
+            return;
+          }
+          void toggleReviewIgnore(work, row.id, check.checked);
+        });
+        const label = element("label", "cw-ignore-review", check, "忽略该评论");
+        label.title = "勾选后，一键回复会跳过这条主评论。取消勾选可恢复，单条手动回复不受影响。";
+        actions.append(label);
+      }
       const status = state.commentStatus.get(key);
       content.append(actions, message("like-" + key));
       if (douyin && row.interaction?.reply) content.append(element("small", "cw-status",
@@ -3029,6 +3091,7 @@
         feedback.setAttribute("role", "status");
         column.append(feedback, message("review-read-" + key), message("review-" + key));
         if (!douyin || localDouyin) column.append(renderReviewProgress(work, key), message("review-progress-" + key));
+        if (!douyin) column.append(message("review-ignore-" + key));
         if (batchReview) column.append(message("review-save-" + key));
         if (work.reviewRound && !waiting) {
           column.append(button("查看已排队回合", "quiet", () => {
@@ -3167,6 +3230,7 @@
         control.dataset.focusKey = likes ? "batch-like" : "batch-reply";
         if (generating) control.setAttribute("aria-busy", "true");
         control.title = dynamic ? "根据本机动态评论生成待审草稿，发送前逐条确认" : localDouyin ? (replies ? "按已同步的主评论和楼中楼生成待审草稿" : state.account?.likes_enabled ? "核对已同步的主评论和楼中楼后点赞" : "请在账号与授权中开启点赞权限") : work?.video ? (replies ? "生成当前作品的待审回复" : "处理当前作品的评论") : "请选择一个公开视频";
+        if (!douyin && replies) control.title = "只为未回复且未忽略的主评论生成待审草稿，不含楼中楼";
         control.disabled = localDouyin ? !work || !douyinCommentsAllowed(work) || workReviewBusy(work) || likes && !state.account?.likes_enabled :
           !(standalone ? work?.account : stationReady) || (replies && work && workReviewBusy(work)) || roundsPaused() || (douyin && replies && !state.account?.replies_enabled) || (!dynamic && !work?.video) || state.workComments.get(commentListKey(work))?.closed || state.busy.has("round-action");
         controls.append(control);

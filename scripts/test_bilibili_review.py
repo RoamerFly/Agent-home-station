@@ -63,21 +63,34 @@ def exercise(browser, root, exe, model):
         click(page, "刷新评论")
         expect(page.locator(".cw-comment")).to_have_count(4)
         before = (root / "reads.log").read_bytes()
-        confirm(page, "一键回复", 3)
+        ignored = page.locator(".cw-comment").filter(has_text="第一条").get_by_label("忽略该评论")
+        ignored.check()
+        expect(ignored).to_be_enabled()
+        page.reload()
+        click(page, "作品与发布")
+        expect(ignored).to_be_checked()
+        prompts = []
+        page.once("dialog", lambda d: (prompts.append(d.message), d.dismiss()))
+        with page.expect_event("dialog"):
+            click(page, "一键回复")
+        assert "生成 1 条" in prompts[0] and not model.calls
+        ignored.uncheck()
+        expect(ignored).to_be_enabled()
+        confirm(page, "一键回复", 2)
         assert model.pending.wait(5)
         page.reload()
         click(page, "作品与发布")
-        expect(page.locator(".cw-review-progress")).to_contain_text("1 / 3")
+        expect(page.locator(".cw-review-progress")).to_contain_text("1 / 2")
         click(page, "取消生成")
         expect(page.locator(".cw-review-progress")).to_contain_text("已停止生成")
         model.release.set()
         expect(draft(page, 101)).to_have_value("草稿第一条")
         expect(draft(page, 103)).to_have_value("")
-        expect(page.locator(".cw-inline-review")).to_have_count(3)
+        expect(page.locator(".cw-inline-review")).to_have_count(2)
         draft(page, 101).fill("人工保留")
         click(page, "保存全部修改")
         expect(page.locator(".cw-public-comments")).to_contain_text("审核修改已保存")
-        confirm(page, "继续补写", 2)
+        confirm(page, "继续补写", 1)
         expect(page.locator(".cw-review-progress")).to_contain_text("未返回可用回复")
         expect(draft(page, 101)).to_have_value("人工保留")
         assert len(model.calls) == 3
@@ -86,13 +99,13 @@ def exercise(browser, root, exe, model):
         click(page, "作品与发布")
         expect(draft(page, 101)).to_have_value("人工保留")
         assert len(model.calls) == 3
-        confirm(page, "继续补写", 2)
-        expect(page.locator(".cw-review-progress")).to_contain_text("已保存 3 条草稿")
+        confirm(page, "继续补写", 1)
+        expect(page.locator(".cw-review-progress")).to_contain_text("已保存 2 条草稿")
         expect(draft(page, 101)).to_have_value("人工保留")
         expect(draft(page, 103)).to_have_value("草稿第二条")
-        expect(draft(page, 106)).to_have_value("草稿子回复")
-        assert [call["message"] for call in model.calls] == ["第一条", "第二条", "第二条", "第二条", "子回复"]
-        assert model.calls[-1]["root"] == "作者根评论"
+        expect(draft(page, 106)).to_have_count(0)
+        assert [call["message"] for call in model.calls] == ["第一条", "第二条", "第二条", "第二条"]
+        assert not any(call.get("root") for call in model.calls)
         assert "人工保留" not in str(model.calls)
         assert (root / "reads.log").read_bytes() == before
         draft(page, 103).fill("独立单条修改")
@@ -132,13 +145,12 @@ def station_batch(browser, root, exe, package):
                     click(page, "作品与发布")
                     expect(draft(page, 101)).to_have_value("人工保留")
                     draft(page, 103).fill("")
-                    draft(page, 106).fill("")
                     click(page, "保存全部修改")
                     expect(page.locator(".cw-public-comments")).to_contain_text("审核修改已保存")
-                    confirm(page, "一键回复", 2)
-                    expect(draft(page, 106)).to_have_value("station-fixture 建议")
+                    confirm(page, "一键回复", 1)
+                    expect(draft(page, 103)).to_have_value("station-fixture 建议")
                     expect(draft(page, 101)).to_have_value("人工保留")
-                    assert len(model.calls) == 2
+                    assert len(model.calls) == 1
                     for auth, data in model.calls:
                         assert auth == "Bearer synthetic-station-value"
                         assert "工作站合成角色" in data["messages"][0]["content"]
@@ -171,4 +183,4 @@ if __name__ == "__main__":
                 model.shutdown()
                 worker.join()
                 browser.close()
-    print("Review OK: selected roots and direct replies, reconnect, cancel, edit, failure, restart, resume, switch")
+    print("Review OK: unanswered roots only, persisted ignores, reconnect, cancel, edit, failure, restart, resume, switch")

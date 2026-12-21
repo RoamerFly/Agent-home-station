@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,13 +26,15 @@ type ReviewLibrary interface {
 }
 
 type reviewRequest struct {
-	Action   string `json:"action"`
-	Work     string `json:"work"`
-	Account  string `json:"account"`
-	Login    string `json:"login"`
-	Previous string `json:"previous"`
-	Confirm  string `json:"confirm"`
-	Resume   bool   `json:"resume"`
+	CommentID string `json:"comment_id"`
+	Ignored   *bool  `json:"ignored"`
+	Action    string `json:"action"`
+	Work      string `json:"work"`
+	Account   string `json:"account"`
+	Login     string `json:"login"`
+	Previous  string `json:"previous"`
+	Confirm   string `json:"confirm"`
+	Resume    bool   `json:"resume"`
 }
 
 func (q reviewRequest) target(id string) Target {
@@ -75,10 +78,11 @@ type reviewRow struct {
 	Version string `json:"version"`
 }
 type reviewResult struct {
-	Job     *reviewStatus `json:"job,omitempty"`
-	Items   []reviewRow   `json:"items,omitempty"`
-	Proof   string        `json:"proof,omitempty"`
-	Unknown int           `json:"unknown,omitempty"`
+	IgnoredIDs []string      `json:"ignored_ids,omitempty"`
+	Job        *reviewStatus `json:"job,omitempty"`
+	Items      []reviewRow   `json:"items,omitempty"`
+	Proof      string        `json:"proof,omitempty"`
+	Unknown    int           `json:"unknown,omitempty"`
 }
 
 type reviewer struct {
@@ -295,6 +299,55 @@ func (s *reviewer) plan(ctx context.Context, q reviewRequest, old reviewJob, set
 	return j, pending, hex.EncodeToString(digest[:]), nil
 }
 
+// Keep one-click exclusions separate from generated drafts and delivery
+// receipts. A new scan or login revision must not reset the user's choices.
+func (s *reviewer) reviewIgnores(q reviewRequest) (map[string]bool, error) {
+	ids := map[string]bool{}
+	err := s.record(q.name()+"-ignored.bin", &ids, nil)
+	return ids, err
+}
+
+func (s *reviewer) toggleReviewIgnore(ctx context.Context, q reviewRequest) error {
+	if s.app == "douyin" || q.Ignored == nil || !q.target(q.CommentID).validDraft() {
+		return errReviewStale
+	}
+	release, err := s.lease(q)
+	if err != nil {
+		if hostfile.IsLockBusy(err) {
+			return errReviewBusy
+		}
+		return errStorage
+	}
+	defer release()
+	set, err := s.lib.Review(ctx, q.Account, q.Login, q.Work)
+	if err != nil {
+		return err
+	}
+	target, ok := set.Targets[q.CommentID]
+	if !ok || target.Root != q.CommentID || target.ID != q.CommentID || !s.lib.ReviewCurrent(ctx, q.Account, q.Login, q.Work, set) {
+		return errReviewStale
+	}
+	ids := map[string]bool{}
+	return s.record(q.name()+"-ignored.bin", &ids, func() error {
+		if *q.Ignored {
+			ids[q.CommentID] = true
+		} else {
+			delete(ids, q.CommentID)
+		}
+		return nil
+	})
+}
+
+func reviewRoots(items []bilibili.ReviewTarget, ignored map[string]bool) []bilibili.ReviewTarget {
+	var roots []bilibili.ReviewTarget
+	for _, item := range items {
+		if item.ID == item.Root && !ignored[item.ID] {
+			roots = append(roots, item)
+		}
+	}
+	return roots
+}
+
 func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, error) {
 	var out reviewResult
 	if !s.allowed(q.target("1")) {
@@ -307,15 +360,15 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 	if old.ID != "" {
 		out.Job = &old.reviewStatus
 	}
+	var ignored map[string]bool
 	switch q.Action {
+	case "ignore":
+		return out, s.toggleReviewIgnore(ctx, q)
 	case "progress":
 		return out, nil
 	case "cancel":
 		return out, s.change(q, q.Previous, func(j *reviewJob) { j.Stopping = true; j.Notice = "正在取消，已保存的草稿会保留。" })
 	case "list":
-		if old.ID == "" {
-			return out, nil
-		}
 	case "preview", "start":
 		if old.State == "running" {
 			return out, errReviewBusy
@@ -323,9 +376,24 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 	default:
 		return out, errors.New("未知的审核操作")
 	}
+	if s.app != "douyin" {
+		ignored, err = s.reviewIgnores(q)
+		if err != nil {
+			return out, err
+		}
+		for id := range ignored {
+			out.IgnoredIDs = append(out.IgnoredIDs, id)
+		}
+	}
+	if q.Action == "list" && old.ID == "" {
+		return out, nil
+	}
 	set, err := s.lib.Review(ctx, q.Account, q.Login, q.Work)
 	if err != nil {
 		return out, err
+	}
+	if s.app != "douyin" {
+		set.Items = reviewRoots(set.Items, ignored)
 	}
 	if q.Action == "list" {
 		cfg, readErr := s.read()
@@ -367,6 +435,18 @@ func (s *reviewer) handle(ctx context.Context, q reviewRequest) (reviewResult, e
 			return out, errReviewBusy
 		}
 		return out, errStorage
+	}
+	// A second window can change an exclusion between planning and acquiring
+	// the job lease. Never start a stale set of model calls.
+	if s.app != "douyin" {
+		current, e := s.reviewIgnores(q)
+		if e != nil || !maps.Equal(ignored, current) {
+			release()
+			if e != nil {
+				return out, e
+			}
+			return out, errReviewStale
+		}
 	}
 	j.ID = rand.Text()
 	if j.Total == 0 {

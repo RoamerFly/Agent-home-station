@@ -209,6 +209,9 @@ body.creator-window { margin: 0; overflow: hidden; }
 .cw-comment-images img { display: block; max-width: 128px; max-height: 128px; border-radius: 8px; object-fit: contain; }
 .cw-comment-author,.cw-comment-actions,.cw-comment-compose-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
 .cw-comment-level { padding: 0 5px; border-radius: 4px; background: var(--selected); color: var(--accent-deep) !important; font-weight: 700; }
+.cw-ignore-review { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; font-size: .875rem; color: var(--muted); cursor: pointer; }
+.cw-ignore-review:has(:checked) { color: var(--accent); }
+.cw-ignore-review:has(:disabled) { cursor: default; opacity: .65; }
 .cw-comment-actions time { margin: 0 5px 0 0; }
 .cw-comment-actions .cw-button,.cw-thread-actions .cw-button,.cw-comment-compose-tools .cw-button { font-size: .875rem; min-height: 30px; padding: 3px 7px; }
 .cw-comment-actions [aria-pressed=true] { background: var(--selected); }

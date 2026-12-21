@@ -307,7 +307,11 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 			}
 			rows[t.ID] = t
 		} else {
-			for _, t := range set.Items {
+			ignored, err := s.reviewIgnores(q)
+			if err != nil {
+				return out, err
+			}
+			for _, t := range reviewRoots(set.Items, ignored) {
 				rows[t.ID] = t
 			}
 		}
@@ -319,7 +323,7 @@ func (s *reviewer) delivery(ctx context.Context, lib deliveryLibrary, in deliver
 				return out, errors.New("该评论已在队列、已有回执或结果待核对，请查看「执行回合」")
 			}
 			if !ok {
-				return out, errors.New("仅支持未回复的主评论和直接回复号主的楼层，请刷新评论核对")
+				return out, errors.New("一键回复仅处理未回复且未忽略的主评论，请刷新评论核对")
 			}
 			if t.Missing {
 				return out, errPictureMissing

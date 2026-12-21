@@ -113,7 +113,9 @@ func TestCreatorBiliNewThirdPartyRepliesReceiveLikesOnly(t *testing.T) {
 	}
 	targets := map[string]creatorReplyTarget{}
 	events, err := b.collectCreatorWork(ctx, a.Cookie, a.ID, biliWorkItem{BVID: work}, targets)
-	if err != nil || len(events) != 4 || len(targets) != 1 || targets["300"].ID != "300" {
+	// A direct reply to the creator remains eligible for background automation
+	// (checked below), but must not appear in the one-click draft candidates.
+	if err != nil || len(events) != 4 || len(targets) != 0 {
 		t.Fatalf("wrong comment or reply scope: %+v, targets=%v, err=%v", events, targets, err)
 	}
 	if err := creatorledger.Collect(ctx, db, a.Scope, events, now); err != nil {
@@ -709,10 +711,14 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 		case "/x/web-interface/view":
 			return `{"code":0,"data":{"bvid":"BV1GJ411x7h7","aid":42,"owner":{"mid":123}}}`
 		case "/x/v2/reply":
-			return fmt.Sprintf(`{"code":0,"data":{"page":{"count":2},"replies":[
+			return fmt.Sprintf(`{"code":0,"data":{"page":{"count":3},"replies":[
 {"rpid":100,"ctime":%d,"oid":42,"type":1,"root":0,"mid":901,"rcount":5,"content":{"message":"合成主评论"}},
-{"rpid":200,"ctime":%d,"oid":42,"type":1,"root":0,"mid":902,"rcount":1,"content":{"message":"合成已回复主评论"}}]}}`, posted, posted)
+{"rpid":200,"ctime":%d,"oid":42,"type":1,"root":0,"mid":902,"rcount":1,"content":{"message":"合成已回复主评论"}},
+{"rpid":300,"ctime":%d,"oid":42,"type":1,"root":0,"mid":903,"rcount":0,"content":{"message":"另一条未回复主评论"}}]}}`, posted, posted, posted)
 		case "/x/v2/reply/reply":
+			if req.URL.Query().Get("root") == "300" {
+				return `{"code":0,"data":{"page":{"count":0},"root":{"rpid":300,"oid":42,"type":1,"root":0,"mid":903,"content":{"message":"另一条未回复主评论"}},"replies":[]}}`
+			}
 			if req.URL.Query().Get("root") == "200" {
 				return `{"code":0,"data":{"page":{"count":1},"root":{"rpid":200,"oid":42,"type":1,"root":0,"mid":902},"replies":[
 {"rpid":201,"oid":42,"type":1,"root":200,"parent":200,"mid":123}]}}`
@@ -722,10 +728,10 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 {"rpid":102,"ctime":%d,"oid":42,"type":1,"root":100,"parent":101,"mid":901,"content":{"message":"合成回号主"}},
 {"rpid":103,"oid":42,"type":1,"root":100,"parent":100,"mid":907,"content":{"message":"祖先但非回复目标"}},
 {"rpid":104,"oid":42,"type":1,"root":100,"parent":101,"mid":905,"content":{"message":"合成已经回复过的子评论"}},
-{"rpid":105,"oid":42,"type":1,"root":100,"parent":104,"mid":123,"content":{"message":"此前已回复"}}]}}`, posted)
+{"rpid":105,"oid":42,"type":1,"root":100,"parent":104,"mid":123,"content":{"message":"此前已回复"}}]}}`, posted-3600)
 		case "/x/v2/reply/add":
 			_ = req.ParseForm()
-			if req.Form.Get("parent") != "102" || req.Form.Get("root") != "100" || req.Form.Get("message") != "手动改过的确认正文" {
+			if req.Form.Get("parent") != "300" || req.Form.Get("root") != "300" || req.Form.Get("message") != "手动改过的确认正文" {
 				t.Fatalf("unexpected reviewed reply %v", req.Form)
 			}
 			platformWrites++
@@ -756,11 +762,11 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 			if err := json.Unmarshal([]byte(history[0]["content"]), &input); err != nil {
 				t.Fatal(err)
 			}
-			if len(input.Comments) != 2 || input.Comments[0].ID != "100" || input.Comments[1].ID != "102" ||
-				len(input.Comments[0].Chain) != 1 || len(input.Comments[1].Chain) != 4 || !input.Comments[1].Chain[2].Owner {
+			if len(input.Comments) != 2 || input.Comments[0].ID != "100" || input.Comments[1].ID != "300" ||
+				len(input.Comments[0].Chain) != 1 || len(input.Comments[1].Chain) != 1 {
 				t.Fatalf("unexpected review targets %+v", input.Comments)
 			}
-			return `{"items":[{"id":"100","text":"主评论的草稿"},{"id":"102","text":"子评论的草稿"}]}`, nil
+			return `{"items":[{"id":"100","text":"主评论的草稿"},{"id":"300","text":"另一条主评论的草稿"}]}`, nil
 		}), nil
 	}
 	c := &creatorAutomation{chat: f.handler.chat}
@@ -804,6 +810,9 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	if status, err := c.startBiliReplyReview(a, work, true); err != nil || status.Phase != "drafting" || status.Total != 2 {
 		t.Fatalf("retry did not reattach to active job: %+v %v", status, err)
 	}
+	if err := c.biliReviewJobs.setIgnored(ctx, db, a.Scope, work, "300", true); err == nil {
+		t.Fatal("changed active review")
+	}
 	close(finishModel)
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
@@ -829,10 +838,30 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 	if due, err := creatorledger.Due(ctx, db, a.Scope, settings, now.Add(time.Minute)); due != nil || err != nil {
 		t.Fatalf("automatic sender picked up a held review: %+v %v", due, err)
 	}
+	if err := c.biliReviewJobs.setIgnored(ctx, db, a.Scope, work, "300", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.biliReviewJobs.setIgnored(ctx, db, a.Scope, work, "100", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.buildBiliReplyReview(ctx, db, a, work, true, func(string, int, int) {}); err != nil || modelCalls != 1 {
+		t.Fatal("ignored comments sent to model", err, modelCalls)
+	}
+	if count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, []creatorReplyDraft{{ID: "300", Text: "旧窗口"}}, now); err != nil || count != 0 {
+		t.Fatal("ignored draft queued", count, err)
+	}
+	for _, id := range []string{"100", "300"} {
+		if err := c.biliReviewJobs.setIgnored(ctx, db, a.Scope, work, id, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.buildBiliReplyReview(ctx, db, a, work, false, func(string, int, int) {}); err != nil || modelCalls != 1 {
+		t.Fatal("saved drafts lost", err, modelCalls)
+	}
 	if err := syncBiliHumanAction(ctx, data, a.Scope, biliWorkbenchInput{Action: "reply", BVID: work, Root: "100", Target: "100", Message: "本人已回复"}); err != nil {
 		t.Fatal(err)
 	}
-	approved := []creatorReplyDraft{{ID: "100", Text: "不应覆盖本人回复"}, {ID: "102", Text: "手动改过的确认正文"}}
+	approved := []creatorReplyDraft{{ID: "100", Text: "不应覆盖本人回复"}, {ID: "300", Text: "手动改过的确认正文"}}
 	now = time.Now()
 	if count, err := queueBiliApprovedReplies(ctx, db, a.Scope, work, approved, now); count != 1 || err != nil {
 		t.Fatalf("queued wrong number of approved comments: %d %v", count, err)
@@ -847,12 +876,94 @@ func TestBiliReplyReviewReservesUnansweredAndQueuesOnlyApprovedText(t *testing.T
 		t.Fatalf("approval bypassed the first random delay: %+v %v", due, err)
 	}
 	due, err := creatorledger.Due(ctx, db, a.Scope, settings, now.Add(time.Minute))
-	if err != nil || due == nil || len(due.Comments) != 1 || due.Comments[0].ID != "102" {
+	if err != nil || due == nil || len(due.Comments) != 1 || due.Comments[0].ID != "300" {
 		t.Fatalf("approved round didn't become ready: %+v %v", due, err)
 	}
 	c.executeRound(t, ctx, db, a, settings, *due)
 	if platformWrites != 1 || modelCalls != 1 {
 		t.Fatalf("wrong reply count or regenerated at send: writes=%d model=%d", platformWrites, modelCalls)
+	}
+}
+
+func TestBiliReviewIgnorePersistsByAccountAndWork(t *testing.T) {
+	ctx := t.Context()
+	data := t.TempDir()
+	const work = "BV1GJ411x7h7"
+	a := creatorPlatformAccount{App: "bilibili", ID: "123", Scope: "account-A"}
+	db, err := openCreatorLedger(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c := &creatorAutomation{}
+	change := func(mid string, ignore bool) int {
+		body := fmt.Sprintf(`{"action":"review-ignore","account_mid":"%s","work_id":"%s","comment_id":"100","ignored":%t}`, mid, work, ignore)
+		resp := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		c.handleAction(resp, req, ctx, db, a)
+		return resp.Code
+	}
+	if change("124", true) != 400 || change("123", true) != 200 || change("123", true) != 200 {
+		t.Fatal("invalid account or idempotent write")
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = openCreatorLedger(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	check := func(scope, work string, count int) {
+		t.Helper()
+		current := a
+		current.Scope = scope
+		resp := httptest.NewRecorder()
+		c.respondCreatorReview(resp, ctx, db, current, work)
+		var result struct {
+			IDs []string `json:"ignored_ids"`
+		}
+		if resp.Code != 200 || json.Unmarshal(resp.Body.Bytes(), &result) != nil || len(result.IDs) != count || count > 0 && result.IDs[0] != "100" {
+			t.Fatal(resp.Body.String())
+		}
+	}
+	check(a.Scope, work, 1)
+	check("account-B", work, 0)
+	check(a.Scope, "BV1GJ411x7h8", 0)
+	if change(a.ID, false) != 200 {
+		t.Fatal("undo")
+	}
+	check(a.Scope, work, 0)
+}
+
+func TestBiliReviewRetainsLegacyThreadDraft(t *testing.T) {
+	ctx := t.Context()
+	db, err := openCreatorLedger(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const work = "BV1GJ411x7h7"
+	a := creatorPlatformAccount{App: "bilibili", Scope: "scope"}
+	events := []creatorComment{{Work: work, Root: "100", ID: "100", CanReply: true}, {Work: work, Root: "100", ID: "101", CanReply: true}}
+	if err := reserveBiliReview(ctx, db, a.Scope, work, events, map[string]creatorReplyTarget{"101": {ID: "101"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE event SET draft='旧稿' WHERE id='101'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserveBiliReview(ctx, db, a.Scope, work, events, map[string]creatorReplyTarget{"100": {ID: "100"}}); err != nil {
+		t.Fatal(err)
+	}
+	out := httptest.NewRecorder()
+	(&creatorAutomation{}).respondCreatorReview(out, ctx, db, a, work)
+	var result struct {
+		Items  []creatorComment `json:"items"`
+		Manual []creatorComment `json:"manual_items"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &result); err != nil || len(result.Items) != 1 || result.Items[0].ID != "100" || len(result.Manual) != 1 || result.Manual[0].Draft != "旧稿" {
+		t.Fatal(err, out.Body.String())
 	}
 }
 

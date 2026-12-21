@@ -63,7 +63,7 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-round-row")).to_contain_text("待核对", timeout=10000)
         expect(detail).to_contain_text("不会自动重发")
         assert [x for x in log.read_text("utf8").splitlines() if x.startswith("POST ")] == [
-            "POST 101 101 人工批准文字", "POST 104 106 模拟草稿"]
+            "POST 101 101 人工批准文字", "POST 106 106 模拟草稿"]
         check = page.get_by_label("互动核对 · 评论 106")
         before = log.read_bytes()
         check.get_by_label("核对备注").fill("请保留核对记录")
@@ -110,7 +110,7 @@ def exercise(browser, root, exe, model):
         click(page, "核对互动记录")
         expect(area).to_contain_text("评论 106")
         click(page, "定位原评论")
-        expect(page.locator('.cw-public-replies [data-receipt-id="106"]')).to_be_focused()
+        expect(page.locator('.cw-comment [data-receipt-id="106"]')).to_be_focused()
         assert log.read_bytes() == after and len(model.calls) == 3
         account(page)
         connect(page, "second", "202")
@@ -127,7 +127,7 @@ def exercise(browser, root, exe, model):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="ahs-delivery-") as base:
         folder = Path(base)
-        binary = fixture_build(folder, review=True, delivery=True)
+        binary = fixture_build(folder, review=True, delivery=True, root_receipt=True)
         with sync_playwright() as pw, ThreadingHTTPServer(("127.0.0.1", 0), Model) as provider:
             provider.calls = []
             worker = threading.Thread(target=provider.serve_forever, daemon=True)

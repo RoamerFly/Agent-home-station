@@ -14,18 +14,58 @@ import (
 	"wechat-bot/internal/workbench/creatorledger"
 )
 
+func (j *biliReviewJobs) setIgnored(ctx context.Context, db *sql.DB, scope, work, id string, ignored bool) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if job := j.byWork[biliReviewJobKey{scope, work}]; job != nil && job.State == "running" {
+		return errors.New("请等待当前生成任务结束，再修改忽略设置")
+	}
+	stmt := `DELETE FROM bili_review_ignore WHERE scope=? AND work=? AND id=?`
+	if ignored {
+		stmt = `INSERT INTO bili_review_ignore(scope,work,id) VALUES(?,?,?) ON CONFLICT DO NOTHING`
+	}
+	if _, err := db.ExecContext(ctx, stmt, scope, work, id); err != nil {
+		return errors.New("忽略设置未能保存，请重试")
+	}
+	return nil
+}
+
+func biliIgnoredIDs(ctx context.Context, db *sql.DB, scope, work string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM bili_review_ignore WHERE scope=? AND work=? ORDER BY id`, scope, work)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (c *creatorAutomation) respondCreatorReview(w http.ResponseWriter, ctx context.Context, db *sql.DB, a creatorPlatformAccount, work string, pending ...string) {
 	if !validCreatorWorkID(a.App, work) {
 		websession.Fail(w, 400, "请选择要审核回复的作品")
 		return
 	}
 	var job *biliReviewStatus
+	var ignored []string
 	if a.App == "bilibili" {
+		var err error
+		ignored, err = biliIgnoredIDs(ctx, db, a.Scope, work)
+		if err != nil {
+			websession.Fail(w, 503, "无法读取忽略设置")
+			return
+		}
 		job = c.biliReviewJobs.view(a.Scope, work)
 	}
 	query := `SELECT e.id,e.root,e.text,e.author,e.draft,COALESCE(m.images,'') FROM event e
  LEFT JOIN bili_comment_media m ON m.scope=e.scope AND m.work=e.work AND m.id=e.id
- WHERE e.scope=? AND e.work=? AND e.reply_state='review' ORDER BY e.time,e.id`
+ WHERE e.scope=? AND e.work=? AND e.reply_state='review' AND (e.id=e.root OR e.draft<>'') AND ` + creatorledger.BiliReviewEligibleSQL + ` ORDER BY e.time,e.id`
 	if a.App == "douyin" {
 		query = `SELECT e.root,t.thread_root,e.text,e.author,e.draft,'' FROM event e
  JOIN douyin_review_target t ON t.scope=e.scope AND t.work=e.work AND t.id=e.id
@@ -38,6 +78,7 @@ func (c *creatorAutomation) respondCreatorReview(w http.ResponseWriter, ctx cont
 	}
 	defer rows.Close()
 	items := []creatorComment{}
+	var manual []creatorComment
 	missing := 0
 	for rows.Next() {
 		row := creatorComment{Work: work, Reply: "review"}
@@ -47,6 +88,10 @@ func (c *creatorAutomation) respondCreatorReview(w http.ResponseWriter, ctx cont
 		}
 		if images != "" && json.Unmarshal([]byte(images), &row.Images) == nil {
 			row.ImagePaths = biliLocalCommentImageURLs(row.Images)
+		}
+		if a.App == "bilibili" && row.Root != row.ID {
+			manual = append(manual, row)
+			continue
 		}
 		if row.Draft == "" {
 			missing++
@@ -60,6 +105,8 @@ func (c *creatorAutomation) respondCreatorReview(w http.ResponseWriter, ctx cont
 	out := map[string]any{"items": items, "missing": missing}
 	if a.App == "bilibili" {
 		out["job"] = job
+		out["ignored_ids"] = ignored
+		out["manual_items"] = manual
 	}
 	if len(pending) != 0 {
 		out["notice"] = pending[0]
@@ -220,7 +267,7 @@ func (c *creatorAutomation) buildBiliReplyReview(ctx context.Context, db *sql.DB
 }
 
 func readBiliReviewTargets(ctx context.Context, db *sql.DB, scope, work string, targets map[string]creatorReplyTarget, replace bool) ([]creatorReplyTarget, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id FROM event WHERE scope=? AND work=? AND reply_state='review' AND (? OR draft='') ORDER BY time,id`, scope, work, replace)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM event e WHERE scope=? AND work=? AND reply_state='review' AND e.id=e.root AND `+creatorledger.BiliReviewEligibleSQL+` AND (? OR draft='') ORDER BY time,id`, scope, work, replace)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +300,7 @@ func queueCreatorApprovedReplies(ctx context.Context, db *sql.DB, scope, work st
 	}
 	defer tx.Rollback()
 	id := creatorApprovedRoundID(scope, work, now)
-	held := "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation='' AND NOT " + creatorledger.KeywordMatchSQL
+	held := "e.scope=? AND e.work=? AND e.id=? AND e.reply_state='review' AND e.operation='' AND " + creatorledger.BiliReviewEligibleSQL + " AND NOT " + creatorledger.KeywordMatchSQL
 	if douyin {
 		held = "e.scope=? AND e.work=? AND e.root=? AND e.reply_state='review' AND e.operation='' AND EXISTS(SELECT 1 FROM douyin_review_target t WHERE t.scope=e.scope AND t.work=e.work AND t.id=e.id)"
 	}

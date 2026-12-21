@@ -236,6 +236,8 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 		AccountRevision uint64              `json:"account_revision"`
 		Account         string              `json:"account_mid"`
 		Round           string              `json:"round_id"`
+		CommentID       string              `json:"comment_id"`
+		Ignored         *bool               `json:"ignored"`
 		Replace         bool                `json:"replace_drafts"`
 		Drafts          []creatorReplyDraft `json:"drafts"`
 	}
@@ -274,6 +276,17 @@ func (c *creatorAutomation) handleAction(w http.ResponseWriter, r *http.Request,
 	}
 	if a.App == "bilibili" {
 		switch input.Action {
+		case "review-ignore":
+			if input.Account != a.ID || !validCreatorWorkID(a.App, input.Work) || !biliInteger.MatchString(input.CommentID) || input.Ignored == nil {
+				websession.Fail(w, 400, "请核对当前账号、作品和主评论")
+				return
+			}
+			if err := c.biliReviewJobs.setIgnored(ctx, db, a.Scope, input.Work, input.CommentID, *input.Ignored); err != nil {
+				websession.Fail(w, 409, err.Error())
+				return
+			}
+			websession.Respond(w, 200, map[string]bool{"ok": true})
+			return
 		case "review-generate", "review-confirm":
 			c.handleBiliReview(w, ctx, db, a, input.Account, input.Work, input.Action, input.Drafts, input.Replace)
 			return

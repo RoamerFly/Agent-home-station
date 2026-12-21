@@ -305,7 +305,7 @@
     if(!job.total&&unknown)throw Error("有 "+unknown+" 个楼层缺少作者信息，请先刷新评论。");
     if(job.total){
       const source=job.source==="station"?"工作站 AI":"独立 AI";
-      if(!confirm("将按本机快照逐条生成 "+job.total+" 条待审草稿，保留已保存的草稿。\n"+
+      if(!confirm("仅处理未回复且未忽略的主评论，跳过楼中楼。\n将按本机快照逐条生成 "+job.total+" 条待审草稿，保留已保存的草稿。\n"+
         source+" · "+job.model+" 将收到目标评论、主评论"+(work.dynamic?"、动态正文和已有的图片描述":"和已保存的号主备注"+(job.reading?"和作品解读文字":""))+"，可能产生费用。\n"+
         (job.unseen?"跳过 "+job.unseen+" 条缺图或尚未识别的评论。\n":"")+(unknown?"跳过 "+unknown+" 个作者不明的楼层。\n":"")+(work.dynamic?"草稿只保存到本机，发送前需逐条确认。继续吗？":"只保存到本机，不发送到平台。继续吗？")))return;
     }

@@ -35,6 +35,7 @@ const drafts = [
     let job;
     let finishGeneration = false;
     const starts = [];
+    const ignored = new Set();
     const browseModes = [];
     await page.route("**/*", async (route) => {
       const request = route.request();
@@ -66,6 +67,13 @@ const drafts = [
       }
       if (pathname === app + "/creator-rounds" && request.method() === "POST") {
         const body = request.postDataJSON();
+        if (body.action === "review-ignore") {
+          assert.equal(body.work_id, work);
+          assert.equal(body.comment_id, "100");
+          if (body.ignored) ignored.add(body.comment_id);
+          else ignored.delete(body.comment_id);
+          return route.fulfill({ json: { ok: true } });
+        }
         assert.equal(body.action, "review-generate");
         starts.push(body.replace_drafts);
         job = { state: "running", phase: "checking", total: 0, processed: 0 };
@@ -84,7 +92,7 @@ const drafts = [
         return route.fulfill({ json: { job } });
       }
       if (pathname === app + "/creator-rounds" && url.searchParams.get("view") === "review") {
-        return route.fulfill({ json: { job, items: job && job.state !== "running" ? drafts : [] } });
+        return route.fulfill({ json: { job, ignored_ids: [...ignored], manual_items: [{id:"202", root:"100", author:"测试用户202", draft:"旧楼中楼草稿"}], items: job && job.state !== "running" ? drafts : [] } });
       }
       if (pathname.startsWith(app + "/workbench/recognition/")) return route.fulfill({ json: { understanding: "合成解读" } });
       if (pathname.startsWith(app + "/workbench/media/")) return route.abort();
@@ -97,6 +105,13 @@ const drafts = [
     await page.getByRole("button", { name: "刷新评论", exact: true }).click();
     await page.getByText("已载入 20 条主评论").waitFor();
     assert.ok(browseModes.includes("sync"), "explicit comment refresh should ask the platform to sync");
+    const skip = page.getByRole("checkbox", {name:"忽略该评论"}).first();
+    await skip.check();
+    await page.waitForFunction(() => document.querySelector(".cw-ignore-review input:checked:enabled"));
+    assert.deepEqual([...ignored], ["100"]);
+    await skip.uncheck();
+    await page.waitForFunction(() => document.querySelector(".cw-ignore-review input:enabled:not(:checked)") === document.querySelector(".cw-ignore-review input"));
+    assert.equal(ignored.size, 0);
     browseModes.length = 0;
     await page.getByRole("button", { name: "一键回复", exact: true }).click();
     await page.getByText("已处理 1 / 4 条").waitFor();
@@ -131,6 +146,8 @@ const drafts = [
 
     completeThread();
     await page.getByText("合成评论 212").waitFor({ state: "attached" });
+    assert.equal(await page.getByRole("textbox", {name:"回复 测试用户202 的草稿"}).inputValue(), "旧楼中楼草稿");
+    await page.getByRole("button", { name: "确认发送（2）", exact: true }).waitFor();
     const restored = await viewport();
     assert.ok(restored.focused && restored.outer > 150 && restored.inner > before.inner);
     assert.ok(Math.abs(restored.top - before.top) <= 1, JSON.stringify({ before, restored }));

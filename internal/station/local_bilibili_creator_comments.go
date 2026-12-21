@@ -76,7 +76,9 @@ func (b *biliWorkbench) collectCreatorWork(ctx context.Context, cookie, mid stri
 				event.Reply = "accepted"
 			}
 			events = append(events, event)
-			if targets != nil && event.CanReply && index.CanReply(id) {
+			// Only one-click generation requests a target map. Keep children in
+			// the observation for reply detection, manual actions and automation.
+			if targets != nil && id == root && event.CanReply && index.CanReply(id) {
 				targets[id] = biliIndexedReplyTarget(mid, id, index, r)
 			}
 		}

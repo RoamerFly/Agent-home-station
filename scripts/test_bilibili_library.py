@@ -19,7 +19,7 @@ from test_bilibili_station_ai import Provider, setup, serve
 from test_windows_component_tasks import SOURCE
 
 
-def fixture_build(root, review=False, delivery=False, automation=False, pictures=False, danmaku=False, cleanup=False, publishing=False):
+def fixture_build(root, review=False, delivery=False, automation=False, pictures=False, danmaku=False, cleanup=False, publishing=False, root_receipt=False):
     # Keep the production EXE free of fixture options. Overlay only the
     # transport and optional polling clock. Never contact an external service.
     package = SOURCE / "internal/workbench/bilidesktop"
@@ -57,6 +57,9 @@ func init(){
     if delivery:
         with video.open("a", encoding="utf8") as out:
             out.write("func init(){deliveryFixture=true}\n")
+    if root_receipt:
+        with video.open("a", encoding="utf8") as out:
+            out.write("func init(){rootReceiptFixture=true}\n")
     extra = {}
     if publishing:
         adapter = SOURCE / "connected-apps/bilibili/adapter"

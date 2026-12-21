@@ -57,6 +57,11 @@ func CommitBiliScan(ctx context.Context, db *sql.DB, scope, work string, scan Bi
 	}
 	return tx.Commit()
 }
+
+// BiliReviewEligibleSQL excludes ignored comments from one-click review operations.
+const BiliReviewEligibleSQL = `NOT EXISTS (
+ SELECT 1 FROM bili_review_ignore i WHERE i.scope=e.scope AND i.work=e.work AND i.id=e.id)`
+
 func reserveReview(ctx context.Context, tx *sql.Tx, scope, workID string, targets map[string]ReplyTarget) error {
 	ids := make([]string, 0, len(targets))
 	for id := range targets {
@@ -69,13 +74,15 @@ func reserveReview(ctx context.Context, tx *sql.Tx, scope, workID string, target
  draft=CASE WHEN reply_state='review' THEN draft ELSE '' END,reply_state='review'
  WHERE scope=? AND work=? AND can_reply AND operation=''
  AND reply_state IN ('off','queued','failed','skipped','comments_closed','review','cancelled','unavailable','filtered')
- AND NOT `+KeywordMatchSQL+`
+ AND `+BiliReviewEligibleSQL+` AND NOT `+KeywordMatchSQL+`
  AND (reply_state<>'queued' OR EXISTS(SELECT 1 FROM round WHERE id=e.round AND NOT manual))
  AND id IN (SELECT value FROM json_each(?))`, scope, workID, string(known)); err != nil {
 		return err
 	}
+	// Legacy nested drafts are now manual-only. A roots-only scan has no
+	// authority to discard them just because they are absent from targets.
 	if _, err := tx.ExecContext(ctx, `UPDATE event SET reply_state='skipped',draft=''
- WHERE scope=? AND work=? AND reply_state='review' AND id NOT IN (SELECT value FROM json_each(?))`,
+ WHERE scope=? AND work=? AND reply_state='review' AND (id=root OR draft='') AND id NOT IN (SELECT value FROM json_each(?))`,
 		scope, workID, string(known)); err != nil {
 		return err
 	}
