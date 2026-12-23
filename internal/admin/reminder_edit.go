@@ -78,7 +78,7 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 			rule = edit.Daily
 		}
 		if rule == nil || rule.Timezone != dailyHandlerFor(t.Reminder.Workflow).zone || edit.Text != nil {
-			return agentTask{}, mcptools.ArgumentError("$.workflow", "美元汇率使用北京时间和固定模板。如需修改执行指令，请先切换为通用 AI")
+			return agentTask{}, mcptools.ArgumentError("$.workflow", "美元汇率使用北京时间和固定模板，已保留原计划。可原地调整标题、时间和投递目标，请勿取消重建。更改执行方式需主人在本机操作")
 		}
 	}
 	if edit.Title != nil {

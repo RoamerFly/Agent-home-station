@@ -275,7 +275,7 @@
      selector.add(new Option('美元汇率 · 固定流程', 'usd-cny-v1'));
      selector.value = item.reminder.workflow || '';
      fields.get('workflow').initial = selector.value;
-     const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按固定模板发送。首次或缺少可核对的历史快照时不计算涨跌。原指令保留，切回通用 AI 后恢复使用。', 'hint');
+     const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按美元升贬值播报差额。缺少历史数据时自动补查，全程不调用模型。切回通用 AI 后才使用原指令，可能产生模型费用。', 'hint');
      const sync = () => {
       note.hidden = !selector.value;
       fields.get('text').input.disabled = !!selector.value;

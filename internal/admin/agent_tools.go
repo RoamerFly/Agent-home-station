@@ -391,6 +391,9 @@ func (p *permittedTools) callAgent(ctx context.Context, name string, args json.R
 			if target.State == "cancelled" {
 				return encode(modelTaskView(target), nil)
 			}
+			if err := p.checkWorkflowCancel(target); err != nil {
+				return "", err
+			}
 			target.State = "cancelled"
 			target.LastResult = "已由原请求管理员取消；未提交部分停止，已提交部分仅核对回执"
 			target.Checkpoint = strings.TrimSpace(in.Checkpoint)

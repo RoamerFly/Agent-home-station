@@ -15,7 +15,7 @@ func TestOfficialTradingHistory(t *testing.T) {
 		t.Fatal(q, prev, err)
 	}
 	txt := Report(when, map[Source]Quote{Mid: q}, map[Source]Quote{Mid: prev})
-	if strings.Contains(txt, "00:00") || !strings.Contains(txt, "较上一交易日（12月8日 7.0000）上涨1个基点") {
+	if strings.Contains(txt, "00:00") || !strings.Contains(txt, "比12月8日高0.0001元") {
 		t.Fatal(txt)
 	}
 	first, err := Parse(Mid, midBody, when)
@@ -39,9 +39,9 @@ func TestOfficialTradingHistory(t *testing.T) {
 
 func TestBreakUsesPublishedPair(t *testing.T) {
 	for _, tc := range []struct{ day, latest, previous, reason string }{
-		{"2026-12-19", "2026-12-18", "2026-12-17", "今日为周末"},
-		{"2026-12-20", "2026-12-18", "2026-12-17", "今日为周末"},
-		{"2026-10-06", "2026-09-30", "2026-09-29", "节假日或发布延迟"},
+		{"2026-12-19", "2026-12-18", "2026-12-17", "周末暂无新报价"},
+		{"2026-12-20", "2026-12-18", "2026-12-17", "周末暂无新报价"},
+		{"2026-10-06", "2026-09-30", "2026-09-29", "今天暂未查到新报价"},
 		{"2026-10-09", "2026-10-09", "2026-09-30", "9月30日"},
 		{"2027-01-04", "2027-01-04", "2026-12-31", "2026年12月31日"},
 	} {
@@ -57,8 +57,8 @@ func TestBreakUsesPublishedPair(t *testing.T) {
 		}
 		q, prev = Corroborate(first, q, prev)
 		got := Report(day, map[Source]Quote{Mid: q}, map[Source]Quote{Mid: prev})
-		if !strings.Contains(got, tc.reason) || !strings.Contains(got, "上涨1个基点") ||
-			(tc.latest != tc.day && !strings.Contains(got, tc.latest+" 09:15 发布")) {
+		if !strings.Contains(got, tc.reason) || !strings.Contains(got, "高0.0001元") ||
+			(tc.latest != tc.day && !strings.Contains(got, reportDate(day, first.Published)+"9:15发布")) {
 			t.Fatal(got)
 		}
 	}

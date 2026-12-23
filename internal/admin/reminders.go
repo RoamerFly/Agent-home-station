@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 	"wechat-bot/internal/bot"
@@ -35,7 +36,7 @@ type reminderSpec struct {
 }
 
 func reminderTool() mcptools.Tool {
-	return agentTool("agent_reminder", "管理定时提醒：create/list/update/cancel/delete。安排时间前用 agent_clock 核对当前时间。kind=notify 到时发文字，kind=execute 到时执行。查找或修改旧提醒先 list，用返回的 id 执行 update。固定流程的 workflow_diagnostic 仅供主人询问时解释上次缺项；不要因此重发、重建计划或更换来源。获跨会话授权的主人从本人私聊管理时默认查名下所有会话，可传 scope=current 缩小范围。其他会话默认只查当前会话。查询漏项时清除 query 并检查 status=all 和分页。用户已说出目标群名时，执行类提醒直接传 delivery_group，工具会核对唯一同名群；改正文或时间时保留已绑定的群。只有工具报群名未找到或重名时再核对名称。即时工作当轮处理。每日执行传 daily={time:HH:MM,timezone:IANA}，与 run_at/delay_seconds 互斥。只有用户明确要求新建时才使用 create。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete"]},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"daily":{"type":"object","properties":{"time":{"type":"string"},"timezone":{"type":"string"}},"required":["time","timezone"],"additionalProperties":false},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128,"description":"用户已说出的微信目标群名，例如亲子群。留空且字段省略时，更新沿用原目标。"},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string","description":"可按标题、正文、目标群名筛选。"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"},"expected_updated":{"type":"string","description":"可选，列表返回的 updated 时间。"}},"required":["action"],"additionalProperties":false}`)
+	return agentTool("agent_reminder", "管理定时提醒：create/list/update/cancel/delete。安排时间前用 agent_clock 核对当前时间。kind=notify 到时发文字，kind=execute 到时执行。查找或修改旧提醒先 list，用返回的 id 执行 update。workflow 非空是本机固定流程，不调用模型。改文案不得取消或重建计划，固定模板无法调整时向主人说明，只有主人明确要求停用才取消。固定流程的 workflow_diagnostic 仅供主人询问时解释上次缺项；不要因此重发、重建计划或更换来源。获跨会话授权的主人从本人私聊管理时默认查名下所有会话，可传 scope=current 缩小范围。其他会话默认只查当前会话。查询漏项时清除 query 并检查 status=all 和分页。用户已说出目标群名时，执行类提醒直接传 delivery_group，工具会核对唯一同名群；改正文或时间时保留已绑定的群。只有工具报群名未找到或重名时再核对名称。即时工作当轮处理。每日执行传 daily={time:HH:MM,timezone:IANA}，与 run_at/delay_seconds 互斥。只有用户明确要求新建时才使用 create。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete"]},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"daily":{"type":"object","properties":{"time":{"type":"string"},"timezone":{"type":"string"}},"required":["time","timezone"],"additionalProperties":false},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128,"description":"用户已说出的微信目标群名，例如亲子群。留空且字段省略时，更新沿用原目标。"},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string","description":"可按标题、正文、目标群名筛选。"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"},"expected_updated":{"type":"string","description":"可选，列表返回的 updated 时间。"}},"required":["action"],"additionalProperties":false}`)
 }
 
 func (p *permittedTools) managesAccountReminders() bool {
@@ -65,6 +66,40 @@ func sameReminderFingerprint(t agentTask, account, sender, kind, target, resultG
 		return false
 	}
 	return (delay == nil && r.DelaySeconds == 0) || (delay != nil && r.DelaySeconds == *delay)
+}
+
+// Scope cancellation to the schedule. "取消百分比" or "删除月度对比"
+// changes the report, not the user's intent to receive it.
+var stopSchedule = regexp.MustCompile(`(?i)(取消|停掉|停止|停用|关闭|删除|撤销|关掉)(掉|了|吧|一下|这个|这条|该|每天|每日|早上|早晨|上午|北京时间|[0-9:：点分 ]|的|美元|人民币|汇率|定时)*(提醒|任务|播报|推送|计划|$)|不再提醒|(?:不用|不要|别)再发(?:送)?(?:美元|汇率|提醒|了|$)|\b(?:cancel|disable|stop|delete)\b(?: (?:the |my )?(?:daily )?(?:rate |usd )?(?:reminder|schedule)|$)`)
+var negatedStop = regexp.MustCompile(`(?i)(?:不|别|不要|不用|无需|不能|不想|不要再|do not |don't )\s*(?:取消|停掉|停止|停用|关闭|删除|撤销|关掉|cancel|disable|stop|delete)`)
+
+func (p *permittedTools) checkWorkflowCancel(t agentTask) error {
+	if t.Reminder == nil || t.Reminder.Workflow == "" {
+		return nil
+	}
+	request := strings.TrimSpace(companion.UserRequestText(p.voiceRequestText()))
+	if stopSchedule.MatchString(request) && !negatedStop.MatchString(request) {
+		return nil
+	}
+	return toolInputError("未明确要求停用，已保留固定流程。修改标题或时间请原地更新；不能通过取消重建来改写模板")
+}
+
+// A rephrased USD template has a different text fingerprint. Prevent a
+// second generic run for this owner, destination and daily slot.
+func conflictsWithUSDWorkflow(t agentTask, sender, target, resultGroup, text string, daily *dailyReminder) bool {
+	if daily == nil || t.Reminder == nil || t.Sender != sender || t.Reminder.Workflow != usdWorkflow || t.State != "waiting" || !sameDailyReminder(t.Reminder.Daily, daily) {
+		return false
+	}
+	if resultGroup != "" {
+		target = resultGroup
+	}
+	dst, _ := reminderDelivery(t, nil)
+	if dst != target {
+		return false
+	}
+	text = strings.ToLower(text)
+	return strings.Contains(text, "usd/cny") || strings.Contains(text, "美元兑人民币") ||
+		(strings.Contains(text, "美元") || strings.Contains(text, "usd")) && (strings.Contains(text, "汇率") || strings.Contains(text, "中间价") || strings.Contains(text, "现汇买入价"))
 }
 
 func songNeedsImmediateWork(request string) bool {
@@ -227,6 +262,9 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 				if t.State == "completed" {
 					return "", toolInputError("这条提醒已发送，不能取消或撤回")
 				}
+				if err := p.checkWorkflowCancel(t); err != nil {
+					return "", err
+				}
 				t.State, t.Next = "cancelled", time.Time{}
 				t.LastResult = "用户取消，停止尚未提交的提醒；已提交的消息不能保证撤回"
 				if e := m.agent.task(t); e != nil {
@@ -318,6 +356,9 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		for _, old := range m.agent.list(p.trace.Account, "") {
 			if sameReminderFingerprint(old, p.trace.Account, p.trace.Sender, in.Kind, target, resultGroup, *in.Text, in.RunAt, in.Delay, in.Daily) {
 				return encode(map[string]any{"id": old.ID, "state": old.State, "due_at": old.Reminder.Due, "existing": true, "cross_conversation": old.Thread != p.trace.Thread, "daily": old.Reminder.Daily})
+			}
+			if conflictsWithUSDWorkflow(old, p.trace.Sender, target, resultGroup, *in.Text, in.Daily) {
+				return "", toolInputError("同一时间和投递目标已有美元汇率固定流程，未创建重复的通用 AI 计划。请查询原提醒并保留其执行方式")
 			}
 		}
 		for _, old := range m.agent.list(p.trace.Account, p.trace.Thread) {

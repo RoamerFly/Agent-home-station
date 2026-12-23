@@ -193,51 +193,34 @@ func price(points int64) string {
 	return fmt.Sprintf("%d.%04d", points/10000, points%10000)
 }
 
-func comparison(q, prev Quote) string {
+func reportDate(day, published time.Time) string {
+	layout := "1月2日"
+	if published.In(china).Year() != day.In(china).Year() {
+		layout = "2006年" + layout
+	}
+	return published.In(china).Format(layout)
+}
+
+func comparison(day time.Time, q, prev Quote) string {
 	if !Comparable(q, prev) {
 		if q.Source == Bank {
-			return "未查到前一日可核实的现汇买入价，暂无法对比。"
+			return "前一天的牌价未核实，暂无法对比。"
 		}
-		return "未能核实上一交易日的中间价，暂无法对比。"
+		return "上一交易日的中间价未核实，暂无法对比。"
 	}
-	label, stamp := "较上一交易日", "1月2日"
-	if q.Published.In(china).Year() != prev.Published.In(china).Year() {
-		stamp = "2006年" + stamp
+	basis := reportDate(day, prev.Published)
+	if SameDay(day, q.Published) && SameDay(day.In(china).AddDate(0, 0, -1), prev.Published) {
+		basis = "昨天"
 	}
-	if q.Source == Bank {
-		label, stamp = "较前一日同一口径", stamp+" 15:04"
-	}
-	basis := fmt.Sprintf("%s（%s %s）", label, prev.Published.In(china).Format(stamp), price(prev.Points))
 	diff := q.Points - prev.Points
 	if diff == 0 {
-		return basis + "持平，变动 0.00%，人民币汇率不变。"
+		return "与" + basis + "持平。"
 	}
-	move, sign, direction := "上涨", "+", "贬值"
+	move, change := "高", "升值"
 	if diff < 0 {
-		move, sign, direction = "下跌", "-", "升值"
-		diff = -diff
+		move, change, diff = "低", "贬值", -diff
 	}
-	amount, digits := fmt.Sprintf("%d个基点", diff), 3
-	if q.Source == Bank {
-		amount, digits = price(diff)+"元", 2
-	}
-	// Keep small moves visible even when rounding to two decimals gives zero.
-	scale := int64(100)
-	if digits == 2 && diff*100*scale*2 < prev.Points {
-		digits++
-	}
-	if digits == 3 {
-		scale = 1000
-	}
-	pct := (diff*100*scale + prev.Points/2) / prev.Points
-	change := fmt.Sprintf("%s%d.%0*d%%", sign, pct/scale, digits, pct%scale)
-	if pct == 0 {
-		change = "变动幅度不足0.001%"
-	}
-	if diff*200 < prev.Points {
-		direction = "小幅" + direction
-	}
-	return fmt.Sprintf("%s%s%s，%s，人民币%s。", basis, move, amount, change, direction)
+	return "比" + basis + move + price(diff) + "元，美元" + change + "。"
 }
 
 func Report(day time.Time, now, previous map[Source]Quote) string {
@@ -245,29 +228,32 @@ func Report(day time.Time, now, previous map[Source]Quote) string {
 	parts := []string{"今日汇率（" + date(day) + "）"}
 	for _, src := range []Source{Mid, Bank} {
 		q := now[src]
-		title, provider, action := "【中间价】", "央行授权中国外汇交易中心 ", " 发布"
+		title := "【中间价】"
 		if src == Bank {
-			title, provider, action = "【中国银行现汇买入价】", "", " 更新"
+			title = "【中国银行现汇买入价】"
 		}
 		if q.Source != src || q.Points <= 0 || q.Published.IsZero() || date(q.Published) > date(day) {
-			parts = append(parts, title+"当日数据暂无法核对")
+			parts = append(parts, title+"当日数据暂无法核对。")
 			continue
 		}
-		stamp := q.Published.In(china).Format("15:04")
-		if date(q.Published) < date(day) {
-			reason := "暂未查到今日新报价"
-			if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
-				reason = "今日为周末，" + reason
-			} else if src == Mid {
-				reason = "暂未查到今日新中间价，可能遇节假日或发布延迟"
+		when := q.Published.In(china)
+		stamp := reportDate(day, when)
+		if src == Bank {
+			stamp += when.Format("15:04:05") + "牌价"
+		} else {
+			if !q.DateOnly {
+				stamp += strings.TrimPrefix(when.Format("15:04"), "0")
 			}
-			title += reason + "。以下为最近一期。\n"
-			stamp = date(q.Published) + " " + stamp
+			stamp = "中国货币网，" + stamp + "发布"
 		}
-		if q.DateOnly {
-			stamp, action = date(q.Published), " 公布（历史记录）"
+		note := ""
+		if !SameDay(day, when) {
+			note = "今天暂未查到新报价，沿用最近一期。"
+			if day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+				note = "周末暂无新报价，沿用最近一期。"
+			}
 		}
-		parts = append(parts, fmt.Sprintf("%s%s%s%s\n1美元兑换%s元人民币\n%s", title, provider, stamp, action, price(q.Points), comparison(q, previous[src])))
+		parts = append(parts, title+"（"+stamp+"）\n"+note+"1美元兑"+price(q.Points)+"元人民币。"+comparison(day, q, previous[src]))
 	}
-	return strings.Join(parts, "\n\n") + "\n\n数字变大代表人民币贬值，变小代表升值。中间价是官方参考价，把美元卖给银行看的是现汇买入价，实际成交以经办银行当笔报价为准。"
+	return strings.Join(parts, "\n\n") + "\n\n判断口径：数字变大是美元升值，数字变小是美元贬值。中间价是官方参考，把美元换成人民币看银行的现汇买入价，实际成交以经办银行当笔报价为准。"
 }

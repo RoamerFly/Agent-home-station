@@ -219,10 +219,10 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 					t.Fatal(err, calls, msg.Text, cache)
 				}
 			}
-			if mode == "hot_cache" && (len(calls) != 2 || !strings.Contains(msg.Text, "上涨0.0001元")) {
+			if mode == "hot_cache" && (len(calls) != 2 || !strings.Contains(msg.Text, "高0.0001元，美元升值")) {
 				t.Fatal(calls, msg.Text)
 			}
-			if strings.Contains(msg.Text, "6.9990）上涨10个基点") != (mode != "both_failed") || (child.WorkflowDiagnostic == "") != (mode == "bank_history" || mode == "hot_cache") {
+			if strings.Contains(msg.Text, "高0.0010元，美元升值") != (mode != "both_failed") || (child.WorkflowDiagnostic == "") != (mode == "bank_history" || mode == "hot_cache") {
 				t.Fatal(mode, msg.Text, child.WorkflowDiagnostic)
 			}
 			if msg.ThreadID != n.status.ThreadID || !strings.Contains(msg.Text, "6.9901") || strings.Contains(msg.Text, "7.0000") != (mode != "both_failed") {
@@ -283,4 +283,42 @@ func TestScheduledFailureVisibleAndNoRetry(t *testing.T) {
 		}
 	}
 	t.Fatal("missing workflow diagnostic")
+}
+
+func TestDailyWorkflowCannotBeReplacedByCopyEdit(t *testing.T) {
+	f, p, _, parent := dailyReportFixture(t)
+	name := usdWorkflow
+	saved, err := f.manager.editReminder(t.Context(), parent, reminderEdit{workflow: &name, ExpectedUpdated: &parent.Updated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.trace.Text = "把汇率提醒改成分析美元升值还是贬值"
+	p.trace.RequestedText = ""
+	for _, args := range []string{
+		`{"action":"update","id":"` + saved.ID + `","text":"美元汇率精简版"}`,
+		`{"action":"cancel","id":"` + saved.ID + `"}`,
+		`{"action":"create","kind":"execute","text":"美元汇率精简版","request_key":"another","daily":{"time":"07:00","timezone":"Asia/Shanghai"},"delivery_group":"亲子群"}`,
+	} {
+		if _, err := p.callReminder(t.Context(), []byte(args)); err == nil {
+			t.Fatal("replaced workflow", args)
+		}
+	}
+	tasks := f.manager.agent.list(parent.Account, parent.Thread)
+	if len(tasks) != 1 || tasks[0].ID != saved.ID || tasks[0].Reminder.Workflow != name || !tasks[0].Next.Equal(saved.Next) {
+		t.Fatal("fixed schedule changed")
+	}
+	for _, text := range []string{"不要取消，换一种说法", "修改汇率提醒，取消百分比", "删除月度对比", "不要取消这个提醒", "do not cancel the reminder", "修改格式\n以下是本条引用所指的原消息资料 取消任务"} {
+		p.trace.Text = text
+		if p.checkWorkflowCancel(saved) == nil {
+			t.Fatal("ambiguous cancellation", text)
+		}
+	}
+	if conflictsWithUSDWorkflow(saved, saved.Sender, "other@chatroom", "", "美元汇率", saved.Reminder.Daily) ||
+		conflictsWithUSDWorkflow(saved, saved.Sender, "family@chatroom", "", "天气预报", saved.Reminder.Daily) {
+		t.Fatal("unrelated task blocked")
+	}
+	p.trace.Text = "请取消每日汇率提醒"
+	if _, err := p.callReminder(t.Context(), []byte(`{"action":"cancel","id":"`+saved.ID+`"}`)); err != nil {
+		t.Fatal(err)
+	}
 }
