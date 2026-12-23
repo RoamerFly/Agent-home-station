@@ -410,11 +410,14 @@ func (s servicePluginPolicy) Check(ctx context.Context, j pluginhost.Job, cap pl
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if j.Plugin != "web-search" || (j.Tool != "web.search" && j.Tool != "web.read" && j.Tool != "web.discover") || cap.Async {
+	if j.Plugin != "web-search" || (j.Tool != "web.search" && j.Tool != "web.read" && j.Tool != "web.discover" && j.Tool != "web.research") || cap.Async {
 		return errors.New("service capability adapter unavailable")
 	}
 	if !p.serviceWebAllowed(j.Tool) {
 		return errors.New("public web capability disabled")
+	}
+	if j.Tool == "web.research" && p.privateSurfOrigin != nil {
+		return errors.New("surf_read_only_capability_denied")
 	}
 	if j.Tool == "web.discover" {
 		if _, _, err := p.webDiscoveryRequest(j.Arguments); err != nil {
@@ -499,7 +502,7 @@ func (p *permittedTools) serviceWebAllowed(tool string) bool {
 	p.manager.mu.Lock()
 	defer p.manager.mu.Unlock()
 	c := p.manager.mcp
-	return c.Enabled && (tool == "web.search" && c.WebSearchEnabled || (tool == "web.read" || tool == "web.discover" && p.trace.Surf) && c.WebFetchEnabled)
+	return c.Enabled && (tool == "web.research" && c.WebFetchEnabled && c.WebSearchEnabled || tool == "web.search" && c.WebSearchEnabled || (tool == "web.read" || tool == "web.discover" && p.trace.Surf) && c.WebFetchEnabled)
 }
 
 // Rebuild pages from the authorized record. An old cache file may contain
@@ -615,13 +618,19 @@ func cleanSearchText(text string) string { return strings.Join(strings.Fields(te
 func deepSeekEvidenceFromReply(query string, raw json.RawMessage) (deepSeekSearchEvidence, error) {
 	var reply struct {
 		Results []struct {
-			Title   string  `json:"title"`
-			URL     string  `json:"url"`
-			Summary *string `json:"summary"`
-			Snippet *string `json:"snippet"`
+			Title     string   `json:"title"`
+			URL       string   `json:"url"`
+			Summary   *string  `json:"summary"`
+			Snippet   *string  `json:"snippet"`
+			Score     *float64 `json:"rerank_score"`
+			Content   string   `json:"content"`
+			SiteName  *string  `json:"site_name"`
+			SiteIcon  *string  `json:"site_icon"`
+			Published *string  `json:"date"`
+			Authority *int     `json:"authority"`
 		} `json:"results"`
 	}
-	if err := strictServicePluginJSON(raw, &reply); err != nil {
+	if err := strictServicePluginJSON(raw, &reply); err != nil || reply.Results == nil {
 		return deepSeekSearchEvidence{}, errors.New("deepseek search response invalid")
 	}
 	items := make([]deepSeekSearchItem, 0, len(reply.Results))
@@ -634,10 +643,10 @@ func deepSeekEvidenceFromReply(query string, raw json.RawMessage) (deepSeekSearc
 		// This is deliberately the same normalization as the official runtime.
 		// Provider data remains untrusted and is never treated as a host fact.
 		summary := ""
-		if result.Summary != nil {
-			summary = *result.Summary
-		} else if result.Snippet != nil {
+		if result.Snippet != nil && strings.TrimSpace(*result.Snippet) != "" {
 			summary = *result.Snippet
+		} else if result.Summary != nil {
+			summary = *result.Summary
 		}
 		seen[link] = true
 		items = append(items, deepSeekSearchItem{URL: link, Title: cleanSearchText(result.Title), Summary: cleanSearchText(summary)})
@@ -735,11 +744,14 @@ func (s servicePluginPolicy) deepSeekRoute(ctx context.Context, j pluginhost.Job
 func (s servicePluginPolicy) Validate(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, raw json.RawMessage) (pluginruntime.VerifiedResult, error) {
 	// Only text web observations are connected in this migration stage. Media,
 	// async jobs and arbitrary plugin result envelopes need dedicated validators.
-	if j.Plugin != "web-search" || (j.Tool != "web.search" && j.Tool != "web.read" && j.Tool != "web.discover") || cap.Async {
+	if j.Plugin != "web-search" || (j.Tool != "web.search" && j.Tool != "web.read" && j.Tool != "web.discover" && j.Tool != "web.research") || cap.Async {
 		return pluginruntime.VerifiedResult{}, errors.New("service result adapter unavailable")
 	}
 	if err := s.Check(ctx, j, cap); err != nil {
 		return pluginruntime.VerifiedResult{}, err
+	}
+	if j.Tool == "web.research" {
+		return s.validateResearch(j, raw)
 	}
 	var failure struct {
 		OK    *bool  `json:"ok"`
@@ -956,6 +968,9 @@ func (s servicePluginPolicy) validateDeepSeekResult(ctx context.Context, j plugi
 func (s servicePluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, method string, raw json.RawMessage) (json.RawMessage, error) {
 	if err := s.Check(ctx, j, cap); err != nil {
 		return nil, err
+	}
+	if j.Tool == "web.research" {
+		return s.research(ctx, j, cap, method, raw)
 	}
 	if method == "wechat/http_route" {
 		if j.Tool != "web.search" {

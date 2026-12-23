@@ -100,6 +100,121 @@
       "side_effect": "read"
     },
     {
+      "id": "web.research",
+      "implementation": "ready",
+      "description": "多源公开检索，一次返回去重摘要与证据。research 深读，products 商品比价（阿里目录用英文品类），images 查图，可结合参考图本地比较。page 读取 urls，动态页才用 render=auto。候选须核实。",
+      "permissions": [
+        "network"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "web",
+              "news",
+              "papers",
+              "patents",
+              "policy",
+              "docs",
+              "business",
+              "media",
+              "research",
+              "products",
+              "images",
+              "page"
+            ]
+          },
+          "query": {
+            "type": "string"
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "公开页面或候选图片网址"
+          },
+          "site": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string",
+            "description": "YYYY-MM-DD"
+          },
+          "until": {
+            "type": "string"
+          },
+          "render": {
+            "type": "string",
+            "enum": [
+              "static",
+              "auto",
+              "browser"
+            ]
+          },
+          "scroll": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expand": {
+            "type": "boolean"
+          },
+          "pages": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reference_url": {
+            "type": "string"
+          },
+          "source_message_id": {
+            "type": "string",
+            "description": "当前会话已授权的参考图片消息，仅本地比较"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "detail": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "excerpt": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_timeout_seconds": {"type":"integer","minimum":1},
+          "refresh": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "discoverable": true,
+      "side_effect": "read"
+    },
+    {
       "id": "web.discover",
       "implementation": "ready",
       "description": "发现已授权的订阅、社区、图片或音频目录候选；用 offset/limit 续页。",

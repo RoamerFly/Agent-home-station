@@ -475,12 +475,14 @@ def deepseek_search(args, route):
     count = integer(args, "count", 6, 1)
     timeout = integer(args, "timeout_seconds", 18, 1)
     maximum = integer(args, "max_bytes", 128 * 1024, 1)
+    if len(query.strip()) > 10000 or count > 50:
+        raise ValueError("deepseek_query_or_count_limit")
     reply = route("deepseek-search", {"query": query.strip(), "count": count, "need_content": False}, maximum, timeout)
     if not isinstance(reply, dict) or set(reply) - {"results"} or not isinstance(reply.get("results"), list):
         raise ValueError("deepseek_search_response_invalid")
     items, seen = [], set()
     for result in reply["results"]:
-        if not isinstance(result, dict) or set(result) - {"title", "url", "summary", "snippet"}:
+        if not isinstance(result, dict) or set(result) - {"title", "url", "summary", "snippet", "rerank_score", "content", "site_name", "site_icon", "date", "authority"}:
             raise ValueError("deepseek_search_response_invalid")
         try:
             url = public_url(result.get("url", ""))
@@ -488,7 +490,9 @@ def deepseek_search(args, route):
             continue
         if url in seen:
             continue
-        title, summary = result.get("title", ""), result.get("summary", result.get("snippet", ""))
+        title, summary = result.get("title", ""), result.get("summary", "")
+        if isinstance(result.get("snippet"), str) and result["snippet"].strip():
+            summary = result["snippet"]
         if not isinstance(title, str) or not isinstance(summary, str):
             raise ValueError("deepseek_search_response_invalid")
         seen.add(url)
@@ -568,6 +572,7 @@ def search(args, get, route=None, configuration=None):
             # changing sources. A provider or route failure can: try each
             # public index once in this same tool call.
             if primary == "request_cancelled" or primary in {
+                "deepseek_query_or_count_limit",
                 "invalid_search_arguments", "query_required", "invalid_count",
                 "invalid_offset", "invalid_limit", "invalid_max_bytes",
                 "invalid_timeout_seconds", "offset_outside_results",
@@ -670,6 +675,18 @@ class Wire:
                 return "host_" + code
         return "host_service_denied_or_failed"
 
+    def research(self):
+        # The host pins the original job arguments, including any source image.
+        self.seq += 1
+        key = "research-" + str(self.seq)
+        self.write({"jsonrpc": "2.0", "id": key, "method": "wechat/http_read", "params": {"research": True}})
+        reply = self.read()
+        if reply.get("jsonrpc") != "2.0" or reply.get("id") != key:
+            raise ValueError("host_response_identity_mismatch")
+        if "error" in reply:
+            raise ValueError(self.host_failure(reply))
+        return reply["result"]
+
     def get(self, url, maximum, timeout):
         self.seq += 1
         key = "web-read-" + str(self.seq)
@@ -715,7 +732,7 @@ class Wire:
                     if not isinstance(self.configuration, dict):
                         raise ValueError("invalid_configuration")
                     initialized = True
-                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.9"}}
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.10"}}
                 elif method == "ping" and initialized:
                     pass
                 elif method == "tools/call" and initialized:
@@ -723,10 +740,12 @@ class Wire:
                     call_id = params.get("_meta", {}).get("station/call_id")
                     if not isinstance(call_id, str) or len(call_id) != 64:
                         raise ValueError("host_context_required")
-                    action = {"web.search": "search", "web.read": "read", "web.discover": "discover"}.get(params["name"])
+                    action = {"web.search": "search", "web.read": "read", "web.discover": "discover", "web.research": "research"}.get(params["name"])
                     if not action or not isinstance(params.get("arguments"), dict):
                         raise ValueError("unknown_capability_or_arguments")
-                    if action == "search":
+                    if action == "research":
+                        result = self.research()
+                    elif action == "search":
                         result = search(params["arguments"], self.get, self.route, self.configuration)
                     elif action == "discover":
                         result = discover(params["arguments"], self.get)

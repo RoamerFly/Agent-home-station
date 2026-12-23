@@ -148,10 +148,16 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 	pregrantPublicVideo := nativeFunctions && !localHost && currentPublicVideoURL(turns) != ""
 	resumeVideo := !localHost && hasVideoContinuation(turns)
 	pregrantWeb := false
+	offerResearch := needsWebResearch(UserRequestText(currentMessage(turns)))
 	if nativeFunctions {
 		for _, t := range tools {
 			if t.Name == "local_registered_external" || t.Name == "local_comfy" || t.Name == "local_yue" || !localHost && (strings.HasPrefix(t.Name, "desktop_project_") || t.Name == "desktop_public_web" || t.Name == "desktop_public_share" || t.Name == "desktop_comfy" || t.Name == "desktop_external") {
 				activeTools = append(activeTools, t)
+				continue
+			}
+			if !localHost && t.Name == "web_research" && offerResearch {
+				activeTools = append(activeTools, t)
+				system += "\n复杂公开检索优先一次 web_research，按最新描述选品类。仅发送公开检索词，图片消息只传 source_message_id。候选不能当作已核实的同款或库存。"
 				continue
 			}
 			if !localHost && (t.Name == "web_search" || t.Name == "web_fetch") {
@@ -897,7 +903,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 		}
 		if blockedResult == "" {
 			switch resourceOperation(response.Tool, args) {
-			case "web_search", "web_audio_search":
+			case "web_search", "web_audio_search", "web_research":
 				searches++
 			case "web_fetch":
 				fetches++
@@ -1226,7 +1232,7 @@ func deliveryFeedbackTool(name string) bool {
 // separate idempotency and delivery rules.
 func isReadOnlyRecoveryTool(name string) bool {
 	switch name {
-	case "memory_search", "memory_read", "wechat_read", "wechat_conversations", "wechat_read_legacy", "wechat_cross_memory", "video_inspect", "web_search", "web_audio_search", "web_fetch", "media_recent", "project_list", "project_read", "tool_output_read", "discover_tools", "plugin_job_status", "music_local_status", "music_service_status", "station_tool_status", "agent_task_status", "agent_tasks":
+	case "memory_search", "memory_read", "wechat_read", "wechat_conversations", "wechat_read_legacy", "wechat_cross_memory", "video_inspect", "web_search", "web_audio_search", "web_research", "web_fetch", "media_recent", "project_list", "project_read", "tool_output_read", "discover_tools", "plugin_job_status", "music_local_status", "music_service_status", "station_tool_status", "agent_task_status", "agent_tasks":
 		return true
 	}
 	return false

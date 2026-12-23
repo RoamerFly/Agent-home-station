@@ -11,13 +11,16 @@ import (
 	"time"
 
 	"wechat-bot/internal/mcptools"
+	"wechat-bot/internal/webresearch"
 )
 
 type request struct {
-	Kind     string `json:"kind"`
-	URL      string `json:"url"`
-	MaxBytes int64  `json:"max_bytes"`
-	Seconds  int64  `json:"timeout_seconds"`
+	Research  *webresearch.Request `json:"research"`
+	Reference []byte               `json:"reference"`
+	Kind      string               `json:"kind"`
+	URL       string               `json:"url"`
+	MaxBytes  int64                `json:"max_bytes"`
+	Seconds   int64                `json:"timeout_seconds"`
 }
 
 func failure(code string) map[string]any {
@@ -30,6 +33,18 @@ func handle(in io.Reader) map[string]any {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF {
 		return failure("invalid_request")
+	}
+	if req.Kind == "research" && req.Research != nil {
+		if req.Research.SourceMessageID != "" || len(req.Reference) > 8<<20 || len(req.Reference) > 0 && req.Research.Reference != "" {
+			return failure("invalid_reference")
+		}
+		result := (webresearch.Engine{ReferenceBytes: req.Reference}).Run(context.Background(), *req.Research)
+		data, _ := json.Marshal(result)
+		var out map[string]any
+		if json.Unmarshal(data, &out) != nil {
+			return failure("invalid_research_result")
+		}
+		return out
 	}
 	read := mcptools.ReadPublicPluginPage
 	switch req.Kind {

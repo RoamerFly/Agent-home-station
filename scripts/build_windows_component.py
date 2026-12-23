@@ -36,7 +36,7 @@ ADAPTER_TOOLS = {"obs-preview": ("obs-preview", "0.1.4", "desktop", "run-obs.ps1
                  "rvc": ("rvc-tool", "0.1.3", "cli", "run-rvc.ps1"),
                  "yue": ("yue-tool", "0.1.4", "cli", "run-service.ps1")}
 PORTABLE_TOOLS = {"audio-workshop": "0.1.4", "document-workshop": "0.1.16",
-                  "web-search": "0.3.9", "share-reader": "0.1.14", "external-tools": "0.6.4",
+                  "web-search": "0.3.10", "share-reader": "0.1.14", "external-tools": "0.6.4",
                   "media-understanding": "0.2.6"}
 # Native preview versions are independent of the legacy adapter versions.
 VERSION = "0.1.15"

@@ -15,6 +15,8 @@ func webServiceCapability(name string) string {
 	switch name {
 	case "web_search", "web_audio_search":
 		return "web.search"
+	case "web_research":
+		return "web.research"
 	case "web_fetch":
 		return "web.read"
 	}
@@ -131,6 +133,8 @@ func (p *permittedTools) installedWebTools() []mcptools.Tool {
 		switch c.ID {
 		case "web.search":
 			name = "web_search"
+		case "web.research":
+			name = "web_research"
 		case "web.read":
 			name = "web_fetch"
 		}

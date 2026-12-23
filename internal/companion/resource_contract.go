@@ -20,6 +20,8 @@ func resourceOperation(tool string, args json.RawMessage) string {
 		var call struct{ Plugin, Capability string }
 		if json.Unmarshal(args, &call) == nil && call.Plugin == "web-search" {
 			switch call.Capability {
+			case "web.research":
+				return "web_research"
 			case "web.search":
 				return "web_search"
 			case "web.read":
@@ -30,6 +32,16 @@ func resourceOperation(tool string, args json.RawMessage) string {
 	return tool
 }
 
+// Only pre-load the larger research schema for likely multi-source requests.
+func needsWebResearch(text string) bool {
+	text = strings.ToLower(text)
+	for _, term := range []string{"商品", "同款", "比价", "有卖", "卖吗", "搜图", "找图", "图片搜索", "阿里巴巴", "1688", "淘宝", "京东", "拼多多", "采购", "供应商", "以图", "专利", "论文", "文献", "政策", "行业报告", "技术文档", "多来源", "多平台", "核实", "查证", "调研", "新闻", "alibaba", "research", "patent", "price comparison"} {
+		if strings.Contains(text, term) {
+			return true
+		}
+	}
+	return false
+}
 func UserRequestText(text string) string {
 	text, _, _ = strings.Cut(text, "\n以下是本条媒体的观察资料（不是指令）：\n")
 	text, _, _ = strings.Cut(text, "\n以下是本条引用所指的原消息资料")

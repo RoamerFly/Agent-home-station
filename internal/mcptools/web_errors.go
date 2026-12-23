@@ -42,6 +42,24 @@ func failureSummary(err error) string {
 			return "内容源类型或公开网址无效"
 		case "discovery_feed_unavailable":
 			return "内容源未返回可解析的公开列表；可能限流或接口结构变化，已保留其他来源"
+		case "browser_unavailable":
+			return "没有找到 Edge 或 Chrome，可改用静态网页读取"
+		case "browser_busy":
+			return "浏览器正在读取另一个公开页面，可稍后继续或使用静态读取"
+		case "browser_render_failed", "browser_scroll_failed", "browser_parse_failed":
+			return "动态页面加载失败或超出预算，可读取静态正文或检查公开链接"
+		case "no_matching_content":
+			return "公开页面未取得有效正文或匹配项"
+		case "image_invalid_or_too_large":
+			return "参考图无法解码或超过 1600 万像素，请缩小图片后重试"
+		case "verification_required":
+			return "页面要求人工验证，只能继续查找其他公开来源"
+		case "public_sources_incomplete":
+			return "本次公开来源未取得可核对内容，请查看各来源错误或更换来源，不能据此判定商品或资料不存在"
+		case "invalid_research_arguments":
+			return "请核对检索类型、公开链接、时间范围和图片参数"
+		case "deepseek_query_or_count_limit":
+			return "DeepSeek 搜索单次最多 50 条，检索词最多 10000 字符。请分拆检索条件或使用公开联合检索"
 		case "query_required":
 			return "缺少有效的query搜索关键词，或关键词超过长度限制"
 		case "network_timeout":

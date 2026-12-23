@@ -126,6 +126,10 @@ func TestDesktopPublicReaders(t *testing.T) {
 		if tools, e := other.List(ctx); e != nil || len(tools) != 1 || tools[0].Name != privateWebTool {
 			t.Fatal("other grant lost", tools, e)
 		}
+		out, e = other.Call(ctx, privateWebTool, []byte(`{"operation":"research","research":{"mode":"page","urls":["http://127.0.0.1/"]}}`))
+		if e != nil || !strings.Contains(out, "private_destination") {
+			t.Fatal("research bridge", source, out, e)
+		}
 		revoke("other")
 	}
 }

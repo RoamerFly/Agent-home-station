@@ -44,16 +44,22 @@ def display(result):
         print("".join(c for c in str(text) if c.isprintable() or c == "\n"))
 
     line(result.get("title") or result.get("query") or "公开来源")
-    line(result.get("source_url") or result.get("source") or result.get("url"))
+    line(result.get("source_url") or result.get("source") or result.get("url") or result.get("mode", ""))
     if result.get("text"):
         line(result["text"])
     if result.get("total_candidates"):
         print(f"找到 {result['total_candidates']} 个媒体候选，尚未下载或观看。")
     for item in result.get("items", result.get("candidates", [])):
         line(item["title"])
+        if result.get("mode"):
+            line(" ".join(str(item[k]) for k in ("currency", "price", "unit", "seller", "summary") if item.get(k)))
+            if item.get("image"):
+                line(item["image"])
         line(item.get("url") or item.get("link") or "")
     if result.get("next_offset") is not None:
-        print("命令行续读参数 --offset", result["next_offset"])
+        print("JSON 续读参数 offset" if result.get("mode") else "命令行续读参数 --offset", result["next_offset"])
+    if result.get("mode") and result.get("partial"):
+        line("部分来源不可用 " + " ".join(x["source"] + "=" + x["error"] for x in result["sources"] if x.get("error")))
 
 
 def run(execute, argv, prompt):

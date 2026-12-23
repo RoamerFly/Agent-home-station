@@ -319,6 +319,26 @@ class RuntimeTests(unittest.TestCase):
             plugin.search({"query": "music", "count": 0}, lambda *_: self.fail("public fallback"), route, {"search_backend": "deepseek"})
         self.assertEqual(len(calls), 1)
 
+    def test_official_result_and_summary_budget(self):
+        entry = dict(title="Fixture", url="https://example.test/a", summary="long", snippet="short",
+                     rerank_score=2.4, content="", site_name=None, site_icon=None, date=None, authority=3)
+        result = plugin.deepseek_search({"query": "Fixture"}, lambda *_: {"results": [entry]})
+        self.assertEqual(result["items"][0]["summary"], "short")
+        with self.assertRaisesRegex(ValueError, "deepseek_query_or_count_limit"):
+            plugin.deepseek_search({"query": "Fixture", "count": 51}, lambda *_: self.fail())
+        with self.assertRaisesRegex(ValueError, "deepseek_search_response_invalid"):
+            plugin.deepseek_search({"query": "Fixture"}, lambda *_: {"results": [dict(entry, unknown=True)]})
+
+    def test_research_wire_has_no_unbound_network_arguments(self):
+        request = [{"jsonrpc":"2.0","id":1,"method":"initialize"},
+                   {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"web.research","arguments":{"mode":"web","query":"synthetic"},"_meta":{"station/call_id":"b"*64}}},
+                   {"jsonrpc":"2.0","id":"research-1","result":{"ok":True,"items":[]}}]
+        output = io.StringIO()
+        plugin.Wire(io.StringIO("".join(json.dumps(msg) + "\n" for msg in request)), output).serve()
+        replies = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(replies[1]["params"], {"research": True})
+        self.assertTrue(replies[2]["result"]["ok"])
+
     def test_deepseek_forwards_long_unicode_query_unchanged(self):
         query = "鲸鱼" * 130
         captured = []

@@ -265,6 +265,11 @@ func TestLiveWebPublicMigrationIsolationContract(t *testing.T) {
 		}
 		return nil, "", "", errors.New("unexpected synthetic source")
 	}
+	joint, err := p.Call(t.Context(), "web_research", json.RawMessage(`{"mode":"page","urls":["https://example.test/article"],"excerpt":4}`))
+	if err != nil || !strings.Contains(joint, "合成正文") || calls != 1 {
+		t.Fatal("joint read failed", joint, calls, err)
+	}
+	calls = 0
 	search, err := p.Call(t.Context(), "web_search", json.RawMessage(`{"query":"合成","count":9,"limit":1}`))
 	if err != nil || !strings.Contains(search, "合成搜索") || calls != 1 {
 		t.Fatal("actual public search could not use its authorized GET", search, calls, err)

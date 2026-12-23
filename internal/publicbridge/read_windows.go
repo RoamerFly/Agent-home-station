@@ -57,7 +57,7 @@ func (r Readers) Tools() []mcptools.Tool {
 	var tools []mcptools.Tool
 	common := `"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"max_bytes":{"type":"integer","minimum":1,"maximum":4194304},"timeout_seconds":{"type":"integer","minimum":1},"expected_sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"}`
 	if r.Web.Descriptor != "" {
-		tools = append(tools, mcptools.NewTool(Web, "仅在用户要求查找公开资料时联网。search 传 query、可选 count 和 source=bilibili，read 传 url 读取网页，discover 传 url 读 RSS/Atom。可用 offset、limit 续查，read 续读可传 expected_sha256。max_bytes 和 timeout_seconds 仅适用于 search、read。不得发送私人数据。", `{"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"enum":["search","read","discover"],"type":"string"},"query":{"type":"string"},"url":{"type":"string"},"count":{"type":"integer","minimum":1},"source":{"type":"string","enum":["bilibili"]},`+common+`}}`))
+		tools = append(tools, mcptools.NewTool(Web, "仅在用户要求查找公开资料时联网。search 传 query、可选 count 和 source=bilibili 或 alibaba，research 传 research 对象，mode 可选 web/news/papers/patents/policy/docs/business/media/research/images/products/page，支持 query、urls、site、reference_url、render、limit、offset。read 传 url 读取网页，discover 传 url 读 RSS/Atom。可用 offset、limit 续查，read 续读可传 expected_sha256。max_bytes 和 timeout_seconds 仅适用于 search、read。不得发送私人数据。", `{"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"enum":["search","read","discover","research"],"type":"string"},"research":{"type":"object"},"query":{"type":"string"},"url":{"type":"string"},"count":{"type":"integer","minimum":1},"source":{"type":"string","enum":["bilibili","alibaba"]},`+common+`}}`))
 	}
 	if r.Share.Descriptor != "" {
 		tools = append(tools, mcptools.NewTool(Share, "只解析用户指定的公开分享链接，不携带平台登录。正文与媒体候选分别用 offset、limit 和 candidate_offset、candidate_limit 续读，核对 expected_sha256。video_required 表示需要视频。视频号须由微信工作台处理。", `{"type":"object","additionalProperties":false,"required":["url"],"properties":{"url":{"type":"string"},"candidate_offset":{"type":"integer","minimum":0},"candidate_limit":{"type":"integer","minimum":1},"video_required":{"type":"boolean"},`+common+`}}`))
@@ -66,25 +66,33 @@ func (r Readers) Tools() []mcptools.Tool {
 }
 
 type request struct {
-	Operation   string `json:"operation"`
-	Query       string `json:"query"`
-	URL         string `json:"url"`
-	Source      string `json:"source"`
-	Count       *int   `json:"count"`
-	Offset      *int   `json:"offset"`
-	Limit       *int   `json:"limit"`
-	Max         *int   `json:"max_bytes"`
-	Timeout     *int   `json:"timeout_seconds"`
-	Digest      string `json:"expected_sha256"`
-	MediaOffset *int   `json:"candidate_offset"`
-	MediaLimit  *int   `json:"candidate_limit"`
-	Video       *bool  `json:"video_required"`
+	Research    json.RawMessage `json:"research"`
+	Operation   string          `json:"operation"`
+	Query       string          `json:"query"`
+	URL         string          `json:"url"`
+	Source      string          `json:"source"`
+	Count       *int            `json:"count"`
+	Offset      *int            `json:"offset"`
+	Limit       *int            `json:"limit"`
+	Max         *int            `json:"max_bytes"`
+	Timeout     *int            `json:"timeout_seconds"`
+	Digest      string          `json:"expected_sha256"`
+	MediaOffset *int            `json:"candidate_offset"`
+	MediaLimit  *int            `json:"candidate_limit"`
+	Video       *bool           `json:"video_required"`
 }
 
 func arguments(name string, raw json.RawMessage) ([]string, error) {
 	var q request
 	if tooltask.Decode(raw, &q) != nil {
 		return nil, tooltask.ErrInvalid
+	}
+	if len(q.Research) > 0 || q.Operation == "research" {
+		var envelope map[string]json.RawMessage
+		if json.Unmarshal(raw, &envelope) != nil || len(envelope) != 2 || name != Web || q.Operation != "research" || len(q.Research) == 0 || q.Research[0] != '{' {
+			return nil, tooltask.ErrInvalid
+		}
+		return []string{"research", string(q.Research)}, nil
 	}
 	if name == Share {
 		if q.Operation != "" {
@@ -97,7 +105,7 @@ func arguments(name string, raw json.RawMessage) ([]string, error) {
 	operand := q.URL
 	args := []string{q.Operation}
 	if q.Operation == "search" {
-		if q.URL != "" || q.Digest != "" || strings.TrimSpace(q.Query) == "" || q.Source != "" && q.Source != "bilibili" {
+		if q.URL != "" || q.Digest != "" || strings.TrimSpace(q.Query) == "" || q.Source != "" && q.Source != "bilibili" && q.Source != "alibaba" {
 			return nil, tooltask.ErrInvalid
 		}
 		operand = q.Query
