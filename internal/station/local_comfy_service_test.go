@@ -44,8 +44,12 @@ func TestLocalComfyOwnerWorkflowAndCustomNodesDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := registration.validate(data, home); err == nil || err.Error() != "station_comfyui_custom_nodes_unapproved" {
+		t.Fatalf("missing node approval should be distinguished from an invalid digest: %v", err)
+	}
+	registration.CustomNodesSHA256 = strings.Repeat("0", 64)
 	if err := registration.validate(data, home); !errors.Is(err, errComfyNodes) {
-		t.Fatal("legacy path without approval admitted")
+		t.Fatalf("unmatched node digest did not fail validation: %v", err)
 	}
 	review, err := reviewComfyNodes(t.Context(), registration.CustomNodes, nil)
 	if err != nil {

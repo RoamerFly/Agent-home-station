@@ -134,6 +134,14 @@ func TestArtifactNotificationSourcesPersistAcrossStationRestart(t *testing.T) {
 	f = newLocalAppObservationFixtureWithHandler(t, handler, f.dir, f.root)
 	f.login()
 	f.handler.home.douyinWeb.available = func() bool { return true }
+	if _, err := draftNoticeArtifactLater(t, f, a.ID, "paused-after-restart"); err != apphost.ErrSubmissionPaused || p.submits != 0 {
+		t.Fatalf("expected a paused target after restart, got %v, submissions %d", err, p.submits)
+	}
+	if err := f.handler.chat.checkArtifactNoticeSources(t.Context(), a); err != nil {
+		t.Fatal("durable proof lost in management mode", err)
+	}
+	// Restore the synthetic fixture's historical policy to verify source revocation separately.
+	f.handler.chat.legacySubmission = true
 	if _, err := draftNoticeArtifactLater(t, f, a.ID, "reuse-after-restart"); err != nil {
 		t.Fatal("durable proof lost", err)
 	}
