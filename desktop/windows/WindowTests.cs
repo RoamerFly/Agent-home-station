@@ -405,6 +405,8 @@ namespace WechatAgent.Desktop {
             // switch remains persisted and can be turned off explicitly;
             // merely constructing the deployment must not start a process.
             Assert(d.LocalStationNative, "complete local station enables its bundled wx runtime");
+            do { d.StationNativeUrl = FreeLocalUrl(); } while (d.StationNativeUrl == d.Url);
+            do { d.LegacyUrl = FreeLocalUrl(); } while (d.LegacyUrl == d.Url || d.LegacyUrl == d.StationNativeUrl);
             // The package workspace is the portable installation root even
             // though this fixture redirects only its station data into the
             // isolated test root. Use the same administrator-owned portable
@@ -543,7 +545,7 @@ namespace WechatAgent.Desktop {
             }
             if (failure != null) { Console.Error.WriteLine(failure); return 1; }
             if (webViewRecoveryOnly) Console.WriteLine("WebView2 recovery assertions passed: " + assertions + "; isolated missing runtime override, retry and owned-process shutdown.");
-            else if (localStationPackage != null) Console.WriteLine("LocalStation desktop window assertions passed: " + assertions + "; actual isolated local service, WebView page and owned-process shutdown; no WeChat/native process.");
+            else if (localStationPackage != null) Console.WriteLine("LocalStation desktop window assertions passed: " + assertions + "; isolated services, WebView page and owned-process shutdown; no account login or send.");
             else Console.WriteLine("Desktop window lifecycle assertions passed: " + assertions + "; 8 real WinForms/WebView exit cycles, 12 simultaneous duplicate probes; synthetic services, no WeChat sends.");
             return 0;
         }
