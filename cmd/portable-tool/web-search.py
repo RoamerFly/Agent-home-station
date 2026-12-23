@@ -17,7 +17,7 @@ def execute(argv, get=partial(get_public, "page")):
     search = actions.add_parser("search", help="向公共搜索引擎提交关键词")
     search.add_argument("query")
     search.add_argument("--count", type=int)
-    search.add_argument("--source", choices=["bilibili"], help="限定 B 站视频")
+    search.add_argument("--source", choices=["bilibili", "alibaba"], help="限定 B 站视频或阿里巴巴公开目录（英文品类词）")
     options(search, digest=False)
     discover = actions.add_parser("discover", help="读取 RSS 或 Atom 订阅源")
     discover.add_argument("url")

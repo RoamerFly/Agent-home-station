@@ -246,6 +246,53 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(readable["text"], "标题 这是真正的正文。")
         self.assertEqual(readable["read_coverage"]["kind"], "page_body")
 
+    def test_product_gates_are_not_observations(self):
+        url = "https://www.alibaba.com/product-detail/Synthetic_123456.html"
+        for target, body, error in [
+            (url, '<a id="a-link"></a><script>location="https://login.alibaba.com/"</script>', "product_login_required"),
+            ("https://login.alibaba.com/", "<p>Sign in</p>", "product_login_required"),
+            ("https://m.alibaba.com/help/maintenance.html", "<p>Back home</p>", "product_page_unavailable"),
+        ]:
+            with self.assertRaisesRegex(ValueError, error):
+                plugin.fetch({"url": url}, lambda *_: response(body, target))
+        self.assertTrue(plugin.fetch({"url": url}, lambda *_: response('<a href="https://login.alibaba.com/">Login</a><p>Product</p>', url))["ok"])
+
+    def test_catalog_is_candidate_only_and_paged(self):
+        def get(url, maximum, timeout):
+            self.assertEqual(url, "https://www.alibaba.com/wholesale/canvas-tote-bags.html")
+            self.assertEqual(timeout, 17)
+            entries = [{"item": {"@type": "Product", "name": "Canvas Tote Bags", "url": link}} for link in [
+                "https://www.alibaba.com/product-detail/Test_123.html?priceId=tracking",
+                "https://evil.test/product-detail/Test_123.html",
+                "https://www.alibaba.com/product-detail/Test_123.html",
+                "https://www.alibaba.com/product-detail/Test_456.html"]]
+            return response('<script type="application/ld+json">' + json.dumps([{"itemListElement": entries}]) + '</script>', url)
+        args = dict(source="alibaba", query="Canvas  tote-bags", limit=1, timeout_seconds=17)
+        result = plugin.search(args, get)
+        self.assertTrue(result["requires_candidate_check"])
+        self.assertEqual(result["provider_items"], 2)
+        self.assertEqual(result["next_offset"], 1)
+        self.assertTrue(result["items"][0]["url"].endswith("_123.html"))
+        self.assertTrue(plugin.search(dict(args, offset=1), get)["items"][0]["url"].endswith("_456.html"))
+        with self.assertRaisesRegex(ValueError, "catalog_keywords_required"):
+            plugin.search(dict(args, query="../other"), get)
+        cancelled = plugin.search(args, lambda *_: {"ok": False, "error": "request_cancelled"})
+        self.assertEqual(cancelled["error"], "request_cancelled")
+
+    def test_marketplace_partial_title_is_not_an_exact_match(self):
+        def get(url, *_):
+            if "bing.com" in url:
+                return response("<rss><channel/></rss>", url)
+            self.assertIn("www.so.com", url)
+            return response('<h3><a href="https://detail.1688.com/offer/123456789.html">多色帆布手提印花袋</a></h3>', url)
+        query = "混色帆布手提袋 阿里巴巴"
+        r = plugin.search({"query": query}, get)
+        self.assertEqual(r["match_quality"], "partial_title_match")
+        self.assertTrue(r["requires_candidate_check"])
+        self.assertFalse(plugin.marketplace_candidates('"' + query + '"', r["items"]))
+        self.assertFalse(plugin.relevant("alibaba 123456788", r["items"][0]))
+        self.assertTrue(plugin.relevant("alibaba 123456789", r["items"][0]))
+
     def test_search_relevance_and_secondary_index(self):
         calls = []
         def get(url, maximum, timeout):

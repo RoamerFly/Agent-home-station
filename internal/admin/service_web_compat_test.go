@@ -23,6 +23,37 @@ func TestWebServiceCapabilityMapsAudioAliasToInstalledSearch(t *testing.T) {
 	}
 }
 
+func TestWebSearchCatalogBinding(t *testing.T) {
+	args := json.RawMessage(`{"query":"Canvas  tote-bags","source":"alibaba"}`)
+	job := pluginhost.Job{Tool: "web.search", Arguments: args}
+	policy := servicePluginPolicy{}
+	url := "https://www.alibaba.com/wholesale/canvas-tote-bags.html"
+	if err := policy.validatePublicWebRead(t.Context(), job, url, 2<<20, 6); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{url + "?next=other", url + "/../private", strings.Replace(url, "tote", "other", 1), "https://login.alibaba.com/"} {
+		if policy.validatePublicWebRead(t.Context(), job, bad, 2<<20, 6) == nil {
+			t.Fatal("unbound url", bad)
+		}
+	}
+	check := true
+	item := serviceWebItem{Title: "Canvas Tote Bags", URL: "https://www.alibaba.com/product-detail/Synthetic_12345678.html"}
+	r := serviceWebResult{Source: url, Backend: "public", MatchQuality: "partial_title_match", CandidateCheck: &check, Items: []serviceWebItem{item}}
+	validate := func() error { return validateCatalogResults("Canvas tote bags", r, map[string]bool{url: true}) }
+	if validate() != nil || validateCatalogResults("Canvas tote bags", r, nil) == nil {
+		t.Fatal("catalog source verification")
+	}
+	r.MatchQuality = "exact"
+	if validate() == nil {
+		t.Fatal("accepted unverified exact match")
+	}
+	r.MatchQuality = "partial_title_match"
+	r.Items[0].URL = "https://example.test/product-detail/Synthetic_12345678.html"
+	if validate() == nil {
+		t.Fatal("accepted foreign item")
+	}
+}
+
 func TestWebSearchAllowsOnlyDeclaredThirdPublicIndex(t *testing.T) {
 	_, p := trustedAgent(t)
 	args := json.RawMessage(`{"query":"歌手 歌名","source":"bilibili"}`)

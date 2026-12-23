@@ -79,6 +79,17 @@ def read_page(get, url, args):
     return (body, response.get("content_type", ""), public_url(response["url"])), None
 
 
+def check_product_page(url, document):
+    page = urllib.parse.urlsplit(url)
+    if page.hostname == "login.alibaba.com":
+        raise ValueError("product_login_required")
+    if page.hostname in ("www.alibaba.com", "m.alibaba.com", "chinese.alibaba.com"):
+        if page.path == "/help/maintenance.html":
+            raise ValueError("product_page_unavailable")
+        if 'id="a-link"' in document and "//login.alibaba.com/" in document:
+            raise ValueError("product_login_required")
+
+
 def fetch(args, get):
     allowed = {"url", "offset", "limit", "expected_sha256", "max_bytes", "timeout_seconds"}
     if set(args) - allowed or not isinstance(args.get("url"), str):
@@ -94,6 +105,7 @@ def fetch(args, get):
         if item.strip().lower().startswith("charset="):
             encoding = item.split("=", 1)[1].strip().strip('"')
     text = body.decode(encoding, errors="replace")
+    check_product_page(url, text)
     title = ""
     if "html" in content_type.lower() or not content_type:
         parser = PageText()
@@ -288,7 +300,62 @@ def discover(args, get):
             "complete": end == len(items), "untrusted_external_content": True}
 
 
-def public_search(args, get, bilibili_only=False):
+def catalog_products(document, terms):
+    # Read only the public listing metadata. Never execute scripts or follow links.
+    seen = set()
+    products = []
+    blocks = re.finditer(r"""<script\b[^>]*\btype=["']application/ld\+json["'][^>]*>(.*?)</script\s*>""", document, re.I | re.S)
+    for block in blocks:
+        try:
+            data = json.loads(block.group(1))
+        except (ValueError, RecursionError):
+            continue
+        for node in data if isinstance(data, list) else [data]:
+            entries = node.get("itemListElement") if isinstance(node, dict) else None
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                item = entry.get("item") if isinstance(entry, dict) else None
+                if not isinstance(item, dict) or item.get("@type") != "Product":
+                    continue
+                title, link = item.get("name"), item.get("url")
+                if not isinstance(title, str) or not isinstance(link, str):
+                    continue
+                link = link.partition("?")[0]
+                if not re.fullmatch(r"https://www\.alibaba\.com/product-detail/[A-Za-z0-9_-]+_[0-9]+\.html", link) or link in seen:
+                    continue
+                words = set(re.findall("[a-z0-9]+", title.lower()))
+                score = sum(term in words or term+"s" in words or term.removesuffix("s") in words for term in terms)
+                if score < min(2, len(terms)) or score * 2 < len(terms):
+                    continue
+                seen.add(link)
+                products.append((score, {"title": clean(title), "url": link, "summary": "公开目录候选，详情可能需登录。同款、规格和库存待核实。"}))
+    return [item for _, item in sorted(products, key=lambda pair: -pair[0])]
+
+
+def marketplace_candidates(query, candidates):
+    # Chinese product titles often insert material and use between noun phrases.
+    # Keep long IDs, quoted phrases, site constraints and other searches strict.
+    if not re.search(r"阿里巴巴|1688|alibaba", query, re.I) or re.search(r'["“《]|\d{5,}|site:', query, re.I):
+        return []
+    words = re.findall(r"[\u4e00-\u9fff]{2,}", query.replace("阿里巴巴", ""))
+    if not words:
+        return []
+    subject = max(words, key=len)
+    grams = {subject[i:i+2] for i in range(len(subject)-1)}
+    related = []
+    for item in candidates:
+        host = urllib.parse.urlsplit(item["url"]).hostname
+        if not any(host == d or host.endswith("." + d) for d in ("1688.com", "alibaba.com")):
+            continue
+        title = "".join(item["title"].split())
+        hits = sum(g in title for g in grams)
+        if hits >= 3 and hits * 2 >= len(grams):
+            related.append((hits, item))
+    return [item for _, item in sorted(related, key=lambda pair: -pair[0])]
+
+
+def public_search(args, get, bilibili_only=False, catalog=False):
     if set(args) - {"query", "count", "offset", "limit", "max_bytes", "timeout_seconds"}:
         raise ValueError("invalid_search_arguments")
     query = args.get("query")
@@ -313,6 +380,11 @@ def public_search(args, get, bilibili_only=False):
         # matching candidates.
         ("html", "https://search.brave.com/search?" + urllib.parse.urlencode({"q": term})),
     ]
+    if catalog:
+        if not re.fullmatch(r"[a-zA-Z0-9]+(?:[ -]+[a-zA-Z0-9]+)*", query.strip()):
+            raise ValueError("catalog_keywords_required")
+        slug = re.sub("[ -]+", "-", query.strip().lower())
+        indexes = [("catalog", "https://www.alibaba.com/wholesale/" + slug + ".html")]
     source, items, readable = indexes[0][1], [], False
     partial = None
     # A slow or blocked index should not consume most of an Agent turn. An
@@ -322,10 +394,19 @@ def public_search(args, get, bilibili_only=False):
     for index, (format_name, url) in enumerate(indexes):
         page, failure = read_page(get, url, request_args)
         if failure:
+            if catalog or failure.get("error") == "request_cancelled":
+                return failure
             continue
         readable = True
         body, _, final = page
         candidates, seen = [], set()
+        if format_name == "catalog":
+            document = body.decode("utf8", errors="replace")
+            check_product_page(final, document)
+            if final != url:
+                raise ValueError("product_page_unavailable")
+            items = catalog_products(document, set(slug.split("-")))
+            break
         if format_name == "rss":
             try:
                 # ElementTree does not resolve external entities.
@@ -351,6 +432,11 @@ def public_search(args, get, bilibili_only=False):
         if matched:
             source, items, selected = final, matched, index
             break
+        if not bilibili_only:
+            related = marketplace_candidates(query, candidates)
+            if related:
+                partial = (final, related, index)
+                break
         if bilibili_only and partial is None:
             terms = ["".join(c for c in term.casefold() if c.isalnum())
                      for term in query.split() if term.casefold() not in {"原唱", "原曲", "试听", "音频", "下载", "音乐", "歌曲", "mv", "b站", "bilibili"}]
@@ -359,7 +445,7 @@ def public_search(args, get, bilibili_only=False):
                        and any(len(term) >= 2 and term in "".join(c for c in item["title"].casefold() if c.isalnum()) for term in terms)]
             if related:
                 partial = (final, related, index)
-    quality = "exact"
+    quality = "partial_title_match" if catalog else "exact"
     if not items and partial is not None:
         source, items, selected = partial
         quality = "partial_title_match"
@@ -459,6 +545,8 @@ def bilibili_search(args, get):
 
 
 def search(args, get, route=None, configuration=None):
+    if args.get("source") == "alibaba":
+        return public_search({k: v for k, v in args.items() if k != "source"}, get, catalog=True)
     if args.get("source") == "bilibili":
         result = bilibili_search(args, get)
         if result.get("ok") and (result.get("items") or args.get("offset", 0) > 0):
@@ -501,6 +589,12 @@ def relevant(query, item):
     query = re.sub(r"\bsite:\S+", "", query.lower())
     quoted = re.search(r'["“《]([^"”》]{2,100})["”》]', query)
     tokens = re.findall(r"[^\W_]+", query)
+    if re.search(r"阿里巴巴|1688|alibaba", query):
+        ids = re.findall(r"(?<!\d)\d{5,}(?!\d)", query)
+        if ids:
+            target = urllib.parse.urlsplit(item["url"])
+            return (target.hostname in ("alibaba.com", "1688.com") or target.hostname.endswith((".alibaba.com", ".1688.com"))) and all(
+                token in re.findall(r"\d+", target.path) for token in ids)
     subject = quoted.group(1) if quoted else next((t for t in tokens if len(t) >= 2), "")
     norm = lambda s: "".join(c for c in s.lower() if c.isalnum())
     hay = norm(item["title"] + " " + item["summary"])
@@ -621,7 +715,7 @@ class Wire:
                     if not isinstance(self.configuration, dict):
                         raise ValueError("invalid_configuration")
                     initialized = True
-                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.8"}}
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.9"}}
                 elif method == "ping" and initialized:
                     pass
                 elif method == "tools/call" and initialized:

@@ -63,7 +63,7 @@ func failureSummary(err error) string {
 		case "search_empty":
 			return "没有匹配的公开搜索结果，可换关键词或来源"
 		case "search_no_relevant_results":
-			return "搜索返回了无关内容，备用来源也未取得相关结果；未把这些内容当作目标作品"
+			return "公开来源未找到匹配结果，可精简关键词或更换来源"
 		case "search_sources_unavailable":
 			return "本次公开作品检索的来源均暂时不可读。可稍后续查或改用已授权的其他来源；尚未确认作品是否存在"
 		case "redirect_limit":
@@ -91,6 +91,12 @@ func failureSummary(err error) string {
 			return "下载内容超过当前类型的大小上限"
 		case "media_limit_invalid":
 			return "媒体读取容量参数无效；需在1字节至512 MiB之间，按实际文件大小和资源选择"
+		case "product_login_required":
+			return "阿里巴巴返回登录页，未读到商品详情。可用 web_search 的 source=alibaba 和英文品类词查询公开目录。以用户确认的品类为准，候选需核实款式、尺寸和库存"
+		case "product_page_unavailable":
+			return "商品页跳转到维护页或其他页面，未取得详情。可用 source=alibaba 查公开目录"
+		case "catalog_keywords_required":
+			return "阿里巴巴公开目录请使用英文品类词，词间用空格或短横线分隔"
 		case "no_readable_text":
 			return "网页没有可提取的正文；可能依赖 JavaScript 或本身是媒体链接"
 		case "not_text":

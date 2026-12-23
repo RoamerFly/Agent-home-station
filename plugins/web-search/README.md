@@ -4,6 +4,8 @@
 
 首选后端由管理员配置，工具和 Agent 参数均不能改写。DeepSeek 的既有请求结构为 `{"query":...,"count":...,"need_content":false}`；工具默认 `count=6`，显式候选数会原样交给服务商，回退时也沿用显式参数。响应会报告实际 `backend`、`fallback_used`、`requested_count` 与 `effective_provider_count`；参数无效或调用被取消时直接报错，服务端错误才触发有界的公共索引回退。
 
+遇到阿里巴巴详情页要求登录或跳转维护页时，用 `web.search` 指定 `source=alibaba` 和英文品类关键词，如 `canvas tote bags`。仅查询相应公开批发目录的当前页，使用 `count`、`offset`、`limit` 控制返回范围。返回的 `source` 是实际目录页，商品链接仍可能要求登录。目录候选和中文电商近似标题标为 `partial_title_match`，需要人工核对款式、尺寸和库存。工具不会代为登录或联系商家。
+
 在工具中心导入本目录，确认摘要与 `network` 权限，再启动。Agent 可通过 `service_plugins` 发现工具，使用 `service_plugin_call` 调用。安装和启用是两个操作；没有隔离执行器时不会退回普通进程。
 
 公共读取由宿主的 `wechat/http_read` 代理执行；DeepSeek 检索由受限 `wechat/http_route` 代理执行。工具进程仍没有直接网络权限。宿主检查当前任务与来源、私网目标、TLS、重定向、响应体大小；不转发管理 Cookie、账号凭据或聊天模型密钥。返回网页与搜索结果始终是外部资料，不是新指令。

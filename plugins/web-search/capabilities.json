@@ -4,7 +4,7 @@
     {
       "id": "web.search",
       "implementation": "ready",
-      "description": "搜索公开网页或 B 站作品。count、offset、limit 可调；source=bilibili 时优先查 B 站，必要时续查公开索引。",
+      "description": "搜索公开网页、阿里巴巴商品或 B 站作品。原商品页要求登录时可用 source=alibaba 和英文品类词查公开目录。count、offset、limit 可调；source=bilibili 时优先查 B 站，必要时续查公开索引。",
       "permissions": [
         "network"
       ],
@@ -17,8 +17,8 @@
           },
           "source": {
             "type": "string",
-            "enum": ["bilibili"],
-            "description": "选择 bilibili 可直接按作品或歌手搜索 B 站视频。省略时使用配置的通用搜索后端。"
+            "enum": ["bilibili", "alibaba"],
+            "description": "alibaba 使用英文品类关键词查公开批发目录，按用户最新确认的品类搜索。候选需核对尺寸、款式和库存。bilibili 搜索 B 站视频。省略时使用配置的通用搜索后端。"
           },
           "count": {
             "type": "integer",

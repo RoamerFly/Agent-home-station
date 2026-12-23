@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -81,6 +82,30 @@ func (p *permittedTools) webDiscoveryRequest(raw json.RawMessage) (mcptools.Disc
 	return in.Source, rawURL, nil
 }
 
+var catalogWords = regexp.MustCompile("^[a-zA-Z0-9]+([ -]+[a-zA-Z0-9]+)*$")
+var catalogSeparator = regexp.MustCompile("[ -]+")
+var catalogItem = regexp.MustCompile("^https://www[.]alibaba[.]com/product-detail/[A-Za-z0-9_-]+_[0-9]+[.]html$")
+
+func catalogURL(query string) string {
+	words := strings.TrimSpace(query)
+	if !catalogWords.MatchString(words) {
+		return ""
+	}
+	return "https://www.alibaba.com/wholesale/" + catalogSeparator.ReplaceAllString(strings.ToLower(words), "-") + ".html"
+}
+
+func validateCatalogResults(query string, result serviceWebResult, observed map[string]bool) error {
+	if result.Source == "" || result.Source != catalogURL(query) || !observed[result.Source] || result.Backend != "public" || result.MatchQuality != "partial_title_match" || result.CandidateCheck == nil || !*result.CandidateCheck {
+		return errors.New("catalog result source or confidence changed")
+	}
+	for _, item := range result.Items {
+		if !catalogItem.MatchString(item.URL) || strings.TrimSpace(item.Title) == "" {
+			return errors.New("unexpected catalog result")
+		}
+	}
+	return nil
+}
+
 func (s servicePluginPolicy) validatePublicWebRead(ctx context.Context, j pluginhost.Job, rawURL string, maximum, timeout int64) error {
 	var args struct {
 		URL     string `json:"url"`
@@ -116,6 +141,10 @@ func (s servicePluginPolicy) validatePublicWebRead(ctx context.Context, j plugin
 		}
 		if json.Unmarshal(j.Arguments, &selection) != nil {
 			return errors.New("web_read_source_changed")
+		}
+		if selection.Source == "alibaba" {
+			allowed = rawURL != "" && rawURL == catalogURL(args.Query)
+			break
 		}
 		if selection.Source == "bilibili" {
 			u, err := url.Parse(rawURL)

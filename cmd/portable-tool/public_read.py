@@ -29,6 +29,9 @@ def options(parser, *, network=True, digest=True):
 def display(result):
     messages = {"wechat_channels_requires_wechat": "视频号需要微信账号授权，请在微信工作台打开。",
                 "reader_unavailable": "无法启动读取器，请重新解压完整工具包。",
+                "product_login_required": "阿里巴巴返回登录页，可用 search 加 --source alibaba 查英文品类。",
+                "product_page_unavailable": "商品页跳转到维护页或其他页面，未取得详情。",
+                "catalog_keywords_required": "请输入英文品类词，词间用空格或短横线分隔。",
                 "search_no_relevant_results": "没有匹配的结果，请尝试其他关键词。",
                 "search_sources_unavailable": "公开搜索服务暂时不可用。",
                 "page_transport_limit_exceeded": "公开页面单次读取最多 4194304 字节。"}

@@ -801,7 +801,11 @@ func (s servicePluginPolicy) Validate(ctx context.Context, j pluginhost.Job, cap
 				return pluginruntime.VerifiedResult{}, errors.New("plugin search match quality invalid")
 			}
 		}
-		if args.Source == "bilibili" {
+		if args.Source == "alibaba" {
+			if err := validateCatalogResults(args.Query, result, s.observed); err != nil {
+				return pluginruntime.VerifiedResult{}, err
+			}
+		} else if args.Source == "bilibili" {
 			if result.Backend != "bilibili" || !s.observed[result.Source] {
 				return pluginruntime.VerifiedResult{}, errors.New("bilibili result source not observed")
 			}
