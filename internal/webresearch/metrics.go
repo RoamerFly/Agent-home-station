@@ -40,6 +40,7 @@ func (e Engine) Run(parent context.Context, q Request) (r Result) {
 	ctx := context.WithValue(parent, meterKey{}, m)
 	input := estimate(q)
 	r = e.run(ctx, q)
+	r.explainAccess()
 	r.Stats.Calls = 1
 	r.Stats.Reads = m.reads.Load()
 	r.Stats.Hits = m.hits.Load()

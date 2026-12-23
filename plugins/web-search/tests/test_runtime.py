@@ -26,6 +26,16 @@ class RuntimeTests(unittest.TestCase):
                 plugin.fetch({"url": "https://example.test/"}, lambda *_: response(body))
         self.assertTrue(plugin.fetch({"url":"https://example.test/"}, lambda *_: response("<p>Understanding ERR_BLOCKED_BY_CLIENT</p>"))["ok"])
 
+    def test_anonymous_index_and_feed_skip_login(self):
+        wall = response("<title>Log in - Example</title><h3><a href='https://example.test/wall'>Sample item</a></h3>")
+        feed = {"source": dict(id="rss", name="RSS", type="rss", kind="text", enabled=True, url="https://example.test/")}
+        with self.assertRaisesRegex(ValueError, "product_login_required"):
+            plugin.discover(feed, lambda *_: wall)
+        result = plugin.search({"query":"Sample item"}, lambda *_: wall)
+        self.assertEqual(result.get("error"), "product_login_required")
+        self.assertFalse(result.get("items"))
+        self.assertTrue(plugin.fetch({"url":"https://example.test/"}, lambda *_: response("<title>登录教程</title><p>Public article</p>"))["ok"])
+
     def test_deepseek_route_failure_uses_public_index_in_same_call(self):
         calls = []
         def route(*_):

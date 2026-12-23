@@ -42,6 +42,10 @@ def exercise(root):
     key = root.name
     env = dict(os.environ, PATH="")
     if key == "web-search":
+        for exe, args in [(root / "Tool.exe", ["session", "1688"]),
+                          (root / "runtime/ReadPublic.exe", ["--owner-session", "1688", "1"])]:
+            rejected = subprocess.run([exe, *args], input=b"", capture_output=True, env=env, timeout=15)
+            assert rejected.returncode == 2, rejected
         args, expected = ["read", "http://127.0.0.1/"], "private_destination"
     else:
         args, expected = ["resolve", "https://weixin.qq.com/sph/example"], "wechat_channels_requires_wechat"

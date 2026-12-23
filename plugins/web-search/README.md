@@ -1,6 +1,8 @@
 # 联网检索
 
-0.3.11 商品查询示例 {"mode":"products","query":"手工花朵配饰","queries":["flower applique"],"candidate_limit":32,"limit":3}。可附公开 urls、reference_url 或当前会话授权的图片消息。多词合并，按 scan_offset/next_scan_offset 继续比图，offset/next_offset 读取本批结果。未提供查询词与链接时，参考图在本次授权的短期公开商品图库中独立检索。无图库会明确报错。相似度不证明同款。目录报价、索引线索和实际详情分开核对。stats 统计工具级读取和近似上下文开销，不含外部模型对话。授权浏览和自选本机图库仅由独立版用户开启。
+0.3.12 仅检索公开内容。遇到需要登录或验证的网页，请在自己的浏览器打开原链接处理。工具不索取网站授权或凭据，不复用用户登录状态，不提供在线传图入口。
+
+商品查询示例 {"mode":"products","query":"手工花朵配饰","queries":["flower applique"],"candidate_limit":32,"limit":3}。可附公开 urls、reference_url 或当前会话授权的图片消息。多词合并，按 scan_offset/next_scan_offset 继续比图，offset/next_offset 读取本批结果。未提供查询词与链接时，参考图在本次授权的短期公开商品图库中独立检索。无图库会明确报错。相似度不证明同款。目录报价、索引线索和实际详情分开核对。stats 统计工具级读取和近似上下文开销，不含外部模型对话。独立版支持自选本机图库。
 
 0.3.10 增加 web.research。独立包运行 Tool.exe research - 并从标准输入传入 JSON。例 {"mode":"research","query":"Go context","limit":4,"detail":2}。也可按 mode 选择 web、news、papers、patents、policy、docs、business、media、products、images、page。只用公开索引，不调用模型。输入 urls 可直接核对多页，site 限定域名，since、until 只保留可核对日期，language、region 是搜索提示。research 默认补读 3 条，products 没有公开价格时默认补读 2 条，显式 detail=0 关闭补读。默认静态，render=auto 在正文短时使用浏览器，browser 显式渲染。新接口需要兼容宿主或独立目录自带的 ReadPublic.exe。
 

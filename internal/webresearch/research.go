@@ -333,6 +333,7 @@ func (e Engine) run(parent context.Context, q Request) Result {
 		}
 	}
 	var all []Item
+	restricted := make(map[string]bool)
 	collect := func(tasks []source) {
 		out := make([]batch, len(tasks))
 		parallel(ctx, len(tasks), func(i int) {
@@ -345,6 +346,9 @@ func (e Engine) run(parent context.Context, q Request) Result {
 		for i, b := range out {
 			if b.status.Source == "" {
 				b.status = Outcome{Source: tasks[i].name, Error: "cancelled_or_timeout"}
+			}
+			if requiresManualAccess(b.status.Error) {
+				restricted[tasks[i].link] = true
 			}
 			r.Sources = append(r.Sources, b.status)
 			if b.status.Error != "" {
@@ -437,7 +441,7 @@ func (e Engine) run(parent context.Context, q Request) Result {
 	if detail > 0 && !fromIndex {
 		var pages []source
 		for _, it := range all {
-			if !it.Read && it.Price == "" && len(pages) < detail {
+			if !it.Read && it.Price == "" && len(pages) < detail && !restricted[it.URL] {
 				if q.Mode == "products" && q.Detail == nil {
 					if p, _, _ := market(it.URL); p == "alibaba" {
 						continue
@@ -647,4 +651,33 @@ func contains(xs []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func requiresManualAccess(code string) bool {
+	return code == "product_login_required" || code == "verification_required" || code == "http_401"
+}
+
+// A blocked search index should not prompt for sign-in when other public
+// sources work. Preserve the reason for explicit links even in a mixed batch.
+func (r *Result) explainAccess() {
+	code := r.Error
+	if !requiresManualAccess(code) {
+		for _, s := range r.Sources {
+			if (s.Source == "page" || s.Source == "detail") && requiresManualAccess(s.Error) {
+				code = s.Error
+				break
+			}
+		}
+	}
+	if !requiresManualAccess(code) {
+		return
+	}
+	if r.Error == "public_sources_incomplete" {
+		r.Error = code
+	}
+	if requiresManualAccess(r.Error) {
+		r.Notice = mcptools.FailureDescription(&mcptools.WebError{Code: code})
+	} else if r.Partial {
+		r.Notice += "部分页面需要登录或人工验证，请在自己的浏览器中打开原链接操作。"
+	}
 }

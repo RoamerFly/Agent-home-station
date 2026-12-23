@@ -157,7 +157,7 @@ func (e *AgentRunner) Run(ctx context.Context, system string, turns []map[string
 			}
 			if !localHost && t.Name == "web_research" && offerResearch {
 				activeTools = append(activeTools, t)
-				system += "\n复杂检索优先一次 web_research。商品用 products，query 中文（含图上尺寸如 20×35mm）、queries 加英文品类、urls 合并公开链接、图片只传 source_message_id。仅用公开词。相似度和目录价不能证明同款、库存或成交价。"
+				system += "\n只搜公开内容，需登录或验证时提示用户自行打开原链接，不索取授权或凭据。复杂检索优先一次 web_research。商品用 products，query 中文（含图上尺寸如 20×35mm）、queries 加英文品类、urls 合并公开链接、图片只传 source_message_id。仅用公开词。相似度和目录价不能证明同款、库存或成交价。"
 				continue
 			}
 			if !localHost && (t.Name == "web_search" || t.Name == "web_fetch") {

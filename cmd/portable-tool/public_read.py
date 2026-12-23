@@ -26,10 +26,16 @@ def options(parser, *, network=True, digest=True):
         parser.add_argument("--timeout-seconds", type=int, help="每次请求的超时秒数")
 
 
+MANUAL = {
+    "product_login_required": "页面需要登录，请在自己的浏览器中打开原链接操作，或提供其他公开链接。",
+    "verification_required": "页面需要人工验证，请在自己的浏览器中打开原链接操作，或提供其他公开链接。",
+}
+MANUAL["http_401"] = MANUAL["product_login_required"]
+
+
 def display(result):
     messages = {"wechat_channels_requires_wechat": "视频号需要微信账号授权，请在微信工作台打开。",
                 "reader_unavailable": "无法启动读取器，请重新解压完整工具包。",
-                "product_login_required": "阿里巴巴返回登录页，可用 search 加 --source alibaba 查英文品类。",
                 "product_page_unavailable": "商品页跳转到维护页或其他页面，未取得详情。",
                 "catalog_keywords_required": "请输入英文品类词，词间用空格或短横线分隔。",
                 "search_no_relevant_results": "没有匹配的结果，请尝试其他关键词。",
@@ -37,7 +43,7 @@ def display(result):
                 "page_transport_limit_exceeded": "公开页面单次读取最多 4194304 字节。"}
     if not result.get("ok"):
         code = result.get("error", "public_read_failed")
-        print(messages.get(code, "读取失败，错误码 " + code))
+        print(MANUAL.get(code) or messages.get(code, "读取失败，错误码 " + code))
         return
 
     def line(text):
@@ -64,6 +70,8 @@ def display(result):
         s = result["stats"]
         print("读取", s.get("reads", 0), "次，比图", s.get("compared", 0), "张，工具模型 Token", s.get("model_tokens", 0), "，预计回传 Token", s.get("estimated_output_tokens", 0))
     if result.get("mode") and result.get("partial"):
+        if any(x.get("error") in MANUAL and x.get("source") in ("page", "detail") for x in result["sources"]):
+            line("部分页面需要登录或人工验证，请在自己的浏览器中打开原链接操作。")
         line("部分来源不可用 " + " ".join(x["source"] + "=" + x["error"] for x in result["sources"] if x.get("error")))
 
 
@@ -81,6 +89,8 @@ def run(execute, argv, prompt):
     except Exception:
         # Do not echo private media locators or remote response bodies.
         result = {"ok": False, "error": "public_parse_failed"}
+    if result.get("error") in MANUAL:
+        result["notice"] = MANUAL[result["error"]]
     if interactive:
         display(result)
         try:

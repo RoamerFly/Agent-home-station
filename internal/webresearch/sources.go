@@ -71,8 +71,8 @@ func sources(q Request) []source {
 	return append(out, source{"bing", "https://www.bing.com/search?format=rss&q=" + url.QueryEscape(term)}, source{"so", "https://www.so.com/s?q=" + url.QueryEscape(term)})
 }
 
-var wallTitle = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:just a moment|访问异常页面|安全验证|访问验证|验证码|访问受限|滑动验证|人机验证|security check|verify you are human)`)
-var loginTitle = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:请登录|用户登录|淘宝网?登录|登录淘宝|sign in to |请先登录)`)
+var wallTitle = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:just a moment|访问异常页面|安全验证|访问验证|验证码|访问受限|滑动验证|人机验证|security check|verify you are human|captcha(?:\s*</title>))`)
+var loginTitle = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:请登录|用户登录|淘宝网?登录|登录淘宝|sign in to |请先登录|(?:登录|登入|sign in|log ?in)(?:\s*(?:</title>|[-|–—·]))|login required|authentication required)`)
 
 func blocked(raw string, body []byte) string {
 	u, _ := url.Parse(raw)

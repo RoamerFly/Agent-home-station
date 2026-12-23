@@ -21,9 +21,6 @@ def execute(argv, get=partial(get_public, "page")):
     research.add_argument("request")
     research.add_argument("--reference-file", help="本地参考图，仅在本机比较")
     research.add_argument("--gallery", help="本机图库名，仅存公开目录特征，24 小时内可查")
-    session = actions.add_parser("session", help="本人授权的临时购物窗口")
-    session.add_argument("target", help="商品 HTTPS 链接，或 1688、taobao、alibaba、lens")
-    session.add_argument("--seconds", type=int, default=180)
     read = actions.add_parser("read", help="读取网页正文")
     read.add_argument("url")
     options(read)
@@ -37,12 +34,6 @@ def execute(argv, get=partial(get_public, "page")):
     options(discover, network=False, digest=False)
     args = {k: v for k, v in vars(parser.parse_args(argv)).items() if v is not None}
     action = args.pop("action")
-    if action == "session":
-        if not sys.stdin.isatty():
-            raise ValueError("interactive_console_required")
-        proc = subprocess.run([Path(__file__).with_name("ReadPublic.exe"), "--owner-session",
-                               args["target"], str(args["seconds"])], stdout=subprocess.PIPE, check=True)
-        return json.loads(proc.stdout)
     if action == "research":
         raw = sys.stdin.read() if args["request"] == "-" else args["request"]
         request = {"kind": "research", "research": json.loads(raw)}
@@ -102,12 +93,10 @@ def execute(argv, get=partial(get_public, "page")):
 
 
 def prompt():
-    action = {"1": "read", "2": "search", "3": "discover", "4": "research", "5": "session"}.get(
-        input("1 读取网页   2 公开搜索   3 读取订阅源   4 联合检索   5 本人授权购物及在线识图\n请输入序号 ").strip())
+    action = {"1": "read", "2": "search", "3": "discover", "4": "research"}.get(
+        input("1 读取网页   2 公开搜索   3 读取订阅源   4 联合检索\n请输入序号 ").strip())
     if not action:
         raise ValueError("invalid_action")
-    if action == "session":
-        return ["session", input("输入商品链接或 1688、taobao、alibaba、lens ").strip()]
     if action == "research":
         mode = input("类型 web/news/papers/patents/policy/docs/business/media/research/products/images/page（默认 web） ").strip() or "web"
         params = {"mode": mode}

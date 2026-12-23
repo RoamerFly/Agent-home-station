@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"strconv"
 	"time"
 
 	"wechat-bot/internal/mcptools"
@@ -86,12 +85,8 @@ func handle(in io.Reader) map[string]any {
 }
 
 func main() {
-	if len(os.Args) == 4 && os.Args[1] == "--owner-session" {
-		seconds, _ := strconv.Atoi(os.Args[3])
-		if json.NewEncoder(os.Stdout).Encode(webresearch.OwnerSession(os.Args[2], seconds)) != nil {
-			os.Exit(1)
-		}
-		return
+	if len(os.Args) != 1 {
+		os.Exit(2)
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(handle(os.Stdin)); err != nil {
 		os.Exit(1)

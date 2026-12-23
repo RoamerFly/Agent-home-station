@@ -79,13 +79,13 @@ def read_page(get, url, args):
     return (body, response.get("content_type", ""), public_url(response["url"])), None
 
 
-def check_product_page(url, document):
+def check_public_page(url, document):
     page = urllib.parse.urlsplit(url)
     if re.search(r'(?i)(?:id=["\x27]main-frame-error|class=["\x27]neterror|chrome-error://chromewebdata/)', document) or ("ERR_BLOCKED_BY_CLIENT" in document and ("已被屏蔽" in document or "blocked by" in document.lower())):
         raise ValueError("browser_error_page")
-    if re.search(r"(?i)<title[^>]*>\s*(?:just a moment|访问异常页面|安全验证|访问验证|验证码|访问受限|滑动验证)", document):
+    if re.search(r"(?i)<title[^>]*>\s*(?:just a moment|访问异常页面|安全验证|访问验证|验证码|访问受限|滑动验证|人机验证|security check|verify you are human|captcha(?:\s*</title>))", document):
         raise ValueError("verification_required")
-    if page.hostname in ("login.alibaba.com","login.1688.com","login.taobao.com","login.tmall.com","passport.jd.com") or re.search(r"(?i)<title[^>]*>\s*(?:请登录|用户登录|淘宝网?登录|登录淘宝|sign in to |请先登录)", document):
+    if page.hostname in ("login.alibaba.com","login.1688.com","login.taobao.com","login.tmall.com","passport.jd.com") or re.search(r"(?i)<title[^>]*>\s*(?:请登录|用户登录|淘宝网?登录|登录淘宝|sign in to |请先登录|(?:登录|登入|sign in|log ?in)(?:\s*(?:</title>|[-|–—·]))|login required|authentication required)", document):
         raise ValueError("product_login_required")
     if page.hostname in ("www.alibaba.com", "m.alibaba.com", "chinese.alibaba.com"):
         if page.path == "/help/maintenance.html":
@@ -109,7 +109,7 @@ def fetch(args, get):
         if item.strip().lower().startswith("charset="):
             encoding = item.split("=", 1)[1].strip().strip('"')
     text = body.decode(encoding, errors="replace")
-    check_product_page(url, text)
+    check_public_page(url, text)
     title = ""
     if "html" in content_type.lower() or not content_type:
         parser = PageText()
@@ -192,6 +192,7 @@ def discover(args, get):
     if failure:
         return failure
     body, _, final_url = page
+    check_public_page(final_url, body.decode("utf8", errors="replace"))
     items = []
 
     def add(title, link, summary="", published="", media="", kind=None, duration=0):
@@ -395,18 +396,25 @@ def public_search(args, get, bilibili_only=False, catalog=False):
     # explicit timeout remains the caller's choice and is never shortened.
     request_args = args if "timeout_seconds" in args else {**args, "timeout_seconds": 6}
     selected = 0
+    blocked = None
     for index, (format_name, url) in enumerate(indexes):
         page, failure = read_page(get, url, request_args)
         if failure:
             if catalog or failure.get("error") == "request_cancelled":
                 return failure
             continue
-        readable = True
         body, _, final = page
+        document = body.decode("utf8", errors="replace")
+        try:
+            check_public_page(final, document)
+        except ValueError as exc:
+            if catalog:
+                raise
+            blocked = str(exc)
+            continue
+        readable = True
         candidates, seen = [], set()
         if format_name == "catalog":
-            document = body.decode("utf8", errors="replace")
-            check_product_page(final, document)
             if final != url:
                 raise ValueError("product_page_unavailable")
             items = catalog_products(document, set(slug.split("-")))
@@ -457,7 +465,7 @@ def public_search(args, get, bilibili_only=False, catalog=False):
         # A caller can back off/retry only when every permitted public index
         # was unavailable. A successful empty query is actionable as a query
         # refinement, not as a transport failure.
-        return {"ok": False, "error": "search_no_relevant_results" if readable else "search_sources_unavailable"}
+        return {"ok": False, "error": "search_no_relevant_results" if readable else (blocked or "search_sources_unavailable")}
     items = items[:count]
     offset, limit = integer(args, "offset", 0, 0), integer(args, "limit", 8, 1)
     end = min(len(items), offset + limit)
@@ -736,7 +744,7 @@ class Wire:
                     if not isinstance(self.configuration, dict):
                         raise ValueError("invalid_configuration")
                     initialized = True
-                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.11"}}
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.12"}}
                 elif method == "ping" and initialized:
                     pass
                 elif method == "tools/call" and initialized:

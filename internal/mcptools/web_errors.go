@@ -43,7 +43,7 @@ func failureSummary(err error) string {
 		case "discovery_feed_unavailable":
 			return "内容源未返回可解析的公开列表；可能限流或接口结构变化，已保留其他来源"
 		case "browser_error_page":
-			return "浏览器拦截了商品页面，没有取得有效正文"
+			return "浏览器拦截了页面，没有取得有效正文"
 		case "image_index_empty":
 			return "当前授权范围内没有可比对的图库，请同时提供品类或公开商品目录"
 		case "product_fields_unavailable":
@@ -59,7 +59,7 @@ func failureSummary(err error) string {
 		case "image_invalid_or_too_large":
 			return "参考图无法解码或超过 1600 万像素，请缩小图片后重试"
 		case "verification_required":
-			return "页面要求人工验证，只能继续查找其他公开来源"
+			return "页面需要人工验证，请在自己的浏览器中打开原链接操作，或提供其他公开链接"
 		case "public_sources_incomplete":
 			return "本次公开来源未取得可核对内容，请查看各来源错误或更换来源，不能据此判定商品或资料不存在"
 		case "invalid_research_arguments":
@@ -115,8 +115,8 @@ func failureSummary(err error) string {
 			return "下载内容超过当前类型的大小上限"
 		case "media_limit_invalid":
 			return "媒体读取容量参数无效；需在1字节至512 MiB之间，按实际文件大小和资源选择"
-		case "product_login_required":
-			return "阿里巴巴返回登录页，未读到商品详情。可用 web_search 的 source=alibaba 和英文品类词查询公开目录。以用户确认的品类为准，候选需核实款式、尺寸和库存"
+		case "product_login_required", "http_401":
+			return "页面需要登录，请在自己的浏览器中打开原链接操作，或提供其他公开链接"
 		case "product_page_unavailable":
 			return "商品页跳转到维护页或其他页面，未取得详情。可用 source=alibaba 查公开目录"
 		case "catalog_keywords_required":
