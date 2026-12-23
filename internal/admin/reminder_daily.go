@@ -57,6 +57,20 @@ func (d dailyReminder) next(after time.Time) (time.Time, error) {
 	return time.Time{}, errors.New("无法推算下一个每日时段")
 }
 
+func dailyOccurrenceID(scheduleID string, slot time.Time) string {
+	return agentID("daily-reminder-followup", scheduleID, slot.Format(time.DateOnly))
+}
+
+// A later clock time on a date already claimed by this schedule cannot
+// produce another run. Show the next actual run immediately after editing.
+func (d dailyReminder) nextAfterEdit(now time.Time, scheduleID, lastRunID string) (time.Time, error) {
+	due, err := d.next(now)
+	if err == nil && lastRunID != "" && lastRunID == dailyOccurrenceID(scheduleID, due) {
+		return d.next(due)
+	}
+	return due, err
+}
+
 func (d dailyReminder) occurrence(t agentTask) (*dailyReminderOccurrence, error) {
 	_, zone, err := d.clock()
 	if err != nil {
@@ -67,7 +81,7 @@ func (d dailyReminder) occurrence(t agentTask) (*dailyReminderOccurrence, error)
 		Workflow:    t.Reminder.Workflow,
 		BindingKey:  dailyBindingKey(t),
 		ScheduleID:  t.ID,
-		ID:          agentID("daily-reminder-followup", t.ID, slot.Format(time.DateOnly)),
+		ID:          dailyOccurrenceID(t.ID, slot),
 		ScheduledAt: slot,
 		ExpiresAt:   time.Date(slot.Year(), slot.Month(), slot.Day()+1, 0, 0, 0, 0, zone),
 	}, nil

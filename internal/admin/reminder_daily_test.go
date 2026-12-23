@@ -29,6 +29,28 @@ func TestDailyReminderCalendarAndDST(t *testing.T) {
 	}
 }
 
+func TestDailyEditAfterMorningRun(t *testing.T) {
+	morning := dailyReminder{Time: "09:20", Timezone: "Asia/Shanghai"}
+	now := time.Date(2026, 12, 23, 2, 5, 0, 0, time.UTC)
+	task := agentTask{ID: "schedule"}
+	task.Reminder = &reminderSpec{Due: now.Add(-45 * time.Minute)}
+	slot, err := morning.occurrence(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noon := dailyReminder{Time: "12:10", Timezone: morning.Timezone}
+	for last, want := range map[string]string{
+		slot.ID: "2026-12-24T12:10:00+08:00",
+		"":      "2026-12-23T12:10:00+08:00",
+		dailyOccurrenceID(task.ID, slot.ScheduledAt.AddDate(0, 0, -1)): "2026-12-23T12:10:00+08:00",
+	} {
+		got, err := noon.nextAfterEdit(now, task.ID, last)
+		if err != nil || got.Format(time.RFC3339) != want {
+			t.Fatalf("next after edit = %v, %v, want %s", got, err, want)
+		}
+	}
+}
+
 func dailyReportFixture(t *testing.T) (*webFixture, *permittedTools, *friendReminderNative, agentTask) {
 	t.Helper()
 	f, p, n := memberReminder(t)

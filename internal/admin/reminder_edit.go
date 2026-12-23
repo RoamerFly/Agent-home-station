@@ -122,7 +122,7 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 		if t.Reminder.Daily == nil {
 			return agentTask{}, mcptools.ArgumentError("$.daily", "请新建每日计划，现有单次提醒保留原规则")
 		}
-		due, err := edit.Daily.next(time.Now())
+		due, err := edit.Daily.nextAfterEdit(time.Now(), t.ID, t.Reminder.FollowUpTaskID)
 		if err != nil {
 			return agentTask{}, err
 		}

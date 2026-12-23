@@ -27,7 +27,7 @@ func TestReportCalendarAndUnits(t *testing.T) {
 		Bank: {Source: Bank, Points: 70000, Published: monday.AddDate(0, 0, -1)},
 	}
 	text := Report(monday, current, previous)
-	for _, part := range []string{"1美元兑7.0001元人民币。比12月11日高0.0001元，美元升值。", "1美元兑6.9930元人民币。比昨天低0.0070元，美元贬值。", "12月14日09:17:03牌价", "中国货币网，12月14日9:15发布"} {
+	for _, part := range []string{"1美元兑7.0001元人民币。比12月11日高0.0001元，美元升值。", "1美元兑6.9930元人民币。比昨天低0.0070元，美元贬值。", "中国银行现汇，12月14日09:17:03发布", "中国货币网，12月14日9:15发布"} {
 		if !strings.Contains(text, part) {
 			t.Fatal(text)
 		}
@@ -67,12 +67,12 @@ func TestRejectInvalidQuotes(t *testing.T) {
 }
 
 func TestCompactUSDReport(t *testing.T) {
-	day := time.Date(2026, 12, 16, 9, 20, 0, 0, china)
-	when := day.Add(-5 * time.Minute)
+	day := time.Date(2026, 12, 16, 12, 10, 0, 0, china)
+	when := time.Date(2026, 12, 16, 9, 15, 0, 0, china)
 	diff := int64(-5)
 	current := map[Source]Quote{
 		Mid:  {Source: Mid, Published: when, Points: 70005, Change: &diff},
-		Bank: {Source: Bank, Published: when, Points: 70056},
+		Bank: {Source: Bank, Published: time.Date(2026, 12, 16, 12, 7, 31, 0, china), Points: 70056},
 	}
 	prev := map[Source]Quote{
 		Mid:  {Source: Mid, Published: when.AddDate(0, 0, -1), Points: 70010},
@@ -84,14 +84,14 @@ func TestCompactUSDReport(t *testing.T) {
 【中间价】（中国货币网，12月16日9:15发布）
 1美元兑7.0005元人民币。比昨天低0.0005元，美元贬值。
 
-【中国银行现汇买入价】（12月16日09:15:00牌价）
+【买入价】（中国银行现汇，12月16日12:07:31发布）
 1美元兑7.0056元人民币。比昨天高0.0056元，美元升值。
 
-判断口径：数字变大是美元升值，数字变小是美元贬值。中间价是官方参考，把美元换成人民币看银行的现汇买入价，实际成交以经办银行当笔报价为准。`
+注：中间价是官方参考；用美元换人民币重点看买入价，实际成交以经办银行当笔报价为准。`
 	if got != want {
 		t.Fatal(got)
 	}
-	if got = Report(day.AddDate(0, 0, 1), current, prev); !strings.Contains(got, "12月16日09:15:00牌价") || strings.Contains(got, "昨天") || !strings.Contains(got, "比12月15日高0.0056元") {
+	if got = Report(day.AddDate(0, 0, 1), current, prev); !strings.Contains(got, "12月16日12:07:31发布") || strings.Contains(got, "昨天") || !strings.Contains(got, "比12月15日高0.0056元") {
 		t.Fatal(got)
 	}
 }

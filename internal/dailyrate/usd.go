@@ -230,7 +230,7 @@ func Report(day time.Time, now, previous map[Source]Quote) string {
 		q := now[src]
 		title := "【中间价】"
 		if src == Bank {
-			title = "【中国银行现汇买入价】"
+			title = "【买入价】"
 		}
 		if q.Source != src || q.Points <= 0 || q.Published.IsZero() || date(q.Published) > date(day) {
 			parts = append(parts, title+"当日数据暂无法核对。")
@@ -239,7 +239,7 @@ func Report(day time.Time, now, previous map[Source]Quote) string {
 		when := q.Published.In(china)
 		stamp := reportDate(day, when)
 		if src == Bank {
-			stamp += when.Format("15:04:05") + "牌价"
+			stamp = "中国银行现汇，" + stamp + when.Format("15:04:05") + "发布"
 		} else {
 			if !q.DateOnly {
 				stamp += strings.TrimPrefix(when.Format("15:04"), "0")
@@ -255,5 +255,5 @@ func Report(day time.Time, now, previous map[Source]Quote) string {
 		}
 		parts = append(parts, title+"（"+stamp+"）\n"+note+"1美元兑"+price(q.Points)+"元人民币。"+comparison(day, q, previous[src]))
 	}
-	return strings.Join(parts, "\n\n") + "\n\n判断口径：数字变大是美元升值，数字变小是美元贬值。中间价是官方参考，把美元换成人民币看银行的现汇买入价，实际成交以经办银行当笔报价为准。"
+	return strings.Join(parts, "\n\n") + "\n\n注：中间价是官方参考；用美元换人民币重点看买入价，实际成交以经办银行当笔报价为准。"
 }
