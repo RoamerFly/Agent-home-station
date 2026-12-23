@@ -4,10 +4,47 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+
 	"wechat-bot/internal/pluginhost"
 	"wechat-bot/internal/pluginruntime"
 	"wechat-bot/internal/webresearch"
 )
+
+// Keep numeric cost information in the existing execution-round UI. Do not
+// copy the reference, page data or URLs into this field, or bill estimates.
+func webUsageSummary(result string) string {
+	var envelope struct {
+		Stats webresearch.Stats `json:"stats"`
+		Job   struct {
+			Result struct {
+				Stats webresearch.Stats `json:"stats"`
+			} `json:"result"`
+		} `json:"job"`
+		Reused bool `json:"reused"`
+	}
+	if json.Unmarshal([]byte(result), &envelope) != nil {
+		return ""
+	}
+	m := envelope.Stats
+	if m.Calls == 0 {
+		m = envelope.Job.Result.Stats
+	}
+	if m.Calls != 1 {
+		return ""
+	}
+	if envelope.Reused {
+		return fmt.Sprintf("复用记录 · 回传约 %d Token", m.Output)
+	}
+	label := fmt.Sprintf("读取 %d 次 · 参数约 %d / 回传约 %d Token", m.Reads, m.Input, m.Output)
+	if m.Compared > 0 {
+		label += fmt.Sprintf(" · 比图 %d 张", m.Compared)
+	}
+	if m.Browsers > 0 {
+		label += fmt.Sprintf(" · 浏览器 %d 次", m.Browsers)
+	}
+	return label
+}
 
 func (s servicePluginPolicy) research(ctx context.Context, j pluginhost.Job, cap pluginhost.Capability, method string, raw json.RawMessage) (json.RawMessage, error) {
 	var marker struct {

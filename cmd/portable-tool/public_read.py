@@ -58,6 +58,11 @@ def display(result):
         line(item.get("url") or item.get("link") or "")
     if result.get("next_offset") is not None:
         print("JSON 续读参数 offset" if result.get("mode") else "命令行续读参数 --offset", result["next_offset"])
+    if result.get("next_scan_offset") is not None:
+        print("继续比图参数 scan_offset", result["next_scan_offset"])
+    if result.get("stats"):
+        s = result["stats"]
+        print("读取", s.get("reads", 0), "次，比图", s.get("compared", 0), "张，工具模型 Token", s.get("model_tokens", 0), "，预计回传 Token", s.get("estimated_output_tokens", 0))
     if result.get("mode") and result.get("partial"):
         line("部分来源不可用 " + " ".join(x["source"] + "=" + x["error"] for x in result["sources"] if x.get("error")))
 

@@ -102,7 +102,7 @@
     {
       "id": "web.research",
       "implementation": "ready",
-      "description": "多源公开检索，一次返回去重摘要与证据。research 深读，products 商品比价（阿里目录用英文品类），images 查图，可结合参考图本地比较。page 读取 urls，动态页才用 render=auto。候选须核实。",
+      "description": "多源公开检索，一次返回去重摘要与证据。research 深读，products 传 query、queries（可加英文品类）、urls 和参考图一次比价，先筛图后返回前三项。images 查图。仅传参考图时从当前授权的近期图库查找。page 读取 urls，动态页才用 render=auto。候选须核实。",
       "permissions": [
         "network"
       ],
@@ -198,6 +198,9 @@
             "type": "integer",
             "minimum": 1
           },
+          "queries": {"type":"array","items":{"type":"string"},"description":"补充同义词或译名，单次合并检索"},
+          "candidate_limit": {"type":"integer","minimum":1,"description":"内部比图数量，默认32，与返回的 limit 独立"},
+          "scan_offset": {"type":"integer","minimum":0,"description":"续查比图批次的起点"},
           "source_timeout_seconds": {"type":"integer","minimum":1},
           "refresh": {
             "type": "boolean"

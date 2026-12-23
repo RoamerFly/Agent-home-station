@@ -1,15 +1,8 @@
 package webresearch
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
-	_ "golang.org/x/image/webp"
 	"golang.org/x/net/html"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"math"
 	"net/url"
 	"regexp"
@@ -204,88 +197,4 @@ func orderPrices(items []Item) {
 		r, _, _ := strings.Cut(b.Price, "-")
 		return priceValue(l) < priceValue(r)
 	})
-}
-
-// A local spatial colour signature. No query image is uploaded to any index.
-type signature [16 * 16 * 3]float64
-
-func describe(b []byte) (signature, bool) {
-	var s signature
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16000000/cfg.Height {
-		return s, false
-	}
-	img, _, err := image.Decode(bytes.NewReader(b))
-	if err != nil {
-		return s, false
-	}
-	for i := 0; i < 256; i++ {
-		for j := 0; j < 16; j++ {
-			x, y := (i%16*4+j%4)*cfg.Width/64, (i/16*4+j/4)*cfg.Height/64
-			r, g, b, a := img.At(img.Bounds().Min.X+x, img.Bounds().Min.Y+y).RGBA()
-			for k, v := range []uint32{r, g, b} {
-				s[i*3+k] += float64(v+65535-a) / 65535 / 16
-			}
-		}
-	}
-	return s, true
-}
-
-var decodeSlot = make(chan struct{}, 1)
-
-func (e Engine) compare(ctx context.Context, q Request, items []Item, r *Result) string {
-	signatureFor := func(src string, data []byte) (signature, string) {
-		if len(data) == 0 {
-			p, _, code := e.get(ctx, src, q.Refresh)
-			if code != "" {
-				return signature{}, code
-			}
-			data = p.body
-		}
-		select {
-		case decodeSlot <- struct{}{}:
-			defer func() { <-decodeSlot }()
-		case <-ctx.Done():
-			return signature{}, "cancelled_or_timeout"
-		}
-		s, ok := describe(data)
-		if !ok {
-			return signature{}, "image_invalid_or_too_large"
-		}
-		return s, ""
-	}
-	ref, code := signatureFor(q.Reference, e.ReferenceBytes)
-	if code != "" {
-		return code
-	}
-	scanned := 0
-	for i := range items {
-		if items[i].Image == "" {
-			continue
-		}
-
-		sig, code := signatureFor(items[i].Image, nil)
-		if code != "" {
-			r.Partial = true
-			continue
-		}
-		sum := 0.0
-		for k, v := range ref {
-			sum += (sig[k] - v) * (sig[k] - v)
-		}
-		scanned++
-		score := int(math.Round(100 * (1 - math.Sqrt(sum/float64(len(ref))))))
-		items[i].Similarity = &score
-	}
-	if scanned == 0 {
-		r.Partial = true
-		r.Sources = append(r.Sources, Outcome{Source: "image_comparison", Error: "no_comparable_images"})
-	} else {
-		r.Sources = append(r.Sources, Outcome{Source: "image_comparison", Count: scanned})
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		a, b := items[i].Similarity, items[j].Similarity
-		return a != nil && (b == nil || *a > *b)
-	})
-	return ""
 }

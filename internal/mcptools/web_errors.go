@@ -42,6 +42,12 @@ func failureSummary(err error) string {
 			return "内容源类型或公开网址无效"
 		case "discovery_feed_unavailable":
 			return "内容源未返回可解析的公开列表；可能限流或接口结构变化，已保留其他来源"
+		case "browser_error_page":
+			return "浏览器拦截了商品页面，没有取得有效正文"
+		case "image_index_empty":
+			return "当前授权范围内没有可比对的图库，请同时提供品类或公开商品目录"
+		case "product_fields_unavailable":
+			return "没有读到商品字段，请核对链接或由本人打开独立授权会话"
 		case "browser_unavailable":
 			return "没有找到 Edge 或 Chrome，可改用静态网页读取"
 		case "browser_busy":

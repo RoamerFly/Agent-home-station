@@ -59,6 +59,7 @@ func render(ctx context.Context, p page, q Request, e Engine) (*html.Node, error
 		chromedp.Flag("proxy-server", "http://127.0.0.1:0"), chromedp.Flag("proxy-bypass-list", "<-loopback>"), chromedp.Flag("host-resolver-rules", "MAP * ~NOTFOUND"),
 		chromedp.Flag("disable-extensions", true), chromedp.Flag("disable-sync", true), chromedp.Flag("disable-background-networking", true),
 		chromedp.Flag("disk-cache-size", "1"), chromedp.Flag("renderer-process-limit", "1"), chromedp.Flag("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"))
+	meter(ctx).browsers.Add(1)
 	alloc, closeAlloc := chromedp.NewExecAllocator(ctx, options...)
 	defer closeAlloc()
 	tab, closeTab := chromedp.NewContext(alloc, chromedp.WithErrorf(func(string, ...any) {}))
@@ -131,9 +132,12 @@ func render(ctx context.Context, p page, q Request, e Engine) (*html.Node, error
 			return nil, errors.New("browser_scroll_failed")
 		}
 	}
-	steps = append(steps, chromedp.Evaluate(`(()=>{let s=document.documentElement.outerHTML;return s.length<=4194304?s:""})()`, &result))
+	steps = append(steps, chromedp.Evaluate(`(()=>{if(location.protocol.endsWith("-error:")||document.getElementById("main-frame-error"))return "browser_error_page";let s=document.documentElement.outerHTML;return s.length<=4194304?s:""})()`, &result))
 	if err := chromedp.Run(tab, steps); err != nil || !started.Load() || result == "" || len(result) > 4<<20 {
 		return nil, errors.New("browser_render_failed")
+	}
+	if result == "browser_error_page" {
+		return nil, errors.New("browser_error_page")
 	}
 	if code := blocked(p.final, []byte(result)); code != "" {
 		return nil, errors.New(code)

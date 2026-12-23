@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -269,9 +271,32 @@ func TestLiveWebPublicMigrationIsolationContract(t *testing.T) {
 	if err != nil || !strings.Contains(joint, "合成正文") || calls != 1 {
 		t.Fatal("joint read failed", joint, calls, err)
 	}
+	originalReader := p.webPageReader
+	var pngBytes bytes.Buffer
+	if err := png.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 3, 3))); err != nil {
+		t.Fatal(err)
+	}
+	p.webPageReader = func(_ context.Context, link string, _ int64, _ time.Duration) ([]byte, string, string, error) {
+		switch link {
+		case "https://example.test/ref.png", "https://example.test/photo.png":
+			return pngBytes.Bytes(), "image/png", link, nil
+		case "https://www.alibaba.com/wholesale/flower-applique.html":
+			return []byte(`<script type="application/ld+json">{"@type":"Product","name":"Flower applique","image":"https://example.test/photo.png","url":"https://www.alibaba.com/product-detail/Test_1234567.html","offers":{"price":"2","priceCurrency":"USD"}}</script>`), "text/html", link, nil
+		}
+		return nil, "", "", errors.New("synthetic source unavailable")
+	}
+	comparison, err := p.Call(t.Context(), "web_research", json.RawMessage(`{"mode":"products","query":"花朵布贴","queries":["flower applique"],"reference_url":"https://example.test/ref.png","candidate_limit":7,"limit":1}`))
+	if err != nil || !strings.Contains(comparison, `"similarity_percent":100`) || !strings.Contains(comparison, `"candidate_limit":7`) {
+		t.Fatal(comparison, err)
+	}
+	cached, err := p.Call(t.Context(), "web_research", json.RawMessage(`{"mode":"products","reference_url":"https://example.test/ref.png"}`))
+	if err != nil || !strings.Contains(cached, "local_gallery") || !strings.Contains(cached, `"reads":0`) {
+		t.Fatal(cached, err)
+	}
+	p.webPageReader = originalReader
 	calls = 0
 	search, err := p.Call(t.Context(), "web_search", json.RawMessage(`{"query":"合成","count":9,"limit":1}`))
-	if err != nil || !strings.Contains(search, "合成搜索") || calls != 1 {
+	if err != nil || !strings.Contains(search, "合成搜索") || !strings.Contains(search, `"reads":1`) || calls != 1 {
 		t.Fatal("actual public search could not use its authorized GET", search, calls, err)
 	}
 	if _, err := p.Call(t.Context(), "web_search", json.RawMessage(`{"query":"合成","count":9,"limit":1}`)); err != nil || calls != 1 {

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -119,7 +120,7 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 	if err != nil {
 		return "", err
 	}
-	policy := servicePluginPolicy{p: p, observed: map[string]bool{}, deepseek: map[string]deepSeekSearchEvidence{}, read: p.webPageReader}
+	policy := servicePluginPolicy{p: p, reads: new(atomic.Int64), observed: map[string]bool{}, deepseek: map[string]deepSeekSearchEvidence{}, read: p.webPageReader}
 	var result any
 	switch name {
 	case "service_plugins":
@@ -285,6 +286,9 @@ func (p *permittedTools) callServicePlugin(ctx context.Context, name string, raw
 			return "", e
 		}
 		view := map[string]any{"job": serviceJobView(out.Job), "reused": out.Reused}
+		if in.Plugin == "web-search" && in.Capability != "web.research" {
+			view["stats"] = map[string]any{"tool_calls": 1, "reads": policy.reads.Load(), "estimated_input_tokens": webContextEstimate(in.Arguments), "estimated_output_tokens": webContextEstimate(out.Job.Result)}
+		}
 		if out.Job.State == "failed" {
 			var failure struct {
 				Error string `json:"error"`
@@ -325,6 +329,7 @@ func (e *serviceTaskError) SafeToolFailure() (string, string) {
 }
 
 type servicePluginPolicy struct {
+	reads    *atomic.Int64
 	p        *permittedTools
 	observed map[string]bool
 	// deepseek is private, per-invocation evidence produced by the fixed host
@@ -541,6 +546,8 @@ func (p *permittedTools) servicePage(ctx context.Context, name, result string) (
 
 // Clients get the local handle and validated result only. Host recovery and
 // evidence checks reload the private invocation from the durable store.
+func webContextEstimate(b []byte) int { return (len(b) + utf8.RuneCount(b) + 4) / 5 }
+
 func serviceJobView(job pluginhost.Job) map[string]any {
 	view := map[string]any{"id": job.ID, "plugin": job.Plugin, "tool": job.Tool, "state": job.State}
 	if job.State == "completed" || job.State == "failed" {
@@ -721,6 +728,9 @@ func (s servicePluginPolicy) deepSeekRoute(ctx context.Context, j pluginhost.Job
 		return nil
 	}, func(ctx context.Context, endpoint string, headers map[string]string, body json.RawMessage, maxBytes int64, timeout time.Duration) (json.RawMessage, error) {
 		delete(s.deepseek, j.ID)
+		if s.reads != nil {
+			s.reads.Add(1)
+		}
 		reply, err := s.routeTransport()(ctx, endpoint, headers, body, maxBytes, timeout)
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, context.Canceled) {
@@ -1000,6 +1010,9 @@ func (s servicePluginPolicy) Service(ctx context.Context, j pluginhost.Job, cap 
 	read := s.read
 	if read == nil {
 		read = mcptools.ReadPublicPluginPage
+	}
+	if s.reads != nil {
+		s.reads.Add(1)
 	}
 	body, kind, url, err := read(ctx, in.URL, in.MaxBytes, time.Duration(in.Timeout)*time.Second)
 	if err != nil {

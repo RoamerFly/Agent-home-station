@@ -18,6 +18,14 @@ def response(body, url="https://example.test/page", kind="text/html; charset=utf
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_product_interstitials_are_not_content(self):
+        for body, code in [('<body class="neterror">ERR_BLOCKED_BY_CLIENT</body>', "browser_error_page"),
+                           ('<title>访问验证</title>请继续', 'verification_required'),
+                           ('<title>请先登录</title>账号', 'product_login_required')]:
+            with self.assertRaisesRegex(ValueError, code):
+                plugin.fetch({"url": "https://example.test/"}, lambda *_: response(body))
+        self.assertTrue(plugin.fetch({"url":"https://example.test/"}, lambda *_: response("<p>Understanding ERR_BLOCKED_BY_CLIENT</p>"))["ok"])
+
     def test_deepseek_route_failure_uses_public_index_in_same_call(self):
         calls = []
         def route(*_):

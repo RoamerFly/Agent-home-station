@@ -200,7 +200,9 @@ func TestStationScheduledOwnerMessage(t *testing.T) {
 	var items []scheduledText
 	for ctx.Err() == nil {
 		items, _ = q.list()
-		if len(items) == 1 && items[0].State != "waiting" {
+		// waiting_delivery is persisted before the fake transport returns.
+		// Do not cancel the worker or assert the receipt from that snapshot.
+		if len(items) == 1 && items[0].State != "waiting" && items[0].State != "waiting_delivery" {
 			break
 		}
 		time.Sleep(40 * time.Millisecond)

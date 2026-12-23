@@ -444,6 +444,7 @@ func (p *permittedTools) Call(ctx context.Context, name string, args json.RawMes
 			}
 			record := bot.Record{Event: "web_activity", CallID: started.Format(time.RFC3339Nano), Category: category, Sender: p.trace.Sender, ThreadID: p.trace.Thread, MessageID: p.trace.TraceID, Tool: name, ToolArgs: toolArgsSummary(args), TargetURL: endpoint, Query: webArgs.Query, Origin: origin, Status: status, Reason: reason, DurationMS: time.Since(started).Milliseconds(), Bytes: downloadBytes, MediaCount: len(media.Media), ToolCacheHit: media.CatalogCacheHit, ToolRequests: requests, ToolRetries: retries, ToolHTTPStatus: lastStatus, ToolCode: lastCode, ToolStage: lastStage}
 			diagnosticMu.Unlock()
+			record.Effect = webUsageSummary(result)
 			p.manager.record(record)
 		}
 		if callErr != nil && !strings.HasPrefix(name, "web_") {

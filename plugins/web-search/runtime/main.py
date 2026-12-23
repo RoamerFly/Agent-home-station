@@ -81,7 +81,11 @@ def read_page(get, url, args):
 
 def check_product_page(url, document):
     page = urllib.parse.urlsplit(url)
-    if page.hostname == "login.alibaba.com":
+    if re.search(r'(?i)(?:id=["\x27]main-frame-error|class=["\x27]neterror|chrome-error://chromewebdata/)', document) or ("ERR_BLOCKED_BY_CLIENT" in document and ("已被屏蔽" in document or "blocked by" in document.lower())):
+        raise ValueError("browser_error_page")
+    if re.search(r"(?i)<title[^>]*>\s*(?:just a moment|访问异常页面|安全验证|访问验证|验证码|访问受限|滑动验证)", document):
+        raise ValueError("verification_required")
+    if page.hostname in ("login.alibaba.com","login.1688.com","login.taobao.com","login.tmall.com","passport.jd.com") or re.search(r"(?i)<title[^>]*>\s*(?:请登录|用户登录|淘宝网?登录|登录淘宝|sign in to |请先登录)", document):
         raise ValueError("product_login_required")
     if page.hostname in ("www.alibaba.com", "m.alibaba.com", "chinese.alibaba.com"):
         if page.path == "/help/maintenance.html":
@@ -732,7 +736,7 @@ class Wire:
                     if not isinstance(self.configuration, dict):
                         raise ValueError("invalid_configuration")
                     initialized = True
-                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.10"}}
+                    result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "web-search", "version": "0.3.11"}}
                 elif method == "ping" and initialized:
                     pass
                 elif method == "tools/call" and initialized:

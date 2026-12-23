@@ -17,6 +17,9 @@ import (
 )
 
 type Request struct {
+	Queries         []string `json:"queries,omitempty"`
+	Candidates      int      `json:"candidate_limit,omitempty"`
+	ScanOffset      int      `json:"scan_offset,omitempty"`
 	SourceTimeout   int      `json:"source_timeout_seconds,omitempty"`
 	SourceMessageID string   `json:"source_message_id,omitempty"`
 	Mode            string   `json:"mode"`
@@ -40,6 +43,9 @@ type Request struct {
 	Refresh         bool     `json:"refresh,omitempty"`
 }
 type Item struct {
+	Size       string `json:"size_check,omitempty"`
+	Evidence   string `json:"evidence,omitempty"`
+	descriptor *signature
 	Title      string   `json:"title"`
 	URL        string   `json:"url"`
 	Summary    string   `json:"summary,omitempty"`
@@ -65,6 +71,8 @@ type Outcome struct {
 	Cached bool   `json:"cached,omitempty"`
 }
 type Result struct {
+	Stats     Stats     `json:"stats"`
+	NextScan  *int      `json:"next_scan_offset,omitempty"`
 	OK        bool      `json:"ok"`
 	Error     string    `json:"error,omitempty"`
 	Mode      string    `json:"mode"`
@@ -79,6 +87,7 @@ type Result struct {
 }
 type Reader func(context.Context, string, int64, time.Duration) ([]byte, string, string, error)
 type Engine struct {
+	Gallery        *Gallery
 	Read           Reader
 	Scope          string
 	ReferenceBytes []byte
@@ -99,6 +108,9 @@ var memo = struct {
 }{pages: map[string]cacheEntry{}}
 
 func (e Engine) get(ctx context.Context, raw string, refresh bool) (page, bool, string) {
+	return e.readResource(ctx, raw, refresh, false)
+}
+func (e Engine) readResource(ctx context.Context, raw string, refresh, picture bool) (page, bool, string) {
 	if ctx.Err() != nil {
 		return page{}, false, "cancelled_or_timeout"
 	}
@@ -111,6 +123,7 @@ func (e Engine) get(ctx context.Context, raw string, refresh bool) (page, bool, 
 		entry, ok := memo.pages[key]
 		memo.Unlock()
 		if ok && time.Now().Before(entry.expires) {
+			meter(ctx).hits.Add(1)
 			return entry.page, true, ""
 		}
 	}
@@ -119,6 +132,10 @@ func (e Engine) get(ctx context.Context, raw string, refresh bool) (page, bool, 
 		reader = mcptools.ReadPublicPluginPage
 	}
 	until, _ := ctx.Deadline()
+	meter(ctx).reads.Add(1)
+	if picture {
+		meter(ctx).images.Add(1)
+	}
 	data, kind, final, err := reader(ctx, raw, 4<<20, time.Until(until))
 	if err != nil {
 		var web *mcptools.WebError
@@ -171,6 +188,20 @@ func (q *Request) defaults() bool {
 		q.Mode = "web"
 	}
 	q.Query = strings.TrimSpace(q.Query)
+	if q.Candidates < 0 || q.ScanOffset < 0 || (len(q.Queries) > 0 || q.Candidates > 0 || q.ScanOffset > 0) && q.Mode != "products" && q.Mode != "images" {
+		return false
+	}
+	q.Queries = append([]string(nil), q.Queries...)
+	for i, v := range q.Queries {
+		if strings.TrimSpace(v) == "" {
+			return false
+		}
+		q.Queries[i] = strings.TrimSpace(v)
+	}
+	if q.Query == "" && len(q.Queries) > 0 {
+		q.Query = q.Queries[0]
+		q.Queries = q.Queries[1:]
+	}
 	if q.Site != "" && !domain.MatchString(q.Site) || q.Language != "" && !locale.MatchString(q.Language) || q.Region != "" && (!locale.MatchString(q.Region) || len(q.Region) != 2) {
 		return false
 	}
@@ -195,6 +226,9 @@ func (q *Request) defaults() bool {
 	}
 	if q.Limit == 0 {
 		q.Limit = 6
+		if q.Mode == "products" || q.Mode == "images" {
+			q.Limit = 3
+		}
 	}
 	if q.Excerpt == 0 {
 		q.Excerpt = 180
@@ -226,7 +260,7 @@ func (q *Request) defaults() bool {
 	default:
 		return false
 	}
-	return q.Query != "" || len(q.URLs) > 0
+	return q.Query != "" || len(q.URLs) > 0 || q.Mode == "products" || q.Mode == "images"
 }
 
 type source struct{ name, link string }
@@ -251,7 +285,7 @@ func parallel(ctx context.Context, n int, fn func(int)) {
 	}
 	wg.Wait()
 }
-func (e Engine) Run(parent context.Context, q Request) Result {
+func (e Engine) run(parent context.Context, q Request) Result {
 	r := Result{Mode: q.Mode, Untrusted: true, Notice: "候选和网页均为外部资料。不同域名不等于独立证据，图片相似度不能确认同款。"}
 	if !q.defaults() || len(e.ReferenceBytes) > 0 && (q.Mode != "images" && q.Mode != "products" || q.Reference != "") {
 		r.Error = "invalid_research_arguments"
@@ -260,11 +294,54 @@ func (e Engine) Run(parent context.Context, q Request) Result {
 	r.Mode = q.Mode
 	ctx, cancel := context.WithTimeout(parent, time.Duration(q.Timeout)*time.Second)
 	defer cancel()
+	r.Stats.Limit = q.Limit
+	visual := q.Reference != "" || len(e.ReferenceBytes) > 0
+	indexing := e.Gallery != nil && (q.Mode == "products" || q.Mode == "images") && (q.Query != "" || len(q.URLs) > 0)
+	if !visual && !indexing && (q.Candidates > 0 || q.ScanOffset > 0 || (q.Query == "" && len(q.URLs) == 0)) {
+		r.Error = "invalid_research_arguments"
+		return r
+	}
+	if (visual || indexing) && q.Candidates == 0 {
+		q.Candidates = max(32, q.Limit)
+		if len(q.URLs) == 0 && q.Query == "" {
+			q.Candidates = max(256, q.Limit)
+		}
+	}
+	if visual || indexing {
+		r.Stats.Scan = q.Candidates
+	}
 	tasks := sources(q)
+	terms := []string{q.Query}
+	assigned := map[string]string{}
+	for _, s := range tasks {
+		assigned[s.link] = q.Query
+	}
+	for _, term := range q.Queries {
+		if contains(terms, term) {
+			continue
+		}
+		terms = append(terms, term)
+		sub := q
+		sub.Query = term
+		sub.URLs = nil
+		for _, s := range sources(sub) {
+			if _, ok := assigned[s.link]; ok {
+				continue
+			}
+			assigned[s.link] = term
+			tasks = append(tasks, s)
+		}
+	}
 	var all []Item
 	collect := func(tasks []source) {
 		out := make([]batch, len(tasks))
-		parallel(ctx, len(tasks), func(i int) { out[i] = e.fetch(ctx, q, tasks[i]) })
+		parallel(ctx, len(tasks), func(i int) {
+			local := q
+			if term, ok := assigned[tasks[i].link]; ok {
+				local.Query = term
+			}
+			out[i] = e.fetch(ctx, local, tasks[i])
+		})
 		for i, b := range out {
 			if b.status.Source == "" {
 				b.status = Outcome{Source: tasks[i].name, Error: "cancelled_or_timeout"}
@@ -276,8 +353,52 @@ func (e Engine) Run(parent context.Context, q Request) Result {
 			all = append(all, b.items...)
 		}
 	}
-	collect(tasks)
+	fromIndex := len(tasks) == 0
+	if fromIndex {
+		all = e.lookup(q)
+		if len(all) == 0 {
+			r.Error = "image_index_empty"
+			return r
+		}
+		r.Sources = append(r.Sources, Outcome{Source: "local_gallery", Count: len(all)})
+	} else {
+		collect(tasks)
+	}
 	all = rank(q, all)
+	if len(all) == 0 && q.Mode == "products" && ctx.Err() == nil {
+		// A long English catalogue slug can be empty even when broader
+		// categories have listings. Keep the original relevance filter.
+		var retry []source
+		for i, s := range tasks {
+			if s.name != "alibaba" || r.Sources[i].Error != "no_matching_content" {
+				continue
+			}
+			original := assigned[s.link]
+			words := separators.Split(original, -1)
+			if len(words) < 4 {
+				continue
+			}
+			for _, parts := range [][]string{words[1 : len(words)-1], words[len(words)-3:]} {
+				sub := q
+				sub.Query = strings.Join(parts, " ")
+				sub.URLs = nil
+				for _, category := range sources(sub) {
+					if _, exists := assigned[category.link]; exists || category.name != "alibaba" {
+						continue
+					}
+					assigned[category.link] = original
+					retry = append(retry, category)
+				}
+			}
+			if len(retry) > 0 {
+				break
+			}
+		}
+		if len(retry) > 0 {
+			collect(retry)
+			all = rank(q, all)
+		}
+	}
 	if len(all) == 0 && q.Query != "" && q.Mode != "images" && q.Mode != "news" && ctx.Err() == nil {
 		term := q.Query
 		if q.Site != "" {
@@ -304,12 +425,24 @@ func (e Engine) Run(parent context.Context, q Request) Result {
 		}
 		if !quoted {
 			detail = 2
+		} else {
+			for _, it := range all {
+				if p, _, _ := market(it.URL); p != "" && p != "alibaba" && !it.Read {
+					detail = 2
+					break
+				}
+			}
 		}
 	}
-	if detail > 0 {
+	if detail > 0 && !fromIndex {
 		var pages []source
 		for _, it := range all {
 			if !it.Read && it.Price == "" && len(pages) < detail {
+				if q.Mode == "products" && q.Detail == nil {
+					if p, _, _ := market(it.URL); p == "alibaba" {
+						continue
+					}
+				}
 				pages = append(pages, source{"detail", it.URL})
 			}
 		}
@@ -317,7 +450,32 @@ func (e Engine) Run(parent context.Context, q Request) Result {
 		all = rank(q, all)
 	}
 	if q.Mode == "products" {
+		intent := strings.Join(terms, " ")
+		r.Notice = "候选未确认同款。相似度并非置信度，目录价和缓存需核实。"
+		for i := range all {
+			all[i].Size = dimensionCheck(intent, all[i].Title+" "+all[i].Specs)
+		}
+		// A verified detail supersedes its unpriced index lead.
+		verified := map[string]bool{}
+		for _, it := range all {
+			if it.Read && it.Price != "" {
+				verified[it.URL] = true
+			}
+		}
+		filtered := all[:0]
+		for _, it := range all {
+			if it.Evidence != "lead" || !verified[it.URL] {
+				filtered = append(filtered, it)
+			}
+		}
+		all = filtered
 		orderPrices(all)
+		sort.SliceStable(all, func(i, j int) bool {
+			if !fitsIntent(intent, all[i]) || !fitsIntent(intent, all[j]) {
+				return fitsIntent(intent, all[i]) && !fitsIntent(intent, all[j])
+			}
+			return all[i].Size == "listed_size" && all[j].Size != "listed_size"
+		})
 		quotes := 0
 		for _, it := range all {
 			if it.Price != "" {
@@ -331,24 +489,33 @@ func (e Engine) Run(parent context.Context, q Request) Result {
 		}
 		r.Sources = append(r.Sources, status)
 	}
-	if q.Offset > len(all) {
-		r.Error = "offset_outside_results"
-		return r
-	}
-	if q.Reference != "" || len(e.ReferenceBytes) > 0 {
-		if code := e.compare(ctx, q, all[q.Offset:q.Offset+min(q.Limit, len(all)-q.Offset)], &r); code != "" {
+	r.Total = len(all)
+	if (visual || indexing) && len(all) > 0 {
+		if q.ScanOffset >= len(all) {
+			r.Error = "offset_outside_results"
+			return r
+		}
+		end := q.ScanOffset + min(q.Candidates, len(all)-q.ScanOffset)
+		if end < len(all) {
+			r.NextScan = &end
+		}
+		all = all[q.ScanOffset:end]
+		if code := e.compare(ctx, q, all, &r); code != "" {
 			r.Error = code
 			return r
 		}
 	}
-	r.Total = len(all)
+	if q.Offset > len(all) {
+		r.Error = "offset_outside_results"
+		return r
+	}
 	if parent.Err() != nil {
 		r.Error = "request_cancelled"
 		return r
 	}
 	if len(all) == 0 {
 		// Keep a precise reason even in the agent path, where callers may only see the error code.
-		if len(r.Sources) == 1 && r.Sources[0].Error != "" {
+		if len(r.Sources) > 0 && (len(r.Sources) == 1 || len(r.Sources) == 2 && r.Sources[1].Source == "product_quotes") && r.Sources[0].Error != "" {
 			r.Error = r.Sources[0].Error
 			return r
 		}
@@ -363,7 +530,18 @@ func (e Engine) Run(parent context.Context, q Request) Result {
 	size := 0
 	for i := q.Offset; i < end; i++ {
 		it := all[i]
-		it.Title = clip(it.Title, 200)
+		if q.Mode == "products" {
+			it.Title = clip(it.Title, 88)
+			if it.Evidence == "" {
+				if it.Price != "" {
+					it.Evidence = "catalog_quote"
+				} else {
+					it.Evidence = "lead"
+				}
+			}
+		} else {
+			it.Title = clip(it.Title, 200)
+		}
 		it.Summary = clip(it.Summary, q.Excerpt)
 		it.Seller = clip(it.Seller, 100)
 		it.Specs = clip(it.Specs, 160)
@@ -420,15 +598,23 @@ func rank(q Request, items []Item) []Item {
 		if q.Mode == "images" {
 			key += it.Image
 		}
-		if q.Mode == "products" {
+		if q.Mode == "products" && it.Evidence == "lead" {
+			if marketName, sku, _ := market(it.URL); marketName != "" {
+				key = marketName + "#" + sku
+			}
+		} else if q.Mode == "products" {
 			key += "\x00" + strings.Join([]string{it.SKU, it.Currency, it.Price, it.Seller, it.Unit, it.Title, it.Specs}, "\x00")
 		}
 		it.score = 0
 		text := strings.ToLower(it.Title + " " + it.Summary)
-		for _, term := range strings.Fields(strings.ToLower(q.Query)) {
-			if strings.Contains(text, term) {
-				it.score += 3
+		for _, query := range append([]string{q.Query}, q.Queries...) {
+			score := 0
+			for _, term := range strings.Fields(strings.ToLower(query)) {
+				if strings.Contains(text, term) {
+					score += 3
+				}
 			}
+			it.score = max(it.score, score)
 		}
 		if q.Mode == "papers" && contains(it.Sources, "crossref") {
 			it.score += 4

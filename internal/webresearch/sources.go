@@ -63,12 +63,28 @@ func sources(q Request) []source {
 		if slugRE.MatchString(q.Query) && accepts("www.alibaba.com", q.Site) {
 			out = append(out, source{"alibaba", "https://www.alibaba.com/wholesale/" + separators.ReplaceAllString(strings.ToLower(q.Query), "-") + ".html"})
 		}
-		term += " price"
+		out = append(out, marketSources(q, term)...)
+		if slugRE.MatchString(q.Query) {
+			term += " price"
+		}
 	}
 	return append(out, source{"bing", "https://www.bing.com/search?format=rss&q=" + url.QueryEscape(term)}, source{"so", "https://www.so.com/s?q=" + url.QueryEscape(term)})
 }
+
+var wallTitle = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:just a moment|访问异常页面|安全验证|访问验证|验证码|访问受限|滑动验证|人机验证|security check|verify you are human)`)
+var loginTitle = regexp.MustCompile(`(?i)<title[^>]*>\s*(?:请登录|用户登录|淘宝网?登录|登录淘宝|sign in to |请先登录)`)
+
 func blocked(raw string, body []byte) string {
 	u, _ := url.Parse(raw)
+	if bytes.Contains(body, []byte(`id="main-frame-error"`)) || bytes.Contains(body, []byte(`class="neterror`)) || bytes.Contains(body, []byte("chrome-error://chromewebdata/")) || bytes.Contains(body, []byte("ERR_BLOCKED_BY_CLIENT")) && (bytes.Contains(body, []byte("已被屏蔽")) || bytes.Contains(body, []byte("blocked by"))) {
+		return "browser_error_page"
+	}
+	if wallTitle.Match(body) || bytes.Contains(body, []byte("请输入验证码以便正常访问")) {
+		return "verification_required"
+	}
+	if loginTitle.Match(body) || contains([]string{"login.1688.com", "login.taobao.com", "login.tmall.com", "passport.jd.com"}, strings.ToLower(u.Hostname())) {
+		return "product_login_required"
+	}
 	if u.Hostname() == "login.alibaba.com" || bytes.Contains(body, []byte(`id="a-link"`)) && bytes.Contains(body, []byte("//login.alibaba.com/")) {
 		return "product_login_required"
 	}
@@ -104,7 +120,7 @@ func (e Engine) fetch(ctx context.Context, q Request, s source) batch {
 		next = ""
 		var list []Item
 		switch s.name {
-		case "bing", "news":
+		case "bing", "news", "1688", "taobao", "tmall":
 			list = rss(p.body)
 		case "crossref":
 			list = papers(p.body)
@@ -129,7 +145,7 @@ func (e Engine) fetch(ctx context.Context, q Request, s source) batch {
 					rendered, err := render(ctx, p, q, e)
 					if err != nil {
 						b.status.Error = err.Error()
-						if q.Render == "browser" {
+						if q.Render == "browser" || contains([]string{"product_login_required", "verification_required", "browser_error_page", "product_page_unavailable"}, err.Error()) {
 							break
 						}
 					} else {
@@ -143,6 +159,13 @@ func (e Engine) fetch(ctx context.Context, q Request, s source) batch {
 				}
 				if q.Mode == "products" {
 					list = products(root, p.final)
+					if len(list) == 0 {
+						list = domestic(root, p.final)
+					}
+				}
+				if platform, _, _ := market(p.final); q.Mode == "products" && platform != "" && len(list) == 0 {
+					b.status.Error = "product_fields_unavailable"
+					break
 				}
 				if len(list) == 0 && item.Summary != "" && q.Mode != "images" {
 					list = []Item{item}
@@ -158,21 +181,52 @@ func (e Engine) fetch(ctx context.Context, q Request, s source) batch {
 			}
 		}
 		for _, it := range list {
-			if (s.name == "alibaba" || s.name == "so_news" || s.name == "detail" && q.Mode == "products") && !relevant(q.Query, it) {
+			if s.name == "so_news" && !relevant(q.Query, it) {
 				continue
+			}
+			if (q.Mode == "products" || q.Mode == "images") && s.name != "page" && !matchesTopic(q.Query, it) {
+				keep := false
+				if s.name == "detail" {
+					for _, term := range q.Queries {
+						if matchesTopic(term, it) {
+							keep = true
+							break
+						}
+					}
+				}
+				if !keep {
+					continue
+				}
 			}
 			if it.Title == "" || !valid(it.URL) {
 				continue
 			}
+			if q.Mode == "products" {
+				platform, id, link := market(it.URL)
+				if contains([]string{"1688", "taobao", "tmall"}, s.name) && s.name != platform {
+					continue
+				}
+				if platform != "" {
+					if it.SKU == "" {
+						it.SKU = id
+					}
+					if q.Site == "" {
+						it.URL = link
+					}
+				}
+				if !it.Read {
+					it.Evidence = "lead"
+				}
+			}
 			if s.name == "bing" || s.name == "so" || s.name == "brave" || s.name == "news" {
-				if !relevant(q.Query, it) || !specialized(q, it) {
+				if (q.Mode != "products" && !relevant(q.Query, it)) || !specialized(q, it) {
 					continue
 				}
 				if q.Mode == "images" && it.Image == "" {
 					continue
 				}
 				if q.Mode == "products" {
-					it.Summary = strings.TrimSpace("待核实商品 " + it.Summary)
+					it.Summary = strings.TrimSpace(it.Summary)
 				}
 			}
 			it.Sources = []string{s.name}
