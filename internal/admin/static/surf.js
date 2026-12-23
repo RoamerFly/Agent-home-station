@@ -268,7 +268,7 @@
   }
   if (item.reminder) {
    field('title', '标题', {value:item.title, max:120, required:true});
-   if(!item.attachment)field('text', item.creating?'提醒内容或执行指令':item.reminder.kind==='execute'?'执行指令':'提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:650, required:true});
+   if(!item.attachment)field('text', item.creating?'提醒内容或执行指令':item.reminder.kind==='execute'?'执行指令':'提醒内容', {tag:'textarea', value:item.requested_text || (item.reminder.text || '').replace(/^提醒你：/, ''), max:item.station?4096:item.reminder.kind==='execute'?2000:650, required:true});
    if (item.reminder.kind === 'execute' && item.owner_requested) {
     if (daily && !item.station) {
      const selector = field('workflow', '执行方式', {tag:'select'});
@@ -278,14 +278,28 @@
      const template = field('template', '实际发送内容，可用 {日期}、{星期}、{时间}', {tag:'textarea', value:item.reminder.template||'', max:650});
      selector.value = item.reminder.workflow || '';
      fields.get('workflow').initial = selector.value;
-     const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按美元升贬值播报差额。缺少历史数据时自动补查，全程不调用模型。切回通用 AI 后才使用原指令，可能产生模型费用。', 'hint');
+     const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按美元升贬值播报差额。缺少历史数据时自动补查，全程不调用模型。', 'hint');
+     const instruction = fields.get('text').input;
+     const hint = node(form, 'p', '执行指令可编辑并保存。固定流程按预设规则执行，使用上方时间。要按指令自由生成内容，请选择通用 AI 执行，可能产生模型费用。', 'hint');
+     instruction.parentElement.after(hint);
+     let lastTime = timeInput.value;
+     timeInput.addEventListener('change', () => {
+      if (!timeInput.value) return;
+      if (selector.value === 'usd-cny-v1' && lastTime) {
+       for (const field of [instruction, fields.get('title').input]) {
+        field.value = field.value.replace(/^(每天北京时间|每日\s*)(\d{1,2}:\d{2})(?![\d:])/, (match, prefix, time) =>
+         time.padStart(5, '0') === lastTime ? prefix + timeInput.value : match);
+       }
+      }
+      lastTime = timeInput.value;
+     });
      const sync = () => {
       const fixed = selector.value === 'fixed-message-v1';
       note.hidden = selector.value !== 'usd-cny-v1';
       template.disabled = !fixed;
       template.required = fixed;
       template.parentElement.hidden = !fixed;
-      fields.get('text').input.disabled = !!selector.value;
+      hint.hidden = !selector.value;
      };
      selector.addEventListener('change', sync);
      sync();

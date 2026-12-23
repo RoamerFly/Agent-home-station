@@ -51,9 +51,10 @@ const history={
     if(url==='/api/companion/targets'&&method==='GET')return {items:[]};
     if(url==='/api/surf/history'&&method==='GET')return data;
     if(url==='/api/agent'&&method==='GET')return {reminders:[
-     {id:'plan',state:'waiting',title:'合成汇率提醒',owner_requested:true,reminder:{daily:{time:'09:20',timezone:'Asia/Shanghai'},workflow:'usd-cny-v1',follow_up_task_id:'round'}},
+     {id:'plan',state:'waiting',title:'每日 12:10 合成汇率提醒',requested_text:'每天北京时间12:10查询汇率',updated:'test-version',owner_requested:true,reminder:{kind:'execute',daily:{time:'12:10',timezone:'Asia/Shanghai'},workflow:'usd-cny-v1',follow_up_task_id:'round'}},
      {id:'round',state:'needs_review',daily_occurrence:{schedule_id:'plan',scheduled_at:'2026-12-19T09:20:00+08:00'},last_result:'后台执行器未接入固定流程，未开始查询',workflow_diagnostic:'合成来源日期不符'}
     ]};
+    if(url==='/api/agent/tasks/plan'&&method==='POST'){window.saved=opt.json;return {}}
     throw new Error('unexpected synthetic API '+method+' '+url);
    }};
   },history);
@@ -95,6 +96,15 @@ const history={
   const reminder=await page.locator('#reminder-list').textContent();
   assert.match(reminder,/未开始查询/);
   assert.match(reminder,/合成来源日期不符/);
+  await page.getByRole('button',{name:'修改计划'}).click();
+  const form=page.locator('#reminder-list .reminder-editor');
+  const instruction=form.getByLabel('执行指令');
+  assert(await instruction.isEditable());
+  await instruction.fill('每天北京时间12:10查询汇率，参考09:15发布值');
+  await form.locator('input[type=time]').fill('09:20');
+  await form.locator('[data-inline-save]').click();
+  await page.waitForFunction(()=>window.saved);
+  assert.deepEqual(await page.evaluate(()=>window.saved),{action:'update',expected_updated:'test-version',title:'每日 09:20 合成汇率提醒',text:'每天北京时间09:20查询汇率，参考09:15发布值',daily:{time:'09:20',timezone:'Asia/Shanghai'}});
   assert.deepEqual(errors,[],'production surf page raised browser errors: '+errors.join('; '));
   console.log(JSON.stringify({offline:true,observations:['candidate_metadata','partial_body','read_failed','read_unverified','legacy_unproven','media_prepared','legacy_visited'],viewports:2,themes:2,providerCalls:0,wechatSends:0}));
  }finally{await browser.close()}

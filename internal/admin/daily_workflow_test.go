@@ -28,12 +28,25 @@ func TestDailyWorkflowEditor(t *testing.T) {
 	if after.Reminder.Workflow != usdWorkflow || !after.Next.Equal(parent.Next) || change("", parent.Updated) != 409 {
 		t.Fatal("stale update or changed schedule")
 	}
+	const text = "每天北京时间09:20播报汇率"
+	payload := map[string]any{"action": "update", "text": text}
+	if status, _, _ := f.request("POST", endpoint, payload, true, true); status != 409 {
+		t.Fatal("missing revision accepted")
+	}
+	payload["expected_updated"] = after.Updated
+	payload["daily"] = map[string]string{"time": "09:20", "timezone": "Asia/Shanghai"}
+	if status, _, _ := f.request("POST", endpoint, payload, true, true); status != 200 {
+		t.Fatal("local editor", status)
+	}
 	state, err := newAgentControl(f.manager.agent.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	persisted, _ := state.lookupTask(parent.ID, parent.Account, parent.Thread)
-	if persisted.Reminder.Workflow != usdWorkflow || change("", after.Updated) != 200 || len(n.requests) != 0 {
+	if persisted.RequestedText != text || persisted.Reminder.Text != "提醒你："+text || persisted.Reminder.Daily.Time != "09:20" || persisted.Reminder.Target != parent.Reminder.Target || change("", after.Updated) != 409 {
+		t.Fatal("edit lost or stale overwrite")
+	}
+	if persisted.Reminder.Workflow != usdWorkflow || change("", persisted.Updated) != 200 || len(n.requests) != 0 {
 		t.Fatal("binding did not persist or roll back")
 	}
 }

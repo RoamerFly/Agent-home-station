@@ -94,7 +94,7 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 		if edit.Daily != nil {
 			rule = edit.Daily
 		}
-		if rule == nil || rule.Timezone != dailyHandlerFor(t.Reminder.Workflow).zone || edit.Text != nil {
+		if rule == nil || rule.Timezone != dailyHandlerFor(t.Reminder.Workflow).zone || (edit.Text != nil && edit.workflow == nil) {
 			return agentTask{}, mcptools.ArgumentError("$.workflow", "固定流程使用北京时间和固定模板，已保留原计划。可原地调整标题、时间和投递目标，请勿取消重建。更改执行方式需主人在本机操作")
 		}
 	}

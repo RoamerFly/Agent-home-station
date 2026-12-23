@@ -1640,6 +1640,12 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 				if t.Reminder != nil {
 					in.reminderEdit.template = in.Template
 					in.reminderEdit.workflow = in.Workflow
+					// Text-only saves retain the fixed handler and recheck the same
+					// owner and revision as an explicit workflow selection.
+					if in.Workflow == nil && in.Text != nil && t.Reminder.Workflow != "" {
+						current := t.Reminder.Workflow
+						in.reminderEdit.workflow = &current
+					}
 					updated, err := s.manager.editReminder(r.Context(), t, in.reminderEdit)
 					if err != nil {
 						fail(w, 409, err.Error())
