@@ -128,6 +128,9 @@ namespace WechatAgent.Desktop {
             WindowsRuntime.PrivateDirectory(d.StationLifecycleRoot);
             d.Url = CycleUrl();
             do { d.StationNativeUrl = CycleUrl(); } while (d.Url == d.StationNativeUrl);
+            // The legacy console is a third owned listener. A real desktop can
+            // already be using its default address while this fixture runs.
+            do { d.LegacyUrl = CycleUrl(); } while (d.LegacyUrl == d.Url || d.LegacyUrl == d.StationNativeUrl);
             Environment.SetEnvironmentVariable("AHS_ADMIN_PASSWORD", password);
             try {
                 string priorEpoch = null;
