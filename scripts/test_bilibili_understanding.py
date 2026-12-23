@@ -85,7 +85,7 @@ def exercise(browser, root, exe, package, model):
         click(panel, "分析我的作品")
         expect(panel.get_by_text("分析我的作品", exact=True)).to_be_enabled()
         assert len(model.calls) == before + 1
-        click(page, "作品与发布")
+        click(page, "作品管理")
         saved()
 
     def reply(source, use, *, refresh=False):
@@ -121,7 +121,7 @@ def exercise(browser, root, exe, package, model):
         page.locator("#credential").fill("synthetic-independent-value")
         page.locator("#role").fill("应用合成角色")
         click(page, "保存设置")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         expect(page.get_by_label("号主备注")).to_be_enabled()
         assert "12 帧" in prompt(False)
@@ -150,7 +150,7 @@ def exercise(browser, root, exe, package, model):
         before = log.read_bytes()
 
     with launch(browser, exe, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         saved()
         assert len(model.calls) == 2 and log.read_bytes() == before
         reply("independent", True, refresh=True)
@@ -171,7 +171,7 @@ def exercise(browser, root, exe, package, model):
             page.locator("#source").select_option("station")
             page.locator("#inherit").check()
             click(page, "保存设置")
-            click(page, "作品与发布")
+            click(page, "作品管理")
             click(page, "生成作品解读")
             expect(page.locator("body")).to_contain_text("单独允许本人视频解读")
             assert len(model.calls) == 4
@@ -195,7 +195,7 @@ def exercise(browser, root, exe, package, model):
             reply("station", True)
             interests("station")
             assert not request("/api/local/workbench-ai", dict(action="revoke"))["active"]
-            click(page, "作品与发布")
+            click(page, "作品管理")
             click(page, "生成作品解读")
             expect(page.locator("body")).to_contain_text("工作站未连接")
             assert len(model.calls) == 7
@@ -206,7 +206,7 @@ def exercise(browser, root, exe, package, model):
         page.locator("#credential").fill("synthetic-independent-value")
         page.locator("#role").fill("应用合成角色")
         click(page, "保存设置")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         model.hold = True
         assert "独立 AI" in prompt()
         assert model.entered.wait(10)
@@ -239,7 +239,7 @@ def exercise(browser, root, exe, package, model):
         account(page)
         connect(page, "second", "202")
         click(page, "返回设置")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         expect(page.locator(".cw-work-row")).to_contain_text("本机作品202")
         expect(page.get_by_text("生成作品解读", exact=True)).to_be_visible()

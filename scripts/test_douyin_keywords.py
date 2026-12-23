@@ -30,7 +30,7 @@ def exercise(browser, exe, fixture, root, model, output):
     folder = root / "AgentHome/Workbenches/douyin/Library"
     log, mode = folder / "browser.log", folder / "scenario"
     with launch(browser, fixture, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "账号与授权")
         grant = page.get_by_label("允许点赞和取消点赞")
         grant.check()
@@ -54,7 +54,7 @@ def exercise(browser, exe, fixture, root, model, output):
     with launch(browser, exe, root) as page:
         click(page, "角色及设置")
         expect(keywords(page)).to_have_value("哪里 匹配测试")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "一键点赞")
         modal = page.get_by_role("dialog", name="核对点赞范围")
         expect(modal).to_contain_text("命中关键词 1 条")
@@ -77,7 +77,7 @@ def exercise(browser, exe, fixture, root, model, output):
         expect(page.get_by_label("加入本批")).to_have_count(1)
         click(page, "角色及设置")
         save_words(page, "哪里 楼中楼")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(progress).to_contain_text("重新核对")
         click(page, "一键点赞")
         expect(page.locator(".cw-public-comments")).to_contain_text("命中关键词 2 条")
@@ -88,20 +88,20 @@ def exercise(browser, exe, fixture, root, model, output):
         click(page, "角色及设置")
         save_words(page, "楼中楼")
         model.hold = True
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "一键回复")
         expect(page.get_by_role("button", name="取消生成")).to_be_visible()
         assert model.pending.wait(5)
         click(page, "角色及设置")
         save_words(page, "哪里 楼中楼")
         model.resume.set()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(progress).to_contain_text("重新核对", timeout=10000)
         expect(page.get_by_role("button", name="取消生成")).to_have_count(0)
         assert len(model.calls) == 2 and before == log.read_bytes()
     with launch(browser, fixture, root) as page:
         page.on("dialog", lambda d: d.accept())
-        click(page, "作品与发布")
+        click(page, "作品管理")
         body = page.locator(".cw-public-comment-body").first
         click(body, "回复")
         expect(page.get_by_label("回复草稿")).to_have_value("")
@@ -136,7 +136,7 @@ def exercise(browser, exe, fixture, root, model, output):
         click(page, "角色及设置")
         expect(keywords(page)).to_be_enabled()
         expect(keywords(page)).to_have_value("")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "一键点赞")
         modal = page.get_by_role("dialog", name="核对点赞范围")
         expect(modal).to_contain_text("这是楼中楼内容")

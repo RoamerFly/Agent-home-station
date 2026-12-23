@@ -36,6 +36,8 @@ func localComputeSetupReason(id string, err error) string {
 			return name + " 运行资源须独立于大肥鱼可编辑的家目录。"
 		case "source_invalid", "source_unavailable":
 			return name + " 运行文件缺失或路径无效，请核对解释器和入口文件。"
+		case "custom_nodes_unapproved":
+			return "自定义节点尚未登记审核摘要。请先停用 ComfyUI，核对节点目录并单独授权。"
 		case "custom_nodes_invalid":
 			return "自定义节点目录不可用、内容已变化或缺少单独授权。请核对文件后重新读取并授权，或清空节点目录设置以禁用。"
 		case "device_invalid":

@@ -18,7 +18,7 @@
     const page = element("section", "cw-page cw-account-page", heading,
       element("div", "cw-account-grid",
         element("section", "cw-panel", element("h3", "cw-side-heading", "账号登录"), login),
-        element("section", "cw-panel", element("h3", "cw-side-heading", localDouyin ? "作品与评论授权" : "作品发布授权"), publishing)), status);
+        element("section", "cw-panel", element("h3", "cw-side-heading", localDouyin ? "作品与评论授权" : "作品与评论"), publishing)), status);
 
     let grant = null, qr = null, poll = 0, busy = false, generation = 0;
     let loginNotice = "", authorizeLink = "";
@@ -126,7 +126,7 @@
       if (standalone) {
         const current = await bili("status", {cache_mode: check ? "sync" : "local"});
         await accountAndGrant(current);
-        if (!qr) loginNotice = check && current.logged_in ? "账号已验证，可前往「作品与发布」刷新作品。" : "";
+        if (!qr) loginNotice = check && current.logged_in ? "账号已验证，可前往「作品管理」刷新作品。" : "";
         return;
       }
       if (douyin) {
@@ -295,9 +295,6 @@
             value => douyinAction("interactions", {allow_likes:value, allow_replies:account.replies_enabled})) : null,
           connected && !active && account.comments_enabled ? grantSwitch("允许发送已确认的回复", account.replies_enabled,
             value => douyinAction("interactions", {allow_likes:account.likes_enabled, allow_replies:value})) : null,
-          connected && !active ? grantSwitch("允许发布作品", account.publish_enabled,
-            value => douyinAction("set_publish", { allow_publish: value })) : null,
-          connected && !active ? element("p", "muted", "发布需在「制作与发布」逐条确认。关闭后仍可在本机编辑草稿和核对原任务。") : null,
           connected && !active ? disclosure("douyin-notices", "互动通知",
             element("p", "muted", "开启时联网核对本人账号。手动同步和开启自动互动后的定时检查都可能将通知标为已读。关闭后停止自动互动并隐藏本机记录。"),
             grantSwitch("允许同步互动通知并接受可能标为已读", account.notices_enabled,
@@ -306,7 +303,7 @@
         return;
       }
       login.append(pill(connected ? "已连接" : account.paused ? "应用已暂停" : "未连接", connected ? "green" : "neutral"),
-        element("p", "muted", active ? (account.signed_in ? "已检测到登录，请保存账号。" : "请在抖音窗口完成登录或网页验证，再回到这里保存。") : "连接抖音账号后，可以开启本人作品读取、评论互动和发布。"),
+        element("p", "muted", active ? (account.signed_in ? "已检测到登录，请保存账号。" : "请在抖音窗口完成登录或网页验证，再回到这里保存。") : "连接抖音账号后，可以开启本人作品读取、评论互动。"),
         element("div", "cw-tools",
           account.paused ? action("启用抖音应用", () => douyinAction("resume"), "primary") : null,
           !account.paused && !active && !connected ? action("打开抖音登录", () => douyinAction("begin", { approve_profile: true }), "primary") : null,
@@ -361,9 +358,7 @@
             updateAccount(updated, true);
           })));
       }
-      publishing.append(pill(account.publish_enabled ? "已授权" : "未授权", account.publish_enabled ? "green" : "neutral"),
-        element("p", "muted", "授权此账号后，可在作品页选择可见范围并发布。"),
-        grantSwitch("允许发布作品", account.publish_enabled, (value) => douyinAction("set_publish", { allow_publish: value }), !connected));
+      publishing.append(element("p", "muted", "仅管理本人作品和互动，历史任务可在作品管理中核对。"));
     }
     function input(label, type = "text") {
       const control = element("input");
@@ -455,46 +450,7 @@
           keepOpen.delete("bili-cookie");
         })));
 
-      if (standalone && !linked) {
-        publishing.append(element("p", "muted", "先连接 B 站账号即可在本机保存草稿。公开投稿还需单独授权。"));
-        return;
-      }
-      publishing.append(pill(grant?.enabled ? "已授权" : "未授权", grant?.enabled ? "green" : "neutral"),
-        element("p", "muted", standalone ? "发布使用开放平台授权的账号，可能与扫码账号不同。请核对授权账号。未授权也能保存本机草稿。" : "使用 B 站开放平台的授权账号提交稿件。私密验收可保存在本机。"));
-      const [idField, clientID] = input("Client ID");
-      const [secretField, secret] = input("App Secret", "password");
-      const [uriField, redirect] = input("回调地址", "url");
-      publishing.append(disclosure("bili-grant", "展开授权设置",
-        idField, secretField, uriField,
-        action("生成授权链接", async () => {
-          const fields = { client_id: clientID.value.trim(), app_secret: secret.value, redirect_uri: redirect.value.trim(), enabled: true };
-          secret.value = "";
-          if (!fields.client_id || !fields.app_secret || !fields.redirect_uri) throw new Error("请填写开放平台的客户端与回调资料。");
-          const result = await send(oauthURL, { action: "begin", revision: grant.revision, ...fields });
-          const url = new URL(result.authorize_url);
-          if (url.origin !== "https://account.bilibili.com" || url.pathname !== "/pc/account-pc/auth/oauth" ||
-            url.username || url.password || url.hash) throw new Error("授权链接无效，请重新生成。");
-          authorizeLink = url.href;
-        }, "", !grant)));
-      if (authorizeLink) {
-        const link = element("a", "cw-button", "在浏览器打开 B 站授权");
-        link.href = authorizeLink;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        const [callbackField, callback] = input("浏览器返回的完整回调地址", "url");
-        publishing.append(link, callbackField, action("完成授权", async () => {
-          const value = callback.value.trim();
-          callback.value = "";
-          if (!value) throw new Error("请粘贴授权后的回调地址。");
-          grant = await send(oauthURL, { action: "complete", callback_url: value });
-          authorizeLink = "";
-          updateAccount(getAccount(), true);
-        }, "primary"));
-      }
-      if (grant?.refresh_available && !grant.refresh_pending) publishing.append(action("续期授权", async () => {
-        grant = await send(oauthURL, { action: "refresh", revision: grant.revision });
-        updateAccount(getAccount(), true);
-      }));
+      publishing.append(element("p", "muted", "同步本人作品、查看评论及楼中楼，按审核设置管理回复。"));
       if (grant?.enabled) publishing.append(action("停用发布授权", async () => {
         grant = await send(grantURL, { action: "disable", revision: grant.revision });
         updateAccount(getAccount(), true);
@@ -507,9 +463,6 @@
       publishing.replaceChildren();
       if (douyin) douyinPanels(account);
       else biliPanels(account);
-      if (!standalone && !localDouyin) publishing.append(element("div", "cw-account-review", element("h4", "", "发布验收"),
-        element("p", "muted", "从作品大全选择成片，保存草稿并查看提交状态。"),
-        button("打开作品与发布", "quiet", openWorks)));
       schedulePoll();
       return page;
     }

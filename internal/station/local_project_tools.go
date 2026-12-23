@@ -30,6 +30,7 @@ import (
 const localProjectToolIdle = 5 * time.Minute
 
 type localProjectTools struct {
+	calls           toolActivity
 	conversation    func() (*companion.Store, companion.Input, error)
 	legacyClientMu  sync.Mutex
 	legacyClient    *legacyToolClient
@@ -600,7 +601,7 @@ func (s *localProjectTools) routes(owner *websession.Store, mux *http.ServeMux) 
 			websession.Respond(w, 200, map[string]any{"tools": agentProjectTools(views), "duplicate_ids": scan.duplicateIDs()})
 			return
 		}
-		websession.Respond(w, 200, map[string]any{"tools": views, "duplicate_ids": scan.duplicateIDs()})
+		websession.Respond(w, 200, map[string]any{"tools": views, "duplicate_ids": scan.duplicateIDs(), "activity": s.calls.snapshot(record.FishID)})
 	}))
 	mux.HandleFunc("PUT /api/local/project-tools/{id}", owner.Protect(func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")

@@ -21,7 +21,7 @@ def exercise(browser, root, exe, original, output):
             field.check()
             expect(field).to_be_enabled()
             expect(field).to_be_checked()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新评论")
         body = page.locator(".cw-public-comment-body").first
         expect(body).to_contain_text("这里是哪里")

@@ -247,7 +247,15 @@ func (t *localToolSet) ValidateGenerationSources(ctx context.Context) error {
 	return nil
 }
 
-func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
+func (t *localToolSet) List(ctx context.Context) (tools []mcptools.Tool, err error) {
+	defer func() {
+		if err == nil && t.projectTools != nil && t.access != nil {
+			t.projectTools.calls.observe(t.access.fishID, tools)
+		}
+	}()
+	return t.listLocal(ctx)
+}
+func (t *localToolSet) listLocal(ctx context.Context) ([]mcptools.Tool, error) {
 	if err := t.ValidateGenerationSources(ctx); err != nil {
 		return nil, err
 	}
@@ -350,6 +358,15 @@ func (t *localToolSet) List(ctx context.Context) ([]mcptools.Tool, error) {
 }
 
 func (t *localToolSet) Call(ctx context.Context, name string, raw json.RawMessage) (string, error) {
+	started := time.Now()
+	out, err := t.dispatchLocal(ctx, name, raw)
+	if t.projectTools != nil && t.access != nil {
+		t.projectTools.calls.record(t.access.fishID, t.creatorApp, name, time.Since(started), len(out), err)
+	}
+	return out, err
+}
+
+func (t *localToolSet) dispatchLocal(ctx context.Context, name string, raw json.RawMessage) (string, error) {
 	if t.publicUseOnly && (name == localExternalHTTPList || name == localExternalHTTPCall || name == localExternalTaskList || name == localExternalTaskCall ||
 		name == localExternalMCPServers || name == localExternalMCPList || name == localExternalMCPCall) {
 		return "", errors.New("外部工具微信应用入口须由应用工作台处理")

@@ -218,3 +218,37 @@ func (s *localProjectTools) publicToolIDs() map[string]struct{} {
 	}
 	return ids
 }
+
+// Only the owner-facing catalog and explicit status queries probe this service.
+// Never turn a compatibility login into a worker grant or catalog permission.
+type compatibilityStatus struct {
+	Online     bool `json:"online"`
+	BotRunning bool `json:"bot_running"`
+}
+
+func (s *localProjectTools) compatibilityWechat(ctx context.Context) *compatibilityStatus {
+	if s == nil || s.home == nil || s.home.dataDir == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	client, e := s.legacyToolClient(ctx)
+	if e != nil {
+		return nil
+	}
+	raw, e := client.request(ctx, http.MethodGet, "/api/status", nil)
+	if e != nil {
+		return nil
+	}
+	var v struct {
+		Native struct {
+			Authenticated *bool
+			Connection    string
+		}
+		Bot struct{ State string }
+	}
+	if json.Unmarshal(raw, &v) != nil || v.Native.Authenticated == nil || v.Native.Connection == "" || v.Bot.State == "" {
+		return nil
+	}
+	return &compatibilityStatus{Online: *v.Native.Authenticated && v.Native.Connection == "online", BotRunning: v.Bot.State == "running"}
+}

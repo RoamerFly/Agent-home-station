@@ -28,7 +28,7 @@ import (
 const (
 	localYuERegistrationFile = "station-yue.json"
 	localYuEServiceOwner     = "station-yue"
-	localYuEDefaultIdle      = 20 * time.Minute
+	localYuEDefaultIdle      = 2 * time.Minute
 	localYuEMaxManifest      = 256 << 10
 )
 

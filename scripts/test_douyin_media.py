@@ -54,7 +54,7 @@ def exercise(browser, root, exe, original, output):
         click(page, "打开抖音登录")
         click(page, "确认登录并读取公开作品")
         expect(page.get_by_label("读取作品评论")).not_to_be_checked()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "继续同步作品")
         expect(page.locator(".cw-work-row")).to_have_count(2)
         image_loaded(page, ".cw-work-row img")
@@ -91,7 +91,7 @@ def exercise(browser, root, exe, original, output):
         expect(page.get_by_label("读取作品评论")).to_be_enabled()
         for path, kind in [(cover, "image"), (still, "image"), (movie, "video"), (motion, "video")]:
             get(page, path, kind, 403)
-        click(page, "作品与发布")
+        click(page, "作品管理")
         image_loaded(page, ".cw-work-row img")
         recent = page.locator(".cw-work-row img").first.get_attribute("src")
         (folder / "scenario").write_text("second", "utf8")
@@ -99,7 +99,7 @@ def exercise(browser, root, exe, original, output):
         click(page, "切换账号")
         click(page, "确认登录并读取公开作品")
         expect(page.get_by_label("读取作品评论")).to_be_enabled()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.locator(".cw-work-list")).to_contain_text("合成乙")
         get(page, recent, "image", 403)
         image_loaded(page, ".cw-work-row img")
@@ -107,7 +107,7 @@ def exercise(browser, root, exe, original, output):
     for f in folder.glob("*.bin"):
         assert b"synthetic-private" not in f.read_bytes() and b"PNG" + bytes([13, 10, 26, 10]) not in f.read_bytes()
     with launch(browser, original or exe, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         image_loaded(page, ".cw-work-row img")
         expect(page.locator(".cw-work-list")).to_contain_text("合成乙")
         expect(page.locator(".cw-player video")).to_have_js_property("readyState", 0)

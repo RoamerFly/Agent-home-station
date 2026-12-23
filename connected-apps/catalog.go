@@ -15,9 +15,9 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
-// Only descriptors are embedded. Runtime source stays in the distribution.
+// Only descriptors and capability metadata are embedded. Runtime source stays in the distribution.
 //
-//go:embed */app.json
+//go:embed */app.json */capabilities.json
 var descriptors embed.FS
 
 type Contract struct {
@@ -89,4 +89,28 @@ func VerifyBundled(catalog string, ids []string) ([]Contract, error) {
 		verified = append(verified, contract)
 	}
 	return verified, nil
+}
+
+// ManagementCapabilities exposes only bundled, verified metadata. It does not
+// grant access, open a browser, or load a user-edited package into the host.
+func ManagementCapabilities(id string) ([]pluginhost.Capability, error) {
+	c, err := Lookup(id)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := descriptors.ReadFile(id + "/capabilities.json")
+	sum := sha256.Sum256(raw)
+	var doc struct {
+		Capabilities []pluginhost.Capability `json:"capabilities"`
+	}
+	if err != nil || hex.EncodeToString(sum[:]) != c.Package.Files["capabilities.json"] || json.Unmarshal(raw, &doc) != nil {
+		return nil, errors.New("应用能力清单未通过校验")
+	}
+	return slices.DeleteFunc(doc.Capabilities, func(v pluginhost.Capability) bool {
+		switch v.ID {
+		case "publication.video", "publication.web-creator", "authorization.oauth", "authorization.verify":
+			return true
+		}
+		return false
+	}), nil
 }

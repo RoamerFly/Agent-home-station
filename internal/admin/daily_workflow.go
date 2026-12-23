@@ -20,6 +20,7 @@ import (
 	"wechat-bot/internal/workspacefs"
 )
 
+const templateWorkflow = "fixed-message-v1"
 const usdWorkflow = "usd-cny-v1"
 
 // Each version has a fixed implementation. The common runner owns identity,
@@ -31,6 +32,8 @@ type dailyHandler struct {
 
 func dailyHandlerFor(name string) dailyHandler {
 	switch name {
+	case templateWorkflow:
+		return dailyHandler{zone: "Asia/Shanghai", run: (*permittedTools).dailyTemplate}
 	case usdWorkflow:
 		return dailyHandler{zone: "Asia/Shanghai", run: (*permittedTools).dailyUSD}
 	default:
@@ -43,7 +46,11 @@ func dailyBindingKey(t agentTask) string {
 	if r.Workflow == "" {
 		return ""
 	}
-	return agentID(t.Account, t.Thread, t.Sender, t.ID, r.Workflow, r.Kind, r.Daily.Time, r.Daily.Timezone, r.Target, r.ResultGroup, t.RequestedText)
+	key := agentID(t.Account, t.Thread, t.Sender, t.ID, r.Workflow, r.Kind, r.Daily.Time, r.Daily.Timezone, r.Target, r.ResultGroup, t.RequestedText)
+	if r.Workflow == templateWorkflow {
+		return agentID(key, r.Template)
+	}
+	return key
 }
 
 // Bindings live on the schedule, never in model-supplied parameters. The
@@ -59,7 +66,7 @@ func (p *permittedTools) boundWorkflow(ctx context.Context) (agentTask, bool) {
 		return agentTask{}, false
 	}
 	parent, ok := m.agent.lookupTask(t.ParentID, t.Account, t.Thread)
-	if !ok || parent.Reminder == nil || parent.Reminder.Kind != "execute" || parent.Reminder.Daily == nil ||
+	if !ok || parent.Reminder == nil || parent.Reminder.Workflow != in.ScheduledWorkflow || parent.Reminder.Kind != "execute" || parent.Reminder.Daily == nil ||
 		parent.Reminder.Daily.Timezone != dailyHandlerFor(in.ScheduledWorkflow).zone || dailyBindingKey(parent) != t.DailyOccurrence.BindingKey ||
 		parent.RequestedText != t.RequestedText || m.validateTaskSource(parent) != nil {
 		return agentTask{}, false
@@ -71,7 +78,7 @@ func (p *permittedTools) boundWorkflow(ctx context.Context) (agentTask, bool) {
 		}
 		target = group
 	}
-	if taskDeliveryThread(t) != target || !(wechatTextHost{p: p}).Allowed(target) || !p.agentToolEnabled(projectPublicInputName) {
+	if taskDeliveryThread(t) != target || !(wechatTextHost{p: p}).Allowed(target) || (in.ScheduledWorkflow == usdWorkflow && !p.agentToolEnabled(projectPublicInputName)) {
 		return agentTask{}, false
 	}
 	return t, true
@@ -375,4 +382,30 @@ func (p *permittedTools) dailyUSD(ctx context.Context, t agentTask) (string, err
 		}
 	}
 	return dailyrate.Report(t.DailyOccurrence.ScheduledAt, current, previous), nil
+}
+
+// No instruction text is ever interpolated. Only the separate owner-authored
+// template is delivered, using the occurrence time even after a delayed run.
+func renderDailyTemplate(body string, at time.Time) (string, bool) {
+	at = at.In(time.FixedZone("CST", 8*3600))
+	if strings.TrimSpace(body) == "" || len([]rune(body)) > 650 || strings.ContainsRune(body, 0) {
+		return "", false
+	}
+	week := []string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+	out := strings.NewReplacer("{日期}", at.Format("2006-01-02"), "{星期}", week[at.Weekday()], "{时间}", at.Format("15:04")).Replace(body)
+	if strings.ContainsAny(out, "{}") || len([]rune(out)) > 650 {
+		return "", false
+	}
+	return out, true
+}
+func (p *permittedTools) dailyTemplate(ctx context.Context, t agentTask) (string, error) {
+	parent, ok := p.manager.agent.lookupTask(t.ParentID, t.Account, t.Thread)
+	if !ok || parent.Reminder == nil || parent.Reminder.Daily == nil || parent.Reminder.Workflow != templateWorkflow || t.DailyOccurrence == nil || t.DailyOccurrence.BindingKey != dailyBindingKey(parent) {
+		return "", errors.New("fixed message changed")
+	}
+	out, ok := renderDailyTemplate(parent.Reminder.Template, t.DailyOccurrence.ScheduledAt)
+	if !ok {
+		return "", errors.New("invalid fixed message")
+	}
+	return out, ctx.Err()
 }

@@ -1558,6 +1558,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 			ContinuationNote  string   `json:"continuation_note"`
 			SourceMessageIDs  []string `json:"source_message_ids"`
 			RequiredMediaKind string   `json:"required_media_kind"`
+			Template          *string  `json:"template"`
 			Workflow          *string  `json:"workflow"`
 			reminderEdit
 		}
@@ -1637,6 +1638,7 @@ func (s *Server) agentRoutes(mux *http.ServeMux) {
 			}
 			if in.Action == "update" {
 				if t.Reminder != nil {
+					in.reminderEdit.template = in.Template
 					in.reminderEdit.workflow = in.Workflow
 					updated, err := s.manager.editReminder(r.Context(), t, in.reminderEdit)
 					if err != nil {

@@ -14,7 +14,7 @@ def exercise(browser, root, exe, model):
     with launch(browser, exe, root) as page:
         account(page)
         connect(page, "first", "101")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         click(page, "刷新评论")
         expect(page.locator(".cw-comment")).to_have_count(4)
@@ -37,7 +37,7 @@ def exercise(browser, root, exe, model):
         page.locator("#credential").fill("synthetic-offline-value")
         click(page, "保存设置")
         expect(page.locator("#saveSettings")).to_be_hidden()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.locator(".cw-comment")).to_have_count(4)
         before = log.read_bytes()
         confirm(page, "一键回复", 3)
@@ -100,7 +100,7 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-round-row")).to_contain_text("待核对")
         click(page, "按日查看")
         expect(page.locator(".cw-round-row")).to_have_count(0)
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(draft(page, 103)).to_have_value("模拟草稿")
         expect(page.locator(".cw-inline-review")).to_have_count(1)
         assert log.read_bytes() == after and len(model.calls) == 3

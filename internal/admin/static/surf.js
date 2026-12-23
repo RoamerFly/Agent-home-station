@@ -77,6 +77,7 @@
    node(head, 'small', status.label, status.completed ? 'reminder-completed' : '');
    const daily = item.reminder?.daily;
    node(card, 'p', '类型：' + (item.daily_occurrence?'每日计划的单次记录':item.attachment?'附件转发':daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
+   if ((item.reminder?.workflow || item.daily_occurrence?.workflow) === 'fixed-message-v1') node(card, 'p', '固定消息 · 不调用模型', 'hint');
    if (item.reminder?.workflow === 'usd-cny-v1' || item.daily_occurrence?.workflow === 'usd-cny-v1') node(card, 'p', '美元汇率 · 固定流程', 'hint');
    const due = item.reminder?.due_at || item.next;
    if (due && (!daily || ['waiting','pending'].includes(item.state))) node(card, 'p', item.station?'到期（本机时间） · '+new Date(due).toLocaleString('zh-CN'):(daily ? '下次执行（北京时间）：' : '到期：') + time(due));
@@ -273,11 +274,17 @@
      const selector = field('workflow', '执行方式', {tag:'select'});
      selector.add(new Option('通用 AI 执行', ''));
      selector.add(new Option('美元汇率 · 固定流程', 'usd-cny-v1'));
+     selector.add(new Option('固定消息 · 日期与星期', 'fixed-message-v1'));
+     const template = field('template', '实际发送内容，可用 {日期}、{星期}、{时间}', {tag:'textarea', value:item.reminder.template||'', max:650});
      selector.value = item.reminder.workflow || '';
      fields.get('workflow').initial = selector.value;
      const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按美元升贬值播报差额。缺少历史数据时自动补查，全程不调用模型。切回通用 AI 后才使用原指令，可能产生模型费用。', 'hint');
      const sync = () => {
-      note.hidden = !selector.value;
+      const fixed = selector.value === 'fixed-message-v1';
+      note.hidden = selector.value !== 'usd-cny-v1';
+      template.disabled = !fixed;
+      template.required = fixed;
+      template.parentElement.hidden = !fixed;
       fields.get('text').input.disabled = !!selector.value;
      };
      selector.addEventListener('change', sync);

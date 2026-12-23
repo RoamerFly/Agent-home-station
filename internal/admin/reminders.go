@@ -16,6 +16,7 @@ import (
 )
 
 type reminderSpec struct {
+	Template         string                  `json:"template,omitempty"`
 	Workflow         string                  `json:"workflow,omitempty"`
 	Kind             string                  `json:"kind,omitempty"`
 	ResultGroup      string                  `json:"result_group,omitempty"`

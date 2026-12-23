@@ -15,7 +15,7 @@ def exercise(browser, folder, exe):
     with launch(browser, exe, folder) as page:
         account(page)
         connect(page, "first", "101")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         click(page, "刷新评论")
         expect(page.locator(".cw-comment")).to_have_count(4)
@@ -64,7 +64,7 @@ def exercise(browser, folder, exe):
         after = log.read_bytes()
 
     with launch(browser, exe, folder) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         author = page.locator(".cw-comment").filter(has_text="作者根评论")
         author.locator(".cw-thread-actions button").click()
         child = page.locator(".cw-public-replies").filter(has_text="子回复")

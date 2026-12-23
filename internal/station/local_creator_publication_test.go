@@ -51,7 +51,7 @@ func TestCreatorLocalDraftIsPersistedWithoutPublishAction(t *testing.T) {
 			t.Fatalf("unexpected saved draft: %#v", item)
 		}
 		actions := item["available_actions"].([]any)
-		if len(actions) != 2 || actions[0] != "cancel" || actions[1] != "review" {
+		if len(actions) != 1 || actions[0] != "cancel" {
 			t.Fatalf("unexpected local draft actions: %#v", actions)
 		}
 	}

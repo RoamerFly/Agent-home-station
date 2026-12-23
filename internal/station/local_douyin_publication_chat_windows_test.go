@@ -386,6 +386,7 @@ func TestDouyinPublicationVideoLostReceiptRecoversAfterRestart(t *testing.T) {
 	}
 	f = newLocalAppObservationFixtureWithHandler(t, handler, f.dir, f.root)
 	f.login()
+	f.handler.chat.legacySubmission = true
 	f.handler.home.douyinWeb.available = func() bool { return true }
 	s.f = f
 	s.bind(f.handler.home.douyinWeb)

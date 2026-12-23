@@ -120,7 +120,7 @@ def exercise(exe, root, model, restart):
                 page.on("request", lambda req: errors.append("external request") if not req.url.startswith(url.split("#")[0]) else None)
                 page.goto(url)
                 page.set_default_timeout(6000)
-                expect(page.locator(".cw-nav")).to_have_text(["总览与聊天", "执行回合", "作品与发布", "角色及设置"])
+                expect(page.locator(".cw-nav")).to_have_text(["总览与聊天", "执行回合", "作品管理", "角色及设置"])
                 expect(page.locator(".cw-usage-board")).to_be_visible()
                 static = Path(__file__).resolve().parents[1] / "internal/stationui/static"
                 for asset in ("creator-workbench.html", "creator-workbench.css", "creator-workbench.js"):

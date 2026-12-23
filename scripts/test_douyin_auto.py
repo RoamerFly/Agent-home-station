@@ -25,7 +25,7 @@ def exercise(browser, root, exe, original, output):
             field = page.get_by_label(label)
             field.check()
             expect(field).to_be_enabled()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(action()).to_be_disabled()
         click(page, "执行回合")
         click(page, "互动通知授权")
@@ -52,7 +52,7 @@ def exercise(browser, root, exe, original, output):
         page.route("**/api/douyin", hold_status)
         with page.expect_request(lambda req: req.url.endswith("/api/douyin") and
                                  req.post_data_json.get("action") == "auto-status"):
-            click(page, "作品与发布")
+            click(page, "作品管理")
         expect(action()).to_be_disabled()
         assert len(pending) == 1
         pending.pop().continue_()
@@ -70,7 +70,7 @@ def exercise(browser, root, exe, original, output):
         click(page, "执行回合")
         click(page, "同步通知")
         expect(page.locator(".cw-round-row")).to_contain_text("通知 4 条")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.locator("[data-auto-status]")).to_contain_text("新增点赞 1 条，跳过 2 条", timeout=15000)
         expect(action()).to_have_attribute("aria-pressed", "true")
         if output:
@@ -85,7 +85,7 @@ def exercise(browser, root, exe, original, output):
         expect(switch).to_be_checked()
         before = log.read_bytes()
     with launch(browser, original or exe, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(action()).to_be_enabled()
         expect(action()).to_have_attribute("aria-pressed", "false")
         click(page, "执行回合")

@@ -21,7 +21,7 @@ from test_douyin_ai import seed
 def exercise(browser, package, exe, fixture, root, model, output):
     endpoint = f"http://127.0.0.1:{model.server_port}/v1"
     with launch(browser, fixture, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "账号与授权")
         grant = page.get_by_label("允许发送已确认的回复")
         grant.check()
@@ -40,7 +40,7 @@ def exercise(browser, package, exe, fixture, root, model, output):
             page.locator("#inherit").check()
             with page.expect_response("**/api/settings/save"):
                 page.locator("#saveSettings").click()
-            click(page, "作品与发布")
+            click(page, "作品管理")
             model.hold = True
             click(page, "一键回复")
             expect(page.get_by_role("button", name="取消生成")).to_be_visible(timeout=10000)
@@ -69,7 +69,7 @@ def exercise(browser, package, exe, fixture, root, model, output):
             page.locator("#credential").fill("synthetic-independent-value")
             with page.expect_response("**/api/settings/save"):
                 page.locator("#saveSettings").click()
-            click(page, "作品与发布")
+            click(page, "作品管理")
             expect(page.locator(".cw-review-progress")).to_contain_text("重新核对")
             click(page, "一键回复")
             expect(child).to_have_value("independent-fixture 建议", timeout=10000)
@@ -81,7 +81,7 @@ def exercise(browser, package, exe, fixture, root, model, output):
                 page.screenshot(path=output / "review.png")
         station.close()
     with launch(browser, fixture, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.get_by_label("回复 夏天 的草稿")).to_have_value("保留人工修改")
         select = page.get_by_label("加入本批")
         expect(select).to_have_count(2)

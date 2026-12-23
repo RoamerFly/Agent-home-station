@@ -242,7 +242,7 @@
     assistant.showAccount();
     if(changed){
       host.render();
-      if(next.logged_in){void loadLibrary(false);void loadInteraction();void host.loadPublications();}
+      if(next.logged_in){void loadLibrary(false);void loadInteraction();}
     }
   }
   async function loadLibrary(sync,resume=false){
@@ -670,7 +670,7 @@
     cancelRound:id=>delivery("cancel",{previous:id}),
     canOpenAccount(){
       if(!hasEdits()){report();return true;}
-      report("请在「作品与发布」保存审核修改，再切换账号。");
+      report("请在「作品管理」保存审核修改，再切换账号。");
       return false;
     },
     async note(work,text){
@@ -709,7 +709,7 @@
       }
       if(page!=="rounds")void loadInteraction();
       if(page==="overview") {
-        await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false),host.loadPublications()]);
+        await Promise.all([assistant.loadSettings(),host.usageBoard.refresh(),loadLibrary(false)]);
         if(host.state.page===page)await local.loadChat();
         if(host.state.page===page)host.render();
       } else if(page==="settings") {

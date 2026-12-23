@@ -68,6 +68,9 @@ func (p *Publisher) ReviseLocalDraft(ctx context.Context, actor pluginhost.Invoc
 }
 
 func (p *Publisher) ApproveAndSubmit(ctx context.Context, actor pluginhost.Invocation, review PublicationApproval) (PublicationView, error) {
+	if p.managementOnly {
+		return PublicationView{}, ErrSubmissionPaused
+	}
 	if p == nil || p.store == nil {
 		return PublicationView{}, ErrPublicationUnavailable
 	}

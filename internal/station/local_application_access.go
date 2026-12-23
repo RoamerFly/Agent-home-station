@@ -112,7 +112,7 @@ func (t *localToolSet) applicationTools(ctx context.Context) []mcptools.Tool {
 	if observe {
 		tools = append(tools, localAppObservationTool())
 	}
-	if publish {
+	if publish && h.legacySubmission {
 		tools = append(tools, localPublicationTool())
 	} else if t.creatorApp == "" {
 		tools = append(tools, localDraftTool())

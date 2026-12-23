@@ -32,7 +32,7 @@ import (
 const (
 	localComfyRegistrationFile = "station-comfyui.json"
 	localComfyServiceOwner     = "station-comfyui"
-	localComfyDefaultIdle      = 5 * time.Minute
+	localComfyDefaultIdle      = 90 * time.Second
 	localComfyMaxManifest      = 128 << 10
 	localComfyMaxIdleSeconds   = int64((1<<63 - 1) / int64(time.Second))
 )
@@ -485,6 +485,9 @@ func (r localComfyRegistration) validateContext(ctx context.Context, dataDir, ed
 	managedWorkflows := filepath.Join(managedComfy, "workflows")
 	if r.CustomNodes != "" && r.CustomNodes != comfyNodesPath(dataDir) {
 		return errComfyNodes
+	}
+	if r.CustomNodes != "" && r.CustomNodesSHA256 == "" {
+		return errors.New("station_comfyui_custom_nodes_unapproved")
 	}
 	if err := checkComfyNodes(ctx, r.CustomNodes, r.CustomNodesSHA256); err != nil {
 		return err

@@ -100,7 +100,7 @@ const drafts = [
     });
 
     await page.goto(base + "/workbench/bilibili");
-    await page.getByRole("button", { name: "作品与发布", exact: true }).click();
+    await page.getByRole("button", { name: "作品管理", exact: true }).click();
     await page.getByText("已载入 20 条主评论").waitFor();
     await page.getByRole("button", { name: "刷新评论", exact: true }).click();
     await page.getByText("已载入 20 条主评论").waitFor();
@@ -117,7 +117,7 @@ const drafts = [
     await page.getByText("已处理 1 / 4 条").waitFor();
     assert.ok(await page.getByRole("button", { name: "正在生成…", exact: true }).isDisabled());
     await page.reload();
-    await page.getByRole("button", { name: "作品与发布", exact: true }).click();
+    await page.getByRole("button", { name: "作品管理", exact: true }).click();
     await page.getByText("已处理 1 / 4 条").waitFor();
     finishGeneration = true;
     await page.getByText("模型生成草稿超时，已保存此前生成的草稿").waitFor();

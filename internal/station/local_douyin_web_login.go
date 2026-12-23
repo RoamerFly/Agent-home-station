@@ -197,6 +197,10 @@ func (h *localHomeService) douyinWebLoginRoutes(owner *websession.Store, mux *ht
 				return
 			}
 		}
+		if input != nil && (input.Action == "begin_creator" || input.Action == "set_publish" && !localDouyinWebRevokesOnly(input)) && (h.artifacts == nil || h.artifacts.chat == nil || !h.artifacts.chat.legacySubmission) {
+			websession.Fail(w, http.StatusForbidden, "平台投稿已暂停")
+			return
+		}
 		view, status, err := m.apply(r.Context(), identity.FishID, input)
 		if err != nil {
 			websession.Fail(w, status, err.Error())

@@ -53,6 +53,10 @@ func (s *publicationService) app(a account) *adapter.PublicApp {
 }
 
 func (s *publicationService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !apphost.WorkManagementAction(r.PathValue("kind")) {
+		http.Error(w, apphost.ErrSubmissionPaused.Error(), http.StatusForbidden)
+		return
+	}
 	result, err := s.request(w, r)
 	if r.PathValue("kind") == "render" && err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)

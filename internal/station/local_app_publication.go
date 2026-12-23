@@ -47,6 +47,9 @@ func (h *localChatService) publicationHost() (*apphost.Publisher, pluginhost.Inv
 		return nil, actor, err
 	}
 	publisher := apphost.NewPublisher(h.applications, host.store, h.validatePublication, h.openPublicationArtifact).RequireOwnerReview()
+	if !h.legacySubmission {
+		publisher = publisher.WorkManagement()
+	}
 	return coordinatePublication(publisher).WithRecoveryGuard(func(ctx context.Context, job pluginhost.Job, draft apphost.PublicationDraft) error {
 		return h.validatePublication(ctx, job, apphost.PublicationDraft{Origin: draft.Origin})
 	}), actor, nil
@@ -62,6 +65,9 @@ func (t *localToolSet) callPublication(ctx context.Context, raw json.RawMessage)
 	var in localPublicationInput
 	if strictLocalMemoryDecode(raw, &in) != nil {
 		return "", errors.New("创作任务参数无效")
+	}
+	if !t.publications.legacySubmission && (in.Action == "targets" || in.Action == "resume" || in.Action == "submit" || in.Action == "draft" && (in.ConnectionID != "" || in.AppID != "")) {
+		return "", apphost.ErrSubmissionPaused
 	}
 	publisher, actor, err := t.publications.publicationHost()
 	if err != nil {
@@ -284,6 +290,9 @@ func (h *localChatService) publicationRoutes(s *websession.Store, mux *http.Serv
 }
 
 func localPublicationFailure(err error) (int, string) {
+	if errors.Is(err, apphost.ErrSubmissionPaused) {
+		return http.StatusForbidden, err.Error()
+	}
 	switch {
 	case errors.Is(err, apphost.ErrPublicationIdentity), errors.Is(err, apphost.ErrPublicationHistory), errors.Is(err, apphost.ErrPublicationRepeat):
 		return http.StatusConflict, err.Error()

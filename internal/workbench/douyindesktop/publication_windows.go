@@ -92,6 +92,10 @@ func (q *publicationQuery) normalize() error {
 }
 
 func (s *publicationService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !apphost.WorkManagementAction(r.PathValue("kind")) {
+		http.Error(w, apphost.ErrSubmissionPaused.Error(), http.StatusForbidden)
+		return
+	}
 	result, e := s.request(w, r)
 	if e != nil {
 		msg := errPublication.Error()

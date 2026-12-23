@@ -70,8 +70,8 @@ def exercise(browser, root, exe, service):
     path = os.pathsep.join({str(Path(shutil.which(p)).parent) for p in ("ffmpeg", "ffprobe")})
 
     def drafts():
-        click(page, "作品与发布")
-        click(page, "制作与发布")
+        click(page, "作品管理")
+        click(page, "本机草稿与历史")
         pane = page.locator(".cw-generation")
         expect(pane).to_be_visible()
         expect(pane.locator("select")).to_have_value("h3-text-to-video")
@@ -129,7 +129,7 @@ def exercise(browser, root, exe, service):
         assert service.views == 1
         draft = page.locator(".cw-draft")
         expect(draft.locator("video")).to_have_count(0)
-        click(panel, "用作投稿成片")
+        click(panel, "用作本机草稿")
         expect(draft.locator("video")).to_have_js_property("duration", 16)
         draft.get_by_label("标题").fill("测试生成稿件")
         click(draft, "保存草稿")

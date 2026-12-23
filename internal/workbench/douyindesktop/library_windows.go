@@ -256,6 +256,10 @@ func (l *Library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if q.Action == "set_publish" && q.AllowPublish {
+		http.Error(w, "平台投稿已暂停", http.StatusForbidden)
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	detach := context.AfterFunc(l.life, cancel)
 	defer detach()

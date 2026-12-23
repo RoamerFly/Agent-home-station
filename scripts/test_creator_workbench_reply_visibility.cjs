@@ -67,7 +67,9 @@ const receiptLabel = "发送已受理 · 等待平台列表同步";
 
     async function showComments() {
       await page.goto(base + "/workbench/bilibili");
-      await page.getByRole("button", { name: "作品与发布", exact: true }).click();
+      await page.getByRole("button", { name: "作品管理", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "发布审核" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "审核发布参数" }).count(), 0);
       const list = page.locator(".cw-public-comment-list");
       await page.getByText(main.content.message, { exact: true }).waitFor();
       return list;

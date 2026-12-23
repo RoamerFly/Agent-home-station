@@ -81,7 +81,7 @@ func TestPublicationLocalOnly(t *testing.T) {
 		t.Fatal(r)
 	}
 	for _, op := range []string{"submit", "approve", "resume", "publish"} {
-		call(op, review, 409)
+		call(op, review, 403)
 	}
 	q["job_id"], q["revision"], q["manifest_sha256"] = id, saved["revision"], saved["manifest_sha256"]
 	for _, bad := range []any{map[string]any{"visibility": "unknown"}, map[string]any{"visibility": "public", "tags": []string{"two tags"}}, map[string]any{"visibility": "friends", "url": "other"}} {

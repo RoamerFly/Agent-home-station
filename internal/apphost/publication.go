@@ -184,16 +184,27 @@ type PublicationPage struct {
 	Limit   int               `json:"limit"`
 }
 
+// WorkManagement keeps old jobs readable without resolving new targets or
+// initiating an upload. Copies made for narrower caller scopes retain the policy.
+func (p *Publisher) WorkManagement() *Publisher {
+	cp := *p
+	cp.managementOnly = true
+	return &cp
+}
+
+var ErrSubmissionPaused = errors.New("平台投稿已暂停，可管理本人作品及核对历史记录")
+
 type Publisher struct {
-	historyLocks  map[string]PublicationLocker
-	held          PublicationLease
-	allowApp      func(string) bool
-	registry      Registry
-	store         *pluginhost.Store
-	validate      func(context.Context, pluginhost.Job, PublicationDraft) error
-	recoveryGuard func(context.Context, pluginhost.Job, PublicationDraft) error
-	open          func(context.Context, PublicationArtifact) (io.ReadCloser, error)
-	requireReview bool
+	managementOnly bool
+	historyLocks   map[string]PublicationLocker
+	held           PublicationLease
+	allowApp       func(string) bool
+	registry       Registry
+	store          *pluginhost.Store
+	validate       func(context.Context, pluginhost.Job, PublicationDraft) error
+	recoveryGuard  func(context.Context, pluginhost.Job, PublicationDraft) error
+	open           func(context.Context, PublicationArtifact) (io.ReadCloser, error)
+	requireReview  bool
 }
 
 var ErrPublicationReviewRequired = errors.New("publication requires owner review")
@@ -241,6 +252,9 @@ func (p *Publisher) WithRecoveryGuard(check func(context.Context, pluginhost.Job
 // ResolveTarget converts a user-facing application/connection pair into the
 // exact host registration and account reference persisted in a task.
 func (p *Publisher) ResolveTarget(ctx context.Context, appID, connectionID string) (ConnectionRef, error) {
+	if p.managementOnly {
+		return ConnectionRef{}, ErrSubmissionPaused
+	}
 	entry, ok := p.registry.Lookup(appID)
 	if !ok {
 		return ConnectionRef{}, ErrPublicationUnavailable
@@ -261,6 +275,9 @@ func (p *Publisher) ResolveTarget(ctx context.Context, appID, connectionID strin
 // It is discovery only; it never proves that the current home grant allows a
 // new publication.
 func (p *Publisher) Discover(ctx context.Context) []ConnectionRef {
+	if p.managementOnly {
+		return []ConnectionRef{}
+	}
 	found := make([]ConnectionRef, 0)
 	for _, app := range p.registry.Applications() {
 		entry, _ := p.registry.Lookup(app.ID)
@@ -287,6 +304,9 @@ func (p *Publisher) Discover(ctx context.Context) []ConnectionRef {
 }
 
 func (p *Publisher) Draft(ctx context.Context, actor pluginhost.Invocation, draft PublicationDraft) (PublicationView, error) {
+	if p.managementOnly && !isLocal(draft.Target) {
+		return PublicationView{}, ErrSubmissionPaused
+	}
 	if p == nil || p.store == nil || !validDraft(draft) {
 		return PublicationView{}, ErrPublicationInvalidDraft
 	}
@@ -327,6 +347,9 @@ func (p *Publisher) Draft(ctx context.Context, actor pluginhost.Invocation, draf
 // Action applies submit, status, or cancel to one durable task. It never
 // re-submits an uncertain request: status/cancel reconcile the same task key.
 func (p *Publisher) Action(ctx context.Context, actor pluginhost.Invocation, jobID, action string) (PublicationView, error) {
+	if p.managementOnly && (action == "submit" || action == "resume") {
+		return PublicationView{}, ErrSubmissionPaused
+	}
 	if p == nil || p.store == nil {
 		return PublicationView{}, ErrPublicationUnavailable
 	}
@@ -467,6 +490,12 @@ func (p *Publisher) listActions(ctx context.Context, job pluginhost.Job, record 
 	if state == "published" || state == "failed" || state == "cancelled" {
 		return []string{}
 	}
+	if p.managementOnly {
+		if state == "draft" || state == "local_draft" {
+			return []string{"cancel"}
+		}
+		return []string{"status"}
+	}
 	if state == "draft" || state == "local_draft" {
 		actions := []string{"cancel"}
 		if p.reviewing(record.Draft) {
@@ -575,6 +604,9 @@ func (p *Publisher) submit(ctx context.Context, job pluginhost.Job, record publi
 }
 
 func (p *Publisher) continueSubmission(ctx context.Context, claimed pluginhost.Job, record publicationRecord, provider publicationAuthorizer) (PublicationView, error) {
+	if p.managementOnly {
+		return PublicationView{}, ErrSubmissionPaused
+	}
 	providerDraft := cloneDraft(record.Draft)
 	providerDraft.Origin, providerDraft.Project = nil, nil
 	var active atomic.Bool
@@ -1076,4 +1108,14 @@ func canonicalJSON(raw json.RawMessage) json.RawMessage {
 	}
 	canonical, _ := json.Marshal(value)
 	return canonical
+}
+
+// WorkManagementAction is the allowlist for standalone creator HTTP endpoints.
+// Local media and history are independent of OAuth and platform submissions.
+func WorkManagementAction(kind string) bool {
+	switch kind {
+	case "list", "status", "cancel", "review", "share", "share-bilibili", "reconcile", "materials", "import", "render", "draft", "revise", "disable", "grant":
+		return true
+	}
+	return false
 }

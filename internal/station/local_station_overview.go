@@ -134,6 +134,14 @@ func (h *localChatService) applicationOverview(ctx context.Context, appID string
 		item["state"] = "connected"
 		if len(connections) == 0 {
 			item["state"] = "not_connected"
+			if app.ID == "wechat" && h.home != nil {
+				if v := h.home.projectTools.compatibilityWechat(ctx); v != nil {
+					item["compatibility"] = v
+					if v.Online {
+						item["state"] = "connected"
+					}
+				}
+			}
 		}
 		item["connections"] = statuses
 		items = append(items, item)

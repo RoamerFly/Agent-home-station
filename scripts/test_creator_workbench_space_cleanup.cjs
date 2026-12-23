@@ -143,7 +143,7 @@ const rows = [
       return route.fulfill({ json: {} });
     });
     await page.goto(base + "/workbench/bilibili");
-    await page.getByRole("button", { name: "作品与发布", exact: true }).click();
+    await page.getByRole("button", { name: "作品管理", exact: true }).click();
     assert.equal(await page.getByRole("button", { name: "空间清理", exact: true }).count(), 0);
     await page.getByRole("button", { name: "角色及设置", exact: true }).click();
     const section = page.getByRole("region", { name: "空间清理", exact: true });

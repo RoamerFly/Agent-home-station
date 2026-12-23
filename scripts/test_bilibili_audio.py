@@ -90,7 +90,7 @@ def exercise(browser, root, exe, package, model):
         page.locator("#model").fill("station-fixture")
         page.locator("#credential").fill("synthetic-independent-value")
         click(page, "保存设置")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         page.get_by_text("本机音轨转写", exact=True).click()
         page.get_by_label("本机服务端口").fill(str(model.server_port))
@@ -100,7 +100,7 @@ def exercise(browser, root, exe, package, model):
         assert not model.calls and not model.pages
 
     with launch(browser, exe, root, decoder_path=path) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         page.get_by_text("本机音轨转写", exact=True).click()
         page.get_by_label("本机服务端口").fill(str(model.server_port))
         page.get_by_label("转写模型名").fill("test-asr")
@@ -113,7 +113,7 @@ def exercise(browser, root, exe, package, model):
                     "-t", "38", "-c:v", "copy", "-c:a", "aac", root / "with-audio.mp4"], check=True, timeout=30)
     (root / "with-audio.mp4").replace(root / "video.mp4")
     with launch(browser, exe, root, decoder_path=path) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         page.get_by_text("本机音轨转写", exact=True).click()
         page.get_by_label("本机服务端口").fill(str(model.server_port))
         page.get_by_label("转写模型名").fill("test-asr")
@@ -140,7 +140,7 @@ def exercise(browser, root, exe, package, model):
         assert "工作站合成角色" not in str(model.calls)
     assert not list(root.rglob("audio-*/source.mp4")) and not list(root.rglob("*.wav"))
     with launch(browser, exe, root, decoder_path=path) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.locator("div.cw-recognition")).to_contain_text("转写 2.000–36.000 秒")
         page.get_by_text("查看音轨转写", exact=True).click()
         expect(page.locator("div.cw-recognition")).to_contain_text("独立本机合成转写")
@@ -162,7 +162,7 @@ def exercise(browser, root, exe, package, model):
             page.locator("#source").select_option("station")
             page.locator("#inherit").check()
             click(page, "保存设置")
-            click(page, "作品与发布")
+            click(page, "作品管理")
             expect(page.locator("div.cw-recognition")).not_to_contain_text("独立本机合成转写")
             page.get_by_text("本机音轨转写", exact=True).click()
             expect(page.get_by_label("本机服务端口")).to_have_count(0)
@@ -182,7 +182,7 @@ def exercise(browser, root, exe, package, model):
             station.close()
             click(page, "角色及设置")
             click(page, "保存设置")
-            click(page, "作品与发布")
+            click(page, "作品管理")
             page.get_by_text("本机音轨转写", exact=True).click()
             assert "工作站本机" in consent(page, "开始转写")
             page.get_by_text("查看音轨转写", exact=True).click(timeout=15000)

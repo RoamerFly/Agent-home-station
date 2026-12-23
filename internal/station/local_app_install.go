@@ -78,6 +78,22 @@ func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.Serve
 			}
 			if h.artifacts != nil && h.artifacts.chat != nil {
 				row["switch"] = h.artifacts.chat.applicationSwitch(id)
+				if id == "wechat" && row["switch"] == "not_connected" {
+					if status := h.projectTools.compatibilityWechat(r.Context()); status != nil {
+						row["compatibility"] = status
+						if status.Online {
+							row["switch"] = "on"
+							if !status.BotRunning {
+								row["switch"] = "off"
+							}
+						}
+					}
+				}
+				if _, ok := h.artifacts.chat.applications.Lookup(id); ok {
+					if caps, e := appcatalog.ManagementCapabilities(id); e == nil {
+						row["capabilities"] = caps
+					}
+				}
 				if sourceErr == nil {
 					if stamp := h.artifacts.chat.appSourceBinding(id, contract.Digest); stamp != "" {
 						row["source_binding"] = stamp

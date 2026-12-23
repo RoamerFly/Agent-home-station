@@ -23,29 +23,31 @@ import (
 )
 
 type localChatService struct {
-	creator      *creatorAutomation
-	home         *localHomeService
-	models       *localModelStore
-	mu           sync.Mutex
-	turn         sync.Mutex
-	busy         atomic.Bool
-	store        *companion.Store
-	fishID       string
-	ownerID      string
-	closed       bool
-	stopping     atomic.Bool
-	closeOnce    sync.Once
-	closeDone    chan struct{}
-	closeErr     error
-	ctx          context.Context
-	cancel       context.CancelFunc
-	windows      *agenthost.WindowsConfig
-	processes    *localProcessTools
-	agentTools   *localAgentToolService
-	projectTools *localProjectTools
-	wechat       *stationWechat
-	observations *apphost.Observer
-	applications apphost.Registry
+	// Opt-in reserved for legacy protocol fixtures. No desktop setting enables submission.
+	legacySubmission bool
+	creator          *creatorAutomation
+	home             *localHomeService
+	models           *localModelStore
+	mu               sync.Mutex
+	turn             sync.Mutex
+	busy             atomic.Bool
+	store            *companion.Store
+	fishID           string
+	ownerID          string
+	closed           bool
+	stopping         atomic.Bool
+	closeOnce        sync.Once
+	closeDone        chan struct{}
+	closeErr         error
+	ctx              context.Context
+	cancel           context.CancelFunc
+	windows          *agenthost.WindowsConfig
+	processes        *localProcessTools
+	agentTools       *localAgentToolService
+	projectTools     *localProjectTools
+	wechat           *stationWechat
+	observations     *apphost.Observer
+	applications     apphost.Registry
 	// The output registration belongs to the host and cannot be set by a
 	// browser request or connected account.
 	live         *apphost.LiveController

@@ -23,7 +23,7 @@ def seed(browser, exe, root):
         click(page, "确认登录并读取公开作品")
         page.get_by_label("读取作品评论").check()
         expect(page.get_by_label("读取作品评论")).to_be_enabled()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新评论")
         click(page, "查看回复")
         click(page, "刷新回复")
@@ -31,7 +31,7 @@ def seed(browser, exe, root):
 
 
 def editor(page):
-    click(page, "作品与发布")
+    click(page, "作品管理")
     click(page, "查看回复")
     click(page.locator(".cw-public-replies"), "回复")
     expect(page.locator("#draft")).to_be_enabled()

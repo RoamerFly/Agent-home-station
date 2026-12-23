@@ -18,7 +18,7 @@ def batch_review(browser, root, exe, model):
     with launch(browser, exe, root) as page:
         account(page)
         connect(page, "second", "202")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "我的动态")
         click(page, "刷新动态")
         click(page, "刷新详情")
@@ -69,7 +69,7 @@ def exercise(browser, root, exe, model):
     with launch(browser, exe, root) as page:
         account(page)
         connect(page, "first", "101")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         expect(page.locator(".cw-work-row")).to_contain_text("本机作品101")
         click(page, "我的动态")
@@ -118,7 +118,7 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-comment")).to_have_count(0)
     before = log.read_bytes()
     with launch(browser, exe, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "我的动态")
         expect(page.locator(".cw-comment")).to_contain_text("动态主评论")
         expect(page.locator(".cw-public-work-description")).to_have_text("动态完整内容101")
@@ -170,7 +170,7 @@ def exercise(browser, root, exe, model):
         expect(page.locator(".cw-public-work-description")).to_have_text("下一页动态")
         account(page)
         connect(page, "second", "202")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "我的动态")
         expect(page.locator(".cw-work-row")).to_have_count(0)
         click(page, "刷新动态")

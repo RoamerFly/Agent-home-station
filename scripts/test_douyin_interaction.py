@@ -54,7 +54,7 @@ def exercise(browser, root, exe, original, output, old_writer=False):
             field.check()
             expect(field).to_be_enabled()
             expect(field).to_be_checked()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新评论")
         body = page.locator(".cw-public-comment-body").first
         expect(body).to_contain_text("这里是哪里")
@@ -164,7 +164,7 @@ def exercise(browser, root, exe, original, output, old_writer=False):
         expect(field).to_be_enabled()
         for grant in grants[1:]:
             expect(page.get_by_label(grant)).not_to_be_checked()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(body).to_contain_text("回复待核对")
         expect(body.get_by_role("button", name="点赞", exact=True)).to_have_count(0)
         click(body, "回复")

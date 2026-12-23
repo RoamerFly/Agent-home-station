@@ -69,6 +69,10 @@ func TestDailyWorkflowHistory(t *testing.T) {
 
 func dailyWorkflowFixture(t *testing.T, sameGroup bool) (*Manager, *permittedTools, *friendReminderNative, agentTask, companion.Input) {
 	t.Helper()
+	return dailyHandlerFixture(t, sameGroup, usdWorkflow, nil)
+}
+func dailyHandlerFixture(t *testing.T, sameGroup bool, name string, template *string) (*Manager, *permittedTools, *friendReminderNative, agentTask, companion.Input) {
+	t.Helper()
 	f, p, n, initial := dailyReportFixture(t)
 	m := f.manager
 	installProjectPluginFixture(t, p)
@@ -82,11 +86,10 @@ func dailyWorkflowFixture(t *testing.T, sameGroup bool) (*Manager, *permittedToo
 			t.Fatal(err)
 		}
 	}
-	name := usdWorkflow
 	if _, err := m.editReminder(t.Context(), initial, reminderEdit{workflow: &name}); err == nil {
 		t.Fatal("missing version accepted")
 	}
-	saved, err := m.editReminder(t.Context(), initial, reminderEdit{workflow: &name, ExpectedUpdated: &initial.Updated})
+	saved, err := m.editReminder(t.Context(), initial, reminderEdit{workflow: &name, template: template, ExpectedUpdated: &initial.Updated})
 	if err != nil || saved.ID != initial.ID || !saved.Next.Equal(initial.Next) || saved.Reminder.ResultGroup != initial.Reminder.ResultGroup {
 		t.Fatal("bind", err)
 	}
@@ -98,7 +101,7 @@ func dailyWorkflowFixture(t *testing.T, sameGroup bool) (*Manager, *permittedToo
 	}
 	m.processDueReminders(t.Context(), now, false)
 	in, err := m.claimAgentTask(time.Now(), func(string) bool { return false })
-	if err != nil || in == nil || in.ScheduledWorkflow != usdWorkflow || !in.SilentExecution {
+	if err != nil || in == nil || in.ScheduledWorkflow != name || !in.SilentExecution {
 		t.Fatal("claim", err, in)
 	}
 	parent, _ := m.agent.lookupTask(saved.ID, saved.Account, saved.Thread)
@@ -320,5 +323,40 @@ func TestDailyWorkflowCannotBeReplacedByCopyEdit(t *testing.T) {
 	p.trace.Text = "请取消每日汇率提醒"
 	if _, err := p.callReminder(t.Context(), []byte(`{"action":"cancel","id":"`+saved.ID+`"}`)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFixedMessageWorkflow(t *testing.T) {
+	template := "本机模板 {日期} {星期} {时间}"
+	if out, ok := renderDailyTemplate(template, time.Date(2026, 12, 22, 16, 10, 0, 0, time.UTC)); !ok || out != "本机模板 2026-12-23 星期三 00:10" {
+		t.Fatal(out)
+	}
+	for _, bad := range []string{" ", "{指令}", strings.Repeat("{日期}", 120)} {
+		if _, ok := renderDailyTemplate(bad, time.Now()); ok {
+			t.Fatal("accepted invalid template")
+		}
+	}
+	m, p, n, parent, in := dailyHandlerFixture(t, false, templateWorkflow, &template)
+	m.mcp.WebFetchEnabled = false
+	p.webPageReader = func(context.Context, string, int64, time.Duration) ([]byte, string, string, error) {
+		t.Fatal("unexpected network")
+		return nil, "", "", nil
+	}
+	engine := &companion.Engine{Config: m.Config().Companion, Tools: p.ForkTools()}
+	result, err := engine.Respond(t.Context(), in)
+	if err != nil || result.Action != "silent" || len(n.requests) != 1 || !strings.HasPrefix(n.requests[0].Text, "本机模板 ") {
+		t.Fatal(err, result.Reason, len(n.requests))
+	}
+	if err = m.finishAgentTask(in, result.Reason); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = engine.Respond(t.Context(), in)
+	if len(n.requests) != 1 {
+		t.Fatal("duplicate dispatch")
+	}
+	key := dailyBindingKey(parent)
+	parent.Reminder.Template = "changed"
+	if dailyBindingKey(parent) == key {
+		t.Fatal("edited template reused old authorization")
 	}
 }

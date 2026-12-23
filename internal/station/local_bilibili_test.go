@@ -3,7 +3,7 @@ package station
 import (
 	"fmt"
 	"net/http"
-	"net/url"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,16 +46,11 @@ func TestLocalBilibiliPublicationAuthorizationIsOwnerOnlyAndSecretFree(t *testin
 	if code, _ := f.request(http.MethodPost, oauth, begin, false); code != 403 {
 		t.Fatalf("OAuth begin bypassed CSRF: %d", code)
 	}
-	code, attempt := f.request(http.MethodPost, oauth, begin, true)
-	link, err := url.Parse(fmt.Sprint(attempt["authorize_url"]))
-	if code != 200 || err != nil || link.Host != "account.bilibili.com" || link.Query().Get("state") == "" ||
-		strings.Contains(fmt.Sprint(attempt), "fixture-private-secret") {
-		t.Fatalf("unsafe OAuth start: %d %#v", code, attempt)
+	if code, attempt := f.request(http.MethodPost, oauth, begin, true); code != 403 || attempt["authorize_url"] != nil || strings.Contains(fmt.Sprint(attempt), "fixture-private-secret") {
+		t.Fatalf("OAuth should remain paused: %d", code)
 	}
-	callback := begin["redirect_uri"].(string) + "?" + url.Values{"code": {"never-send"}, "state": {link.Query().Get("state")}}.Encode()
-	f.login() // A newly authenticated session cannot consume the old attempt.
-	if code, _ := f.request(http.MethodPost, oauth, map[string]string{"action": "complete", "callback_url": callback}, true); code != 400 {
-		t.Fatalf("different session consumed the callback: %d", code)
+	if code, _ := f.request(http.MethodPost, route, map[string]any{"action": "verify", "enabled": true}, true); code != 403 {
+		t.Fatalf("new grant should remain paused: %d", code)
 	}
 	if err := os.MkdirAll(appDir, 0o700); err != nil {
 		t.Fatal(err)

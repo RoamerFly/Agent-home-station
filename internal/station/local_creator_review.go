@@ -13,6 +13,10 @@ import (
 
 func (h *localChatService) creatorPublicationReview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodPost && !h.legacySubmission {
+		websession.Fail(w, http.StatusForbidden, apphost.ErrSubmissionPaused.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
 	defer cancel()
 	stop := context.AfterFunc(h.ctx, cancel)

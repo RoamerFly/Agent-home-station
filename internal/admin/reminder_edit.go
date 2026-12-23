@@ -11,6 +11,7 @@ import (
 )
 
 type reminderEdit struct {
+	template        *string
 	workflow        *string        // Only the authenticated local editor may bind a workflow.
 	Title           *string        `json:"title"`
 	Text            *string        `json:"text"`
@@ -55,10 +56,14 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 	if edit.ExpectedUpdated != nil && !t.Updated.Equal(*edit.ExpectedUpdated) {
 		return agentTask{}, toolInputError("提醒已更新，请刷新后再修改")
 	}
-	if edit.workflow == nil && edit.Title == nil && edit.Text == nil && edit.DeliveryGroup == nil && edit.RunAt == "" && edit.Delay == nil && edit.Daily == nil {
+	if edit.template == nil && edit.workflow == nil && edit.Title == nil && edit.Text == nil && edit.DeliveryGroup == nil && edit.RunAt == "" && edit.Delay == nil && edit.Daily == nil {
 		return agentTask{}, toolInputError("请至少填写一项要修改的字段")
 	}
 	t = copyTask(t)
+	if edit.template != nil && edit.workflow == nil {
+		current := t.Reminder.Workflow
+		edit.workflow = &current
+	}
 	if edit.workflow != nil {
 		registered := dailyHandlerFor(*edit.workflow).run != nil
 		if edit.ExpectedUpdated == nil || t.Reminder.Daily == nil || t.Reminder.Kind != "execute" || (*edit.workflow != "" && !registered) {
@@ -70,6 +75,18 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 				return agentTask{}, toolInputError("请核对原计划的主人授权")
 			}
 		}
+		if *edit.workflow == templateWorkflow {
+			if edit.template != nil {
+				t.Reminder.Template = strings.TrimSpace(*edit.template)
+			}
+			if _, ok := renderDailyTemplate(t.Reminder.Template, time.Now()); !ok {
+				return agentTask{}, mcptools.ArgumentError("$.template", "请填写 1 至 650 字的固定消息，仅支持 {日期}、{星期} 和 {时间}")
+			}
+		} else if edit.template != nil {
+			return agentTask{}, toolInputError("请先选择固定消息")
+		} else {
+			t.Reminder.Template = ""
+		}
 		t.Reminder.Workflow = *edit.workflow
 	}
 	if t.Reminder.Workflow != "" {
@@ -78,7 +95,7 @@ func (m *Manager) editReminder(ctx context.Context, t agentTask, edit reminderEd
 			rule = edit.Daily
 		}
 		if rule == nil || rule.Timezone != dailyHandlerFor(t.Reminder.Workflow).zone || edit.Text != nil {
-			return agentTask{}, mcptools.ArgumentError("$.workflow", "美元汇率使用北京时间和固定模板，已保留原计划。可原地调整标题、时间和投递目标，请勿取消重建。更改执行方式需主人在本机操作")
+			return agentTask{}, mcptools.ArgumentError("$.workflow", "固定流程使用北京时间和固定模板，已保留原计划。可原地调整标题、时间和投递目标，请勿取消重建。更改执行方式需主人在本机操作")
 		}
 	}
 	if edit.Title != nil {

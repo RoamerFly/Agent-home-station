@@ -27,7 +27,7 @@
     const renderButton = button("生成视频", "primary", () => void run());
     const check = button("刷新进度", "quiet", () => void poll());
     const cancel = button("取消生成", "quiet", () => void poll("cancel"));
-    const use = button("用作投稿成片", "", () => { if (work) onUse(work); });
+    const use = button("用作本机草稿", "", () => { if (work) onUse(work); });
     const port = element("input");
     port.type = "number";
     port.min = "1"; port.max = "65535"; port.value = "8188"; port.required = true;

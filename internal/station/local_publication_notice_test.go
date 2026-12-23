@@ -97,6 +97,7 @@ func noticeDerivedDraft(t *testing.T, submit bool, publisher *noticeDerivedPubli
 	}
 	calls := 0
 	var artifact, job string
+	f.handler.chat.legacySubmission = true // exercise the historical synthetic provider only
 	f.handler.chat.modelFactory = func() (companion.LanguageModel, error) {
 		return &syntheticObservationModel{call: func(_ context.Context, _ string, turns []map[string]string, _ []mcptools.Tool) (string, error) {
 			calls++

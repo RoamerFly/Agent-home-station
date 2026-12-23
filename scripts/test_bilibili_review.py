@@ -58,7 +58,7 @@ def exercise(browser, root, exe, model):
         page.locator("#credential").fill("synthetic-offline-value")
         click(page, "保存设置")
         expect(page.locator("#saveSettings")).to_be_hidden()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         click(page, "刷新评论")
         expect(page.locator(".cw-comment")).to_have_count(4)
@@ -67,7 +67,7 @@ def exercise(browser, root, exe, model):
         ignored.check()
         expect(ignored).to_be_enabled()
         page.reload()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(ignored).to_be_checked()
         prompts = []
         page.once("dialog", lambda d: (prompts.append(d.message), d.dismiss()))
@@ -79,7 +79,7 @@ def exercise(browser, root, exe, model):
         confirm(page, "一键回复", 2)
         assert model.pending.wait(5)
         page.reload()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.locator(".cw-review-progress")).to_contain_text("1 / 2")
         click(page, "取消生成")
         expect(page.locator(".cw-review-progress")).to_contain_text("已停止生成")
@@ -96,7 +96,7 @@ def exercise(browser, root, exe, model):
         assert len(model.calls) == 3
 
     with launch(browser, exe, root) as page:
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(draft(page, 101)).to_have_value("人工保留")
         assert len(model.calls) == 3
         confirm(page, "继续补写", 1)
@@ -112,11 +112,11 @@ def exercise(browser, root, exe, model):
         page.locator('[data-review-draft-id="103"]').get_by_role("button", name="保存修改").click()
         expect(page.locator(".cw-public-comments")).to_contain_text("审核修改已保存")
         page.reload()
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(draft(page, 103)).to_have_value("独立单条修改")
         account(page)
         connect(page, "second", "202")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.locator(".cw-inline-review")).to_have_count(0)
         expect(page.locator("body")).not_to_contain_text("人工保留")
 
@@ -142,7 +142,7 @@ def station_batch(browser, root, exe, package):
                     page.locator("#inherit").check()
                     click(page, "保存设置")
                     expect(page.locator("#saveSettings")).to_be_hidden()
-                    click(page, "作品与发布")
+                    click(page, "作品管理")
                     expect(draft(page, 101)).to_have_value("人工保留")
                     draft(page, 103).fill("")
                     click(page, "保存全部修改")

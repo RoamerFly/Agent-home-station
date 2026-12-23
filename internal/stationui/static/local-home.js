@@ -2478,21 +2478,6 @@
             if (value.images_ready !== true) detail.append(appElement("p", "图片分析需先启用媒体理解工具。", "publication-authorization-note"));
           }
         }
-        const publishEnabled = douyinWebPublishEnabled(value);
-        const publish = document.createElement("input");
-        publish.type = "checkbox";
-        publish.checked = publishEnabled;
-        publish.disabled = busy || (!publishEnabled && !available);
-        publish.setAttribute("aria-label", "允许普通账号发布");
-        publish.addEventListener("change", () => { void updateDouyinWebLogin(current, "set_publish", { allowPublish: publish.checked }); });
-        const publishLabel = appElement("label", "", "switch-row");
-        publishLabel.append(publish, appElement("span", web.applying === "set_publish" ? "正在保存发布许可…" : "允许普通账号发布"));
-        const creator = appElement("button", web.applying === "begin_creator" ? "正在打开…" : "登录创作者中心", "button compact secondary");
-        creator.type = "button";
-        creator.disabled = busy || !publishEnabled || !available;
-        creator.addEventListener("click", () => { void updateDouyinWebLogin(current, "begin_creator", {}); });
-        if (!section || section === "publications") detail.append(appElement("p", "每次发布需确认作品与可见范围；结果未知时只核对原任务。", "publication-authorization-note"));
-        publishActions.append(publishLabel, creator);
         const readEnabled = douyinWebReadEnabled(value);
         const read = document.createElement("input");
         read.type = "checkbox"; read.checked = readEnabled;
@@ -3122,6 +3107,12 @@
   function appEvidence(id) {
     const unknown = "待核对";
     if (id === "wechat") {
+      const bridge = apps.catalog?.find((app) => app.id === "wechat")?.compatibility;
+      if (bridge?.online) return {
+        service: bridge.bot_running ? "Bot 运行中" : "Bot 已停止", account: "微信已登录", grant: "按会话核对",
+        state: bridge.bot_running ? "on" : "off", connected: true,
+        capabilities: [["消息与会话", "微信工作台管理", "在原工作台查看授权、定时任务和回执。"]]
+      };
       const service = wechatServiceState();
       const accounts = apps.connections.get(id) || [];
       const statuses = accounts.map((account) => apps.accountStatuses.get(account.id));
@@ -3148,7 +3139,7 @@
       const value = apps.douyinWebLogin.value;
       const paused = value?.paused || value?.detached;
       const read = douyinWebReadEnabled(value), publish = douyinWebPublishEnabled(value);
-      const actions = [read, value?.works_enabled === true, publish, douyinWebLikesEnabled(value), douyinWebRepliesEnabled(value)];
+      const actions = [read, value?.works_enabled === true, douyinWebLikesEnabled(value), douyinWebRepliesEnabled(value)];
       const auth = (allowed) => !value ? unknown : paused ? "已暂停" : value.state !== "saved" ? "待登录" : allowed ? "已授权" : "未授权";
       const memoryScopes = Array.isArray(value?.memory_scopes) ? value.memory_scopes : [];
       const noticeStatus = !value ? unknown : paused ? "已暂停" : value.state !== "saved" ? "待登录" : value.notice_bound ? "已绑定" : "未绑定";
@@ -3173,7 +3164,6 @@
           ["执行回合", noticeStatus, "按本人作品分别查看已保存通知、作品简介和音画证据，并定向核对评论关系。", "rounds"],
           ["视频点赞任务", auth(douyinWebLikesEnabled(value)), "从已读视频由主人聊天创建任务，此处管理原任务；真实平台操作尚待验收。", "interactions"],
           ["评论回复任务", auth(douyinWebRepliesEnabled(value)), "通知限定回复须先在执行回合读完本人作品证据并核对评论关系；创建后在此管理原任务。", "interactions"],
-          ["普通账号作品发布", auth(publish), "从已登记成品由主人聊天创建草稿，此处管理原任务；公开发布尚待验收。", "publications"],
           ["工作站按需记忆", auth(memoryScopes.length > 0), memoryScopes.length ? `已允许 ${memoryScopes.length} 类抖音资料按需留存与检索；各类来源单独授权。` : "可分别授权本人作品、评论和互动通知的按需留存与检索。", "account"],
           ["直播伴侣与本机预览", !value ? unknown : value.detached ? "已撤下" : "可检查", "可检查直播伴侣程序状态并打开 OBS 本机预览；未接通抖音平台开播。", "live"],
         ],
@@ -3183,14 +3173,14 @@
     if (id === "bilibili") {
       const power = apps.bilibiliPower.value;
       const authorization = apps.bilibiliAuthorization;
-      const grant = authorization ? publicationAuthorizationSummary(authorization)[0] : unknown;
+      const grant = power?.enabled ? "按操作核对" : unknown;
       return {
         service: !registered ? "待登记" : power?.enabled === true ? "可用" : power?.enabled === false ? "已暂停" : unknown,
         account: !power ? unknown : power.login_saved ? "登录资料已保存" : "待登录",
         grant,
         state: !power ? "not_connected" : power.enabled ? "on" : "off",
         connected: power?.login_saved === true,
-        capabilities: [["作品发布", grant, "发布结果按任务核对。"]],
+        capabilities: [["本人作品与评论", grant, "登录后同步本人作品，互动按账号授权执行。"]],
       };
     }
     return {
@@ -6642,8 +6632,7 @@
         const result = await Promise.allSettled([
           request("/api/local/apps/bilibili/public"),
           request("/api/local/apps/bilibili/publication-authorization"),
-          request("/api/local/apps/bilibili/power"),
-          loadBilibiliWork(current, current.bilibiliWork.cursors)
+          request("/api/local/apps/bilibili/power")
         ]);
         if (current !== apps || appSessionExpired(result)) return;
         bilibili = result[0];
@@ -6726,16 +6715,11 @@
     initializing: ["等待上传凭证", "等待确认原上传是否已初始化。"],
     uploading: ["分片上传", "已确认的分片会保留。"],
     merging: ["等待合并回执", "全部分片已确认，合并结果待核对。"],
-    merged: ["上传已合并", "可从原上传继续投稿。"],
+    merged: ["上传已合并", "平台投稿已暂停，请核对原记录。"],
     posting: ["投稿结果待核对", "平台尚未返回原投稿的稿件编号。"],
     part_pending: ["分片结果待核对", "有一个分片没有回执，后续上传已暂停。"],
   };
   const publicationActions = { review: "审核作品", resume: "继续任务", status: "查询状态", cancel: "停止后续" };
-  const publicationReview = window.createPublicationReview({ request, onChange: (updated) => {
-    const app = updated.target?.app_id;
-    if (app) return loadPublicationWork(apps, app, publicationWork(apps, app).cursors);
-  } });
-  $("#chat-publication-review").addEventListener("click", () => void publicationReview.list());
   function publicationStatus(task) {
     if (task.state === "failed" && task.progress?.stage === "rejected") return ["未提交成功", "本次发布已被拒绝。"];
     const normal = publicationStates[task.state] || publicationStates.awaiting_receipt;
@@ -6772,213 +6756,6 @@
     return value && typeof value.revision === "string" && ["unconfigured", "legacy", "ready", "disabled", "expired"].includes(value.state) &&
       typeof value.verified === "boolean" && typeof value.enabled === "boolean";
   }
-  function bilibiliAuthorizeURL(value) {
-    if (typeof value !== "string") return "";
-    try {
-      const url = new URL(value);
-      return url.origin === "https://account.bilibili.com" && !url.username && !url.password && !url.hash &&
-        url.pathname === "/pc/account-pc/auth/oauth" ? url.href : "";
-    } catch (_) { return ""; }
-  }
-  function publicationOAuthNote(authorization) {
-    if (authorization?.refresh_available) return "当前授权有效，可按需手动续期。";
-    return "填写开放平台已登记的回调地址，并在 B 站勾选账号查询和视频投稿权限。";
-  }
-  function bilibiliOAuthForm(current) {
-    const authorization = current.bilibiliAuthorization;
-    const flow = current.bilibiliOAuth;
-    const panel = appElement("details", "", "publication-oauth");
-    panel.append(appElement("summary", "网页授权"));
-    const form = appElement("form", "", "publication-oauth-form");
-    const note = appElement("p", publicationOAuthNote(authorization), "publication-authorization-note");
-    const clientID = document.createElement("input");
-    clientID.name = "client_id"; clientID.autocomplete = "off"; clientID.required = true; clientID.placeholder = "B 站 Client ID"; clientID.setAttribute("aria-label", "OAuth Client ID");
-    const appSecret = document.createElement("input");
-    appSecret.name = "app_secret"; appSecret.type = "password"; appSecret.autocomplete = "new-password"; appSecret.required = true; appSecret.placeholder = "App Secret"; appSecret.setAttribute("aria-label", "OAuth App Secret");
-    const redirectURI = document.createElement("input");
-    redirectURI.name = "redirect_uri"; redirectURI.type = "url"; redirectURI.autocomplete = "off"; redirectURI.required = true; redirectURI.placeholder = "https://…/callback"; redirectURI.setAttribute("aria-label", "回调地址");
-    const enabled = document.createElement("input");
-    enabled.type = "checkbox"; enabled.name = "enabled"; enabled.checked = Boolean(authorization?.enabled);
-    const enabledLabel = appElement("label", "", "switch-row");
-    enabledLabel.append(enabled, appElement("span", "完成授权后启用发布授权"));
-    const begin = appElement("button", flow.saving ? "正在生成…" : "生成授权链接", "button compact secondary");
-    begin.type = "submit"; begin.disabled = !authorization || flow.saving;
-    const actions = appElement("div", "", "app-worker-actions"); actions.append(begin);
-    for (const [field, label] of [[clientID, "Client ID"], [appSecret, "App Secret"], [redirectURI, "回调地址"]]) {
-      field.id = `bilibili-oauth-${field.name}`;
-      const labelNode = appElement("label", label); labelNode.htmlFor = field.id; form.append(labelNode, field);
-    }
-    form.append(note, enabledLabel, actions);
-    const callback = document.createElement("input");
-    callback.type = "url"; callback.autocomplete = "off"; callback.required = true; callback.placeholder = "粘贴浏览器返回的完整回调地址"; callback.setAttribute("aria-label", "完整回调地址");
-    const complete = appElement("button", "完成网页授权", "button compact primary"); complete.type = "button";
-    const callbackActions = appElement("div", "", "app-worker-actions"); callbackActions.append(complete);
-    const callbackBlock = appElement("div", "", "publication-oauth-callback");
-    const link = appElement("a", "在浏览器中打开 B 站授权", "button compact quiet");
-    link.target = "_blank"; link.rel = "noopener noreferrer";
-    const copy = appElement("button", "复制授权链接", "button compact quiet"); copy.type = "button";
-    copy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(flow.authorizeURL); appFeedback("授权链接已复制，可粘贴到浏览器打开。"); }
-      catch (_) { appFeedback("无法自动复制，请使用上方链接或手动复制。", true); }
-    });
-    const expiration = appElement("p", "", "publication-reference");
-    const showCallback = () => {
-      callbackBlock.hidden = !flow.authorizeURL;
-      callback.disabled = callbackBlock.hidden;
-      if (!flow.authorizeURL) return;
-      link.href = flow.authorizeURL;
-      expiration.textContent = `授权链接有效至：${new Date(flow.expiresAt).toLocaleString()}`;
-    };
-    callbackBlock.append(appElement("p", "在浏览器完成授权后，把地址栏中的完整回跳地址粘贴到这里。"), expiration, link, copy, callback, callbackActions);
-    showCallback();
-    form.append(callbackBlock);
-    panel.append(form);
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (!authorization || current !== apps || flow.saving) return;
-      const credentials = { client_id: clientID.value, app_secret: appSecret.value, redirect_uri: redirectURI.value, enabled: enabled.checked };
-      clientID.value = appSecret.value = redirectURI.value = "";
-      flow.authorizeURL = flow.expiresAt = callback.value = "";
-      showCallback();
-      flow.saving = true; begin.disabled = true;
-      try {
-        const value = await request("/api/local/apps/bilibili/publication-oauth", { method: "POST", body: JSON.stringify({ action: "begin", revision: authorization.revision, ...credentials }) });
-        if (current !== apps) return;
-        const authorizeURL = bilibiliAuthorizeURL(value.authorize_url);
-        if (!authorizeURL || !Number.isFinite(Date.parse(value.expires_at))) throw new Error("授权链接返回格式无效，请重新生成。");
-        flow.authorizeURL = authorizeURL; flow.expiresAt = value.expires_at;
-        showCallback();
-        callback.focus();
-      } catch (error) { if (current === apps && !appSessionExpired([{ status: "rejected", reason: error }])) { current.bilibiliAuthorizationError = error.message; appFeedback(error.message, true); } }
-      finally { flow.saving = false; begin.disabled = false; }
-    });
-    complete.addEventListener("click", async () => {
-      if (!flow.authorizeURL || current !== apps || flow.saving || !callback.reportValidity()) return;
-      const callbackURL = callback.value; callback.value = ""; flow.saving = true; complete.disabled = true;
-      try {
-        const value = await request("/api/local/apps/bilibili/publication-oauth", { method: "POST", body: JSON.stringify({ action: "complete", callback_url: callbackURL }) });
-        if (current !== apps) return;
-        if (!validPublicationAuthorization(value)) throw new Error("发布授权状态返回格式无效，请刷新后重试。");
-        current.bilibiliAuthorization = value; flow.authorizeURL = flow.expiresAt = ""; flow.saving = false;
-        appFeedback(value.enabled ? "网页授权已完成并启用。" : "网页授权已完成，但目前未启用。"); await loadApps();
-      } catch (error) { if (current === apps && !appSessionExpired([{ status: "rejected", reason: error }])) { current.bilibiliAuthorizationError = error.message; appFeedback(error.message, true); } }
-      finally { callback.value = ""; flow.saving = false; complete.disabled = false; }
-    });
-    callback.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); complete.click(); }
-    });
-    return panel;
-  }
-  function publicationRefreshButton(current, authorization) {
-    if (!authorization?.refresh_available || authorization.refresh_pending) return null;
-    const button = appElement("button", current.bilibiliAuthorizationSaving ? "正在续期…" : "手动续期", "button compact quiet"); button.type = "button"; button.disabled = current.loading || current.bilibiliAuthorizationSaving;
-    button.addEventListener("click", async () => {
-      if (current !== apps || current.loading || current.bilibiliAuthorizationSaving) return;
-      current.bilibiliAuthorizationSaving = true; updatePublicationRow(current);
-      try {
-        const value = await request("/api/local/apps/bilibili/publication-oauth", { method: "POST", body: JSON.stringify({ action: "refresh", revision: authorization.revision }) });
-        if (!validPublicationAuthorization(value)) throw new Error("发布授权状态返回格式无效，请刷新后重试。");
-        current.bilibiliAuthorization = value; appFeedback(value.refresh_pending ? "续期不可用，需要重新网页授权。" : "发布授权已手动续期。"); await loadApps();
-      } catch (error) {
-        if (current === apps && !appSessionExpired([{ status: "rejected", reason: error }])) {
-          appFeedback(error.message, true);
-          await loadApps();
-        }
-      }
-      finally { current.bilibiliAuthorizationSaving = false; if (current === apps) updatePublicationRow(current); }
-    });
-    return button;
-  }
-  function bilibiliAuthorizationForm(current) {
-    const authorization = current.bilibiliAuthorization;
-    const panel = appElement("details", "", "publication-authorization");
-    panel.open = false;
-    const summary = appElement("summary", "登记发布授权");
-    panel.append(summary);
-    const form = appElement("form", "", "publication-authorization-form");
-    const intro = appElement("p", "账号核验需要 USER_INFO 授权。视频投稿另需 B 站批准 ARC_BASE 权限。", "publication-authorization-note");
-    const clientID = document.createElement("input");
-    clientID.name = "client_id";
-    clientID.autocomplete = "off";
-    clientID.required = true;
-    clientID.placeholder = "B 站 Client ID";
-    clientID.setAttribute("aria-label", "Client ID");
-    const appSecret = document.createElement("input");
-    appSecret.name = "app_secret";
-    appSecret.type = "password";
-    appSecret.autocomplete = "new-password";
-    appSecret.required = true;
-    appSecret.placeholder = "App Secret";
-    appSecret.setAttribute("aria-label", "App Secret");
-    const accessToken = document.createElement("input");
-    accessToken.name = "access_token";
-    accessToken.type = "password";
-    accessToken.autocomplete = "new-password";
-    accessToken.required = true;
-    accessToken.placeholder = "Access Token";
-    accessToken.setAttribute("aria-label", "Access Token");
-    const expiresAt = document.createElement("input");
-    expiresAt.name = "expires_at";
-    expiresAt.type = "datetime-local";
-    expiresAt.required = true;
-    expiresAt.setAttribute("aria-label", "凭据到期时间");
-    const enabled = document.createElement("input");
-    enabled.type = "checkbox";
-    enabled.name = "enabled";
-    enabled.checked = Boolean(authorization?.enabled);
-    const enabledLabel = appElement("label", "", "switch-row");
-    enabledLabel.append(enabled, appElement("span", "完成核验后启用发布授权"));
-    const actions = appElement("div", "", "app-worker-actions");
-    const verify = appElement("button", current.bilibiliAuthorizationSaving ? "正在核验…" : "核验并登记", "button compact secondary");
-    verify.type = "submit";
-    verify.disabled = !authorization || current.bilibiliAuthorizationSaving;
-    const reset = appElement("button", "清空输入", "button compact quiet");
-    reset.type = "reset";
-    reset.disabled = current.bilibiliAuthorizationSaving;
-    actions.append(verify, reset);
-    const fields = [[clientID, "Client ID"], [appSecret, "App Secret"], [accessToken, "Access Token"], [expiresAt, "凭据到期时间（本地时间）"]];
-    form.append(intro);
-    for (const [field, label] of fields) {
-      field.id = `bilibili-publication-${field.name}`;
-      const labelNode = appElement("label", label);
-      labelNode.htmlFor = field.id;
-      form.append(labelNode, field);
-    }
-    form.append(enabledLabel, actions);
-    form.addEventListener("reset", () => { window.setTimeout(() => { clientID.value = appSecret.value = accessToken.value = expiresAt.value = ""; }, 0); });
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (!authorization || current !== apps || current.bilibiliAuthorizationSaving) return;
-      const expires = new Date(expiresAt.value);
-      if (!Number.isFinite(expires.getTime())) { appFeedback("请填写有效的凭据到期时间。", true); return; }
-      const credentials = { client_id: clientID.value, app_secret: appSecret.value, access_token: accessToken.value };
-      // Do not leave credentials in a visible control while the request is pending.
-      clientID.value = appSecret.value = accessToken.value = expiresAt.value = "";
-      current.bilibiliAuthorizationSaving = true;
-      current.bilibiliAuthorizationError = "";
-      verify.disabled = reset.disabled = true;
-      try {
-        const value = await request("/api/local/apps/bilibili/publication-authorization", { method: "POST", body: JSON.stringify({ action: "verify", revision: authorization.revision, ...credentials, expires_at: expires.toISOString(), enabled: enabled.checked }) });
-        if (current !== apps) return;
-        if (!validPublicationAuthorization(value)) throw new Error("发布授权状态返回格式无效，请刷新后重试。");
-        current.bilibiliAuthorization = value;
-        clientID.value = appSecret.value = accessToken.value = expiresAt.value = "";
-        appFeedback(value.enabled ? "发布授权已核验并登记。" : "发布授权已核验，但目前未启用。");
-        await loadApps();
-      } catch (error) {
-        if (current !== apps || appSessionExpired([{ status: "rejected", reason: error }])) return;
-        current.bilibiliAuthorizationError = error.message;
-        appFeedback(error.message, true);
-      } finally {
-        clientID.value = appSecret.value = accessToken.value = expiresAt.value = "";
-        current.bilibiliAuthorizationSaving = false;
-        verify.disabled = reset.disabled = false;
-        if (current === apps) updatePublicationRow(current);
-      }
-    });
-    panel.append(form);
-    return panel;
-  }
   function publicationDisableButton(current, authorization) {
     if (!authorization || !authorization.enabled) return null;
     const button = appElement("button", current.bilibiliAuthorizationSaving ? "正在停用…" : "停用发布授权", "button compact quiet");
@@ -7010,25 +6787,15 @@
     if (!current.registered?.some((item) => item.id === "bilibili")) return null;
     const work = current.bilibiliWork;
     const authorization = current.bilibiliAuthorization;
-    const [title, note] = publicationAuthorizationSummary(authorization);
+
     const row = appElement("section", "", "app-layer publication-layer");
     row.id = "bilibili-publication";
     row.setAttribute("aria-labelledby", "bilibili-publication-heading");
     row.setAttribute("aria-busy", String(work.reading));
-    const heading = appElement("h5", "创作发布");
+    const heading = appElement("h5", "历史记录");
     heading.id = "bilibili-publication-heading";
     const detail = appElement("div", "", "publication-detail");
-    detail.append(appElement("strong", title), appElement("p", note));
-    if (authorization?.expires_at) {
-      const expiry = new Date(authorization.expires_at);
-      if (Number.isFinite(expiry.getTime())) detail.append(appElement("p", `凭据到期：${expiry.toLocaleString()}`, "publication-reference"));
-    }
-    if (current.bilibiliAuthorizationError) detail.append(appElement("p", current.bilibiliAuthorizationError, "publication-feedback is-warn"));
-    if (authorization?.refresh_pending) detail.append(appElement("p", "登录状态需要重新网页授权；不会自动重试刷新。", "publication-feedback is-warn"));
-    detail.append(bilibiliOAuthForm(current));
-    detail.append(bilibiliAuthorizationForm(current));
-    const refresh = publicationRefreshButton(current, authorization);
-    if (refresh) detail.append(refresh);
+    detail.append(appElement("p", "平台投稿已暂停。可核对历史任务或停用旧授权。"));
     const disable = publicationDisableButton(current, authorization);
     if (disable) detail.append(disable);
     detail.append(publicationTasksPanel(current, "bilibili", "B 站"));
@@ -7229,7 +6996,7 @@
     const buttons = appElement("div", "", "publication-actions");
     const available = Array.isArray(task.available_actions) ? task.available_actions : [];
     for (const [action, label] of Object.entries(publicationActions)) {
-      if (!available.includes(action)) continue;
+      if (!["status", "cancel"].includes(action) || !available.includes(action)) continue;
       if (appID === "douyin" && douyinIsDetached(current) && action !== "cancel") continue;
       if (action === "resume" && task.progress?.stage === "part_pending") continue;
       const button = appElement("button", label, `button compact ${action === "review" ? "primary" : "quiet"}`);
@@ -7237,7 +7004,7 @@
       button.dataset.action = action;
       // Cancellation remains possible while an upload request is running.
       button.disabled = Boolean(pending?.has(action) || (pending?.size && action !== "cancel"));
-      button.addEventListener("click", () => action === "review" ? publicationReview.open(appID, task.job_id) : applyPublicationAction(current, task, action, appID));
+      button.addEventListener("click", () => applyPublicationAction(current, task, action, appID));
       buttons.append(button);
     }
     if (appID === "bilibili" && available.includes("reconcile") && task.state === "awaiting_receipt" && task.progress?.stage === "posting" && !task.remote_id) {
@@ -8694,7 +8461,11 @@
   function scheduleAgentToolRun(view) {
     window.clearTimeout(view.timer);
     if (activeView !== "project-tools" || projectTools.panel !== "agent" || view.run?.state !== "running") return;
-    view.timer = window.setTimeout(() => { void updateAgentToolRun(view, false); }, 900);
+    const elapsed = Date.now() - new Date(view.run.started).getTime();
+    const delay = document.hidden ? 15000 : elapsed > 60000 ? 5000 : elapsed > 10000 ? 2000 : 900;
+    view.timer = window.setTimeout(() => {
+      if (projectTools.agent === view && activeView === "project-tools" && projectTools.panel === "agent") void updateAgentToolRun(view, false);
+    }, delay);
   }
   async function updateAgentToolRun(view, cancel) {
     const current = view.detailRequest;
@@ -8753,11 +8524,6 @@
     panel.setAttribute("aria-busy", "true");
     $("#project-tools-refresh").disabled = true;
     if (!panel.childElementCount) panel.append(appElement("p", "正在读取应用工具…", "project-tools-empty"));
-    const labels = {
-      wechat: ["会话与消息读取", "文字、图片、语音、视频和文件收发", "通讯录与群管理", "视频号账号内解析"],
-      douyin: ["作品、评论与网页内容读取", "点赞；评论回复待核验", "创作者作品管理与发布"],
-      bilibili: ["稿件与评论读取", "账号授权与视频发布"]
-    };
     const wechatLabels = { "share-reader": "微信分享解析", "music": "微信音乐与投递" };
     try {
       const [catalog, config, registration, grants] = await Promise.allSettled([
@@ -8789,11 +8555,19 @@
         if (app.switch !== "on") {
           const note = app.switch === "off" ? "应用已暂停。可在应用中心恢复授权。" :
             app.switch === "not_connected" ? "尚未连接账号，请在工作台配置账号与权限。" : "应用状态暂不可用，请刷新。";
-          card.append(head, appElement("p", note, "local-vision-note"));
-          return card;
+          card.append(appElement("p", note, "local-vision-note"));
         }
         const capabilities = appElement("ul", "", "app-tool-capabilities");
-        for (const label of labels[app.id] || []) capabilities.append(appElement("li", label));
+        const entries = app.capabilities || [];
+        const names = {"events.read":"事件读取","messages.read":"消息读取","send.text":"文字发送","send.quoted_text":"引用回复","send.image":"图片发送","send.voice":"语音发送","send.video":"视频发送","send.file":"文件发送","groups.list":"群列表","share.read":"微信分享读取"};
+        for (const entry of entries) {
+          const label = names[entry.id] || entry.description || entry.id;
+          const state = ({"ready":"按授权执行","migration-pending":"兼容入口","synthetic-verified":"模拟已验"})[entry.implementation] || "需核对";
+          const item = appElement("li", label + " · " + state);
+          item.title = [entry.id, ...(entry.permissions || [])].join(" · ");
+          capabilities.append(item);
+        }
+        if (!entries.length) capabilities.append(appElement("li", "当前版本未提供可核对的能力清单。"));
         card.append(head, appElement("p", "工作台功能范围，实际操作以当前账号授权为准。", "local-vision-note"), capabilities);
         if (app.id === "wechat" && config.status === "fulfilled") {
           for (const live of config.value.wechat || []) {
@@ -8805,7 +8579,7 @@
         }
         if (app.id === "wechat") {
           if (config.status === "rejected") card.append(appElement("p", "微信独有工具状态暂不可读；公共工具请在“公共工具”标签管理。", "local-vision-note"));
-          else if (!config.value.wechat?.length) card.append(appElement("p", "微信当前没有独有工具；文档工坊、分享读取、媒体理解、音乐等公共工具请在“公共工具”标签管理。", "local-vision-note"));
+          else if (!config.value.wechat?.length) card.append(appElement("p", "微信账号和会话权限由微信工作台管理。通用能力在“公共工具”中管理。", "local-vision-note"));
         }
         return card;
       });
@@ -8897,6 +8671,17 @@
       });
       return card;
     }));
+    if (current.activity?.length) {
+      const details = appElement("details", "", "app-tool-settings-summary");
+      details.append(appElement("summary", "工作站聊天工具调用 · 本次启动"));
+      const outcomes = {returned:"已返回",failed:"失败",cancelled:"已取消",timeout:"超时"};
+      for (const row of current.activity) {
+        const label = [row.app || "工作站", row.name, row.calls + " 次", row.failed + " 次异常", "累计 " + row.milliseconds + " ms", "返回 " + row.bytes + " 字节", "最近 " + new Date(row.last).toLocaleString() + " " + (outcomes[row.result] || "")];
+        details.append(appElement("p", label.join(" · ")));
+      }
+      details.append(appElement("small", "统计已发现工具的调用。模型 Token 以执行回合用量为准。"));
+      list.append(details);
+    }
     const selected = current.tools.find((tool) => tool.id === current.openID);
     if (selected && $("#tool-dialog").open) renderProjectToolDialog(selected);
   }
@@ -9902,6 +9687,7 @@
       if (current !== projectTools) return;
       state.toolGrants = grants;
       current.wechatTargets = wechat ? (wechat.targets || []) : null;
+      current.activity = payload.activity || [];
       current.tools = Array.isArray(payload.tools) ? payload.tools.filter((tool) => tool && typeof tool.id === "string" && (tool.directory_package === true || tool.installed || tool.native_project?.revision || tool.native_comfy || tool.native_rvc || tool.native_voice || tool.native_media || tool.native_asr || tool.native_tts || tool.native_reader || tool.native_audio || tool.native_document || tool.native_document_output || tool.catalog_state === "duplicate")) : [];
       for (const id of payload.duplicate_ids || []) {
         if (!current.tools.some((tool) => tool.id === id)) current.tools.push({ id, name: id, catalog_state: "duplicate" });

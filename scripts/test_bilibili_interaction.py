@@ -45,7 +45,7 @@ def exercise(browser, root, exe, model):
         expect(terms).to_have_value("第二 子回复")
         expect(page.locator("#model")).to_have_value("test-model")
         click(page, "保存设置")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         click(page, "刷新评论")
         expect(page.locator(".cw-comment")).to_have_count(4)

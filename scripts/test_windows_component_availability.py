@@ -53,7 +53,7 @@ def verify_comment_download(browser, static):
 
     page.route("**/*", respond)
     page.goto("https://workbench.invalid/workbench/bilibili")
-    page.get_by_role("button", name="作品与发布").click()
+    page.get_by_role("button", name="作品管理").click()
     with page.expect_download() as download:
         page.get_by_role("button", name="导出离线评论").click()
     result = download.value
@@ -347,7 +347,11 @@ def verify_bilibili_registration(origin, *, mounted, enabled):
         panel = page.locator("#app-tools-panel")
         expect(panel.locator(".app-tool-group")).to_have_count(3)
         expect(panel.locator(".app-tool-group button")).to_have_count(int(mounted))
-        expect(panel.locator(".app-tool-capabilities")).to_have_count(int(enabled))
+        # A paused app retains its manifest. Its grant and power are independent.
+        expect(panel.locator(".app-tool-capabilities")).to_have_count(int(mounted))
+        if mounted:
+            expect(panel.locator(".app-tool-capabilities")).to_contain_text("公开稿件")
+            expect(panel.locator(".app-tool-capabilities")).not_to_contain_text("上传单个 MP4")
         if not mounted:
             expect(panel).to_contain_text("仅有源码副本")
         elif not enabled:

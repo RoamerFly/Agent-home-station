@@ -72,7 +72,7 @@ def exercise(browser, folder, package, exe):
         with launch(browser, exe, folder) as page:
             account(page)
             connect(page, "first", "101")
-            click(page, "作品与发布")
+            click(page, "作品管理")
             click(page, "刷新作品")
             click(page, "刷新评论")
             first = page.locator(".cw-public-comments .cw-comment").filter(has_text="第一条")

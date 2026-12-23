@@ -28,6 +28,7 @@ func verifiedPublicationFixture(t *testing.T) *localHomeFixture {
 func webPublicationFixture(t *testing.T) (*localHomeFixture, *localDouyinWebPublication, localDouyinWebAccess, apphost.ConnectionRef) {
 	t.Helper()
 	f, _ := newLocalDouyinWebFixture(t)
+	f.handler.chat.legacySubmission = true // isolated historical transport
 	initializeDouyinWeb(t, f)
 	_, view := f.request("POST", localDouyinWebRoute, map[string]any{"action": "begin", "revision": 0, "approve_profile": true}, true)
 	_, view = f.request("POST", localDouyinWebRoute, map[string]any{"action": "confirm", "revision": view["revision"], "attempt_id": view["attempt_id"]}, true)

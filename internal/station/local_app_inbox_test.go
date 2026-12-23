@@ -360,6 +360,7 @@ func TestLocalInboxReloginDetachAndRemovalResetAgentGrant(t *testing.T) {
 	for _, action := range []string{"begin", "begin_creator", "begin_creator_works", "detach", "clear", "revoke"} {
 		t.Run(action, func(t *testing.T) {
 			f, _, view := syntheticNoticeFixture(t, true)
+			f.handler.chat.legacySubmission = action == "begin_creator" // historical notice grant
 			if action == "begin_creator" || action == "begin_creator_works" {
 				preparation := map[string]any{"action": "set_publish", "revision": view["revision"], "allow_publish": true}
 				if action == "begin_creator_works" {

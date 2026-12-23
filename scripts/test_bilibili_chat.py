@@ -126,7 +126,7 @@ def exercise(browser, root, exe, package, model):
         expect(page.get_by_role("button", name="读取本机作品")).to_be_disabled()
         account(page)
         connect(page, "first", "101")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         click(page, "刷新作品")
         click(page, "刷新评论")
         expect(page.locator(".cw-comment")).to_have_count(1)

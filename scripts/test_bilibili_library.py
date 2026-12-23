@@ -144,7 +144,7 @@ def connect(page, value, mid):
 
 
 def read_comments(page, mid, sync=False):
-    click(page, "作品与发布")
+    click(page, "作品管理")
     if sync:
         click(page, "刷新作品")
     expect(page.locator(".cw-work-row")).to_contain_text("本机作品" + mid)
@@ -232,7 +232,7 @@ def exercise(browser, root, exe, model):
         account(page)
         click(page, "断开账号")
         expect(page.locator(".cw-account-page")).to_contain_text("已断开账号")
-        click(page, "作品与发布")
+        click(page, "作品管理")
         expect(page.locator(".cw-work-row")).to_have_count(0)
         account(page)
         connect(page, "first", "101")

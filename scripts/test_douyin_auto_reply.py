@@ -47,7 +47,7 @@ def configure(page, endpoint, source, inherit=True):
 
 
 def start(page, source, inherit):
-    click(page, "作品与发布")
+    click(page, "作品管理")
     control = page.get_by_role("button", name="自动回复", exact=True)
     expect(control).to_be_enabled()
     expect(page.get_by_role("button", name="自动点赞", exact=True)).to_be_disabled()
@@ -113,7 +113,7 @@ def exercise(browser, package, exe, fixture, root, model, output):
                         assert model.pending.wait(6)
                         configure(page, endpoint, "station")
                         model.resume.set()
-                    click(page, "作品与发布")
+                    click(page, "作品管理")
                     if stopped:
                         expect(page.get_by_role("button", name="自动回复", exact=True)).to_have_attribute("aria-pressed", "false", timeout=12000)
                         expect(page.locator("[data-auto-status]")).to_contain_text("自动回复已停止")
@@ -131,7 +131,7 @@ def exercise(browser, package, exe, fixture, root, model, output):
                     before = (folder / "browser.log").read_bytes()
                 station.close()
             with launch(browser, exe, cache) as page:
-                click(page, "作品与发布")
+                click(page, "作品管理")
                 control = page.get_by_role("button", name="自动回复", exact=True)
                 expect(control).to_be_enabled()
                 expect(control).to_have_attribute("aria-pressed", "false")
