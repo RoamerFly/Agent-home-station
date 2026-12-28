@@ -222,8 +222,10 @@ func (s *localProjectTools) publicToolIDs() map[string]struct{} {
 // Only the owner-facing catalog and explicit status queries probe this service.
 // Never turn a compatibility login into a worker grant or catalog permission.
 type compatibilityStatus struct {
-	Online     bool `json:"online"`
-	BotRunning bool `json:"bot_running"`
+	AuthRequired bool `json:"auth_required,omitempty"`
+	Polling      bool `json:"polling,omitempty"`
+	Online       bool `json:"online"`
+	BotRunning   bool `json:"bot_running"`
 }
 
 func (s *localProjectTools) compatibilityWechat(ctx context.Context) *compatibilityStatus {
@@ -244,11 +246,12 @@ func (s *localProjectTools) compatibilityWechat(ctx context.Context) *compatibil
 		Native struct {
 			Authenticated *bool
 			Connection    string
+			Transport     string `json:"incoming_transport"`
 		}
 		Bot struct{ State string }
 	}
 	if json.Unmarshal(raw, &v) != nil || v.Native.Authenticated == nil || v.Native.Connection == "" || v.Bot.State == "" {
 		return nil
 	}
-	return &compatibilityStatus{Online: *v.Native.Authenticated && v.Native.Connection == "online", BotRunning: v.Bot.State == "running"}
+	return &compatibilityStatus{AuthRequired: v.Native.Connection == "auth_required", Polling: v.Native.Connection == "online" && v.Native.Transport == "heartbeat_polling", Online: *v.Native.Authenticated && v.Native.Connection == "online", BotRunning: v.Bot.State == "running"}
 }

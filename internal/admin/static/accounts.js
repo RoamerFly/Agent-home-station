@@ -7,7 +7,7 @@
  function display(id,fallback){return names.get(id)||fallback||id||'名称未同步';}
  function url(path){const target=new URL(path,location.origin);if(target.origin===location.origin&&target.pathname.startsWith('/api/')&&selected)target.searchParams.set('account',selected);return target.pathname+target.search+target.hash;}
  function choose(id,section){if(!id||id===selected&&!section)return;const target=new URL(location.href);target.searchParams.set('account',id);if(section)target.hash=section;location.assign(target.href);}
- const connections={online:'微信在线',reconnecting:'正在重连',disconnected:'未登录',unavailable:'服务不可用'},bots={running:'Agent 运行中',waiting_login:'Agent 等待登录',station_reconnect:'工作站待重连',account_busy:'另一工作台运行中',identity_unverified:'身份待核对',disabled:'Agent 已暂停',error:'Agent 异常',draining:'更新收尾中',drained:'等待更新'};
+ const connections={auth_required:'微信需重新认证，请检查手机子设备登录提示',online:'微信在线',reconnecting:'正在重连',disconnected:'未登录',unavailable:'服务不可用'},bots={running:'Agent 运行中',waiting_login:'Agent 等待登录',station_reconnect:'工作站待重连',account_busy:'另一工作台运行中',identity_unverified:'身份待核对',disabled:'Agent 已暂停',error:'Agent 异常',draining:'更新收尾中',drained:'等待更新'};
  function render(){
   const select=$('#account-select'),list=$('#account-list');if(!select||!list)return;
   const active=rows.find(x=>x.id===selected);select.replaceChildren();list.replaceChildren();
@@ -16,7 +16,7 @@
    const option=document.createElement('option');option.value=item.id;option.textContent=item.name+suffix;option.selected=item.id===selected;select.append(option);
    const row=document.createElement('article');row.className='account-row'+(item.id===selected?' selected':'');
    const info=document.createElement('div');info.className='account-info';const title=document.createElement('strong');title.textContent=item.name+suffix;
-   const status=document.createElement('span');status.className='account-status';status.textContent=(connections[item.native?.connection]||'状态未知')+' · '+(bots[item.bot?.state]||item.bot?.state||'Agent 已暂停');
+   const status=document.createElement('span');status.className='account-status';status.textContent=(item.native?.connection==='online'&&item.native?.incoming_transport==='heartbeat_polling'?'微信轮询中':connections[item.native?.connection]||'状态未知')+' · '+(bots[item.bot?.state]||item.bot?.state||'Agent 已暂停');
    const detail=document.createElement('div');detail.className='account-note';if(item.label&&item.label!==item.name){const note=document.createElement('small');note.textContent='备注：'+item.label;detail.append(note)}
    if(item.load_error){const error=document.createElement('span');error.className='error';error.textContent=item.load_error;info.append(error)}
    info.append(title,status,detail);

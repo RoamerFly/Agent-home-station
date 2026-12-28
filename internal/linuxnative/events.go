@@ -19,11 +19,52 @@ type Event struct {
 	Cursor string `json:"cursor"`
 	Kind   string `json:"kind"`
 	Data   struct {
-		MessageID string `json:"messageId"`
-		ThreadID  string `json:"threadId"`
-		Direction string `json:"direction"`
-		Origin    string `json:"origin"`
+		MessageID  string    `json:"messageId"`
+		ThreadID   string    `json:"threadId"`
+		PushState  eventWord `json:"state,omitempty"`
+		PushReason eventWord `json:"reason,omitempty"`
+		Direction  string    `json:"direction"`
+		Origin     string    `json:"origin"`
 	} `json:"data"`
+}
+
+// Other event types may use non-string values under these keys.
+type eventWord string
+
+func (w *eventWord) UnmarshalJSON(raw []byte) error {
+	*w = ""
+	var v string
+	if len(raw) <= 64 && json.Unmarshal(raw, &v) == nil {
+		switch v {
+		case "connected", "notified", "auth_required", "reconnecting":
+			*w = eventWord(v)
+		}
+	}
+	return nil
+}
+
+// Only consume validated event metadata already read by this account's worker.
+func (s *Sender) observePush(items []Event) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	for _, e := range items {
+		if e.Kind != "account.push" {
+			continue
+		}
+		n, err := cursor(e.Cursor)
+		if err != nil || n <= s.pushCursor {
+			continue
+		}
+		s.pushCursor = n
+		switch e.Data.PushState {
+		case "connected", "notified":
+			s.pushAuthRequired = false
+		case "reconnecting":
+			if e.Data.PushReason == "auth_required" {
+				s.pushAuthRequired = true
+			}
+		}
+	}
 }
 
 type EventPage struct {
@@ -204,6 +245,7 @@ func (s *Sender) Events(ctx context.Context, after string) (EventPage, error) {
 			return EventPage{}, err
 		}
 	}
+	s.observePush(page.Items)
 	return page, nil
 }
 

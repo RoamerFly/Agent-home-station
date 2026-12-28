@@ -14,6 +14,7 @@ import (
 )
 
 type Status struct {
+	PushAuthRequired  bool   `json:"push_auth_required,omitempty"`
 	Authenticated     bool   `json:"authenticated"`
 	Connection        string `json:"connection"`
 	IncomingTransport string `json:"incoming_transport"`
@@ -35,7 +36,13 @@ func (s *Sender) Status(ctx context.Context) (Status, error) {
 	if err := s.readJSON(ctx, s.accountPath(), &raw); err != nil {
 		return Status{Connection: "unavailable"}, err
 	}
-	return Status{Authenticated: raw.Authenticated != nil && *raw.Authenticated, Connection: raw.Connection, IncomingTransport: raw.Transport,
+	s.pushMu.Lock()
+	if raw.Transport == "native_push" {
+		s.pushAuthRequired = false
+	}
+	authRequired := s.pushAuthRequired
+	s.pushMu.Unlock()
+	return Status{PushAuthRequired: authRequired, Authenticated: raw.Authenticated != nil && *raw.Authenticated, Connection: raw.Connection, IncomingTransport: raw.Transport,
 		AccountID: raw.ID, ExecutionScope: raw.ExecutionScope, StorageMode: raw.StorageMode, LoginObserved: raw.Authenticated != nil}, nil
 }
 

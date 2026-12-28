@@ -374,6 +374,10 @@ func consoleNativeStatus(ctx context.Context, service Native) linuxnative.Status
 	if err != nil {
 		return linuxnative.Status{Connection: "unavailable"}
 	}
+	// Keep the saved session distinct from the ability to receive messages.
+	if status.PushAuthRequired {
+		status.Connection = "auth_required"
+	}
 	return status
 }
 

@@ -74,6 +74,17 @@ func TestWorkManagementCompatibilityProjection(t *testing.T) {
 		t.Fatal(string(data))
 	}
 }
+func TestWorkManagementRestrictedWechat(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"native":{"authenticated":true,"connection":"auth_required"},"bot":{"state":"running"}}`))
+	}))
+	defer server.Close()
+	s := &localProjectTools{home: &localHomeService{dataDir: t.TempDir()}, legacyClient: &legacyToolClient{base: server.URL, client: server.Client()}}
+	if v := s.compatibilityWechat(t.Context()); v == nil || v.Online || !v.AuthRequired || !v.BotRunning {
+		t.Fatal(v)
+	}
+}
+
 func TestWorkManagementCounters(t *testing.T) {
 	var a toolActivity
 	a.observe("owner", []mcptools.Tool{{Name: "server_read"}})

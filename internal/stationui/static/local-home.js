@@ -3108,8 +3108,12 @@
     const unknown = "待核对";
     if (id === "wechat") {
       const bridge = apps.catalog?.find((app) => app.id === "wechat")?.compatibility;
+      if (bridge?.auth_required) return {
+        service: bridge.bot_running ? "Bot 运行中" : "Bot 已停止", account: "微信需重新认证", grant: "请查看手机微信子设备登录提示",
+        state: "off", connected: false, capabilities: [],
+      };
       if (bridge?.online) return {
-        service: bridge.bot_running ? "Bot 运行中" : "Bot 已停止", account: "微信已登录", grant: "按会话核对",
+        service: bridge.bot_running ? "Bot 运行中" : "Bot 已停止", account: bridge.polling ? "微信轮询中" : "微信已登录", grant: "按会话核对",
         state: bridge.bot_running ? "on" : "off", connected: true,
         capabilities: [["消息与会话", "微信工作台管理", "在原工作台查看授权、定时任务和回执。"]]
       };

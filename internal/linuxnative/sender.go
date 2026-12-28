@@ -47,14 +47,17 @@ type Config struct {
 
 // Sender implements sending.Engine.
 type Sender struct {
-	namesMu      sync.Mutex
-	names        map[string]nameCacheEntry
-	base         url.URL
-	token        string
-	account      string
-	pollInterval time.Duration
-	readyTimeout time.Duration
-	client       *http.Client
+	pushMu           sync.Mutex
+	pushCursor       int64
+	pushAuthRequired bool
+	namesMu          sync.Mutex
+	names            map[string]nameCacheEntry
+	base             url.URL
+	token            string
+	account          string
+	pollInterval     time.Duration
+	readyTimeout     time.Duration
+	client           *http.Client
 }
 
 type accountStatus struct {
