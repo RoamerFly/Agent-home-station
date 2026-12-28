@@ -9754,6 +9754,28 @@
     if (current === liveSafety && state.home?.initialized && !document.hidden)
       current.timer = window.setTimeout(refreshLiveSafety, current.active ? 2000 : 5000);
   }
+  let protectionTimer, readingProtection = false;
+  async function refreshWechatProtection() {
+    const banner = $("#wechat-protection-alert");
+    if (!banner || !state.home?.initialized || document.hidden || readingProtection) return;
+    clearTimeout(protectionTimer);
+    readingProtection = true;
+    try {
+      const v = await request("/api/local/apps/wechat/protection-summary");
+      if (!v) throw new Error();
+      banner.hidden = !v.active && !v.missed && !v.issues;
+      const summary = [v.active ? `微信有 ${v.active} 个账号保护中，已暂停自动处理。` : "",
+        v.issues ? "部分断开操作未确认。" : "", v.missed ? `${v.missed} 项提醒待核对。` : "",
+        "请打开微信工作台查看。"].join("");
+      if (banner.textContent !== summary) banner.textContent = summary;
+    } catch {
+      if (!banner.hidden) banner.textContent = "微信保护状态暂时无法刷新，之前的异常请在微信工作台核对。";
+    } finally {
+      readingProtection = false;
+      if (!document.hidden) protectionTimer = setTimeout(refreshWechatProtection, 60000);
+    }
+  }
+
   async function refreshLiveSafety() {
     const current = liveSafety;
     if (!state.home?.initialized || document.hidden || current.reading || current.busy) return;
@@ -9874,6 +9896,7 @@
     showHome(home);
     if (home.initialized && home.chat_available !== false) {
       void refreshLiveSafety();
+      void refreshWechatProtection();
       if (activeView === "chat") void loadRecentMemory();
       await Promise.all([loadModel(state.model === null), loadChat(true), activeView === "apps" ? loadApps() : undefined, activeView === "works" ? loadWorks() : undefined, activeView === "project-tools" ? loadProjectTools() : undefined]);
     }
@@ -10646,9 +10669,10 @@
   $("#chat-compress-button").addEventListener("click", () => void runChatHistoryAction("compress"));
   $("#chat-clear-button").addEventListener("click", () => void runChatHistoryAction("clear"));
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { window.clearTimeout(state.chat.poll); state.chat.poll = 0; window.clearTimeout(liveSafety.timer); }
+    if (document.hidden) { clearTimeout(protectionTimer); window.clearTimeout(state.chat.poll); state.chat.poll = 0; window.clearTimeout(liveSafety.timer); }
     else {
       void refreshLiveSafety();
+      void refreshWechatProtection();
       if (activeView === "chat" && state.home?.initialized) void loadChat(true);
       // Timers paused while hidden are re-armed once the window is visible.
       if (activeView === "apps") {

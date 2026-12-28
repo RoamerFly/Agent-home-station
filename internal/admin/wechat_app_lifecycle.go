@@ -15,7 +15,7 @@ var errWechatConnectionPaused = errors.New("wechat_connection_paused")
 func (m *Manager) connectionPaused() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.config.ConnectionPaused
+	return m.config.ConnectionPaused || m.protection.blocked.Load()
 }
 
 func (m *Manager) checkWechatSubmission(ctx context.Context) error {
@@ -63,7 +63,7 @@ func (w wechatCompatibility) SetConnectionRunning(ctx context.Context, connectio
 	cfg := m.runtimeConfig()
 	return apphost.ConnectionLifecycle{
 		ConnectionRef: wechatConnectionRef(item.record.ID), Worker: m.BotStatus().State,
-		WorkerEnabled: cfg.Enabled, SubmissionsPaused: cfg.ConnectionPaused,
+		WorkerEnabled: cfg.Enabled, SubmissionsPaused: m.connectionPaused(),
 	}, nil
 }
 
@@ -73,7 +73,7 @@ func (m *Manager) setConnectionRunning(ctx context.Context, running bool) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if m.draining() {
+	if m.draining() || running && m.protection.blocked.Load() {
 		return apphost.ErrLifecycleConflict
 	}
 	current := m.runtimeConfig()

@@ -111,6 +111,7 @@ type BotStatus struct {
 	LastEvent string `json:"last_event"`
 }
 type Manager struct {
+	protection          accountProtection
 	stationReplyMu      sync.Mutex
 	execution           *wechatExecution
 	executionEpoch      string
@@ -442,7 +443,8 @@ func newManager(dir, stateDir string, native Native, fish *fishidentity.Registry
 			m.log("device_archive_retirement_failed")
 		}
 	}
-	if c.ConnectionPaused {
+	m.initProtection()
+	if c.ConnectionPaused || m.protection.blocked.Load() {
 		m.setState("paused")
 	} else if c.Enabled {
 		m.start(c)
@@ -523,6 +525,9 @@ func (m *Manager) saveLocked(input ConfigInput) (ConfigView, error) {
 	m.mu.Unlock()
 	next := cloneConfig(input.Config)
 	next.ConnectionPaused = previous.ConnectionPaused
+	if m.protection.blocked.Load() {
+		next.Enabled = false
+	}
 	if next.Companion.Name == "" {
 		next.Companion = previous.Companion
 	}
@@ -644,7 +649,7 @@ func (m *Manager) stop() error {
 	m.cancel = nil
 	m.done = nil
 	m.status.State = "disabled"
-	if m.config.ConnectionPaused {
+	if m.config.ConnectionPaused || m.protection.blocked.Load() {
 		m.status.State = "paused"
 	}
 	m.mu.Unlock()
@@ -720,7 +725,7 @@ func (m *Manager) inMemoryModel(c Config) (*deepseek.Client, error) {
 	}}, c.APIKey)
 }
 func (m *Manager) start(c Config) {
-	if c.ConnectionPaused {
+	if c.ConnectionPaused || m.protection.blocked.Load() {
 		m.setState("paused")
 		return
 	}
@@ -869,6 +874,9 @@ func (m *Manager) start(c Config) {
 		}
 		if err != nil {
 			m.setState("error")
+			if botFailureReason(err) == "bot_event_read_failed" {
+				m.tripProtection("event_read_failed", 0)
+			}
 			m.log("bot_stopped_check_connection_or_checkpoint")
 			m.log("bot_runtime_detail_" + botFailureDetail(err))
 			m.log(botFailureReason(err))

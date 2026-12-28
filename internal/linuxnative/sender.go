@@ -50,6 +50,7 @@ type Sender struct {
 	pushMu           sync.Mutex
 	pushCursor       int64
 	pushAuthRequired bool
+	onAuthRequired   func(int64)
 	namesMu          sync.Mutex
 	names            map[string]nameCacheEntry
 	base             url.URL

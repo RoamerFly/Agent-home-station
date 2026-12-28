@@ -833,6 +833,62 @@
   const eventText={bot_started_history_skipped:'机器人已启动，已跳过历史消息',bot_resumed_saved_cursor:'机器人已恢复保存的处理进度',eligible_message_received:'收到符合规则的消息',reply_server_accepted:'回复已被微信服务端接受',message_skipped_cooldown:'消息因冷却时间跳过',model_call_failed_not_retried:'模型调用失败，未自动重试',reply_outcome_unknown_not_retried:'回复结果未知，未自动重试',reply_outcome_unknown_queued_for_reconciliation:'回复结果未知，已进入持久回执核对',reply_failed_not_retried:'回复失败，未自动重试',waiting_for_native_login:'正在等待微信登录',memory_saved:'已保存本地角色记忆',character_silent:'角色选择安静',character_permission_denied:'角色权限不足，未行动',character_budget_limited:'角色预算已用尽',proactive_claimed:'已领取主动发言机会',proactive_silent:'主动发言选择安静',proactive_reply_accepted:'主动回复已被微信服务端接受'};
   Object.assign(eventText,{delivery_memory_conflict:'已发送回复与旧记忆编号冲突，原记录保留',bot_event_read_failed:'微信事件读取失败，请检查连接后启动',bot_state_already_owned:'另一个 Agent 正在使用这些数据',bot_saved_state_unavailable:'处理进度暂不可用，原始数据保留',bot_state_processing_failed:'恢复处理失败，原始数据保留',bot_stopped_check_connection_or_checkpoint:'Agent 已停止，请查看执行记录'});
   function humanEvent(raw,detailed=false){const value=text(raw);const label=eventText[value]||(value?'已记录运行事件':'—');return detailed&&value?label+'（'+value+'）':label}
+  let protectionBusy=false, lastMissed='';
+  async function protectionAction(action,question,extra={}) {
+    if(protectionBusy||!state.status?.account||!confirm(question))return;
+    const account=state.status.account;
+    protectionBusy=true;
+    try {
+      const result=await api('/api/wechat/protection',{method:'POST',json:{action,account,confirm:true,...extra}});
+      if(account!==state.status?.account)return;
+      if(action==='draft') { $('#draft-output').value=result.draft;notice('请核对草稿，尚未发送。');return; }
+      await refreshStatus();
+      if(result.issue)notice(result.issue,true);
+      else notice(action==='release'?'已解除保护，Agent 保持停止。请手动核对连接。':action==='review'?'已标记核对，未发送。':'已暂停连接与收发。');
+    }catch(e){notice(e.message,true)}finally{protectionBusy=false}
+  }
+  function renderProtection(s) {
+    const p=s.protection||{}, active=!!p.active, missed=Object.values(p.missed||{});
+    const reason={auth_required:'微信要求重新认证，请在手机检查子设备登录限制。',event_read_failed:'事件读取失败，无法确认收发状态。',owner:'主人已暂停此账号。',native_paused:'原生自动连接已关闭。',record_error:'账号保护记录异常。'}[p.reason]||'';
+    const message=active?reason+' 已拦截自动收发和任务执行。'+(p.issue||(!p.reason?'正在确认断开状态。':'已保留账号资料和定时任务。')):'暂停后关闭自动连接，保留账号资料和定时任务。';
+    $('#protection-detail').textContent=message;
+    $('#protect-account').disabled=!s.account||active&&!p.issue;
+    $('#protect-account').textContent=active?(p.issue?'重试暂停':'已暂停'):'暂停连接和收发';
+    $('#release-account').hidden=!active||!!p.issue||!p.reason;
+    $('#bot-toggle').disabled=active;
+    $('#start-login').disabled=active;
+    if(active){
+      clearInterval(state.loginTimer);state.loginOp=null;$('#qr-box').hidden=true;
+      $('#status-label').textContent='微信账号保护中';$('#status-dot').className='status-dot bad';
+      $('#native-state').textContent='保护中';$('#native-detail').textContent=reason||'正在暂停';
+      $('#bot-detail').textContent='定时任务已暂停，恢复后不自动补发';
+      $('#wechat-login-state').textContent='请先在手机微信检查安全提示，确认已解除限制后再操作。';
+    }
+    if(active||missed.length){
+      const banner=$('#wechat-connection-warning');
+      banner.hidden=false;
+      banner.textContent=(active?message:'')+(missed.length?' 有 '+missed.length+' 项错过的提醒待核对。':'')+' 请在微信账号页查看账号保护。';
+    }
+    $('#protection-draft').hidden=!active&&!missed.length;
+    $('#draft-generate').hidden=!active&&!missed.length;
+    const key=JSON.stringify(missed);
+    if(key===lastMissed)return;
+    lastMissed=key;
+    const list=$('#protection-missed');list.replaceChildren();
+    for(const item of missed){
+      const row=document.createElement('p'), prepare=document.createElement('button'), review=document.createElement('button');
+      row.textContent='错过提醒 · '+item.title+' · '+new Date(item.due).toLocaleString()+(item.due!==item.last?' 至 '+new Date(item.last).toLocaleString():'')+' ';
+      prepare.textContent='准备草稿';review.textContent='标记已核对';
+      for(const b of [prepare,review]){b.type='button';b.className='secondary';row.append(b)}
+      prepare.onclick=()=>{$('#protection-draft').open=true;$('#draft-prompt').value=item.text;$('#draft-prompt').focus()};
+      review.onclick=()=>protectionAction('review','移除此项待核对提示？不会补发或删除原任务。',{task:item.task,last:item.last});
+      list.append(row);
+    }
+  }
+  $('#protect-account').onclick=()=>protectionAction('pause','暂停当前账号自动重连、收发和任务执行？账号资料和任务会保留。');
+  $('#release-account').onclick=()=>protectionAction('release','请确认手机微信已解除限制、账号安全，并已核对历史回执。恢复自动连接设置？Agent 仍需手动启动，错过的提醒不会自动补发。');
+  $('#draft-generate').onclick=()=>protectionAction('draft','将拟稿要求交给已配置的模型，可能收费。生成后替换草稿，不会发送到微信。',{prompt:$('#draft-prompt').value});
+  $('#draft-copy').onclick=async()=>{const field=$('#draft-output');if(!field.value.trim())return notice('请先填写草稿。',true);try{await navigator.clipboard.writeText(field.value);notice('已复制，请到官方微信核对后发送。')}catch{field.select();notice('请按 Ctrl+C 手动复制。')}};
   async function refreshStatus(){try{state.status=await api('/api/status');applyDeviceControlMode();const s=state.status;window.WechatAccounts?.update(s);const connection=text(s.native?.connection||s.native?.incoming_transport||'');
    const authRequired=connection==='auth_required'||s.native?.push_auth_required===true;
    const polling=!authRequired&&connection==='online'&&s.native?.incoming_transport==='heartbeat_polling';
@@ -844,7 +900,7 @@
    if(warning){warning.hidden=!alertText;if(warning.textContent!==alertText)warning.textContent=alertText}
    if(!state.loginOp)$('#start-login').textContent=online||connection==='reconnecting'?'重新扫码登录':'扫码登录此账号';if(!state.loginOp||state.loginOp.state==='succeeded')$('#wechat-login-state').textContent=issue|| (online?'当前账号已登录。':connection==='reconnecting'?'正在恢复已保存的微信连接。':'此账号尚未登录。');
    $('#native-state').textContent=authRequired?'需重新认证':polling?'轮询中':online?'已登录':connection==='reconnecting'?'正在重连':'未登录';
-   $('#native-detail').textContent=authRequired?'请检查手机微信的子设备登录提示':polling?'推送未连接':connectionText[connection]?connectionText[connection]:connection||'—'; const labels={running:'运行中',disabled:'已停止',waiting_login:'等待登录',station_reconnect:'工作站待重连',account_busy:'另一工作台运行中',identity_unverified:'身份待核对',error:'异常',stopping:'正在停止',draining:'更新前收尾',drained:'等待更新完成'};const bot=text(s.bot?.state||'disabled');$('#bot-state').textContent=labels[bot]||bot;const executionHint={station_reconnect:'请在工作站授权，再保存模型来源并启动',account_busy:'请先停止另一端的 Agent，再在此启动',identity_unverified:'请检查微信登录账号和原生服务版本'}[bot];$('#bot-detail').textContent=executionHint||(authRequired&&bot==='running'?'Agent 已启动，微信收发待恢复':'')||(['draining','drained'].includes(bot)?'正在等待更新；新的消息暂存，更新方失联30秒后自动恢复。':humanEvent(s.bot?.last_event));$('#key-state').textContent=state.config?.desktop_ai?.source==='station'?'工作站':s.key_configured?'已配置':'未配置';$('#account-state').textContent=text(s.account_name||window.WechatAccounts?.name()||'当前微信账号');$('#account-state').title=s.account||'';$('#version-state').textContent=text(s.version||'—');const statusLabel=authRequired?'微信需重新认证':agentFailed?'Agent 已停止':polling?'微信轮询中':executionHint?labels[bot]:online?'微信已登录':'微信未登录';if($('#status-label').textContent!==statusLabel)$('#status-label').textContent=statusLabel;$('#status-dot').className='status-dot '+(authRequired||agentFailed?'bad':polling||executionHint?'warn':online?'good':bot==='error'?'bad':'warn');const active=['running','waiting_login','stopping','draining','drained'].includes(bot);const toggle=$('#bot-toggle');toggle.textContent=active?'暂停 Agent':'启动 Agent';toggle.className=active?'pause-control':'primary';toggle.setAttribute('aria-label',active?'暂停 Agent 自动回复':'启动 Agent 自动回复');}catch(err){$('#status-label').textContent='状态读取失败';$('#status-dot').className='status-dot bad';}}
+   $('#native-detail').textContent=authRequired?'请检查手机微信的子设备登录提示':polling?'推送未连接':connectionText[connection]?connectionText[connection]:connection||'—'; const labels={paused:'已暂停',running:'运行中',disabled:'已停止',waiting_login:'等待登录',station_reconnect:'工作站待重连',account_busy:'另一工作台运行中',identity_unverified:'身份待核对',error:'异常',stopping:'正在停止',draining:'更新前收尾',drained:'等待更新完成'};const bot=text(s.bot?.state||'disabled');$('#bot-state').textContent=labels[bot]||bot;const executionHint={station_reconnect:'请在工作站授权，再保存模型来源并启动',account_busy:'请先停止另一端的 Agent，再在此启动',identity_unverified:'请检查微信登录账号和原生服务版本'}[bot];$('#bot-detail').textContent=executionHint||(authRequired&&bot==='running'?'Agent 已启动，微信收发待恢复':'')||(['draining','drained'].includes(bot)?'正在等待更新；新的消息暂存，更新方失联30秒后自动恢复。':humanEvent(s.bot?.last_event));$('#key-state').textContent=state.config?.desktop_ai?.source==='station'?'工作站':s.key_configured?'已配置':'未配置';$('#account-state').textContent=text(s.account_name||window.WechatAccounts?.name()||'当前微信账号');$('#account-state').title=s.account||'';$('#version-state').textContent=text(s.version||'—');const statusLabel=authRequired?'微信需重新认证':agentFailed?'Agent 已停止':polling?'微信轮询中':executionHint?labels[bot]:online?'微信已登录':'微信未登录';if($('#status-label').textContent!==statusLabel)$('#status-label').textContent=statusLabel;$('#status-dot').className='status-dot '+(authRequired||agentFailed?'bad':polling||executionHint?'warn':online?'good':bot==='error'?'bad':'warn');const active=['running','waiting_login','stopping','draining','drained'].includes(bot);const toggle=$('#bot-toggle');toggle.textContent=active?'暂停 Agent':'启动 Agent';toggle.className=active?'pause-control':'primary';toggle.setAttribute('aria-label',active?'暂停 Agent 自动回复':'启动 Agent 自动回复');renderProtection(s);}catch(err){$('#status-label').textContent='状态读取失败';$('#status-dot').className='status-dot bad';}}
   async function refreshStartupDiagnostics(){try{const d=await api('/api/startup/diagnostics');const detail=$('#native-detail');if(state.status?.native?.connection==='auth_required'||!detail||!d?.last_failure||d.failure_historical||d.latest_status==='ok')return;const failure=d.last_failure;const age=d.log_is_historical?'（历史日志）':'';detail.textContent=(detail.textContent||'—')+' · '+(failure.code||'启动失败')+age;detail.title=[failure.message||'',failure.log_file||d.log_directory||''].filter(Boolean).join('\n')}catch(error){}}
   async function refreshConfig(){try{const c=await api('/api/config');state.config=c;markSaved();configToForm(c)}catch(err){notice(err.message,true)}}
   async function saveConfig(){if(state.saving)return;state.saving=true;const buttons=['#save-conversation','#save-behavior','#save-config','#save-rules','#save-permissions','#save-floating'].map($).filter(Boolean);buttons.forEach(b=>setLoading(b,true));try{validateFields();const value=formToConfig();value.api_key=value.desktop_ai?.source==='station'?'':$('#api-key').value;value.clear_key=false;state.config=await api('/api/config',{method:'POST',json:value});markSaved();configToForm(state.config);if(value.desktop_ai&&value.desktop_ai.revision!==state.config.desktop_ai.revision){renderScopes([]);await refreshCompanionState()}notice(value.desktop_ai&&value.desktop_ai.revision!==state.config.desktop_ai.revision?'来源已保存。请核对回复范围，再启动 Agent。':'配置已保存并应用。');refreshStatus();return true}catch(err){notice(err.message,true);return false}finally{buttons.forEach(b=>setLoading(b,false));state.saving=false}}

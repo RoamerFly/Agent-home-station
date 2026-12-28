@@ -33,6 +33,10 @@ func (h *localHomeService) configureAppCatalog() {
 }
 
 func (h *localHomeService) appInstallRoutes(s *websession.Store, mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/local/apps/wechat/protection-summary", s.Protect(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		websession.Respond(w, http.StatusOK, h.projectTools.wechatProtectionSummary(r.Context()))
+	}))
 	mux.HandleFunc("GET /api/local/apps/catalog", s.Protect(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		ids := appcatalog.IDs()

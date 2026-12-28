@@ -181,6 +181,8 @@ func newConsoleHandler(manager *Manager, auth *websession.Store, root, standalon
 	s.pluginPackageRoutes(mux)
 	s.surfRoutes(mux)
 	s.mediaRuntimeRoutes(mux)
+	mux.HandleFunc("POST /api/wechat/protection", s.protected(s.accountProtection))
+	mux.HandleFunc("GET /api/wechat/protection-summary", s.protected(s.protectionSummary))
 	mux.HandleFunc("POST /api/wechat/login", s.protected(s.beginLogin))
 	mux.HandleFunc("GET /api/wechat/login/{id}", s.protected(s.loginStatus))
 	mux.HandleFunc("GET /api/wechat/login/{id}/qr", s.protected(s.qr))
@@ -383,6 +385,12 @@ func consoleNativeStatus(ctx context.Context, service Native) linuxnative.Status
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	native := consoleNativeStatus(r.Context(), s.manager.native)
+	if s.manager.nativePaused(native) {
+		s.manager.tripProtection("native_paused", 0)
+	}
+	if native.Connection == "auth_required" {
+		s.manager.tripProtection("auth_required", 0)
+	}
 	name := ""
 	if resolver, ok := s.manager.native.(interface {
 		DisplayName(context.Context) (string, error)
@@ -391,7 +399,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		name, _ = resolver.DisplayName(ctx)
 		cancel()
 	}
-	respond(w, 200, map[string]any{"native": native, "bot": s.manager.BotStatus(), "key_configured": s.manager.Config().KeyConfigured, "account": s.manager.native.Account(), "account_name": name, "device_control_retired": s.manager.mobileRetired, "version": "0.35.0-managed-workspaces-local"})
+	respond(w, 200, map[string]any{"protection": s.manager.protectionView(), "native": native, "bot": s.manager.BotStatus(), "key_configured": s.manager.Config().KeyConfigured, "account": s.manager.native.Account(), "account_name": name, "device_control_retired": s.manager.mobileRetired, "version": "0.35.0-managed-workspaces-local"})
 }
 func (s *Server) toggle(w http.ResponseWriter, r *http.Request, enabled bool) {
 	if err := s.manager.Toggle(enabled); err != nil {
@@ -423,6 +431,10 @@ func terminal(state string) bool {
 	return false
 }
 func (s *Server) beginLogin(w http.ResponseWriter, r *http.Request) {
+	if s.manager.protection.blocked.Load() {
+		fail(w, 409, "账号保护中，请先在手机微信核对安全状态")
+		return
+	}
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	if s.loginUnknown {
@@ -435,7 +447,7 @@ func (s *Server) beginLogin(w http.ResponseWriter, r *http.Request) {
 			fail(w, 502, "暂时无法核对原登录操作，未重复提交，请稍后查询")
 			return
 		}
-		if !terminal(op.State) {
+		if s.observeLoginProtection(op) || !terminal(op.State) {
 			respond(w, 200, op)
 			return
 		}
@@ -447,8 +459,17 @@ func (s *Server) beginLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.operation = op.ID
+	s.observeLoginProtection(op)
 	s.manager.log("wechat_qr_login_requested")
 	respond(w, 200, op)
+}
+func (s *Server) observeLoginProtection(op linuxnative.LoginOperation) bool {
+	// A QR timeout, cancellation or ordinary scan approval is not a security verdict.
+	if op.State == "challenge_required" || op.State == "auth_required" || op.Code == "auth_required" {
+		s.manager.tripProtection("auth_required", 0)
+		return true
+	}
+	return false
 }
 func (s *Server) loginStatus(w http.ResponseWriter, r *http.Request) {
 	op, err := s.manager.native.LoginStatus(r.Context(), r.PathValue("id"))
@@ -456,6 +477,11 @@ func (s *Server) loginStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, 502, "暂时无法读取登录状态")
 		return
 	}
+	s.loginMu.Lock()
+	if op.ID != "" && op.ID == s.operation {
+		s.observeLoginProtection(op)
+	}
+	s.loginMu.Unlock()
 	respond(w, 200, op)
 }
 func (s *Server) qr(w http.ResponseWriter, r *http.Request) {

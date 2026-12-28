@@ -315,6 +315,9 @@ func (m *Manager) runStationText(parent context.Context, c Config) {
 	}
 	if err = worker.Run(ctx); err != nil && ctx.Err() == nil {
 		m.setState("error")
+		if botFailureReason(err) == "bot_event_read_failed" {
+			m.tripProtection("event_read_failed", 0)
+		}
 		m.log("bot_stopped_check_connection_or_checkpoint")
 	}
 	if ctx.Err() == nil && m.draining() {

@@ -423,6 +423,9 @@ func (a *accountRegistry) list(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
 			native := consoleNativeStatus(ctx, item.manager.native)
+			if item.manager.protection.blocked.Load() {
+				native.Connection = "protected"
+			}
 			name := item.record.Label
 			nickname := ""
 			if resolver, ok := item.manager.native.(interface {

@@ -7,7 +7,7 @@
  function display(id,fallback){return names.get(id)||fallback||id||'名称未同步';}
  function url(path){const target=new URL(path,location.origin);if(target.origin===location.origin&&target.pathname.startsWith('/api/')&&selected)target.searchParams.set('account',selected);return target.pathname+target.search+target.hash;}
  function choose(id,section){if(!id||id===selected&&!section)return;const target=new URL(location.href);target.searchParams.set('account',id);if(section)target.hash=section;location.assign(target.href);}
- const connections={auth_required:'微信需重新认证，请检查手机子设备登录提示',online:'微信在线',reconnecting:'正在重连',disconnected:'未登录',unavailable:'服务不可用'},bots={running:'Agent 运行中',waiting_login:'Agent 等待登录',station_reconnect:'工作站待重连',account_busy:'另一工作台运行中',identity_unverified:'身份待核对',disabled:'Agent 已暂停',error:'Agent 异常',draining:'更新收尾中',drained:'等待更新'};
+ const connections={protected:'账号保护中',auth_required:'微信需重新认证，请检查手机子设备登录提示',online:'微信在线',reconnecting:'正在重连',disconnected:'未登录',unavailable:'服务不可用'},bots={running:'Agent 运行中',waiting_login:'Agent 等待登录',station_reconnect:'工作站待重连',account_busy:'另一工作台运行中',identity_unverified:'身份待核对',disabled:'Agent 已暂停',error:'Agent 异常',draining:'更新收尾中',drained:'等待更新'};
  function render(){
   const select=$('#account-select'),list=$('#account-list');if(!select||!list)return;
   const active=rows.find(x=>x.id===selected);select.replaceChildren();list.replaceChildren();
@@ -68,7 +68,7 @@
  async function create(){const button=$('#add-account');button.disabled=true;try{const item=await window.WechatAdmin.api('/api/accounts',{method:'POST',json:{label:''}});choose(item.id,'wechat')}catch(error){window.WechatAdmin.notice(error.message,true);button.disabled=false}}
  window.WechatAccountContext={get id(){return selected},url};
  window.WechatNames={display,remember};
- function update(status){const item=rows.find(x=>x.id===selected);if(!item)return;item.native=status.native;item.bot=status.bot;if(status.account_name)item.name=item.label||status.account_name;render()}
+ function update(status){const item=rows.find(x=>x.id===selected);if(!item)return;item.native=status.protection?.active?{...status.native,connection:"protected"}:status.native;item.bot=status.bot;if(status.account_name)item.name=item.label||status.account_name;render()}
 
  refresh=window.WechatRefresh.join(refresh);
  window.WechatAccounts={load,refresh,name:()=>rows.find(x=>x.id===selected)?.name||'',render,update};

@@ -44,9 +44,10 @@ func (w *eventWord) UnmarshalJSON(raw []byte) error {
 }
 
 // Only consume validated event metadata already read by this account's worker.
-func (s *Sender) observePush(items []Event) {
+func (s *Sender) observePush(items []Event) (func(int64), int64) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
+	before := s.pushCursor
 	for _, e := range items {
 		if e.Kind != "account.push" {
 			continue
@@ -65,6 +66,10 @@ func (s *Sender) observePush(items []Event) {
 			}
 		}
 	}
+	if s.pushAuthRequired && before < s.pushCursor {
+		return s.onAuthRequired, s.pushCursor
+	}
+	return nil, 0
 }
 
 type EventPage struct {
@@ -245,7 +250,12 @@ func (s *Sender) Events(ctx context.Context, after string) (EventPage, error) {
 			return EventPage{}, err
 		}
 	}
-	s.observePush(page.Items)
+	if notify, n := s.observePush(page.Items); notify != nil {
+		notify(n)
+		if ctx.Err() != nil {
+			return EventPage{}, ctx.Err()
+		}
+	}
 	return page, nil
 }
 

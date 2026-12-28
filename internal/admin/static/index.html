@@ -909,6 +909,23 @@
 </div>
 <div class="account-list" id="account-list" aria-label="微信账号列表"></div>
 <article class="panel" id="removed-accounts" aria-label="已移除账号" hidden></article>
+<article class="panel" id="protection-panel">
+<h3>账号保护</h3>
+<p class="hint" id="protection-detail" role="status">正在核对当前账号…</p>
+<div class="button-row">
+<button type="button" class="secondary" id="protect-account" disabled>暂停连接和收发</button>
+<button type="button" class="secondary" id="release-account" hidden>核对后解除保护</button>
+</div>
+<div id="protection-missed"></div>
+<details id="protection-draft" hidden>
+<summary>人工处理 · 准备草稿</summary>
+<p class="hint">请自行核对对象、数据和日期。复制后到官方微信确认发送。这里不会代发，也不会把复制记为送达。</p>
+<label>拟稿要求<textarea id="draft-prompt" rows="3" placeholder="粘贴需要回复的内容，或直接在下方填写草稿"></textarea></label>
+<button type="button" class="secondary" id="draft-generate">用已配置的模型拟稿</button>
+<label>待核对草稿<textarea id="draft-output" rows="4"></textarea></label>
+<button type="button" class="secondary" id="draft-copy">复制草稿</button>
+</details>
+</article>
 <article class="panel login-panel">
 <div>
 <h3 id="account-current-name">当前微信账号</h3>

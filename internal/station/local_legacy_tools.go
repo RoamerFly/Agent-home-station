@@ -221,6 +221,30 @@ func (s *localProjectTools) publicToolIDs() map[string]struct{} {
 
 // Only the owner-facing catalog and explicit status queries probe this service.
 // Never turn a compatibility login into a worker grant or catalog permission.
+type wechatProtectionCounts struct {
+	Active int `json:"active"`
+	Issues int `json:"issues"`
+	Missed int `json:"missed"`
+}
+
+func (s *localProjectTools) wechatProtectionSummary(ctx context.Context) *wechatProtectionCounts {
+	if s == nil || s.home == nil || s.home.dataDir == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	client, err := s.legacyToolClient(ctx)
+	if err != nil {
+		return nil
+	}
+	raw, err := client.request(ctx, http.MethodGet, "/api/wechat/protection-summary", nil)
+	var v struct{ Active, Issues, Missed *int }
+	if err != nil || json.Unmarshal(raw, &v) != nil || v.Active == nil || v.Issues == nil || v.Missed == nil || *v.Active < 0 || *v.Issues < 0 || *v.Missed < 0 {
+		return nil
+	}
+	return &wechatProtectionCounts{Active: *v.Active, Issues: *v.Issues, Missed: *v.Missed}
+}
+
 type compatibilityStatus struct {
 	AuthRequired bool `json:"auth_required,omitempty"`
 	Polling      bool `json:"polling,omitempty"`
