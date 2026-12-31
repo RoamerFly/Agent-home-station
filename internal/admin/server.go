@@ -386,7 +386,7 @@ func consoleNativeStatus(ctx context.Context, service Native) linuxnative.Status
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	native := consoleNativeStatus(r.Context(), s.manager.native)
 	if s.manager.nativePaused(native) {
-		s.manager.tripProtection("native_paused", 0)
+		s.manager.tripProtection(nativeStopReason(native), 0)
 	}
 	if native.Connection == "auth_required" {
 		s.manager.tripProtection("auth_required", 0)

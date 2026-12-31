@@ -70,3 +70,23 @@ func TestProtectionPushRequiresCurrentSignal(t *testing.T) {
 		t.Fatal("fresh signal not recognized")
 	}
 }
+
+func TestRetryLimitNotification(t *testing.T) {
+	s := &Sender{}
+	var stopped int64
+	s.BindRetryLimit(func(n int64) { stopped = n })
+	e := Event{Kind: "account.push", Cursor: "5"}
+	e.Data.PushState = "reconnecting"
+	e.Data.PushReason = "retry_limit"
+	fn, n := s.observePush([]Event{e})
+	if fn == nil {
+		t.Fatal("missing retry limit")
+	}
+	fn(n)
+	if stopped != 5 {
+		t.Fatal(stopped)
+	}
+	if fn, _ := s.observePush([]Event{e}); fn != nil {
+		t.Fatal("replayed retry limit")
+	}
+}

@@ -229,6 +229,10 @@ func TestDailyWorkflowEndToEnd(t *testing.T) {
 				t.Fatal("submit", calls, len(n.requests), child.State, result.Reason)
 			}
 			msg := n.requests[0]
+			archive, readErr := readUSD(m.usdPath(in.Account, msg.ThreadID, parent.ID))
+			if readErr != nil || len(archive.Days) != 1 || archive.Days[0].Bank == nil || (archive.Days[0].Mid == nil) != (mode == "both_failed") {
+				t.Fatal("archive", archive, readErr)
+			}
 			if mode == "bank_history" {
 				cache, _, err := m.rateCache(child, dailyrate.Bank)
 				if err != nil || calls[string(dailyrate.BankPage(1))] != 1 || !strings.Contains(msg.Text, "持平") || cache.Previous.Points != 69901 {

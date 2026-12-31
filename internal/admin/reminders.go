@@ -37,7 +37,7 @@ type reminderSpec struct {
 }
 
 func reminderTool() mcptools.Tool {
-	return agentTool("agent_reminder", "管理定时提醒：create/list/update/cancel/delete。安排时间前用 agent_clock 核对当前时间。kind=notify 到时发文字，kind=execute 到时执行。查找或修改旧提醒先 list，用返回的 id 执行 update。workflow 非空是本机固定流程，不调用模型。改文案不得取消或重建计划，固定模板无法调整时向主人说明，只有主人明确要求停用才取消。固定流程的 workflow_diagnostic 仅供主人询问时解释上次缺项；不要因此重发、重建计划或更换来源。获跨会话授权的主人从本人私聊管理时默认查名下所有会话，可传 scope=current 缩小范围。其他会话默认只查当前会话。查询漏项时清除 query 并检查 status=all 和分页。用户已说出目标群名时，执行类提醒直接传 delivery_group，工具会核对唯一同名群；改正文或时间时保留已绑定的群。只有工具报群名未找到或重名时再核对名称。即时工作当轮处理。每日执行传 daily={time:HH:MM,timezone:IANA}，与 run_at/delay_seconds 互斥。只有用户明确要求新建时才使用 create。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete"]},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"daily":{"type":"object","properties":{"time":{"type":"string"},"timezone":{"type":"string"}},"required":["time","timezone"],"additionalProperties":false},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128,"description":"用户已说出的微信目标群名，例如亲子群。留空且字段省略时，更新沿用原目标。"},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string","description":"可按标题、正文、目标群名筛选。"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"},"expected_updated":{"type":"string","description":"可选，列表返回的 updated 时间。"}},"required":["action"],"additionalProperties":false}`)
+	return agentTool("agent_reminder", "查本会话历史美元汇率和走势用 action=rate_history，from/to 为可选起止日期 YYYY-MM-DD，默认最近7条，可分页。管理定时提醒：create/list/update/cancel/delete。安排时间前用 agent_clock 核对当前时间。kind=notify 到时发文字，kind=execute 到时执行。查找或修改旧提醒先 list，用返回的 id 执行 update。workflow 非空是本机固定流程，不调用模型。改文案不得取消或重建计划，固定模板无法调整时向主人说明，只有主人明确要求停用才取消。固定流程的 workflow_diagnostic 仅供主人询问时解释上次缺项；不要因此重发、重建计划或更换来源。获跨会话授权的主人从本人私聊管理时默认查名下所有会话，可传 scope=current 缩小范围。其他会话默认只查当前会话。查询漏项时清除 query 并检查 status=all 和分页。用户已说出目标群名时，执行类提醒直接传 delivery_group，工具会核对唯一同名群；改正文或时间时保留已绑定的群。只有工具报群名未找到或重名时再核对名称。即时工作当轮处理。每日执行传 daily={time:HH:MM,timezone:IANA}，与 run_at/delay_seconds 互斥。只有用户明确要求新建时才使用 create。", `{"type":"object","properties":{"kind":{"type":"string","enum":["notify","execute"]},"action":{"type":"string","enum":["create","list","update","cancel","delete","rate_history"]},"from":{"type":"string"},"to":{"type":"string"},"text":{"type":"string","maxLength":2000},"request_key":{"type":"string","maxLength":128},"delay_seconds":{"type":"integer","minimum":1},"run_at":{"type":"string","maxLength":64},"daily":{"type":"object","properties":{"time":{"type":"string"},"end_time":{"type":"string","description":"仅明确要求每天随机时填写同日结束时间 HH:MM，含首尾分钟"},"timezone":{"type":"string"}},"required":["time","timezone"],"additionalProperties":false},"destination":{"type":"string","enum":["current","private"]},"delivery_group":{"type":"string","maxLength":128,"description":"用户已说出的微信目标群名，例如亲子群。留空且字段省略时，更新沿用原目标。"},"title":{"type":"string","minLength":1,"maxLength":120},"scope":{"type":"string","enum":["current","account"]},"status":{"type":"string","enum":["active","history","all"]},"query":{"type":"string","description":"可按标题、正文、目标群名筛选。"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1},"id":{"type":"string"},"expected_updated":{"type":"string","description":"可选，列表返回的 updated 时间。"}},"required":["action"],"additionalProperties":false}`)
 }
 
 func (p *permittedTools) managesAccountReminders() bool {
@@ -88,7 +88,7 @@ func (p *permittedTools) checkWorkflowCancel(t agentTask) error {
 // A rephrased USD template has a different text fingerprint. Prevent a
 // second generic run for this owner, destination and daily slot.
 func conflictsWithUSDWorkflow(t agentTask, sender, target, resultGroup, text string, daily *dailyReminder) bool {
-	if daily == nil || t.Reminder == nil || t.Sender != sender || t.Reminder.Workflow != usdWorkflow || t.State != "waiting" || !sameDailyReminder(t.Reminder.Daily, daily) {
+	if daily == nil || t.Reminder == nil || t.Sender != sender || t.Reminder.Workflow != usdWorkflow || t.State != "waiting" || !overlappingDaily(t.Reminder.Daily, daily) {
 		return false
 	}
 	if resultGroup != "" {
@@ -101,6 +101,13 @@ func conflictsWithUSDWorkflow(t agentTask, sender, target, resultGroup, text str
 	text = strings.ToLower(text)
 	return strings.Contains(text, "usd/cny") || strings.Contains(text, "美元兑人民币") ||
 		(strings.Contains(text, "美元") || strings.Contains(text, "usd")) && (strings.Contains(text, "汇率") || strings.Contains(text, "中间价") || strings.Contains(text, "现汇买入价"))
+}
+
+func overlappingDaily(a, b *dailyReminder) bool {
+	if a == nil || b == nil || a.Timezone != b.Timezone {
+		return false
+	}
+	return a.Time <= max(b.Time, b.EndTime) && b.Time <= max(a.Time, a.EndTime)
 }
 
 func songNeedsImmediateWork(request string) bool {
@@ -133,6 +140,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 	var in struct {
 		reminderEdit
 		Action, ID, Destination, Kind, Scope, Status string
+		From, To                                     string
 		Query                                        string
 		Offset, Limit                                int
 		Key                                          string `json:"request_key"`
@@ -143,6 +151,12 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 	m := p.manager
 	if p.trace.Preview || p.trace.Surf || !validID(p.trace.Sender) || strings.HasSuffix(p.trace.Sender, "@chatroom") {
 		return "", toolInputError("提醒需要当前真实发言者身份，预览不创建文件")
+	}
+	if in.Action == "rate_history" {
+		if in.Scope != "" && in.Scope != "current" {
+			return "", toolInputError("仅可查询当前会话汇率记录")
+		}
+		return p.usdHistory(in.From, in.To, in.Offset, in.Limit)
 	}
 	if in.Action != "list" {
 		if len(p.crossSourceThreads) > 0 {
@@ -320,6 +334,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		if in.Text == nil || strings.TrimSpace(*in.Text) == "" || len(*in.Text) > 2000 || in.Key == "" || len(in.Key) > 128 {
 			return "", toolInputError("创建提醒需要简短正文和稳定request_key")
 		}
+		id := agentID(p.trace.Account, p.trace.Thread, p.trace.Sender, p.trace.TraceID, "reminder", in.Key)
 		var due time.Time
 		var err error
 		if in.Daily != nil {
@@ -332,7 +347,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 			if in.RunAt != "" || in.Delay != nil {
 				return "", mcptools.ArgumentError("$.daily", "每日规则与单次时间或延时互斥")
 			}
-			due, err = in.Daily.next(time.Now())
+			due, err = in.Daily.nextFor(time.Now(), id)
 		} else {
 			due, err = reminderDue(in.RunAt, in.Delay)
 		}
@@ -353,7 +368,7 @@ func (p *permittedTools) callReminder(ctx context.Context, args json.RawMessage)
 		if in.Destination != "" && in.Destination != "current" && in.Destination != "private" {
 			return "", toolInputError("提醒只能发到当前会话或你本人的私聊")
 		}
-		id := agentID(p.trace.Account, p.trace.Thread, p.trace.Sender, p.trace.TraceID, "reminder", in.Key)
+
 		for _, old := range m.agent.list(p.trace.Account, "") {
 			if sameReminderFingerprint(old, p.trace.Account, p.trace.Sender, in.Kind, target, resultGroup, *in.Text, in.RunAt, in.Delay, in.Daily) {
 				return encode(map[string]any{"id": old.ID, "state": old.State, "due_at": old.Reminder.Due, "existing": true, "cross_conversation": old.Thread != p.trace.Thread, "daily": old.Reminder.Daily})

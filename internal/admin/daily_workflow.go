@@ -47,6 +47,9 @@ func dailyBindingKey(t agentTask) string {
 		return ""
 	}
 	key := agentID(t.Account, t.Thread, t.Sender, t.ID, r.Workflow, r.Kind, r.Daily.Time, r.Daily.Timezone, r.Target, r.ResultGroup, t.RequestedText)
+	if r.Daily.EndTime != "" {
+		key = agentID(key, r.Daily.EndTime)
+	}
 	if r.Workflow == templateWorkflow {
 		return agentID(key, r.Template)
 	}
@@ -370,6 +373,13 @@ func (p *permittedTools) dailyUSD(ctx context.Context, t agentTask) (string, err
 		}
 		current[src], previous[src] = q, prior
 		p.workflowRecord("succeeded", key+"_verified")
+	}
+	if _, ok := p.boundWorkflow(ctx); !ok {
+		return "", errSnapshot
+	}
+	if err := p.manager.recordUSD(t, current, previous); err != nil {
+		p.workflowRecord("unavailable", "daily_usd_archive_failed")
+		issues = append(issues, "汇率历史写入失败，原记录保留")
 	}
 	if len(issues) > 0 {
 		latest, ok := p.boundWorkflow(ctx)

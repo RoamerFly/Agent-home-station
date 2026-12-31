@@ -187,6 +187,7 @@ type Manager struct {
 	mcp                 mcpSettings
 	plugins             *pluginLedger
 	reminderWake        chan struct{}
+	rateHistoryMu       sync.Mutex
 	remindersMu         sync.Mutex
 }
 

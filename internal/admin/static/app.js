@@ -849,9 +849,12 @@
   }
   function renderProtection(s) {
     const p=s.protection||{}, active=!!p.active, missed=Object.values(p.missed||{});
-    const reason={auth_required:'微信要求重新认证，请在手机检查子设备登录限制。',event_read_failed:'事件读取失败，无法确认收发状态。',owner:'主人已暂停此账号。',native_paused:'原生自动连接已关闭。',record_error:'账号保护记录异常。'}[p.reason]||'';
-    const message=active?reason+' 已拦截自动收发和任务执行。'+(p.issue||(!p.reason?'正在确认断开状态。':'已保留账号资料和定时任务。')):'暂停后关闭自动连接，保留账号资料和定时任务。';
-    $('#protection-detail').textContent=message;
+    const reason={retry_limit:'连接连续失败，已达到 3 次自动重试上限。请检查网络后手动恢复。',auth_required:'微信要求重新认证，请在手机检查子设备登录限制。',event_read_failed:'事件读取失败，无法确认收发状态。',owner:'主人已暂停此账号。',native_paused:'原生自动连接已关闭。',record_error:'账号保护记录异常。'}[p.reason]||'';
+    const message=active?reason+' 已拦截自动收发和任务执行。'+(p.issue||(!p.reason?'正在确认断开状态。':'已保留账号资料和定时任务。')):'自动连接会在启动或断线后尝试恢复登录。连接失败最多退避重试 3 次，要求认证时立即暂停。暂停后保留资料和定时任务。';
+    const retry=s.native?.reconnect;
+    $('#protection-detail').textContent=!active&&retry?.after*1000>Date.now()
+      ? '网络中断，等待第 '+retry.retry+'/3 次重试，预计 '+new Date(retry.after*1000).toLocaleTimeString('zh-CN')+'。'
+      :message;
     $('#protect-account').disabled=!s.account||active&&!p.issue;
     $('#protect-account').textContent=active?(p.issue?'重试暂停':'已暂停'):'暂停连接和收发';
     $('#release-account').hidden=!active||!!p.issue||!p.reason;

@@ -7816,10 +7816,19 @@ index 8cf822c..9cf2543 100644
      #[test]
      fn files_project_safe_metadata_without_cdn_credentials() {
 diff --git a/packages/native-client-rust/crates/wechat-core/src/runtime.rs b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
-index c318c00..482c932 100644
+index c318c00..5a16fbb 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/runtime.rs
 +++ b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
-@@ -450,7 +450,8 @@ impl Core {
+@@ -31,6 +31,8 @@ mod push;
+ mod read_control;
+ #[path = "read_sync.rs"]
+ mod read_sync;
++#[path = "reconnect.rs"]
++mod reconnect;
+ #[path = "saved_login.rs"]
+ mod saved_login;
+ #[path = "status_control.rs"]
+@@ -450,7 +452,8 @@ impl Core {
      }
      pub fn account_status(&self, account: &str) -> Result<Value> {
          let record = self.store.account(account)?;
@@ -7829,7 +7838,7 @@ index c318c00..482c932 100644
          let auth = saved
              && self
                  .store
-@@ -459,6 +460,17 @@ impl Core {
+@@ -459,6 +462,18 @@ impl Core {
                  == Some(self.ownership_generation.as_bytes());
          let desired = self.store.runtime(account, "desired")?.unwrap_or_default();
          let auto_connect = self.store.runtime(account, "auto-connect")?.as_deref() != Some(b"0");
@@ -7844,19 +7853,94 @@ index c318c00..482c932 100644
 +                hash.update(s.own_username.as_bytes());
 +                format!("{:x}", hash.finalize())
 +            });
++        let retry = self.reconnect_budget(account)?;
          let incoming = if auth && desired == b"connected" {
              if self.push_connected(account) {
                  "native_push"
-@@ -469,7 +481,7 @@ impl Core {
+@@ -469,7 +484,7 @@ impl Core {
              "disconnected"
          };
          Ok(
 -            json!({"id":record.id,"storageMode":record.storage_mode,"schemaCompatibility":record.schema_compatibility,"authenticated":auth,"connection":if auth&&desired==b"connected"{"online"}else if saved&&auto_connect&&desired==b"connected"{"reconnecting"}else{"disconnected"},"incomingTransport":incoming,"pendingProjectionBatches":self.store.pending_sync_count(account)?,"pendingCursorProjection":self.store.pending_cursor_projection(account)?,"pendingReadProjections":self.store.pending_reads(account)?,"pendingRecallProjections":self.store.pending_recall_projections(account)?,"pendingMessageRecalls":self.store.pending_message_recalls(account)?,"pendingSavedLoginProjection":self.store.runtime(account,"saved-login-projection-needed")?.is_some()||self.store.runtime(account,"saved-login-publication")?.is_some(),"profileRecoveryPending":self.store.runtime(account,"profile-recovery-pending")?.is_some(),"nativeRuntime":true,"alias":self.store.account_alias(account)?,"autoConnect":auto_connect}),
-+            json!({"id":record.id,"storageMode":record.storage_mode,"schemaCompatibility":record.schema_compatibility,"authenticated":auth,"connection":if auth&&desired==b"connected"{"online"}else if saved&&auto_connect&&desired==b"connected"{"reconnecting"}else{"disconnected"},"incomingTransport":incoming,"pendingProjectionBatches":self.store.pending_sync_count(account)?,"pendingCursorProjection":self.store.pending_cursor_projection(account)?,"pendingReadProjections":self.store.pending_reads(account)?,"pendingRecallProjections":self.store.pending_recall_projections(account)?,"pendingMessageRecalls":self.store.pending_message_recalls(account)?,"pendingSavedLoginProjection":self.store.runtime(account,"saved-login-projection-needed")?.is_some()||self.store.runtime(account,"saved-login-publication")?.is_some(),"profileRecoveryPending":self.store.runtime(account,"profile-recovery-pending")?.is_some(),"nativeRuntime":true,"executionScope":execution_scope,"alias":self.store.account_alias(account)?,"autoConnect":auto_connect}),
++            json!({"id":record.id,"storageMode":record.storage_mode,"schemaCompatibility":record.schema_compatibility,"authenticated":auth,"connection":if auth&&desired==b"connected"{"online"}else if saved&&auto_connect&&desired==b"connected"{"reconnecting"}else{"disconnected"},"incomingTransport":incoming,"pendingProjectionBatches":self.store.pending_sync_count(account)?,"pendingCursorProjection":self.store.pending_cursor_projection(account)?,"pendingReadProjections":self.store.pending_reads(account)?,"pendingRecallProjections":self.store.pending_recall_projections(account)?,"pendingMessageRecalls":self.store.pending_message_recalls(account)?,"pendingSavedLoginProjection":self.store.runtime(account,"saved-login-projection-needed")?.is_some()||self.store.runtime(account,"saved-login-publication")?.is_some(),"profileRecoveryPending":self.store.runtime(account,"profile-recovery-pending")?.is_some(),"nativeRuntime":true,"executionScope":execution_scope,"alias":self.store.account_alias(account)?,"autoConnect":auto_connect,"reconnect":retry.view()}),
          )
      }
      pub fn disconnect(&self, account: &str) -> Result<()> {
-@@ -2048,6 +2060,34 @@ mod tests {
+@@ -1619,29 +1634,40 @@ impl Core {
+                         delay = 2;
+                         continue;
+                     }
++                    match core.reconnect_budget(&account.id) {
++                        Ok(b) if !b.waiting() => (),
++                        _ => {
++                            delay = 2;
++                            continue;
++                        }
++                    };
++                    let connected = core.push_connected(&account.id);
++                    if !connected
++                        && core
++                            .store
++                            .runtime(&account.id, "validated-generation")
++                            .ok()
++                            .flatten()
++                            .as_deref()
++                            == Some(core.ownership_generation.as_bytes())
++                    {
++                        // Push owns reconnection. Do not poll around its backoff.
++                        delay = 2;
++                        continue;
++                    }
+                     let _ = core.recover_read_projections(&account.id).await;
+                     match core.tick(&account.id).await {
+                         Ok(interval) => delay = interval,
+                         Err(error) => {
+-                            let code = if auth_rejected(&error)
+-                                || error.to_string().contains("auth_required")
++                            if (!connected
++                                || saved_trust_rejected(&error)
++                                || error.to_string().contains("auth_required"))
++                                && core.connection_failure(&account.id, &error).await.is_err()
+                             {
+-                                "auth_required"
+-                            } else {
+-                                "connection_unavailable"
+-                            };
+-                            let _ = core.store.append_event_once(
+-                                &account.id,
+-                                &format!("worker:{code}:{}", wechat_store::unix_seconds() / 60),
+-                                "account.connection",
+-                                &json!({"state":code}),
+-                            );
+-                            if code == "auth_required" {
+-                                let _ =
+-                                    core.store
+-                                        .put_runtime(&account.id, "desired", b"disconnected");
++                                let _ = core.disconnect(&account.id);
++                                break;
+                             }
+-                            delay = (delay * 2).clamp(5, 60);
++                            delay = 5;
+                         }
+                     }
+                 }
+@@ -1690,14 +1716,7 @@ impl Core {
+                 }
+                 let cursor = core.cursor(&account)?;
+                 let native = client()?;
+-                let beat = match native.heartbeat(&mut state, &cursor) {
+-                    Ok(beat) => beat,
+-                    Err(error) if auth_rejected(&error) => {
+-                        state = native.renew_session(&state, "agent-wechat")?;
+-                        native.heartbeat(&mut state, &cursor)?
+-                    }
+-                    Err(error) => return Err(error),
+-                };
++                let beat = native.heartbeat(&mut state, &cursor)?;
+                 core.save_state(&account, &state)?;
+                 core.store.put_runtime(
+                     &account,
+@@ -2048,6 +2067,34 @@ mod tests {
          assert_eq!(saved.len(), 32);
      }
      #[test]
@@ -7891,3 +7975,235 @@ index c318c00..482c932 100644
      fn disabled_auto_connect_reports_disconnected_until_explicitly_validated() {
          let temp = tempfile::tempdir().unwrap();
          let root = temp.path().join("data");
+diff --git a/packages/native-client-rust/crates/wechat-core/src/push.rs b/packages/native-client-rust/crates/wechat-core/src/push.rs
+index c9ec5f9..d858a22 100644
+--- a/packages/native-client-rust/crates/wechat-core/src/push.rs
++++ b/packages/native-client-rust/crates/wechat-core/src/push.rs
+@@ -72,28 +72,22 @@ impl Core {
+         let core = self.clone();
+         let account = account.to_owned();
+         tokio::spawn(async move {
+-            let mut backoff = 1;
+             while !core.stopping.load(Ordering::SeqCst) {
+-                if core.push_allowed(&account).unwrap_or(false) {
++                if core.push_allowed(&account).unwrap_or(false)
++                    && core.reconnect_budget(&account).is_ok_and(|b| !b.waiting())
++                {
+                     let result = core.push_session(&account, &ready).await;
+-                    let was_ready = ready.swap(false, Ordering::AcqRel);
+-                    if was_ready {
+-                        backoff = 1;
+-                    }
++                    ready.store(false, Ordering::Release);
+                     if let Err(error) = result {
+-                        if core.push_allowed(&account).unwrap_or(false) {
+-                            let _ = core.store.append_event_once(&account,
+-                                &format!("push:reconnecting:{}", wechat_store::unix_seconds() / 60),
+-                                "account.push", &json!({"state":"reconnecting","fallback":"heartbeat_polling","reason":if auth_rejected(&error){"auth_required"}else{"connection_unavailable"}}));
++                        if core.push_allowed(&account).unwrap_or(false)
++                            && core.connection_failure(&account, &error).await.is_err()
++                        {
++                            let _ = core.disconnect(&account);
++                            break;
+                         }
+                     }
+-                    tokio::time::sleep(Duration::from_secs(backoff)).await;
+-                    backoff = (backoff * 2).min(60);
+-                } else {
+-                    ready.store(false, Ordering::Release);
+-                    backoff = 1;
+-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                 }
++                tokio::time::sleep(Duration::from_secs(1)).await;
+             }
+             ready.store(false, Ordering::Release);
+         });
+@@ -135,9 +129,15 @@ impl Core {
+             "account.push",
+             &json!({"state":"connected","transport":"native_longlink"}),
+         )?;
++        let online_since = Instant::now();
++        let mut stable = false;
+         let mut next_heartbeat = Instant::now() + heartbeat_interval(&heartbeat);
+         loop {
+             self.push_state(account, &fence)?;
++            if !stable && online_since.elapsed() >= Duration::from_secs(300) {
++                self.reset_retries(account)?;
++                stable = true;
++            }
+             if Instant::now() >= next_heartbeat {
+                 let guard = self.lock_account(account).await?;
+                 let core = self.clone();
+diff --git a/packages/native-client-rust/crates/wechat-api/src/actions.rs b/packages/native-client-rust/crates/wechat-api/src/actions.rs
+index 6abb7c7..232d2b0 100644
+--- a/packages/native-client-rust/crates/wechat-api/src/actions.rs
++++ b/packages/native-client-rust/crates/wechat-api/src/actions.rs
+@@ -84,9 +84,11 @@ pub(super) async fn update_account(
+         app.core.store.set_account_alias(&a, &alias)?;
+     }
+     if let Some(enabled) = input.auto_connect {
+-        app.core
+-            .store
+-            .put_runtime(&a, "auto-connect", if enabled { b"1" } else { b"0" })?;
++        if enabled {
++            app.core.enable_retries(&a).await?;
++        } else {
++            app.core.store.put_runtime(&a, "auto-connect", b"0")?;
++        }
+     }
+     Ok(Json(app.core.account_status(&a)?))
+ }
+diff --git a/packages/native-client-rust/crates/wechat-core/src/reconnect.rs b/packages/native-client-rust/crates/wechat-core/src/reconnect.rs
+new file mode 100644
+index 0000000..d10d7e1
+--- /dev/null
++++ b/packages/native-client-rust/crates/wechat-core/src/reconnect.rs
+@@ -0,0 +1,148 @@
++use super::*;
++
++// Both paths use the same durable budget. Only the first heartbeat after
++// process start may validate a saved login. Once validated, push owns retries.
++const KEY: &str = "automatic-reconnect-v1";
++const WINDOWS: [i64; 3] = [30, 120, 480];
++
++#[derive(Default, serde::Deserialize, serde::Serialize, Debug)]
++pub(super) struct Budget {
++    failures: usize,
++    after: i64,
++    pub(super) stopped: String,
++}
++impl Budget {
++    fn failed(&mut self, auth: bool, now: i64, draw: u32) {
++        if !self.stopped.is_empty() {
++            return;
++        }
++        if auth {
++            self.stopped = "auth_required".into();
++        } else if let Some(lower) = WINDOWS.get(self.failures) {
++            self.failures += 1;
++            self.after = now + lower + i64::from(draw) % (lower + 1);
++            return;
++        } else {
++            self.stopped = "retry_limit".into();
++        }
++        self.after = 0;
++    }
++    pub(super) fn waiting(&self) -> bool {
++        !self.stopped.is_empty() || self.after > wechat_store::unix_seconds()
++    }
++    pub(super) fn view(&self) -> serde_json::Value {
++        json!({"retry": self.failures, "after":self.after, "stopped":self.stopped})
++    }
++}
++
++impl Core {
++    pub(super) fn reconnect_budget(&self, a: &str) -> Result<Budget> {
++        match self.store.runtime(a, KEY)? {
++            Some(raw) => Ok(serde_json::from_slice(&raw)?),
++            None => Ok(Budget::default()),
++        }
++    }
++    pub(super) fn reset_retries(&self, a: &str) -> Result<()> {
++        self.store.clear_runtime(a, KEY)?;
++        Ok(())
++    }
++    pub async fn enable_retries(&self, a: &str) -> Result<()> {
++        let _guard = self.lock_account(a).await?;
++        if self.store.runtime(a, "desired")?.as_deref() != Some(b"connected") {
++            self.reset_retries(a)?;
++        }
++        self.store.put_runtime(a, "auto-connect", b"1")?;
++        Ok(())
++    }
++    pub(super) async fn connection_failure(&self, a: &str, error: &anyhow::Error) -> Result<()> {
++        let _guard = self.lock_account(a).await?;
++        if self.stopping.load(Ordering::SeqCst)
++            || self.store.runtime(a, "desired")?.as_deref() != Some(b"connected")
++            || error.to_string().contains("push_session_superseded")
++        {
++            return Ok(());
++        }
++        let mut b = self.reconnect_budget(a)?;
++        let auth = saved_trust_rejected(error)
++            || error.chain().any(|e| {
++                let msg = e.to_string();
++                msg.contains("auth_required") || msg.contains("challenge_required")
++            });
++        if !auth && b.waiting() {
++            return Ok(());
++        }
++        b.failed(
++            auth,
++            wechat_store::unix_seconds(),
++            uuid::Uuid::new_v4().as_fields().0,
++        );
++        self.store.put_runtime(a, KEY, &serde_json::to_vec(&b)?)?;
++        if !b.stopped.is_empty() {
++            self.store.put_runtime(a, "auto-connect", b"0")?;
++            self.disconnect(a)?;
++        }
++        let _=self.store.append_event(a,"account.push",&json!({
++            "state":"reconnecting","reason":if b.stopped.is_empty() {"connection_unavailable"} else {b.stopped.as_str()},
++            "retry": b.failures, "after":b.after
++        }));
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn bounded_jitter_and_no_auth_retry() {
++        for draw in [0, 29, 30, 120, 480, u32::MAX] {
++            let mut b = Budget::default();
++            for lower in WINDOWS {
++                b.failed(false, 1000, draw);
++                assert!((1000 + lower..=1000 + 2 * lower).contains(&b.after));
++                assert_eq!(b.stopped, "");
++            }
++            b.failed(false, 1000, draw);
++            assert_eq!(b.stopped, "retry_limit");
++            assert!(b.waiting());
++        }
++        let mut b = Budget::default();
++        b.failed(true, 0, 0);
++        assert_eq!(b.stopped, "auth_required");
++        assert_eq!(b.failures, 0);
++        assert!(b.waiting());
++    }
++    #[tokio::test]
++    async fn stopped_accounts_do_not_reconnect_after_restart() {
++        let tmp = tempfile::tempdir().unwrap();
++        let store = Arc::new(Store::open(&tmp.path().join("data")).unwrap());
++        store.create_account("one").unwrap();
++        store.create_account("two").unwrap();
++        let core = Core::new(store.clone(), None).unwrap();
++        store.put_runtime("one", "desired", b"connected").unwrap();
++        core.connection_failure("one", &anyhow::anyhow!("timeout"))
++            .await
++            .unwrap();
++        assert!(core.reconnect_budget("one").unwrap().waiting());
++        core.connection_failure("one", &anyhow::anyhow!("auth_required"))
++            .await
++            .unwrap();
++        assert_eq!(store.runtime("one", "auto-connect").unwrap().unwrap(), b"0");
++        assert_eq!(
++            store.runtime("one", "desired").unwrap().unwrap(),
++            b"disconnected"
++        );
++        drop(core);
++        let core = Core::new(store, None).unwrap();
++        assert_eq!(
++            core.reconnect_budget("one").unwrap().stopped,
++            "auth_required"
++        );
++        assert!(!core.reconnect_budget("two").unwrap().waiting());
++        core.enable_retries("one").await.unwrap();
++        assert!(!core.reconnect_budget("one").unwrap().waiting());
++        assert_eq!(
++            core.store.runtime("one", "desired").unwrap().unwrap(),
++            b"disconnected"
++        );
++    }
++}

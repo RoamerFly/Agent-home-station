@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+func (s *Sender) BindRetryLimit(fn func(int64)) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	s.onRetryLimit = fn
+}
+
 // BindProtection installs a per-account barrier before publishing this sender.
 // ForAccount can share the underlying transport, so match the exact path boundary.
 func (s *Sender) BindProtection(blocked func() bool, after int64, notify func(int64)) {

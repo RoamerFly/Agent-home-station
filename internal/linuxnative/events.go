@@ -36,7 +36,7 @@ func (w *eventWord) UnmarshalJSON(raw []byte) error {
 	var v string
 	if len(raw) <= 64 && json.Unmarshal(raw, &v) == nil {
 		switch v {
-		case "connected", "notified", "auth_required", "reconnecting":
+		case "connected", "notified", "auth_required", "retry_limit", "reconnecting":
 			*w = eventWord(v)
 		}
 	}
@@ -61,12 +61,16 @@ func (s *Sender) observePush(items []Event) (func(int64), int64) {
 		case "connected", "notified":
 			s.pushAuthRequired = false
 		case "reconnecting":
-			if e.Data.PushReason == "auth_required" {
+			if e.Data.PushReason == "auth_required" || e.Data.PushReason == "retry_limit" {
+				s.retryLimited = e.Data.PushReason == "retry_limit"
 				s.pushAuthRequired = true
 			}
 		}
 	}
 	if s.pushAuthRequired && before < s.pushCursor {
+		if s.retryLimited && s.onRetryLimit != nil {
+			return s.onRetryLimit, s.pushCursor
+		}
 		return s.onAuthRequired, s.pushCursor
 	}
 	return nil, 0

@@ -51,6 +51,8 @@ type Sender struct {
 	pushCursor       int64
 	pushAuthRequired bool
 	onAuthRequired   func(int64)
+	onRetryLimit     func(int64)
+	retryLimited     bool
 	namesMu          sync.Mutex
 	names            map[string]nameCacheEntry
 	base             url.URL

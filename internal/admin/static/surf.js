@@ -76,7 +76,7 @@
    const status = reminderStatus(item, tasks);
    node(head, 'small', status.label, status.completed ? 'reminder-completed' : '');
    const daily = item.reminder?.daily;
-   node(card, 'p', '类型：' + (item.daily_occurrence?'每日计划的单次记录':item.attachment?'附件转发':daily ? '每日 ' + daily.time + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
+   node(card, 'p', '类型：' + (item.daily_occurrence?'每日计划的单次记录':item.attachment?'附件转发':daily ? '每日 ' + daily.time + (daily.end_time?'–'+daily.end_time+' 随机一次':'') + '（' + daily.timezone + '）' : item.reminder ? item.reminder.kind === 'execute' ? '执行提醒' : '消息提醒' : item.reminder_due ? '到期执行任务' : '定时持续任务'), 'hint');
    if ((item.reminder?.workflow || item.daily_occurrence?.workflow) === 'fixed-message-v1') node(card, 'p', '固定消息 · 不调用模型', 'hint');
    if (item.reminder?.workflow === 'usd-cny-v1' || item.daily_occurrence?.workflow === 'usd-cny-v1') node(card, 'p', '美元汇率 · 固定流程', 'hint');
    const due = item.reminder?.due_at || item.next;
@@ -253,11 +253,12 @@
   }
   const onceInput=!daily && field('run_at', '到期时间（本机时区）', {type:'datetime-local', value:localDue, required:true});
   const timeInput=(daily||item.creating) ? field('daily_time', '每日执行时间', {type:'time', value:daily?.time||localDue.slice(11), required:true}) : onceInput;
+  const endInput=(daily||item.creating) && field('daily_end_time', '随机结束时间（可选，留空按固定时间执行）', {type:'time', value:daily?.end_time||''});
   if (daily || item.creating) field('daily_timezone', '时区', {value:daily?.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone||'Asia/Shanghai', max:64, required:true});
   if(frequency){
    const showTimes=()=>{
     for(const [name,{input,error}] of fields){
-     if(!['run_at','daily_time','daily_timezone'].includes(name))continue;
+     if(!['run_at','daily_time','daily_end_time','daily_timezone'].includes(name))continue;
      input.disabled=(name==='run_at')===(frequency.value==='daily');
      input.parentElement.hidden=input.disabled;
      error.hidden=true;
@@ -278,21 +279,24 @@
      const template = field('template', '实际发送内容，可用 {日期}、{星期}、{时间}', {tag:'textarea', value:item.reminder.template||'', max:650});
      selector.value = item.reminder.workflow || '';
      fields.get('workflow').initial = selector.value;
-     const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按美元升贬值播报差额。缺少历史数据时自动补查，全程不调用模型。', 'hint');
+     const note = node(form, 'p', '按北京时间查询中国货币网中间价和中行现汇买入价，按美元升贬值播报差额。缺少数据时自动补查。每天保存汇率，支持本会话查历史。定时任务不调用模型。', 'hint');
      const instruction = fields.get('text').input;
      const hint = node(form, 'p', '执行指令可编辑并保存。固定流程按预设规则执行，使用上方时间。要按指令自由生成内容，请选择通用 AI 执行，可能产生模型费用。', 'hint');
      instruction.parentElement.after(hint);
-     let lastTime = timeInput.value;
-     timeInput.addEventListener('change', () => {
+     const formatWindow=()=>timeInput.value+(endInput.value?'–'+endInput.value+'随机一次':'');
+     let lastTime = formatWindow();
+     const syncTime = () => {
       if (!timeInput.value) return;
       if (selector.value === 'usd-cny-v1' && lastTime) {
        for (const field of [instruction, fields.get('title').input]) {
-        field.value = field.value.replace(/^(每天北京时间|每日\s*)(\d{1,2}:\d{2})(?![\d:])/, (match, prefix, time) =>
-         time.padStart(5, '0') === lastTime ? prefix + timeInput.value : match);
+        field.value = field.value.replace(/^(每天北京时间|每日\s*)(\d{1,2}:\d{2}(?:–\d\d:\d\d随机一次)?)(?![\d:])/, (match, prefix, time) =>
+         time.padStart(5, '0') === lastTime ? prefix + formatWindow() : match);
        }
       }
-      lastTime = timeInput.value;
-     });
+      lastTime = formatWindow();
+     };
+     timeInput.addEventListener('change',syncTime);
+     endInput.addEventListener('change',syncTime);
      const sync = () => {
       const fixed = selector.value === 'fixed-message-v1';
       note.hidden = selector.value !== 'usd-cny-v1';
@@ -341,8 +345,10 @@
     if (input.disabled) continue;
     if (item.creating || input.value !== initial) payload[name] = name === 'run_at' ? new Date(input.value).toISOString() : input.value;
    }
-   if ((daily||frequency?.value==='daily') && ('daily_time' in payload || 'daily_timezone' in payload)) {
+   if ((daily||frequency?.value==='daily') && ('daily_time' in payload || 'daily_end_time' in payload || 'daily_timezone' in payload)) {
     payload.daily = {time: fields.get('daily_time').input.value, timezone: fields.get('daily_timezone').input.value};
+    if (endInput.value) payload.daily.end_time=endInput.value;
+    delete payload.daily_end_time;
     delete payload.daily_time;
     delete payload.daily_timezone;
    }

@@ -6,7 +6,7 @@ import "time"
 // time today. A different login or AI revision has its own encrypted queue.
 func (t *scheduledText) nextDaily(q scheduledQueue, after time.Time) error {
 	for {
-		due, err := t.Reminder.Daily.next(after)
+		due, err := t.Reminder.Daily.nextFor(after, t.ID)
 		if err != nil {
 			return err
 		}

@@ -13,20 +13,27 @@ import (
 	"time"
 )
 
+type ReconnectStatus struct {
+	Retry   int    `json:"retry"`
+	After   int64  `json:"after"`
+	Stopped string `json:"stopped"`
+}
 type Status struct {
-	AutoConnect       *bool  `json:"auto_connect,omitempty"`
-	PushAuthRequired  bool   `json:"push_auth_required,omitempty"`
-	Authenticated     bool   `json:"authenticated"`
-	Connection        string `json:"connection"`
-	IncomingTransport string `json:"incoming_transport"`
-	AccountID         string `json:"-"`
-	ExecutionScope    string `json:"-"`
-	StorageMode       string `json:"-"`
-	LoginObserved     bool   `json:"-"`
+	Reconnect         *ReconnectStatus `json:"reconnect,omitempty"`
+	AutoConnect       *bool            `json:"auto_connect,omitempty"`
+	PushAuthRequired  bool             `json:"push_auth_required,omitempty"`
+	Authenticated     bool             `json:"authenticated"`
+	Connection        string           `json:"connection"`
+	IncomingTransport string           `json:"incoming_transport"`
+	AccountID         string           `json:"-"`
+	ExecutionScope    string           `json:"-"`
+	StorageMode       string           `json:"-"`
+	LoginObserved     bool             `json:"-"`
 }
 
 func (s *Sender) Status(ctx context.Context) (Status, error) {
 	var raw struct {
+		Reconnect      *ReconnectStatus
 		AutoConnect    *bool  `json:"autoConnect"`
 		Authenticated  *bool  `json:"authenticated"`
 		ID             string `json:"id"`
@@ -44,7 +51,7 @@ func (s *Sender) Status(ctx context.Context) (Status, error) {
 	}
 	authRequired := s.pushAuthRequired
 	s.pushMu.Unlock()
-	return Status{AutoConnect: raw.AutoConnect, PushAuthRequired: authRequired, Authenticated: raw.Authenticated != nil && *raw.Authenticated, Connection: raw.Connection, IncomingTransport: raw.Transport,
+	return Status{Reconnect: raw.Reconnect, AutoConnect: raw.AutoConnect, PushAuthRequired: authRequired, Authenticated: raw.Authenticated != nil && *raw.Authenticated, Connection: raw.Connection, IncomingTransport: raw.Transport,
 		AccountID: raw.ID, ExecutionScope: raw.ExecutionScope, StorageMode: raw.StorageMode, LoginObserved: raw.Authenticated != nil}, nil
 }
 

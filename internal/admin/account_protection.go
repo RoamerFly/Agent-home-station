@@ -108,6 +108,9 @@ func (m *Manager) initProtection() {
 	}
 	p.record = v
 	p.blocked.Store(v.Reason != "")
+	if listener, ok := n.(interface{ BindRetryLimit(func(int64)) }); ok {
+		listener.BindRetryLimit(func(cursor int64) { m.tripProtection("retry_limit", cursor) })
+	}
 	n.BindProtection(p.blocked.Load, v.Cursor, func(cursor int64) { m.tripProtection("auth_required", cursor) })
 	if invalid {
 		m.pauseAccount(v.Reason, 0)
@@ -121,8 +124,14 @@ func (m *Manager) initProtection() {
 			m.pauseAccount(v.Reason, v.Cursor)
 		}
 	} else if e == nil && m.nativePaused(status) {
-		m.pauseAccount("native_paused", 0)
+		m.pauseAccount(nativeStopReason(status), 0)
 	}
+}
+func nativeStopReason(s linuxnative.Status) string {
+	if s.Reconnect != nil && (s.Reconnect.Stopped == "retry_limit" || s.Reconnect.Stopped == "auth_required") {
+		return s.Reconnect.Stopped
+	}
+	return "native_paused"
 }
 func (m *Manager) nativePaused(s linuxnative.Status) bool {
 	return s.AccountID == m.native.Account() && s.AutoConnect != nil && !*s.AutoConnect && s.Connection == "disconnected"
@@ -253,18 +262,25 @@ func (m *Manager) collectMissed(v *protectionRecord, now time.Time) {
 			}
 			due = due.In(zone)
 			if reviewed := v.Reviewed[t.ID]; !due.After(reviewed) {
-				due, err = r.Daily.next(reviewed)
+				due, err = r.Daily.nextFor(reviewed, t.ID)
 				if err != nil {
 					continue
 				}
 			}
 			if claimed(dailyOccurrenceID(t.ID, due)) {
-				due, err = r.Daily.next(due)
+				due, err = r.Daily.nextFor(due, t.ID)
 				if err != nil {
 					continue
 				}
 			}
-			last, err = r.Daily.next(now.In(zone).AddDate(0, 0, -1))
+			local := now.In(zone)
+			midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, zone)
+			for back := 0; back < 8; back++ {
+				last, err = r.Daily.nextFor(midnight.AddDate(0, 0, -back).Add(-time.Nanosecond), t.ID)
+				if err == nil && !last.After(now) {
+					break
+				}
+			}
 			if err != nil || last.Before(due) || last.After(now) {
 				continue
 			}
