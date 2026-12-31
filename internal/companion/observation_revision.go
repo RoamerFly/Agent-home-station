@@ -19,7 +19,7 @@ var (
 // can be sent as two distinct bubbles, while one incoming request can produce
 // several bubbles.
 func (s *Store) AcceptedDelivery(input Input, text, key string, c Config, now time.Time) error {
-	return s.acceptedDelivery(input, text, key, "", c, now)
+	return s.acceptedDelivery(input, text, key, "", c, now, false)
 }
 
 // AcceptedDeliveryWithLegacyReceipt upgrades only the deterministic receipt
@@ -28,10 +28,15 @@ func (s *Store) AcceptedDelivery(input Input, text, key string, c Config, now ti
 // and immutable creation timestamp; plan-slot keys and text hashes are not
 // accepted aliases.
 func (s *Store) AcceptedDeliveryWithLegacyReceipt(input Input, text, key, legacyKey string, c Config, now time.Time) error {
-	return s.acceptedDelivery(input, text, key, legacyKey, c, now)
+	return s.acceptedDelivery(input, text, key, legacyKey, c, now, false)
 }
 
-func (s *Store) acceptedDelivery(input Input, text, key, legacyKey string, c Config, now time.Time) error {
+// AcceptedManualText stores a verified console receipt at its original time.
+// It must not spend an autonomy budget or move an active conversation backwards.
+func (s *Store) AcceptedManualText(input Input, text, key string, c Config, at time.Time) error {
+	return s.acceptedDelivery(input, text, key, "", c, at, true)
+}
+func (s *Store) acceptedDelivery(input Input, text, key, legacyKey string, c Config, now time.Time, manual bool) error {
 	if input.Preview || !c.Permissions.Remember {
 		return nil
 	}
@@ -43,7 +48,9 @@ func (s *Store) acceptedDelivery(input Input, text, key, legacyKey string, c Con
 	return s.scopeTransaction(ScopeID(input.Channel, input.Account, input.Thread), func(data *persisted) error {
 		id := ScopeID(input.Channel, input.Account, input.Thread)
 		scope, ok := data.Scopes[id]
-		if !ok {
+		if !ok && manual && len(data.Scopes) < 512 {
+			scope = Scope{ID: id, Channel: input.Channel, Account: input.Account, Thread: input.Thread}
+		} else if !ok {
 			return errors.New("character scope missing")
 		}
 		for i := range scope.Messages {
@@ -76,8 +83,21 @@ func (s *Store) acceptedDelivery(input Input, text, key, legacyKey string, c Con
 			}
 		}
 		scope.Messages = append(scope.Messages, Turn{RequestScoped: input.RequestScopedReply, ReplyContext: cloneReplyContext(input.ReplyContext), DeliveryID: key, RequestTraceID: input.TraceID, TraceID: key, Role: "assistant", Text: boundedText(text, 2048), FullText: text, SenderName: c.Name, SenderNameSource: "character", Time: now})
-		scope.LastInteraction = now
-		recordAutonomyAccepted(&scope, input, c, now)
+		if manual {
+			i := len(scope.Messages) - 1
+			scope.Messages[i].SenderNameSource = "manual"
+			for i > 0 && scope.Messages[i-1].Time.After(now) {
+				scope.Messages[i], scope.Messages[i-1] = scope.Messages[i-1], scope.Messages[i]
+				i--
+			}
+			if scope.LastInteraction.Before(now) {
+				scope.LastInteraction = now
+			}
+			now = time.Now()
+		} else {
+			scope.LastInteraction = now
+			recordAutonomyAccepted(&scope, input, c, now)
+		}
 		clean, err := s.pruneStored(scope, c, now)
 		if err != nil {
 			return err

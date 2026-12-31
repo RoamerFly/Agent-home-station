@@ -224,6 +224,7 @@ func (s *Server) toolsSend(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "发送已提交，但记录保存失败；请用原操作编号查询，不要重发")
 		return
 	}
+	s.manager.rememberManualText(record, status)
 	s.manager.log("manual_send_submitted")
 
 	respond(w, 202, status)
@@ -259,6 +260,7 @@ func (s *Server) toolsStatus(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "任务状态保存失败")
 		return
 	}
+	s.manager.rememberManualText(record, status)
 	respond(w, 200, status)
 }
 func (s *Server) toolsLookup(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +286,7 @@ func (s *Server) toolsLookup(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, linuxnative.ErrToolNotFound) {
 		status = record.Status
 		status.Reason = "native_record_not_found_do_not_auto_resend"
+		s.manager.rememberManualText(record, status)
 		respond(w, 200, status)
 		return
 	}
@@ -299,5 +302,45 @@ func (s *Server) toolsLookup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "任务状态保存失败")
 		return
 	}
+	s.manager.rememberManualText(record, status)
 	respond(w, 200, status)
+}
+
+// Only reconcile a console submission whose journal body reproduces the
+// immutable request digest. Never submit a message from a receipt check.
+func (m *Manager) rememberManualText(r toolRecord, s linuxnative.ToolStatus) {
+	if s.State != "accepted" || s.ID == "" || s.ServerID == "" || s.ThreadID != r.Thread || r.Kind != "text" || r.Key == "" || r.Account != m.native.Account() || (s.AccountID != "" && s.AccountID != r.Account) || (r.Status.ID != "" && r.Status.ID != s.ID) || (r.Status.ServerID != "" && r.Status.ServerID != s.ServerID) || r.createdTooOld() {
+		return
+	}
+	cfg := m.Config()
+	if !cfg.Companion.Permissions.Remember || !permittedRecipient(cfg.Config, r.Thread) {
+		return
+	}
+	var text string
+	m.mu.Lock()
+	for i := len(m.journal) - 1; i >= 0; i-- {
+		e := m.journal[i]
+		if e.Origin == "manual" && e.Event == "manual_send_submitted" && e.MessageID == r.Key && e.ThreadID == r.Thread && (e.SendID == "" || e.SendID == s.ID) {
+			m.restoreLogContent(&e)
+			text = e.Content
+			break
+		}
+	}
+	m.mu.Unlock()
+	if text == "" {
+		return
+	}
+	raw, _ := json.Marshal(linuxnative.ToolSend{Kind: "text", ThreadID: r.Thread, Text: text, IdempotencyKey: r.Key})
+	hash := sha256.Sum256(raw)
+	if hex.EncodeToString(hash[:]) != r.Hash {
+		return
+	}
+	in := companion.Input{Channel: "wechat", Account: r.Account, Thread: r.Thread}
+	if err := m.memory.AcceptedManualText(in, text, r.Key, cfg.Companion, r.Created); err != nil {
+		m.log("manual_send_memory_failed")
+	}
+}
+func (r toolRecord) createdTooOld() bool {
+	age := time.Since(r.Created)
+	return age < 0 || age > 24*time.Hour
 }

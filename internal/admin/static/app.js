@@ -855,6 +855,8 @@
     $('#protection-detail').textContent=!active&&retry?.after*1000>Date.now()
       ? '网络中断，等待第 '+retry.retry+'/3 次重试，预计 '+new Date(retry.after*1000).toLocaleTimeString('zh-CN')+'。'
       :message;
+    const sync=s.native?.sync_review;
+    if(sync) $('#protection-detail').textContent+=` 历史同步按批次统计，完整 ${sync.complete}，部分处理 ${sync.partial}，待适配 ${sync.deferred}，需核对 ${sync.review}，待扫描 ${sync.pending}。已核实重复图片 ${sync.duplicates} 条。未完成指令含会话 ${sync.session}、系统 ${sync.system}、资料 ${sync.profile}、联系人 ${sync.contacts}。原始记录已保留。`;
     $('#protect-account').disabled=!s.account||active&&!p.issue;
     $('#protect-account').textContent=active?(p.issue?'重试暂停':'已暂停'):'暂停连接和收发';
     $('#release-account').hidden=!active||!!p.issue||!p.reason;
