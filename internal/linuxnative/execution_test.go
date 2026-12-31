@@ -26,6 +26,9 @@ func TestLoginExecutionScope(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("identity must be read-only")
+				}
 				json.NewEncoder(w).Encode(map[string]any{"id": tt.slot, "authenticated": tt.authenticated, "connection": tt.connection, "executionScope": tt.scope})
 			}))
 			defer srv.Close()
@@ -48,5 +51,23 @@ func TestLoginExecutionScope(t *testing.T) {
 				t.Fatal("exposed login identity")
 			}
 		})
+	}
+}
+
+func TestIdentityReadSkipsHistoricalSummary(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("identityOnly") != "true" {
+			t.Error("full status requested")
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": "desktop", "authenticated": true, "connection": "online", "executionScope": strings.Repeat("ba", 32)})
+	}))
+	defer srv.Close()
+	base, err := loopbackURL(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Sender{base: base, account: "desktop", client: srv.Client()}
+	if _, err = s.ExecutionScope(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }

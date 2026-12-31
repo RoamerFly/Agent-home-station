@@ -267,7 +267,7 @@ index 725e196..01f7da8 100644
      #[ts(optional)]
      pub reuse_completed_upload: Option<bool>,
 diff --git a/packages/native-client-rust/crates/wechat-api/src/lib.rs b/packages/native-client-rust/crates/wechat-api/src/lib.rs
-index 2710192..9b497dc 100644
+index 2710192..3c4af8d 100644
 --- a/packages/native-client-rust/crates/wechat-api/src/lib.rs
 +++ b/packages/native-client-rust/crates/wechat-api/src/lib.rs
 @@ -119,6 +119,19 @@ impl IntoResponse for ApiError {
@@ -290,7 +290,28 @@ index 2710192..9b497dc 100644
          for code in [
              "invalid_group_identity",
              "invalid_group_text",
-@@ -824,6 +837,39 @@ async fn quoted_message(
+@@ -526,13 +539,19 @@ async fn prepare_official_profile(
+     }
+     Ok(Json(app.core.prepare_official_profile(input).await?))
+ }
++#[derive(Deserialize)]
++struct AccountQuery {
++    #[serde(default, rename = "identityOnly")]
++    identity_only: bool,
++}
+ async fn account(
+     State(app): State<App>,
+     Extension(c): Extension<Claims>,
+     Path(a): Path<String>,
++    Query(query): Query<AccountQuery>,
+ ) -> ApiResult<Json<Value>> {
+     c.require(Some(&a), "read")?;
+-    Ok(Json(app.core.account_status(&a)?))
++    Ok(Json(app.core.account_view(&a, query.identity_only)?))
+ }
+ async fn login(
+     State(app): State<App>,
+@@ -824,6 +843,39 @@ async fn quoted_message(
          .await?,
      )
  }
@@ -330,7 +351,7 @@ index 2710192..9b497dc 100644
  async fn avatar(
      State(app): State<App>,
      Extension(c): Extension<Claims>,
-@@ -1149,6 +1195,14 @@ pub fn router(core: Arc<Core>, token: &str) -> Router {
+@@ -1149,6 +1201,14 @@ pub fn router(core: Arc<Core>, token: &str) -> Router {
          .route("/v1/accounts/{a}/messages", get(archive_messages))
          .route("/v1/accounts/{a}/messages/{id}", get(message))
          .route("/v1/accounts/{a}/messages/{id}/quote", get(quoted_message))
@@ -345,7 +366,7 @@ index 2710192..9b497dc 100644
          .route("/v1/accounts/{a}/avatars/{id}", get(avatar))
          .route("/v1/accounts/{a}/messages/{id}/image", get(image))
          .route("/v1/accounts/{a}/sends", post(media::send))
-@@ -1524,6 +1578,54 @@ mod tests {
+@@ -1524,6 +1584,54 @@ mod tests {
              assert_eq!(code, expected);
          }
      }
@@ -7848,11 +7869,15 @@ index 8cf822c..9cf2543 100644
      #[test]
      fn files_project_safe_metadata_without_cdn_credentials() {
 diff --git a/packages/native-client-rust/crates/wechat-core/src/runtime.rs b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
-index c318c00..ed9400b 100644
+index c318c00..8a92963 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/runtime.rs
 +++ b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
-@@ -13,6 +13,8 @@ mod outgoing_recall;
+@@ -11,8 +11,12 @@ mod metadata;
+ #[path = "outgoing_recall.rs"]
+ mod outgoing_recall;
  pub use wechat_protocol::GroupMutation;
++#[path = "control_history.rs"]
++mod control_history;
  #[path = "sync_projection.rs"]
  mod sync_projection;
 +#[path = "sync_review.rs"]
@@ -7860,7 +7885,7 @@ index c318c00..ed9400b 100644
  pub use metadata::MetadataAction;
  #[path = "actions.rs"]
  mod actions;
-@@ -31,6 +33,8 @@ mod push;
+@@ -31,6 +35,8 @@ mod push;
  mod read_control;
  #[path = "read_sync.rs"]
  mod read_sync;
@@ -7869,9 +7894,13 @@ index c318c00..ed9400b 100644
  #[path = "saved_login.rs"]
  mod saved_login;
  #[path = "status_control.rs"]
-@@ -450,7 +454,8 @@ impl Core {
+@@ -449,8 +455,12 @@ impl Core {
+         }
      }
      pub fn account_status(&self, account: &str) -> Result<Value> {
++        self.account_view(account, false)
++    }
++    pub fn account_view(&self, account: &str, identity_only: bool) -> Result<Value> {
          let record = self.store.account(account)?;
 -        let saved = self.account_state(account).is_ok();
 +        let current = self.account_state(account).ok();
@@ -7879,7 +7908,7 @@ index c318c00..ed9400b 100644
          let auth = saved
              && self
                  .store
-@@ -459,6 +464,18 @@ impl Core {
+@@ -459,6 +469,23 @@ impl Core {
                  == Some(self.ownership_generation.as_bytes());
          let desired = self.store.runtime(account, "desired")?.unwrap_or_default();
          let auto_connect = self.store.runtime(account, "auto-connect")?.as_deref() != Some(b"0");
@@ -7894,11 +7923,16 @@ index c318c00..ed9400b 100644
 +                hash.update(s.own_username.as_bytes());
 +                format!("{:x}", hash.finalize())
 +            });
++        if identity_only {
++            return Ok(
++                json!({"id":record.id,"authenticated":auth,"connection":if auth&&desired==b"connected"{"online"}else{"disconnected"},"executionScope":execution_scope}),
++            );
++        }
 +        let retry = self.reconnect_budget(account)?;
          let incoming = if auth && desired == b"connected" {
              if self.push_connected(account) {
                  "native_push"
-@@ -469,7 +486,7 @@ impl Core {
+@@ -469,7 +496,7 @@ impl Core {
              "disconnected"
          };
          Ok(
@@ -7907,7 +7941,7 @@ index c318c00..ed9400b 100644
          )
      }
      pub fn disconnect(&self, account: &str) -> Result<()> {
-@@ -1370,6 +1387,7 @@ impl Core {
+@@ -1370,10 +1397,19 @@ impl Core {
                  .unwrap_or_else(|| "catchup".into());
              let mut complete = true;
              let mut blockers = Vec::new();
@@ -7915,7 +7949,20 @@ index c318c00..ed9400b 100644
              let mut blocked_count = 0usize;
              for (index, command) in batch.commands.iter().enumerate() {
                  let receipt = format!("projected:{batch_id}:{index}");
-@@ -1383,6 +1401,8 @@ impl Core {
+-                if self.store.runtime(account, &receipt)?.is_some() {
++                if let Some(existing) = self.store.runtime(account, &receipt)? {
++                    if existing.as_slice() == b"1" || existing.starts_with(b"duplicate:projected:")
++                    {
++                        continue;
++                    }
++                    // A supplementary effect receipt must be revalidated before finishing.
++                    blocked_count += 1;
++                    complete = false;
++                    unsupported += 1;
+                     continue;
+                 }
+                 let outcome = self.apply_sync_command(account, command, &receipt, &origin);
+@@ -1383,6 +1419,8 @@ impl Core {
                          complete = false;
                          unsupported += 1;
                          blocked_count += 1;
@@ -7924,7 +7971,7 @@ index c318c00..ed9400b 100644
                          if blockers.len() < 50 {
                              blockers.push(sync_projection::projection_blocker(&error).unwrap_or_else(||json!({"commandId":command.id,"reason":"unsupported_or_unavailable_profile"})));
                          }
-@@ -1393,6 +1413,12 @@ impl Core {
+@@ -1393,6 +1431,12 @@ impl Core {
                  self.store.finish_sync(account, &batch_id)?;
              } else {
                  self.store.block_sync(account, &batch_id)?;
@@ -7937,7 +7984,7 @@ index c318c00..ed9400b 100644
                  self.store.append_event_once(account,&format!("blocked-v2:{batch_id}"),"projection.blocked",&json!({"batchId":batch_id,"reason":"unsupported_or_unavailable_profile","retryableAfterRepair":true,"commands":blockers,"blockedCommandCount":blocked_count,"truncated":blocked_count>50}))?;
              }
          }
-@@ -1619,29 +1645,40 @@ impl Core {
+@@ -1619,29 +1663,40 @@ impl Core {
                          delay = 2;
                          continue;
                      }
@@ -7995,7 +8042,7 @@ index c318c00..ed9400b 100644
                          }
                      }
                  }
-@@ -1659,9 +1696,10 @@ impl Core {
+@@ -1659,9 +1714,10 @@ impl Core {
              let owned = account.to_owned();
              blocking(move || {
                  let _guard = guard;
@@ -8007,7 +8054,7 @@ index c318c00..ed9400b 100644
                      core.project_pending(&owned)?;
                  }
                  if core.store.pending_sync_count(&owned)? == 0 {
-@@ -1680,9 +1718,10 @@ impl Core {
+@@ -1680,9 +1736,10 @@ impl Core {
              let account = account.to_string();
              blocking(move || {
                  let mut state = core.account_state(&account)?;
@@ -8019,7 +8066,7 @@ index c318c00..ed9400b 100644
                      core.project_pending(&account)?;
                  }
                  if core.store.pending_sync_count(&account)? == 0 {
-@@ -1690,14 +1729,7 @@ impl Core {
+@@ -1690,14 +1747,7 @@ impl Core {
                  }
                  let cursor = core.cursor(&account)?;
                  let native = client()?;
@@ -8035,7 +8082,7 @@ index c318c00..ed9400b 100644
                  core.save_state(&account, &state)?;
                  core.store.put_runtime(
                      &account,
-@@ -2048,6 +2080,34 @@ mod tests {
+@@ -2048,6 +2098,39 @@ mod tests {
          assert_eq!(saved.len(), 32);
      }
      #[test]
@@ -8055,6 +8102,11 @@ index c318c00..ed9400b 100644
 +                .mark_validated_if_active(slot, &core.ownership_generation)
 +                .unwrap();
 +            let result = core.account_status(slot).unwrap();
++            let light = core.account_view(slot, true).unwrap();
++            for key in ["authenticated", "executionScope", "connection", "id"] {
++                assert_eq!(light[key], result[key]);
++            }
++            assert!(light.get("syncReview").is_none());
 +            let id = result["executionScope"].as_str().unwrap().to_string();
 +            assert_eq!(id.len(), 64);
 +            assert!(!result.to_string().contains(username));
@@ -8303,7 +8355,7 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c8..b41c211 100644
+index dfe85c8..2927698 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
 @@ -511,6 +511,10 @@ impl Store {
@@ -8312,7 +8364,7 @@ index dfe85c8..b41c211 100644
          self.control(account, |db| {
 +            db.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v1:{id}")],
++                [format!("sync-review-v2:{id}")],
 +            )?;
              db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
              Ok(())
@@ -8349,7 +8401,7 @@ index dfe85c8..b41c211 100644
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
          let grant = store
-@@ -849,3 +878,91 @@ mod tests {
+@@ -849,3 +878,120 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -8361,7 +8413,7 @@ index dfe85c8..b41c211 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v1:{id}"), info],
++                params![format!("sync-review-v2:{id}"), info],
 +            )?;
 +            if complete {
 +                tx.execute(
@@ -8373,17 +8425,43 @@ index dfe85c8..b41c211 100644
 +            Ok(())
 +        })
 +    }
++    pub fn latest_session(&self, a: &str, prefix: &str) -> Result<Option<(String, Vec<u8>)>> {
++        anyhow::ensure!(
++            prefix.starts_with("history-v1:recent:") && prefix.ends_with(':'),
++            "not a session prefix"
++        );
++        self.control(a, |db| {
++            let mut q = db.prepare(
++                "SELECT key,value FROM runtime WHERE key>=?1 AND key<?2 ORDER BY key DESC LIMIT 1",
++            )?;
++            let mut rows = q.query(params![prefix, format!("{prefix};")])?;
++            Ok(match rows.next()? {
++                Some(row) => Some((row.get(0)?, row.get(1)?)),
++                None => None,
++            })
++        })
++    }
++    pub fn insert_history(&self, a: &str, key: &str, raw: &[u8]) -> Result<()> {
++        anyhow::ensure!(key.starts_with("history-v1:"), "not a history key");
++        self.control(a, |db| {
++            db.execute(
++                "INSERT OR IGNORE INTO runtime(key,value) VALUES(?1,?2)",
++                params![key, raw],
++            )?;
++            Ok(())
++        })
++    }
 +    pub fn review_queue(&self, a: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
-+            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v1:'||i.id) ORDER BY created_at,id LIMIT 32")?;
++            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) ORDER BY created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
 +    }
 +    pub fn sync_summary(&self, a: &str) -> Result<Value> {
 +        self.control(a,|db|{
-+            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0});
-+            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key='sync-review-v1:'||i.id")?;
++            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0});
++            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v1:'||i.id ELSE 'sync-review-v2:'||i.id END")?;
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
 +                let state:String=row.get(0)?;
@@ -8395,7 +8473,7 @@ index dfe85c8..b41c211 100644
 +                    _=>"pending",
 +                };
 +                counts[bucket]=serde_json::json!(counts[bucket].as_u64().unwrap()+1);
-+                for k in ["duplicates","session","system","profile","contacts"]{
++                for k in ["duplicates","session","system","profile","contacts","models","verified","exceptions","unparsed"]{
 +                    if let Some(n)=info[k].as_u64(){counts[k]=serde_json::json!(counts[k].as_u64().unwrap().saturating_add(n));}
 +                }
 +            }
@@ -8414,6 +8492,9 @@ index dfe85c8..b41c211 100644
 +                "partial-thread-entry-read:",
 +                "partial-thread-exit-read:",
 +                "contact-fields:",
++                "event:partial-thread-entry-read:",
++                "event:partial-thread-exit-read:",
++                "sync-control:",
 +            ] {
 +                let prefix = format!("{tag}projected:{id}:");
 +                let mut q = db.prepare("SELECT key,value FROM runtime WHERE key>=?1 AND key<?2")?;
@@ -8443,10 +8524,10 @@ index dfe85c8..b41c211 100644
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 0000000..3c4208f
+index 0000000..8403e58
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,257 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -8524,8 +8605,14 @@ index 0000000..3c4208f
 +            return Ok(0);
 +        }
 +        let own = self.account_state(a)?.own_username.clone();
++        let start = std::time::Instant::now();
++        let mut count = 0;
 +        for (id, encrypted) in &rows {
-+            let index = format!("sync-review-v1:{id}");
++            if count > 0 && start.elapsed() >= std::time::Duration::from_millis(900) {
++                break;
++            }
++            count += 1;
++            let index = format!("sync-review-v2:{id}");
 +            if self.review_one(a, id, encrypted, &own).is_err() {
 +                self.store.put_runtime(
 +                    a,
@@ -8534,7 +8621,7 @@ index 0000000..3c4208f
 +                )?;
 +            }
 +        }
-+        Ok(rows.len())
++        Ok(count)
 +    }
 +    fn review_one(&self, a: &str, id: &str, encrypted: &[u8], own: &str) -> Result<()> {
 +        let batch: SyncBatch = serde_json::from_slice(&self.vault.open_record(
@@ -8546,9 +8633,15 @@ index 0000000..3c4208f
 +        let (mut done, mut partial, mut unknown, mut duplicates) = (0, 0, 0, 0);
 +        let (mut session, mut system, mut profile, mut contacts) = (0, 0, 0, 0);
 +        let mut details = vec![];
++        let mut types = vec![];
++        let mut reader = None;
++        let (mut models, mut verified, mut exceptions, mut unparsed) = (0, 0, 0, 0);
 +        for (i, c) in batch.commands.iter().enumerate() {
 +            let receipt = format!("projected:{id}:{i}");
-+            if let Some(raw) = markers.get(&receipt) {
++            if let Some(raw) = markers
++                .get(&receipt)
++                .filter(|v| !v.starts_with(b"local-effect-v1:"))
++            {
 +                if raw.starts_with(b"duplicate:") {
 +                    duplicates += 1;
 +                }
@@ -8558,6 +8651,47 @@ index 0000000..3c4208f
 +                    done += 1;
 +                }
 +                continue;
++            }
++            if matches!(c.id, 1 | 2 | 35 | 44)
++                || c.id == 5
++                    && matches!(
++                        decode_add_message(&c.payload, own)?.message_type,
++                        51 | 10002
++                    )
++            {
++                match self.adapt_history(a, &receipt, c, own, &markers, &mut reader) {
++                    Ok(kind) => {
++                        models += 1;
++                        types.push((i, kind));
++                        if matches!(kind, "group_unavailable" | "remark_conflict") {
++                            exceptions += 1;
++                        }
++                        if matches!(kind, "thread_enter" | "thread_exit" | "remark_verified") {
++                            // Only after local session preparation, matching observer and
++                            // original read proof, or equality of all controlled contact fields.
++                            let proof =
++                                format!("local-effect-v1:{kind}:{:x}", Sha256::digest(&c.payload));
++                            if let Some(previous) = markers.get(&receipt) {
++                                anyhow::ensure!(previous == proof.as_bytes(), "proof conflict")
++                            } else {
++                                self.store.put_runtime(a, &receipt, proof.as_bytes())?;
++                                anyhow::ensure!(
++                                    self.store.runtime(a, &receipt)?.as_deref()
++                                        == Some(proof.as_bytes()),
++                                    "receipt readback"
++                                );
++                            }
++                            verified += 1;
++                            done += 1;
++                            continue;
++                        }
++                    }
++                    Err(_) => {
++                        unknown += 1;
++                        unparsed += 1;
++                        types.push((i, "unverified"));
++                    }
++                }
 +            }
 +            let kind = match c.id {
 +                1 | 35 | 44 => {
@@ -8637,7 +8771,7 @@ index 0000000..3c4208f
 +            };
 +            details.push((i, c.id, kind));
 +        }
-+        let complete = done > 0 && done == batch.commands.len();
++        let complete = unknown == 0 && done > 0 && done == batch.commands.len();
 +        let bucket = if complete {
 +            "complete"
 +        } else if unknown > 0 || batch.commands.is_empty() {
@@ -8647,7 +8781,552 @@ index 0000000..3c4208f
 +        } else {
 +            "deferred"
 +        };
-+        self.store.record_sync_review(a,id,complete,&serde_json::to_vec(&json!({"bucket":bucket,"details":details,"session":session,"system":system,"profile":profile,"contacts":contacts,"duplicates":duplicates}))?)?;
++        self.store.record_sync_review(a,id,complete,&serde_json::to_vec(&json!({"bucket":bucket,"models":models,"verified":verified,"exceptions":exceptions,"unparsed":unparsed,"types":types,"details":details,"session":session,"system":system,"profile":profile,"contacts":contacts,"duplicates":duplicates}))?)?;
 +        Ok(())
++    }
++}
+diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
+new file mode 100644
+index 0000000..4218cd5
+--- /dev/null
++++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
+@@ -0,0 +1,539 @@
++//! Historical Windows controls. Never execute commands embedded in a notification.
++use super::*;
++use anyhow::ensure;
++use std::collections::{BTreeMap, BTreeSet};
++use wechat_protocol::{
++    protobuf as p,
++    wire::{AddMessage, SyncCommand},
++};
++type Markers = BTreeMap<String, Vec<u8>>;
++fn field<'a, 'b>(n: roxmltree::Node<'a, 'b>, name: &str) -> Result<roxmltree::Node<'a, 'b>> {
++    let mut it = n.children().filter(|x| x.has_tag_name(name));
++    let v = it.next().context("missing field")?;
++    ensure!(it.next().is_none(), "duplicate field");
++    Ok(v)
++}
++fn text<'a, 'b>(n: roxmltree::Node<'a, 'b>, name: &str) -> Result<&'a str> {
++    let v = field(n, name)?;
++    ensure!(!v.children().any(|x| x.is_element()), "mixed field");
++    Ok(v.text().unwrap_or_default())
++}
++fn xml_model(
++    m: &AddMessage,
++    own: &str,
++    k: &str,
++    markers: &Markers,
++) -> Result<(&'static str, Value)> {
++    // A room-origin system notification can carry the room itself as prefix.
++    // It must never supply the sender of an ordinary message.
++    let body = if m.message_type == 10002 && m.from.ends_with("@chatroom") && !m.outgoing {
++        m.content
++            .strip_prefix(format!("{}:\n", m.from).as_bytes())
++            .context("room prefix")?
++    } else {
++        sync_projection::envelope(m)?.1
++    };
++    ensure!(
++        body.len() <= 1024 * 1024 && m.created_at != 0,
++        "control bounds"
++    );
++    let doc = roxmltree::Document::parse_with_options(
++        std::str::from_utf8(body)?,
++        roxmltree::ParsingOptions {
++            nodes_limit: 8192,
++            ..Default::default()
++        },
++    )?;
++    let root = doc.root_element();
++    ensure!(
++        (root.children().filter(|x| x.is_element()).count() == 1
++            || (root.attribute("type") == Some("gamecenter")
++                && root.children().filter(|x| x.is_element()).count() == 2
++                && field(root, "control_command").is_ok()))
++            && root
++                .descendants()
++                .all(|x| !x.is_element() || x.tag_name().namespace().is_none()),
++        "invalid root"
++    );
++    if m.message_type == 51 {
++        ensure!(
++            root.has_tag_name("msg") && m.outgoing && m.from == own,
++            "not own status"
++        );
++        let op = field(root, "op")?;
++        let code = op.attribute("id").context("no op")?;
++        if matches!(code, "2" | "5") {
++            let entry = code == "2";
++            ensure!(
++                text(op, "username")? == m.to && m.to != own && text(op, "name")? == "lastMessage",
++                "target"
++            );
++            let last: Value = serde_json::from_str(text(op, "arg")?)?;
++            let number = |v: &Value| -> Result<u64> {
++                let s = v.as_str().context("number")?;
++                let n = s.parse::<u64>()?;
++                ensure!(n.to_string() == s, "identity");
++                Ok(n)
++            };
++            let sid = number(&last["messageSvrId"])?;
++            let time = number(&last["MsgCreateTime"])?;
++            if sid == 0 {
++                return Ok(("empty_anchor", json!({"op":code,"lastTime":time})));
++            }
++            let read = if entry {
++                read_control::parse_remote_thread_entry_read(m, own)
++            } else {
++                read_control::parse_remote_thread_exit_read(m, own)
++            }
++            .context("invalid read")?;
++            let action = if entry { "entry" } else { "exit" };
++            let raw = markers
++                .get(&format!("partial-thread-{action}-read:{k}"))
++                .context("missing read receipt")?;
++            let result: Value = serde_json::from_slice(raw)?;
++            let kind = match result["outcome"].as_str() {
++                Some("applied") if result["projection"]["sessionPresent"] == true => {
++                    if entry {
++                        "thread_enter"
++                    } else {
++                        "thread_exit"
++                    }
++                }
++                Some("missing_session" | "excluded_peer" | "hidden_session") => "inactive_thread",
++                _ => bail!("unconfirmed read"),
++            };
++            return Ok((
++                kind,
++                json!({"active":entry,"read":result,"through":read.through_time,"lastId":sid,"lastTime":time}),
++            ));
++        }
++        let kind = match code {
++            "9" if m.to == own && text(op, "name")? == "MomentsTimelineStatus" => "moments",
++            "11" if m.to == own => match text(op, "name")? {
++                "DownloadFile" => "download_notice",
++                "HandOffMaster" => {
++                    let list = field(field(op, "arg")?, "handofflist")?;
++                    ensure!(
++                        list.children().any(|n| n.has_tag_name("handoff")),
++                        "missing handoff"
++                    );
++                    "handoff"
++                }
++                _ => bail!("unknown handoff"),
++            },
++            "17" if text(op, "name")? == "local_ip" => "network_notice",
++            "19" if !op.children().any(|n| n.is_element())
++                && op.text().unwrap_or("").trim().is_empty() =>
++            {
++                "empty_device_notice"
++            }
++            _ => bail!("unknown device control"),
++        };
++        return Ok((
++            kind,
++            json!({"op":code,"argument":field(op,"arg").ok().map(|v|&doc.input_text()[v.range()])}),
++        ));
++    }
++    ensure!(
++        m.message_type == 10002 && !m.outgoing && m.to == own && root.has_tag_name("sysmsg"),
++        "not a system notification"
++    );
++    let ty = root.attribute("type").context("no type")?;
++    let item = field(root, ty)?;
++    let (kind, required): (&str, &[&str]) = match ty {
++        "dynacfg" => ("configuration", &["Item"]),
++        "functionmsg" => ("function_notice", &["cmdid", "functionmsgid", "cgi"]),
++        "gamecenter" => ("game", &["msg_id", "time_info"]),
++        "mmilinkcloudnewxml" => ("cloud", &["base64msg"]),
++        "pat" => ("pat", &["fromusername", "pattedusername", "chatusername"]),
++        "secmsg" => ("security", &["session", "newmsgid"]),
++        "sns" => ("social", &["Item"]),
++        "sysmsgtemplate" => ("template", &["content_template"]),
++        _ => bail!("unknown system notification"),
++    };
++    let mut values = BTreeMap::<String, Vec<&str>>::new();
++    for n in item.children().filter(|n| n.is_element()) {
++        values
++            .entry(n.tag_name().name().to_owned())
++            .or_default()
++            .push(&doc.input_text()[n.range()]);
++    }
++    for key in required {
++        ensure!(values.contains_key(*key), "missing system field");
++    }
++    Ok((
++        kind,
++        json!({"fields":values,"control":field(root,"control_command").ok().map(|x|&doc.input_text()[x.range()])}),
++    ))
++}
++
++fn account_model(c: &SyncCommand, own: &str) -> Result<(&'static str, Value)> {
++    use base64::Engine;
++    let fields = p::decode(&c.payload)?;
++    let (name,pattern)=match c.id{
++ 1=>("account","1v 2b 3b 4v 5b 6b 7v 8v 10v 13b 14v 15b 16v 17v 19v 20v 21v 22v 23v 25v 26b 27b 29v 30v 31v 33v 34v 36v"),
++ 35=>("avatar","1v 2v 4b 5b 6b"),
++ 44=>("preferences","1b 2b 5v 6v 7v 9b 10b 11v 12b 13b 14v 15v 19b 23b 25b 27v 29v 30v 32v 33b 34v 35v 38b 39v 44v 45v 46v 47b 48v 52b 53v 54v 55b 56v 57b 58v 59v 60v 61b 62v 64b 65v 67v 68v 69b 70b 71v 72b 73v 75v"),
++ _=>bail!("unknown account update")
++ };
++    if c.id == 1 {
++        ensure!(
++            p::data(&p::decode(p::data(&fields, 2)?)?, 1)? == own.as_bytes(),
++            "foreign profile"
++        );
++    }
++    let mut map = BTreeMap::new();
++    for f in fields {
++        let (tag, val) = match f.value {
++            p::Value::Varint(v) => ('v', json!(v)),
++            p::Value::Bytes(v) => (
++                'b',
++                json!(base64::engine::general_purpose::STANDARD.encode(v)),
++            ),
++            _ => bail!("unsupported field"),
++        };
++        let key = format!("{}{tag}", f.number);
++        ensure!(
++            (pattern.split_whitespace().any(|x| x == key) || (c.id == 44 && key == "76b"))
++                && map.insert(key, val).is_none(),
++            "unrecognized account field"
++        );
++    }
++    ensure!(
++        pattern.split_whitespace().all(|key| map.contains_key(key)),
++        "incomplete profile"
++    );
++    Ok((name, json!(map)))
++}
++
++fn matches_remark(row: &wechat_profile::RawFields, remarks: &[String], empty: usize) -> bool {
++    use wechat_profile::SqlValue;
++    let names = ["remark", "remark_pin_yin_initial", "remark_quan_pin"];
++    if empty == 3 && remarks.is_empty() {
++        return names.iter().all(|n| {
++            matches!(row.get(*n), Some(SqlValue::Null))
++                || matches!(row.get(*n),Some(SqlValue::Text(v)) if v.is_empty())
++        });
++    }
++    empty == 0
++        && remarks.len() == 3
++        && names.iter().zip(remarks).all(
++            |(name, value)| matches!(row.get(*name),Some(SqlValue::Text(actual)) if actual==value),
++        )
++}
++impl Core {
++    fn contact_model(
++        &self,
++        a: &str,
++        k: &str,
++        c: &SyncCommand,
++        markers: &Markers,
++        reader: &mut Option<wechat_profile::ProfileReader>,
++    ) -> Result<(&'static str, Value)> {
++        let ct = wechat_protocol::wire::decode_contact_record(&c.payload)?;
++        let fields = p::decode(&ct.raw)?;
++        ensure!(
++            markers
++                .get(&format!("contact-fields:{k}"))
++                .map(Vec::as_slice)
++                == Some(b"1")
++                && p::scalar(&fields, 7)? == u32::MAX as u64,
++            "contact not applied"
++        );
++        let controls = wechat_protocol::controlled_contact_fields(&ct.raw)?;
++        if !ct.username.ends_with("@chatroom") {
++            ensure!(controls == [10, 11, 12], "unsupported control");
++            let mut remarks = vec![];
++            let mut explicit_empty = 0;
++            for id in controls {
++                if let Some(data) = p::optional_data(&fields, id)? {
++                    if data.is_empty() {
++                        explicit_empty += 1;
++                        continue;
++                    }
++                    let inner = p::decode(data)?;
++                    ensure!(inner.len() == 1, "invalid remark");
++                    remarks.push(std::str::from_utf8(p::data(&inner, 1)?)?.to_owned());
++                }
++            }
++            ensure!(
++                remarks.is_empty() || remarks.len() == 3,
++                "incomplete remark"
++            );
++            let mut matching = false;
++            if !remarks.is_empty() || explicit_empty == 3 {
++                // One consistent snapshot for all contacts in this batch.
++                if reader.is_none() {
++                    *reader = Some(self.profile_reader(a)?);
++                }
++                let reader = reader.as_ref().context("contact snapshot")?;
++                let result = reader.contacts(&wechat_profile::ListQuery {
++                    search: Some(ct.username.clone()),
++                    ..Default::default()
++                })?;
++                if let Some(row) = result.items.iter().find(|x| x.username == ct.username) {
++                    matching = matches_remark(&row.raw_fields, &remarks, explicit_empty);
++                }
++            }
++            return Ok((
++                if matching {
++                    "remark_verified"
++                } else if remarks.is_empty() {
++                    "remark_absent"
++                } else {
++                    "remark_conflict"
++                },
++                json!({"contact":ct.username,"remarks":remarks,"control":p::data(&fields,89)?}),
++            ));
++        }
++        ensure!(controls.is_empty(), "mixed group change");
++        let held = format!("incoming-group-held:{:x}", Sha256::digest(k.as_bytes()));
++        let raw = self
++            .store
++            .runtime(a, &held)?
++            .context("missing group response")?;
++        let job: Value = serde_json::from_slice(&self.vault.open_record(a, &held, &raw)?)?;
++        ensure!(
++            job["group"] == ct.username && job["source"] == k,
++            "foreign response"
++        );
++        let bytes = |key: &str| serde_json::from_value::<Vec<u8>>(job[key].clone());
++        let room = bytes("roster_raw")?;
++        let detail = bytes("detail_raw")?;
++        let f = p::decode(&room)?;
++        let version = p::scalar(&f, 3)?;
++        let required = p::scalar(&fields, 53)?;
++        let code = p::base_code(&p::decode(&detail)?)?;
++        if code != 0 || version < required {
++            return Ok((
++                "group_unavailable",
++                json!({"group":ct.username,"required":required,"version":version,"code":code}),
++            ));
++        }
++        let info = wechat_protocol::decode_group_detail(&detail, &ct.username)?;
++        ensure!(
++            u64::from(info.version) >= p::scalar(&fields, 64)?
++                && p::data(&f, 2)? == ct.username.as_bytes()
++                && p::base_code(&f)? == 0,
++            "invalid group versions"
++        );
++        let names = |id| -> Result<BTreeSet<String>> {
++            let mut names = BTreeSet::new();
++            for x in f.iter().filter(|x| x.number == id) {
++                let p::Value::Bytes(b) = &x.value else {
++                    bail!("invalid member")
++                };
++                let item = p::decode(b)?;
++                let user = std::str::from_utf8(p::data(&item, 1)?)?;
++                ensure!(
++                    item.len() == 1
++                        && !user.is_empty()
++                        && user.len() <= 256
++                        && !user.chars().any(char::is_control)
++                        && names.insert(user.to_owned()),
++                    "invalid member id"
++                );
++            }
++            ensure!(
++                names.len() <= 10000 && names.len() as u64 == p::scalar(&f, id - 1)?,
++                "count mismatch"
++            );
++            Ok(names)
++        };
++        let members = names(7)?;
++        let extra = names(9)?;
++        ensure!(extra.is_subset(&members), "ambiguous group data");
++        Ok((
++            "group_snapshot",
++            json!({"group":ct.username,"version":version,"announcement":info.announcement,"detailVersion":info.version,"members":members,"additional":extra}),
++        ))
++    }
++
++    pub(super) fn adapt_history(
++        &self,
++        a: &str,
++        k: &str,
++        c: &SyncCommand,
++        own: &str,
++        markers: &Markers,
++        reader: &mut Option<wechat_profile::ProfileReader>,
++    ) -> Result<&'static str> {
++        let (kind, body, index) = match c.id {
++            5 => {
++                let msg = wechat_protocol::wire::decode_add_message(&c.payload, own)?;
++                let (kind, value) = xml_model(&msg, own, k, markers)?;
++                if matches!(kind, "thread_enter" | "thread_exit") {
++                    let op = if kind == "thread_enter" {
++                        "entry"
++                    } else {
++                        "exit"
++                    };
++                    let event = markers
++                        .get(&format!("event:partial-thread-{op}-read:{k}"))
++                        .context("missing observer")?;
++                    ensure!(
++                        std::str::from_utf8(event)?.parse::<u64>()? > 0,
++                        "invalid observer"
++                    );
++                    let name = format!("sync-control:{k}");
++                    let raw = markers.get(&name).context("missing source")?;
++                    ensure!(
++                        *self.vault.open_record(a, &name, raw)? == c.payload,
++                        "control mismatch"
++                    );
++                }
++                let category = if matches!(kind, "thread_enter" | "thread_exit") {
++                    "recent"
++                } else {
++                    kind
++                };
++                let index = format!(
++                    "{category}:{:x}:{:010}",
++                    Sha256::digest(msg.peer.as_bytes()),
++                    msg.created_at
++                );
++                (
++                    kind,
++                    json!({"peer":msg.peer,"time":msg.created_at,"server":msg.server_message_id,"data":value}),
++                    index,
++                )
++            }
++            2 => {
++                let (kind, v) = self.contact_model(a, k, c, markers, reader)?;
++                (kind, v, kind.to_owned())
++            }
++            _ => {
++                let (kind, v) = account_model(c, own)?;
++                (kind, v, kind.to_owned())
++            }
++        };
++        let key = format!("history-v1:{index}:{k}");
++        let expected = json!({"kind":kind,"account":own,"receipt":k,"digest":format!("{:x}",Sha256::digest(&c.payload)),"record":body});
++        if self.store.runtime(a, &key)?.is_none() {
++            let sealed = self.vault.seal(a, &key, &serde_json::to_vec(&expected)?)?;
++            self.store.insert_history(a, &key, &sealed)?;
++        }
++        let saved = self.store.runtime(a, &key)?.context("missing projection")?;
++        let actual: Value = serde_json::from_slice(&self.vault.open_record(a, &key, &saved)?)?;
++        ensure!(actual == expected, "history conflict");
++        if matches!(kind, "thread_enter" | "thread_exit") {
++            // A local session has three obligations: its original, once-only unread
++            // change and observer, the chronological record, and the current recent
++            // session pointer. An older backfill must never replace a newer pointer.
++            let peer = body["peer"].as_str().context("no peer")?;
++            let at = body["time"].as_u64().context("no time")?;
++            let prefix = format!("history-v1:recent:{:x}:", Sha256::digest(peer.as_bytes()));
++            let latest = self
++                .store
++                .latest_session(a, &prefix)?
++                .context("missing recent entry")?;
++            let recent: Value =
++                serde_json::from_slice(&self.vault.open_record(a, &latest.0, &latest.1)?)?;
++            ensure!(
++                recent["account"] == own
++                    && recent["record"]["peer"] == peer
++                    && recent["record"]["time"].as_u64().is_some_and(|t| t >= at),
++                "recent session mismatch"
++            );
++        }
++
++        Ok(kind)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn msg(kind: i32, body: &str) -> AddMessage {
++        let outgoing = kind == 51;
++        AddMessage {
++            from: if outgoing { "self" } else { "peer" }.into(),
++            to: if outgoing { "peer" } else { "self" }.into(),
++            peer: "peer".into(),
++            sender_id: None,
++            outgoing,
++            server_message_id: Some("13".into()),
++            numbered1: 0,
++            message_type: kind,
++            content: body.as_bytes().to_vec(),
++            content_text: None,
++            numbered6: 0,
++            numbered7: 0,
++            inline_data: vec![],
++            created_at: 50,
++            msgsource: None,
++            opaque11: None,
++            numbered13: None,
++            server_sequence: None,
++            raw: vec![],
++        }
++    }
++    #[test]
++    fn empty_remark_must_not_overwrite_a_local_value() {
++        use wechat_profile::SqlValue;
++        let mut row = wechat_profile::RawFields::new();
++        for n in ["remark", "remark_pin_yin_initial", "remark_quan_pin"] {
++            row.insert(n.into(), SqlValue::Null);
++        }
++        assert!(matches_remark(&row, &[], 3));
++        assert!(!matches_remark(&row, &[], 0));
++        row.insert("remark".into(), SqlValue::Text("keep".into()));
++        assert!(!matches_remark(&row, &[], 3));
++    }
++    #[test]
++    fn unread_evidence_is_directional_and_uncertainty_is_preserved() {
++        let xml = r#"<msg><op id="2"><username>peer</username><name>lastMessage</name><arg>{"messageSvrId":"99","MsgCreateTime":"48"}</arg></op></msg>"#;
++        let mut map = Markers::new();
++        let parse = |s: &str, m: &Markers| xml_model(&msg(51, s), "self", "key", m);
++        assert!(parse(xml, &map).is_err());
++        let key = "partial-thread-entry-read:key".to_string();
++        map.insert(key.clone(), br#"{"outcome":"needs_review"}"#.to_vec());
++        assert!(parse(xml, &map).is_err());
++        map.insert(
++            key,
++            br#"{"outcome":"applied","projection":{"sessionPresent":true}}"#.to_vec(),
++        );
++        assert_eq!(parse(xml, &map).unwrap().0, "thread_enter");
++        assert!(parse(&xml.replace("id=\"2\"", "id=\"5\""), &map).is_err());
++        assert!(parse(&xml.replace("peer", "other"), &map).is_err());
++        assert_eq!(
++            parse(&xml.replace("99", "0"), &map).unwrap().0,
++            "empty_anchor"
++        );
++    }
++    #[test]
++    fn system_notices_require_a_typed_envelope() {
++        let xml = r#"<sysmsg type="gamecenter"><gamecenter><msg_id>1</msg_id><time_info/></gamecenter><control_command/></sysmsg>"#;
++        let parse = |s: &str| xml_model(&msg(10002, s), "self", "key", &Markers::new());
++        assert_eq!(parse(xml).unwrap().0, "game");
++        assert!(parse(&xml.replace("gamecenter", "unknown")).is_err());
++        assert!(parse(&xml.replace("time_info", "time")).is_err());
++        assert!(parse(&xml.replace("control_command", "foreign")).is_err());
++        let mut group = msg(10002, &format!("test@chatroom:\n{xml}"));
++        group.from = "test@chatroom".into();
++        assert!(xml_model(&group, "self", "key", &Markers::new()).is_ok());
++        group.from = "other@chatroom".into();
++        assert!(xml_model(&group, "self", "key", &Markers::new()).is_err());
++    }
++    #[test]
++    fn profile_fields_reject_duplicate_missing_and_unknown_values() {
++        let mut c = SyncCommand {
++            id: 35,
++            payload: p::message(&[
++                p::uint(1, 3),
++                p::uint(2, 4),
++                p::bytes(4, b"a"),
++                p::bytes(5, b"b"),
++                p::bytes(6, b"c"),
++            ])
++            .unwrap(),
++        };
++        assert_eq!(account_model(&c, "self").unwrap().0, "avatar");
++        c.payload.extend(p::uint(1, 5));
++        assert!(account_model(&c, "self").is_err());
++        c.payload = p::uint(1, 4);
++        assert!(account_model(&c, "self").is_err());
++        c.id = 99;
++        assert!(account_model(&c, "self").is_err());
 +    }
 +}

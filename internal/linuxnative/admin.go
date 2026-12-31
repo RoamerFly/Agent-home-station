@@ -19,6 +19,10 @@ type ReconnectStatus struct {
 	Stopped string `json:"stopped"`
 }
 type SyncReview struct {
+	Models     int `json:"models"`
+	Verified   int `json:"verified"`
+	Exceptions int `json:"exceptions"`
+	Unparsed   int `json:"unparsed"`
 	Complete   int `json:"complete"`
 	Partial    int `json:"partial"`
 	Deferred   int `json:"deferred"`
