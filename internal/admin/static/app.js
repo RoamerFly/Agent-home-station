@@ -856,7 +856,11 @@
       ? '网络中断，等待第 '+retry.retry+'/3 次重试，预计 '+new Date(retry.after*1000).toLocaleTimeString('zh-CN')+'。'
       :message;
     const sync=s.native?.sync_review;
-    if(sync) $('#protection-detail').textContent+=` 历史同步按批次统计，完整 ${sync.complete}，部分处理 ${sync.partial}，待适配 ${sync.deferred}，需核对 ${sync.review}，待扫描 ${sync.pending}。已核实重复图片 ${sync.duplicates} 条。未完成指令含会话 ${sync.session}、系统 ${sync.system}、资料 ${sync.profile}、联系人 ${sync.contacts}。历史指令已解析并回读 ${sync.models||0} 条，核实本地处理 ${sync.verified||0} 条（含原会话不存在、未改未读数 ${sync.noChange||0} 条），资料冲突或不可用 ${sync.exceptions||0} 条，解析待核对 ${sync.unparsed||0} 条。原始记录已保留。`;
+    if(sync && Number.isInteger(sync.queue) && Number.isInteger(sync.retained)){
+      const cursor=sync.cursorPending===true?'原生资料库的完整同步进度尚未写回。':'';
+      $('#protection-detail').textContent+=` 待写入 ${sync.queue} 批，已单独保留 ${sync.retained} 批待核实控制记录。保留项不参与普通消息重试。${cursor}`;
+    }
+    if(sync) $('#protection-detail').textContent+=` 历史同步按批次统计（含保留项），完整 ${sync.complete}，部分处理 ${sync.partial}，待适配 ${sync.deferred}，需核对 ${sync.review}，待写入或扫描 ${sync.pending}。已核实重复图片 ${sync.duplicates} 条。未完成指令含会话 ${sync.session}、系统 ${sync.system}、资料 ${sync.profile}、联系人 ${sync.contacts}。历史指令已解析并回读 ${sync.models||0} 条，核实本地处理 ${sync.verified||0} 条（含原会话不存在、未改未读数 ${sync.noChange||0} 条），资料冲突或不可用 ${sync.exceptions||0} 条，解析待核对 ${sync.unparsed||0} 条。原始记录已保留。`;
     const reasons=$('#sync-reasons');
     if(reasons) reasons.hidden=true;
     if(reasons && sync?.reasons){

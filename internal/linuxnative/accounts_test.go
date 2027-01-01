@@ -57,3 +57,21 @@ func TestAccountsUseIndependentIdentityCaches(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedControlsDoNotChangeNativeConnection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("unexpected mutation")
+		}
+		w.Write([]byte(`{"authenticated":true,"connection":"online","incomingTransport":"native_push","pendingCursorProjection":true,"syncReview":{"retained":3,"queue":0,"pending":1,"partial":2,"deferred":1}}`))
+	}))
+	defer server.Close()
+	s, err := testSender(t, server.URL).Status(context.Background())
+	if err != nil || !s.Authenticated || s.Connection != "online" || s.IncomingTransport != "native_push" || s.SyncReview == nil {
+		t.Fatal(err, s)
+	}
+	v := s.SyncReview
+	if v.Retained == nil || *v.Retained != 3 || v.Queue == nil || *v.Queue != 0 || v.CursorPending == nil || !*v.CursorPending || v.Pending != 1 {
+		t.Fatal(v)
+	}
+}

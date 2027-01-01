@@ -5032,7 +5032,7 @@ index 2340621..fdb38e1 100644
          wechat_platform::publish_directory(source, target)?;
          Ok(())
 diff --git a/packages/native-client-rust/crates/wechat-store/src/lib.rs b/packages/native-client-rust/crates/wechat-store/src/lib.rs
-index 7a647dd..402d47d 100644
+index 7a647dd4..63233059 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/lib.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/lib.rs
 @@ -3,6 +3,8 @@ mod admission;
@@ -5044,7 +5044,24 @@ index 7a647dd..402d47d 100644
  mod group_mutations;
  mod media;
  mod metadata;
-@@ -413,7 +415,19 @@ impl Store {
+@@ -142,6 +144,8 @@ pub struct Store {
+     pub server_id: String,
+     db: Mutex<Connection>,
+     admitted: Mutex<admission::AdmissionCache>,
++    // Display-only, scoped to this store lease and never used for cursor admission.
++    sync_summaries: Mutex<std::collections::BTreeMap<String, serde_json::Value>>,
+     _lease: Lease,
+ }
+ 
+@@ -179,6 +183,7 @@ impl Store {
+             server_id,
+             db: Mutex::new(db),
+             admitted: Mutex::new(Default::default()),
++            sync_summaries: Mutex::new(Default::default()),
+             _lease: lease,
+         })
+     }
+@@ -413,7 +418,19 @@ impl Store {
      pub fn profile_leases(&self) -> Result<Vec<Lease>> {
          self.accounts()?
              .into_iter()
@@ -7172,7 +7189,7 @@ index 21612fe..726d02e 100644
          let feed = child(app, "finderFeed")?;
          let title = text(feed, "desc", 16384).or_else(|| text(app, "title", 16384));
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs b/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
-index 09e2b92..d506c76 100644
+index 09e2b926..e4df1353 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
 @@ -183,7 +183,7 @@ fn identity(value: &str) -> Result<()> {
@@ -7233,6 +7250,76 @@ index 09e2b92..d506c76 100644
      fn supported_status_controls_recover_blocked_batch_without_session_mutation() {
          use base64::Engine;
          let temporary = tempfile::tempdir().unwrap();
+@@ -1321,6 +1341,69 @@ mod encrypted_roundtrip {
+             .contains("sync_control_receipt_conflict"));
+     }
+ 
++    #[test]
++    fn retained_controls_and_damaged_batch_never_consume_the_next_chat() {
++        let temporary = tempfile::tempdir().unwrap();
++        let store = Arc::new(Store::open(&temporary.path().join("data")).unwrap());
++        store.create_account("one").unwrap();
++        let core = Core::new(store.clone(), None).unwrap();
++        core.configure_profile_format_key(&[9; 16]).unwrap();
++        core.install_login_state("one", &state(), None).unwrap();
++        core.ensure_managed_profile("one", &state()).unwrap();
++        let old = store.runtime("one", "projected-cursor").unwrap();
++        let batch = wechat_protocol::wire::SyncBatch {
++            code: 0,
++            flags: 0,
++            cursor: p::uint(1, 1),
++            commands: vec![
++                add(
++                    10002,
++                    "peer",
++                    "synthetic_self",
++                    br#"<sysmsg type="dynacfg"><dynacfg><Item key="a">1</Item></dynacfg></sysmsg>"#,
++                    901,
++                    100,
++                ),
++                add(1, "peer", "synthetic_self", b"Mixed chat", 902, 101),
++            ],
++            continuation: false,
++        };
++        core.commit_sync_batch("one", batch.clone(), "fixture", "fixture")
++            .unwrap();
++        assert_eq!(core.review_sync_page("one").unwrap(), 1);
++        assert_eq!(store.sync_summary("one").unwrap()["retained"], 1);
++        store.retry_blocked("one").unwrap();
++        assert!(!store.has_pending_sync("one").unwrap());
++        assert_eq!(core.review_sync_page("one").unwrap(), 0);
++        store
++            .stage_sync("one", "broken", b"not a sealed batch", b"old")
++            .unwrap();
++        let next = wechat_protocol::wire::SyncBatch {
++            cursor: p::uint(1, 2),
++            commands: vec![add(1, "peer", "synthetic_self", b"New chat", 903, 102)],
++            ..batch
++        };
++        core.commit_sync_batch("one", next.clone(), "fixture", "fixture")
++            .unwrap();
++        assert_eq!(core.cursor("one").unwrap(), next.cursor);
++        core.review_sync_page("one").unwrap();
++        let info = store.sync_summary("one").unwrap();
++        assert_eq!(info["review"], 1);
++        assert_eq!(info["retained"], 1);
++        assert_eq!(info["queue"], 0);
++        assert_eq!(
++            store
++                .events("one", 0, 100)
++                .unwrap()
++                .iter()
++                .filter(|e| e.kind == "message.committed")
++                .count(),
++            2
++        );
++        assert!(store.pending_cursor_projection("one").unwrap());
++        assert_eq!(store.runtime("one", "projected-cursor").unwrap(), old);
++    }
++
+     #[test]
+     fn known_status_controls_do_not_complete_unknown_controls_or_starve_later_messages() {
+         let temporary = tempfile::tempdir().unwrap();
 diff --git a/packages/native-client-rust/crates/wechat-core/src/links.rs b/packages/native-client-rust/crates/wechat-core/src/links.rs
 index 726d02e..029c206 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/links.rs
@@ -7255,7 +7342,7 @@ index 726d02e..029c206 100644
          let feed = child(app, "finderFeed")?;
          let title = text(feed, "desc", 16384).or_else(|| text(app, "title", 16384));
 diff --git a/packages/native-client-rust/crates/wechat-core/src/runtime.rs b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
-index c318c00..8a92963 100644
+index c318c00c..f02c5346 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/runtime.rs
 +++ b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
 @@ -11,8 +11,12 @@ mod metadata;
@@ -7327,7 +7414,29 @@ index c318c00..8a92963 100644
          )
      }
      pub fn disconnect(&self, account: &str) -> Result<()> {
-@@ -1370,10 +1397,19 @@ impl Core {
+@@ -1359,10 +1386,17 @@ impl Core {
+         self.reconcile_recall_markers(account)?;
+         let sent = self.recover_text_projections(account)?;
+         for (batch_id, encrypted) in self.store.pending_sync(account)? {
+-            let plain =
+-                self.vault
+-                    .open_record(account, &format!("apply:{batch_id}"), &encrypted)?;
+-            let batch: wechat_protocol::wire::SyncBatch = serde_json::from_slice(&plain)?;
++            // One corrupt envelope must not abort projection of the remaining page.
++            let batch: wechat_protocol::wire::SyncBatch = match self.vault
++                .open_record(account, &format!("apply:{batch_id}"), &encrypted)
++                .ok().and_then(|raw|serde_json::from_slice(&raw).ok()) {
++                Some(batch) => batch,
++                None => {
++                    self.store.block_sync(account, &batch_id)?;
++                    unsupported += 1;
++                    continue;
++                }
++            };
+             let origin = self
+                 .store
+                 .runtime(account, &format!("apply-origin:{batch_id}"))?
+@@ -1370,10 +1404,19 @@ impl Core {
                  .unwrap_or_else(|| "catchup".into());
              let mut complete = true;
              let mut blockers = Vec::new();
@@ -7348,7 +7457,7 @@ index c318c00..8a92963 100644
                      continue;
                  }
                  let outcome = self.apply_sync_command(account, command, &receipt, &origin);
-@@ -1383,6 +1419,8 @@ impl Core {
+@@ -1383,6 +1426,8 @@ impl Core {
                          complete = false;
                          unsupported += 1;
                          blocked_count += 1;
@@ -7357,7 +7466,7 @@ index c318c00..8a92963 100644
                          if blockers.len() < 50 {
                              blockers.push(sync_projection::projection_blocker(&error).unwrap_or_else(||json!({"commandId":command.id,"reason":"unsupported_or_unavailable_profile"})));
                          }
-@@ -1393,6 +1431,12 @@ impl Core {
+@@ -1393,6 +1438,12 @@ impl Core {
                  self.store.finish_sync(account, &batch_id)?;
              } else {
                  self.store.block_sync(account, &batch_id)?;
@@ -7370,7 +7479,7 @@ index c318c00..8a92963 100644
                  self.store.append_event_once(account,&format!("blocked-v2:{batch_id}"),"projection.blocked",&json!({"batchId":batch_id,"reason":"unsupported_or_unavailable_profile","retryableAfterRepair":true,"commands":blockers,"blockedCommandCount":blocked_count,"truncated":blocked_count>50}))?;
              }
          }
-@@ -1619,29 +1663,40 @@ impl Core {
+@@ -1619,29 +1670,40 @@ impl Core {
                          delay = 2;
                          continue;
                      }
@@ -7428,7 +7537,7 @@ index c318c00..8a92963 100644
                          }
                      }
                  }
-@@ -1659,9 +1714,10 @@ impl Core {
+@@ -1659,10 +1721,15 @@ impl Core {
              let owned = account.to_owned();
              blocking(move || {
                  let _guard = guard;
@@ -7436,11 +7545,17 @@ index c318c00..8a92963 100644
                  let _ = core.recover_text_projections(&owned)?;
                  if core.refresh_incoming_groups(&owned, true)? > 0 {
 -                    core.store.retry_blocked(&owned)?;
+-                    core.project_pending(&owned)?;
 +                    core.store.retry_group_dependencies(&owned)?;
-                     core.project_pending(&owned)?;
++                }
++                // Drain crash leftovers and pages beyond the first 100 even
++                // without another push. Recovery must not starve heartbeat or send.
++                if core.store.has_pending_sync(&owned)? {
++                    let _ = core.project_pending(&owned);
                  }
                  if core.store.pending_sync_count(&owned)? == 0 {
-@@ -1680,9 +1736,10 @@ impl Core {
+                     core.publish_profile_checkpoint(&owned)?;
+@@ -1680,24 +1747,22 @@ impl Core {
              let account = account.to_string();
              blocking(move || {
                  let mut state = core.account_state(&account)?;
@@ -7448,11 +7563,16 @@ index c318c00..8a92963 100644
                  let _ = core.recover_text_projections(&account)?;
                  if core.refresh_incoming_groups(&account, true)? > 0 {
 -                    core.store.retry_blocked(&account)?;
+-                    core.project_pending(&account)?;
 +                    core.store.retry_group_dependencies(&account)?;
-                     core.project_pending(&account)?;
++                }
++                // Drain crash leftovers and pages beyond the first 100 even
++                // without another push. Recovery must not starve heartbeat or send.
++                if core.store.has_pending_sync(&account)? {
++                    let _ = core.project_pending(&account);
                  }
                  if core.store.pending_sync_count(&account)? == 0 {
-@@ -1690,14 +1747,7 @@ impl Core {
+                     let _ = core.publish_profile_checkpoint(&account);
                  }
                  let cursor = core.cursor(&account)?;
                  let native = client()?;
@@ -7468,7 +7588,7 @@ index c318c00..8a92963 100644
                  core.save_state(&account, &state)?;
                  core.store.put_runtime(
                      &account,
-@@ -2048,6 +2098,39 @@ mod tests {
+@@ -2048,6 +2113,39 @@ mod tests {
          assert_eq!(saved.len(), 32);
      }
      #[test]
@@ -7741,24 +7861,100 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c84..39f72de9 100644
+index dfe85c84..8740018a 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-@@ -511,6 +511,10 @@ impl Store {
+@@ -280,6 +280,9 @@ impl Store {
+             ))?;
+             tx.commit()?;
+         }
++        // Additive indexes only. Keep the complete-profile publication barrier unchanged.
++        db.execute_batch("CREATE INDEX IF NOT EXISTS sync_by_state ON apply_intents(state,created_at,id);
++        CREATE TABLE IF NOT EXISTS sync_image_watch(batch TEXT NOT NULL,message TEXT NOT NULL,stamp TEXT NOT NULL,PRIMARY KEY(batch,message));")?;
+         Ok(())
      }
-     pub fn block_sync(&self, account: &str, id: &str) -> Result<()> {
-         self.control(account, |db| {
-+            db.execute(
-+                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v7:{id}")],
-+            )?;
-             db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
+     pub fn protected_state_exists(&self) -> Result<bool> {
+@@ -299,10 +302,16 @@ impl Store {
+         })
+     }
+     pub fn put_runtime(&self, id: &str, key: &str, value: &[u8]) -> Result<()> {
+-        self.control(id,|db|{db.execute("INSERT INTO runtime VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;Ok(())})
++        self.control(id,|db|{
++            if key.starts_with("sync-review-v"){self.invalidate_summary(id);}
++            db.execute("INSERT INTO runtime VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;Ok(())})
+     }
+     pub fn clear_runtime(&self, id: &str, key: &str) -> Result<()> {
+         self.control(id, |db| {
++            if key.starts_with("sync-review-v") {
++                self.invalidate_summary(id);
++            }
++
+             db.execute("DELETE FROM runtime WHERE key=?1", [key])?;
              Ok(())
          })
-@@ -828,6 +832,44 @@ mod tests {
+@@ -486,6 +495,8 @@ impl Store {
+         received_cursor: &[u8],
+     ) -> Result<()> {
+         self.control(account,|db|{
++            self.invalidate_summary(account);
++
+         let tx=db.transaction()?;tx.execute("INSERT OR IGNORE INTO apply_intents VALUES(?1,?2,'pending',?3)",params![id,payload,chrono::Utc::now().to_rfc3339()])?;
+         tx.execute("INSERT INTO runtime VALUES('received-cursor',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[received_cursor])?;
+         tx.execute("INSERT INTO runtime VALUES('cursor-projection-needed',?1) ON CONFLICT(key)DO UPDATE SET value=excluded.value",[b"1".as_slice()])?;tx.commit()?;Ok(())
+@@ -509,14 +520,38 @@ impl Store {
+             )? as usize)
+         })
+     }
++    pub fn has_pending_sync(&self, a: &str) -> Result<bool> {
++        self.control(a, |db| {
++            Ok(db.query_row(
++                "SELECT EXISTS(SELECT 1 FROM apply_intents WHERE state='pending')",
++                [],
++                |r| r.get(0),
++            )?)
++        })
++    }
++    // Record the observed asset revision before reading it. A concurrent new
++    // version is then visible to the next scan even across a process restart.
++    pub fn sync_image_stamp(&self, a: &str, message: &str) -> Result<String> {
++        self.control(a,|db|Ok(db.query_row("SELECT coalesce(max(updated_at),'') FROM media_assets WHERE message_id=?1 AND variant='standard' AND kind='image'",[message],|r|r.get(0))?))
++    }
+     pub fn block_sync(&self, account: &str, id: &str) -> Result<()> {
+         self.control(account, |db| {
+-            db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
++            self.invalidate_summary(account);
++
++            let tx = db.transaction()?;
++            tx.execute(
++                "DELETE FROM runtime WHERE key=?1",
++                [format!("sync-review-v8:{id}")],
++            )?;
++            tx.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
++            tx.commit()?;
+             Ok(())
+         })
+     }
+     pub fn retry_blocked(&self, account: &str) -> Result<()> {
+         self.control(account, |db| {
++            self.invalidate_summary(account);
++
+             db.execute(
+                 "UPDATE apply_intents SET state='pending' WHERE state='blocked'",
+                 [],
+@@ -632,6 +667,8 @@ impl Store {
+     }
+     pub fn finish_sync(&self, account: &str, id: &str) -> Result<()> {
+         self.control(account, |db| {
++            self.invalidate_summary(account);
++
+             db.execute(
+                 "UPDATE apply_intents SET state='projected' WHERE id=?1",
+                 [id],
+@@ -827,6 +864,104 @@ mod tests {
+         store.retry_blocked("test").unwrap();
          assert_eq!(store.pending_sync("test").unwrap().len(), 100);
      }
-     #[test]
++    #[test]
 +    fn review_pages_preserve_payloads_and_isolate_group_retries() {
 +        let (_t, s) = setup();
 +        for i in 0..35 {
@@ -7797,10 +7993,69 @@ index dfe85c84..39f72de9 100644
 +        assert_eq!(s.pending_sync_count("test").unwrap(), 35);
 +    }
 +    #[test]
++    fn summary_refreshes_across_write_repair_and_new_account() {
++        let (_t, s) = setup();
++        s.create_account("other").unwrap();
++        let read = || s.sync_summary("test").unwrap();
++        assert_eq!(read()["queue"], 0);
++        s.stage_sync("test", "a", b"sealed", b"cursor").unwrap();
++        assert_eq!(read()["queue"], 1);
++        assert_eq!(s.sync_summary("other").unwrap()["queue"], 0);
++        s.block_sync("test", "a").unwrap();
++        assert_eq!(read()["queue"], 0);
++        s.record_sync_review("test", "a", false, br#"{"bucket":"review"}"#)
++            .unwrap();
++        assert_eq!(read()["review"], 1);
++        s.retry_blocked("test").unwrap();
++        assert_eq!(read()["queue"], 1);
++        s.finish_sync("test", "a").unwrap();
++        assert_eq!(read()["complete"], 1);
++        assert_eq!(read()["pending"], 0);
++    }
++    #[test]
++    fn retained_image_waits_only_for_matching_new_writeback() {
++        let (_t, s) = setup();
++        let a = "test";
++        let info = br#"{"bucket":"deferred","dependencies":[[0,"deviceDownload"]]}"#;
++        for id in ["one", "two"] {
++            s.stage_sync(a, id, b"sealed", b"cursor").unwrap();
++            s.block_sync(a, id).unwrap();
++            let watch = (id.into(), s.sync_image_stamp(a, id).unwrap());
++            s.set_sync_review(a, id, false, true, &[watch], info)
++                .unwrap();
++        }
++        assert!(s.review_queue(a).unwrap().is_empty());
++        s.retry_blocked(a).unwrap();
++        assert!(s.pending_sync(a).unwrap().is_empty());
++        assert_eq!(s.pending_sync_count(a).unwrap(), 2);
++        assert_eq!(s.sync_summary(a).unwrap()["retained"], 2);
++        let change = |variant: &str, status: &str| {
++            s.control(a,|db|{
++            let meta=serde_json::json!({"state":"available","officialWriteback":status});
++            db.execute("INSERT OR REPLACE INTO media_assets VALUES('asset','one',?1,'image',?2,x'01',NULL,'now')",params![variant,meta.to_string()])?;Ok(())
++          }).unwrap()
++        };
++        change("thumbnail", "complete");
++        assert!(s.review_queue(a).unwrap().is_empty());
++        change("standard", "pending");
++        assert!(s.review_queue(a).unwrap().is_empty());
++        change("standard", "complete");
++        assert_eq!(
++            s.review_queue(a).unwrap(),
++            vec![("one".into(), b"sealed".to_vec())]
++        );
++        let stamp = s.sync_image_stamp(a, "one").unwrap();
++        s.set_sync_review(a, "one", false, true, &[("one".into(), stamp)], info)
++            .unwrap();
++        assert!(s.review_queue(a).unwrap().is_empty());
++        assert!(s.set_sync_review(a, "one", true, true, &[], info).is_err());
++        assert_eq!(s.pending_sync_count(a).unwrap(), 2);
++    }
++
+     #[test]
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
-         let grant = store
-@@ -849,3 +891,148 @@ mod tests {
+@@ -849,3 +984,203 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -7808,18 +8063,37 @@ index dfe85c84..39f72de9 100644
 +impl Store {
 +    // Preserve the encrypted journal. Only fully verified commands get receipts.
 +    pub fn record_sync_review(&self, a: &str, id: &str, complete: bool, info: &[u8]) -> Result<()> {
++        self.set_sync_review(a, id, complete, false, &[], info)
++    }
++    pub fn set_sync_review(
++        &self,
++        a: &str,
++        id: &str,
++        complete: bool,
++        retain: bool,
++        watches: &[(String, String)],
++        info: &[u8],
++    ) -> Result<()> {
++        anyhow::ensure!(!(complete && retain), "invalid review disposition");
 +        self.control(a, |db| {
++            self.invalidate_summary(a);
++
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v7:{id}"), info],
++                params![format!("sync-review-v8:{id}"), info],
 +            )?;
-+            if complete {
-+                tx.execute(
-+                    "UPDATE apply_intents SET state='projected' WHERE id=?1 AND state='blocked'",
-+                    [id],
-+                )?;
++            // Replace only the wake-up index. A crash before commit leaves the
++            // old watch armed. A lost or recalled target cannot spin forever.
++            tx.execute("DELETE FROM sync_image_watch WHERE batch=?1",[id])?;
++            if retain {
++                for (message,stamp) in watches {
++                    tx.execute("INSERT OR IGNORE INTO sync_image_watch VALUES(?1,?2,?3)",params![id,message,stamp])?;
++                }
 +            }
++            let state=if complete{"projected"}else if retain{"retained"}else{"blocked"};
++            anyhow::ensure!(tx.execute("UPDATE apply_intents SET state=?2 WHERE id=?1 AND state IN ('blocked','retained')",params![id,state])?==1,"stale sync review");
++
 +            tx.commit()?;
 +            Ok(())
 +        })
@@ -7858,15 +8132,46 @@ index dfe85c84..39f72de9 100644
 +    }
 +    pub fn review_queue(&self, a: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
-+            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v7:'||i.id) ORDER BY created_at,id LIMIT 32")?;
++            // Start with the small watch list, never scan the entire asset library.
++            let mut q=db.prepare("SELECT id,payload FROM apply_intents WHERE id IN (
++                SELECT i.id FROM apply_intents i WHERE state='blocked'
++                  AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v8:'||i.id)
++                UNION SELECT w.batch FROM sync_image_watch w
++                  CROSS JOIN media_assets m ON m.message_id=w.message AND m.variant='standard' AND m.kind='image'
++                  CROSS JOIN apply_intents i ON i.id=w.batch AND i.state='retained'
++                  WHERE m.updated_at>w.stamp AND json_valid(m.metadata_json)
++                  AND json_extract(m.metadata_json,'$.state')='available'
++                  AND json_extract(m.metadata_json,'$.officialWriteback')='complete'
++            ) ORDER BY created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
 +    }
++    // Called inside control(), under the same store lock as each state
++    // transition. A failed mutation also invalidates the display snapshot.
++    fn invalidate_summary(&self, a: &str) {
++        if let Ok(mut cache) = self.sync_summaries.lock() {
++            cache.remove(a);
++        }
++    }
 +    pub fn sync_summary(&self, a: &str) -> Result<Value> {
 +        self.control(a,|db|{
-+            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
-+            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v7:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v6:'||i.id) THEN 'sync-review-v6:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) THEN 'sync-review-v5:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN 'sync-review-v4:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v7:'||i.id END")?;
++            if let Ok(cache)=self.sync_summaries.lock(){
++                if let Some(value)=cache.get(a){return Ok(value.clone());}
++            }
++            let mut counts=serde_json::json!({"queue":0,"retained":0,"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
++            // Visit actual review records by key range. Most ordinary chat batches
++            // have no review, so avoid eight history probes per projected batch.
++            let mut q=db.prepare("WITH versions AS (
++                SELECT substr(key,16) batch, max(key) latest FROM runtime
++                WHERE key>='sync-review-v1:' AND key<'sync-review-v9:' AND key GLOB 'sync-review-v[1-8]:*'
++                GROUP BY substr(key,16)
++            ) SELECT i.state,r.value FROM versions v
++            CROSS JOIN apply_intents i ON i.id=v.batch AND i.state='projected'
++            CROSS JOIN runtime r ON r.key=v.latest
++            UNION ALL SELECT i.state,r.value FROM apply_intents i
++            LEFT JOIN runtime r ON r.key='sync-review-v8:'||i.id WHERE i.state!='projected'")?;
++            counts["complete"]=serde_json::json!(db.query_row("SELECT count(*) FROM apply_intents WHERE state='projected'",[],|r|r.get::<_,u64>(0))?);
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
 +                let state:String=row.get(0)?;
@@ -7874,11 +8179,13 @@ index dfe85c84..39f72de9 100644
 +                let info=data.and_then(|v|serde_json::from_slice::<Value>(&v).ok()).unwrap_or_default();
 +                let bucket=match (state.as_str(),info["bucket"].as_str()){
 +                    ("projected",_)=>"complete",
-+                    ("blocked",Some(v @ ("partial"|"deferred"|"review")))=>v,
++                    ("blocked"|"retained",Some(v @ ("partial"|"deferred"|"review")))=>v,
 +                    _=>"pending",
 +                };
-+                counts[bucket]=serde_json::json!(counts[bucket].as_u64().unwrap()+1);
-+                if state=="blocked"{
++                if state!="projected"{counts[bucket]=serde_json::json!(counts[bucket].as_u64().unwrap()+1);}
++                if state=="pending"{counts["queue"]=serde_json::json!(counts["queue"].as_u64().unwrap_or_default()+1);}
++                if state=="retained"{counts["retained"]=serde_json::json!(counts["retained"].as_u64().unwrap_or_default()+1);}
++                if state=="blocked"||state=="retained"{
 +                    if let Some(list)=info["dependencies"].as_array(){
 +                        for pair in list{
 +                            if let Some(reason)=pair.get(1).and_then(Value::as_str){
@@ -7892,6 +8199,7 @@ index dfe85c84..39f72de9 100644
 +                    if let Some(n)=info[k].as_u64(){counts[k]=serde_json::json!(counts[k].as_u64().unwrap().saturating_add(n));}
 +                }
 +            }
++            if let Ok(mut cache)=self.sync_summaries.lock(){cache.insert(a.into(),counts.clone());}
 +            Ok(counts)
 +        })
 +    }
@@ -7944,17 +8252,19 @@ index dfe85c84..39f72de9 100644
 +    }
 +    pub fn retry_group_dependencies(&self, a: &str) -> Result<()> {
 +        self.control(a,|db|{
-+            db.execute("UPDATE apply_intents SET state='pending' WHERE state='blocked' AND EXISTS(SELECT 1 FROM runtime WHERE key='sync-group-wait:'||apply_intents.id)",[])?;
++            self.invalidate_summary(a);
++
++            db.execute("UPDATE apply_intents SET state='pending' WHERE state IN ('blocked','retained') AND EXISTS(SELECT 1 FROM runtime WHERE key='sync-group-wait:'||apply_intents.id)",[])?;
 +            Ok(())
 +        })
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 00000000..6ea5ed22
+index 00000000..e49af80e
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,354 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -8040,14 +8350,14 @@ index 00000000..6ea5ed22
 +                break;
 +            }
 +            count += 1;
-+            let index = format!("sync-review-v7:{id}");
 +            if self
 +                .review_one(a, id, encrypted, &own, &mut own_proofs)
 +                .is_err()
 +            {
-+                self.store.put_runtime(
++                self.store.record_sync_review(
 +                    a,
-+                    &index,
++                    id,
++                    false,
 +                    br#"{"bucket":"review","error":"verification_failed"}"#,
 +                )?;
 +            }
@@ -8073,6 +8383,7 @@ index 00000000..6ea5ed22
 +        let mut details = vec![];
 +        let mut types = vec![];
 +        let mut dependencies = vec![];
++        let mut watches = vec![];
 +        let mut no_change = 0;
 +        let mut reader = None;
 +        let (mut models, mut verified, mut exceptions, mut unparsed) = (0, 0, 0, 0);
@@ -8103,17 +8414,15 @@ index 00000000..6ea5ed22
 +                    Ok((kind, reason)) => {
 +                        let reason = if kind == "download_notice"
 +                            && reason == Some("deviceDownload")
-+                            && self.verify_download(a, c, own).unwrap_or(false)
++                            && self
++                                .verify_download(a, &mut watches, c, own)
++                                .unwrap_or(false)
 +                        {
 +                            None
 +                        } else {
 +                            reason
 +                        };
 +                        let reason = if matches!(kind, "pat" | "template")
-+                            && self
-+                                .store
-+                                .runtime(a, &format!("sync-review-v5:{id}"))?
-+                                .is_some()
 +                            && self
 +                                .project_notice(a, &receipt, c, own, kind)
 +                                .unwrap_or(false)
@@ -8278,16 +8587,44 @@ index 00000000..6ea5ed22
 +        } else {
 +            "deferred"
 +        };
-+        self.store.record_sync_review(a,id,complete,&serde_json::to_vec(&json!({"bucket":bucket,"models":models,"verified":verified,"exceptions":exceptions,"unparsed":unparsed,"types":types,"dependencies":dependencies,"noChange":no_change,"details":details,"session":session,"system":system,"profile":profile,"contacts":contacts,"duplicates":duplicates}))?)?;
++        // Quarantine only fully decoded controls whose other commands have
++        // durable receipts. Unknown commands, errors and ordinary message
++        // conflicts stay on the repair path, even in a mixed batch.
++        let retain = unknown == 0
++            && !dependencies.is_empty()
++            && unparsed == 0
++            && done + dependencies.len() == batch.commands.len()
++            && models == verified + dependencies.len()
++            && dependencies.iter().all(|(_, reason)| {
++                matches!(
++                    *reason,
++                    "remoteReceipt"
++                        | "configRevision"
++                        | "socialRevision"
++                        | "gameSettings"
++                        | "gameActive"
++                        | "gamePastWindow"
++                        | "momentsStore"
++                        | "deviceHandoff"
++                        | "deviceDownload"
++                        | "deviceNetwork"
++                        | "noDevicePayload"
++                        | "noMessageId"
++                        | "cloudPayload"
++                        | "avatarCache"
++                        | "detailUnavailable"
++                )
++            });
++        self.store.set_sync_review(a,id,complete,retain,&watches,&serde_json::to_vec(&json!({"bucket":bucket,"models":models,"verified":verified,"exceptions":exceptions,"unparsed":unparsed,"types":types,"dependencies":dependencies,"noChange":no_change,"details":details,"session":session,"system":system,"profile":profile,"contacts":contacts,"duplicates":duplicates}))?)?;
 +        Ok(())
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 00000000..8f145a14
+index 00000000..84912930
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,1843 @@
+@@ -0,0 +1,1850 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -9312,7 +9649,13 @@ index 00000000..8f145a14
 +        && matches!(img.attribute("hdlength"), None | Some("0")))
 +}
 +impl Core {
-+    pub(super) fn verify_download(&self, a: &str, c: &SyncCommand, own: &str) -> Result<bool> {
++    pub(super) fn verify_download(
++        &self,
++        a: &str,
++        watches: &mut Vec<(String, String)>,
++        c: &SyncCommand,
++        own: &str,
++    ) -> Result<bool> {
 +        let m = wechat_protocol::wire::decode_add_message(&c.payload, own)?;
 +        let raw = sync_projection::envelope(&m)?.1;
 +        let doc = roxmltree::Document::parse_with_options(
@@ -9351,6 +9694,7 @@ index 00000000..8f145a14
 +            "image identity"
 +        );
 +        let id = crate::profile::message_id(&row.id)?;
++        watches.push((id.clone(), self.store.sync_image_stamp(a, &id)?));
 +        let assets = self.store.media_assets(a, &id)?;
 +        let mut candidates = assets.iter().filter(|x| {
 +            x.message_id.as_deref() == Some(&id) && x.kind == "image" && x.variant == "standard"
