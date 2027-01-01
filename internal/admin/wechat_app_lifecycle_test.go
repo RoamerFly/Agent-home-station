@@ -1,6 +1,9 @@
 package admin
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -129,8 +132,25 @@ func TestApplicationConnectionStopKeepsLoginReceiptsAndOriginalQueue(t *testing.
 		t.Fatal(err)
 	}
 	const checkpoint = `{"version":1,"server":"synthetic-server","account":"second","inbox":[],"deliveries":[{"trace":"original-trace","thread":"filehelper","text":"synthetic pending text","submitted_text":"synthetic pending text","key":"queued-original-key","id":"queued-original","state":"waiting","input":{"account":"second","thread":"filehelper","channel":"wechat"}}]}`
-	if err := writePrivate(filepath.Join(second.stateDir, "messages-v2.json"), []byte(checkpoint)); err != nil {
+	// Simulate a committed pending send while the worker is stopped. Replacing
+	// only the primary is an external conflict, not a valid persisted send.
+	pathQueue := filepath.Join(second.stateDir, "messages-v2.json")
+	var compressed bytes.Buffer
+	gz := gzip.NewWriter(&compressed)
+	if _, err := gz.Write([]byte(checkpoint)); err != nil {
 		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stamp, err := json.Marshal(map[string][32]byte{"Current": sha256.Sum256([]byte(checkpoint))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for suffix, data := range map[string][]byte{".recovery.gz": compressed.Bytes(), ".stamp": stamp, "": []byte(checkpoint)} {
+		if err := writePrivate(pathQueue+suffix, data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	transition("start", "", false)
 	waitAppLifecycle(t, func() bool {
