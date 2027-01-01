@@ -74,7 +74,11 @@ func atomicState(path string, value any) error {
 	if e != nil {
 		return e
 	}
-	if len(b) > 24<<20 {
+	return atomicQueueBytes(path, b)
+}
+
+func atomicQueueBytes(path string, b []byte) error {
+	if len(b) > MaxDeliveryCheckpointBytes {
 		return errors.New("durable message queue exceeds limit")
 	}
 	f, e := os.CreateTemp(filepath.Dir(path), ".queue-*")
@@ -102,14 +106,14 @@ func atomicState(path string, value any) error {
 }
 func (w *Worker) reportSync(cursor string) {
 	if w.config.SyncProgress != nil && w.runtime != nil {
-		w.config.SyncProgress(cursor, len(w.runtime.Inbox), len(w.runtime.ReceiptChecks))
+		w.config.SyncProgress(w.syncStatus(cursor))
 	}
 }
 func (w *Worker) saveRuntime() error {
 	if w.runtime == nil {
 		return nil
 	}
-	return atomicState(filepath.Join(w.config.StateDir, "messages-v2.json"), w.runtime)
+	return w.persistQueue()
 }
 func (w *Worker) queuePhase(id, phase string) {
 	if w.runtime == nil || id == "" {
@@ -150,11 +154,11 @@ func (w *Worker) queuePhase(id, phase string) {
 }
 func (w *Worker) loadRuntime(server string) error {
 	s := runtimeState{Version: 1, Server: server, Account: w.source.Account(), Inbox: []inboxItem{}, Deliveries: []*delivery{}}
-	b, e := os.ReadFile(filepath.Join(w.config.StateDir, "messages-v2.json"))
+	b, e := w.readQueue(server)
 	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
-	if e == nil && (len(b) > 24<<20 || json.Unmarshal(b, &s) != nil || !SupportedDeliveryCheckpointVersion(s.Version) || s.Server != server || s.Account != w.source.Account()) {
+	if e == nil && (len(b) > MaxDeliveryCheckpointBytes || !validQueueIdentity(b, server, w.source.Account()) || json.Unmarshal(b, &s) != nil || !SupportedDeliveryCheckpointVersion(s.Version) || s.Server != server || s.Account != w.source.Account()) {
 		return errors.New("persistent queue corrupt or account mismatch")
 	}
 	if len(s.Inbox) > 5000 || len(s.Deliveries) > 3000 || len(s.Media) > 1000 || len(s.MediaReplies) > 1000 {
@@ -504,6 +508,14 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 	if err := w.loadRuntime(state.ServerID); err != nil {
 		return err
 	}
+	if info := w.queueSnapshot.files[0]; info != nil && info.Size() >= MaxDeliveryCheckpointBytes*4/5 {
+		if err := w.pruneInbox(); err != nil {
+			return err
+		}
+		if err := w.saveRuntime(); err != nil {
+			return err
+		}
+	}
 	if err := w.drainReplayRequests(ctx); err != nil {
 		return err
 	}
@@ -580,6 +592,14 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 	if err := w.saveRuntime(); err != nil {
 		return err
 	}
+	marker := filepath.Join(w.config.StateDir, "checkpoint.json.queue")
+	if _, e := os.Stat(marker); errors.Is(e, os.ErrNotExist) {
+		if e = atomicState(marker, true); e != nil {
+			return e
+		}
+	} else if e != nil {
+		return e
+	}
 	if err := w.resumePausedPublicVideos(ctx); err != nil {
 		return err
 	}
@@ -654,7 +674,9 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 			}
 			if event.Kind == "message.committed" && event.Data.MessageID != "" && !duplicate && event.Data.Origin != "local_send" {
 				if len(w.runtime.Inbox) >= 4000 {
-					w.pruneRuntime()
+					if err := w.pruneInbox(); err != nil {
+						return err
+					}
 					if len(w.runtime.Inbox) >= 5000 {
 						return errors.New("inbox full; no message cursor discarded")
 					}
@@ -689,9 +711,11 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 				}
 			}
 			state.Cursor = event.Cursor
-			if event.Data.MessageID != "" {
+			if event.Kind == "message.committed" && event.Data.MessageID != "" && !duplicate {
 				state.remember(event.Data.MessageID)
 			}
+		}
+		if len(page.Items) > 0 {
 			if err = saveCheckpoint(path, state); err != nil {
 				return err
 			}
@@ -794,36 +818,9 @@ func (w *Worker) peekVoiceInterruptions(ctx context.Context, cursor string, seen
 		}
 	}
 }
-func (w *Worker) pruneRuntime() {
-	cutoff := time.Now().Add(-7 * 24 * time.Hour)
-	keep := []inboxItem{}
-	for _, item := range w.runtime.Inbox {
-		if !item.Updated.Before(cutoff) || inboxActivePhase(item.Phase) {
-			keep = append(keep, item)
-		}
-	}
-	if len(keep) > 3000 {
-		kept := []inboxItem{}
-		for i, item := range keep {
-			if i >= len(keep)-3000 || inboxActivePhase(item.Phase) {
-				kept = append(kept, item)
-			}
-		}
-		keep = kept
-	}
-	w.runtime.Inbox = keep
-	deliveries := []*delivery{}
-	for _, d := range w.runtime.Deliveries {
-		if d.State != "accepted" && d.State != "stopped" || d.Created.After(cutoff) {
-			deliveries = append(deliveries, d)
-		}
-	}
-	w.runtime.Deliveries = deliveries
-}
-
 func inboxActivePhase(phase string) bool {
 	switch phase {
-	case "received", "processing", "read_pending", "sending", "model_running", "retrying_model", "tool_running", "following":
+	case "received", "processing", "read_pending", "sending", "model_running", "retrying_model", "tool_running", "following", "backlog_grouped", "waiting_tool_retry", "retrying_tool", "needs_review", "interrupted", "blocked":
 		return true
 	}
 	return false

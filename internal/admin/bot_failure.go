@@ -12,6 +12,9 @@ func botFailureReason(err error) string {
 		return "delivery_memory_conflict"
 	}
 	message := err.Error()
+	if strings.Contains(message, "invalid native message event") || strings.Contains(message, "invalid native event order") || strings.Contains(message, "invalid native page cursor") {
+		return "bot_saved_state_unavailable"
+	}
 	if strings.Contains(message, "native") {
 		return "bot_event_read_failed"
 	}

@@ -18,6 +18,7 @@ func (w *Worker) captureStartupUnread(ctx context.Context, path string, state *c
 		if err != nil {
 			return err
 		}
+		dirty := false
 		for _, event := range page.Items {
 			duplicate := state.contains(event.Data.MessageID)
 			for _, old := range w.runtime.Inbox {
@@ -28,21 +29,28 @@ func (w *Worker) captureStartupUnread(ctx context.Context, path string, state *c
 			}
 			if event.Kind == "message.committed" && event.Data.MessageID != "" && !duplicate && event.Data.Origin != "local_send" {
 				if len(w.runtime.Inbox) >= 4000 {
-					w.pruneRuntime()
+					if err := w.pruneInbox(); err != nil {
+						return err
+					}
 					if len(w.runtime.Inbox) >= 5000 {
 						return errors.New("startup inbox full; source cursor retained for continuation")
 					}
 				}
 				now := time.Now().UTC()
 				w.runtime.Inbox = append(w.runtime.Inbox, inboxItem{Event: event, Phase: "received", Backlog: true, Updated: now, ReceivedAt: now})
-				if err = w.saveRuntime(); err != nil {
-					return err
-				}
+				dirty = true
 			}
 			state.Cursor = event.Cursor
-			if event.Data.MessageID != "" {
+			if event.Kind == "message.committed" && event.Data.MessageID != "" && !duplicate {
 				state.remember(event.Data.MessageID)
 			}
+		}
+		if dirty {
+			if err = w.saveRuntime(); err != nil {
+				return err
+			}
+		}
+		if len(page.Items) > 0 {
 			if err = saveCheckpoint(path, *state); err != nil {
 				return err
 			}

@@ -42,9 +42,14 @@ func (w *Worker) deferMediaReply(in companion.Input, messages []string, expected
 		}
 	}
 	if len(w.runtime.MediaReplies) >= 1000 {
+		if err := w.archiveQueue(); err != nil {
+			w.persistErr = err
+			return true
+		}
+		protected := w.protectedTraces()
 		kept := w.runtime.MediaReplies[:0]
 		for _, r := range w.runtime.MediaReplies {
-			if !r.terminal() || time.Since(r.Created) < 7*24*time.Hour {
+			if protected[r.Trace] || !r.terminal() || time.Since(r.Created) < 7*24*time.Hour {
 				kept = append(kept, r)
 			}
 		}

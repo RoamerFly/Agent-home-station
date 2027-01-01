@@ -34,7 +34,7 @@ type mediaSender interface {
 	SendMedia(context.Context, string, string, string) (linuxnative.ToolStatus, error)
 }
 type Config struct {
-	SyncProgress func(string, int, int)
+	SyncProgress func(SyncStatus)
 	// Bind native context to the active per-source worker checkpoint.
 	ScopeHistory          bool
 	HistoryStore          *companion.Store
@@ -145,6 +145,7 @@ type GroupRule struct {
 	ForceReplyWhenMentioned bool
 }
 type Worker struct {
+	queueSnapshot     queueSnapshot
 	generation        *generationScheduler
 	mediaPreparation  *mediaPreparation
 	runtime           *runtimeState
@@ -215,32 +216,53 @@ func (w *Worker) Run(ctx context.Context) error {
 		return err
 	}
 	if !exists {
-		// A host may enqueue a media continuation before the first inbound
-		// scan. Only that pre-start queue can exist without a checkpoint.
+		// A new source can inherit read-only receipts or a host media continuation.
 		if _, e := os.Stat(path + ".started"); !errors.Is(e, os.ErrNotExist) {
 			return errors.New("missing checkpoint for initialized worker")
 		}
-		if data, e := os.ReadFile(filepath.Join(w.config.StateDir, "messages-v2.json")); !errors.Is(e, os.ErrNotExist) {
+		if _, e := os.Stat(path + ".queue"); !errors.Is(e, os.ErrNotExist) {
+			return errors.New("missing checkpoint for durable worker")
+		}
+		if data, e := w.readQueue(server); !errors.Is(e, os.ErrNotExist) {
 			var prior runtimeState
-			if e != nil || len(data) > 24<<20 || json.Unmarshal(data, &prior) != nil || prior.Server != server || prior.Account != w.source.Account() || len(prior.Media) == 0 || len(prior.Inbox)+len(prior.Deliveries)+len(prior.Plans)+len(prior.ReceiptChecks) != 0 {
+			if e != nil || json.Unmarshal(data, &prior) != nil || prior.Server != server || prior.Account != w.source.Account() || !prior.preStartQueue() {
 				return errors.New("missing checkpoint for existing message queue")
 			}
 		}
-		// Start at the current tail: initial history is never sent to a model.
-		for {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		// Snapshot the native tail once. Walking from zero cannot work when
+		// the retained window already starts after zero, and can swallow new arrivals.
+		snapshotTaken := false
+		if tail, ok := w.source.(interface {
+			InitialEventCursor(context.Context) (string, bool, error)
+		}); ok {
+			value, available, e := tail.InitialEventCursor(ctx)
+			if e != nil {
+				return e
 			}
-			page, err := w.source.Events(ctx, state.Cursor)
-			if err != nil {
-				return err
+			if available {
+				state.Cursor = value
+				snapshotTaken = true
 			}
-			if len(page.Items) >= 100 && page.NextCursor == state.Cursor {
-				return errors.New("native event history made no progress")
-			}
-			state.Cursor = page.NextCursor
-			if len(page.Items) < 100 {
-				break
+		}
+		if state.Cursor == "" {
+			return errors.New("empty initial cursor")
+		}
+		if state.Cursor == "0" && !snapshotTaken {
+			for {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				page, err := w.source.Events(ctx, state.Cursor)
+				if err != nil {
+					return err
+				}
+				if len(page.Items) >= 100 && page.NextCursor == state.Cursor {
+					return errors.New("native event history made no progress")
+				}
+				state.Cursor = page.NextCursor
+				if len(page.Items) < 100 {
+					break
+				}
 			}
 		}
 		if err := saveCheckpoint(path, state); err != nil {
@@ -248,6 +270,13 @@ func (w *Worker) Run(ctx context.Context) error {
 		}
 		w.config.Log("bot_started_history_skipped")
 	} else {
+		if w.config.Options != nil && len(state.Seen) > 0 {
+			if _, e := os.Stat(filepath.Join(w.config.StateDir, "messages-v2.json")); errors.Is(e, os.ErrNotExist) {
+				if _, e = os.Stat(filepath.Join(w.config.StateDir, "messages-v2.json.stamp")); e != nil {
+					return errQueueConflict
+				}
+			}
+		}
 		w.config.Log("bot_resumed_saved_cursor")
 	}
 	if _, e := os.Stat(path + ".started"); errors.Is(e, os.ErrNotExist) {

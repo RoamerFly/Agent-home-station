@@ -273,9 +273,14 @@ func (w *Worker) queueUtteranceFrom(c *companion.Engine, in companion.Input, d c
 		}
 	}
 	if len(w.runtime.Plans) >= 1000 {
+		if err := w.archiveQueue(); err != nil {
+			w.persistErr = err
+			return true
+		}
+		protected := w.protectedTraces()
 		kept := w.runtime.Plans[:0]
 		for _, p := range w.runtime.Plans {
-			if !p.terminal() || time.Since(p.Created) < 24*time.Hour {
+			if protected[p.Input.TraceID] || !p.terminal() || time.Since(p.Created) < 24*time.Hour {
 				kept = append(kept, p)
 			}
 		}

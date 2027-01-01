@@ -149,7 +149,9 @@ func TestScopedHistoryClearAndResume(t *testing.T) {
 	}
 	w.runtime.Inbox[1].Updated = time.Now().Add(-8 * 24 * time.Hour)
 	w.runtime.Inbox[1].Phase = "retrying_model"
-	w.pruneRuntime()
+	if err := w.pruneInbox(); err != nil {
+		t.Fatal(err)
+	}
 	if !w.historyVisible(ctx, m) {
 		t.Fatal("pruned active retry")
 	}

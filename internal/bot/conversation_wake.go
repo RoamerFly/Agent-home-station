@@ -44,9 +44,13 @@ func (w *Worker) scheduleConversationWake(c *companion.Engine, in companion.Inpu
 		}
 	}
 	if len(w.runtime.Wakes) >= 200 {
+		if err := w.archiveQueue(); err != nil {
+			w.persistErr = err
+			return
+		}
 		kept := w.runtime.Wakes[:0]
 		for _, wake := range w.runtime.Wakes {
-			if wake.State == "waiting" || time.Since(wake.Due) < 24*time.Hour {
+			if wake.State != "completed" && wake.State != "superseded" || time.Since(wake.Due) < 24*time.Hour {
 				kept = append(kept, wake)
 			}
 		}

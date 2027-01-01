@@ -107,9 +107,7 @@ type LogEntry struct {
 }
 
 type BotStatus struct {
-	Cursor    string `json:"event_cursor,omitempty"`
-	Inbox     int    `json:"inbox"`
-	Checking  int    `json:"checking_receipts"`
+	bot.SyncStatus
 	State     string `json:"state"`
 	LastEvent string `json:"last_event"`
 }
@@ -702,18 +700,16 @@ func (m *Manager) Close() error {
 	}
 	return err
 }
-func (m *Manager) reportSyncProgress(cursor string, inbox, checking int) {
+func (m *Manager) reportSyncProgress(progress bot.SyncStatus) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.status.Cursor, m.status.Inbox, m.status.Checking = cursor, inbox, checking
+	m.status.SyncStatus = progress
 }
 func (m *Manager) setState(state string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if state == "running" && m.status.State != "running" {
-		m.status.Cursor = ""
-		m.status.Inbox = 0
-		m.status.Checking = 0
+		m.status.SyncStatus = bot.SyncStatus{}
 	}
 	m.status.State = state
 }

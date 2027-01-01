@@ -151,18 +151,20 @@ func (w *Worker) sendText(ctx context.Context, input companion.Input, bubble int
 		}
 		return w.sender.SendText(ctx, sending.TextRequest{Recipient: input.Thread, Text: text})
 	}
-	if len(w.runtime.Deliveries) >= 3000 {
-		w.pruneRuntime()
-		if len(w.runtime.Deliveries) >= 3000 {
-			return sending.Receipt{}, errors.New("delivery queue full")
-		}
-	}
 	for _, old := range w.runtime.Deliveries {
 		if old.Trace == input.TraceID && old.Thread == input.Thread && old.Bubble == bubble {
 			if old.State == "accepted" {
 				return sending.Receipt{Recipient: old.Thread}, nil
 			}
 			return sending.Receipt{}, &sending.OutcomeError{Cause: sending.ErrOutcomeUnknown, Reason: "delivery_reconciliation_pending", IntentID: old.ID}
+		}
+	}
+	if len(w.runtime.Deliveries) >= 3000 {
+		if err := w.pruneDeliveries(); err != nil {
+			return sending.Receipt{}, err
+		}
+		if len(w.runtime.Deliveries) >= 3000 {
+			return sending.Receipt{}, errors.New("delivery queue full")
 		}
 	}
 	var err error

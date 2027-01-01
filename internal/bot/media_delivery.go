@@ -384,9 +384,14 @@ func (w *Worker) queueMedia(ctx context.Context, c *companion.Engine, input comp
 		}
 	}
 	if len(w.runtime.Media) >= 1000 {
+		if err := w.archiveQueue(); err != nil {
+			w.persistErr = err
+			return true
+		}
+		protected := w.protectedTraces()
 		kept := w.runtime.Media[:0]
 		for _, old := range w.runtime.Media {
-			if !old.terminal() || time.Since(old.Created) < 7*24*time.Hour {
+			if protected[old.Trace] || !old.terminal() || time.Since(old.Created) < 7*24*time.Hour {
 				kept = append(kept, old)
 			}
 		}

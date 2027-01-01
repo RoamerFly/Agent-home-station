@@ -25,42 +25,59 @@ type checkpoint struct {
 
 func loadCheckpoint(path, server, account string) (checkpoint, bool, error) {
 	primary, ok, err := readCheckpoint(path, server, account)
-	copy, saved, other := readCheckpoint(path+".recovery", server, account)
-	if !saved && other == nil {
-		return primary, ok, err
+	mirror := path + ".recovery"
+	backup, saved, other := readCheckpoint(mirror, server, account)
+	if !ok && !saved && err == nil && other == nil {
+		return primary, false, nil
 	}
-	if other != nil || copy.Digest == "" {
-		if ok && primary.Digest != "" {
+	if ok && saved && backup.Digest != "" {
+		if primary.Cursor == backup.Cursor && primary.checksum() != backup.Digest {
+			return checkpoint{}, false, errors.New("conflicting checkpoint claims at the same cursor")
+		}
+		if primary.Digest != "" && primary.Digest == backup.Digest {
 			return primary, true, nil
 		}
-		return checkpoint{}, false, errors.New("invalid checkpoint recovery")
-	}
-	if ok {
 		a, _ := strconv.ParseInt(primary.Cursor, 10, 64)
-		b, _ := strconv.ParseInt(copy.Cursor, 10, 64)
-		if a >= b {
-			return primary, true, nil
+		b, _ := strconv.ParseInt(backup.Cursor, 10, 64)
+		if a > b && primary.Digest == "" {
+			return checkpoint{}, false, errors.New("unverified checkpoint ahead of recovery")
 		}
+		if a > b {
+			return primary, true, writeCheckpoint(mirror, primary)
+		}
+		return backup, true, writeCheckpoint(path, backup)
 	}
-	if err != nil {
-		// Never overwrite a different account or discard damaged evidence.
-		info, e := os.Stat(path)
-		if e != nil || info.Size() > 128<<10 {
-			return checkpoint{}, false, err
+	if ok && primary.Digest != "" {
+		if other != nil || saved {
+			if e := keepDamagedCheckpoint(mirror, server, account); e != nil {
+				return checkpoint{}, false, e
+			}
 		}
-		raw, e := os.ReadFile(path)
-		var prior checkpoint
-		if e != nil || len(raw) > 128<<10 || (json.Unmarshal(raw, &prior) == nil && (prior.ServerID != server || prior.Account != account)) {
-			return checkpoint{}, false, err
-		}
-		if e = os.WriteFile(path+".damaged-"+messageHash(string(raw)), raw, 0600); e != nil {
-			return checkpoint{}, false, e
-		}
+		return primary, true, writeCheckpoint(mirror, primary)
 	}
-	if e := writeCheckpoint(path, copy); e != nil {
-		return checkpoint{}, false, e
+	if saved && backup.Digest != "" {
+		if err != nil {
+			if e := keepDamagedCheckpoint(path, server, account); e != nil {
+				return checkpoint{}, false, e
+			}
+		}
+		return backup, true, writeCheckpoint(path, backup)
 	}
-	return copy, true, nil
+	if ok && !saved && other == nil {
+		// Migrate a lone legacy checkpoint under the worker lock.
+		primary.Digest = primary.checksum()
+		return primary, true, saveCheckpoint(path, primary)
+	}
+	return checkpoint{}, false, errors.New("no verifiable bot checkpoint")
+}
+
+func keepDamagedCheckpoint(path, server, account string) error {
+	raw, e := readBoundedQueue(path, 128<<10)
+	var prior checkpoint
+	if e != nil || (json.Unmarshal(raw, &prior) == nil && (prior.ServerID != server || prior.Account != account)) {
+		return errors.New("bot checkpoint invalid or belongs to another daemon/account")
+	}
+	return preserveQueue(path, raw)
 }
 
 func (c checkpoint) checksum() string {

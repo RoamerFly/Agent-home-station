@@ -230,6 +230,30 @@ func (s *Sender) Identity(ctx context.Context) (string, error) {
 	return status.ServerID, nil
 }
 
+// InitialEventCursor is used only before the first checkpoint. Never jump an
+// existing consumer to the current tail after a gap or an account change.
+func (s *Sender) InitialEventCursor(ctx context.Context) (string, bool, error) {
+	var raw struct {
+		ID       string `json:"id"`
+		Progress *struct {
+			Latest *int64 `json:"latest"`
+		} `json:"syncProgress"`
+	}
+	if err := s.readJSON(ctx, s.accountPath(), &raw); err != nil {
+		return "", false, err
+	}
+	if raw.Progress == nil || raw.Progress.Latest == nil {
+		return "", false, nil
+	}
+	if raw.ID != s.account || *raw.Progress.Latest < 0 {
+		return "", false, errors.New("invalid initial event tail")
+	}
+	if err := verifyExecution(ctx); err != nil {
+		return "", false, err
+	}
+	return strconv.FormatInt(*raw.Progress.Latest, 10), true, nil
+}
+
 func (s *Sender) Events(ctx context.Context, after string) (EventPage, error) {
 	var page EventPage
 	previous, err := cursor(after)
@@ -243,6 +267,9 @@ func (s *Sender) Events(ctx context.Context, after string) (EventPage, error) {
 		n, err := cursor(event.Cursor)
 		if err != nil || n <= previous {
 			return EventPage{}, errors.New("invalid native event order")
+		}
+		if event.Kind == "message.committed" && (strings.TrimSpace(event.Data.MessageID) == "" || len(event.Data.MessageID) > 8192 || strings.TrimSpace(event.Data.ThreadID) == "" || (event.Data.Direction != "incoming" && event.Data.Direction != "outgoing") || (event.Data.Origin == "local_send" && event.Data.Direction != "outgoing")) {
+			return EventPage{}, errors.New("invalid native message event; cursor retained")
 		}
 		previous = n
 	}

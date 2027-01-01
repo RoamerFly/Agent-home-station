@@ -831,7 +831,7 @@
   const authNotice='微信要求重新认证，消息收发和定时投递可能中断。'+deviceNotice;
   const connectionText={auth_required:'需要重新认证',unavailable:'服务不可用',disconnected:'未连接',reconnecting:'正在重连',online:'已在线'};
   const eventText={bot_started_history_skipped:'机器人已启动，已跳过历史消息',bot_resumed_saved_cursor:'机器人已恢复保存的处理进度',eligible_message_received:'收到符合规则的消息',reply_server_accepted:'回复已被微信服务端接受',message_skipped_cooldown:'消息因冷却时间跳过',model_call_failed_not_retried:'模型调用失败，未自动重试',reply_outcome_unknown_not_retried:'回复结果未知，未自动重试',reply_outcome_unknown_queued_for_reconciliation:'回复结果未知，已进入持久回执核对',reply_failed_not_retried:'回复失败，未自动重试',waiting_for_native_login:'正在等待微信登录',memory_saved:'已保存本地角色记忆',character_silent:'角色选择安静',character_permission_denied:'角色权限不足，未行动',character_budget_limited:'角色预算已用尽',proactive_claimed:'已领取主动发言机会',proactive_silent:'主动发言选择安静',proactive_reply_accepted:'主动回复已被微信服务端接受'};
-  Object.assign(eventText,{delivery_memory_conflict:'已发送回复与旧记忆编号冲突，原记录保留',bot_event_read_failed:'微信事件读取失败，请检查连接后启动',bot_state_already_owned:'另一个 Agent 正在使用这些数据',bot_saved_state_unavailable:'处理进度暂不可用，原始数据保留',bot_state_processing_failed:'恢复处理失败，原始数据保留',bot_stopped_check_connection_or_checkpoint:'Agent 已停止，请查看执行记录'});
+  Object.assign(eventText,{bot_queue_recovered:'已从同账号的校验副本恢复收件与投递队列',delivery_memory_conflict:'已发送回复与旧记忆编号冲突，原记录保留',bot_event_read_failed:'微信事件读取失败，请检查连接后启动',bot_state_already_owned:'另一个 Agent 正在使用这些数据',bot_saved_state_unavailable:'处理进度暂不可用，原始数据保留',bot_state_processing_failed:'恢复处理失败，原始数据保留',bot_stopped_check_connection_or_checkpoint:'Agent 已停止，请查看执行记录'});
   function humanEvent(raw,detailed=false){const value=text(raw);const label=eventText[value]||(value?'已记录运行事件':'—');return detailed&&value?label+'（'+value+'）':label}
   let protectionBusy=false, lastMissed='';
   async function protectionAction(action,question,extra={}) {
@@ -859,9 +859,10 @@
     if(sync && Number.isInteger(sync.queue) && Number.isInteger(sync.retained)){
       const g=sync.progress;
       if(g){
-        const pos=Number(s.bot?.event_cursor??-1);
+        const pos=s.bot?.event_cursor ? Number(s.bot.event_cursor) : -1;
         const agent=pos<0?'等待确认':pos>g.latest?'进度超前，需核对':pos===g.latest?'已读到最新事件':pos<g.floor?'事件断档超出覆盖范围，需核对':'还有 '+(g.latest-pos)+' 个事件待读';
-        $('#protection-detail').textContent+=` 已接收至第 ${g.received} 批，聊天连续核实至第 ${g.chat} 批。恢复副本${g.recovery?'已建立':'待核实'}${g.repaired?'（曾恢复）':''}。Agent ${agent}，收件箱 ${s.bot?.inbox??'—'} 条，待核对发送回执 ${s.bot?.checking_receipts??'—'} 条。`;
+        $('#protection-detail').textContent+=` 已接收至第 ${g.received} 批，聊天连续核实至第 ${g.chat} 批。恢复副本${g.recovery?'已建立':'待核实'}${g.repaired?'（曾恢复）':''}。Agent ${agent}，收件箱 ${s.bot?.inbox??'—'} 条，正在核对回执 ${s.bot?.checking_receipts??'—'} 条，等待证据的文字发送 ${s.bot?.held_text??'—'} 条，待复核媒体 ${s.bot?.held_media??'—'} 项。`;
+        if(s.bot?.queue_bytes>0) $('#protection-detail').textContent+=' 收件与投递队列 '+(s.bot.queue_bytes/1048576).toFixed(1)+' / '+(s.bot.queue_limit/1048576)+' MiB。'+(s.bot.queue_bytes>=s.bot.queue_limit*0.8?'队列空间不足，请先备份并检查积压任务。':'');
       }
       const cursor=sync.cursorPending===true?'原生资料库的完整同步进度尚未写回。':'';
       $('#protection-detail').textContent+=` 待写入 ${sync.queue} 批，已单独保留 ${sync.retained} 批待核实控制记录。保留项不参与普通消息重试。${cursor}`;
@@ -927,7 +928,8 @@
    const online=!!s.native?.authenticated&&connection==='online'&&!authRequired;
    const agentFailed=s.bot?.state==='error'&&s.bot?.last_event==='bot_event_read_failed';
    const issue=authRequired?authNotice:polling?'微信推送未连接，当前使用轮询。若长时间收不到消息，请检查手机微信的登录提示。':'';
-   const alertText=[issue,agentFailed?'微信事件读取失败，Agent 已停止，定时任务也已暂停。请先确认微信连接，再启动 Agent，并核对错过的提醒。':''].filter(Boolean).join(' ');
+   const savedStateIssue=s.bot?.state==='error'&&s.bot?.last_event==='bot_saved_state_unavailable'?'Agent 已停止，收件队列或进度无法核实。请保留现有文件，检查磁盘空间和同账号备份，切勿清空队列。':'';
+   const alertText=[issue,savedStateIssue,agentFailed?'微信事件读取失败，Agent 已停止，定时任务也已暂停。请先确认微信连接，再启动 Agent，并核对错过的提醒。':''].filter(Boolean).join(' ');
    const warning=$('#wechat-connection-warning');
    if(warning){warning.hidden=!alertText;if(warning.textContent!==alertText)warning.textContent=alertText}
    if(!state.loginOp)$('#start-login').textContent=online||connection==='reconnecting'?'重新扫码登录':'扫码登录此账号';if(!state.loginOp||state.loginOp.state==='succeeded')$('#wechat-login-state').textContent=issue|| (online?'当前账号已登录。':connection==='reconnecting'?'正在恢复已保存的微信连接。':'此账号尚未登录。');
