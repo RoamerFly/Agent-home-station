@@ -3,7 +3,7 @@
   "source_url": "https://github.com/thisnick/agent-wechat.git",
   "base_commit": "7095ef01e0cd3d5b567bcb6970f379dcd88bbfa8",
   "patch": "research/patches/native-client-local-integration.patch",
-  "patch_sha256": "6f6086296776cd15de2a2883d58c789558cefb30b7a300265a0b0cdc007485c8",
+  "patch_sha256": "cbdccfd4d496e1a6eb82100c4d607723a99f66f50f964b7355b2f7f8bf23adb9",
   "new_source_files": [
     "packages/native-client-rust/crates/wechat-core/src/channels.rs",
     "packages/native-client-rust/crates/wechat-core/src/control_history.rs",

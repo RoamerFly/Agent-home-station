@@ -7741,7 +7741,7 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c84..638d3273 100644
+index dfe85c84..39f72de9 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
 @@ -511,6 +511,10 @@ impl Store {
@@ -7750,7 +7750,7 @@ index dfe85c84..638d3273 100644
          self.control(account, |db| {
 +            db.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v6:{id}")],
++                [format!("sync-review-v7:{id}")],
 +            )?;
              db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
              Ok(())
@@ -7812,7 +7812,7 @@ index dfe85c84..638d3273 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v6:{id}"), info],
++                params![format!("sync-review-v7:{id}"), info],
 +            )?;
 +            if complete {
 +                tx.execute(
@@ -7858,7 +7858,7 @@ index dfe85c84..638d3273 100644
 +    }
 +    pub fn review_queue(&self, a: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
-+            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v6:'||i.id) ORDER BY created_at,id LIMIT 32")?;
++            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v7:'||i.id) ORDER BY created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
@@ -7866,7 +7866,7 @@ index dfe85c84..638d3273 100644
 +    pub fn sync_summary(&self, a: &str) -> Result<Value> {
 +        self.control(a,|db|{
 +            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
-+            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v6:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) THEN 'sync-review-v5:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN 'sync-review-v4:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v6:'||i.id END")?;
++            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v7:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v6:'||i.id) THEN 'sync-review-v6:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) THEN 'sync-review-v5:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN 'sync-review-v4:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v7:'||i.id END")?;
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
 +                let state:String=row.get(0)?;
@@ -7951,10 +7951,10 @@ index dfe85c84..638d3273 100644
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 00000000..3d606f4e
+index 00000000..6ea5ed22
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,327 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -8040,7 +8040,7 @@ index 00000000..3d606f4e
 +                break;
 +            }
 +            count += 1;
-+            let index = format!("sync-review-v6:{id}");
++            let index = format!("sync-review-v7:{id}");
 +            if self
 +                .review_one(a, id, encrypted, &own, &mut own_proofs)
 +                .is_err()
@@ -8101,6 +8101,14 @@ index 00000000..3d606f4e
 +            {
 +                match self.adapt_history(a, &receipt, c, own, &markers, &mut reader) {
 +                    Ok((kind, reason)) => {
++                        let reason = if kind == "download_notice"
++                            && reason == Some("deviceDownload")
++                            && self.verify_download(a, c, own).unwrap_or(false)
++                        {
++                            None
++                        } else {
++                            reason
++                        };
 +                        let reason = if matches!(kind, "pat" | "template")
 +                            && self
 +                                .store
@@ -8149,6 +8157,7 @@ index 00000000..3d606f4e
 +                                | "preferences"
 +                                | "group_snapshot"
 +                                | "remark_conflict"
++                                | "download_notice"
 +                                | "pat"
 +                                | "template"
 +                        ) {
@@ -8275,10 +8284,10 @@ index 00000000..3d606f4e
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 00000000..763285b3
+index 00000000..8f145a14
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,1675 @@
+@@ -0,0 +1,1843 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -9244,6 +9253,142 @@ index 00000000..763285b3
 +        Ok(self.normalize_recalled(a, row, Some(own), reader.generation())?["body"] == title)
 +    }
 +}
++// A device DownloadFile control can be satisfied locally only if the complete
++// advertised non-thumbnail rendition is already materialized in both stores.
++fn download_target(arg: &str) -> Result<(String, String, i64)> {
++    ensure!(arg.len() <= 8192, "download list too long");
++    let doc = roxmltree::Document::parse_with_options(
++        arg,
++        roxmltree::ParsingOptions {
++            nodes_limit: 64,
++            ..Default::default()
++        },
++    )?;
++    let root = doc.root_element();
++    ensure!(
++        root.has_tag_name("downloadList")
++            && root.children().filter(|n| n.is_element()).count() == 1
++            && root
++                .descendants()
++                .filter(|n| n.is_element())
++                .all(|n| n.attributes().len() == 0 && n.tag_name().namespace().is_none()),
++        "unexpected download list"
++    );
++    let item = field(root, "downloadItem")?;
++    ensure!(
++        item.children().filter(|n| n.is_element()).count() == 3,
++        "unexpected download fields"
++    );
++    let peer = text(item, "username")?;
++    let sid = text(item, "msgsvrid")?;
++    let at = text(item, "createtime")?;
++    ensure!(
++        !peer.is_empty()
++            && peer.len() <= 512
++            && !peer.chars().any(char::is_control)
++            && sid.parse::<u64>()? > 0
++            && sid.parse::<u64>()?.to_string() == sid
++            && at.parse::<u32>()? > 0
++            && at.parse::<u32>()?.to_string() == at,
++        "bad download identity"
++    );
++    Ok((peer.into(), sid.into(), at.parse()?))
++}
++fn standard_only(content: &str, length: usize) -> Result<bool> {
++    let doc = roxmltree::Document::parse_with_options(
++        content,
++        roxmltree::ParsingOptions {
++            nodes_limit: 256,
++            ..Default::default()
++        },
++    )?;
++    let root = doc.root_element();
++    ensure!(root.has_tag_name("msg"), "image envelope");
++    let img = field(root, "img")?;
++    Ok(length > 0
++        && img.attribute("cdnmidimgurl").is_some_and(|v| !v.is_empty())
++        && img.attribute("length") == Some(length.to_string().as_str())
++        && img.attribute("cdnbigimgurl").unwrap_or("").is_empty()
++        && matches!(img.attribute("hdlength"), None | Some("0")))
++}
++impl Core {
++    pub(super) fn verify_download(&self, a: &str, c: &SyncCommand, own: &str) -> Result<bool> {
++        let m = wechat_protocol::wire::decode_add_message(&c.payload, own)?;
++        let raw = sync_projection::envelope(&m)?.1;
++        let doc = roxmltree::Document::parse_with_options(
++            std::str::from_utf8(raw)?,
++            roxmltree::ParsingOptions {
++                nodes_limit: 128,
++                ..Default::default()
++            },
++        )?;
++        let op = field(doc.root_element(), "op")?;
++        ensure!(
++            m.message_type == 51
++                && m.from == own
++                && m.to == own
++                && m.outgoing
++                && op.attribute("id") == Some("11")
++                && text(op, "name")? == "DownloadFile",
++            "download direction"
++        );
++        let (peer, sid, at) = download_target(text(op, "arg")?)?;
++        ensure!(
++            at <= m.created_at as i64 && self.store.recall_marker(a, &peer, &sid)?.is_none(),
++            "unavailable download"
++        );
++        let reader = self.profile_reader(a)?;
++        let rows = reader.messages_by_server_id(&peer, &sid, Some(own))?;
++        let [row] = rows.as_slice() else {
++            return Ok(false);
++        };
++        ensure!(
++            row.local_type == "3"
++                && row.outgoing == Some(false)
++                && row.peer.as_deref() == Some(&peer)
++                && row.server_message_id.as_deref() == Some(&sid)
++                && row.create_time == at,
++            "image identity"
++        );
++        let id = crate::profile::message_id(&row.id)?;
++        let assets = self.store.media_assets(a, &id)?;
++        let mut candidates = assets.iter().filter(|x| {
++            x.message_id.as_deref() == Some(&id) && x.kind == "image" && x.variant == "standard"
++        });
++        let Some(asset) = candidates.next() else {
++            return Ok(false);
++        };
++        let meta = &asset.metadata;
++        ensure!(
++            candidates.next().is_none()
++                && meta["accountId"] == a
++                && meta["messageId"] == id
++                && meta["id"] == asset.id
++                && meta["kind"] == "image"
++                && meta["variant"] == "standard"
++                && meta["actualVariant"] == "standard"
++                && meta["state"] == "available"
++                && meta["officialWriteback"] == "complete",
++            "missing exact rendition"
++        );
++        let body = row.content.text.as_deref().context("missing image")?;
++        let xml = if peer.ends_with("@chatroom") {
++            let (prefix, xml) = body.split_once(":\n").context("room image")?;
++            ensure!(Some(prefix) == row.sender.as_deref(), "image author");
++            xml
++        } else {
++            body
++        };
++        let media = self.media_content(a, &asset.id)?;
++        ensure!(standard_only(xml, media.bytes.len())?, "ambiguous quality");
++        let cached = reader.cached_image(&row.id, wechat_profile::ImageQuality::Standard)?;
++        Ok(
++            cached.quality == wechat_profile::VerifiedImageQuality::Standard
++                && cached.media.sha256 == media.sha256
++                && cached.media.bytes == media.bytes,
++        )
++    }
++}
 +fn missing_session(read: &Value) -> bool {
 +    read == &json!({"outcome":"missing_session","projection":{"sessionPresent":false,
 +    "removedUnreadRows":0,"unreadCountBefore":0,"unreadCountAfter":0,
@@ -9859,6 +10004,38 @@ index 00000000..763285b3
 +            body.replace("name=\"a\"", "name=\"b\""),
 +        ] {
 +            assert!(notice_text(&msg(10002, &invalid), "self", false, |_| unreachable!()).is_err());
++        }
++    }
++    #[test]
++    fn download_requires_a_single_unambiguous_target() {
++        let one="<downloadItem><username>peer</username><msgsvrid>18446744073709551615</msgsvrid><createtime>50</createtime></downloadItem>";
++        let valid = format!("<downloadList>{one}</downloadList>");
++        assert_eq!(
++            download_target(&valid).unwrap(),
++            ("peer".into(), u64::MAX.to_string(), 50)
++        );
++        for invalid in [
++            valid.replace(one, &one.repeat(2)),
++            valid.replace("18446744073709551615", "0"),
++            valid.replace(">50<", ">050<"),
++            valid.replace("<username>", "<username flag='1'>"),
++            valid.replace("</downloadItem>", "<other/></downloadItem>"),
++        ] {
++            assert!(download_target(&invalid).is_err());
++        }
++    }
++    #[test]
++    fn thumbnail_or_available_original_prevents_standard_proof() {
++        let valid = r#"<msg><img cdnmidimgurl="test" length="15" hdlength="0"/></msg>"#;
++        assert!(standard_only(valid, 15).unwrap());
++        assert!(!standard_only(valid, 16).unwrap());
++        for invalid in [
++            valid.replace("cdnmidimgurl", "cdnthumburl"),
++            valid.replace("hdlength=\"0\"", "hdlength=\"100\""),
++            valid.replace("hdlength", "cdnbigimgurl"),
++            valid.replace("</msg>", "<img/></msg>"),
++        ] {
++            assert!(!standard_only(&invalid, 15).unwrap_or(false));
 +        }
 +    }
 +    fn msg(kind: i32, body: &str) -> AddMessage {
