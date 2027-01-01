@@ -19,20 +19,22 @@ type ReconnectStatus struct {
 	Stopped string `json:"stopped"`
 }
 type SyncReview struct {
-	Models     int `json:"models"`
-	Verified   int `json:"verified"`
-	Exceptions int `json:"exceptions"`
-	Unparsed   int `json:"unparsed"`
-	Complete   int `json:"complete"`
-	Partial    int `json:"partial"`
-	Deferred   int `json:"deferred"`
-	Review     int `json:"review"`
-	Pending    int `json:"pending"`
-	Duplicates int `json:"duplicates"`
-	Session    int `json:"session"`
-	System     int `json:"system"`
-	Profile    int `json:"profile"`
-	Contacts   int `json:"contacts"`
+	NoChange   int            `json:"noChange"`
+	Reasons    map[string]int `json:"reasons,omitempty"`
+	Models     int            `json:"models"`
+	Verified   int            `json:"verified"`
+	Exceptions int            `json:"exceptions"`
+	Unparsed   int            `json:"unparsed"`
+	Complete   int            `json:"complete"`
+	Partial    int            `json:"partial"`
+	Deferred   int            `json:"deferred"`
+	Review     int            `json:"review"`
+	Pending    int            `json:"pending"`
+	Duplicates int            `json:"duplicates"`
+	Session    int            `json:"session"`
+	System     int            `json:"system"`
+	Profile    int            `json:"profile"`
+	Contacts   int            `json:"contacts"`
 }
 type Status struct {
 	SyncReview        *SyncReview      `json:"sync_review,omitempty"`

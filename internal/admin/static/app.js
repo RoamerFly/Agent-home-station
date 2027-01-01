@@ -856,7 +856,24 @@
       ? '网络中断，等待第 '+retry.retry+'/3 次重试，预计 '+new Date(retry.after*1000).toLocaleTimeString('zh-CN')+'。'
       :message;
     const sync=s.native?.sync_review;
-    if(sync) $('#protection-detail').textContent+=` 历史同步按批次统计，完整 ${sync.complete}，部分处理 ${sync.partial}，待适配 ${sync.deferred}，需核对 ${sync.review}，待扫描 ${sync.pending}。已核实重复图片 ${sync.duplicates} 条。未完成指令含会话 ${sync.session}、系统 ${sync.system}、资料 ${sync.profile}、联系人 ${sync.contacts}。历史指令已解析并回读 ${sync.models||0} 条，核实本地效果 ${sync.verified||0} 条，资料冲突或不可用 ${sync.exceptions||0} 条，解析待核对 ${sync.unparsed||0} 条。原始记录已保留。`;
+    if(sync) $('#protection-detail').textContent+=` 历史同步按批次统计，完整 ${sync.complete}，部分处理 ${sync.partial}，待适配 ${sync.deferred}，需核对 ${sync.review}，待扫描 ${sync.pending}。已核实重复图片 ${sync.duplicates} 条。未完成指令含会话 ${sync.session}、系统 ${sync.system}、资料 ${sync.profile}、联系人 ${sync.contacts}。历史指令已解析并回读 ${sync.models||0} 条，核实本地处理 ${sync.verified||0} 条（含原会话不存在、未改未读数 ${sync.noChange||0} 条），资料冲突或不可用 ${sync.exceptions||0} 条，解析待核对 ${sync.unparsed||0} 条。原始记录已保留。`;
+    const reasons=$('#sync-reasons');
+    if(reasons) reasons.hidden=true;
+    if(reasons && sync?.reasons){
+      const labels={
+        remoteReceipt:'功能通知缺少服务端回执',gameSettings:'游戏通知附有设置',gamePastWindow:'游戏通知已过时限，处理结果未知',gameActive:'游戏通知待核对',
+        personCard:'个人名片字段待核对',accountFields:'账号字段待核对',avatarCache:'头像缓存待核对',coverAndAvatar:'封面与头像待核对',
+        configRevision:'配置版本未核实',socialRevision:'社交资料版本未核实',momentsStore:'朋友圈已读未核实',
+        deviceHandoff:'设备接续未执行',deviceNetwork:'设备网络未应用',deviceDownload:'下载未重放',noDevicePayload:'设备指令无内容',
+        inactiveSession:'会话不可用',noMessageId:'缺少消息编号',securityTarget:'安全通知待匹配',patTarget:'拍一拍待匹配',
+        templateTarget:'模板通知待匹配',cloudPayload:'云通知待核实',detailUnavailable:'群详情不可用',rosterOverlap:'群成员名单重叠',
+        remarkMismatch:'备注与本机不一致',remarkMissing:'备注字段缺失'
+      };
+      const counts=Object.entries(labels).filter(([k])=>sync.reasons[k]>0)
+        .sort(([a],[b])=>sync.reasons[b]-sync.reasons[a]).map(([k,label])=>label+' '+sync.reasons[k]+' 条');
+      reasons.querySelector('p').textContent=counts.join('、');
+      reasons.hidden=!counts.length;
+    }
     $('#protect-account').disabled=!s.account||active&&!p.issue;
     $('#protect-account').textContent=active?(p.issue?'重试暂停':'已暂停'):'暂停连接和收发';
     $('#release-account').hidden=!active||!!p.issue||!p.reason;

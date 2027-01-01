@@ -8355,7 +8355,7 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c8..2927698 100644
+index dfe85c84..dccdd6eb 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
 @@ -511,6 +511,10 @@ impl Store {
@@ -8364,12 +8364,12 @@ index dfe85c8..2927698 100644
          self.control(account, |db| {
 +            db.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v2:{id}")],
++                [format!("sync-review-v3:{id}")],
 +            )?;
              db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
              Ok(())
          })
-@@ -828,6 +832,31 @@ mod tests {
+@@ -828,6 +832,44 @@ mod tests {
          assert_eq!(store.pending_sync("test").unwrap().len(), 100);
      }
      #[test]
@@ -8384,11 +8384,24 @@ index dfe85c8..2927698 100644
 +        assert_eq!(page.len(), 32);
 +        for (id, bytes) in &page {
 +            assert_eq!(bytes, b"original");
-+            s.record_sync_review("test", id, false, br#"{"bucket":"partial"}"#)
-+                .unwrap();
++            s.record_sync_review(
++                "test",
++                id,
++                false,
++                br#"{"bucket":"partial","dependencies":[[0,"remoteReceipt"]]}"#,
++            )
++            .unwrap();
 +        }
 +        assert_eq!(s.review_queue("test").unwrap().len(), 3);
 +        assert_eq!(s.sync_summary("test").unwrap()["partial"], 32);
++        assert_eq!(
++            s.sync_summary("test").unwrap()["reasons"]["remoteReceipt"],
++            32
++        );
++        let legacy = format!("sync-review-v2:{}", page[0].0);
++        s.put_runtime("test", &legacy, br#"{"bucket":"complete","verified":99}"#)
++            .unwrap();
++        assert_eq!(s.sync_summary("test").unwrap()["verified"], 0);
 +        s.put_runtime("test", &format!("sync-group-wait:{}", page[0].0), b"1")
 +            .unwrap();
 +        s.retry_group_dependencies("test").unwrap();
@@ -8401,7 +8414,7 @@ index dfe85c8..2927698 100644
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
          let grant = store
-@@ -849,3 +878,120 @@ mod tests {
+@@ -849,3 +891,130 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -8413,7 +8426,7 @@ index dfe85c8..2927698 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v2:{id}"), info],
++                params![format!("sync-review-v3:{id}"), info],
 +            )?;
 +            if complete {
 +                tx.execute(
@@ -8453,15 +8466,15 @@ index dfe85c8..2927698 100644
 +    }
 +    pub fn review_queue(&self, a: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
-+            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) ORDER BY created_at,id LIMIT 32")?;
++            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) ORDER BY created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
 +    }
 +    pub fn sync_summary(&self, a: &str) -> Result<Value> {
 +        self.control(a,|db|{
-+            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0});
-+            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v1:'||i.id ELSE 'sync-review-v2:'||i.id END")?;
++            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
++            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v3:'||i.id END")?;
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
 +                let state:String=row.get(0)?;
@@ -8473,7 +8486,17 @@ index dfe85c8..2927698 100644
 +                    _=>"pending",
 +                };
 +                counts[bucket]=serde_json::json!(counts[bucket].as_u64().unwrap()+1);
-+                for k in ["duplicates","session","system","profile","contacts","models","verified","exceptions","unparsed"]{
++                if state=="blocked"{
++                    if let Some(list)=info["dependencies"].as_array(){
++                        for pair in list{
++                            if let Some(reason)=pair.get(1).and_then(Value::as_str){
++                                let n=counts["reasons"][reason].as_u64().unwrap_or_default();
++                                counts["reasons"][reason]=serde_json::json!(n+1);
++                            }
++                        }
++                    }
++                }
++                for k in ["noChange","duplicates","session","system","profile","contacts","models","verified","exceptions","unparsed"]{
 +                    if let Some(n)=info[k].as_u64(){counts[k]=serde_json::json!(counts[k].as_u64().unwrap().saturating_add(n));}
 +                }
 +            }
@@ -8524,10 +8547,10 @@ index dfe85c8..2927698 100644
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 0000000..8403e58
+index 00000000..726da67b
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,267 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -8612,7 +8635,7 @@ index 0000000..8403e58
 +                break;
 +            }
 +            count += 1;
-+            let index = format!("sync-review-v2:{id}");
++            let index = format!("sync-review-v3:{id}");
 +            if self.review_one(a, id, encrypted, &own).is_err() {
 +                self.store.put_runtime(
 +                    a,
@@ -8634,6 +8657,8 @@ index 0000000..8403e58
 +        let (mut session, mut system, mut profile, mut contacts) = (0, 0, 0, 0);
 +        let mut details = vec![];
 +        let mut types = vec![];
++        let mut dependencies = vec![];
++        let mut no_change = 0;
 +        let mut reader = None;
 +        let (mut models, mut verified, mut exceptions, mut unparsed) = (0, 0, 0, 0);
 +        for (i, c) in batch.commands.iter().enumerate() {
@@ -8660,15 +8685,23 @@ index 0000000..8403e58
 +                    )
 +            {
 +                match self.adapt_history(a, &receipt, c, own, &markers, &mut reader) {
-+                    Ok(kind) => {
++                    Ok((kind, reason)) => {
 +                        models += 1;
 +                        types.push((i, kind));
 +                        if matches!(kind, "group_unavailable" | "remark_conflict") {
 +                            exceptions += 1;
 +                        }
-+                        if matches!(kind, "thread_enter" | "thread_exit" | "remark_verified") {
-+                            // Only after local session preparation, matching observer and
-+                            // original read proof, or equality of all controlled contact fields.
++                        if let Some(reason) = reason {
++                            dependencies.push((i, reason));
++                        } else if matches!(
++                            kind,
++                            "thread_enter" | "thread_exit" | "remark_verified" | "inactive_thread"
++                        ) {
++                            if kind == "inactive_thread" {
++                                no_change += 1;
++                            }
++                            // Require an observed read, a proven absent session with no writes,
++                            // or equality of all controlled contact fields.
 +                            let proof =
 +                                format!("local-effect-v1:{kind}:{:x}", Sha256::digest(&c.payload));
 +                            if let Some(previous) = markers.get(&receipt) {
@@ -8781,16 +8814,16 @@ index 0000000..8403e58
 +        } else {
 +            "deferred"
 +        };
-+        self.store.record_sync_review(a,id,complete,&serde_json::to_vec(&json!({"bucket":bucket,"models":models,"verified":verified,"exceptions":exceptions,"unparsed":unparsed,"types":types,"details":details,"session":session,"system":system,"profile":profile,"contacts":contacts,"duplicates":duplicates}))?)?;
++        self.store.record_sync_review(a,id,complete,&serde_json::to_vec(&json!({"bucket":bucket,"models":models,"verified":verified,"exceptions":exceptions,"unparsed":unparsed,"types":types,"dependencies":dependencies,"noChange":no_change,"details":details,"session":session,"system":system,"profile":profile,"contacts":contacts,"duplicates":duplicates}))?)?;
 +        Ok(())
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 0000000..4218cd5
+index 00000000..ded53355
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,829 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -8999,6 +9032,200 @@ index 0000000..4218cd5
 +    Ok((name, json!(map)))
 +}
 +
++fn missing_session(read: &Value) -> bool {
++    read == &json!({"outcome":"missing_session","projection":{"sessionPresent":false,
++    "removedUnreadRows":0,"unreadCountBefore":0,"unreadCountAfter":0,
++    "lastClearUnreadTimestamp":0,"wholeThread":true}})
++}
++
++// Return the unmet dependency, never an executable action. Neither observing a
++// deadline nor parsing a URL proves that a remote action was completed.
++fn dependency(kind: &str, c: &SyncCommand, own: &str, body: &Value) -> Result<&'static str> {
++    if c.id == 2 {
++        return Ok(match kind {
++            "group_unavailable" => "detailUnavailable",
++            "group_snapshot" => "rosterOverlap",
++            "remark_conflict" => "remarkMismatch",
++            "remark_absent" => "remarkMissing",
++            _ => bail!("unsupported contact"),
++        });
++    }
++    if matches!(c.id, 1 | 35 | 44) {
++        let f = p::decode(&c.payload)?;
++        let string = |id| -> Result<&str> { Ok(std::str::from_utf8(p::data(&f, id)?)?) };
++        return Ok(match c.id {
++            1 => {
++                let mask = u32::try_from(p::scalar(&f, 1)?)?;
++                if mask & 2 != 0 {
++                    let nick = p::decode(p::data(&f, 3)?)?;
++                    ensure!(
++                        !std::str::from_utf8(p::data(&nick, 1)?)?.is_empty(),
++                        "nickname"
++                    );
++                }
++                if mask & 1 != 0 {
++                    string(27)?;
++                }
++                if mask & 128 != 0 {
++                    ensure!(p::scalar(&f, 10)? <= 2, "gender");
++                    string(13)?;
++                    "personCard"
++                } else {
++                    "accountFields"
++                }
++            }
++            35 => {
++                string(4)?;
++                string(5)?;
++                string(6)?;
++                "avatarCache"
++            }
++            _ => {
++                let sns = p::decode(p::data(&f, 1)?)?;
++                p::scalar(&sns, 3)?;
++                string(9)?;
++                string(10)?;
++                string(38)?;
++                u32::try_from(p::scalar(&f, 39)?)?;
++                "coverAndAvatar"
++            }
++        });
++    }
++    let msg = wechat_protocol::wire::decode_add_message(&c.payload, own)?;
++    let raw = if msg.message_type == 10002 && msg.from.ends_with("@chatroom") {
++        msg.content
++            .strip_prefix(format!("{}:\n", msg.from).as_bytes())
++            .context("prefix")?
++    } else {
++        sync_projection::envelope(&msg)?.1
++    };
++    let doc = roxmltree::Document::parse_with_options(
++        std::str::from_utf8(raw)?,
++        roxmltree::ParsingOptions {
++            nodes_limit: 8192,
++            ..Default::default()
++        },
++    )?;
++    let root = doc.root_element();
++    if msg.message_type == 51 {
++        let op = field(root, "op")?;
++        return Ok(match kind {
++            "inactive_thread" => "inactiveSession",
++            "empty_anchor" => "noMessageId",
++            "empty_device_notice" => "noDevicePayload",
++            "moments" => {
++                let (a, b) = text(op, "arg")?.split_once(',').context("range")?;
++                a.parse::<u64>()?;
++                b.parse::<u64>()?;
++                "momentsStore"
++            }
++            "handoff" => {
++                let list = field(field(op, "arg")?, "handofflist")?;
++                for item in list.children().filter(|v| v.has_tag_name("handoff")) {
++                    field(item, "handofftype")?;
++                    field(item, "url")?;
++                }
++                "deviceHandoff"
++            }
++            "network_notice" => {
++                text(op, "arg")?.parse::<std::net::IpAddr>()?;
++                "deviceNetwork"
++            }
++            "download_notice" => {
++                ensure!(!text(op, "arg")?.is_empty(), "empty download");
++                "deviceDownload"
++            }
++            _ => bail!("unknown device"),
++        });
++    }
++    let item = field(root, root.attribute("type").context("type")?)?;
++    let required = |name| -> Result<&str> {
++        let value = text(item, name)?;
++        ensure!(!value.trim().is_empty(), "empty value");
++        Ok(value)
++    };
++    Ok(match kind {
++        "game" => {
++            required("msg_id")?;
++            let times = field(item, "time_info")?;
++            let start = text(times, "create_time")?.parse::<u64>()?;
++            let ttl = text(times, "expire_time")?.parse::<u64>()?;
++            ensure!(
++                start > 0 && ttl > 0 && start <= u64::from(msg.created_at),
++                "time bounds"
++            );
++            let end = start.checked_add(ttl).context("deadline overflow")?;
++            if !body["data"]["control"].is_null() {
++                "gameSettings"
++            } else if end
++                <= std::time::SystemTime::now()
++                    .duration_since(std::time::UNIX_EPOCH)?
++                    .as_secs()
++            {
++                "gamePastWindow"
++            } else {
++                "gameActive"
++            }
++        }
++        "function_notice" => {
++            ensure!(
++                required("cmdid")? == "614" && required("cgi")?.starts_with("/cgi-bin/"),
++                "unknown request"
++            );
++            required("functionmsgid")?;
++            required("custombuff")?;
++            for name in [
++                "actiontime",
++                "retrycount",
++                "retryinterval",
++                "functionmsgversion",
++            ] {
++                required(name)?.parse::<u64>()?;
++            }
++            "remoteReceipt"
++        }
++        "configuration" | "social" => {
++            let mut keys = BTreeSet::new();
++            for entry in item.children().filter(|v| v.is_element()) {
++                ensure!(entry.has_tag_name("Item"), "unknown item");
++                let key = entry.attribute("key").context("missing key")?;
++                ensure!(!key.is_empty() && keys.insert(key), "ambiguous key");
++            }
++            if kind == "configuration" {
++                "configRevision"
++            } else {
++                "socialRevision"
++            }
++        }
++        "security" => {
++            required("session")?;
++            ensure!(required("newmsgid")?.parse::<u64>()? > 0, "target");
++            "securityTarget"
++        }
++        "pat" => {
++            required("fromusername")?;
++            required("chatusername")?;
++            required("pattedusername")?;
++            field(item, "template")?;
++            "patTarget"
++        }
++        "template" => {
++            field(field(item, "content_template")?, "template")?;
++            "templateTarget"
++        }
++        "cloud" => {
++            use base64::Engine;
++            ensure!(
++                !base64::engine::general_purpose::STANDARD
++                    .decode(required("base64msg")?)?
++                    .is_empty(),
++                "empty cloud"
++            );
++            "cloudPayload"
++        }
++        _ => bail!("unknown notice"),
++    })
++}
 +fn matches_remark(row: &wechat_profile::RawFields, remarks: &[String], empty: usize) -> bool {
 +    use wechat_profile::SqlValue;
 +    let names = ["remark", "remark_pin_yin_initial", "remark_quan_pin"];
@@ -9150,7 +9377,7 @@ index 0000000..4218cd5
 +        own: &str,
 +        markers: &Markers,
 +        reader: &mut Option<wechat_profile::ProfileReader>,
-+    ) -> Result<&'static str> {
++    ) -> Result<(&'static str, Option<&'static str>)> {
 +        let (kind, body, index) = match c.id {
 +            5 => {
 +                let msg = wechat_protocol::wire::decode_add_message(&c.payload, own)?;
@@ -9230,13 +9457,109 @@ index 0000000..4218cd5
 +            );
 +        }
 +
-+        Ok(kind)
++        if matches!(kind, "thread_enter" | "thread_exit" | "remark_verified") {
++            return Ok((kind, None));
++        }
++        if kind == "inactive_thread" && missing_session(&body["data"]["read"]) {
++            // The original writer checked the session table in a transaction.
++            // A missing row produces neither a mutation nor a read event.
++            let key = format!("sync-control:{k}");
++            let sealed = markers.get(&key).context("missing source")?;
++            ensure!(
++                *self.vault.open_record(a, &key, sealed)? == c.payload,
++                "source mismatch"
++            );
++            let other = if body["data"]["active"] == true {
++                "exit"
++            } else {
++                "entry"
++            };
++            ensure!(
++                !markers.contains_key(&format!("partial-thread-{other}-read:{k}"))
++                    && ["entry", "exit"]
++                        .iter()
++                        .all(|op| !markers
++                            .contains_key(&format!("event:partial-thread-{op}-read:{k}"))),
++                "contradictory read"
++            );
++            return Ok((kind, None));
++        }
++        Ok((kind, Some(dependency(kind, c, own, &body)?)))
 +    }
 +}
 +
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++    #[test]
++    fn missing_requires_the_exact_no_write_projection() {
++        let mut r = json!({"outcome":"missing_session","projection":{"sessionPresent":false,"removedUnreadRows":0,"unreadCountBefore":0,"unreadCountAfter":0,"lastClearUnreadTimestamp":0,"wholeThread":true}});
++        assert!(missing_session(&r));
++        for k in [
++            "removedUnreadRows",
++            "unreadCountBefore",
++            "unreadCountAfter",
++            "lastClearUnreadTimestamp",
++            "wholeThread",
++            "sessionPresent",
++        ] {
++            let mut bad = r.clone();
++            bad["projection"][k] = json!(1);
++            assert!(!missing_session(&bad));
++        }
++        r["outcome"] = json!("needs_review");
++        assert!(!missing_session(&r));
++        assert!(!missing_session(&json!({"outcome":"missing_session"})));
++    }
++    #[test]
++    fn dependency_is_not_a_delivery_receipt() {
++        let check = |s: &str, kind: &str, control: Value| {
++            let c = SyncCommand {
++                id: 5,
++                payload: p::message(&[
++                    p::uint(1, 1),
++                    p::bytes(2, &p::bytes(1, b"peer")),
++                    p::bytes(3, &p::bytes(1, b"self")),
++                    p::uint(4, 10002),
++                    p::bytes(5, &p::bytes(1, s.as_bytes())),
++                    p::uint(6, 0),
++                    p::uint(7, 0),
++                    p::bytes(8, &p::buffer(b"")),
++                    p::uint(9, 999),
++                    p::bytes(10, b"<msgsource/>"),
++                    p::uint(12, 5),
++                    p::uint(13, 9),
++                ])
++                .unwrap(),
++            };
++            dependency(kind, &c, "self", &json!({"data":{"control":control}}))
++        };
++        let game = r#"<sysmsg type="gamecenter"><gamecenter><msg_id>x</msg_id><time_info><create_time>10</create_time><expire_time>20</expire_time></time_info></gamecenter></sysmsg>"#;
++        assert_eq!(check(game, "game", Value::Null).unwrap(), "gamePastWindow");
++        assert_eq!(
++            check(game, "game", json!("control")).unwrap(),
++            "gameSettings"
++        );
++        assert!(check(
++            &game.replace(">20<", ">18446744073709551615<"),
++            "game",
++            Value::Null
++        )
++        .is_err());
++        let cfg = r#"<sysmsg type="dynacfg"><dynacfg><Item key="x">1</Item><Item key="x">2</Item></dynacfg></sysmsg>"#;
++        assert!(check(cfg, "configuration", Value::Null).is_err());
++        let notice = r#"<sysmsg type="functionmsg"><functionmsg><cmdid>614</cmdid><cgi>/cgi-bin/test</cgi><functionmsgid>id</functionmsgid><custombuff>b</custombuff><actiontime>1</actiontime><retrycount>3</retrycount><retryinterval>10</retryinterval><functionmsgversion>2</functionmsgversion></functionmsg></sysmsg>"#;
++        assert_eq!(
++            check(notice, "function_notice", Value::Null).unwrap(),
++            "remoteReceipt"
++        );
++        assert!(check(
++            &notice.replace("614", "615"),
++            "function_notice",
++            Value::Null
++        )
++        .is_err());
++    }
 +    fn msg(kind: i32, body: &str) -> AddMessage {
 +        let outgoing = kind == 51;
 +        AddMessage {
