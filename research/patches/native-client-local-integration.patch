@@ -8355,7 +8355,7 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c84..54fe533e 100644
+index dfe85c84..68323a55 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
 @@ -511,6 +511,10 @@ impl Store {
@@ -8364,7 +8364,7 @@ index dfe85c84..54fe533e 100644
          self.control(account, |db| {
 +            db.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v4:{id}")],
++                [format!("sync-review-v5:{id}")],
 +            )?;
              db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
              Ok(())
@@ -8414,7 +8414,7 @@ index dfe85c84..54fe533e 100644
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
          let grant = store
-@@ -849,3 +891,133 @@ mod tests {
+@@ -849,3 +891,147 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -8426,7 +8426,7 @@ index dfe85c84..54fe533e 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v4:{id}"), info],
++                params![format!("sync-review-v5:{id}"), info],
 +            )?;
 +            if complete {
 +                tx.execute(
@@ -8456,7 +8456,9 @@ index dfe85c84..54fe533e 100644
 +    }
 +    pub fn insert_history(&self, a: &str, key: &str, raw: &[u8]) -> Result<()> {
 +        anyhow::ensure!(
-+            key.starts_with("history-v1:") || key.starts_with("text-before-v1:projected:"),
++            key.starts_with("history-v1:")
++                || key.starts_with("text-before-v1:projected:")
++                || key == "own-extension-v1",
 +            "not a history key"
 +        );
 +        self.control(a, |db| {
@@ -8469,7 +8471,7 @@ index dfe85c84..54fe533e 100644
 +    }
 +    pub fn review_queue(&self, a: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
-+            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) ORDER BY created_at,id LIMIT 32")?;
++            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) ORDER BY created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
@@ -8477,7 +8479,7 @@ index dfe85c84..54fe533e 100644
 +    pub fn sync_summary(&self, a: &str) -> Result<Value> {
 +        self.control(a,|db|{
 +            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
-+            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v4:'||i.id END")?;
++            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN 'sync-review-v4:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v5:'||i.id END")?;
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
 +                let state:String=row.get(0)?;
@@ -8534,6 +8536,18 @@ index dfe85c84..54fe533e 100644
 +            Ok(map)
 +        })
 +    }
++    pub fn contact_history_page(
++        &self,
++        a: &str,
++        id: &str,
++        after: i64,
++    ) -> Result<Vec<(i64, String, Vec<u8>)>> {
++        self.control(a,|db|{
++            let mut q=db.prepare("SELECT rowid,id,payload FROM apply_intents WHERE (?1='' OR rowid>= (SELECT rowid FROM apply_intents WHERE id=?1)) AND rowid>?2 ORDER BY rowid LIMIT 32")?;
++            let rows=q.query_map(params![id,after],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
++            Ok(rows.collect::<rusqlite::Result<_>>()?)
++        })
++    }
 +    pub fn previous_batches(&self, a: &str, id: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
 +            let mut q=db.prepare("SELECT id,payload FROM apply_intents WHERE created_at < (SELECT created_at FROM apply_intents WHERE id=?1) ORDER BY created_at DESC LIMIT 32")?;
@@ -8550,10 +8564,10 @@ index dfe85c84..54fe533e 100644
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 00000000..d8f3663b
+index 00000000..016440a6
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,303 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -8633,13 +8647,17 @@ index 00000000..d8f3663b
 +        let own = self.account_state(a)?.own_username.clone();
 +        let start = std::time::Instant::now();
 +        let mut count = 0;
++        let mut own_proofs = None;
 +        for (id, encrypted) in &rows {
 +            if count > 0 && start.elapsed() >= std::time::Duration::from_millis(900) {
 +                break;
 +            }
 +            count += 1;
-+            let index = format!("sync-review-v4:{id}");
-+            if self.review_one(a, id, encrypted, &own).is_err() {
++            let index = format!("sync-review-v5:{id}");
++            if self
++                .review_one(a, id, encrypted, &own, &mut own_proofs)
++                .is_err()
++            {
 +                self.store.put_runtime(
 +                    a,
 +                    &index,
@@ -8649,7 +8667,14 @@ index 00000000..d8f3663b
 +        }
 +        Ok(count)
 +    }
-+    fn review_one(&self, a: &str, id: &str, encrypted: &[u8], own: &str) -> Result<()> {
++    fn review_one(
++        &self,
++        a: &str,
++        id: &str,
++        encrypted: &[u8],
++        own: &str,
++        own_proofs: &mut Option<std::collections::BTreeSet<String>>,
++    ) -> Result<()> {
 +        let batch: SyncBatch = serde_json::from_slice(&self.vault.open_record(
 +            a,
 +            &format!("apply:{id}"),
@@ -8691,9 +8716,26 @@ index 00000000..d8f3663b
 +                    Ok((kind, reason)) => {
 +                        models += 1;
 +                        types.push((i, kind));
-+                        if matches!(kind, "group_unavailable" | "remark_conflict") {
++                        if reason.is_some()
++                            && matches!(kind, "group_unavailable" | "remark_conflict")
++                        {
 +                            exceptions += 1;
 +                        }
++                        let reason = if matches!(kind, "account" | "preferences")
++                            && self
++                                .store
++                                .runtime(a, &format!("sync-review-v4:{id}"))?
++                                .is_some()
++                            && own_proofs
++                                .get_or_insert_with(|| {
++                                    self.reconcile_self(a, own).unwrap_or_default()
++                                })
++                                .contains(&receipt)
++                        {
++                            None
++                        } else {
++                            reason
++                        };
 +                        if let Some(reason) = reason {
 +                            dependencies.push((i, reason));
 +                        } else if matches!(
@@ -8703,6 +8745,10 @@ index 00000000..d8f3663b
 +                                | "remark_verified"
 +                                | "inactive_thread"
 +                                | "security"
++                                | "account"
++                                | "preferences"
++                                | "group_snapshot"
++                                | "remark_conflict"
 +                        ) {
 +                            if kind == "inactive_thread" {
 +                                no_change += 1;
@@ -8827,10 +8873,10 @@ index 00000000..d8f3663b
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 00000000..e2fa10fc
+index 00000000..1753bb61
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,1014 @@
+@@ -0,0 +1,1368 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -9178,6 +9224,348 @@ index 00000000..e2fa10fc
 +        )?)
 +    }
 +}
++impl Core {
++    fn repair_contact_history(
++        &self,
++        a: &str,
++        k: &str,
++        c: &SyncCommand,
++        own: &str,
++        body: &Value,
++        kind: &str,
++    ) -> Result<bool> {
++        let ct = wechat_protocol::wire::decode_contact_record(&c.payload)?;
++        let (loc, keys) = self.profile_location_keys(a)?;
++        let options = self.write_options(a, k)?;
++        if kind == "remark_conflict" {
++            ensure!(
++                !ct.username.contains('@') && ct.username != own,
++                "ordinary contact required"
++            );
++            let values: [String; 3] = serde_json::from_value(body["remarks"].clone())?;
++            let fields = p::decode(&ct.raw)?;
++            let controls = p::data(&fields, 89)?;
++            let list = p::decode(controls)?;
++            let entry = p::decode(p::data(&list, 2)?)?;
++            ensure!(
++                p::scalar(&list, 1)? == 1
++                    && p::scalar(&entry, 1)? == 1
++                    && p::scalar(&entry, 2)? > 0
++                    && p::scalar(&entry, 3)? == 3,
++                "unversioned remark"
++            );
++            // A newer ModContact or deletion vetoes a historical fill, even if
++            // the row is currently blank. Compare all three controlled values.
++            let (id, idx) = k
++                .strip_prefix("projected:")
++                .and_then(|v| v.rsplit_once(':'))
++                .context("bad key")?;
++            let start = idx.parse::<usize>()?;
++            let mut base = super::metadata::contact_patch(&ct)?;
++            let mut after = 0;
++            loop {
++                let page = self.store.contact_history_page(a, id, after)?;
++                if page.is_empty() {
++                    break;
++                }
++                for (seq, batch, raw) in page {
++                    after = seq;
++                    let later: wechat_protocol::wire::SyncBatch = serde_json::from_slice(
++                        &self.vault.open_record(a, &format!("apply:{batch}"), &raw)?,
++                    )?;
++                    for (i, next) in later.commands.iter().enumerate() {
++                        if batch == id && i <= start || !matches!(next.id, 2 | 4) {
++                            continue;
++                        }
++                        let other = p::decode(&next.payload)?;
++                        if p::data(&p::decode(p::data(&other, 1)?)?, 1)? != ct.username.as_bytes() {
++                            continue;
++                        }
++                        ensure!(
++                            next.id == 2
++                                && [10, 11, 12, 89]
++                                    .iter()
++                                    .all(|n| p::data(&other, *n).ok() == p::data(&fields, *n).ok()),
++                            "newer contact"
++                        );
++                        ensure!(
++                            self.store
++                                .runtime(a, &format!("contact-fields:projected:{batch}:{i}"))?
++                                .as_deref()
++                                == Some(b"1")
++                                && p::scalar(&other, 7)? == u32::MAX as u64,
++                            "later fields incomplete"
++                        );
++                        base = super::metadata::contact_patch(
++                            &wechat_protocol::wire::decode_contact_record(&next.payload)?,
++                        )?;
++                    }
++                }
++            }
++
++            return Ok(wechat_profile::fill_missing_remark(
++                &loc, &keys, &base, &values, controls, &options,
++            )?);
++        }
++        let group = &ct.username;
++        let held = format!("incoming-group-held:{:x}", Sha256::digest(k.as_bytes()));
++        let raw = self.store.runtime(a, &held)?.context("missing response")?;
++        let job: Value = serde_json::from_slice(&self.vault.open_record(a, &held, &raw)?)?;
++        let intent = held.replace("held:", "pending:");
++        let revision = self.group_revision(a, group)?;
++        ensure!(
++            job["members"] == true
++                && job["detail"] == true
++                && job["epoch"] == json!(self.store.runtime(a, "logout-epoch")?)
++                && (revision.as_deref() == Some(intent.as_bytes())
++                    || job["contact_revision"] == json!(revision)),
++            "superseded group"
++        );
++        let raw: Vec<u8> = serde_json::from_value(job["roster_raw"].clone())?;
++        let fields = p::decode(&raw)?;
++        let mut base = vec![];
++        for f in &fields {
++            if matches!(f.number, 8 | 9) {
++                continue;
++            }
++            base.push(match &f.value {
++                p::Value::Bytes(b) => p::bytes(f.number, b),
++                p::Value::Varint(v) => p::uint(f.number, *v),
++                _ => bail!("unknown roster wire"),
++            });
++        }
++        let roster = wechat_protocol::wire::decode_room(&p::message(&base)?, group)?;
++        let users: BTreeSet<String> = serde_json::from_value(body["members"].clone())?;
++        let admins: Vec<String> = serde_json::from_value(body["additional"].clone())?;
++        ensure!(
++            users.contains(own)
++                && !admins.is_empty()
++                && roster.members.len() == users.len()
++                && roster.members.iter().all(|m| users.contains(&m.username)),
++            "incomplete snapshot"
++        );
++        let raw: Vec<u8> = serde_json::from_value(job["detail_raw"].clone())?;
++        let info = wechat_protocol::decode_group_detail(&raw, group)?;
++        let versions = [("roster", roster.version), ("detail", info.version)].map(|(label, v)| {
++            (
++                format!(
++                    "group-{label}-version:{:x}",
++                    Sha256::digest(group.as_bytes())
++                ),
++                v.to_string(),
++            )
++        });
++        for (key, v) in &versions {
++            ensure!(
++                self.store
++                    .runtime(a, key)?
++                    .is_none_or(|b| b == v.as_bytes()),
++                "different group version"
++            );
++        }
++        use wechat_profile::SqlValue::{Integer, Text};
++        let snapshot = wechat_profile::EmptyRoomSnapshot {
++            group: group.clone(),
++            owner: roster.owner.context("missing owner")?,
++            admins,
++            members: roster
++                .members
++                .into_iter()
++                .map(|m| {
++                    (
++                        wechat_profile::NativeMemberPatch {
++                            username: m.username,
++                            display: m.room_display_name,
++                            opaque: m.opaque,
++                            flags: Some(m.flags),
++                        },
++                        m.nickname,
++                    )
++                })
++                .collect(),
++            detail: [
++                ("username_", Text(group.clone())),
++                ("announcement_", Text(info.announcement)),
++                ("announcement_editor_", Text(info.editor)),
++                (
++                    "announcement_publish_time_",
++                    Integer(info.published_at.to_string()),
++                ),
++                ("chat_room_status_", Integer(info.status.to_string())),
++                ("xml_announcement_", Text(info.xml)),
++            ]
++            .into_iter()
++            .map(|(k, v)| (k.into(), v))
++            .collect(),
++        };
++        if !wechat_profile::hydrate_empty_room(&loc, &keys, &snapshot, &options)? {
++            return Ok(false);
++        }
++        for (key, v) in &versions {
++            self.store.put_runtime(a, key, v.as_bytes())?;
++            ensure!(
++                self.store.runtime(a, key)?.as_deref() == Some(v.as_bytes()),
++                "version readback"
++            );
++        }
++        self.store.append_event_once(a,&format!("group-refreshed:{k}"),"group.updated",&json!({"groupId":group,"source":"retained_snapshot","membersRefreshed":true,"announcementRefreshed":true}))?;
++        self.store.put_runtime(
++            a,
++            &format!("incoming-group-done:{:x}", Sha256::digest(k.as_bytes())),
++            b"1",
++        )?;
++        Ok(true)
++    }
++}
++
++fn card_fields(c: &SyncCommand, own: &str) -> Result<(String, Vec<u8>)> {
++    account_model(c, own)?;
++    let f = p::decode(&c.payload)?;
++    ensure!(c.id == 1 && p::scalar(&f, 1)? == 190, "unexpected mask");
++    let nick = p::decode(p::data(&f, 3)?)?;
++    ensure!(nick.len() == 1, "ambiguous nickname");
++    let name = std::str::from_utf8(p::data(&nick, 1)?)?;
++    let sex = p::scalar(&f, 10)?;
++    let signature = std::str::from_utf8(p::data(&f, 13)?)?;
++    ensure!(
++        sex <= 2 && !name.is_empty() && !signature.contains('\0'),
++        "invalid card"
++    );
++    let mut card = p::uint(2, sex);
++    if !signature.is_empty() {
++        card.extend(p::bytes(4, signature.as_bytes()));
++    }
++    card.extend(p::uint(10, u64::from(u32::MAX)));
++    Ok((name.into(), card))
++}
++
++fn extension_fields(c: &SyncCommand, own: &str) -> Result<(Value, String, String)> {
++    account_model(c, own)?;
++    let f = p::decode(&c.payload)?;
++    ensure!(c.id == 44, "extension");
++    let sns = p::decode(p::data(&f, 1)?)?;
++    ensure!(
++        p::optional(&sns, 2)?.is_none() && p::scalar(&sns, 3)? == 0,
++        "cover present"
++    );
++    let suffix = std::str::from_utf8(p::data(&f, 38)?)?;
++    let version = u32::try_from(p::scalar(&f, 39)?)?;
++    ensure!(version > 0 && !suffix.contains('\0'), "invalid suffix");
++    let url = |id| -> Result<String> {
++        let s = std::str::from_utf8(p::data(&f, id)?)?;
++        ensure!(
++            s.starts_with("https://")
++                && s.len() <= 4096
++                && !s.chars().any(|c| c.is_control() || c.is_whitespace()),
++            "invalid reference"
++        );
++        Ok(s.into())
++    };
++    Ok((
++        json!({"account":own,"patSuffix":suffix,"patSuffixVersion":version,"snsBgObjectId":0,"syncedAt":null}),
++        url(9)?,
++        url(10)?,
++    ))
++}
++impl Core {
++    // Only migrate controls already sealed by the preceding Windows adapter.
++    // Fold in journal insertion order, including command position in each batch.
++    // Reject inconsistent cards, suffixes or an intervening avatar change.
++    pub(super) fn reconcile_self(&self, a: &str, own: &str) -> Result<BTreeSet<String>> {
++        let mut cards = BTreeSet::new();
++        let mut extensions = BTreeSet::new();
++        let mut card = None;
++        let mut ext = None;
++        let mut urls = None;
++        let mut after = 0;
++        let mut valid = true;
++        loop {
++            let page = self.store.contact_history_page(a, "", after)?;
++            if page.is_empty() {
++                break;
++            }
++            for (seq, id, raw) in page {
++                after = seq;
++                let batch: wechat_protocol::wire::SyncBatch = serde_json::from_slice(
++                    &self.vault.open_record(a, &format!("apply:{id}"), &raw)?,
++                )?;
++                for (i, c) in batch
++                    .commands
++                    .iter()
++                    .enumerate()
++                    .filter(|(_, c)| matches!(c.id, 1 | 35 | 44))
++                {
++                    let k = format!("projected:{id}:{i}");
++                    let (kind, record) = account_model(c, own)?;
++                    let key = format!("history-v1:{kind}:{k}");
++                    let sealed = self.store.runtime(a, &key)?.context("unverified control")?;
++                    let saved: Value =
++                        serde_json::from_slice(&self.vault.open_record(a, &key, &sealed)?)?;
++                    ensure!(
++                        saved
++                            == json!({"account":own,"receipt":k,"kind":kind,"record":record,"digest":format!("{:x}",Sha256::digest(&c.payload))}),
++                        "self history mismatch"
++                    );
++                    match c.id {
++                        1 => {
++                            let current = card_fields(c, own)?;
++                            ensure!(
++                                card.as_ref().is_none_or(|old| old == &current),
++                                "conflicting card"
++                            );
++                            card = Some(current);
++                            cards.insert(k);
++                        }
++                        35 => {
++                            urls = None;
++                        }
++                        _ => {
++                            if let Ok((next, big, small)) = extension_fields(c, own) {
++                                valid &= ext.as_ref().is_none_or(|prior| prior == &next);
++                                ext = Some(next);
++                                urls = Some((big, small));
++                                extensions.insert(k);
++                            } else {
++                                valid = false;
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        let (nick, card) = card.context("missing card")?;
++        let (loc, keys) = self.profile_location_keys(a)?;
++        let opts = self.write_options(a, cards.first().context("no receipt")?)?;
++        let key = "own-extension-v1";
++        let expected = serde_json::to_vec(&ext)?;
++        valid &= self.store.runtime(a, "own-profile-ext")?.is_none();
++        if let Some(saved) = self.store.runtime(a, key)? {
++            valid &= *self.vault.open_record(a, key, &saved)? == expected;
++        }
++        let target = urls
++            .as_ref()
++            .filter(|_| valid)
++            .map(|(b, s)| (b.as_str(), s.as_str()));
++        let (applied, avatar) =
++            wechat_profile::fill_self_card(&loc, &keys, &opts, own, &nick, &card, target)?;
++        if !applied {
++            return Ok(BTreeSet::new());
++        }
++        if avatar {
++            if self.store.runtime(a, key)?.is_none() {
++                self.store
++                    .insert_history(a, key, &self.vault.seal(a, key, &expected)?)?;
++            }
++            let raw = self.store.runtime(a, key)?.context("no extension")?;
++            ensure!(
++                *self.vault.open_record(a, key, &raw)? == expected,
++                "extension mismatch"
++            );
++            cards.extend(extensions);
++        }
++        Ok(cards)
++    }
++}
 +fn missing_session(read: &Value) -> bool {
 +    read == &json!({"outcome":"missing_session","projection":{"sessionPresent":false,
 +    "removedUnreadRows":0,"unreadCountBefore":0,"unreadCountAfter":0,
@@ -9442,7 +9830,12 @@ index 00000000..e2fa10fc
 +                }
 +            }
 +            return Ok((
-+                if matching {
++                if matching
++                    && self
++                        .store
++                        .runtime(a, &format!("history-v1:remark_conflict:{k}"))?
++                        .is_none()
++                {
 +                    "remark_verified"
 +                } else if remarks.is_empty() {
 +                    "remark_absent"
@@ -9628,6 +10021,13 @@ index 00000000..e2fa10fc
 +                            .contains_key(&format!("event:partial-thread-{op}-read:{k}"))),
 +                "contradictory read"
 +            );
++            return Ok((kind, None));
++        }
++        if matches!(kind, "group_snapshot" | "remark_conflict")
++            && self
++                .repair_contact_history(a, k, c, own, &body, kind)
++                .unwrap_or(false)
++        {
 +            return Ok((kind, None));
 +        }
 +        if kind == "security" && self.project_fold(a, k, c, own).unwrap_or(false) {
@@ -9846,7 +10246,7 @@ index 00000000..e2fa10fc
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-profile/src/projection.rs b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
-index c397799c..deb3914a 100644
+index c397799c..83dddf9d 100644
 --- a/packages/native-client-rust/crates/wechat-profile/src/projection.rs
 +++ b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
 @@ -584,9 +584,22 @@ pub fn apply_message_projection(
@@ -9874,7 +10274,7 @@ index c397799c..deb3914a 100644
              return Err(ProfileError::InvalidMetadata);
          }
          (*id, false)
-@@ -1446,3 +1459,100 @@ pub fn apply_message_session_projection(
+@@ -1446,3 +1459,316 @@ pub fn apply_message_session_projection(
      tx.commit()?;
      Ok(())
  }
@@ -9975,11 +10375,227 @@ index c397799c..deb3914a 100644
 +    let saved = db.query_row(&query, params![sid, local, at], |r| r.get::<_, Vec<u8>>(0))?;
 +    Ok(saved == wanted)
 +}
++
++// Restore only controlled fields omitted by the old sparse writer. An explicit
++// empty string is a saved choice. Never replace it or an existing control list.
++pub fn fill_missing_remark(
++    location: &ProfileLocation,
++    keys: &KeyFile,
++    base: &ContactProjection,
++    values: &[String; 3],
++    controls: &[u8],
++    options: &WriteOptions,
++) -> Result<bool> {
++    ownership(location, keys, options)?;
++    identity(&base.username)?;
++    if base.fields.is_empty()
++        || values.iter().any(|v| v.is_empty() || v.contains('\0'))
++        || controls.is_empty()
++        || controls.len() > 65536
++    {
++        return Ok(false);
++    }
++    let db = find_database(location, "contact.db")?;
++    let mut conn = open_write(location, &db, keys, options.allow_plaintext)?;
++    check_known_table(&conn, "contact")?;
++    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
++    let cols = base.fields.keys().cloned().collect::<Vec<_>>();
++    let actual = row_values(
++        &tx,
++        "contact",
++        &cols,
++        "username",
++        &Value::Text(base.username.clone()),
++    )?;
++    if actual.as_ref() != Some(&base.fields) {
++        return Ok(false);
++    }
++    let mut packed = vec![];
++    proto_bytes(43, controls, &mut packed);
++    let matches = |c: &Connection| -> Result<bool> {
++        Ok(c.query_row("SELECT count(*) FROM contact WHERE username=?1 AND remark=?2 AND remark_pin_yin_initial=?3 AND remark_quan_pin=?4 AND extra_buffer=?5",
++            params![base.username,values[0],values[1],values[2],packed],|r|r.get::<_,i64>(0))?==1)
++    };
++    if !matches(&tx)? && tx.execute("UPDATE contact SET remark=?2,remark_pin_yin_initial=?3,remark_quan_pin=?4,extra_buffer=?5 WHERE username=?1 AND remark IS NULL AND remark_pin_yin_initial IS NULL AND remark_quan_pin IS NULL AND extra_buffer IS NULL AND coalesce(delete_flag,0)=0 AND (SELECT count(*) FROM contact WHERE username=?1)=1",params![base.username,values[0],values[1],values[2],packed])?!=1{return Ok(false)}
++    if !matches(&tx)? {
++        return Err(ProfileError::InvalidMetadata);
++    }
++    tx.commit()?;
++    matches(&conn)
++}
++
++pub struct EmptyRoomSnapshot {
++    pub group: String,
++    pub owner: String,
++    pub members: Vec<(NativeMemberPatch, Option<String>)>,
++    pub admins: Vec<String>,
++    pub detail: RawFields,
++}
++
++// One transaction, no removals and no replacement of existing member profiles.
++// The pre-existing room must be a placeholder or exactly the replayed result.
++pub fn hydrate_empty_room(
++    location: &ProfileLocation,
++    keys: &KeyFile,
++    s: &EmptyRoomSnapshot,
++    options: &WriteOptions,
++) -> Result<bool> {
++    ownership(location, keys, options)?;
++    identity(&s.group)?;
++    let names = s
++        .members
++        .iter()
++        .map(|(m, _)| m.username.as_str())
++        .collect::<std::collections::BTreeSet<_>>();
++    if !s.group.ends_with("@chatroom")
++        || names.len() != s.members.len()
++        || names.len() > 10000
++        || !names.contains(s.owner.as_str())
++        || s.admins.is_empty()
++        || s.admins.iter().any(|n| !names.contains(n.as_str()))
++        || s.admins
++            .iter()
++            .collect::<std::collections::BTreeSet<_>>()
++            .len()
++            != s.admins.len()
++        || s.detail.get("username_") != Some(&SqlValue::Text(s.group.clone()))
++        || s.detail.len() != 6
++    {
++        return Ok(false);
++    }
++    let mut packed = vec![];
++    for (m, _) in &s.members {
++        proto_bytes(1, &patch_member(None, m)?, &mut packed)
++    }
++    for user in &s.admins {
++        proto_bytes(5, user.as_bytes(), &mut packed)
++    }
++    if packed.len() > 1024 * 1024 {
++        return Ok(false);
++    }
++    let db = find_database(location, "contact.db")?;
++    let mut conn = open_write(location, &db, keys, options.allow_plaintext)?;
++    for table in [
++        "chat_room",
++        "chatroom_member",
++        "contact",
++        "chat_room_info_detail",
++    ] {
++        check_known_table(&conn, table)?;
++    }
++    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
++    let Some(id)=tx.query_row("SELECT r.id FROM chat_room r JOIN contact c ON c.id=r.id AND c.username=r.username WHERE r.username=?1 AND coalesce(c.delete_flag,0)=0",[&s.group],|r|r.get::<_,i64>(0)).optional()? else{return Ok(false)};
++    let exact = |c: &Connection| -> Result<bool> {
++        let ok=c.query_row("SELECT EXISTS(SELECT 1 FROM chat_room WHERE id=?1 AND username=?2 AND owner=?3 AND ext_buffer=?4)",params![id,s.group,s.owner,packed],|r|r.get::<_,bool>(0))?;
++        if !ok {
++            return Ok(false);
++        }
++        let list=c.prepare("SELECT c.username FROM chatroom_member m LEFT JOIN contact c ON c.id=m.member_id WHERE m.room_id=?1")?.query_map([id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
++        let cols = s.detail.keys().cloned().collect::<Vec<_>>();
++        Ok(list.len() == names.len()
++            && list
++                .iter()
++                .map(String::as_str)
++                .collect::<std::collections::BTreeSet<_>>()
++                == names
++            && row_values(
++                c,
++                "chat_room_info_detail",
++                &cols,
++                "room_id_",
++                &Value::Integer(id),
++            )?
++            .as_ref()
++                == Some(&s.detail))
++    };
++    if exact(&tx)? {
++        return Ok(true);
++    }
++    if tx.execute("UPDATE chat_room SET owner=?2,ext_buffer=?3 WHERE id=?1 AND owner IS NULL AND ext_buffer IS NULL AND NOT EXISTS(SELECT 1 FROM chatroom_member WHERE room_id=?1) AND NOT EXISTS(SELECT 1 FROM chat_room_info_detail WHERE room_id_=?1 OR username_=?4)",params![id,s.owner,packed,s.group])?!=1{return Ok(false)}
++    for (m, nick) in &s.members {
++        let mid = map_id(&tx, "name2id", "username", &m.username)?;
++        tx.execute("INSERT INTO contact(id,username,nick_name) VALUES(?1,?2,?3) ON CONFLICT(id) DO NOTHING",params![mid,m.username,nick])?;
++        tx.execute(
++            "INSERT INTO chatroom_member(room_id,member_id) VALUES(?1,?2)",
++            params![id, mid],
++        )?;
++    }
++    apply_row(
++        &tx,
++        "chat_room_info_detail",
++        "room_id_",
++        SqlValue::Integer(id.to_string()),
++        &s.detail,
++        false,
++    )?;
++    if !exact(&tx)? {
++        return Err(ProfileError::InvalidMetadata);
++    }
++    tx.commit()?;
++    exact(&conn)
++}
++
++// Apply the observed complete self-card format to uninitialized columns only.
++// Hydration does not change the login identity, alias or authentication state.
++pub fn fill_self_card(
++    location: &ProfileLocation,
++    keys: &KeyFile,
++    options: &WriteOptions,
++    own: &str,
++    nick: &str,
++    card: &[u8],
++    urls: Option<(&str, &str)>,
++) -> Result<(bool, bool)> {
++    ownership(location, keys, options)?;
++    identity(own)?;
++    if card.is_empty() || card.len() > 65536 || nick.is_empty() {
++        return Err(ProfileError::InvalidMetadata);
++    }
++    let db = find_database(location, "contact.db")?;
++    let mut conn = open_write(location, &db, keys, options.allow_plaintext)?;
++    check_known_table(&conn, "contact")?;
++    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
++    if tx.query_row(
++        "SELECT count(*) FROM contact WHERE username=?1",
++        [own],
++        |r| r.get::<_, i64>(0),
++    )? != 1
++    {
++        return Ok((false, false));
++    }
++    let query="SELECT EXISTS(SELECT 1 FROM contact WHERE username=?1 AND nick_name=?2 AND extra_buffer=?3 AND coalesce(delete_flag,0)=0)";
++    tx.execute("UPDATE contact SET extra_buffer=?3 WHERE username=?1 AND nick_name=?2 AND extra_buffer IS NULL AND coalesce(delete_flag,0)=0",params![own,nick,card])?;
++    if !tx.query_row(query, params![own, nick, card], |r| r.get::<_, bool>(0))? {
++        return Ok((false, false));
++    }
++    tx.commit()?;
++    if !conn.query_row(query, params![own, nick, card], |r| r.get::<_, bool>(0))? {
++        return Ok((false, false));
++    }
++    let Some((big, small)) = urls else {
++        return Ok((true, false));
++    };
++    let avatar = || -> Result<bool> {
++        let file = find_database(location, "head_image.db")?;
++        let heads = open_write(location, &file, keys, options.allow_plaintext)?;
++        check_known_table(&heads, "head_image")?;
++        if heads.query_row(
++            "SELECT EXISTS(SELECT 1 FROM head_image WHERE username=?1)",
++            [own],
++            |r| r.get::<_, bool>(0),
++        )? {
++            return Ok(false);
++        }
++        conn.execute("UPDATE contact SET big_head_url=?2,small_head_url=?3 WHERE username=?1 AND big_head_url IS NULL AND small_head_url IS NULL AND head_img_md5 IS NULL",params![own,big,small])?;
++        Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM contact WHERE username=?1 AND big_head_url=?2 AND small_head_url=?3 AND head_img_md5 IS NULL)",params![own,big,small],|r|r.get::<_,bool>(0))?)
++    };
++    Ok((true, avatar().unwrap_or(false)))
++}
 diff --git a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
-index ae3cf67f..3a970835 100644
+index ae3cf67f..4f208e5e 100644
 --- a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
 +++ b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
-@@ -809,3 +809,86 @@ fn sparse_contact_and_native_roster_updates_preserve_opaque_fields_and_only_remo
+@@ -809,3 +809,248 @@ fn sparse_contact_and_native_roster_updates_preserve_opaque_fields_and_only_remo
      };
      assert!(apply_native_roster_patch(&loc, &keys, &duplicate, &o).is_err());
  }
@@ -10065,4 +10681,166 @@ index ae3cf67f..3a970835 100644
 +    .unwrap();
 +    assert!(!run("peer", 101, true));
 +    assert_eq!(get(), raw);
++}
++
++#[test]
++fn historical_contacts_keep_explicit_clears_and_existing_room_data() {
++    let d = fixture();
++    let loc = ProfileLocation::new(d.path().join("account")).unwrap();
++    let keys = KeyFile::empty("account");
++    let o = options();
++    let group = "room@chatroom";
++    for name in ["self", "peer", group] {
++        apply_contact_patch(&loc, &keys, &contact(d.path(), name, name), &o).unwrap();
++    }
++    let db = Connection::open(loc.root().join("db_storage/contact/contact.db")).unwrap();
++    let base = ContactProjection {
++        username: "peer".into(),
++        fields: [("nick_name".into(), SqlValue::Text("peer".into()))]
++            .into_iter()
++            .collect(),
++    };
++    let values = ["label".into(), "L".into(), "label".into()];
++    let fill = || {
++        fill_missing_remark(&loc, &keys, &base, &values, &[8, 1, 18, 4, 8, 1, 16, 2], &o).unwrap()
++    };
++    db.execute("UPDATE contact SET remark='' WHERE username='peer'", [])
++        .unwrap();
++    assert!(!fill());
++    db.execute(
++        "UPDATE contact SET remark=NULL,nick_name='changed' WHERE username='peer'",
++        [],
++    )
++    .unwrap();
++    assert!(!fill());
++    db.execute(
++        "UPDATE contact SET nick_name='peer' WHERE username='peer'",
++        [],
++    )
++    .unwrap();
++    assert!(fill());
++    assert!(fill());
++    assert_eq!(
++        db.query_row(
++            "SELECT remark FROM contact WHERE username='peer'",
++            [],
++            |r| r.get::<_, String>(0)
++        )
++        .unwrap(),
++        "label"
++    );
++    apply_group_patch(
++        &loc,
++        &keys,
++        &GroupProjection {
++            username: group.into(),
++            fields: RawFields::new(),
++            members: vec![],
++            complete_roster: false,
++            detail_fields: None,
++        },
++        &o,
++    )
++    .unwrap();
++    use SqlValue::{Integer, Text};
++    let mut s = EmptyRoomSnapshot {
++        group: group.into(),
++        owner: "self".into(),
++        admins: vec!["foreign".into()],
++        members: ["self", "peer", "new"]
++            .iter()
++            .map(|v| {
++                (
++                    NativeMemberPatch {
++                        username: v.to_string(),
++                        flags: Some(0),
++                        opaque: None,
++                        display: None,
++                    },
++                    Some("old".into()),
++                )
++            })
++            .collect(),
++        detail: [
++            ("username_", Text(group.into())),
++            ("announcement_", Text("announcement".into())),
++            ("announcement_editor_", Text("self".into())),
++            ("announcement_publish_time_", Integer("90".into())),
++            ("chat_room_status_", Integer("0".into())),
++            ("xml_announcement_", Text("".into())),
++        ]
++        .into_iter()
++        .map(|(k, v)| (k.into(), v))
++        .collect(),
++    };
++    let apply = |s: &EmptyRoomSnapshot| hydrate_empty_room(&loc, &keys, s, &o).unwrap();
++    assert!(!apply(&s));
++    s.admins = vec!["peer".into()];
++    assert!(apply(&s));
++    assert!(apply(&s));
++    assert_eq!(
++        db.query_row(
++            "SELECT nick_name FROM contact WHERE username='peer'",
++            [],
++            |r| r.get::<_, String>(0)
++        )
++        .unwrap(),
++        "peer"
++    );
++    assert!(db
++        .query_row("SELECT ext_buffer FROM chat_room", [], |r| r
++            .get::<_, Vec<u8>>(0))
++        .unwrap()
++        .ends_with(b"\x2a\x04peer"));
++    s.members.pop();
++    assert!(!apply(&s));
++    assert_eq!(
++        db.query_row("SELECT count(*) FROM chatroom_member", [], |r| r
++            .get::<_, usize>(0))
++            .unwrap(),
++        3
++    );
++}
++
++#[test]
++fn self_hydration_never_replaces_newer_profile_or_cached_avatar() {
++    let d = fixture();
++    let loc = ProfileLocation::new(d.path().join("account")).unwrap();
++    let keys = KeyFile::empty("account");
++    let o = options();
++    apply_contact_patch(&loc, &keys, &contact(d.path(), "self", "Me"), &o).unwrap();
++    let path = loc.root().join("db_storage/head_image/head_image.db");
++    fs::create_dir_all(path.parent().unwrap()).unwrap();
++    let heads = Connection::open(path).unwrap();
++    heads
++        .execute_batch(include_str!("../src/layout/head_image.db.sql"))
++        .unwrap();
++    let original = [16, 0, 34, 1, 65];
++    let urls = Some(("https://example.com/a", "https://example.com/b"));
++    let apply = |nick, card: &[u8], pair| {
++        fill_self_card(&loc, &keys, &o, "self", nick, card, pair).unwrap()
++    };
++    assert_eq!(apply("wrong", &original, urls), (false, false));
++    heads
++        .execute("INSERT INTO head_image(username) VALUES('self')", [])
++        .unwrap();
++    assert_eq!(apply("Me", &original, urls), (true, false));
++    heads
++        .execute("DELETE FROM head_image WHERE username='self'", [])
++        .unwrap();
++    assert_eq!(apply("Me", &original, urls), (true, true));
++    assert_eq!(apply("Me", &original, urls), (true, true));
++    assert_eq!(apply("Me", &original, Some(("old", "old"))), (true, false));
++    assert_eq!(apply("Me", &[16, 2], urls), (false, false));
++    let db = Connection::open(loc.root().join("db_storage/contact/contact.db")).unwrap();
++    let row=db.query_row("SELECT nick_name,extra_buffer,big_head_url,small_head_url FROM contact WHERE username='self'",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?))).unwrap();
++    assert_eq!(
++        row,
++        (
++            "Me".into(),
++            original.to_vec(),
++            urls.unwrap().0.into(),
++            urls.unwrap().1.into()
++        )
++    );
 +}
