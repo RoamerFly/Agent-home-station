@@ -19,14 +19,18 @@ type ReconnectStatus struct {
 	Stopped string `json:"stopped"`
 }
 type SyncProgress struct {
-	Received int64 `json:"received"`
-	Chat     int64 `json:"chat"`
-	Latest   int64 `json:"latest"`
-	Recovery bool  `json:"recovery"`
-	Repaired bool  `json:"repaired"`
-	Floor    int64 `json:"floor"`
+	FirstUnverified *int64 `json:"firstUnverified,omitempty"`
+	LastRetained    *int64 `json:"lastRetained,omitempty"`
+	RetainedDay     *int64 `json:"retainedDay,omitempty"`
+	Received        int64  `json:"received"`
+	Chat            int64  `json:"chat"`
+	Latest          int64  `json:"latest"`
+	Recovery        bool   `json:"recovery"`
+	Repaired        bool   `json:"repaired"`
+	Floor           int64  `json:"floor"`
 }
 type SyncReview struct {
+	Blocked       *int           `json:"blocked,omitempty"`
 	Progress      *SyncProgress  `json:"progress,omitempty"`
 	Queue         *int           `json:"queue,omitempty"`
 	Retained      *int           `json:"retained,omitempty"`

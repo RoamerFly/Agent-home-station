@@ -864,8 +864,12 @@
         $('#protection-detail').textContent+=` 已接收至第 ${g.received} 批，聊天连续核实至第 ${g.chat} 批。恢复副本${g.recovery?'已建立':'待核实'}${g.repaired?'（曾恢复）':''}。Agent ${agent}，收件箱 ${s.bot?.inbox??'—'} 条，正在核对回执 ${s.bot?.checking_receipts??'—'} 条，等待证据的文字发送 ${s.bot?.held_text??'—'} 条，待复核媒体 ${s.bot?.held_media??'—'} 项。`;
         if(s.bot?.queue_bytes>0) $('#protection-detail').textContent+=' 收件与投递队列 '+(s.bot.queue_bytes/1048576).toFixed(1)+' / '+(s.bot.queue_limit/1048576)+' MiB。'+(s.bot.queue_bytes>=s.bot.queue_limit*0.8?'队列空间不足，请先备份并检查积压任务。':'');
       }
-      const cursor=sync.cursorPending===true?'原生资料库的完整同步进度尚未写回。':'';
-      $('#protection-detail').textContent+=` 待写入 ${sync.queue} 批，已单独保留 ${sync.retained} 批待核实控制记录。保留项不参与普通消息重试。${cursor}`;
+      const blocked=Number.isInteger(sync.blocked)?`另有 ${sync.blocked} 批受阻。`:'';
+      const recent=Number.isInteger(g?.retainedDay)?`其中近 24 小时接收 ${g.retainedDay} 批。`:'';
+      const cursor=sync.cursorPending===true?(Number.isInteger(g?.firstUnverified)
+        ?`原生资料库的完整同步进度尚未写回，最早未核实的是第 ${g.firstUnverified} 批。聊天接收使用独立进度。`
+        :'原生资料库的完整同步进度尚未写回。'):'';
+      $('#protection-detail').textContent+=` 普通待写入 ${sync.queue} 批。${blocked}已单独保留 ${sync.retained} 批待核实控制记录。${recent}保留项不参与普通消息重试。${cursor}`;
     }
     if(sync) $('#protection-detail').textContent+=` 历史同步按批次统计（含保留项），完整 ${sync.complete}，部分处理 ${sync.partial}，待适配 ${sync.deferred}，需核对 ${sync.review}，待写入或扫描 ${sync.pending}。已核实重复图片 ${sync.duplicates} 条。未完成指令含会话 ${sync.session}、系统 ${sync.system}、资料 ${sync.profile}、联系人 ${sync.contacts}。历史指令已解析并回读 ${sync.models||0} 条，核实本地处理 ${sync.verified||0} 条（含原会话不存在、未改未读数 ${sync.noChange||0} 条），资料冲突或不可用 ${sync.exceptions||0} 条，解析待核对 ${sync.unparsed||0} 条。原始记录已保留。`;
     const reasons=$('#sync-reasons');

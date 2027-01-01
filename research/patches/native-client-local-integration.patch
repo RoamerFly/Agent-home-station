@@ -8245,7 +8245,7 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c84..af5d5451 100644
+index dfe85c84..5e42beeb 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
 @@ -280,6 +280,23 @@ impl Store {
@@ -8326,7 +8326,7 @@ index dfe85c84..af5d5451 100644
      })
      }
      pub fn acknowledge(&self, id: &str, consumer: &str, cursor: i64) -> Result<()> {
-@@ -478,15 +522,158 @@ impl Store {
+@@ -478,15 +522,162 @@ impl Store {
      }
      /// The received checkpoint means the original commands are recoverably
      /// staged, not that every official-file projection has completed.
@@ -8364,7 +8364,11 @@ index dfe85c84..af5d5451 100644
 +          (SELECT COALESCE(MAX(sequence),0) FROM events),(SELECT floor FROM history_window),
 +          EXISTS(SELECT 1 FROM cursor_guard),EXISTS(SELECT 1 FROM runtime WHERE key LIKE 'damaged-cursor:%') FROM apply_intents",[],
 +          |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
-+          Ok(serde_json::json!({"received":received,"chat":chat,"latest":latest,"floor":floor,"recovery":recovery,"repaired":repaired}))
++          // Time-relative counts cannot live in the revision-only summary cache.
++          let (first,day,last):(Option<i64>,i64,Option<i64>)=db.query_row(
++             "SELECT MIN(rowid),COALESCE(SUM(CASE WHEN state='retained' AND julianday(created_at) BETWEEN julianday('now','-1 day') AND julianday('now') THEN 1 ELSE 0 END),0),MAX(CASE WHEN state='retained' THEN rowid END) FROM apply_intents WHERE state!='projected'",[],
++             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
++          Ok(serde_json::json!({"firstUnverified":first,"retainedDay":day,"lastRetained":last,"received":received,"chat":chat,"latest":latest,"floor":floor,"recovery":recovery,"repaired":repaired}))
 +        })
 +    }
 +    pub fn cursor_snapshot(
@@ -8485,7 +8489,7 @@ index dfe85c84..af5d5451 100644
          tx.execute("INSERT INTO runtime VALUES('received-cursor',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[received_cursor])?;
          tx.execute("INSERT INTO runtime VALUES('cursor-projection-needed',?1) ON CONFLICT(key)DO UPDATE SET value=excluded.value",[b"1".as_slice()])?;tx.commit()?;Ok(())
      })
-@@ -509,14 +696,38 @@ impl Store {
+@@ -509,14 +700,38 @@ impl Store {
              )? as usize)
          })
      }
@@ -8511,7 +8515,7 @@ index dfe85c84..af5d5451 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v8:{id}")],
++                [format!("sync-review-v9:{id}")],
 +            )?;
 +            tx.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
 +            tx.commit()?;
@@ -8525,7 +8529,7 @@ index dfe85c84..af5d5451 100644
              db.execute(
                  "UPDATE apply_intents SET state='pending' WHERE state='blocked'",
                  [],
-@@ -536,16 +747,53 @@ impl Store {
+@@ -536,16 +751,53 @@ impl Store {
          key: &str,
          kind: &str,
          data: &Value,
@@ -8579,7 +8583,7 @@ index dfe85c84..af5d5451 100644
                  return Ok(None);
              }
              let seq: i64 =
-@@ -632,6 +880,8 @@ impl Store {
+@@ -632,6 +884,8 @@ impl Store {
      }
      pub fn finish_sync(&self, account: &str, id: &str) -> Result<()> {
          self.control(account, |db| {
@@ -8588,7 +8592,7 @@ index dfe85c84..af5d5451 100644
              db.execute(
                  "UPDATE apply_intents SET state='projected' WHERE id=?1",
                  [id],
-@@ -765,6 +1015,71 @@ mod tests {
+@@ -765,6 +1019,71 @@ mod tests {
          assert!(store.pending_sync("test").unwrap().is_empty());
      }
      #[test]
@@ -8660,7 +8664,7 @@ index dfe85c84..af5d5451 100644
      fn events_are_once_only_and_acknowledgements_are_separate() {
          let (_t, store) = setup();
          assert!(store
-@@ -827,6 +1142,104 @@ mod tests {
+@@ -827,6 +1146,143 @@ mod tests {
          store.retry_blocked("test").unwrap();
          assert_eq!(store.pending_sync("test").unwrap().len(), 100);
      }
@@ -8703,6 +8707,43 @@ index dfe85c84..af5d5451 100644
 +        assert_eq!(s.pending_sync_count("test").unwrap(), 35);
 +    }
 +    #[test]
++    fn retained_batch_diagnostics_never_release_the_native_checkpoint() {
++        let (_t, s) = setup();
++        let a = "test";
++        s.stage_sync(a, "control", b"source", b"cursor").unwrap();
++        s.block_sync(a, "control").unwrap();
++        s.set_sync_review(
++            a,
++            "control",
++            false,
++            true,
++            &[],
++            br#"{"bucket":"deferred","dependencies":[[0,"remoteReceipt"]]}"#,
++        )
++        .unwrap();
++        s.stage_sync(a, "next", b"message", b"later").unwrap();
++        s.finish_sync(a, "next").unwrap();
++        let p = s.sync_progress(a).unwrap();
++        assert_eq!(p["firstUnverified"], 1);
++        assert_eq!(p["retainedDay"], 1);
++        assert_eq!(p["lastRetained"], 1);
++        assert_eq!(p["chat"], 2);
++        assert!(!s.stage_cursor_projection(a, b"later", b"journal").unwrap());
++        assert!(s.pending_cursor_projection(a).unwrap());
++        assert_eq!(s.sync_summary(a).unwrap()["blocked"], 0);
++        s.control(a, |db| {
++            db.execute(
++                "UPDATE apply_intents SET created_at='2000-01-01T00:00:00Z' WHERE id='control'",
++                [],
++            )?;
++            Ok(())
++        })
++        .unwrap();
++        assert_eq!(s.sync_progress(a).unwrap()["retainedDay"], 0);
++        assert_eq!(s.sync_summary(a).unwrap()["retained"], 1);
++        assert!(s.review_queue(a).unwrap().is_empty());
++    }
++    #[test]
 +    fn summary_refreshes_across_write_repair_and_new_account() {
 +        let (_t, s) = setup();
 +        s.create_account("other").unwrap();
@@ -8716,6 +8757,8 @@ index dfe85c84..af5d5451 100644
 +        s.record_sync_review("test", "a", false, br#"{"bucket":"review"}"#)
 +            .unwrap();
 +        assert_eq!(read()["review"], 1);
++        assert_eq!(read()["blocked"], 1);
++        assert_eq!(s.sync_progress("test").unwrap()["firstUnverified"], 1);
 +        s.retry_blocked("test").unwrap();
 +        assert_eq!(read()["queue"], 1);
 +        s.finish_sync("test", "a").unwrap();
@@ -8765,7 +8808,7 @@ index dfe85c84..af5d5451 100644
      #[test]
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
-@@ -849,3 +1262,203 @@ mod tests {
+@@ -849,3 +1305,212 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -8791,7 +8834,7 @@ index dfe85c84..af5d5451 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v8:{id}"), info],
++                params![format!("sync-review-v9:{id}"), info],
 +            )?;
 +            // Replace only the wake-up index. A crash before commit leaves the
 +            // old watch armed. A lost or recalled target cannot spin forever.
@@ -8845,7 +8888,7 @@ index dfe85c84..af5d5451 100644
 +            // Start with the small watch list, never scan the entire asset library.
 +            let mut q=db.prepare("SELECT id,payload FROM apply_intents WHERE id IN (
 +                SELECT i.id FROM apply_intents i WHERE state='blocked'
-+                  AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v8:'||i.id)
++                  AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v9:'||i.id)
 +                UNION SELECT w.batch FROM sync_image_watch w
 +                  CROSS JOIN media_assets m ON m.message_id=w.message AND m.variant='standard' AND m.kind='image'
 +                  CROSS JOIN apply_intents i ON i.id=w.batch AND i.state='retained'
@@ -8869,18 +8912,19 @@ index dfe85c84..af5d5451 100644
 +            if let Ok(cache)=self.sync_summaries.lock(){
 +                if let Some(value)=cache.get(a){return Ok(value.clone());}
 +            }
-+            let mut counts=serde_json::json!({"queue":0,"retained":0,"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
++            let mut counts=serde_json::json!({"queue":0,"retained":0,"blocked":0,"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
 +            // Visit actual review records by key range. Most ordinary chat batches
 +            // have no review, so avoid eight history probes per projected batch.
 +            let mut q=db.prepare("WITH versions AS (
 +                SELECT substr(key,16) batch, max(key) latest FROM runtime
-+                WHERE key>='sync-review-v1:' AND key<'sync-review-v9:' AND key GLOB 'sync-review-v[1-8]:*'
++                WHERE key>='sync-review-v1:' AND key<'sync-review-v:' AND key GLOB 'sync-review-v[1-9]:*'
 +                GROUP BY substr(key,16)
 +            ) SELECT i.state,r.value FROM versions v
 +            CROSS JOIN apply_intents i ON i.id=v.batch AND i.state='projected'
 +            CROSS JOIN runtime r ON r.key=v.latest
-+            UNION ALL SELECT i.state,r.value FROM apply_intents i
-+            LEFT JOIN runtime r ON r.key='sync-review-v8:'||i.id WHERE i.state!='projected'")?;
++            UNION ALL SELECT i.state,coalesce(r.value,legacy.value) FROM apply_intents i
++            LEFT JOIN runtime r ON r.key='sync-review-v9:'||i.id
++            LEFT JOIN runtime legacy ON legacy.key='sync-review-v8:'||i.id WHERE i.state!='projected'")?;
 +            counts["complete"]=serde_json::json!(db.query_row("SELECT count(*) FROM apply_intents WHERE state='projected'",[],|r|r.get::<_,u64>(0))?);
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
@@ -8894,6 +8938,7 @@ index dfe85c84..af5d5451 100644
 +                };
 +                if state!="projected"{counts[bucket]=serde_json::json!(counts[bucket].as_u64().unwrap()+1);}
 +                if state=="pending"{counts["queue"]=serde_json::json!(counts["queue"].as_u64().unwrap_or_default()+1);}
++                if state=="blocked"{counts["blocked"]=serde_json::json!(counts["blocked"].as_u64().unwrap_or_default()+1);}
 +                if state=="retained"{counts["retained"]=serde_json::json!(counts["retained"].as_u64().unwrap_or_default()+1);}
 +                if state=="blocked"||state=="retained"{
 +                    if let Some(list)=info["dependencies"].as_array(){
@@ -8953,6 +8998,13 @@ index dfe85c84..af5d5451 100644
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
 +    }
++    pub fn prior_profile_page(&self, a: &str, before: i64) -> Result<Vec<(i64, String, Vec<u8>)>> {
++        self.control(a,|db|{
++            let mut q=db.prepare("SELECT rowid,id,payload FROM apply_intents WHERE rowid<?1 ORDER BY rowid DESC LIMIT 32")?;
++            let rows=q.query_map([before],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
++            Ok(rows.collect::<rusqlite::Result<_>>()?)
++        })
++    }
 +    pub fn previous_batches(&self, a: &str, id: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
 +            let mut q=db.prepare("SELECT id,payload FROM apply_intents WHERE created_at < (SELECT created_at FROM apply_intents WHERE id=?1) ORDER BY created_at DESC LIMIT 32")?;
@@ -8971,10 +9023,10 @@ index dfe85c84..af5d5451 100644
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 00000000..e49af80e
+index 00000000..30500904
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,407 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -9287,6 +9339,59 @@ index 00000000..e49af80e
 +            };
 +            details.push((i, c.id, kind));
 +        }
++        // Both encrypted command projections now exist. A newer URL pair
++        // may replace only a proven predecessor, never a cached image.
++        if unknown == 0
++            && dependencies.len() == 2
++            && dependencies[0].1 == "coverAndAvatar"
++            && dependencies[1].1 == "personCard"
++            && done + 2 == batch.commands.len()
++            && dependencies.iter().all(|&(i, reason)| {
++                let kind = if reason == "personCard" {
++                    "account"
++                } else {
++                    "preferences"
++                };
++                markers
++                    .get(&format!("projected:{id}:{i}"))
++                    .is_none_or(|prior| {
++                        prior
++                            == format!(
++                                "local-effect-v1:{kind}:{:x}",
++                                Sha256::digest(&batch.commands[i].payload)
++                            )
++                            .as_bytes()
++                    })
++            })
++            && self.verify_self_pair(a, own, id, &batch).is_ok()
++        {
++            for &(i, reason) in &dependencies {
++                let kind = if reason == "personCard" {
++                    "account"
++                } else {
++                    "preferences"
++                };
++                let k = format!("projected:{id}:{i}");
++                let proof = format!(
++                    "local-effect-v1:{kind}:{:x}",
++                    Sha256::digest(&batch.commands[i].payload)
++                );
++                if let Some(prior) = markers.get(&k) {
++                    anyhow::ensure!(prior == proof.as_bytes(), "conflicting profile proof")
++                } else {
++                    self.store.put_runtime(a, &k, proof.as_bytes())?;
++                }
++                anyhow::ensure!(
++                    self.store.runtime(a, &k)?.as_deref() == Some(proof.as_bytes()),
++                    "profile proof readback"
++                );
++                done += 1;
++                verified += 1;
++            }
++            dependencies.clear();
++            details.retain(|(_, id, _)| !matches!(id, 1 | 44));
++            profile -= 2;
++        }
 +        let complete = unknown == 0 && done > 0 && done == batch.commands.len();
 +        let bucket = if complete {
 +            "complete"
@@ -9331,10 +9436,10 @@ index 00000000..e49af80e
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 00000000..84912930
+index 00000000..846ccbc4
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,1850 @@
+@@ -0,0 +1,1970 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -11185,8 +11290,128 @@ index 00000000..84912930
 +        assert!(account_model(&c, "self").is_err());
 +    }
 +}
++
++impl Core {
++    // No historical sweep or blind overwrite. Walk the journal backwards to
++    // the nearest earlier proven preference record, rejecting a later account
++    // update, any intervening avatar command or an unverified predecessor.
++    pub(super) fn verify_self_pair(
++        &self,
++        a: &str,
++        own: &str,
++        id: &str,
++        batch: &wechat_protocol::wire::SyncBatch,
++    ) -> Result<()> {
++        let pair = batch
++            .commands
++            .iter()
++            .enumerate()
++            .filter(|(_, c)| matches!(c.id, 1 | 35 | 44))
++            .collect::<Vec<_>>();
++        let [(pi, pref), (ci, card)] = pair.as_slice() else {
++            bail!("not a paired card")
++        };
++        ensure!(pref.id == 44 && card.id == 1, "unknown profile order");
++        let (nick, buffer) = card_fields(card, own)?;
++        let (ext, big, small) = extension_fields(pref, own)?;
++        let verify = |k: &str, c: &SyncCommand| -> Result<()> {
++            let (kind, record) = account_model(c, own)?;
++            let key = format!("history-v1:{kind}:{k}");
++            let sealed = self.store.runtime(a, &key)?.context("no source")?;
++            let saved: Value = serde_json::from_slice(&self.vault.open_record(a, &key, &sealed)?)?;
++            ensure!(
++                saved
++                    == json!({"account":own,"receipt":k,"kind":kind,"record":record,"digest":format!("{:x}",Sha256::digest(&c.payload))}),
++                "profile history conflict"
++            );
++            Ok(())
++        };
++        verify(&format!("projected:{id}:{ci}"), card)?;
++        verify(&format!("projected:{id}:{pi}"), pref)?;
++        ensure!(
++            self.store.runtime(a, "own-profile-ext")?.is_none(),
++            "independent profile"
++        );
++        let sealed = self
++            .store
++            .runtime(a, "own-extension-v1")?
++            .context("missing own extension")?;
++        let current: Value =
++            serde_json::from_slice(&self.vault.open_record(a, "own-extension-v1", &sealed)?)?;
++        ensure!(ext == current, "changed extension");
++        let mut before = i64::MAX;
++        let mut seen = false;
++        let mut prior_card = false;
++        let prior = 'history: loop {
++            let page = self.store.prior_profile_page(a, before)?;
++            ensure!(!page.is_empty(), "missing prior preference");
++            for (seq, key, raw) in page {
++                before = seq;
++                let original: wechat_protocol::wire::SyncBatch = serde_json::from_slice(
++                    &self.vault.open_record(a, &format!("apply:{key}"), &raw)?,
++                )?;
++                if key == id {
++                    ensure!(
++                        !seen
++                            && original.commands.len() == batch.commands.len()
++                            && original
++                                .commands
++                                .iter()
++                                .zip(&batch.commands)
++                                .all(|(x, y)| x.id == y.id && x.payload == y.payload),
++                        "stale batch"
++                    );
++                    seen = true;
++                    continue;
++                }
++                for (index, c) in original
++                    .commands
++                    .iter()
++                    .enumerate()
++                    .rev()
++                    .filter(|(_, c)| matches!(c.id, 1 | 35 | 44))
++                {
++                    ensure!(seen && c.id != 35, "profile superseded");
++                    let k = format!("projected:{key}:{index}");
++                    verify(&k, c)?;
++                    let kind = if c.id == 1 { "account" } else { "preferences" };
++                    let proof = format!("local-effect-v1:{kind}:{:x}", Sha256::digest(&c.payload));
++                    ensure!(
++                        self.store.runtime(a, &k)?.as_deref() == Some(proof.as_bytes()),
++                        "unverified predecessor"
++                    );
++                    if c.id == 1 {
++                        let (prev_name, prev_card) = card_fields(c, own)?;
++                        ensure!(prev_name == nick && prev_card == buffer, "card changed");
++                        prior_card = true;
++                    } else {
++                        let (old, b, s) = extension_fields(c, own)?;
++                        ensure!(prior_card && old == ext, "profile revision changed");
++                        break 'history (b, s);
++                    }
++                }
++            }
++        };
++        let (loc, keys) = self.profile_location_keys(a)?;
++        let opts = self.write_options(a, &format!("projected:{id}:{pi}"))?;
++        ensure!(
++            wechat_profile::reconcile_self_urls(
++                &loc,
++                &keys,
++                &opts,
++                own,
++                &nick,
++                &buffer,
++                (&prior.0, &prior.1),
++                (&big, &small)
++            )?,
++            "profile conflict"
++        );
++        Ok(())
++    }
++}
 diff --git a/packages/native-client-rust/crates/wechat-profile/src/projection.rs b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
-index c397799c..e34b3f03 100644
+index c397799c..20fc35f8 100644
 --- a/packages/native-client-rust/crates/wechat-profile/src/projection.rs
 +++ b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
 @@ -495,7 +495,14 @@ pub fn apply_message_projection(
@@ -11249,7 +11474,7 @@ index c397799c..e34b3f03 100644
              return Err(ProfileError::InvalidMetadata);
          }
          (*id, false)
-@@ -1446,3 +1476,316 @@ pub fn apply_message_session_projection(
+@@ -1446,3 +1476,381 @@ pub fn apply_message_session_projection(
      tx.commit()?;
      Ok(())
  }
@@ -11566,11 +11791,76 @@ index c397799c..e34b3f03 100644
 +    };
 +    Ok((true, avatar().unwrap_or(false)))
 +}
++
++/// A later self-card can rotate avatar URLs without changing the local card.
++/// Hold both databases against concurrent writers, compare the old URLs and
++/// leave device-cached avatars, independent edits and unknown schemas alone.
++pub fn reconcile_self_urls(
++    location: &ProfileLocation,
++    keys: &KeyFile,
++    options: &WriteOptions,
++    own: &str,
++    nick: &str,
++    card: &[u8],
++    prior: (&str, &str),
++    target: (&str, &str),
++) -> Result<bool> {
++    ownership(location, keys, options)?;
++    identity(own)?;
++    if card.is_empty()
++        || card.len() > 65536
++        || nick.is_empty()
++        || [prior.0, prior.1, target.0, target.1].iter().any(|s| {
++            !s.starts_with("https://")
++                || s.len() > 4096
++                || s.chars().any(|c| c.is_control() || c.is_whitespace())
++        })
++    {
++        return Err(ProfileError::InvalidMetadata);
++    }
++    let mut contacts = open_write(
++        location,
++        &find_database(location, "contact.db")?,
++        keys,
++        options.allow_plaintext,
++    )?;
++    let mut heads = open_write(
++        location,
++        &find_database(location, "head_image.db")?,
++        keys,
++        options.allow_plaintext,
++    )?;
++    check_known_table(&contacts, "contact")?;
++    check_known_table(&heads, "head_image")?;
++    let tx = contacts.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
++    let cache = heads.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
++    if cache.query_row(
++        "SELECT EXISTS(SELECT 1 FROM head_image WHERE username=?1)",
++        [own],
++        |r| r.get::<_, bool>(0),
++    )? || tx.query_row(
++        "SELECT count(*) FROM contact WHERE username=?1",
++        [own],
++        |r| r.get::<_, i64>(0),
++    )? != 1
++    {
++        return Ok(false);
++    }
++    let matches = |db: &rusqlite::Connection| -> rusqlite::Result<bool> {
++        db.query_row("SELECT EXISTS(SELECT 1 FROM contact WHERE username=?1 AND nick_name=?2 AND extra_buffer=?3 AND big_head_url=?4 AND small_head_url=?5 AND head_img_md5 IS NULL AND coalesce(delete_flag,0)=0)",params![own,nick,card,target.0,target.1],|r|r.get(0))
++    };
++    if !matches(&tx)? && tx.execute("UPDATE contact SET big_head_url=?6,small_head_url=?7 WHERE username=?1 AND nick_name=?2 AND extra_buffer=?3 AND big_head_url=?4 AND small_head_url=?5 AND head_img_md5 IS NULL AND coalesce(delete_flag,0)=0",params![own,nick,card,prior.0,prior.1,target.0,target.1])?!=1{return Ok(false)}
++    if !matches(&tx)? {
++        return Ok(false);
++    }
++    tx.commit()?;
++    Ok(matches(&contacts)?)
++}
 diff --git a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
-index ae3cf67f..dec8e8e0 100644
+index ae3cf67f..28f2c2e4 100644
 --- a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
 +++ b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
-@@ -809,3 +809,273 @@ fn sparse_contact_and_native_roster_updates_preserve_opaque_fields_and_only_remo
+@@ -809,3 +809,292 @@ fn sparse_contact_and_native_roster_updates_preserve_opaque_fields_and_only_remo
      };
      assert!(apply_native_roster_patch(&loc, &keys, &duplicate, &o).is_err());
  }
@@ -11818,6 +12108,25 @@ index ae3cf67f..dec8e8e0 100644
 +            urls.unwrap().1.into()
 +        )
 +    );
++    let pair = urls.unwrap();
++    let next = ("https://example.com/c", "https://example.com/d");
++    let update =
++        |from, to| reconcile_self_urls(&loc, &keys, &o, "self", "Me", &original, from, to).unwrap();
++    assert!(!update((pair.0, next.1), next));
++    heads
++        .execute("INSERT INTO head_image(username) VALUES('self')", [])
++        .unwrap();
++    assert!(!update(pair, next));
++    heads
++        .execute("DELETE FROM head_image WHERE username='self'", [])
++        .unwrap();
++    assert!(update(pair, next));
++    assert!(update(pair, next));
++    assert!(!update(
++        pair,
++        ("https://example.com/x", "https://example.com/y")
++    ));
++    assert!(apply("Me", &original, Some(next)).1);
 +}
 +
 +#[test]
@@ -11856,3 +12165,23 @@ index 066b1929..61bb0ed4 100644
              tx.execute("INSERT INTO runtime VALUES('received-cursor',?1) ON CONFLICT(key)DO UPDATE SET value=excluded.value", [sealed])?;
              tx.execute("INSERT INTO runtime VALUES('cursor-projection-needed',?1) ON CONFLICT(key)DO UPDATE SET value=excluded.value", [b"1".as_slice()])?;
              tx.commit()?;
+diff --git a/packages/native-client-rust/crates/wechat-core/src/checkpoint.rs b/packages/native-client-rust/crates/wechat-core/src/checkpoint.rs
+index 1ce1d9cc..569731b3 100644
+--- a/packages/native-client-rust/crates/wechat-core/src/checkpoint.rs
++++ b/packages/native-client-rust/crates/wechat-core/src/checkpoint.rs
+@@ -172,6 +172,15 @@ impl Core {
+                 &journal.cursor,
+             )?;
+             wechat_profile::publish_mmkv_append(&path, &staged, &options)?;
++            // Only the actual record read from the published data/CRC pair
++            // can retire the journal. A mismatch leaves it available on restart.
++            let data = read_cursor_file(&path, location.root(), 4 * 1024 * 1024)?;
++            let metadata = read_cursor_file(&path.with_extension("crc"), location.root(), 4096)?;
++            let key = wechat_profile::account_mmkv_key(&journal.username)?;
++            let records = wechat_profile::decode_mmkv_records(&data, &metadata, &key)?;
++            if records.string_value("mmkv_key_sync_key")?.as_deref() != Some(&journal.cursor) {
++                bail!("profile_checkpoint_readback_mismatch");
++            }
+             let hash = format!("{:x}", Sha256::digest(&journal.cursor));
+             self.store.finish_cursor_projection(
+                 account,

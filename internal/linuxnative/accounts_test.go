@@ -63,7 +63,7 @@ func TestRetainedControlsDoNotChangeNativeConnection(t *testing.T) {
 		if r.Method != "GET" {
 			t.Error("unexpected mutation")
 		}
-		w.Write([]byte(`{"authenticated":true,"connection":"online","incomingTransport":"native_push","pendingCursorProjection":true,"syncReview":{"retained":3,"queue":0,"pending":1,"partial":2,"deferred":1}}`))
+		w.Write([]byte(`{"authenticated":true,"connection":"online","incomingTransport":"native_push","pendingCursorProjection":true,"syncProgress":{"firstUnverified":1,"retainedDay":2,"lastRetained":7},"syncReview":{"blocked":1,"retained":3,"queue":0,"pending":1,"partial":2,"deferred":1}}`))
 	}))
 	defer server.Close()
 	s, err := testSender(t, server.URL).Status(context.Background())
@@ -71,6 +71,9 @@ func TestRetainedControlsDoNotChangeNativeConnection(t *testing.T) {
 		t.Fatal(err, s)
 	}
 	v := s.SyncReview
+	if v.Blocked == nil || *v.Blocked != 1 || v.Progress == nil || v.Progress.FirstUnverified == nil || *v.Progress.FirstUnverified != 1 || v.Progress.RetainedDay == nil || *v.Progress.RetainedDay != 2 || v.Progress.LastRetained == nil || *v.Progress.LastRetained != 7 {
+		t.Fatal(v)
+	}
 	if v.Retained == nil || *v.Retained != 3 || v.Queue == nil || *v.Queue != 0 || v.CursorPending == nil || !*v.CursorPending || v.Pending != 1 {
 		t.Fatal(v)
 	}
