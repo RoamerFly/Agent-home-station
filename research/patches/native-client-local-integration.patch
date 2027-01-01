@@ -951,566 +951,93 @@ index ae4c12b..f12d843 100644
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/profile.rs b/packages/native-client-rust/crates/wechat-core/src/profile.rs
-index 0545adc..96413f9 100644
+index 0545adcb..bbe7e02c 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/profile.rs
 +++ b/packages/native-client-rust/crates/wechat-core/src/profile.rs
-@@ -1,302 +1,325 @@
--use crate::Core;
--use anyhow::{bail, Context, Result};
--use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
--use serde_json::{json, Value};
--use wechat_profile::{
--    KeyFile, ListQuery, MessageQuery, ProfileLocation, ProfileReader, ReadOptions, SourceMessageId,
--};
--
--pub fn message_id(id: &SourceMessageId) -> Result<String> {
--    Ok(format!(
--        "msg_{}",
--        URL_SAFE_NO_PAD.encode(serde_json::to_vec(id)?)
--    ))
--}
--pub fn source_message_id(id: &str) -> Result<SourceMessageId> {
--    if id.len() > 8192 {
--        bail!("invalid message ID");
--    }
--    let raw = URL_SAFE_NO_PAD.decode(id.strip_prefix("msg_").context("invalid message ID")?)?;
--    serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("invalid message ID"))
--}
--pub fn mentions(source: Option<&str>, own: Option<&str>) -> Value {
--    let unknown = || json!({"state":"unknown","userIds":[],"self":null,"all":null,"source":null});
--    let Some(source) = source else {
--        return unknown();
--    };
--    if source.len() > 256 * 1024
--        || source.to_ascii_uppercase().contains("<!DOCTYPE")
--        || source.to_ascii_uppercase().contains("<!ENTITY")
--    {
--        return unknown();
--    }
--    let Ok(doc) = roxmltree::Document::parse(source) else {
--        return unknown();
--    };
--    let root = doc.root_element();
--    if root.tag_name().name() != "msgsource"
--        || root.tag_name().namespace().is_some()
--        || doc.descendants().count() > 4096
--    {
--        return unknown();
--    }
--    let lists: Vec<_> = root
--        .children()
--        .filter(|n| {
--            n.is_element()
--                && n.tag_name().name() == "atuserlist"
--                && n.tag_name().namespace().is_none()
--        })
--        .collect();
--    if lists.len() > 1 {
--        return unknown();
--    }
--    let raw = lists.first().and_then(|n| n.text()).unwrap_or("");
--    let ids: Vec<_> = raw
--        .split(',')
--        .map(str::trim)
--        .filter(|s| !s.is_empty())
--        .collect();
--    if ids.len() > 128
--        || ids
--            .iter()
--            .any(|s| s.len() > 256 || s.contains(['\0', '\n', '\r']))
--    {
--        return unknown();
--    }
--    json!({"state":"known","userIds":ids,"self":own.map(|own|ids.contains(&own)),"all":null,"source":"msgsource.atuserlist"})
--}
--impl Core {
--    pub fn profile_location_keys(&self, account: &str) -> Result<(ProfileLocation, KeyFile)> {
--        let record = self.store.account(account)?;
--        let keys_path = self
--            .store
--            .keys_file(account)?
--            .context("profile_keys_missing")?;
--        let keys = KeyFile::load(keys_path)?;
--        let path = if record.profile_path.join("db_storage").is_dir() {
--            record.profile_path
--        } else {
--            record
--                .profile_path
--                .join("xwechat_files")
--                .join(&keys.account_binding)
--        };
--        let location = ProfileLocation::new(path)?;
--        Ok((location, keys))
--    }
--    pub fn profile_reader(&self, account: &str) -> Result<ProfileReader> {
--        let (location, keys) = self.profile_location_keys(account)?;
--        Ok(ProfileReader::open(
--            location,
--            keys,
--            ReadOptions {
--                stopped_or_consistent_snapshot: true,
--                ..Default::default()
--            },
--        )?)
--    }
--    pub fn read_state_version(
--        &self,
--        account: &str,
--        thread: &str,
--        generation: &str,
--    ) -> Result<String> {
--        use sha2::{Digest, Sha256};
--        Ok(format!(
--            "{:x}",
--            Sha256::digest(serde_json::to_vec(&(
--                generation,
--                thread,
--                self.store.read_version(account, thread)?
--            ))?)
--        ))
--    }
--    pub fn profile_schema(&self, account: &str) -> Result<Value> {
--        let reader = self.profile_reader(account)?;
--        Ok(
--            json!({"accountId":account,"sourceGeneration":reader.generation(),"schemas":reader.schemas(),"coverage":reader.coverage()}),
--        )
--    }
--    pub fn threads(&self, account: &str, q: &ListQuery) -> Result<Value> {
--        let reader = self.profile_reader(account)?;
--        let page = reader.threads(q)?;
--        let items:Vec<_>=page.items.into_iter().map(|t|Ok(json!({"id":t.username,"peerId":t.username,"accountId":account,"kind":if t.username.ends_with("@chatroom") {"group"}else{"direct"},"displayName":t.label,"unreadCount":t.unread_count,"readStateVersion":self.read_state_version(account,&t.username,reader.generation())?,"history":{"coverage":"partial","localCount":null},"version":reader.generation()}))).collect::<Result<Vec<_>>>()?;
--        Ok(
--            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
--        )
--    }
--    pub fn contacts(&self, account: &str, q: &ListQuery) -> Result<Value> {
--        let reader = self.profile_reader(account)?;
--        let page = reader.contacts(q)?;
--        let items:Vec<_>=page.items.into_iter().filter(|c|!c.is_group).map(|c|json!({"id":c.username,"username":c.username,"displayName":c.label,"nickname":c.nickname,"remark":c.remark,"alias":c.alias,"relation":"unknown"})).collect();
--        Ok(
--            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
--        )
--    }
--    pub fn groups(&self, account: &str, q: &ListQuery) -> Result<Value> {
--        let reader = self.profile_reader(account)?;
--        let page = reader.groups(q)?;
--        let items:Vec<_>=page.items.into_iter().map(|g|json!({"id":g.username,"roomId":g.username,"displayName":g.label,"ownerId":g.owner,"announcement":g.announcement})).collect();
--        Ok(
--            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
--        )
--    }
--    pub fn group_members(&self, account: &str, room: &str, q: &ListQuery) -> Result<Value> {
--        let reader = self.profile_reader(account)?;
--        let page = reader.group_members(room, q)?;
--        let items:Vec<_>=page.items.into_iter().map(|m|json!({"id":m.username,"username":m.username,"displayName":m.label,"roomDisplayName":m.room_display_name})).collect();
--        Ok(
--            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
--        )
--    }
--    pub fn messages(
--        &self,
--        account: &str,
--        thread: &str,
--        limit: Option<usize>,
--        cursor: Option<String>,
--    ) -> Result<Value> {
--        let reader = self.profile_reader(account)?;
--        let own = self.profile_username(account)?;
--        let page = reader.messages(&MessageQuery {
--            chat: Some(thread.into()),
--            own_username: own.clone(),
--            limit,
--            cursor,
--            ..Default::default()
--        })?;
--        let items = page
--            .items
--            .into_iter()
--            .map(|msg| self.normalize_recalled(account, msg, own.as_deref(), reader.generation()))
--            .collect::<Result<Vec<_>>>()?;
--        Ok(
--            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
--        )
--    }
--    pub fn message(&self, account: &str, id: &str) -> Result<Value> {
--        let reader = self.profile_reader(account)?;
--        let own = self.profile_username(account)?;
--        self.normalize_recalled(
--            account,
--            reader.message(&source_message_id(id)?, own.as_deref())?,
--            own.as_deref(),
--            reader.generation(),
--        )
--    }
--    pub fn image(
--        &self,
--        account: &str,
--        id: &str,
--        quality: wechat_profile::ImageQuality,
--    ) -> Result<wechat_profile::CachedImage> {
--        self.ensure_message_not_recalled(account, id)?;
--        let result = self
--            .profile_reader(account)?
--            .cached_image(&source_message_id(id)?, quality)?;
--        self.ensure_message_not_recalled(account, id)?;
--        Ok(result)
--    }
--    pub fn avatar(&self, account: &str, username: &str) -> Result<wechat_profile::CachedBytes> {
--        Ok(self.profile_reader(account)?.avatar(username)?)
--    }
--}
--
--pub(crate) fn normalized_message(
--    account: &str,
--    msg: wechat_profile::Message,
--    own: Option<&str>,
--    generation: &str,
--) -> Result<Value> {
--    let thread = msg.peer.clone();
+@@ -203,6 +203,51 @@ impl Core {
+     }
+ }
+ 
++fn native_card_body(msg: &wechat_profile::Message) -> Option<String> {
++    if !matches!(msg.message_type, 42 | 48) {
++        return None;
++    }
++    let content = msg.content.text.as_deref()?;
++    let content = if msg.peer.as_deref().is_some_and(|peer| peer.ends_with("@chatroom")) {
++        msg.sender.as_ref().and_then(|sender| content.strip_prefix(&format!("{sender}:\n"))).unwrap_or(content)
++    } else {
++        content
++    };
++    if content.len() > 64 * 1024 {
++        return None;
++    }
++    let xml = roxmltree::Document::parse_with_options(
++        content,
++        roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 512, ..Default::default() },
++    ).ok()?;
++    let root = xml.root_element();
++    if root.tag_name().name() != "msg" || root.tag_name().namespace().is_some() {
++        return None;
++    }
++    let display = |field: Option<&str>| {
++        let field = field?.split_whitespace().collect::<Vec<_>>().join(" ");
++        (!field.is_empty() && field.len() <= 1024 && !field.chars().any(char::is_control)).then_some(field)
++    };
++    if msg.message_type == 42 {
++        return display(root.attribute("nickname")).map(|name| format!("显示名称：{name}"));
++    }
++    let location = crate::quotes::child(root, "location")?;
++    let mut lines = Vec::new();
++    if let Some(name) = display(location.attribute("poiname")) {
++        lines.push(format!("地点：{name}"));
++    }
++    if let Some(address) = display(location.attribute("label")) {
++        lines.push(format!("地址：{address}"));
++    }
++    let coordinate = |name: &str, limit: f64| {
++        location.attribute(name)?.parse::<f64>().ok().filter(|value| value.is_finite() && value.abs() <= limit)
++    };
++    if let (Some(latitude), Some(longitude)) = (coordinate("x", 90.0), coordinate("y", 180.0)) {
++        lines.push(format!("纬度：{latitude}，经度：{longitude}"));
++    }
++    (!lines.is_empty()).then(|| lines.join("\n"))
++}
++
+ pub(crate) fn normalized_message(
+     account: &str,
+     msg: wechat_profile::Message,
+@@ -210,10 +255,13 @@ pub(crate) fn normalized_message(
+     generation: &str,
+ ) -> Result<Value> {
+     let thread = msg.peer.clone();
 -    let mut text = if msg.message_type == 1 {
 -        msg.content.text.clone()
 -    } else {
 -        None
--    };
--    if thread.as_ref().is_some_and(|s| s.ends_with("@chatroom")) {
--        if let (Some(sender), Some(body)) = (&msg.sender, &text) {
--            if let Some(rest) = body.strip_prefix(&format!("{sender}:\n")) {
--                text = Some(rest.to_owned());
--            }
--        }
--    }
--    let created = chrono::DateTime::from_timestamp(msg.create_time, 0).map(|d| d.to_rfc3339());
--    let app = crate::quotes::message_app(&msg);
--    let forwarded = crate::quotes::forwarded_body(&msg);
--    let app_type = (msg.message_type == 49)
--        .then(|| {
--            let stored = msg.local_type.parse::<u64>().unwrap_or(0) >> 32;
--            if stored > 0 {
--                Some(stored)
--            } else if forwarded.is_some() {
--                Some(19)
--            } else {
--                app.as_ref().map(|a| a.subtype as u64)
--            }
--        })
--        .flatten();
--    let quote = app
--        .as_ref()
--        .filter(|a| a.subtype == 57)
--        .and_then(|a| a.reference.as_ref())
--        .map(|(id, kind)| json!({"serverId":id,"type":kind}));
--    let link = app.as_ref().and_then(|a| a.link.as_ref()).map(|l| &l.card);
--    if let Some(link) = link {
--        text = Some(link.body());
--    }
--    if let Some(app) = app.as_ref().filter(|a| a.subtype == 57) {
--        text = app.title.clone();
--    }
--    if forwarded.is_some() {
--        text = forwarded;
--    }
--    Ok(
--        json!({"id":message_id(&msg.id)?,"accountId":account,"threadId":thread,"peerId":thread,"serverId":msg.server_message_id,"senderId":msg.sender,"direction":msg.outgoing.map(|out|if out{"outgoing"}else{"incoming"}),"type":msg.message_type,"appMessageType":app_type,"quote":quote,"link":link,"body":text,"createdAt":created,"mentions":mentions(msg.source.text.as_deref(),own),"media":[],"version":generation,"projection":"official-profile"}),
--    )
--}
--
--#[cfg(test)]
--mod tests {
--    use super::*;
--    #[test]
--    fn mentions_use_exact_direct_source_ids() {
--        assert_eq!(
--            mentions(
--                Some("<msgsource><atuserlist><![CDATA[self,other]]></atuserlist></msgsource>"),
--                Some("self")
--            )["self"],
--            true
--        );
--        assert_eq!(
--            mentions(
--                Some("<msgsource><atuserlist>self-more</atuserlist></msgsource>"),
--                Some("self")
--            )["self"],
--            false
--        );
--        assert_eq!(
--            mentions(
--                Some("<msgsource><quote><atuserlist>self</atuserlist></quote></msgsource>"),
--                Some("self")
--            )["self"],
--            false
--        );
--        assert_eq!(mentions(Some("@self"), Some("self"))["state"], "unknown");
--        assert_eq!(
--            mentions(Some("<!DOCTYPE x><msgsource/>"), Some("self"))["state"],
--            "unknown"
--        );
--        assert!(mentions(Some("<msgsource/>"), Some("self"))["all"].is_null());
--    }
--    #[test]
--    fn message_ids_preserve_full_scoped_decimal_values() {
--        let id = SourceMessageId {
--            database: "message/message_0.db".into(),
--            table: "Msg_synthetic".into(),
--            local_id: "18446744073709551615".into(),
--        };
--        assert_eq!(source_message_id(&message_id(&id).unwrap()).unwrap(), id);
--    }
--}
-+use crate::Core;
-+use anyhow::{bail, Context, Result};
-+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-+use serde_json::{json, Value};
-+use wechat_profile::{
-+    KeyFile, ListQuery, MessageQuery, ProfileLocation, ProfileReader, ReadOptions, SourceMessageId,
-+};
-+
-+pub fn message_id(id: &SourceMessageId) -> Result<String> {
-+    Ok(format!(
-+        "msg_{}",
-+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(id)?)
-+    ))
-+}
-+pub fn source_message_id(id: &str) -> Result<SourceMessageId> {
-+    if id.len() > 8192 {
-+        bail!("invalid message ID");
++    let mut text = match msg.message_type {
++        1 => msg.content.text.clone(),
++        10000 => msg.content.text.as_deref().map(str::trim).filter(|s| {
++            !s.is_empty() && s.len() <= 4096 && !s.starts_with('<')
++                && !s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
++        }).map(str::to_owned),
++        _ => native_card_body(&msg),
+     };
+     if thread.as_ref().is_some_and(|s| s.ends_with("@chatroom")) {
+         if let (Some(sender), Some(body)) = (&msg.sender, &text) {
+@@ -224,6 +272,9 @@ pub(crate) fn normalized_message(
+     }
+     let created = chrono::DateTime::from_timestamp(msg.create_time, 0).map(|d| d.to_rfc3339());
+     let app = crate::quotes::message_app(&msg);
++    if msg.local_type == ((62u64 << 32) | 49).to_string() {
++        text = app.as_ref().filter(|a| a.subtype == 62).and_then(|a| a.title.clone());
 +    }
-+    let raw = URL_SAFE_NO_PAD.decode(id.strip_prefix("msg_").context("invalid message ID")?)?;
-+    serde_json::from_slice(&raw).map_err(|_| anyhow::anyhow!("invalid message ID"))
-+}
-+pub fn mentions(source: Option<&str>, own: Option<&str>) -> Value {
-+    let unknown = || json!({"state":"unknown","userIds":[],"self":null,"all":null,"source":null});
-+    let Some(source) = source else {
-+        return unknown();
-+    };
-+    if source.len() > 256 * 1024
-+        || source.to_ascii_uppercase().contains("<!DOCTYPE")
-+        || source.to_ascii_uppercase().contains("<!ENTITY")
-+    {
-+        return unknown();
-+    }
-+    let Ok(doc) = roxmltree::Document::parse(source) else {
-+        return unknown();
-+    };
-+    let root = doc.root_element();
-+    if root.tag_name().name() != "msgsource"
-+        || root.tag_name().namespace().is_some()
-+        || doc.descendants().count() > 4096
-+    {
-+        return unknown();
-+    }
-+    let lists: Vec<_> = root
-+        .children()
-+        .filter(|n| {
-+            n.is_element()
-+                && n.tag_name().name() == "atuserlist"
-+                && n.tag_name().namespace().is_none()
-+        })
-+        .collect();
-+    if lists.len() > 1 {
-+        return unknown();
-+    }
-+    let raw = lists.first().and_then(|n| n.text()).unwrap_or("");
-+    let ids: Vec<_> = raw
-+        .split(',')
-+        .map(str::trim)
-+        .filter(|s| !s.is_empty())
-+        .collect();
-+    if ids.len() > 128
-+        || ids
-+            .iter()
-+            .any(|s| s.len() > 256 || s.contains(['\0', '\n', '\r']))
-+    {
-+        return unknown();
-+    }
-+    json!({"state":"known","userIds":ids,"self":own.map(|own|ids.contains(&own)),"all":null,"source":"msgsource.atuserlist"})
-+}
-+impl Core {
-+    pub fn profile_location_keys(&self, account: &str) -> Result<(ProfileLocation, KeyFile)> {
-+        let record = self.store.account(account)?;
-+        let keys_path = self
-+            .store
-+            .keys_file(account)?
-+            .context("profile_keys_missing")?;
-+        let keys = KeyFile::load(keys_path)?;
-+        let path = if record.profile_path.join("db_storage").is_dir() {
-+            record.profile_path
-+        } else {
-+            record
-+                .profile_path
-+                .join("xwechat_files")
-+                .join(&keys.account_binding)
-+        };
-+        let location = ProfileLocation::new(path)?;
-+        Ok((location, keys))
-+    }
-+    pub fn profile_reader(&self, account: &str) -> Result<ProfileReader> {
-+        let (location, keys) = self.profile_location_keys(account)?;
-+        Ok(ProfileReader::open(
-+            location,
-+            keys,
-+            ReadOptions {
-+                stopped_or_consistent_snapshot: true,
-+                ..Default::default()
-+            },
-+        )?)
-+    }
-+    pub fn read_state_version(
-+        &self,
-+        account: &str,
-+        thread: &str,
-+        generation: &str,
-+    ) -> Result<String> {
-+        use sha2::{Digest, Sha256};
-+        Ok(format!(
-+            "{:x}",
-+            Sha256::digest(serde_json::to_vec(&(
-+                generation,
-+                thread,
-+                self.store.read_version(account, thread)?
-+            ))?)
-+        ))
-+    }
-+    pub fn profile_schema(&self, account: &str) -> Result<Value> {
-+        let reader = self.profile_reader(account)?;
-+        Ok(
-+            json!({"accountId":account,"sourceGeneration":reader.generation(),"schemas":reader.schemas(),"coverage":reader.coverage()}),
-+        )
-+    }
-+    pub fn threads(&self, account: &str, q: &ListQuery) -> Result<Value> {
-+        let reader = self.profile_reader(account)?;
-+        let page = reader.threads(q)?;
-+        let items:Vec<_>=page.items.into_iter().map(|t|Ok(json!({"id":t.username,"peerId":t.username,"accountId":account,"kind":if t.username.ends_with("@chatroom") {"group"}else{"direct"},"displayName":t.label,"unreadCount":t.unread_count,"readStateVersion":self.read_state_version(account,&t.username,reader.generation())?,"history":{"coverage":"partial","localCount":null},"version":reader.generation()}))).collect::<Result<Vec<_>>>()?;
-+        Ok(
-+            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
-+        )
-+    }
-+    pub fn contacts(&self, account: &str, q: &ListQuery) -> Result<Value> {
-+        let reader = self.profile_reader(account)?;
-+        let page = reader.contacts(q)?;
-+        let items:Vec<_>=page.items.into_iter().filter(|c|!c.is_group).map(|c|json!({"id":c.username,"username":c.username,"displayName":c.label,"nickname":c.nickname,"remark":c.remark,"alias":c.alias,"relation":"unknown"})).collect();
-+        Ok(
-+            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
-+        )
-+    }
-+    pub fn groups(&self, account: &str, q: &ListQuery) -> Result<Value> {
-+        let reader = self.profile_reader(account)?;
-+        let page = reader.groups(q)?;
-+        let items:Vec<_>=page.items.into_iter().map(|g|json!({"id":g.username,"roomId":g.username,"displayName":g.label,"ownerId":g.owner,"announcement":g.announcement})).collect();
-+        Ok(
-+            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
-+        )
-+    }
-+    pub fn group_members(&self, account: &str, room: &str, q: &ListQuery) -> Result<Value> {
-+        let reader = self.profile_reader(account)?;
-+        let page = reader.group_members(room, q)?;
-+        let items:Vec<_>=page.items.into_iter().map(|m|json!({"id":m.username,"username":m.username,"displayName":m.label,"roomDisplayName":m.room_display_name})).collect();
-+        Ok(
-+            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
-+        )
-+    }
-+    pub fn messages(
-+        &self,
-+        account: &str,
-+        thread: &str,
-+        limit: Option<usize>,
-+        cursor: Option<String>,
-+    ) -> Result<Value> {
-+        let reader = self.profile_reader(account)?;
-+        let own = self.profile_username(account)?;
-+        let page = reader.messages(&MessageQuery {
-+            chat: Some(thread.into()),
-+            own_username: own.clone(),
-+            limit,
-+            cursor,
-+            ..Default::default()
-+        })?;
-+        let items = page
-+            .items
-+            .into_iter()
-+            .map(|msg| self.normalize_recalled(account, msg, own.as_deref(), reader.generation()))
-+            .collect::<Result<Vec<_>>>()?;
-+        Ok(
-+            json!({"items":items,"nextCursor":page.next_cursor,"sourceGeneration":page.source_generation,"coverage":page.coverage}),
-+        )
-+    }
-+    pub fn message(&self, account: &str, id: &str) -> Result<Value> {
-+        let reader = self.profile_reader(account)?;
-+        let own = self.profile_username(account)?;
-+        self.normalize_recalled(
-+            account,
-+            reader.message(&source_message_id(id)?, own.as_deref())?,
-+            own.as_deref(),
-+            reader.generation(),
-+        )
-+    }
-+    pub fn image(
-+        &self,
-+        account: &str,
-+        id: &str,
-+        quality: wechat_profile::ImageQuality,
-+    ) -> Result<wechat_profile::CachedImage> {
-+        self.ensure_message_not_recalled(account, id)?;
-+        let result = self
-+            .profile_reader(account)?
-+            .cached_image(&source_message_id(id)?, quality)?;
-+        self.ensure_message_not_recalled(account, id)?;
-+        Ok(result)
-+    }
-+    pub fn avatar(&self, account: &str, username: &str) -> Result<wechat_profile::CachedBytes> {
-+        Ok(self.profile_reader(account)?.avatar(username)?)
-+    }
-+}
-+
-+pub(crate) fn normalized_message(
-+    account: &str,
-+    msg: wechat_profile::Message,
-+    own: Option<&str>,
-+    generation: &str,
-+) -> Result<Value> {
-+    let thread = msg.peer.clone();
-+    let mut text = if msg.message_type == 1 {
-+        msg.content.text.clone()
-+    } else {
-+        None
-+    };
-+    if thread.as_ref().is_some_and(|s| s.ends_with("@chatroom")) {
-+        if let (Some(sender), Some(body)) = (&msg.sender, &text) {
-+            if let Some(rest) = body.strip_prefix(&format!("{sender}:\n")) {
-+                text = Some(rest.to_owned());
-+            }
-+        }
-+    }
-+    let created = chrono::DateTime::from_timestamp(msg.create_time, 0).map(|d| d.to_rfc3339());
-+    let app = crate::quotes::message_app(&msg);
-+    let forwarded = crate::quotes::forwarded_body(&msg);
-+    let app_type = (msg.message_type == 49)
-+        .then(|| {
-+            let stored = msg.local_type.parse::<u64>().unwrap_or(0) >> 32;
-+            if stored > 0 {
-+                Some(stored)
-+            } else if forwarded.is_some() {
-+                Some(19)
-+            } else {
-+                app.as_ref().map(|a| a.subtype as u64)
-+            }
-+        })
-+        .flatten();
-+    let quote = app
-+        .as_ref()
-+        .filter(|a| a.subtype == 57)
-+        .and_then(|a| a.reference.as_ref())
-+        .map(|(id, kind)| json!({"serverId":id,"type":kind}));
-+    let link = app.as_ref().and_then(|a| a.link.as_ref()).map(|l| &l.card);
-+    if let Some(link) = link {
-+        text = Some(link.body());
-+    }
-+    if let Some(app) = app.as_ref().filter(|a| a.subtype == 57) {
-+        text = app.title.clone();
-+    }
-+    if forwarded.is_some() {
-+        text = forwarded;
-+    }
+     let forwarded = crate::quotes::forwarded_body(&msg);
+     let app_type = (msg.message_type == 49)
+         .then(|| {
+@@ -252,8 +303,16 @@ pub(crate) fn normalized_message(
+     if forwarded.is_some() {
+         text = forwarded;
+     }
 +    // Project only safe file metadata. CDN URLs/keys stay in the profile reader.
 +    let attachment = app.as_ref().filter(|a| a.subtype == 6).and_then(|a| {
 +        let title = a.title.as_ref()?.trim();
@@ -1519,43 +1046,55 @@ index 0545adc..96413f9 100644
 +    });
 +    let media = attachment.into_iter().collect::<Vec<_>>();
 +    if !media.is_empty() { text = Some(format!("[文件] {}", media[0]["filename"].as_str().unwrap_or(""))); }
-+    Ok(
+     Ok(
+-        json!({"id":message_id(&msg.id)?,"accountId":account,"threadId":thread,"peerId":thread,"serverId":msg.server_message_id,"senderId":msg.sender,"direction":msg.outgoing.map(|out|if out{"outgoing"}else{"incoming"}),"type":msg.message_type,"appMessageType":app_type,"quote":quote,"link":link,"body":text,"createdAt":created,"mentions":mentions(msg.source.text.as_deref(),own),"media":[],"version":generation,"projection":"official-profile"}),
 +        json!({"id":message_id(&msg.id)?,"accountId":account,"threadId":thread,"peerId":thread,"serverId":msg.server_message_id,"senderId":msg.sender,"direction":msg.outgoing.map(|out|if out{"outgoing"}else{"incoming"}),"type":msg.message_type,"appMessageType":app_type,"quote":quote,"link":link,"body":text,"createdAt":created,"mentions":mentions(msg.source.text.as_deref(),own),"media":media,"version":generation,"projection":"official-profile"}),
-+    )
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+    #[test]
-+    fn mentions_use_exact_direct_source_ids() {
-+        assert_eq!(
-+            mentions(
-+                Some("<msgsource><atuserlist><![CDATA[self,other]]></atuserlist></msgsource>"),
-+                Some("self")
-+            )["self"],
-+            true
-+        );
-+        assert_eq!(
-+            mentions(
-+                Some("<msgsource><atuserlist>self-more</atuserlist></msgsource>"),
-+                Some("self")
-+            )["self"],
-+            false
-+        );
-+        assert_eq!(
-+            mentions(
-+                Some("<msgsource><quote><atuserlist>self</atuserlist></quote></msgsource>"),
-+                Some("self")
-+            )["self"],
-+            false
-+        );
-+        assert_eq!(mentions(Some("@self"), Some("self"))["state"], "unknown");
-+        assert_eq!(
-+            mentions(Some("<!DOCTYPE x><msgsource/>"), Some("self"))["state"],
-+            "unknown"
-+        );
-+        assert!(mentions(Some("<msgsource/>"), Some("self"))["all"].is_null());
+     )
+ }
+ 
+@@ -291,6 +350,62 @@ mod tests {
+         assert!(mentions(Some("<msgsource/>"), Some("self"))["all"].is_null());
+     }
+     #[test]
++    fn display_cards_project_only_allowlisted_fields() {
++        let mut msg = wechat_profile::Message {
++            id: SourceMessageId { database: "message/message_0.db".into(), table: "Msg_synthetic".into(), local_id: "1".into() },
++            server_message_id: Some("7".into()), server_id_signed: None, peer: Some("room@chatroom".into()), sender: Some("member".into()), outgoing: Some(false), message_type: 48, local_type: "48".into(), create_time: 100, sort_seq: None,
++            content: wechat_profile::DecodedField { text: None, state: wechat_profile::DecodeState::Utf8, compression_flag: None },
++            source: wechat_profile::DecodedField { text: None, state: wechat_profile::DecodeState::Null, compression_flag: None }, raw_fields: Default::default(),
++        };
++        msg.content.text = Some("member:\n<msg><location x='40.25' y='120.5' poiname='Synthetic Park' label='Main Gate' token='PRIVATE'/></msg>".into());
++        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
++        let body = value["body"].as_str().unwrap();
++        assert!(body.contains("Synthetic Park") && body.contains("Main Gate") && body.contains("120.5"));
++        assert!(!value.to_string().contains("PRIVATE"));
++        msg.content.text = Some("<msg><location x='NaN' y='999' poiname='Synthetic Park'/><location poiname='ambiguous'/></msg>".into());
++        assert!(normalized_message("one", msg.clone(), None, "v").unwrap()["body"].is_null());
++        msg.message_type = 42;
++        msg.local_type = "42".into();
++        msg.content.text = Some("<msg nickname='Synthetic Contact' username='PRIVATE' bigheadimgurl='PRIVATE'/>".into());
++        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
++        assert!(value["body"].as_str().unwrap().contains("Synthetic Contact"));
++        assert!(!value.to_string().contains("PRIVATE"));
++        msg.message_type = 49;
++        msg.local_type = ((33_u64 << 32) | 49).to_string();
++        msg.content.text = Some("<msg><appmsg><type>33</type><title>Synthetic Mini Program</title><des>Description</des><url>https://example.org/PRIVATE</url><weappinfo><pagepath>PRIVATE</pagepath></weappinfo></appmsg></msg>".into());
++        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
++        assert_eq!(value["link"]["title"], "Synthetic Mini Program");
++        assert!(value["link"]["url"].is_null());
++        assert!(!value.to_string().contains("PRIVATE"));
++        msg.local_type = ((74_u64 << 32) | 49).to_string();
++        msg.content.text = Some("<msg><appmsg><type>74</type><title>Synthetic.pdf</title><appattach><aeskey>PRIVATE</aeskey></appattach></appmsg></msg>".into());
++        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
++        assert_eq!(value["link"]["title"], "Synthetic.pdf");
++        assert!(value["media"].as_array().unwrap().is_empty());
++        assert!(!value.to_string().contains("PRIVATE"));
++        msg.message_type = 10000;
++        msg.local_type = "10000".into();
++        msg.content.text = Some("Synthetic system notice".into());
++        assert_eq!(normalized_message("one", msg.clone(), None, "v").unwrap()["body"], "Synthetic system notice");
++        msg.content.text = Some("<sysmsg><secret>PRIVATE</secret></sysmsg>".into());
++        assert!(normalized_message("one", msg, None, "v").unwrap()["body"].is_null());
 +    }
 +    #[test]
 +    fn files_project_safe_metadata_without_cdn_credentials() {
@@ -1573,15 +1112,9 @@ index 0545adc..96413f9 100644
 +        assert!(normalized_message("one",unknown,None,"v").unwrap()["media"].as_array().unwrap().is_empty());
 +    }
 +    #[test]
-+    fn message_ids_preserve_full_scoped_decimal_values() {
-+        let id = SourceMessageId {
-+            database: "message/message_0.db".into(),
-+            table: "Msg_synthetic".into(),
-+            local_id: "18446744073709551615".into(),
-+        };
-+        assert_eq!(source_message_id(&message_id(&id).unwrap()).unwrap(), id);
-+    }
-+}
+     fn message_ids_preserve_full_scoped_decimal_values() {
+         let id = SourceMessageId {
+             database: "message/message_0.db".into(),
 diff --git a/packages/native-client-rust/crates/wechat-core/src/quote_send.rs b/packages/native-client-rust/crates/wechat-core/src/quote_send.rs
 index 5eaa113..12461f5 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/quote_send.rs
@@ -7638,107 +7171,6 @@ index 21612fe..726d02e 100644
      if subtype == 51 {
          let feed = child(app, "finderFeed")?;
          let title = text(feed, "desc", 16384).or_else(|| text(app, "title", 16384));
-diff --git a/packages/native-client-rust/crates/wechat-core/src/profile.rs b/packages/native-client-rust/crates/wechat-core/src/profile.rs
-index b69fdc9..8cf822c 100644
---- a/packages/native-client-rust/crates/wechat-core/src/profile.rs
-+++ b/packages/native-client-rust/crates/wechat-core/src/profile.rs
-@@ -203,6 +203,51 @@ impl Core {
-     }
- }
- 
-+fn native_card_body(msg: &wechat_profile::Message) -> Option<String> {
-+    if !matches!(msg.message_type, 42 | 48) {
-+        return None;
-+    }
-+    let content = msg.content.text.as_deref()?;
-+    let content = if msg.peer.as_deref().is_some_and(|peer| peer.ends_with("@chatroom")) {
-+        msg.sender.as_ref().and_then(|sender| content.strip_prefix(&format!("{sender}:\n"))).unwrap_or(content)
-+    } else {
-+        content
-+    };
-+    if content.len() > 64 * 1024 {
-+        return None;
-+    }
-+    let xml = roxmltree::Document::parse_with_options(
-+        content,
-+        roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 512, ..Default::default() },
-+    ).ok()?;
-+    let root = xml.root_element();
-+    if root.tag_name().name() != "msg" || root.tag_name().namespace().is_some() {
-+        return None;
-+    }
-+    let display = |field: Option<&str>| {
-+        let field = field?.split_whitespace().collect::<Vec<_>>().join(" ");
-+        (!field.is_empty() && field.len() <= 1024 && !field.chars().any(char::is_control)).then_some(field)
-+    };
-+    if msg.message_type == 42 {
-+        return display(root.attribute("nickname")).map(|name| format!("显示名称：{name}"));
-+    }
-+    let location = crate::quotes::child(root, "location")?;
-+    let mut lines = Vec::new();
-+    if let Some(name) = display(location.attribute("poiname")) {
-+        lines.push(format!("地点：{name}"));
-+    }
-+    if let Some(address) = display(location.attribute("label")) {
-+        lines.push(format!("地址：{address}"));
-+    }
-+    let coordinate = |name: &str, limit: f64| {
-+        location.attribute(name)?.parse::<f64>().ok().filter(|value| value.is_finite() && value.abs() <= limit)
-+    };
-+    if let (Some(latitude), Some(longitude)) = (coordinate("x", 90.0), coordinate("y", 180.0)) {
-+        lines.push(format!("纬度：{latitude}，经度：{longitude}"));
-+    }
-+    (!lines.is_empty()).then(|| lines.join("\n"))
-+}
-+
- pub(crate) fn normalized_message(
-     account: &str,
-     msg: wechat_profile::Message,
-@@ -213,7 +258,7 @@ pub(crate) fn normalized_message(
-     let mut text = if msg.message_type == 1 {
-         msg.content.text.clone()
-     } else {
--        None
-+        native_card_body(&msg)
-     };
-     if thread.as_ref().is_some_and(|s| s.ends_with("@chatroom")) {
-         if let (Some(sender), Some(body)) = (&msg.sender, &text) {
-@@ -299,6 +344,35 @@ mod tests {
-         assert!(mentions(Some("<msgsource/>"), Some("self"))["all"].is_null());
-     }
-     #[test]
-+    fn display_cards_project_only_allowlisted_fields() {
-+        let mut msg = wechat_profile::Message {
-+            id: SourceMessageId { database: "message/message_0.db".into(), table: "Msg_synthetic".into(), local_id: "1".into() },
-+            server_message_id: Some("7".into()), server_id_signed: None, peer: Some("room@chatroom".into()), sender: Some("member".into()), outgoing: Some(false), message_type: 48, local_type: "48".into(), create_time: 100, sort_seq: None,
-+            content: wechat_profile::DecodedField { text: None, state: wechat_profile::DecodeState::Utf8, compression_flag: None },
-+            source: wechat_profile::DecodedField { text: None, state: wechat_profile::DecodeState::Null, compression_flag: None }, raw_fields: Default::default(),
-+        };
-+        msg.content.text = Some("member:\n<msg><location x='40.25' y='120.5' poiname='Synthetic Park' label='Main Gate' token='PRIVATE'/></msg>".into());
-+        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
-+        let body = value["body"].as_str().unwrap();
-+        assert!(body.contains("Synthetic Park") && body.contains("Main Gate") && body.contains("120.5"));
-+        assert!(!value.to_string().contains("PRIVATE"));
-+        msg.content.text = Some("<msg><location x='NaN' y='999' poiname='Synthetic Park'/><location poiname='ambiguous'/></msg>".into());
-+        assert!(normalized_message("one", msg.clone(), None, "v").unwrap()["body"].is_null());
-+        msg.message_type = 42;
-+        msg.local_type = "42".into();
-+        msg.content.text = Some("<msg nickname='Synthetic Contact' username='PRIVATE' bigheadimgurl='PRIVATE'/>".into());
-+        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
-+        assert!(value["body"].as_str().unwrap().contains("Synthetic Contact"));
-+        assert!(!value.to_string().contains("PRIVATE"));
-+        msg.message_type = 49;
-+        msg.local_type = ((33_u64 << 32) | 49).to_string();
-+        msg.content.text = Some("<msg><appmsg><type>33</type><title>Synthetic Mini Program</title><des>Description</des><url>https://example.org/PRIVATE</url><weappinfo><pagepath>PRIVATE</pagepath></weappinfo></appmsg></msg>".into());
-+        let value = normalized_message("one", msg, None, "v").unwrap();
-+        assert_eq!(value["link"]["title"], "Synthetic Mini Program");
-+        assert!(value["link"]["url"].is_null());
-+        assert!(!value.to_string().contains("PRIVATE"));
-+    }
-+    #[test]
-     fn files_project_safe_metadata_without_cdn_credentials() {
-         let xml="<msg><appmsg><type>6</type><title>notes.txt</title><appattach><totallen>42</totallen><cdnattachurl>PRIVATE_CDN_SENTINEL</cdnattachurl><aeskey>PRIVATE_KEY_SENTINEL</aeskey></appattach></appmsg></msg>";
-         let msg=wechat_profile::Message{
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs b/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
 index 09e2b92..d506c76 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
@@ -7822,52 +7254,6 @@ index 726d02e..029c206 100644
      if subtype == 51 {
          let feed = child(app, "finderFeed")?;
          let title = text(feed, "desc", 16384).or_else(|| text(app, "title", 16384));
-diff --git a/packages/native-client-rust/crates/wechat-core/src/profile.rs b/packages/native-client-rust/crates/wechat-core/src/profile.rs
-index 8cf822c..9cf2543 100644
---- a/packages/native-client-rust/crates/wechat-core/src/profile.rs
-+++ b/packages/native-client-rust/crates/wechat-core/src/profile.rs
-@@ -255,10 +255,13 @@ pub(crate) fn normalized_message(
-     generation: &str,
- ) -> Result<Value> {
-     let thread = msg.peer.clone();
--    let mut text = if msg.message_type == 1 {
--        msg.content.text.clone()
--    } else {
--        native_card_body(&msg)
-+    let mut text = match msg.message_type {
-+        1 => msg.content.text.clone(),
-+        10000 => msg.content.text.as_deref().map(str::trim).filter(|s| {
-+            !s.is_empty() && s.len() <= 4096 && !s.starts_with('<')
-+                && !s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
-+        }).map(str::to_owned),
-+        _ => native_card_body(&msg),
-     };
-     if thread.as_ref().is_some_and(|s| s.ends_with("@chatroom")) {
-         if let (Some(sender), Some(body)) = (&msg.sender, &text) {
-@@ -367,10 +370,22 @@ mod tests {
-         msg.message_type = 49;
-         msg.local_type = ((33_u64 << 32) | 49).to_string();
-         msg.content.text = Some("<msg><appmsg><type>33</type><title>Synthetic Mini Program</title><des>Description</des><url>https://example.org/PRIVATE</url><weappinfo><pagepath>PRIVATE</pagepath></weappinfo></appmsg></msg>".into());
--        let value = normalized_message("one", msg, None, "v").unwrap();
-+        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
-         assert_eq!(value["link"]["title"], "Synthetic Mini Program");
-         assert!(value["link"]["url"].is_null());
-         assert!(!value.to_string().contains("PRIVATE"));
-+        msg.local_type = ((74_u64 << 32) | 49).to_string();
-+        msg.content.text = Some("<msg><appmsg><type>74</type><title>Synthetic.pdf</title><appattach><aeskey>PRIVATE</aeskey></appattach></appmsg></msg>".into());
-+        let value = normalized_message("one", msg.clone(), None, "v").unwrap();
-+        assert_eq!(value["link"]["title"], "Synthetic.pdf");
-+        assert!(value["media"].as_array().unwrap().is_empty());
-+        assert!(!value.to_string().contains("PRIVATE"));
-+        msg.message_type = 10000;
-+        msg.local_type = "10000".into();
-+        msg.content.text = Some("Synthetic system notice".into());
-+        assert_eq!(normalized_message("one", msg.clone(), None, "v").unwrap()["body"], "Synthetic system notice");
-+        msg.content.text = Some("<sysmsg><secret>PRIVATE</secret></sysmsg>".into());
-+        assert!(normalized_message("one", msg, None, "v").unwrap()["body"].is_null());
-     }
-     #[test]
-     fn files_project_safe_metadata_without_cdn_credentials() {
 diff --git a/packages/native-client-rust/crates/wechat-core/src/runtime.rs b/packages/native-client-rust/crates/wechat-core/src/runtime.rs
 index c318c00..8a92963 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/runtime.rs
@@ -8355,7 +7741,7 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c84..68323a55 100644
+index dfe85c84..638d3273 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
 @@ -511,6 +511,10 @@ impl Store {
@@ -8364,7 +7750,7 @@ index dfe85c84..68323a55 100644
          self.control(account, |db| {
 +            db.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v5:{id}")],
++                [format!("sync-review-v6:{id}")],
 +            )?;
              db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
              Ok(())
@@ -8414,7 +7800,7 @@ index dfe85c84..68323a55 100644
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
          let grant = store
-@@ -849,3 +891,147 @@ mod tests {
+@@ -849,3 +891,148 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -8426,7 +7812,7 @@ index dfe85c84..68323a55 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v5:{id}"), info],
++                params![format!("sync-review-v6:{id}"), info],
 +            )?;
 +            if complete {
 +                tx.execute(
@@ -8458,7 +7844,8 @@ index dfe85c84..68323a55 100644
 +        anyhow::ensure!(
 +            key.starts_with("history-v1:")
 +                || key.starts_with("text-before-v1:projected:")
-+                || key == "own-extension-v1",
++                || key == "own-extension-v1"
++                || key.starts_with("history-notice-v1:projected:"),
 +            "not a history key"
 +        );
 +        self.control(a, |db| {
@@ -8471,7 +7858,7 @@ index dfe85c84..68323a55 100644
 +    }
 +    pub fn review_queue(&self, a: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
-+            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) ORDER BY created_at,id LIMIT 32")?;
++            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v6:'||i.id) ORDER BY created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
@@ -8479,7 +7866,7 @@ index dfe85c84..68323a55 100644
 +    pub fn sync_summary(&self, a: &str) -> Result<Value> {
 +        self.control(a,|db|{
 +            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
-+            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN 'sync-review-v4:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v5:'||i.id END")?;
++            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v6:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v5:'||i.id) THEN 'sync-review-v5:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN 'sync-review-v4:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v6:'||i.id END")?;
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
 +                let state:String=row.get(0)?;
@@ -8564,10 +7951,10 @@ index dfe85c84..68323a55 100644
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 00000000..016440a6
+index 00000000..3d606f4e
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,318 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -8653,7 +8040,7 @@ index 00000000..016440a6
 +                break;
 +            }
 +            count += 1;
-+            let index = format!("sync-review-v5:{id}");
++            let index = format!("sync-review-v6:{id}");
 +            if self
 +                .review_one(a, id, encrypted, &own, &mut own_proofs)
 +                .is_err()
@@ -8714,6 +8101,19 @@ index 00000000..016440a6
 +            {
 +                match self.adapt_history(a, &receipt, c, own, &markers, &mut reader) {
 +                    Ok((kind, reason)) => {
++                        let reason = if matches!(kind, "pat" | "template")
++                            && self
++                                .store
++                                .runtime(a, &format!("sync-review-v5:{id}"))?
++                                .is_some()
++                            && self
++                                .project_notice(a, &receipt, c, own, kind)
++                                .unwrap_or(false)
++                        {
++                            None
++                        } else {
++                            reason
++                        };
 +                        models += 1;
 +                        types.push((i, kind));
 +                        if reason.is_some()
@@ -8749,6 +8149,8 @@ index 00000000..016440a6
 +                                | "preferences"
 +                                | "group_snapshot"
 +                                | "remark_conflict"
++                                | "pat"
++                                | "template"
 +                        ) {
 +                            if kind == "inactive_thread" {
 +                                no_change += 1;
@@ -8873,10 +8275,10 @@ index 00000000..016440a6
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 00000000..1753bb61
+index 00000000..763285b3
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,1368 @@
+@@ -0,0 +1,1675 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -9566,6 +8968,282 @@ index 00000000..1753bb61
 +        Ok(cards)
 +    }
 +}
++// Historical inbound notifications only. No events, network requests or session writes.
++const PAT_TYPE: i64 = (62 << 32) | 49;
++fn notice_text(
++    m: &AddMessage,
++    own: &str,
++    pat: bool,
++    mut label: impl FnMut(&str) -> String,
++) -> Result<(String, String, String)> {
++    ensure!(
++        m.message_type == 10002
++            && !m.outgoing
++            && m.peer == m.from
++            && m.from != own
++            && m.to == own
++            && m.content.len() <= 1024 * 1024,
++        "direction"
++    );
++    let room = m.peer.ends_with("@chatroom");
++    let xml = std::str::from_utf8(&m.content)?;
++    let doc = roxmltree::Document::parse(if room {
++        xml.strip_prefix(&format!("{}:\n", m.peer))
++            .context("room")?
++    } else {
++        xml
++    })?;
++    let root = doc.root_element();
++    let ty = if pat { "pat" } else { "sysmsgtemplate" };
++    ensure!(
++        root.has_tag_name("sysmsg")
++            && root.attribute("type") == Some(ty)
++            && root.children().filter(|n| n.is_element()).count() == 1,
++        "unexpected control"
++    );
++    let node = field(root, ty)?;
++    let mut values = BTreeMap::new();
++    let mut info = String::new();
++    let escape = |s: &str| {
++        s.replace('&', "&amp;")
++            .replace('<', "&lt;")
++            .replace('>', "&gt;")
++    };
++    let (template, left, right, to) = if pat {
++        let from = text(node, "fromusername")?;
++        let target = text(node, "pattedusername")?;
++        let chat = text(node, "chatusername")?;
++        ensure!(
++            from != own
++                && if room {
++                    chat == m.peer
++                } else {
++                    from == m.peer && target == own && chat == own
++                },
++            "foreign pat"
++        );
++        for id in [from, target] {
++            ensure!(
++                !id.is_empty() && id.len() <= 512 && !id.chars().any(char::is_control),
++                "pat id"
++            );
++            values.insert(id, if id == own { "我".into() } else { label(id) });
++        }
++        text(node, "patsuffixversion")?.parse::<u64>()?;
++        for name in [
++            "fromusername",
++            "chatusername",
++            "pattedusername",
++            "patsuffix",
++            "patsuffixversion",
++            "template",
++        ] {
++            info.push_str(&format!("<{name}>{}</{name}>", escape(text(node, name)?)));
++        }
++        (text(node, "template")?, "${", "}", chat)
++    } else {
++        let t = field(node, "content_template")?;
++        ensure!(
++            matches!(
++                t.attribute("type"),
++                Some(
++                    "tmpl_type_profile"
++                        | "tmpl_type_profilewithrevoke"
++                        | "tmpl_type_profilewithrevokeqrcode"
++                )
++            ),
++            "unknown template"
++        );
++        for link in field(t, "link_list")?.children().filter(|n| n.is_element()) {
++            ensure!(link.has_tag_name("link"), "link");
++            let name = link.attribute("name").context("name")?;
++            let value = match link.attribute("type") {
++                Some("link_plain") => text(link, "plain")?.to_owned(),
++                Some("link_profile") => {
++                    let mut names = Vec::new();
++                    for member in field(link, "memberlist")?
++                        .children()
++                        .filter(|n| n.is_element())
++                    {
++                        ensure!(member.has_tag_name("member"), "member");
++                        let id = text(member, "username")?;
++                        let nick = text(member, "nickname")?;
++                        names.push(if nick.is_empty() { id } else { nick });
++                    }
++                    let sep = if link.children().any(|n| n.has_tag_name("separator")) {
++                        text(link, "separator")?
++                    } else {
++                        ""
++                    };
++                    ensure!(names.len() <= 256 && sep.len() <= 32, "separator");
++                    names.join(sep)
++                }
++                _ => bail!("unsupported link"),
++            };
++            ensure!(
++                !name.is_empty() && !value.is_empty() && values.insert(name, value).is_none(),
++                "duplicate link"
++            );
++        }
++        (text(t, "template")?, "$", "$", own)
++    };
++    let mut title = String::new();
++    let mut rest = template;
++    let mut count = 0;
++    while let Some((head, tail)) = rest.split_once(left) {
++        let (id, end) = tail.split_once(right).context("placeholder")?;
++        title.push_str(head);
++        title.push_str(values.get(id).context("unknown placeholder")?);
++        ensure!(title.len() <= 4096, "notice length");
++        rest = end;
++        count += 1;
++    }
++    title.push_str(rest);
++    let title = title.trim().to_owned();
++    ensure!(
++        count > 0
++            && !title.is_empty()
++            && title.len() <= 4096
++            && !title.starts_with('<')
++            && !title.chars().any(char::is_control),
++        "invalid title"
++    );
++    let content = if pat {
++        format!("<msg><appmsg appid=\"\" sdkver=\"0\"><title>{}</title><type>62</type><patinfo>{info}</patinfo></appmsg><fromusername></fromusername></msg>",escape(&title))
++    } else {
++        title.clone()
++    };
++    Ok((title, content, to.into()))
++}
++impl Core {
++    pub(super) fn project_notice(
++        &self,
++        a: &str,
++        k: &str,
++        c: &SyncCommand,
++        own: &str,
++        kind: &str,
++    ) -> Result<bool> {
++        use wechat_profile::{MessageProjection, RawFields, SqlValue};
++        let m = wechat_protocol::wire::decode_add_message(&c.payload, own)?;
++        let sid = m.server_message_id.as_deref().context("notice id")?;
++        let seq = m.server_sequence.context("notice sequence")?;
++        ensure!(
++            self.store.recall_marker(a, &m.peer, sid)?.is_none(),
++            "recalled"
++        );
++        let pat = kind == "pat";
++        let ty = if pat { PAT_TYPE } else { 10000 };
++        let (loc, keys) = self.profile_location_keys(a)?;
++        let opts = self.write_options(a, k)?;
++        let stage = format!("history-notice-v1:{k}");
++        let digest = format!("{:x}", Sha256::digest(&c.payload));
++        let existing = wechat_profile::find_projected_message(&loc, &keys, &m.peer, sid, &opts)?;
++        if self.store.runtime(a, &stage)?.is_none() {
++            ensure!(existing.is_none(), "unknown existing message");
++            let reader = self.profile_reader(a)?;
++            let room = m.peer.ends_with("@chatroom");
++            let (title, content, to) = notice_text(&m, own, pat, |id| {
++                if room {
++                    if let Ok(page) = reader.group_members(
++                        &m.peer,
++                        &wechat_profile::ListQuery {
++                            search: Some(id.into()),
++                            ..Default::default()
++                        },
++                    ) {
++                        if let Some(member) = page
++                            .items
++                            .into_iter()
++                            .find(|v| v.username == id && !v.label.is_empty())
++                        {
++                            return member.label;
++                        }
++                    }
++                }
++                reader
++                    .contacts(&wechat_profile::ListQuery {
++                        search: Some(id.into()),
++                        ..Default::default()
++                    })
++                    .ok()
++                    .and_then(|p| p.items.into_iter().find(|v| v.username == id))
++                    .map(|v| v.label)
++                    .filter(|v| !v.is_empty())
++                    .unwrap_or_else(|| id.into())
++            })?;
++            let sort = wechat_profile::choose_message_sort_sequence(
++                &loc,
++                &keys,
++                &m.peer,
++                sid,
++                m.created_at as i64,
++                &opts,
++            )?;
++            let mut fields = RawFields::new();
++            let src = m.msgsource.as_deref().unwrap_or_default();
++            let (source, flag) = match std::str::from_utf8(src) {
++                Ok(s) if pat => (SqlValue::Text(s.into()), 0),
++                _ => (wechat_profile::compressed_profile_field(src)?, 4),
++            };
++            for (name, val) in [
++                ("local_type", ty),
++                ("sort_seq", sort),
++                ("create_time", m.created_at as i64),
++                ("status", m.numbered6 as i64),
++                ("upload_status", 0),
++                ("download_status", 0),
++                ("server_seq", seq as i64),
++                ("origin_source", if pat { 0 } else { 2 }),
++                ("WCDB_CT_message_content", if pat { 4 } else { 0 }),
++                ("WCDB_CT_source", flag),
++            ] {
++                fields.insert(name.into(), SqlValue::Integer(val.to_string()));
++            }
++            fields.insert("source".into(), source);
++            fields.insert("compress_content".into(), SqlValue::Text(String::new()));
++            fields.insert(
++                "message_content".into(),
++                if pat {
++                    wechat_profile::compressed_profile_field(content.as_bytes())?
++                } else {
++                    SqlValue::Text(content)
++                },
++            );
++            let input = MessageProjection {
++                peer: m.peer.clone(),
++                sender: if room { String::new() } else { m.from.clone() },
++                from: m.from.clone(),
++                to,
++                server_message_id: sid.into(),
++                fields,
++                packed_other_fields: if pat { vec![] } else { vec![88, 0] },
++            };
++            let bytes = serde_json::to_vec(&(own, &digest, title, input))?;
++            self.store
++                .insert_history(a, &stage, &self.vault.seal(a, &stage, &bytes)?)?;
++        }
++        let raw = self.store.runtime(a, &stage)?.context("missing notice")?;
++        let (who, hash, title, input): (String, String, String, MessageProjection) =
++            serde_json::from_slice(&self.vault.open_record(a, &stage, &raw)?)?;
++        ensure!(
++            who == own && hash == digest && input.peer == m.peer && input.server_message_id == sid,
++            "notice conflict"
++        );
++        let source =
++            wechat_profile::apply_message_projection(&loc, &keys, &input, &opts)?.source_id;
++        let reader = self.profile_reader(a)?;
++        let row = reader.message(&source, Some(own))?;
++        ensure!(
++            row.server_message_id.as_deref() == Some(sid)
++                && row.peer == Some(m.peer)
++                && row.local_type == ty.to_string()
++                && row.create_time == m.created_at as i64,
++            "notice readback"
++        );
++        Ok(self.normalize_recalled(a, row, Some(own), reader.generation())?["body"] == title)
++    }
++}
 +fn missing_session(read: &Value) -> bool {
 +    read == &json!({"outcome":"missing_session","projection":{"sessionPresent":false,
 +    "removedUnreadRows":0,"unreadCountBefore":0,"unreadCountAfter":0,
@@ -10152,6 +9830,37 @@ index 00000000..1753bb61
 +            assert!(parse(&bad).is_err());
 +        }
 +    }
++    #[test]
++    fn pat_binds_direct_participants_and_escapes_labels() {
++        let body = r#"<sysmsg type="pat"><pat><fromusername>peer</fromusername><chatusername>self</chatusername><pattedusername>self</pattedusername><patsuffix></patsuffix><patsuffixversion>1</patsuffixversion><template>${peer} tapped ${self}</template></pat></sysmsg>"#;
++        let (title, content, _) =
++            notice_text(&msg(10002, body), "self", true, |_| "A<A&B>".into()).unwrap();
++        assert_eq!(title, "A<A&B> tapped 我");
++        assert!(content.contains("&lt;A&amp;B&gt;"));
++        for invalid in [
++            body.replace("${peer}", "${other}"),
++            body.replace(">self<", ">other<"),
++            body.replace("</sysmsg>", "<control_command/></sysmsg>"),
++        ] {
++            assert!(notice_text(&msg(10002, &invalid), "self", true, |_| "A".into()).is_err());
++        }
++    }
++    #[test]
++    fn template_is_single_pass_and_rejects_unknown_links() {
++        let body = r#"<sysmsg type="sysmsgtemplate"><sysmsgtemplate><content_template type="tmpl_type_profile"><template>$a$ / $b$</template><link_list><link name="a" type="link_plain"><plain>$b$</plain></link><link name="b" type="link_profile"><memberlist><member><username>p</username><nickname>A</nickname></member></memberlist></link></link_list></content_template></sysmsgtemplate></sysmsg>"#;
++        assert_eq!(
++            notice_text(&msg(10002, body), "self", false, |_| unreachable!())
++                .unwrap()
++                .0,
++            "$b$ / A"
++        );
++        for invalid in [
++            body.replace("link_plain", "link_url"),
++            body.replace("name=\"a\"", "name=\"b\""),
++        ] {
++            assert!(notice_text(&msg(10002, &invalid), "self", false, |_| unreachable!()).is_err());
++        }
++    }
 +    fn msg(kind: i32, body: &str) -> AddMessage {
 +        let outgoing = kind == 51;
 +        AddMessage {
@@ -10246,10 +9955,45 @@ index 00000000..1753bb61
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-profile/src/projection.rs b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
-index c397799c..83dddf9d 100644
+index c397799c..e34b3f03 100644
 --- a/packages/native-client-rust/crates/wechat-profile/src/projection.rs
 +++ b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
-@@ -584,9 +584,22 @@ pub fn apply_message_projection(
+@@ -495,7 +495,14 @@ pub fn apply_message_projection(
+     options: &WriteOptions,
+ ) -> Result<AppliedMessage> {
+     ownership(location, keys, options)?;
+-    for s in [&input.peer, &input.sender, &input.from, &input.to] {
++    let room_notice = input.sender.is_empty()
++        && input.peer == input.from
++        && input.peer.ends_with("@chatroom")
++        && matches!(input.fields.get("local_type"),Some(SqlValue::Integer(v)) if (v=="10000"&&input.to!=input.peer)||(v==&((62i64<<32)|49).to_string()&&input.to==input.peer));
++    if !room_notice {
++        identity(&input.sender)?;
++    }
++    for s in [&input.peer, &input.from, &input.to] {
+         identity(s)?
+     }
+     let sid = input
+@@ -515,7 +522,17 @@ pub fn apply_message_projection(
+     crate::writer::require_single_message_shard(location)?;
+     let mut c = open_write(location, &db, keys, options.allow_plaintext)?;
+     let tx = c.transaction()?;
+-    let sender = map_id(&tx, "Name2Id", "user_name", &input.sender)?;
++    let sender = if room_notice {
++        tx.execute(
++            "INSERT INTO Name2Id(user_name) VALUES('') ON CONFLICT(user_name) DO NOTHING",
++            [],
++        )?;
++        tx.query_row("SELECT rowid FROM Name2Id WHERE user_name=''", [], |r| {
++            r.get::<_, i64>(0)
++        })?
++    } else {
++        map_id(&tx, "Name2Id", "user_name", &input.sender)?
++    };
+     let from = map_id(&tx, "Name2Id", "user_name", &input.from)?;
+     let to = map_id(&tx, "Name2Id", "user_name", &input.to)?;
+     tx.execute_batch(
+@@ -584,9 +601,22 @@ pub fn apply_message_projection(
      }
      let (local, inserted) = if let Some(id) = ids.first() {
          let cols = fields.keys().cloned().collect::<Vec<_>>();
@@ -10274,7 +10018,7 @@ index c397799c..83dddf9d 100644
              return Err(ProfileError::InvalidMetadata);
          }
          (*id, false)
-@@ -1446,3 +1459,316 @@ pub fn apply_message_session_projection(
+@@ -1446,3 +1476,316 @@ pub fn apply_message_session_projection(
      tx.commit()?;
      Ok(())
  }
@@ -10592,10 +10336,10 @@ index c397799c..83dddf9d 100644
 +    Ok((true, avatar().unwrap_or(false)))
 +}
 diff --git a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
-index ae3cf67f..4f208e5e 100644
+index ae3cf67f..dec8e8e0 100644
 --- a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
 +++ b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
-@@ -809,3 +809,248 @@ fn sparse_contact_and_native_roster_updates_preserve_opaque_fields_and_only_remo
+@@ -809,3 +809,273 @@ fn sparse_contact_and_native_roster_updates_preserve_opaque_fields_and_only_remo
      };
      assert!(apply_native_roster_patch(&loc, &keys, &duplicate, &o).is_err());
  }
@@ -10843,4 +10587,29 @@ index ae3cf67f..4f208e5e 100644
 +            urls.unwrap().1.into()
 +        )
 +    );
++}
++
++#[test]
++fn anonymous_sender_is_limited_to_room_notices() {
++    let d = fixture();
++    let loc = ProfileLocation::new(d.path().join("account")).unwrap();
++    let keys = KeyFile::empty("account");
++    let o = options();
++    let mut input = message("room@chatroom", "", "77", 100);
++    input.from = input.peer.clone();
++    input.to = "self".into();
++    let write = |v: &MessageProjection| apply_message_projection(&loc, &keys, v, &o);
++    assert!(write(&input).is_err());
++    input
++        .fields
++        .insert("local_type".into(), SqlValue::Integer("10000".into()));
++    let row = write(&input).unwrap();
++    assert_eq!(row.source_id, write(&input).unwrap().source_id);
++    input
++        .fields
++        .insert("message_content".into(), SqlValue::Text("changed".into()));
++    assert!(write(&input).is_err());
++    input.peer = "peer".into();
++    input.from = "peer".into();
++    assert!(write(&input).is_err());
 +}
