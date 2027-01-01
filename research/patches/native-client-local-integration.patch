@@ -8355,7 +8355,7 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c84..dccdd6eb 100644
+index dfe85c84..54fe533e 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
 @@ -511,6 +511,10 @@ impl Store {
@@ -8364,7 +8364,7 @@ index dfe85c84..dccdd6eb 100644
          self.control(account, |db| {
 +            db.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v3:{id}")],
++                [format!("sync-review-v4:{id}")],
 +            )?;
              db.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
              Ok(())
@@ -8414,7 +8414,7 @@ index dfe85c84..dccdd6eb 100644
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
          let grant = store
-@@ -849,3 +891,130 @@ mod tests {
+@@ -849,3 +891,133 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -8426,7 +8426,7 @@ index dfe85c84..dccdd6eb 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v3:{id}"), info],
++                params![format!("sync-review-v4:{id}"), info],
 +            )?;
 +            if complete {
 +                tx.execute(
@@ -8455,7 +8455,10 @@ index dfe85c84..dccdd6eb 100644
 +        })
 +    }
 +    pub fn insert_history(&self, a: &str, key: &str, raw: &[u8]) -> Result<()> {
-+        anyhow::ensure!(key.starts_with("history-v1:"), "not a history key");
++        anyhow::ensure!(
++            key.starts_with("history-v1:") || key.starts_with("text-before-v1:projected:"),
++            "not a history key"
++        );
 +        self.control(a, |db| {
 +            db.execute(
 +                "INSERT OR IGNORE INTO runtime(key,value) VALUES(?1,?2)",
@@ -8466,7 +8469,7 @@ index dfe85c84..dccdd6eb 100644
 +    }
 +    pub fn review_queue(&self, a: &str) -> Result<Vec<(String, Vec<u8>)>> {
 +        self.control(a,|db|{
-+            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) ORDER BY created_at,id LIMIT 32")?;
++            let mut q=db.prepare("SELECT id,payload FROM apply_intents i WHERE state='blocked' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) ORDER BY created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
@@ -8474,7 +8477,7 @@ index dfe85c84..dccdd6eb 100644
 +    pub fn sync_summary(&self, a: &str) -> Result<Value> {
 +        self.control(a,|db|{
 +            let mut counts=serde_json::json!({"complete":0,"partial":0,"deferred":0,"review":0,"pending":0,"duplicates":0,"session":0,"system":0,"profile":0,"contacts":0,"models":0,"verified":0,"exceptions":0,"unparsed":0,"noChange":0,"reasons":{}});
-+            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v3:'||i.id END")?;
++            let mut q=db.prepare("SELECT state,r.value FROM apply_intents i LEFT JOIN runtime r ON r.key=CASE WHEN i.state='projected' AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v4:'||i.id) THEN CASE WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v3:'||i.id) THEN 'sync-review-v3:'||i.id WHEN EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v2:'||i.id) THEN 'sync-review-v2:'||i.id ELSE 'sync-review-v1:'||i.id END ELSE 'sync-review-v4:'||i.id END")?;
 +            let mut rows=q.query([])?;
 +            while let Some(row)=rows.next()?{
 +                let state:String=row.get(0)?;
@@ -8547,10 +8550,10 @@ index dfe85c84..dccdd6eb 100644
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 00000000..726da67b
+index 00000000..d8f3663b
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,271 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -8635,7 +8638,7 @@ index 00000000..726da67b
 +                break;
 +            }
 +            count += 1;
-+            let index = format!("sync-review-v3:{id}");
++            let index = format!("sync-review-v4:{id}");
 +            if self.review_one(a, id, encrypted, &own).is_err() {
 +                self.store.put_runtime(
 +                    a,
@@ -8695,13 +8698,17 @@ index 00000000..726da67b
 +                            dependencies.push((i, reason));
 +                        } else if matches!(
 +                            kind,
-+                            "thread_enter" | "thread_exit" | "remark_verified" | "inactive_thread"
++                            "thread_enter"
++                                | "thread_exit"
++                                | "remark_verified"
++                                | "inactive_thread"
++                                | "security"
 +                        ) {
 +                            if kind == "inactive_thread" {
 +                                no_change += 1;
 +                            }
 +                            // Require an observed read, a proven absent session with no writes,
-+                            // or equality of all controlled contact fields.
++                            // verified text safety metadata or matching contact fields.
 +                            let proof =
 +                                format!("local-effect-v1:{kind}:{:x}", Sha256::digest(&c.payload));
 +                            if let Some(previous) = markers.get(&receipt) {
@@ -8820,10 +8827,10 @@ index 00000000..726da67b
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 00000000..ded53355
+index 00000000..e2fa10fc
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,829 @@
+@@ -0,0 +1,1014 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -9032,6 +9039,145 @@ index 00000000..ded53355
 +    Ok((name, json!(map)))
 +}
 +
++// Admit only the observed plain-text fold format. Reject any non-empty
++// extension, warning, file rule, target ambiguity or cross-thread instruction.
++fn text_fold_target(msg: &AddMessage, own: &str) -> Result<String> {
++    ensure!(
++        msg.message_type == 10002
++            && !msg.outgoing
++            && msg.to == own
++            && msg.content.len() <= 65536
++            && msg.created_at > 0,
++        "direction"
++    );
++    let raw = if msg.from.ends_with("@chatroom") {
++        msg.content
++            .strip_prefix(format!("{}:\n", msg.from).as_bytes())
++            .context("room prefix")?
++    } else {
++        sync_projection::envelope(msg)?.1
++    };
++    let doc = roxmltree::Document::parse_with_options(
++        std::str::from_utf8(raw)?,
++        roxmltree::ParsingOptions {
++            nodes_limit: 512,
++            ..Default::default()
++        },
++    )?;
++    let root = doc.root_element();
++    ensure!(
++        root.has_tag_name("sysmsg")
++            && root.attribute("type") == Some("secmsg")
++            && root
++                .descendants()
++                .filter(|v| v.is_element())
++                .all(|v| v.tag_name().namespace().is_none())
++            && root.children().filter(|v| v.is_element()).count() == 1,
++        "root"
++    );
++    let item = field(root, "secmsg")?;
++    ensure!(
++        text(item, "session")? == msg.peer
++            && msg.peer == msg.from
++            && !msg.peer.is_empty()
++            && msg.peer != own,
++        "foreign session"
++    );
++    for name in ["session", "newmsgid"] {
++        let child = field(item, name)?;
++        ensure!(
++            child.children().count() == 1 && child.attributes().len() == 0,
++            "ambiguous target"
++        );
++    }
++    let id = text(item, "newmsgid")?;
++    let n = id.parse::<u64>()?;
++    ensure!(n > 0 && n.to_string() == id, "invalid server id");
++    let node = field(item, "sec_msg_node")?;
++    let fields = [
++        "sfn",
++        "fd",
++        "show-h5",
++        "clip-len",
++        "share-tip-wording",
++        "share-tip-url",
++        "fold-reduce",
++        "block-range",
++        "media-to-emoji",
++        "bubble-type",
++        "preview-type",
++        "url-click-type",
++        "sec-ctrl-flag",
++        "fr-type",
++        "risk-file-flag",
++        "risk-file-md5-list",
++        "risk-warning-url",
++        "unread-media-expired",
++    ];
++    ensure!(
++        item.children().filter(|v| v.is_element()).count() == 3
++            && node.children().filter(|v| v.is_element()).count() == fields.len(),
++        "unexpected security metadata"
++    );
++    for name in fields {
++        let leaf = field(node, name)?;
++        ensure!(
++            leaf.attributes().len() == 0 && leaf.children().count() <= 1,
++            "ambiguous leaf"
++        );
++        let value = text(node, name)?;
++        ensure!(
++            match name {
++                "fold-reduce" => value == "1",
++                "risk-file-md5-list" | "risk-warning-url" | "share-tip-url"
++                | "share-tip-wording" | "fd" | "show-h5" => value.is_empty(),
++                _ => matches!(value, "0" | ""),
++            },
++            "unsupported safety setting"
++        );
++    }
++    Ok(id.to_owned())
++}
++impl Core {
++    fn project_fold(&self, a: &str, k: &str, c: &SyncCommand, own: &str) -> Result<bool> {
++        use base64::Engine;
++        let msg = wechat_protocol::wire::decode_add_message(&c.payload, own)?;
++        let sid = text_fold_target(&msg, own)?;
++        if self.store.recall_marker(a, &msg.peer, &sid)?.is_some() {
++            return Ok(false);
++        }
++        let (location, keys) = self.profile_location_keys(a)?;
++        let opts = self.write_options(a, k)?;
++        let key = format!("text-before-v1:{k}");
++        Ok(wechat_profile::project_text_fold(
++            &location,
++            &keys,
++            &msg.peer,
++            &sid,
++            msg.created_at,
++            &opts,
++            |row, old| {
++                let save = || -> Result<bool> {
++                    let expected = serde_json::to_vec(
++                        &json!({"account":own,"source":row,"server":sid,"thread":msg.peer,
++                    "control":format!("{:x}",Sha256::digest(&c.payload)),
++                    "column":base64::engine::general_purpose::STANDARD.encode(old)}),
++                    )?;
++                    if self.store.runtime(a, &key)?.is_none() {
++                        self.store.insert_history(
++                            a,
++                            &key,
++                            &self.vault.seal(a, &key, &expected)?,
++                        )?;
++                    }
++                    let raw = self.store.runtime(a, &key)?.context("missing original")?;
++                    Ok(*self.vault.open_record(a, &key, &raw)? == expected)
++                };
++                save().unwrap_or(false)
++            },
++        )?)
++    }
++}
 +fn missing_session(read: &Value) -> bool {
 +    read == &json!({"outcome":"missing_session","projection":{"sessionPresent":false,
 +    "removedUnreadRows":0,"unreadCountBefore":0,"unreadCountAfter":0,
@@ -9484,6 +9630,9 @@ index 00000000..ded53355
 +            );
 +            return Ok((kind, None));
 +        }
++        if kind == "security" && self.project_fold(a, k, c, own).unwrap_or(false) {
++            return Ok((kind, None));
++        }
 +        Ok((kind, Some(dependency(kind, c, own, &body)?)))
 +    }
 +}
@@ -9559,6 +9708,49 @@ index 00000000..ded53355
 +            Value::Null
 +        )
 +        .is_err());
++    }
++    #[test]
++    fn fold_target_rejects_warning_ambiguity_and_foreign_chats() {
++        let mut xml = String::from(
++            r#"<sysmsg type="secmsg"><secmsg><session>peer</session><newmsgid>45</newmsgid><sec_msg_node>"#,
++        );
++        for key in [
++            "sfn",
++            "fd",
++            "show-h5",
++            "clip-len",
++            "share-tip-wording",
++            "share-tip-url",
++            "fold-reduce",
++            "block-range",
++            "media-to-emoji",
++            "bubble-type",
++            "preview-type",
++            "url-click-type",
++            "sec-ctrl-flag",
++            "fr-type",
++            "risk-file-flag",
++            "risk-file-md5-list",
++            "risk-warning-url",
++            "unread-media-expired",
++        ] {
++            let value = if key == "fold-reduce" { "1" } else { "" };
++            xml.push_str(&format!("<{key}>{value}</{key}>"));
++        }
++        xml.push_str("</sec_msg_node></secmsg></sysmsg>");
++        let parse = |s: &str| text_fold_target(&msg(10002, s), "self");
++        assert_eq!(parse(&xml).unwrap(), "45");
++        for bad in [
++            xml.replace("peer", "other"),
++            xml.replace("45", "0"),
++            xml.replace(">1<", ">0<"),
++            xml.replace("</risk-warning-url>", "test</risk-warning-url>"),
++            xml.replace("</risk-file-flag>", "1</risk-file-flag>"),
++            xml.replace("</session>", "</session><session>peer</session>"),
++            xml.replace("</sec_msg_node>", "<other/></sec_msg_node>"),
++        ] {
++            assert!(parse(&bad).is_err());
++        }
 +    }
 +    fn msg(kind: i32, body: &str) -> AddMessage {
 +        let outgoing = kind == 51;
@@ -9652,4 +9844,225 @@ index 00000000..ded53355
 +        c.id = 99;
 +        assert!(account_model(&c, "self").is_err());
 +    }
++}
+diff --git a/packages/native-client-rust/crates/wechat-profile/src/projection.rs b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
+index c397799c..deb3914a 100644
+--- a/packages/native-client-rust/crates/wechat-profile/src/projection.rs
++++ b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
+@@ -584,9 +584,22 @@ pub fn apply_message_projection(
+     }
+     let (local, inserted) = if let Some(id) = ids.first() {
+         let cols = fields.keys().cloned().collect::<Vec<_>>();
+-        if row_values(&tx, &table, &cols, "local_id", &Value::Integer(*id))?.as_ref()
+-            != Some(&fields)
++        let actual = row_values(&tx, &table, &cols, "local_id", &Value::Integer(*id))?;
++        if actual.as_ref() != Some(&fields)
++            && fields.get("local_type") == Some(&SqlValue::Integer("1".into()))
+         {
++            // Exact replay of the original text after the independent fold update.
++            if let Some(SqlValue::Blob(value)) = fields.get("packed_info_data") {
++                let original = STANDARD
++                    .decode(value)
++                    .map_err(|_| ProfileError::InvalidMetadata)?;
++                fields.insert(
++                    "packed_info_data".into(),
++                    SqlValue::Blob(STANDARD.encode(folded_text(&original)?)),
++                );
++            }
++        }
++        if actual.as_ref() != Some(&fields) {
+             return Err(ProfileError::InvalidMetadata);
+         }
+         (*id, false)
+@@ -1446,3 +1459,100 @@ pub fn apply_message_session_projection(
+     tx.commit()?;
+     Ok(())
+ }
++
++// secmsg text-only fold result. Preserve the original packed bytes verbatim;
++// never replace existing safety metadata or process a file/resource here.
++// MessageSecurity wire layout follows agent-wechat 06ecc2f2 message_security.rs.
++const TEXT_FOLD: &[u8] = &[
++    66, 18, 8, 0, 16, 0, 24, 0, 32, 0, 42, 0, 50, 0, 56, 1, 64, 0, 72, 0,
++];
++
++fn folded_text(original: &[u8]) -> Result<Vec<u8>> {
++    let fields = proto_chunks(original)?;
++    if fields.iter().any(|c| c.field == 8)
++        || original.len() > 1024 * 1024 - TEXT_FOLD.len()
++        || ![1, 2].into_iter().all(|n| {
++            fields
++                .iter()
++                .filter(|c| c.field == n && c.wire == 0)
++                .count()
++                == 1
++        })
++    {
++        return Err(ProfileError::InvalidMetadata);
++    }
++    let mut next = original.to_vec();
++    next.extend_from_slice(TEXT_FOLD);
++    Ok(next)
++}
++
++/// Record only the validated text fold result on an unambiguous plain text row.
++/// No weakening an existing warning. The exclusive owner retains the source
++/// control, and makes a durable copy of the old column before permitting a write.
++pub fn project_text_fold(
++    location: &ProfileLocation,
++    keys: &KeyFile,
++    peer: &str,
++    server: &str,
++    at: u32,
++    options: &WriteOptions,
++    preserve: impl FnOnce(&SourceMessageId, &[u8]) -> bool,
++) -> Result<bool> {
++    let Some(row) = find_projected_message(location, keys, peer, server, options)? else {
++        return Ok(false);
++    };
++    let sid = server
++        .parse::<u64>()
++        .map_err(|_| ProfileError::InvalidQuery)? as i64;
++    let local = row
++        .local_id
++        .parse::<i64>()
++        .map_err(|_| ProfileError::InvalidQuery)?;
++    let resources = find_database(location, "message_resource.db")?;
++    let r = open_write(location, &resources, keys, options.allow_plaintext)?;
++    check_known_table(&r, "MessageResourceInfo")?;
++    if r.query_row(
++        "SELECT EXISTS(SELECT 1 FROM MessageResourceInfo WHERE message_svr_id=?1)",
++        [sid],
++        |r| r.get::<_, bool>(0),
++    )? {
++        return Ok(false);
++    }
++    let mut db = open_write(location, &row.database, keys, options.allow_plaintext)?;
++    let table = quote_identifier(&row.table);
++    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
++    if tx.query_row(
++        &format!("SELECT count(*) FROM {table} WHERE server_id=?1"),
++        [sid],
++        |r| r.get::<_, i64>(0),
++    )? != 1
++    {
++        return Ok(false);
++    }
++    let query=format!("SELECT packed_info_data FROM {table} WHERE server_id=?1 AND local_id=?2 AND local_type=1 AND create_time BETWEEN 1 AND ?3 AND typeof(message_content)='text' AND length(message_content)>0");
++    let Some(raw) = tx
++        .query_row(&query, params![sid, local, at], |r| r.get::<_, Vec<u8>>(0))
++        .optional()?
++    else {
++        return Ok(false);
++    };
++    let chunks = proto_chunks(&raw)?;
++    let mut security = chunks.iter().filter(|c| c.field == 8);
++    let original = if let Some(saved) = security.next() {
++        if saved.raw != TEXT_FOLD || security.next().is_some() || !raw.ends_with(TEXT_FOLD) {
++            return Ok(false);
++        }
++        &raw[..raw.len() - TEXT_FOLD.len()]
++    } else {
++        raw.as_slice()
++    };
++    let wanted = folded_text(original)?;
++    if !preserve(&row, original) {
++        return Ok(false);
++    }
++    if raw!=wanted && tx.execute(&format!("UPDATE {table} SET packed_info_data=?1 WHERE local_id=?2 AND server_id=?3 AND packed_info_data=?4"),
++        params![wanted,local,sid,raw])?!=1{return Err(ProfileError::InvalidMetadata)}
++    tx.commit()?;
++    let saved = db.query_row(&query, params![sid, local, at], |r| r.get::<_, Vec<u8>>(0))?;
++    Ok(saved == wanted)
++}
+diff --git a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
+index ae3cf67f..3a970835 100644
+--- a/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
++++ b/packages/native-client-rust/crates/wechat-profile/tests/projection.rs
+@@ -809,3 +809,86 @@ fn sparse_contact_and_native_roster_updates_preserve_opaque_fields_and_only_remo
+     };
+     assert!(apply_native_roster_patch(&loc, &keys, &duplicate, &o).is_err());
+ }
++
++#[test]
++fn text_fold_is_append_only_and_requires_identity_and_preservation() {
++    let d = fixture();
++    let loc = ProfileLocation::new(d.path().join("account")).unwrap();
++    let keys = KeyFile::empty("account");
++    let o = options();
++    let resource = d
++        .path()
++        .join("account/db_storage/message/message_resource.db");
++    let r = Connection::open(resource).unwrap();
++    r.execute_batch(include_str!("../src/layout/message_resource.db.sql"))
++        .unwrap();
++    for name in ["self", "peer"] {
++        apply_contact_patch(&loc, &keys, &contact(d.path(), name, name), &o).unwrap();
++    }
++    let input = message("peer", "peer", "7", 100);
++    let row = apply_message_projection(&loc, &keys, &input, &o)
++        .unwrap()
++        .source_id;
++    let db = Connection::open(d.path().join("account/db_storage/message/message_0.db")).unwrap();
++    let get = || {
++        db.query_row(
++            &format!(
++                "SELECT packed_info_data FROM {} WHERE server_id=7",
++                row.table
++            ),
++            [],
++            |r| r.get::<_, Vec<u8>>(0),
++        )
++        .unwrap()
++    };
++    let raw = get();
++    let run = |peer, at, save| {
++        project_text_fold(&loc, &keys, peer, "7", at, &o, |id, old| {
++            save && id == &row && old == raw
++        })
++        .unwrap()
++    };
++    assert!(!run("other", 101, true));
++    assert!(!run("peer", 99, true));
++    assert!(!run("peer", 101, false));
++    r.execute(
++        "INSERT INTO MessageResourceInfo(message_svr_id) VALUES(7)",
++        [],
++    )
++    .unwrap();
++    assert!(!run("peer", 101, true));
++    r.execute("DELETE FROM MessageResourceInfo WHERE message_svr_id=7", [])
++        .unwrap();
++    assert_eq!(get(), raw);
++    assert!(run("peer", 101, true));
++    let changed = get();
++    assert!(changed.starts_with(&raw));
++    assert_eq!(changed.len(), raw.len() + 20);
++    assert!(run("peer", 101, true));
++    assert_eq!(get(), changed);
++    assert!(
++        !apply_message_projection(&loc, &keys, &input, &o)
++            .unwrap()
++            .inserted
++    );
++    let mut conflict = changed.clone();
++    *conflict.last_mut().unwrap() = 1;
++    db.execute(
++        &format!("UPDATE {} SET packed_info_data=?1", row.table),
++        [&conflict],
++    )
++    .unwrap();
++    assert!(!run("peer", 101, true));
++    assert_eq!(get(), conflict);
++    assert!(apply_message_projection(&loc, &keys, &input, &o).is_err());
++    db.execute(
++        &format!(
++            "UPDATE {} SET local_type=10000,packed_info_data=?1",
++            row.table
++        ),
++        [&raw],
++    )
++    .unwrap();
++    assert!(!run("peer", 101, true));
++    assert_eq!(get(), raw);
 +}
