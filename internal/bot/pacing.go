@@ -64,6 +64,13 @@ func (w *Worker) messageInTime(m linuxnative.Message, now time.Time) bool {
 		return false
 	}
 	age, limit := now.Sub(created), w.maxMessageAge()
+	if w.runtime != nil {
+		for _, item := range w.runtime.Inbox {
+			if item.Event.Data.MessageID == m.ID && item.Event.Data.Origin == "gap_history" {
+				return age <= w.config.MaxAge
+			}
+		}
+	}
 	if age <= limit {
 		return true
 	}

@@ -15,6 +15,7 @@ import (
 // model answers. Claims are saved before external calls; interrupted claims
 // are deliberately not replayed.
 type checkpoint struct {
+	Digest   string   `json:"digest,omitempty"`
 	Version  int      `json:"version"`
 	ServerID string   `json:"server_id"`
 	Account  string   `json:"account"`
@@ -23,6 +24,52 @@ type checkpoint struct {
 }
 
 func loadCheckpoint(path, server, account string) (checkpoint, bool, error) {
+	primary, ok, err := readCheckpoint(path, server, account)
+	copy, saved, other := readCheckpoint(path+".recovery", server, account)
+	if !saved && other == nil {
+		return primary, ok, err
+	}
+	if other != nil || copy.Digest == "" {
+		if ok && primary.Digest != "" {
+			return primary, true, nil
+		}
+		return checkpoint{}, false, errors.New("invalid checkpoint recovery")
+	}
+	if ok {
+		a, _ := strconv.ParseInt(primary.Cursor, 10, 64)
+		b, _ := strconv.ParseInt(copy.Cursor, 10, 64)
+		if a >= b {
+			return primary, true, nil
+		}
+	}
+	if err != nil {
+		// Never overwrite a different account or discard damaged evidence.
+		info, e := os.Stat(path)
+		if e != nil || info.Size() > 128<<10 {
+			return checkpoint{}, false, err
+		}
+		raw, e := os.ReadFile(path)
+		var prior checkpoint
+		if e != nil || len(raw) > 128<<10 || (json.Unmarshal(raw, &prior) == nil && (prior.ServerID != server || prior.Account != account)) {
+			return checkpoint{}, false, err
+		}
+		if e = os.WriteFile(path+".damaged-"+messageHash(string(raw)), raw, 0600); e != nil {
+			return checkpoint{}, false, e
+		}
+	}
+	if e := writeCheckpoint(path, copy); e != nil {
+		return checkpoint{}, false, e
+	}
+	return copy, true, nil
+}
+
+func (c checkpoint) checksum() string {
+	c.Digest = ""
+	raw, _ := json.Marshal(c)
+	return messageHash(string(raw))
+}
+
+func readCheckpoint(path, server, account string) (checkpoint, bool, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return checkpoint{Version: 1, ServerID: server, Account: account, Cursor: "0"}, false, nil
@@ -33,7 +80,7 @@ func loadCheckpoint(path, server, account string) (checkpoint, bool, error) {
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, (128<<10)+1))
 	var c checkpoint
-	if err != nil || len(b) > 128<<10 || json.Unmarshal(b, &c) != nil || c.Version != 1 || c.ServerID != server || c.Account != account || len(c.Seen) > 1024 {
+	if err != nil || len(b) > 128<<10 || json.Unmarshal(b, &c) != nil || (c.Digest != "" && c.checksum() != c.Digest) || c.Version != 1 || c.ServerID != server || c.Account != account || len(c.Seen) > 1024 {
 		return checkpoint{}, false, errors.New("bot checkpoint invalid or belongs to another daemon/account")
 	}
 	n, err := strconv.ParseInt(c.Cursor, 10, 64)
@@ -49,6 +96,13 @@ func loadCheckpoint(path, server, account string) (checkpoint, bool, error) {
 }
 
 func saveCheckpoint(path string, c checkpoint) error {
+	c.Digest = c.checksum()
+	if err := writeCheckpoint(path+".recovery", c); err != nil {
+		return err
+	}
+	return writeCheckpoint(path, c)
+}
+func writeCheckpoint(path string, c checkpoint) error {
 	b, err := json.Marshal(c)
 	if err != nil {
 		return errors.New("cannot encode bot checkpoint")

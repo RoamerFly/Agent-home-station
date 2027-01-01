@@ -34,6 +34,7 @@ type mediaSender interface {
 	SendMedia(context.Context, string, string, string) (linuxnative.ToolStatus, error)
 }
 type Config struct {
+	SyncProgress func(string, int, int)
 	// Bind native context to the active per-source worker checkpoint.
 	ScopeHistory          bool
 	HistoryStore          *companion.Store
@@ -214,14 +215,28 @@ func (w *Worker) Run(ctx context.Context) error {
 		return err
 	}
 	if !exists {
+		// A host may enqueue a media continuation before the first inbound
+		// scan. Only that pre-start queue can exist without a checkpoint.
+		if _, e := os.Stat(path + ".started"); !errors.Is(e, os.ErrNotExist) {
+			return errors.New("missing checkpoint for initialized worker")
+		}
+		if data, e := os.ReadFile(filepath.Join(w.config.StateDir, "messages-v2.json")); !errors.Is(e, os.ErrNotExist) {
+			var prior runtimeState
+			if e != nil || len(data) > 24<<20 || json.Unmarshal(data, &prior) != nil || prior.Server != server || prior.Account != w.source.Account() || len(prior.Media) == 0 || len(prior.Inbox)+len(prior.Deliveries)+len(prior.Plans)+len(prior.ReceiptChecks) != 0 {
+				return errors.New("missing checkpoint for existing message queue")
+			}
+		}
 		// Start at the current tail: initial history is never sent to a model.
-		for pages := 0; ; pages++ {
-			if pages >= 101 {
-				return errors.New("initial event history exceeds bound")
+		for {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			page, err := w.source.Events(ctx, state.Cursor)
 			if err != nil {
 				return err
+			}
+			if len(page.Items) >= 100 && page.NextCursor == state.Cursor {
+				return errors.New("native event history made no progress")
 			}
 			state.Cursor = page.NextCursor
 			if len(page.Items) < 100 {
@@ -234,6 +249,13 @@ func (w *Worker) Run(ctx context.Context) error {
 		w.config.Log("bot_started_history_skipped")
 	} else {
 		w.config.Log("bot_resumed_saved_cursor")
+	}
+	if _, e := os.Stat(path + ".started"); errors.Is(e, os.ErrNotExist) {
+		if e = atomicState(path+".started", true); e != nil {
+			return e
+		}
+	} else if e != nil {
+		return e
 	}
 	if w.config.Options != nil {
 		return w.runDurable(ctx, path, state)

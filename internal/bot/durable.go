@@ -100,6 +100,11 @@ func atomicState(path string, value any) error {
 	}
 	return syncDirectory(filepath.Dir(path))
 }
+func (w *Worker) reportSync(cursor string) {
+	if w.config.SyncProgress != nil && w.runtime != nil {
+		w.config.SyncProgress(cursor, len(w.runtime.Inbox), len(w.runtime.ReceiptChecks))
+	}
+}
 func (w *Worker) saveRuntime() error {
 	if w.runtime == nil {
 		return nil
@@ -620,6 +625,7 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 			w.waitGeneration(ctx, time.Second)
 			continue
 		}
+		w.reportSync(state.Cursor)
 		page, err := w.source.Events(ctx, state.Cursor)
 		if err != nil {
 			if ctx.Err() != nil {

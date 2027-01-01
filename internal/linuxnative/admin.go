@@ -18,7 +18,16 @@ type ReconnectStatus struct {
 	After   int64  `json:"after"`
 	Stopped string `json:"stopped"`
 }
+type SyncProgress struct {
+	Received int64 `json:"received"`
+	Chat     int64 `json:"chat"`
+	Latest   int64 `json:"latest"`
+	Recovery bool  `json:"recovery"`
+	Repaired bool  `json:"repaired"`
+	Floor    int64 `json:"floor"`
+}
 type SyncReview struct {
+	Progress      *SyncProgress  `json:"progress,omitempty"`
 	Queue         *int           `json:"queue,omitempty"`
 	Retained      *int           `json:"retained,omitempty"`
 	CursorPending *bool          `json:"cursorPending,omitempty"`
@@ -55,8 +64,9 @@ type Status struct {
 
 func (s *Sender) Status(ctx context.Context) (Status, error) {
 	var raw struct {
-		SyncReview     *SyncReview `json:"syncReview"`
-		CursorPending  *bool       `json:"pendingCursorProjection"`
+		Progress       *SyncProgress `json:"syncProgress"`
+		SyncReview     *SyncReview   `json:"syncReview"`
+		CursorPending  *bool         `json:"pendingCursorProjection"`
 		Reconnect      *ReconnectStatus
 		AutoConnect    *bool  `json:"autoConnect"`
 		Authenticated  *bool  `json:"authenticated"`
@@ -76,6 +86,7 @@ func (s *Sender) Status(ctx context.Context) (Status, error) {
 	authRequired := s.pushAuthRequired
 	s.pushMu.Unlock()
 	if raw.SyncReview != nil {
+		raw.SyncReview.Progress = raw.Progress
 		raw.SyncReview.CursorPending = raw.CursorPending
 	}
 	return Status{SyncReview: raw.SyncReview, Reconnect: raw.Reconnect, AutoConnect: raw.AutoConnect, PushAuthRequired: authRequired, Authenticated: raw.Authenticated != nil && *raw.Authenticated, Connection: raw.Connection, IncomingTransport: raw.Transport,

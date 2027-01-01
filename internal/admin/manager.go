@@ -107,6 +107,9 @@ type LogEntry struct {
 }
 
 type BotStatus struct {
+	Cursor    string `json:"event_cursor,omitempty"`
+	Inbox     int    `json:"inbox"`
+	Checking  int    `json:"checking_receipts"`
 	State     string `json:"state"`
 	LastEvent string `json:"last_event"`
 }
@@ -699,7 +702,21 @@ func (m *Manager) Close() error {
 	}
 	return err
 }
-func (m *Manager) setState(state string) { m.mu.Lock(); m.status.State = state; m.mu.Unlock() }
+func (m *Manager) reportSyncProgress(cursor string, inbox, checking int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.status.Cursor, m.status.Inbox, m.status.Checking = cursor, inbox, checking
+}
+func (m *Manager) setState(state string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if state == "running" && m.status.State != "running" {
+		m.status.Cursor = ""
+		m.status.Inbox = 0
+		m.status.Checking = 0
+	}
+	m.status.State = state
+}
 func (m *Manager) makeModel(c Config) (*deepseek.Client, error) {
 	if c.APIKey == "" {
 		return nil, errors.New("请先保存 API Key")
@@ -844,7 +861,7 @@ func (m *Manager) start(c Config) {
 			m.log("bot_saved_state_unavailable")
 			return
 		}
-		worker, err := bot.New(bot.Config{ScopeHistory: m.bridge != nil, HistoryStore: m.memory, BeforeSubmit: m.checkWechatSubmission, AuthorizeMediaAttempt: m.authorizeMediaAttempt, ObservationFailed: m.queueOwnerDetail, MediaRepairRequired: m.queueMediaRepair, BacklogSettled: m.settleBacklogReviews, AuthorizeThread: m.authorizeConversation, AgentTaskActive: m.agentTaskActive, AgentTaskReplyReady: m.taskReplyReady, AgentTask: m.claimAgentTask, AgentTaskDone: m.finishAgentTask, AgentTaskRetry: m.retryAgentTask, AgentTaskDelivery: m.updateAgentDelivery, Draining: m.draining, MediaSeeds: m.takeMediaSeeds, MediaSeedKnown: m.crossSeedKnown, MediaSeedAllowed: m.crossSeedAllowed, MediaSeedSettled: m.settleCrossMediaPart, MediaSeedReceipt: m.crossPartReceipt, MentionHistoryAllowed: m.mentionHistoryAllowed, StateDir: m.workerStateDir(c), ClosedRounds: closedRounds, SurfTask: m.claimSurf, SurfAllowed: m.surfAllowed, Options: &c.Behavior, Analyzer: mediaUnderstanding{manager: m}, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second, GroupRules: rules, Log: m.log, Record: m.record, Usage: func(thread, message string, u deepseek.Usage) {
+		worker, err := bot.New(bot.Config{SyncProgress: m.reportSyncProgress, ScopeHistory: m.bridge != nil, HistoryStore: m.memory, BeforeSubmit: m.checkWechatSubmission, AuthorizeMediaAttempt: m.authorizeMediaAttempt, ObservationFailed: m.queueOwnerDetail, MediaRepairRequired: m.queueMediaRepair, BacklogSettled: m.settleBacklogReviews, AuthorizeThread: m.authorizeConversation, AgentTaskActive: m.agentTaskActive, AgentTaskReplyReady: m.taskReplyReady, AgentTask: m.claimAgentTask, AgentTaskDone: m.finishAgentTask, AgentTaskRetry: m.retryAgentTask, AgentTaskDelivery: m.updateAgentDelivery, Draining: m.draining, MediaSeeds: m.takeMediaSeeds, MediaSeedKnown: m.crossSeedKnown, MediaSeedAllowed: m.crossSeedAllowed, MediaSeedSettled: m.settleCrossMediaPart, MediaSeedReceipt: m.crossPartReceipt, MentionHistoryAllowed: m.mentionHistoryAllowed, StateDir: m.workerStateDir(c), ClosedRounds: closedRounds, SurfTask: m.claimSurf, SurfAllowed: m.surfAllowed, Options: &c.Behavior, Analyzer: mediaUnderstanding{manager: m}, AllowedThreads: c.allowed(), Prefix: c.Prefix, MaxAge: time.Duration(c.MaxAgeSeconds) * time.Second, GroupRules: rules, Log: m.log, Record: m.record, Usage: func(thread, message string, u deepseek.Usage) {
 			m.recordModelUsage(thread, message, modelForBilling(c), u)
 		}}, m.native, model, m.native)
 		if err != nil {

@@ -857,6 +857,12 @@
       :message;
     const sync=s.native?.sync_review;
     if(sync && Number.isInteger(sync.queue) && Number.isInteger(sync.retained)){
+      const g=sync.progress;
+      if(g){
+        const pos=Number(s.bot?.event_cursor??-1);
+        const agent=pos<0?'等待确认':pos>g.latest?'进度超前，需核对':pos===g.latest?'已读到最新事件':pos<g.floor?'事件断档超出覆盖范围，需核对':'还有 '+(g.latest-pos)+' 个事件待读';
+        $('#protection-detail').textContent+=` 已接收至第 ${g.received} 批，聊天连续核实至第 ${g.chat} 批。恢复副本${g.recovery?'已建立':'待核实'}${g.repaired?'（曾恢复）':''}。Agent ${agent}，收件箱 ${s.bot?.inbox??'—'} 条，待核对发送回执 ${s.bot?.checking_receipts??'—'} 条。`;
+      }
       const cursor=sync.cursorPending===true?'原生资料库的完整同步进度尚未写回。':'';
       $('#protection-detail').textContent+=` 待写入 ${sync.queue} 批，已单独保留 ${sync.retained} 批待核实控制记录。保留项不参与普通消息重试。${cursor}`;
     }
