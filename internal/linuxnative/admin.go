@@ -19,6 +19,11 @@ type ReconnectStatus struct {
 	Stopped string `json:"stopped"`
 }
 type SyncProgress struct {
+	Requests        *int64 `json:"requests,omitempty"`
+	RequestVersions *int64 `json:"requestVersions,omitempty"`
+	GameStored      *int64 `json:"gameStored,omitempty"`
+	GameLive        *int64 `json:"gameLive,omitempty"`
+	GameRemoved     *int64 `json:"gameRemoved,omitempty"`
 	FirstUnverified *int64 `json:"firstUnverified,omitempty"`
 	LastRetained    *int64 `json:"lastRetained,omitempty"`
 	RetainedDay     *int64 `json:"retainedDay,omitempty"`

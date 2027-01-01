@@ -862,6 +862,8 @@
         const pos=s.bot?.event_cursor ? Number(s.bot.event_cursor) : -1;
         const agent=pos<0?'等待确认':pos>g.latest?'进度超前，需核对':pos===g.latest?'已读到最新事件':pos<g.floor?'事件断档超出覆盖范围，需核对':'还有 '+(g.latest-pos)+' 个事件待读';
         $('#protection-detail').textContent+=` 已接收至第 ${g.received} 批，聊天连续核实至第 ${g.chat} 批。恢复副本${g.recovery?'已建立':'待核实'}${g.repaired?'（曾恢复）':''}。Agent ${agent}，收件箱 ${s.bot?.inbox??'—'} 条，正在核对回执 ${s.bot?.checking_receipts??'—'} 条，等待证据的文字发送 ${s.bot?.held_text??'—'} 条，待复核媒体 ${s.bot?.held_media??'—'} 项。`;
+        if([g.requests,g.requestVersions].every(Number.isInteger)&&g.requests>0) $('#protection-detail').textContent+=` 功能通知已索引 ${g.requests} 条，按编号和版本合并为 ${g.requestVersions} 项。索引不代表服务端回执。`;
+        if([g.gameStored,g.gameLive,g.gameRemoved].every(Number.isInteger)&&g.gameStored>0) $('#protection-detail').textContent+=` 本机游戏通知已收录 ${g.gameStored} 条，当前有效 ${g.gameLive} 条，已撤销 ${g.gameRemoved} 条。`;
         if(s.bot?.queue_bytes>0) $('#protection-detail').textContent+=' 收件与投递队列 '+(s.bot.queue_bytes/1048576).toFixed(1)+' / '+(s.bot.queue_limit/1048576)+' MiB。'+(s.bot.queue_bytes>=s.bot.queue_limit*0.8?'队列空间不足，请先备份并检查积压任务。':'');
       }
       const blocked=Number.isInteger(sync.blocked)?`另有 ${sync.blocked} 批受阻。`:'';
@@ -876,7 +878,7 @@
     if(reasons) reasons.hidden=true;
     if(reasons && sync?.reasons){
       const labels={
-        remoteReceipt:'功能通知缺少服务端回执',gameSettings:'游戏通知附有设置',gamePastWindow:'游戏通知已过时限，处理结果未知',gameActive:'游戏通知待核对',
+        remoteReceipt:'功能通知缺少服务端回执',gameSettings:'游戏设置或撤销目标待核实',gamePastWindow:'游戏通知已过时限，处理结果未知',gameActive:'游戏通知待核对',
         personCard:'个人名片字段待核对',accountFields:'账号字段待核对',avatarCache:'头像缓存待核对',coverAndAvatar:'封面与头像待核对',
         configRevision:'配置版本未核实',socialRevision:'社交资料版本未核实',momentsStore:'朋友圈已读未核实',
         deviceHandoff:'设备接续未执行',deviceNetwork:'设备网络未应用',deviceDownload:'下载未重放',noDevicePayload:'设备指令无内容',

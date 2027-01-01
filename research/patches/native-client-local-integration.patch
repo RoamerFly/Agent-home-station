@@ -7220,7 +7220,7 @@ index 21612fe..726d02e 100644
          let feed = child(app, "finderFeed")?;
          let title = text(feed, "desc", 16384).or_else(|| text(app, "title", 16384));
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs b/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
-index 09e2b926..f2448706 100644
+index 09e2b926..ee3bdae1 100644
 --- a/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_projection.rs
 @@ -183,7 +183,7 @@ fn identity(value: &str) -> Result<()> {
@@ -7361,7 +7361,7 @@ index 09e2b926..f2448706 100644
      fn supported_status_controls_recover_blocked_batch_without_session_mutation() {
          use base64::Engine;
          let temporary = tempfile::tempdir().unwrap();
-@@ -1321,6 +1396,220 @@ mod encrypted_roundtrip {
+@@ -1321,6 +1396,301 @@ mod encrypted_roundtrip {
              .contains("sync_control_receipt_conflict"));
      }
  
@@ -7516,6 +7516,87 @@ index 09e2b926..f2448706 100644
 +        assert!(core.cursor("one").is_err());
 +        assert_eq!(events(), 2);
 +    }
++    #[test]
++    fn local_notice_expiry_retraction_and_function_requests_remain_distinct() {
++        let tmp = tempfile::tempdir().unwrap();
++        let store = Arc::new(Store::open(&tmp.path().join("data")).unwrap());
++        store.create_account("one").unwrap();
++        let core = Core::new(store.clone(), None).unwrap();
++        core.configure_profile_format_key(&[9; 16]).unwrap();
++        core.install_login_state("one", &state(), None).unwrap();
++        core.ensure_managed_profile("one", &state()).unwrap();
++        let old = store.runtime("one", "projected-cursor").unwrap();
++        let game = |id: &str, target: &str| {
++            let control = if target.is_empty() {
++                String::new()
++            } else {
++                format!(
++                    r#"<control_command><message_setting><hide_conf msg_type="" start_time="" end_time=""/><del_conf><msg_id>{target}</msg_id><push_revert_id/></del_conf></message_setting></control_command>"#
++                )
++            };
++            format!(
++                r#"<sysmsg type="gamecenter"><gamecenter><msg_id>{id}</msg_id><appid>app</appid><entrance/><exposure_strategy/><extra_data/><jump_info/><push_id/><report/><tab_info/><verify_info/><weight/><time_info><create_time>1</create_time><expire_time>40</expire_time></time_info></gamecenter>{control}</sysmsg>"#
++            )
++        };
++        let request = r#"<sysmsg type="functionmsg"><functionmsg><cmdid>614</cmdid><cgi>/cgi-bin/test</cgi><businessid>b</businessid><functionmsgid>t1</functionmsgid><custombuff>a</custombuff><functionmsgversion>2</functionmsgversion><actiontime>9</actiontime><retrycount>3</retrycount><retryinterval>1</retryinterval></functionmsg></sysmsg>"#;
++        let send = |seq: u64, msg: String, at: u32, peer: &str| {
++            let batch = wechat_protocol::wire::SyncBatch {
++                code: 0,
++                flags: 0,
++                cursor: p::uint(1, seq),
++                commands: vec![add(
++                    10002,
++                    peer,
++                    "synthetic_self",
++                    msg.as_bytes(),
++                    seq + 90,
++                    at,
++                )],
++                continuation: false,
++            };
++            core.commit_sync_batch("one", batch, "fixture", "fixture")
++                .unwrap();
++            assert!(core.review_sync_page("one").unwrap() > 0);
++        };
++        send(1, request.into(), 10, "sender");
++        send(2, request.into(), 11, "sender");
++        let progress = || store.sync_progress("one").unwrap();
++        assert_eq!(progress()["requests"], 2);
++        assert_eq!(progress()["requestVersions"], 1);
++        assert_eq!(
++            store.sync_summary("one").unwrap()["reasons"]["remoteReceipt"],
++            2
++        );
++        send(3, game("new", "old"), 60, "peer");
++        assert_eq!(progress()["gameStored"], 0);
++        send(4, game("old", ""), 20, "other");
++        assert_eq!(core.review_sync_page("one").unwrap(), 0);
++        send(5, game("old", ""), 20, "peer");
++        assert_eq!(core.review_sync_page("one").unwrap(), 1);
++        assert_eq!(progress()["gameRemoved"], 1);
++        assert_eq!(progress()["gameLive"], 0);
++        assert_eq!(store.sync_summary("one").unwrap()["verified"], 3);
++        send(6, game("held", "held"), 70, "peer");
++        send(7, game("next", "held"), 80, "peer");
++        assert_eq!(progress()["gameRemoved"], 2);
++        assert_eq!(
++            store.sync_summary("one").unwrap()["reasons"]["gameSettings"],
++            1
++        );
++        send(
++            8,
++            game("unsafe", "old").replace("msg_type=\"\"", "msg_type=\"1\""),
++            85,
++            "peer",
++        );
++        send(9, game("old", ""), 20, "peer");
++        assert_eq!(progress()["gameStored"], 5);
++        assert_eq!(store.sync_summary("one").unwrap()["verified"], 4);
++        assert_eq!(core.review_sync_page("one").unwrap(), 0);
++        assert!(store.pending_cursor_projection("one").unwrap());
++        assert_eq!(old, store.runtime("one", "projected-cursor").unwrap());
++    }
++
 +    #[test]
 +    fn retained_controls_and_damaged_batch_never_consume_the_next_chat() {
 +        let temporary = tempfile::tempdir().unwrap();
@@ -8245,15 +8326,34 @@ index 0000000..d10d7e1
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-store/src/operations.rs b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-index dfe85c84..5e42beeb 100644
+index dfe85c84..abacf306 100644
 --- a/packages/native-client-rust/crates/wechat-store/src/operations.rs
 +++ b/packages/native-client-rust/crates/wechat-store/src/operations.rs
-@@ -280,6 +280,23 @@ impl Store {
+@@ -280,6 +280,61 @@ impl Store {
              ))?;
              tx.commit()?;
          }
 +        // Additive indexes only. Keep the complete-profile publication barrier unchanged.
 +        db.execute_batch("CREATE INDEX IF NOT EXISTS sync_by_state ON apply_intents(state,created_at,id);
++        CREATE TABLE IF NOT EXISTS notice_inbox(
++          receipt TEXT PRIMARY KEY, history TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
++          identity TEXT NOT NULL, revision INTEGER NOT NULL, starts INTEGER NOT NULL,
++          ends INTEGER NOT NULL, target TEXT, digest TEXT NOT NULL, held INTEGER NOT NULL,
++          CHECK(kind IN ('game','function_notice')));
++        CREATE INDEX IF NOT EXISTS notice_identity ON notice_inbox(kind,identity,revision);
++        CREATE INDEX IF NOT EXISTS notice_target ON notice_inbox(target) WHERE target IS NOT NULL;
++        CREATE TABLE IF NOT EXISTS notice_seeded(version INTEGER PRIMARY KEY);
++        CREATE TABLE IF NOT EXISTS notice_wake(batch TEXT PRIMARY KEY);
++        CREATE TABLE IF NOT EXISTS notice_wait(batch TEXT NOT NULL, identity TEXT NOT NULL, seen INTEGER NOT NULL, PRIMARY KEY(identity,batch));
++        CREATE VIEW IF NOT EXISTS game_feed AS
++          SELECT n.*,CASE
++            WHEN EXISTS(SELECT 1 FROM notice_inbox r WHERE r.target=n.receipt AND r.kind='game') THEN 'removed'
++            WHEN n.held THEN 'held'
++            WHEN EXISTS(SELECT 1 FROM notice_inbox v WHERE v.identity=n.identity AND v.kind='game' AND NOT v.held AND v.revision>n.revision) THEN 'superseded'
++            WHEN unixepoch()<n.starts THEN 'scheduled'
++            WHEN unixepoch()>=n.ends THEN 'expired'
++            ELSE 'live' END AS disposition
++          FROM notice_inbox n WHERE n.kind='game';
 +        CREATE TABLE IF NOT EXISTS sync_image_watch(batch TEXT NOT NULL,message TEXT NOT NULL,stamp TEXT NOT NULL,PRIMARY KEY(batch,message));
 +        CREATE TABLE IF NOT EXISTS history_window(singleton INTEGER PRIMARY KEY CHECK(singleton=1),floor INTEGER NOT NULL,total INTEGER NOT NULL);
 +
@@ -8264,6 +8364,25 @@ index dfe85c84..5e42beeb 100644
 +        END;
 +        CREATE TABLE IF NOT EXISTS stable_messages(identity TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,receipt TEXT NOT NULL);
 +        CREATE TABLE IF NOT EXISTS cursor_guard(slot INTEGER PRIMARY KEY CHECK(slot=1),anchor TEXT NOT NULL,generation BLOB NOT NULL,recovery BLOB NOT NULL);")?;
++        // Seed only previously retained notifications. Never put them back on
++        // the chat retry path. Preserve v8/v9 evidence for rollback and audit.
++        if !db.query_row(
++            "SELECT EXISTS(SELECT 1 FROM notice_seeded WHERE version=1)",
++            [],
++            |r| r.get::<_, bool>(0),
++        )? {
++            let tx = db.transaction()?;
++            tx.execute("INSERT OR IGNORE INTO notice_wake
++            SELECT i.id FROM apply_intents i
++            LEFT JOIN runtime r ON r.key='sync-review-v9:'||i.id
++            LEFT JOIN runtime legacy ON legacy.key='sync-review-v8:'||i.id
++            WHERE i.state='retained' AND EXISTS(
++              SELECT 1 FROM json_each(CASE WHEN json_valid(CAST(coalesce(r.value,legacy.value) AS TEXT))
++                THEN CAST(coalesce(r.value,legacy.value) AS TEXT) ELSE '{}' END,'$.dependencies') j
++              WHERE json_extract(j.value,'$[1]') IN ('gameActive','gameSettings','gamePastWindow','remoteReceipt'))",[])?;
++            tx.execute("INSERT OR IGNORE INTO notice_seeded VALUES(1)", [])?;
++            tx.commit()?;
++        }
 +        if !db.query_row("SELECT EXISTS(SELECT 1 FROM history_window)", [], |r| {
 +            r.get::<_, bool>(0)
 +        })? {
@@ -8272,7 +8391,7 @@ index dfe85c84..5e42beeb 100644
          Ok(())
      }
      pub fn protected_state_exists(&self) -> Result<bool> {
-@@ -299,10 +316,16 @@ impl Store {
+@@ -299,10 +354,16 @@ impl Store {
          })
      }
      pub fn put_runtime(&self, id: &str, key: &str, value: &[u8]) -> Result<()> {
@@ -8290,7 +8409,7 @@ index dfe85c84..5e42beeb 100644
              db.execute("DELETE FROM runtime WHERE key=?1", [key])?;
              Ok(())
          })
-@@ -335,11 +358,32 @@ impl Store {
+@@ -335,11 +396,32 @@ impl Store {
      pub fn events(&self, id: &str, after: i64, limit: usize) -> Result<Vec<Event>> {
          self.control(id,|db|{
          if after<0 || !(1..=200).contains(&limit) {bail!("invalid event cursor/limit");}
@@ -8326,7 +8445,7 @@ index dfe85c84..5e42beeb 100644
      })
      }
      pub fn acknowledge(&self, id: &str, consumer: &str, cursor: i64) -> Result<()> {
-@@ -478,15 +522,162 @@ impl Store {
+@@ -478,15 +560,164 @@ impl Store {
      }
      /// The received checkpoint means the original commands are recoverably
      /// staged, not that every official-file projection has completed.
@@ -8368,7 +8487,9 @@ index dfe85c84..5e42beeb 100644
 +          let (first,day,last):(Option<i64>,i64,Option<i64>)=db.query_row(
 +             "SELECT MIN(rowid),COALESCE(SUM(CASE WHEN state='retained' AND julianday(created_at) BETWEEN julianday('now','-1 day') AND julianday('now') THEN 1 ELSE 0 END),0),MAX(CASE WHEN state='retained' THEN rowid END) FROM apply_intents WHERE state!='projected'",[],
 +             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-+          Ok(serde_json::json!({"firstUnverified":first,"retainedDay":day,"lastRetained":last,"received":received,"chat":chat,"latest":latest,"floor":floor,"recovery":recovery,"repaired":repaired}))
++          let (requests,versions):(i64,i64)=db.query_row("SELECT count(*),count(DISTINCT identity||':'||revision) FROM notice_inbox WHERE kind='function_notice'",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
++          let (games,live,removed):(i64,i64,i64)=db.query_row("SELECT count(*),count(*) FILTER(WHERE disposition='live'),count(*) FILTER(WHERE disposition='removed') FROM game_feed",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
++          Ok(serde_json::json!({"requests":requests,"requestVersions":versions,"gameStored":games,"gameLive":live,"gameRemoved":removed,"firstUnverified":first,"retainedDay":day,"lastRetained":last,"received":received,"chat":chat,"latest":latest,"floor":floor,"recovery":recovery,"repaired":repaired}))
 +        })
 +    }
 +    pub fn cursor_snapshot(
@@ -8489,7 +8610,7 @@ index dfe85c84..5e42beeb 100644
          tx.execute("INSERT INTO runtime VALUES('received-cursor',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[received_cursor])?;
          tx.execute("INSERT INTO runtime VALUES('cursor-projection-needed',?1) ON CONFLICT(key)DO UPDATE SET value=excluded.value",[b"1".as_slice()])?;tx.commit()?;Ok(())
      })
-@@ -509,14 +700,38 @@ impl Store {
+@@ -509,14 +740,38 @@ impl Store {
              )? as usize)
          })
      }
@@ -8515,7 +8636,7 @@ index dfe85c84..5e42beeb 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "DELETE FROM runtime WHERE key=?1",
-+                [format!("sync-review-v9:{id}")],
++                [format!("sync-review-v10:{id}")],
 +            )?;
 +            tx.execute("UPDATE apply_intents SET state='blocked' WHERE id=?1", [id])?;
 +            tx.commit()?;
@@ -8529,7 +8650,7 @@ index dfe85c84..5e42beeb 100644
              db.execute(
                  "UPDATE apply_intents SET state='pending' WHERE state='blocked'",
                  [],
-@@ -536,16 +751,53 @@ impl Store {
+@@ -536,16 +791,53 @@ impl Store {
          key: &str,
          kind: &str,
          data: &Value,
@@ -8583,7 +8704,7 @@ index dfe85c84..5e42beeb 100644
                  return Ok(None);
              }
              let seq: i64 =
-@@ -632,6 +884,8 @@ impl Store {
+@@ -632,6 +924,8 @@ impl Store {
      }
      pub fn finish_sync(&self, account: &str, id: &str) -> Result<()> {
          self.control(account, |db| {
@@ -8592,7 +8713,7 @@ index dfe85c84..5e42beeb 100644
              db.execute(
                  "UPDATE apply_intents SET state='projected' WHERE id=?1",
                  [id],
-@@ -765,6 +1019,71 @@ mod tests {
+@@ -765,6 +1059,71 @@ mod tests {
          assert!(store.pending_sync("test").unwrap().is_empty());
      }
      #[test]
@@ -8664,11 +8785,10 @@ index dfe85c84..5e42beeb 100644
      fn events_are_once_only_and_acknowledgements_are_separate() {
          let (_t, store) = setup();
          assert!(store
-@@ -827,6 +1146,143 @@ mod tests {
-         store.retry_blocked("test").unwrap();
+@@ -828,6 +1187,215 @@ mod tests {
          assert_eq!(store.pending_sync("test").unwrap().len(), 100);
      }
-+    #[test]
+     #[test]
 +    fn review_pages_preserve_payloads_and_isolate_group_retries() {
 +        let (_t, s) = setup();
 +        for i in 0..35 {
@@ -8805,10 +8925,83 @@ index dfe85c84..5e42beeb 100644
 +        assert_eq!(s.pending_sync_count(a).unwrap(), 2);
 +    }
 +
-     #[test]
++    #[test]
++    fn notice_upgrade_is_selective_preserves_v9_and_never_skips_unresolved_work() {
++        let (_t, s) = setup();
++        let a = "test";
++        let old = br#"{"bucket":"deferred","models":1,"dependencies":[[0,"remoteReceipt"]]}"#;
++        for id in ["notice", "other"] {
++            s.stage_sync(a, id, b"source", b"cursor").unwrap();
++            s.block_sync(a, id).unwrap();
++        }
++        s.control(a, |db| {
++            db.execute("UPDATE apply_intents SET state='retained'", [])?;
++            db.execute(
++                "INSERT INTO runtime VALUES('sync-review-v9:notice',?1)",
++                [&old[..]],
++            )?;
++            db.execute(
++                "INSERT INTO runtime VALUES('sync-review-v8:other',?1)",
++                [&br#"{"bucket":"deferred","dependencies":[[0,"momentsStore"]]}"#[..]],
++            )?;
++            db.execute("DELETE FROM notice_seeded", [])?;
++            Store::prepare_account(db)?;
++            Store::prepare_account(db)
++        })
++        .unwrap();
++        assert_eq!(
++            s.review_queue(a).unwrap(),
++            vec![("notice".into(), b"source".to_vec())]
++        );
++        s.set_sync_review(a, "notice", false, true, &[], old)
++            .unwrap();
++        assert!(s.review_queue(a).unwrap().is_empty());
++        assert_eq!(s.sync_summary(a).unwrap()["models"], 1);
++        assert_eq!(
++            s.runtime(a, "sync-review-v9:notice").unwrap().as_deref(),
++            Some(&old[..])
++        );
++        assert!(!s.stage_cursor_projection(a, b"cursor", b"blocked").unwrap());
++    }
++    #[test]
++    fn inbox_checks_window_history_conflicts_and_replay() {
++        let (_t, s) = setup();
++        let a = "test";
++        let mut row = NoticeEntry {
++            receipt: "projected:n:0".into(),
++            history: "history-v1:game:x:projected:n:0".into(),
++            kind: "game".into(),
++            identity: "from".into(),
++            revision: 100,
++            starts: 1,
++            ends: unix_seconds() + 500,
++            target: None,
++            digest: "d".into(),
++            held: false,
++        };
++        s.insert_history(a, &row.history, b"encrypted").unwrap();
++        assert!(s.index_notice(a, &row, b"wrong", None).is_err());
++        assert_eq!(s.sync_progress(a).unwrap()["gameStored"], 0);
++        for _ in 0..2 {
++            s.index_notice(a, &row, b"encrypted", None).unwrap();
++        }
++        assert_eq!(s.sync_progress(a).unwrap()["gameLive"], 1);
++        row.ends = 50;
++        assert!(s.index_notice(a, &row, b"encrypted", None).is_err());
++        row.receipt = "projected:b:0".into();
++        row.history = "history-v1:game:x:projected:b:0".into();
++        row.revision = 200;
++        s.insert_history(a, &row.history, b"next").unwrap();
++        s.index_notice(a, &row, b"next", None).unwrap();
++        assert_eq!(s.sync_progress(a).unwrap()["gameLive"], 0);
++        assert_eq!(s.sync_progress(a).unwrap()["gameStored"], 2);
++        assert!(s.game_target(a, "b", &row.identity, 300).unwrap().is_none());
++    }
++    #[test]
      fn settings_and_token_grants_do_not_disclose_hashes() {
          let (_t, store) = setup();
-@@ -849,3 +1305,212 @@ mod tests {
+         let grant = store
+@@ -849,3 +1417,356 @@ mod tests {
          assert!(store.access_tokens().unwrap()[0].revoked);
      }
  }
@@ -8834,8 +9027,10 @@ index dfe85c84..5e42beeb 100644
 +            let tx = db.transaction()?;
 +            tx.execute(
 +                "INSERT OR REPLACE INTO runtime(key,value) VALUES(?1,?2)",
-+                params![format!("sync-review-v9:{id}"), info],
++                params![format!("sync-review-v10:{id}"), info],
 +            )?;
++            tx.execute("DELETE FROM notice_wake WHERE batch=?1",[id])?;
++            if !retain { tx.execute("DELETE FROM notice_wait WHERE batch=?1",[id])?; }
 +            // Replace only the wake-up index. A crash before commit leaves the
 +            // old watch armed. A lost or recalled target cannot spin forever.
 +            tx.execute("DELETE FROM sync_image_watch WHERE batch=?1",[id])?;
@@ -8888,14 +9083,17 @@ index dfe85c84..5e42beeb 100644
 +            // Start with the small watch list, never scan the entire asset library.
 +            let mut q=db.prepare("SELECT id,payload FROM apply_intents WHERE id IN (
 +                SELECT i.id FROM apply_intents i WHERE state='blocked'
-+                  AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v9:'||i.id)
++                  AND NOT EXISTS(SELECT 1 FROM runtime WHERE key='sync-review-v10:'||i.id)
++                UNION SELECT w.batch FROM notice_wake w CROSS JOIN apply_intents i ON i.id=w.batch AND i.state='retained'
++                UNION SELECT w.batch FROM notice_wait w CROSS JOIN apply_intents i ON i.id=w.batch AND i.state='retained'
++                  WHERE EXISTS(SELECT 1 FROM notice_inbox n WHERE n.kind='game' AND n.identity=w.identity AND n.rowid>w.seen)
 +                UNION SELECT w.batch FROM sync_image_watch w
 +                  CROSS JOIN media_assets m ON m.message_id=w.message AND m.variant='standard' AND m.kind='image'
 +                  CROSS JOIN apply_intents i ON i.id=w.batch AND i.state='retained'
 +                  WHERE m.updated_at>w.stamp AND json_valid(m.metadata_json)
 +                  AND json_extract(m.metadata_json,'$.state')='available'
 +                  AND json_extract(m.metadata_json,'$.officialWriteback')='complete'
-+            ) ORDER BY created_at,id LIMIT 32")?;
++            ) ORDER BY CASE state WHEN 'blocked' THEN 0 ELSE 1 END,created_at,id LIMIT 32")?;
 +            let rows=q.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
 +            Ok(rows.collect::<rusqlite::Result<_>>()?)
 +        })
@@ -8922,7 +9120,12 @@ index dfe85c84..5e42beeb 100644
 +            ) SELECT i.state,r.value FROM versions v
 +            CROSS JOIN apply_intents i ON i.id=v.batch AND i.state='projected'
 +            CROSS JOIN runtime r ON r.key=v.latest
-+            UNION ALL SELECT i.state,coalesce(r.value,legacy.value) FROM apply_intents i
++            WHERE NOT EXISTS(SELECT 1 FROM runtime x WHERE x.key='sync-review-v10:'||i.id)
++            UNION ALL SELECT i.state,x.value FROM runtime x
++            CROSS JOIN apply_intents i ON i.id=substr(x.key,17) AND i.state='projected'
++            WHERE x.key>='sync-review-v10:' AND x.key<'sync-review-v10;'
++            UNION ALL SELECT i.state,coalesce(x.value,r.value,legacy.value) FROM apply_intents i
++            LEFT JOIN runtime x ON x.key='sync-review-v10:'||i.id
 +            LEFT JOIN runtime r ON r.key='sync-review-v9:'||i.id
 +            LEFT JOIN runtime legacy ON legacy.key='sync-review-v8:'||i.id WHERE i.state!='projected'")?;
 +            counts["complete"]=serde_json::json!(db.query_row("SELECT count(*) FROM apply_intents WHERE state='projected'",[],|r|r.get::<_,u64>(0))?);
@@ -9021,12 +9224,146 @@ index dfe85c84..5e42beeb 100644
 +        })
 +    }
 +}
++
++// The request directory is not a receipt. The enriched inbox only references
++// encrypted, immutable history; links and sender-supplied commands stay inert.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct NoticeEntry {
++    pub receipt: String,
++    pub history: String,
++    pub kind: String,
++    pub identity: String,
++    pub revision: i64,
++    pub starts: i64,
++    pub ends: i64,
++    pub target: Option<String>,
++    pub digest: String,
++    pub held: bool,
++}
++impl NoticeEntry {
++    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
++        Ok(Self {
++            receipt: r.get(0)?,
++            history: r.get(1)?,
++            kind: r.get(2)?,
++            identity: r.get(3)?,
++            revision: r.get(4)?,
++            starts: r.get(5)?,
++            ends: r.get(6)?,
++            target: r.get(7)?,
++            digest: r.get(8)?,
++            held: r.get(9)?,
++        })
++    }
++}
++impl Store {
++    pub fn game_target(
++        &self,
++        a: &str,
++        batch: &str,
++        identity: &str,
++        before: i64,
++    ) -> Result<Option<NoticeEntry>> {
++        self.control(a, |db| {
++            let tx = db.transaction()?;
++            let rows = {
++                let mut q = tx.prepare(
++                    "SELECT * FROM notice_inbox WHERE kind='game'
++                     AND identity=?1 AND revision<?2 LIMIT 2",
++                )?;
++                let rows = q.query_map(params![identity, before], NoticeEntry::read)?;
++                rows.collect::<rusqlite::Result<Vec<_>>>()?
++            };
++            if rows.len() == 1 {
++                // Persist the wake until the final batch review commit. An
++                // interruption here must not consume the only retry signal.
++                tx.execute(
++                    "INSERT OR IGNORE INTO notice_wake SELECT batch FROM notice_wait
++                     WHERE batch=?1 AND identity=?2",
++                    params![batch, identity],
++                )?;
++                tx.execute(
++                    "DELETE FROM notice_wait WHERE batch=?1 AND identity=?2",
++                    params![batch, identity],
++                )?;
++                tx.commit()?;
++                Ok(rows.into_iter().next())
++            } else {
++                tx.execute(
++                    "INSERT OR REPLACE INTO notice_wait SELECT ?1,?2,coalesce(max(rowid),0)
++                     FROM notice_inbox WHERE kind='game' AND identity=?2",
++                    params![batch, identity],
++                )?;
++                tx.commit()?;
++                Ok(None)
++            }
++        })
++    }
++    pub fn index_notice(
++        &self,
++        a: &str,
++        n: &NoticeEntry,
++        content: &[u8],
++        prior: Option<&NoticeEntry>,
++    ) -> Result<()> {
++        anyhow::ensure!(
++            n.receipt.starts_with("projected:")
++                && n.history.starts_with(&format!("history-v1:{}:", n.kind))
++                && n.history.ends_with(&format!(":{}", n.receipt))
++                && n.target.as_deref() == prior.map(|p| p.receipt.as_str()),
++            "notice binding"
++        );
++        self.control(a, |db| {
++            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
++            let get = |r:&str| tx.query_row("SELECT * FROM notice_inbox WHERE receipt=?1",[r],NoticeEntry::read);
++            let game = n.kind == "game";
++            if game {
++                anyhow::ensure!(n.starts>0 && n.ends>n.starts && n.revision>=n.starts,"invalid window");
++                let clash:bool=tx.query_row(
++                    "SELECT EXISTS(SELECT 1 FROM notice_inbox WHERE kind='game'
++                     AND identity=?1 AND revision=?2 AND receipt<>?3)",
++                    params![n.identity,n.revision,n.receipt],|r|r.get(0))?;
++                anyhow::ensure!(!clash,"ambiguous game version");
++            }
++            if let Some(p)=prior {
++                anyhow::ensure!(!n.held && game && p.kind=="game" && p.identity!=n.identity
++                    && p.revision<n.revision && get(&p.receipt)?==*p,"changed target");
++                let count:i64=tx.query_row(
++                    "SELECT count(*) FROM notice_inbox WHERE kind='game' AND identity=?1 AND revision<?2",
++                    params![p.identity,n.revision],|r|r.get(0))?;
++                anyhow::ensure!(count==1,"ambiguous target");
++            }
++            tx.execute(
++                "INSERT INTO notice_inbox VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
++                 ON CONFLICT(receipt) DO NOTHING",
++                params![n.receipt,n.history,n.kind,n.identity,n.revision,n.starts,n.ends,n.target,n.digest,n.held]
++            )?;
++            anyhow::ensure!(get(&n.receipt)?==*n,"notice conflict");
++            let body:Vec<u8>=tx.query_row("SELECT value FROM runtime WHERE key=?1",[&n.history],|r|r.get(0))?;
++            anyhow::ensure!(body==content,"history changed");
++            tx.commit()?;
++            let row=db.query_row("SELECT * FROM notice_inbox WHERE receipt=?1",[&n.receipt],NoticeEntry::read)?;
++            anyhow::ensure!(row==*n,"notice readback");
++            if game {
++                let query=|r:&str|db.query_row("SELECT disposition FROM game_feed WHERE receipt=?1",[r],|r|r.get::<_,String>(0));
++                let actual=query(&n.receipt)?;
++                if n.held {
++                    anyhow::ensure!(matches!(actual.as_str(),"held"|"removed"),"held item visible");
++                } else {
++                    anyhow::ensure!(matches!(actual.as_str(),"live"|"expired"|"scheduled"|"removed"|"superseded"),"no game effect");
++                }
++                if let Some(p)=prior{anyhow::ensure!(query(&p.receipt)?=="removed","retraction failed");}
++            }
++            Ok(())
++        })
++    }
++}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/sync_review.rs b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
 new file mode 100644
-index 00000000..30500904
+index 00000000..69c26332
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/sync_review.rs
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,408 @@
 +use super::*;
 +use wechat_protocol::wire::{decode_add_message, AddMessage, SyncBatch};
 +pub(super) fn duplicate(first: &AddMessage, next: &AddMessage) -> bool {
@@ -9231,6 +9568,7 @@ index 00000000..30500904
 +                                | "download_notice"
 +                                | "pat"
 +                                | "template"
++                                | "game"
 +                        ) {
 +                            if kind == "inactive_thread" {
 +                                no_change += 1;
@@ -9436,10 +9774,10 @@ index 00000000..30500904
 +}
 diff --git a/packages/native-client-rust/crates/wechat-core/src/control_history.rs b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
 new file mode 100644
-index 00000000..846ccbc4
+index 00000000..a2cdeadb
 --- /dev/null
 +++ b/packages/native-client-rust/crates/wechat-core/src/control_history.rs
-@@ -0,0 +1,1970 @@
+@@ -0,0 +1,2186 @@
 +//! Historical Windows controls. Never execute commands embedded in a notification.
 +use super::*;
 +use anyhow::ensure;
@@ -11015,7 +11353,15 @@ index 00000000..846ccbc4
 +        if kind == "security" && self.project_fold(a, k, c, own).unwrap_or(false) {
 +            return Ok((kind, None));
 +        }
-+        Ok((kind, Some(dependency(kind, c, own, &body)?)))
++        let reason = dependency(kind, c, own, &body)?;
++        if matches!(kind, "function_notice" | "game")
++            && self
++                .index_control_notice(a, &expected, &key, &saved)
++                .unwrap_or(false)
++        {
++            return Ok((kind, None));
++        }
++        Ok((kind, Some(reason)))
 +    }
 +}
 +
@@ -11408,6 +11754,214 @@ index 00000000..846ccbc4
 +            "profile conflict"
 +        );
 +        Ok(())
++    }
++}
++
++// Commit a local game inbox effect, or record a function request for lookup.
++// A receipt for a remote operation can never be derived from its request.
++fn notice_leaf<'a>(data: &'a Value, name: &str) -> Result<&'a str> {
++    let list = data["fields"][name]
++        .as_array()
++        .context("missing notice field")?;
++    ensure!(list.len() == 1, "duplicate notice field");
++    list[0].as_str().context("notice fragment")
++}
++fn notice_value(data: &Value, name: &str) -> Result<String> {
++    let doc = roxmltree::Document::parse(notice_leaf(data, name)?)?;
++    let n = doc.root_element();
++    ensure!(
++        n.has_tag_name(name) && n.attributes().len() == 0 && !n.children().any(|v| v.is_element()),
++        "invalid scalar"
++    );
++    let v = n.text().context("missing value")?;
++    ensure!(
++        !v.is_empty() && v.trim() == v && v.len() <= 512,
++        "invalid ID"
++    );
++    Ok(v.to_string())
++}
++fn game_remove(raw: &str) -> Result<String> {
++    let doc = roxmltree::Document::parse(raw)?;
++    let root = doc.root_element();
++    let only = |n: roxmltree::Node<'_, '_>, count: usize| -> Result<()> {
++        ensure!(
++            n.attributes().len() == 0
++                && n.children().filter(|x| x.is_element()).count() == count
++                && n.children().all(|x| x.is_element()
++                    || x.is_text() && x.text().unwrap_or_default().trim().is_empty()),
++            "unexpected setting"
++        );
++        Ok(())
++    };
++    ensure!(root.has_tag_name("control_command"), "control root");
++    only(root, 1)?;
++    let setting = field(root, "message_setting")?;
++    only(setting, 2)?;
++    let hide = field(setting, "hide_conf")?;
++    ensure!(
++        hide.attributes().len() == 3
++            && ["msg_type", "start_time", "end_time"]
++                .iter()
++                .all(|&a| hide.attribute(a) == Some(""))
++            && !hide.has_children(),
++        "hide action"
++    );
++    let del = field(setting, "del_conf")?;
++    only(del, 2)?;
++    ensure!(
++        field(del, "push_revert_id")?.attributes().len() == 0
++            && text(del, "push_revert_id")? == ""
++            && field(del, "msg_id")?.attributes().len() == 0,
++        "push setting"
++    );
++    let id = text(del, "msg_id")?;
++    ensure!(
++        !id.is_empty() && id.trim() == id && id.len() <= 512,
++        "ambiguous retraction"
++    );
++    Ok(id.to_owned())
++}
++impl Core {
++    fn index_control_notice(
++        &self,
++        a: &str,
++        model: &Value,
++        key: &str,
++        content: &[u8],
++    ) -> Result<bool> {
++        use wechat_store::NoticeEntry;
++        let kind = model["kind"].as_str().context("kind")?;
++        let rec = &model["record"];
++        let data = &rec["data"];
++        let peer = rec["peer"].as_str().context("peer")?;
++        let receipt = model["receipt"].as_str().context("receipt")?;
++        let batch = receipt
++            .strip_prefix("projected:")
++            .and_then(|s| s.rsplit_once(':'))
++            .context("missing batch")?
++            .0;
++        let stamp = rec["time"].as_i64().context("time")?;
++        let digest = model["digest"].as_str().context("digest")?;
++        let hash = |id: &str, scope: &str| {
++            format!(
++                "{:x}",
++                Sha256::digest(serde_json::to_vec(&(kind, peer, scope, id)).unwrap())
++            )
++        };
++        let mut n = NoticeEntry {
++            receipt: receipt.into(),
++            history: key.into(),
++            kind: kind.into(),
++            revision: stamp,
++            starts: 0,
++            ends: 0,
++            target: None,
++            digest: digest.into(),
++            held: false,
++            identity: String::new(),
++        };
++        if kind == "function_notice" {
++            let business = notice_value(data, "businessid")?;
++            n.identity = hash(&notice_value(data, "functionmsgid")?, &business);
++            n.revision = notice_value(data, "functionmsgversion")?.parse()?;
++            ensure!(n.revision >= 0, "negative revision");
++            self.store.index_notice(a, &n, content, None)?;
++            return Ok(false);
++        }
++        ensure!(
++            kind == "game"
++                && rec["server"]
++                    .as_str()
++                    .is_some_and(|s| !s.is_empty() && s != "0"),
++            "no game identity"
++        );
++        let fields = data["fields"].as_object().context("game fields")?;
++        let allowed = [
++            "appid",
++            "entrance",
++            "exposure_strategy",
++            "extra_data",
++            "jump_info",
++            "msg_id",
++            "push_id",
++            "report",
++            "tab_info",
++            "time_info",
++            "verify_info",
++            "weight",
++        ];
++        ensure!(
++            fields.len() == allowed.len()
++                && allowed.iter().all(|name| notice_leaf(data, name).is_ok()),
++            "unknown game layout"
++        );
++        notice_value(data, "appid")?;
++        n.identity = hash(&notice_value(data, "msg_id")?, "");
++        let doc = roxmltree::Document::parse(notice_leaf(data, "time_info")?)?;
++        let t = doc.root_element();
++        ensure!(
++            t.attributes().len() == 0 && t.children().filter(|v| v.is_element()).count() == 2,
++            "time options"
++        );
++        n.starts = text(t, "create_time")?.parse()?;
++        let ttl: i64 = text(t, "expire_time")?.parse()?;
++        n.ends = n.starts.checked_add(ttl).context("expiry")?;
++        ensure!(
++            ttl > 0 && n.starts > 0 && n.starts <= stamp,
++            "invalid window"
++        );
++        let mut prior = None;
++        if let Some(raw) = data["control"].as_str() {
++            let target = game_remove(raw)?;
++            let id = hash(&target, "");
++            // A self-reference has a verifiable original, but no earlier
++            // target. Keep it invisible and unacknowledged. A distinct later
++            // revocation may still address this exact original.
++            if n.identity == id {
++                n.held = true;
++                self.store.index_notice(a, &n, content, None)?;
++                return Ok(false);
++            }
++            let p = self
++                .store
++                .game_target(a, batch, &id, stamp)?
++                .context("no unique game target")?;
++            let raw = self
++                .store
++                .runtime(a, &p.history)?
++                .context("missing original")?;
++            let old: Value = serde_json::from_slice(&self.vault.open_record(a, &p.history, &raw)?)?;
++            ensure!(
++                old["account"] == model["account"]
++                    && old["kind"] == "game"
++                    && old["receipt"] == p.receipt
++                    && old["digest"] == p.digest
++                    && old["record"]["peer"] == peer
++                    && old["record"]["time"] == p.revision
++                    && notice_value(&old["record"]["data"], "msg_id")? == target,
++                "wrong game target"
++            );
++            let proof = format!("local-effect-v1:game:{}", p.digest);
++            if p.held {
++                let original_control = old["record"]["data"]["control"]
++                    .as_str()
++                    .context("missing setting")?;
++                ensure!(
++                    game_remove(original_control)? == target
++                        && self.store.runtime(a, &p.receipt)?.is_none(),
++                    "invalid held target"
++                );
++            } else {
++                ensure!(
++                    self.store.runtime(a, &p.receipt)?.as_deref() == Some(proof.as_bytes()),
++                    "uncommitted prior"
++                );
++            }
++            n.target = Some(p.receipt.clone());
++            prior = Some(p);
++        }
++        self.store.index_notice(a, &n, content, prior.as_ref())?;
++        Ok(true)
 +    }
 +}
 diff --git a/packages/native-client-rust/crates/wechat-profile/src/projection.rs b/packages/native-client-rust/crates/wechat-profile/src/projection.rs
