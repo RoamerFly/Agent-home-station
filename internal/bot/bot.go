@@ -184,7 +184,7 @@ func New(config Config, source Source, model Model, sender sending.Engine) (*Wor
 	allowed := map[string]bool{}
 	for _, thread := range config.AllowedThreads {
 		thread = strings.TrimSpace(thread)
-		if thread != "" {
+		if thread != "" && !notificationThread(config.Channel, thread) {
 			allowed[thread] = true
 		}
 	}
@@ -314,10 +314,6 @@ func (w *Worker) Run(ctx context.Context) error {
 			if duplicate || event.Kind != "message.committed" || event.Data.MessageID == "" || event.Data.Origin == "local_send" {
 				continue
 			}
-			if !w.allowed[event.Data.ThreadID] && w.config.Record == nil && w.config.AuthorizeThread == nil {
-				continue
-			}
-
 			w.handle(ctx, event)
 		}
 		if len(page.Items) == 100 {
@@ -332,23 +328,52 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+func notificationThread(channel, thread string) bool {
+	return channel == "wechat" && (thread == "weixin" || thread == "gamecenter")
+}
+
+// Check thread metadata before reading content or creating a visible round.
+// WeChat notification sources never represent a participant conversation.
+func (w *Worker) admitThread(ctx context.Context, thread string) (bool, error) {
+	if thread == "" || notificationThread(w.config.Channel, thread) {
+		return false, nil
+	}
+	if w.config.AuthorizeThread == nil {
+		return w.allowed[thread], nil
+	}
+	check, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	allowed, err := w.config.AuthorizeThread(check, thread)
+	if err != nil {
+		return false, err
+	}
+	if allowed {
+		w.allowed[thread] = true
+	} else {
+		delete(w.allowed, thread)
+	}
+	return allowed, nil
+}
+
+// A directory outage defers only this event. No content or round is
+// exposed while permission is unknown. Processing rechecks the live policy.
+func (w *Worker) admitEvent(ctx context.Context, event linuxnative.Event, duplicate bool) (bool, bool) {
+	if duplicate || event.Kind != "message.committed" || event.Data.MessageID == "" || event.Data.Origin == "local_send" {
+		return false, false
+	}
+	allowed, err := w.admitThread(ctx, event.Data.ThreadID)
+	return allowed || err != nil, allowed
+}
+
 func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
-	if w.config.AuthorizeThread != nil {
-		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		allowed, e := w.config.AuthorizeThread(checkCtx, event.Data.ThreadID)
-		cancel()
-		if e != nil {
-			w.queuePhase(event.Data.MessageID, "read_pending")
-			w.activity(Record{Event: "contact_check_pending", Category: "decision", ThreadID: event.Data.ThreadID, MessageID: event.Data.MessageID, Reason: "contact_directory_unavailable", Status: "queued"})
-			return
-		}
-		if allowed {
-			w.allowed[event.Data.ThreadID] = true
-		} else {
-			delete(w.allowed, event.Data.ThreadID)
-			w.activity(Record{Event: "message_skipped", Category: "decision", ThreadID: event.Data.ThreadID, MessageID: event.Data.MessageID, Reason: "conversation_not_allowed", Status: "skipped"})
-			return
-		}
+	allowed, checkErr := w.admitThread(ctx, event.Data.ThreadID)
+	if checkErr != nil {
+		w.queuePhase(event.Data.MessageID, "read_pending")
+		return
+	}
+	if !allowed {
+		w.queuePhase(event.Data.MessageID, "skipped")
+		return
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	message, err := w.source.Message(readCtx, event.Data.MessageID)
@@ -446,10 +471,6 @@ func (w *Worker) handle(ctx context.Context, event linuxnative.Event) {
 		return
 	}
 	w.recordIncoming(message)
-	if !w.allowed[message.ThreadID] {
-		w.activity(Record{Event: "message_skipped", Category: "decision", ThreadID: message.ThreadID, MessageID: message.ID, Reason: "conversation_not_allowed", Status: "skipped"})
-		return
-	}
 	if w.quietUnmentionedGroupMessage(message) {
 		w.activity(Record{Event: "message_skipped", Category: "decision", ThreadID: message.ThreadID, MessageID: message.ID, Reason: "quiet_unmentioned_group_message", Status: "skipped"})
 		w.queuePhase(message.ID, "skipped")

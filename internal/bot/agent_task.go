@@ -61,7 +61,7 @@ func (w *Worker) tickAgentTask(ctx context.Context) bool {
 	}
 	if !w.allowed[in.Thread] {
 		allowed := false
-		if w.config.AuthorizeThread != nil {
+		if w.config.AuthorizeThread != nil && !notificationThread(w.config.Channel, in.Thread) {
 			var e error
 			allowed, e = w.config.AuthorizeThread(ctx, in.Thread)
 			allowed = allowed && e == nil

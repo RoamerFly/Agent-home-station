@@ -27,7 +27,7 @@ func (w *Worker) captureStartupUnread(ctx context.Context, path string, state *c
 					break
 				}
 			}
-			if event.Kind == "message.committed" && event.Data.MessageID != "" && !duplicate && event.Data.Origin != "local_send" {
+			if retain, _ := w.admitEvent(ctx, event, duplicate); retain {
 				if len(w.runtime.Inbox) >= 4000 {
 					if err := w.pruneInbox(); err != nil {
 						return err
@@ -87,18 +87,9 @@ func (w *Worker) processConversationBatch(ctx context.Context, thread string, li
 	if w.generation != nil && (w.generation.jobs[thread] != nil || !w.generation.canGenerate()) {
 		return nil
 	}
-	if w.config.AuthorizeThread != nil {
-		check, cancel := context.WithTimeout(ctx, 10*time.Second)
-		allowed, err := w.config.AuthorizeThread(check, thread)
-		cancel()
-		if err != nil {
-			return nil
-		}
-		if allowed {
-			w.allowed[thread] = true
-		} else {
-			delete(w.allowed, thread)
-		}
+	allowed, checkErr := w.admitThread(ctx, thread)
+	if checkErr != nil {
+		return nil
 	}
 	var messages []linuxnative.Message
 	var directedSender string
@@ -111,7 +102,7 @@ func (w *Worker) processConversationBatch(ctx context.Context, thread string, li
 		if item.Phase != "received" && item.Phase != "read_pending" && item.Phase != "processing" && item.Phase != "backlog_grouped" {
 			continue
 		}
-		if !w.allowed[thread] {
+		if !allowed {
 			w.queuePhase(item.Event.Data.MessageID, "skipped")
 			continue
 		}

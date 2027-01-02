@@ -6,7 +6,7 @@ import (
 	"wechat-bot/internal/linuxnative"
 )
 
-func TestActivityLogsUnapprovedReceivedTextWithoutCallingModel(t *testing.T) {
+func TestUnapprovedMessagesNeverReadOrCreateActivity(t *testing.T) {
 	message := fixtureMessage("unapproved", "other@chatroom", "@小号 正文", "incoming")
 	source := &fakeSource{messages: map[string]linuxnative.Message{message.ID: message}}
 	model := &fakeModel{answer: "answer"}
@@ -17,7 +17,7 @@ func TestActivityLogsUnapprovedReceivedTextWithoutCallingModel(t *testing.T) {
 	records := []Record{}
 	worker.config.Record = func(record Record) { records = append(records, record) }
 	worker.handle(context.Background(), fixtureEvent("1", message.ID, message.ThreadID, "incoming", "sync"))
-	if model.calls != 0 || sender.calls != 0 || len(records) != 2 || records[0].Content != message.Body || records[1].Reason != "conversation_not_allowed" {
+	if model.calls != 0 || sender.calls != 0 || source.reads != 0 || len(records) != 0 {
 		t.Fatal("logging expanded model permissions", records)
 	}
 }

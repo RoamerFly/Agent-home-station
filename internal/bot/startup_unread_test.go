@@ -281,3 +281,44 @@ func TestLiveMixedGroupWindowDecidesPerSpeakerAndReadsTheirMedia(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyAuthorizedThreadsEnterInboxAcrossRestart(t *testing.T) {
+	w, _, _ := backgroundWorker(t, generationModelFunc(func(context.Context, string, []map[string]string) (string, error) { t.Fatal("model"); return "", nil }))
+	src := &fakeSource{}
+	w.source = src
+	w.config.Channel = "wechat"
+	w.config.Record = func(r Record) { t.Errorf("unexpected activity %s", r.Event) }
+	w.config.AuthorizeThread = func(_ context.Context, id string) (bool, error) {
+		if id == "weixin" || id == "gamecenter" {
+			t.Fatal("system account reached directory")
+		}
+		return id != "other", nil
+	}
+	for i, thread := range []string{"other", "weixin", "room@chatroom", "gamecenter"} {
+		id := strconv.Itoa(i + 1)
+		src.events = append(src.events, fixtureEvent(id, id, thread, "incoming", "sync"))
+	}
+	state := checkpoint{Version: 1, ServerID: "server-1", Account: "test", Cursor: "0"}
+	path := filepath.Join(w.config.StateDir, "checkpoint.json")
+	for range 2 {
+		if err := w.captureStartupUnread(t.Context(), path, &state); err != nil {
+			t.Fatal(err)
+		}
+		if state.Cursor != "4" || len(w.runtime.Inbox) != 1 || w.runtime.Inbox[0].Event.Data.MessageID != "3" || src.reads != 0 {
+			t.Fatal("admission or checkpoint")
+		}
+	}
+	w.config.AuthorizeThread = func(context.Context, string) (bool, error) { return false, errors.New("offline") }
+	if retain, approved := w.admitEvent(t.Context(), src.events[2], false); !retain || approved {
+		t.Fatal("directory outage")
+	}
+	w.handle(t.Context(), src.events[2])
+	if w.runtime.Inbox[0].Phase != "read_pending" {
+		t.Fatal("not deferred")
+	}
+	w.config.AuthorizeThread = func(context.Context, string) (bool, error) { return false, nil }
+	w.handle(t.Context(), src.events[2])
+	if src.reads != 0 || w.runtime.Inbox[0].Phase != "skipped" {
+		t.Fatal("revoked conversation read")
+	}
+}

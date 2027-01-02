@@ -672,7 +672,7 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 					}
 				}
 			}
-			if event.Kind == "message.committed" && event.Data.MessageID != "" && !duplicate && event.Data.Origin != "local_send" {
+			if retain, approved := w.admitEvent(ctx, event, duplicate); retain {
 				if len(w.runtime.Inbox) >= 4000 {
 					if err := w.pruneInbox(); err != nil {
 						return err
@@ -706,7 +706,7 @@ func (w *Worker) runDurable(ctx context.Context, path string, state checkpoint) 
 				if err = w.saveRuntime(); err != nil {
 					return err
 				}
-				if !w.mentionRoom(event.Data.ThreadID) {
+				if approved && !w.mentionRoom(event.Data.ThreadID) {
 					w.activity(Record{Event: "message_queued", Category: "received", ThreadID: event.Data.ThreadID, MessageID: event.Data.MessageID, RelatedMessageID: queueParent, Status: "queued", Reason: "durable_inbox", Origin: "wechat"})
 				}
 			}
@@ -790,6 +790,9 @@ func (w *Worker) peekVoiceInterruptions(ctx context.Context, cursor string, seen
 	}
 	for _, event := range page.Items {
 		if !active[event.Data.ThreadID] || seen[event.Data.MessageID] || event.Kind != "message.committed" || event.Data.Origin == "local_send" {
+			continue
+		}
+		if ok, _ := w.admitThread(readCtx, event.Data.ThreadID); !ok {
 			continue
 		}
 		message, err := w.source.Message(readCtx, event.Data.MessageID)

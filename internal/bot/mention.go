@@ -100,17 +100,12 @@ func (w *Worker) prepareMentionReceipts(ctx context.Context) error {
 		if item.ReceivedAt.IsZero() {
 			item.ReceivedAt = item.Updated
 		}
-		if w.config.AuthorizeThread != nil {
-			check, cancel := context.WithTimeout(ctx, 10*time.Second)
-			allowed, err := w.config.AuthorizeThread(check, thread)
-			cancel()
-			if err != nil {
-				w.queuePhase(item.Event.Data.MessageID, "read_pending")
-				continue
-			}
-			w.allowed[thread] = allowed
+		admitted, checkErr := w.admitThread(ctx, thread)
+		if checkErr != nil {
+			w.queuePhase(item.Event.Data.MessageID, "read_pending")
+			continue
 		}
-		if !w.allowed[thread] {
+		if !admitted {
 			w.queuePhase(item.Event.Data.MessageID, "skipped")
 			continue
 		}

@@ -123,13 +123,13 @@ func (w *Worker) triggerRoundProcessing(ctx context.Context, threadID, messageID
 		item.Status, item.Reason = "unavailable", "执行回合已关闭"
 		return item, nil
 	}
+	if ok, _ := w.admitThread(ctx, threadID); !ok {
+		item.Status, item.Reason = "unavailable", "当前会话未启用 Agent 处理"
+		return item, nil
+	}
 	message, err := w.source.Message(ctx, messageID)
 	if err != nil || message.ID != messageID || message.ThreadID != threadID || message.Direction != "incoming" {
 		item.Status, item.Reason = "unavailable", "原消息当前无法读取"
-		return item, nil
-	}
-	if !w.allowed[threadID] {
-		item.Status, item.Reason = "unavailable", "当前会话未启用 Agent 处理"
 		return item, nil
 	}
 	var inbox *inboxItem
@@ -311,7 +311,7 @@ func (w *Worker) replayMessages(ctx context.Context, ids []string) (ReplayReport
 			report.Items = append(report.Items, ReplayItem{MessageID: id, Status: "skipped", Reason: "执行回合已由管理员关闭"})
 			continue
 		}
-		if !w.allowed[message.ThreadID] {
+		if ok, _ := w.admitThread(ctx, message.ThreadID); !ok {
 			report.Items = append(report.Items, ReplayItem{MessageID: id, Status: "skipped", Reason: "会话未在当前 Agent 允许范围"})
 			continue
 		}

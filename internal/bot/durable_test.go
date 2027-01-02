@@ -509,3 +509,44 @@ func TestUnsubmittedCancelledProgressDoesNotConsumeOriginalQuote(t *testing.T) {
 		t.Fatalf("cancelled unsent progress consumed quote: %+v", n.submissions)
 	}
 }
+
+func TestLiveAdmissionSkipsNoticesAndAdvancesToAuthorizedConversation(t *testing.T) {
+	n := &reliableFake{intents: map[string]linuxnative.ToolStatus{}}
+	w := durableWorker(t, n)
+	w.config.Options.RecoverBacklog = false
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	src := &fakeSource{events: []linuxnative.Event{
+		fixtureEvent("1", "notice", "weixin", "incoming", "remote"),
+		fixtureEvent("2", "blocked", "other", "incoming", "remote"),
+		fixtureEvent("3", "allowed", "friend", "incoming", "remote"),
+	}, messages: map[string]linuxnative.Message{"allowed": fixtureMessage("allowed", "friend", "hello", "incoming")}}
+	src.onPage = func(cursor string) {
+		if cursor == "3" {
+			cancel()
+		}
+	}
+	w.source = src
+	w.config.AuthorizeThread = func(_ context.Context, id string) (bool, error) { return id != "other", nil }
+	queued := false
+	w.config.Record = func(r Record) {
+		if r.ThreadID == "other" || r.ThreadID == "weixin" {
+			t.Fatal("unauthorized activity", r.Event)
+		}
+		if r.Event == "message_queued" && r.MessageID == "allowed" {
+			queued = true
+		}
+	}
+	path := filepath.Join(w.config.StateDir, "checkpoint.json")
+	state := checkpoint{Version: 1, ServerID: "server-1", Account: "test", Cursor: "0"}
+	if err := saveCheckpoint(path, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := loadCheckpoint(path, "server-1", "test")
+	if err != nil || saved.Cursor != "3" || !queued || len(w.runtime.Inbox) != 1 || src.reads != 1 {
+		t.Fatal(saved.Cursor, queued, len(w.runtime.Inbox), src.reads, err)
+	}
+}
